@@ -3,7 +3,7 @@ name: Publish interop client image
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["draft*-v*"]
 
 permissions:
   contents: read

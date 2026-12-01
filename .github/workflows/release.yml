@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["draft*-v*"]
 
 permissions:
   contents: write
@@ -24,8 +24,11 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          version="${RELEASE_TAG#v}"
-          test "$RELEASE_TAG" = "v$version"
+          if [[ ! "$RELEASE_TAG" =~ ^draft[0-9]+-v(.+)$ ]]; then
+            echo "Release tag must match draft<number>-v<version>: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
           test "$(sed -n 's/^version = "\(.*\)"/\1/p' moon.mod)" = "$version"
 
       - name: Check Mooncakes credentials
