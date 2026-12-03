@@ -51,3 +51,15 @@ test "vi64 width boundaries and full UInt64 range" {
     Complete(37UL, 9),
   )
 }
+
+///|
+test "property_varint_values collects repeated and mixed property kinds" {
+  let properties = b"\x02\x0f\x00\x14\x03\x01x"
+  assert_eq(
+    @protocol.property_varint_values(properties, 2UL),
+    Some([15UL, 20UL]),
+  )
+  assert_eq(@protocol.property_varint_values(properties, 3UL), Some([]))
+  assert_eq(@protocol.property_varint_values(properties, 99UL), Some([]))
+  assert_eq(@protocol.property_varint_values(b"\x02", 2UL), None)
+}

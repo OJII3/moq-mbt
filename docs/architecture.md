@@ -76,6 +76,8 @@ request stream の ID 索引は session の存続中 tombstone として保持�
 
 Draft 22 は `LOCATION_FILTER` に明示的な filter type を持ち、`FETCH` の範囲もこのパラメーターで運ぶ。Joining FETCH は削除され、過去の範囲は `FILL_PARAMETERS` を付けた購読が開く fill fetch stream で取得する。`GOAWAY` からは Request ID が削除され、新しい要求を開始しない境界としてだけ扱う。購読更新には `REQUEST_UPDATE`、キャンセルには開いているストリーム方向への `STOP_SENDING` / reset を使う。仕様の [§3.3](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-3.3)、[§3.4](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-3.4)、[§9.20.9](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-9.20.9) を参照する。
 
-Range Filter パラメーター（0x25〜0x29）と `SUBSCRIBE_TRACKS`、`PUBLISH_SKIPPED`、`TRACK_STATUS` は wire codec で解釈して保持するが、session の publisher API ではまだ Object 選択に適用しない。
+Range Filter パラメーター（0x25〜0x29）は、購読と FETCH の publisher API で Object 選択に適用する。同じ SetID の filter は AND、異なる SetID は OR として評価し、Subgroup ID、Object ID、Publisher Priority、Object Property の範囲で Object を絞り込む。`MAX_FILTER_RANGES` は SETUP で広告・保存し、範囲数の上限を超える filter と構文上不正な filter は `INVALID_FILTER` で拒否する。Track Property Filter（0x29）は `SUBSCRIBE_TRACKS` の Track 選択に使う。
+
+`SUBSCRIBE_TRACKS` は namespace prefix と parameter を保持し、peer の受理・拒否・prefix 更新・`PUBLISH_SKIPPED` の送受信を扱う。Publisher が送る PUBLISH も受信・受理・拒否でき、PUBLISH ごとの Object stream と Datagram、`PUBLISH_DONE`、`PUBLISH_STATE_NOTIFY`、`REQUEST_UPDATE` を購読と同じ drain 管理に載せる。`TRACK_STATUS` は購読状態を作らず、要求と応答（`LARGEST_OBJECT` と Track Properties）だけを通知する。
 
 E2E 経路は Browser WebTransport ↔ aiomoqt relay ↔ Native raw QUIC である。Native WebTransport は未対応。Origin allowlist と拒否は [#104](https://github.com/OJII3/moq-mbt/issues/104) で扱う。

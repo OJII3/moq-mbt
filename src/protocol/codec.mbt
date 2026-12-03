@@ -138,6 +138,34 @@ pub fn find_track_property_varint(
 }
 
 ///|
+/// Collect every varint value of `wanted` in a Properties Key-Value-Pair list.
+/// `None` reports a malformed list. Odd property kinds carry bytes and do not
+/// match a varint lookup.
+pub fn property_varint_values(
+  properties : Bytes,
+  wanted : UInt64,
+) -> Array[UInt64]? {
+  let values : Array[UInt64] = []
+  let mut next = 0
+  let mut previous = 0UL
+  while next < properties.length() {
+    guard read_key_value_at(properties, next, properties.length(), previous)
+      is Some((kind, value, after)) else {
+      return None
+    }
+    next = after
+    previous = kind
+    if kind == wanted {
+      match value {
+        VarInt(number) => values.push(number)
+        Blob => ()
+      }
+    }
+  }
+  Some(values)
+}
+
+///|
 /// Decode one variable-length integer from the start of `input`. Returns
 /// `Incomplete` when the prefix or its payload is truncated.
 pub fn decode_vi64(input : Bytes) -> DecodeResult[UInt64] {

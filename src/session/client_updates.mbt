@@ -138,12 +138,25 @@ fn ClientSession::receive_peer_subscription_update(
   let effective_parameters = without_fill_parameters(
     merge_subscription_parameters(previous, message.parameters),
   )
-  subscription.pending_updates.push({
+  let pending = PendingSubscriptionUpdate::{
     request_id: message.request_id,
     effective_parameters,
-    filter_updated: subscription_filter_parameter(message.parameters) is Some(_),
+    location_filter_updated: subscription_filter_parameter(message.parameters)
+    is Some(_),
+    range_filter_updated: subscription_has_range_filter_update(
+      message.parameters,
+    ),
     fill: fill_parameter_list(message.parameters),
-  })
+  }
+  if range_filters_invalid(effective_parameters, self.local_max_filter_ranges) {
+    subscription.pending_updates.push(pending)
+    return self.reject_subscription_update(
+      StreamId(stream),
+      RequestId(message.request_id),
+      { code: 0x36UL, retry_interval: 0UL, reason: b"", redirect: b"", },
+    )
+  }
+  subscription.pending_updates.push(pending)
   Ok([
     EmitNotice(
       SubscriptionUpdateRequested(
@@ -197,12 +210,18 @@ pub fn ClientSession::update_subscription(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  let effective_parameters = without_fill_parameters(
+    merge_subscription_parameters(request.parameters, parameters),
+  )
+  if range_filters_invalid(effective_parameters, self.peer_max_filter_ranges) {
+    return Err(InvalidFilter)
+  }
   request.pending_local_update = Some({
     request_id: update_id,
-    effective_parameters: without_fill_parameters(
-      merge_subscription_parameters(request.parameters, parameters),
-    ),
-    filter_updated: subscription_filter_parameter(parameters) is Some(_),
+    effective_parameters,
+    location_filter_updated: subscription_filter_parameter(parameters)
+    is Some(_),
+    range_filter_updated: subscription_has_range_filter_update(parameters),
     fill: fill_parameter_list(parameters),
   })
   Ok((RequestId(update_id), self.finish_actions([SendChunk(stream, bytes)])))
@@ -233,7 +252,8 @@ pub fn ClientSession::accept_subscription_update(
     return Err(RequestUpdatePending)
   }
   let pending = subscription.pending_updates[0]
-  let filter_was_updated = pending.filter_updated
+  let location_filter_was_updated = pending.location_filter_updated
+  let range_filter_was_updated = pending.range_filter_updated
   let publisher_request_id = match self.inbound_subscriptions.get(stream) {
     Some(inbound) => inbound.publisher_request_id
     None => self.request_streams.get(stream).unwrap()
@@ -258,7 +278,7 @@ pub fn ClientSession::accept_subscription_update(
       None => ()
     }
   }
-  if filter_was_updated &&
+  if location_filter_was_updated &&
     subscription_has_relative_filter(pending.effective_parameters) &&
     subscription_largest_location(response.parameters) is None {
     match response_largest {
@@ -288,10 +308,20 @@ pub fn ClientSession::accept_subscription_update(
       None => None
     }
   }
-  if filter_was_updated {
+  if location_filter_was_updated {
     subscription.resolved_filter = resolve_subscription_filter(
       subscription.parameters,
       response_largest,
+    )
+  }
+  if range_filter_was_updated {
+    let track_properties = match self.requests.get(publisher_request_id) {
+      Some(request) => request.properties
+      None => b""
+    }
+    subscription.resolved_range_filters = resolve_range_filters(
+      subscription.parameters,
+      track_properties,
     )
   }
   let actions : Array[SessionAction] = [SendChunk(stream, response_bytes)]

@@ -32,6 +32,27 @@ pub fn encode_subscribe(
 }
 
 ///|
+/// Encode a TRACK_STATUS request (type 0xd). It carries the same fields as
+/// SUBSCRIBE but does not create subscription state.
+pub fn encode_track_status(
+  message : SubscribeMessage,
+) -> Result[Bytes, CodecError] {
+  match validate_parameters_scope(message.parameters, TrackStatus) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let track = match encode_track_name(message.track) {
+    Ok(bytes) => bytes
+    Err(error) => return Err(error)
+  }
+  let parameters = match encode_parameters(message.parameters) {
+    Ok(bytes) => bytes
+    Err(error) => return Err(error)
+  }
+  control_frame(0xd, encode_vi64(message.request_id) + track + parameters)
+}
+
+///|
 /// Encode a PUBLISH request (type 0x1d).
 pub fn encode_publish(message : PublishMessage) -> Result[Bytes, CodecError] {
   match validate_parameters_scope(message.parameters, Publish) {

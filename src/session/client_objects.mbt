@@ -15,6 +15,7 @@ priv struct PublishedSubscription {
   mut pending_updates : Array[PendingSubscriptionUpdate]
   mut pending_failure : @protocol.PublishDoneMessage?
   mut resolved_filter : ResolvedSubscriptionFilter?
+  mut resolved_range_filters : ResolvedRangeFilters?
   request_id : UInt64
   mut joining_location : @protocol.FetchLocation?
 }
@@ -34,6 +35,7 @@ priv struct OutgoingObjectStream {
   header : @protocol.SubgroupHeader
   token : UInt64
   mut previous_object_id : UInt64?
+  mut resolved_subgroup_id : UInt64?
   mut finishing : Bool
   mut abort_sent : Bool
   mut pending_send_count : UInt64
@@ -116,6 +118,45 @@ fn subscription_allows_location(
         _ => true
       }
     }
+  }
+}
+
+///|
+fn outgoing_subgroup_id(
+  header : @protocol.SubgroupHeader,
+  resolved : UInt64?,
+  object_id : UInt64,
+) -> UInt64? {
+  match header.subgroup_id_mode {
+    Zero => Some(0UL)
+    Explicit(subgroup_id) => Some(subgroup_id)
+    FirstObject =>
+      match resolved {
+        Some(value) => Some(value)
+        None => Some(object_id)
+      }
+  }
+}
+
+///|
+fn subscription_allows_object(
+  location_filter : ResolvedSubscriptionFilter?,
+  range_filters : ResolvedRangeFilters?,
+  group_id : UInt64,
+  object_id : UInt64,
+  subgroup_id : UInt64?,
+  publisher_priority : Byte?,
+  properties : Bytes,
+) -> Bool {
+  if !subscription_allows_location(location_filter, group_id, object_id) {
+    return false
+  }
+  match range_filters {
+    Some(filters) =>
+      filters.allows_object(
+        subgroup_id, object_id, publisher_priority, properties,
+      )
+    None => true
   }
 }
 
@@ -445,12 +486,27 @@ pub fn ClientSession::send_object(
   if outgoing.finishing || outgoing.partial_object is Some(_) {
     return Err(UnexpectedMessage)
   }
-  if !subscription_allows_location(
-      self.published_subscriptions.get(outgoing.subscription_stream).unwrap().resolved_filter,
+  let subscription = self.published_subscriptions
+    .get(outgoing.subscription_stream)
+    .unwrap()
+  let subgroup_id = outgoing_subgroup_id(
+    outgoing.header,
+    outgoing.resolved_subgroup_id,
+    frame.object_id,
+  )
+  if !subscription_allows_object(
+      subscription.resolved_filter,
+      subscription.resolved_range_filters,
       outgoing.header.group_id,
       frame.object_id,
+      subgroup_id,
+      outgoing.header.publisher_priority,
+      frame.properties,
     ) {
     return Err(SubscriptionNotAccepted)
+  }
+  if outgoing.resolved_subgroup_id is None {
+    outgoing.resolved_subgroup_id = subgroup_id
   }
   match self.ensure_delivery_clock(outgoing.subscription_stream) {
     Ok(_) => ()
@@ -525,10 +581,14 @@ pub fn ClientSession::send_object_datagram(
   let subscription = self.published_subscriptions
     .get(subscription_stream)
     .unwrap()
-  if !subscription_allows_location(
+  if !subscription_allows_object(
       subscription.resolved_filter,
+      subscription.resolved_range_filters,
       datagram.group_id,
       datagram.object_id,
+      None,
+      datagram.publisher_priority,
+      datagram.properties,
     ) {
     return Err(SubscriptionNotAccepted)
   }
@@ -622,10 +682,14 @@ pub fn ClientSession::send_object_datagram_for_track(
     if inbound.publisher_request_id != publisher_request_id ||
       !self.subscription_is_active(subscription_stream) ||
       !subscription_forward(subscription.parameters) ||
-      !subscription_allows_location(
+      !subscription_allows_object(
         subscription.resolved_filter,
+        subscription.resolved_range_filters,
         datagram.group_id,
         datagram.object_id,
+        None,
+        datagram.publisher_priority,
+        datagram.properties,
       ) {
       continue
     }
