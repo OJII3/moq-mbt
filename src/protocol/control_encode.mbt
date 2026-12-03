@@ -32,8 +32,8 @@ pub fn encode_subscribe(
 }
 
 ///|
-/// Encode a TRACK_STATUS request (type 0xd). It carries the same fields as
-/// SUBSCRIBE but does not create subscription state.
+/// TRACK_STATUS (Draft 22 §9.13) uses SUBSCRIBE's fields without creating
+/// subscription state.
 pub fn encode_track_status(
   message : SubscribeMessage,
 ) -> Result[Bytes, CodecError] {

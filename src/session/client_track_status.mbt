@@ -6,7 +6,6 @@ priv enum TrackStatusRequestState {
 }
 
 ///|
-/// A local TRACK_STATUS request. It does not create subscription state.
 priv struct TrackStatusRequest {
   track : @protocol.TrackName
   parameters : Array[@protocol.MessageParameter]
@@ -17,7 +16,6 @@ priv struct TrackStatusRequest {
 }
 
 ///|
-/// A peer TRACK_STATUS request that the application must answer.
 priv struct InboundTrackStatus {
   request_id : UInt64
   track : @protocol.TrackName
@@ -149,8 +147,7 @@ fn ClientSession::receive_track_status_response(
 }
 
 ///|
-/// Answer an inbound TRACK_STATUS with REQUEST_OK and close the response
-/// direction with FIN.
+/// Sends TRACK_STATUS_OK and FINs the request stream.
 pub fn ClientSession::accept_track_status(
   self : ClientSession,
   stream : StreamId,
@@ -184,7 +181,7 @@ pub fn ClientSession::accept_track_status(
 }
 
 ///|
-/// Reject an inbound TRACK_STATUS with REQUEST_ERROR and FIN.
+/// Sends TRACK_STATUS_ERROR and FINs the request stream.
 pub fn ClientSession::reject_track_status(
   self : ClientSession,
   stream : StreamId,

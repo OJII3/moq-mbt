@@ -27,8 +27,6 @@ Namespace withdrawal は既定で実行する。publisher が namespace を撤�
 
 fill fetch の状態遷移と Object 範囲は `src/session/client_fetch.mbt` と Sans-I/O tests で確認する。
 
-`SUBSCRIBE_TRACKS` / `PUBLISH_SKIPPED` / `TRACK_STATUS` と Range Filter による Object 選択は Sans-I/O tests で確認する。固定 relay の interop probe はこれらのメッセージをまだ使わない。
-
 Playwright Chromium と WebTransport 実装も Nix flake で固定する。workflow は実行時にバージョンをログへ出す。一時 ECDSA P-256 証明書の正しい SHA-256 pin で接続し、誤った pin の拒否を確認する。WebTransport の URL path は `/` とする。Origin allowlist は relay の設定対象ではなく、この repo では扱わない。
 
 仕様は [Draft 22](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.txt) に固定する。vi64 は QUIC の 62-bit varint と異なり、1〜9 bytes で UInt64 全域を表現する。SETUP の type 0x2f00 は制御ストリームの type も兼ねるので、別のストリームヘッダーを付けない。制御ストリームは SETUP の後も開いたままにする。

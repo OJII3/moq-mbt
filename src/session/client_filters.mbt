@@ -1,22 +1,17 @@
 ///|
-/// One resolved Range Filter clause. Ranges are OR'd within a clause.
 priv struct ResolvedRangeFilterClause {
-  /// SUBGROUP_FILTER, OBJECTID_FILTER, PRIORITY_FILTER, or a property filter.
   kind : UInt64
   property_type : UInt64?
   ranges : Array[@protocol.PropertyRange]
 }
 
 ///|
-/// Clauses that share a SetID are AND'd. Distinct SetIDs are OR'd.
 priv struct ResolvedRangeFilterSet {
   set_id : Byte
   clauses : Array[ResolvedRangeFilterClause]
 }
 
 ///|
-/// Publisher-side view of the Range Filters on one subscription. Object
-/// filters select Objects; Track filters select Tracks for SUBSCRIBE_TRACKS.
 priv struct ResolvedRangeFilters {
   object_sets : Array[ResolvedRangeFilterSet]
   track_sets : Array[ResolvedRangeFilterSet]
@@ -24,11 +19,13 @@ priv struct ResolvedRangeFilters {
 }
 
 ///|
-/// The default Publisher Priority used when an Object omits its priority.
+let draft22_default_publisher_priority : Byte = 128
+
+///|
 fn default_publisher_priority(track_properties : Bytes) -> Byte {
   match @protocol.find_track_property_varint(track_properties, 0x0eUL) {
     Ok(Some(value)) if value <= 255UL => value.to_byte()
-    _ => 128
+    _ => draft22_default_publisher_priority
   }
 }
 
@@ -70,8 +67,6 @@ fn append_filter_clause(
 }
 
 ///|
-/// Resolve the active Range Filters in `parameters`. A zero-length filter
-/// removes that filter and contributes no clause.
 fn resolve_range_filters(
   parameters : Array[@protocol.MessageParameter],
   track_properties : Bytes,
@@ -219,8 +214,6 @@ fn subscription_has_range_filter_update(
 }
 
 ///|
-/// Validate Range Filters before sending or accepting them. `true` means the
-/// parameters are invalid for the negotiated Range budget.
 fn range_filters_invalid(
   parameters : Array[@protocol.MessageParameter],
   max_ranges : UInt64,

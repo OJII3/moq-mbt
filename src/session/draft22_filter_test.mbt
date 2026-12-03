@@ -489,3 +489,24 @@ test "publisher fan-out skips Datagram recipients whose filters exclude it" {
     .unwrap()
   assert_eq(tokens, [0])
 }
+
+///|
+test "Range Filter SetIDs are OR'd" {
+  let publisher = filtered_publisher([
+    range_filter(0x26, 1, None, [filter_range(1, Some(1))]),
+    range_filter(0x26, 2, None, [filter_range(3, Some(3))]),
+  ])
+  open_filtered_stream(publisher, 50, filter_subgroup_header(0, None, false))
+  assert_eq(
+    publisher.send_object(StreamId(50), client_object(1, b"a")),
+    Ok([SendChunk(50, b"\x01\x01a")]),
+  )
+  assert_eq(
+    publisher.send_object(StreamId(50), client_object(2, b"b")),
+    Err(SubscriptionNotAccepted),
+  )
+  assert_eq(
+    publisher.send_object(StreamId(50), client_object(3, b"c")),
+    Ok([SendChunk(50, b"\x01\x01c")]),
+  )
+}

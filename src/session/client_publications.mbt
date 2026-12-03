@@ -1,5 +1,5 @@
 ///|
-/// Accept an inbound PUBLISH that passed application authorization.
+/// Sends PUBLISH_OK and starts delivering the subscription's Objects.
 pub fn ClientSession::accept_publication(
   self : ClientSession,
   stream : StreamId,
@@ -37,7 +37,7 @@ pub fn ClientSession::accept_publication(
 }
 
 ///|
-/// Reject an inbound PUBLISH that the application does not want.
+/// Sends REQUEST_ERROR with `error` and FINs the request stream.
 pub fn ClientSession::reject_publication(
   self : ClientSession,
   stream : StreamId,

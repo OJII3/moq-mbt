@@ -138,7 +138,6 @@ pub fn find_track_property_varint(
 }
 
 ///|
-/// Collect every varint value of `wanted` in a Properties Key-Value-Pair list.
 /// `None` reports a malformed list. Odd property kinds carry bytes and do not
 /// match a varint lookup.
 pub fn property_varint_values(

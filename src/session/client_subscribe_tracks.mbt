@@ -7,8 +7,6 @@ priv enum SubscribeTracksRequestState {
 }
 
 ///|
-/// A local SUBSCRIBE_TRACKS request. It asks the peer to send PUBLISH messages
-/// for tracks under a namespace prefix.
 priv struct SubscribeTracksRequest {
   mut prefix : @protocol.TrackNamespace
   parameters : Array[@protocol.MessageParameter]
@@ -20,8 +18,6 @@ priv struct SubscribeTracksRequest {
 }
 
 ///|
-/// A peer SUBSCRIBE_TRACKS request. The application answers it and may send
-/// PUBLISH or PUBLISH_SKIPPED messages on the same stream.
 priv struct InboundSubscribeTracks {
   request_id : UInt64
   mut prefix : @protocol.TrackNamespace
@@ -384,7 +380,7 @@ fn ClientSession::receive_subscribe_tracks_response(
 }
 
 ///|
-/// Update the namespace prefix of an established SUBSCRIBE_TRACKS request.
+/// Sends REQUEST_UPDATE with TRACK_NAMESPACE_PREFIX.
 pub fn ClientSession::update_subscribe_tracks(
   self : ClientSession,
   request_id : RequestId,
@@ -420,8 +416,8 @@ pub fn ClientSession::update_subscribe_tracks(
 }
 
 ///|
-/// Accept a peer SUBSCRIBE_TRACKS and start delivering PUBLISH messages for
-/// matching tracks on the same stream.
+/// Sends SUBSCRIBE_TRACKS_OK and keeps the request stream open for PUBLISH and
+/// PUBLISH_SKIPPED.
 pub fn ClientSession::accept_subscribe_tracks(
   self : ClientSession,
   stream : StreamId,
@@ -482,7 +478,7 @@ pub fn ClientSession::accept_subscribe_tracks(
 }
 
 ///|
-/// Reject a peer SUBSCRIBE_TRACKS with REQUEST_ERROR and FIN.
+/// Sends REQUEST_ERROR and FINs the request stream.
 pub fn ClientSession::reject_subscribe_tracks(
   self : ClientSession,
   stream : StreamId,
@@ -520,7 +516,7 @@ pub fn ClientSession::reject_subscribe_tracks(
 }
 
 ///|
-/// Accept a peer prefix update on an active SUBSCRIBE_TRACKS request.
+/// Sends REQUEST_UPDATE_OK and applies the pending prefix.
 pub fn ClientSession::accept_subscribe_tracks_update(
   self : ClientSession,
   stream : StreamId,
@@ -563,7 +559,7 @@ pub fn ClientSession::accept_subscribe_tracks_update(
 }
 
 ///|
-/// Reject a peer prefix update and end the SUBSCRIBE_TRACKS request.
+/// Sends REQUEST_ERROR and ends the subscription's request stream.
 pub fn ClientSession::reject_subscribe_tracks_update(
   self : ClientSession,
   stream : StreamId,
@@ -651,8 +647,7 @@ pub fn ClientSession::publish_skipped(
 }
 
 ///|
-/// Evaluate the Track Property Filters of an inbound SUBSCRIBE_TRACKS request.
-/// `Ok(true)` means a PUBLISH for a track with these properties may be sent.
+/// Returns whether `track_properties` pass the request's Track Property Filters.
 pub fn ClientSession::subscribe_tracks_allows_track(
   self : ClientSession,
   request_id : RequestId,
