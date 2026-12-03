@@ -76,4 +76,6 @@ request stream の ID 索引は session の存続中 tombstone として保持�
 
 Draft 22 は `LOCATION_FILTER` に明示的な filter type を持ち、`FETCH` の範囲もこのパラメーターで運ぶ。Joining FETCH は削除され、過去の範囲は `FILL_PARAMETERS` を付けた購読が開く fill fetch stream で取得する。`GOAWAY` からは Request ID が削除され、新しい要求を開始しない境界としてだけ扱う。購読更新には `REQUEST_UPDATE`、キャンセルには開いているストリーム方向への `STOP_SENDING` / reset を使う。仕様の [§3.3](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-3.3)、[§3.4](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-3.4)、[§9.20.9](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-9.20.9) を参照する。
 
+Range Filter パラメーター（0x25〜0x29）と `SUBSCRIBE_TRACKS`、`PUBLISH_SKIPPED`、`TRACK_STATUS` は wire codec で解釈して保持するが、session の publisher API ではまだ Object 選択に適用しない。
+
 E2E 経路は Browser WebTransport ↔ aiomoqt relay ↔ Native raw QUIC である。Native WebTransport は未対応。Origin allowlist と拒否は [#104](https://github.com/OJII3/moq-mbt/issues/104) で扱う。
