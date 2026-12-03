@@ -16,7 +16,7 @@ fn object_datagram(
 }
 
 ///|
-test "Draft 18 OBJECT_DATAGRAM matches golden bytes and round trips" {
+test "Draft 22 OBJECT_DATAGRAM matches golden bytes and round trips" {
   let with_fields = @protocol.ObjectDatagram::{
     track_alias: 7,
     group_id: 100,
@@ -52,7 +52,7 @@ test "Draft 18 OBJECT_DATAGRAM matches golden bytes and round trips" {
 }
 
 ///|
-test "Draft 18 OBJECT_DATAGRAM supports every valid type-bit combination" {
+test "Draft 22 OBJECT_DATAGRAM supports every valid type-bit combination" {
   for has_properties in [false, true] {
     for end_of_group in [false, true] {
       for zero_object_id in [false, true] {
@@ -154,7 +154,7 @@ test "Draft 18 OBJECT_DATAGRAM supports every valid type-bit combination" {
 }
 
 ///|
-test "Draft 18 OBJECT_DATAGRAM covers vi64 and properties length boundaries" {
+test "Draft 22 OBJECT_DATAGRAM covers vi64 and properties length boundaries" {
   for
     value in [
       0UL, 127UL, 128UL, 16383UL, 16384UL, 2097151UL, 2097152UL, 268435455UL, 268435456UL,
@@ -193,7 +193,7 @@ test "Draft 18 OBJECT_DATAGRAM covers vi64 and properties length boundaries" {
 }
 
 ///|
-test "Draft 18 padding datagrams are distinguished and consumed as one datagram" {
+test "Draft 22 padding datagrams are distinguished and consumed as one datagram" {
   let padding_datagrams = [
     b"\xf0\x13\x2b\x3e\x29", b"\xf0\x13\x2b\x3e\x29\x00\x00",
   ]
@@ -216,7 +216,7 @@ test "Draft 18 padding datagrams are distinguished and consumed as one datagram"
 }
 
 ///|
-test "Draft 18 OBJECT_DATAGRAM validates type range and property KVP syntax" {
+test "Draft 22 OBJECT_DATAGRAM validates type range and property KVP syntax" {
   assert_true(@protocol.decode_datagram(b"\x41\x0c\x01\x02x") is Invalid(_))
   assert_true(@protocol.decode_datagram(b"\x81\x0c\x01\x02x") is Invalid(_))
 
@@ -301,7 +301,7 @@ test "Draft 18 OBJECT_DATAGRAM validates type range and property KVP syntax" {
 }
 
 ///|
-test "Draft 18 OBJECT_DATAGRAM rejects malformed fields and incomplete headers" {
+test "Draft 22 OBJECT_DATAGRAM rejects malformed fields and incomplete headers" {
   for
     invalid in [
       b"\x10\x01\x02\x03payload", b"\x22\x01\x02\x03", b"\x30\x01\x02\x03", b"\x0d\x01\x02\x00x",

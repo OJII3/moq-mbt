@@ -77,42 +77,6 @@ test "subscriber keeps its request stream open and matches one update response" 
 }
 
 ///|
-test "Joining FETCH can follow a pending Forward State 0 to 1 update" {
-  let subscriber = subscriber_started()
-  let (off_id, _) = subscriber
-    .update_subscription(0UL, [forward_parameter(0)])
-    .unwrap()
-  assert_eq(off_id, RequestId(2UL))
-  ignore(
-    subscriber.receive(
-      StreamData(
-        30,
-        @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
-      ),
-    ),
-  )
-
-  let (on_id, _) = subscriber
-    .update_subscription(0UL, [forward_parameter(1)])
-    .unwrap()
-  assert_eq(on_id, RequestId(4UL))
-  let (fetch_id, actions) = subscriber
-    .fetch_joining_relative(subscription_request_id=0UL, groups_back=2UL, parameters=[])
-    .unwrap()
-  assert_eq(fetch_id, RequestId(6UL))
-  assert_eq(actions, [OpenStream(Bidirectional, Request(6UL))])
-  let fetch = @protocol.FetchMessage::{
-    request_id: fetch_id.to_uint64(),
-    fetch_type: RelativeJoiningFetch(0UL, 2UL),
-    parameters: [],
-  }
-  assert_eq(
-    subscriber.receive(StreamOpened(Request(fetch_id), 32)),
-    Ok([SendChunk(32, @protocol.encode_fetch(fetch).unwrap())]),
-  )
-}
-
-///|
 test "datagrams and subgroup objects use the accepted subscription FORWARD state" {
   let subscriber = subscriber_started()
   let forward_off = [forward_parameter(0)]
@@ -308,215 +272,6 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
       update_datagram(99, 2, b"payload"),
     ),
     Err(Track(AliasMismatch)),
-  )
-}
-
-///|
-test "Joining FETCH waits for REQUEST_UPDATE Forward transition and keeps its range" {
-  let publisher = publisher_announced()
-  let track = publisher_track()
-  let first_subscribe = @protocol.encode_subscribe({
-    request_id: 1UL,
-    track,
-    parameters: [],
-  }).unwrap()
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
-  ignore(publisher.receive(StreamData(40, first_subscribe)))
-  ignore(publisher.accept_subscription(StreamId(40)).unwrap())
-  let header = @protocol.SubgroupHeader::{
-    track_alias: 1UL,
-    group_id: 10UL,
-    subgroup_id_mode: Zero,
-    publisher_priority: None,
-    end_of_group: false,
-    first_object: true,
-    has_properties: false,
-  }
-  ignore(publisher.open_object_stream(StreamId(40), header).unwrap())
-  ignore(publisher.receive(StreamOpened(Object(0UL), 30)))
-  ignore(
-    publisher
-    .send_object(StreamId(30), publisher_frame(3UL, b"object"))
-    .unwrap(),
-  )
-
-  let second_subscribe = @protocol.encode_subscribe({
-    request_id: 3UL,
-    track,
-    parameters: [forward_parameter(0)],
-  }).unwrap()
-  ignore(publisher.receive(InboundStreamStarted(42, Bidirectional)))
-  ignore(publisher.receive(StreamData(42, second_subscribe)))
-  ignore(publisher.accept_subscription(StreamId(42)).unwrap())
-  let update = @protocol.encode_request_update({
-    request_id: 5UL,
-    parameters: [forward_parameter(1)],
-  }).unwrap()
-  assert_eq(
-    publisher.receive(StreamData(42, update)),
-    Ok([
-      EmitNotice(
-        SubscriptionUpdateRequested(3UL, 5UL, 42, [forward_parameter(1)], [
-          forward_parameter(1),
-        ]),
-      ),
-    ]),
-  )
-  ignore(publisher.receive(InboundStreamStarted(44, Bidirectional)))
-  let joining_fetch = @protocol.encode_fetch({
-    request_id: 9UL,
-    fetch_type: RelativeJoiningFetch(3UL, 2UL),
-    parameters: [],
-  }).unwrap()
-  ignore(publisher.receive(InboundStreamStarted(46, Bidirectional)))
-  let update_id_as_join = @protocol.encode_fetch({
-    request_id: 7UL,
-    fetch_type: RelativeJoiningFetch(5UL, 0UL),
-    parameters: [],
-  }).unwrap()
-  let invalid_joining_id = @protocol.RequestErrorMessage::{
-    code: 0x32UL,
-    retry_interval: 0UL,
-    reason: b"",
-    redirect: b"",
-  }
-  assert_eq(
-    publisher.receive(StreamData(46, update_id_as_join)),
-    Ok([
-      SendFin(46, @protocol.encode_request_error(invalid_joining_id).unwrap()),
-      EmitNotice(FetchRejected(7UL, 46, invalid_joining_id)),
-    ]),
-  )
-  assert_eq(publisher.receive(StreamData(44, joining_fetch)), Ok([]))
-  let largest = @protocol.MessageParameter::{
-    kind: 0x09UL,
-    value: Location(10UL, 3UL),
-  }
-  let response = @protocol.RequestOkMessage::{
-    parameters: [],
-    properties: b"",
-  }
-  assert_eq(
-    publisher.accept_subscription_update(42, 5UL, response),
-    Ok([
-      SendChunk(
-        42,
-        @protocol.encode_request_ok_for(
-          { parameters: [largest], properties: b"", },
-          RequestUpdate,
-        ).unwrap(),
-      ),
-      EmitNotice(
-        SubscriptionUpdateApplied(3UL, 5UL, 42, [forward_parameter(1)]),
-      ),
-      EmitNotice(
-        FetchRequested(
-          9UL,
-          44,
-          track,
-          { group: 8UL, object: 0UL, },
-          { group: 10UL, object: 4UL, },
-          [],
-        ),
-      ),
-    ]),
-  )
-  assert_eq(
-    publisher.accept_fetch(9UL, {
-      end_of_track: 0,
-      end_location: { group: 10UL, object: 4UL, },
-      parameters: [],
-      track_properties: b"",
-    }),
-    Ok([
-      SendChunk(
-        44,
-        @protocol.encode_fetch_ok({
-          end_of_track: 0,
-          end_location: { group: 10UL, object: 4UL, },
-          parameters: [],
-          track_properties: b"",
-        }).unwrap(),
-      ),
-      EmitNotice(FetchAccepted(9UL, 44)),
-      OpenStream(Unidirectional, FetchData(9UL)),
-    ]),
-  )
-  assert_eq(
-    publisher.receive(StreamOpened(FetchData(9UL), 48)),
-    Ok([SendChunk(48, @protocol.encode_fetch_header({ request_id: 9UL, }))]),
-  )
-  assert_eq(
-    publisher.receive(
-      StreamData(42, request_update_bytes(11UL, [forward_parameter(0)])),
-    ),
-    Ok([
-      EmitNotice(
-        SubscriptionUpdateRequested(3UL, 11UL, 42, [forward_parameter(0)], [
-          forward_parameter(0),
-        ]),
-      ),
-    ]),
-  )
-  assert_eq(
-    publisher.accept_subscription_update(42, 11UL, update_ok()),
-    Ok([
-      SendChunk(
-        42,
-        @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
-      ),
-      EmitNotice(
-        SubscriptionUpdateApplied(3UL, 11UL, 42, [forward_parameter(0)]),
-      ),
-    ]),
-  )
-  ignore(publisher.receive(InboundStreamStarted(50, Bidirectional)))
-  let after_forward_off = @protocol.encode_fetch({
-    request_id: 13UL,
-    fetch_type: RelativeJoiningFetch(3UL, 0UL),
-    parameters: [],
-  }).unwrap()
-  let invalid_range = @protocol.RequestErrorMessage::{
-    code: 0x10UL,
-    retry_interval: 0UL,
-    reason: b"",
-    redirect: b"",
-  }
-  assert_eq(
-    publisher.receive(StreamData(50, after_forward_off)),
-    Ok([
-      SendFin(50, @protocol.encode_request_error(invalid_range).unwrap()),
-      EmitNotice(FetchRejected(13UL, 50, invalid_range)),
-    ]),
-  )
-  assert_eq(
-    publisher.send_fetch_object(9UL, {
-      group_id: 8UL,
-      subgroup_id: Some(0UL),
-      object_id: 0UL,
-      publisher_priority: 0,
-      datagram_forwarding: false,
-      properties: b"",
-      payload: b"historical",
-    }),
-    Ok([
-      SendChunk(
-        48,
-        @protocol.FetchDataEncoder::new(Ascending)
-        .encode(
-          FetchDataObject({
-            group_id: 8UL,
-            subgroup_id: Some(0UL),
-            object_id: 0UL,
-            publisher_priority: 0,
-            datagram_forwarding: false,
-            properties: b"",
-            payload: b"historical",
-          }),
-        )
-        .unwrap(),
-      ),
-    ]),
   )
 }
 
@@ -1368,5 +1123,34 @@ test "datagram-only publisher completion reports zero opened Object streams" {
       SendFin(40, @protocol.encode_publish_done(done).unwrap()),
       EmitNotice(PublishDone(1, done)),
     ]),
+  )
+}
+
+///|
+test "PUBLISH_STATE_NOTIFY updates subscription parameters without a response" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"video")
+  let (request_id, _) = subscriber.subscribe_track(track).unwrap()
+  ignore(subscriber.receive(StreamOpened(Request(request_id), 20)))
+  ignore(
+    subscriber.receive(
+      StreamData(
+        20,
+        @protocol.encode_subscribe_ok({
+          track_alias: 1UL,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    ),
+  )
+  let notify = @protocol.PublishStateNotifyMessage::{
+    parameters: [{ kind: 0x09UL, value: Location(5UL, 300UL), }],
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_publish_state_notify(notify).unwrap()),
+    ),
+    Ok([EmitNotice(PublishStateNotifyReceived(request_id, notify))]),
   )
 }

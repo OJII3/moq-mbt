@@ -28,9 +28,7 @@ pub fn encode_fetch_header(FetchHeader) -> Bytes
 
 pub fn encode_fetch_ok(FetchOkMessage) -> Result[Bytes, CodecError]
 
-pub fn encode_goaway_control(GoAwayControlMessage) -> Result[Bytes, CodecError]
-
-pub fn encode_goaway_request(GoAwayRequestMessage) -> Result[Bytes, CodecError]
+pub fn encode_goaway(GoAwayMessage) -> Result[Bytes, CodecError]
 
 pub fn encode_namespace(NamespaceSuffixMessage) -> Result[Bytes, CodecError]
 
@@ -43,6 +41,10 @@ pub fn encode_publish(PublishMessage) -> Result[Bytes, CodecError]
 pub fn encode_publish_done(PublishDoneMessage) -> Result[Bytes, CodecError]
 
 pub fn encode_publish_namespace(NamespaceRequestMessage) -> Result[Bytes, CodecError]
+
+pub fn encode_publish_skipped(PublishSkippedMessage) -> Result[Bytes, CodecError]
+
+pub fn encode_publish_state_notify(PublishStateNotifyMessage) -> Result[Bytes, CodecError]
 
 pub fn encode_request_error(RequestErrorMessage) -> Result[Bytes, CodecError]
 
@@ -70,7 +72,11 @@ pub fn encode_subscribe_namespace(NamespaceRequestMessage) -> Result[Bytes, Code
 
 pub fn encode_subscribe_ok(SubscribeOkMessage) -> Result[Bytes, CodecError]
 
+pub fn encode_subscribe_tracks(NamespaceRequestMessage) -> Result[Bytes, CodecError]
+
 pub fn encode_vi64(UInt64) -> Bytes
+
+pub let fill_parameters_parameter_kind : UInt64
 
 pub fn find_track_property_varint(Bytes, UInt64) -> Result[UInt64?, CodecError]
 
@@ -79,6 +85,8 @@ pub fn forward_parameter(Bool) -> MessageParameter
 pub fn forward_requested(Array[MessageParameter]) -> Bool
 
 pub fn join_track_namespace(TrackNamespace, TrackNamespace) -> Result[TrackNamespace, CodecError]
+
+pub let location_filter_parameter_kind : UInt64
 
 pub fn rendezvous_timeout_parameter(UInt64) -> MessageParameter
 
@@ -122,14 +130,16 @@ pub(all) enum ControlMessage {
   RequestUpdate(RequestUpdateMessage)
   Fetch(FetchMessage)
   FetchOk(FetchOkMessage)
-  GoAwayControl(GoAwayControlMessage)
-  GoAwayRequest(GoAwayRequestMessage)
+  GoAway(GoAwayMessage)
   RequestError(RequestErrorMessage)
   PublishDone(PublishDoneMessage)
   PublishNamespace(NamespaceRequestMessage)
   SubscribeNamespace(NamespaceRequestMessage)
+  SubscribeTracks(NamespaceRequestMessage)
   Namespace(NamespaceSuffixMessage)
   NamespaceDone(NamespaceSuffixMessage)
+  PublishSkipped(PublishSkippedMessage)
+  PublishStateNotify(PublishStateNotifyMessage)
 }
 pub fn ControlMessage::equal(Self, Self) -> Bool
 pub fn ControlMessage::not_equal(Self, Self) -> Bool
@@ -210,7 +220,7 @@ pub fn FetchLocation::to_repr(Self) -> @debug.Repr
 #derive(Eq, @debug.Debug)
 pub(all) struct FetchMessage {
   request_id : UInt64
-  fetch_type : FetchType
+  track : TrackName
   parameters : Array[MessageParameter]
 }
 pub fn FetchMessage::equal(Self, Self) -> Bool
@@ -256,39 +266,33 @@ pub fn FetchRangeEnd::to_repr(Self) -> @debug.Repr
 pub(all) enum FetchRangeKind {
   EndOfNonExistentRange
   EndOfUnknownRange
+  EndOfTimedOutRange
 }
 pub fn FetchRangeKind::equal(Self, Self) -> Bool
 pub fn FetchRangeKind::not_equal(Self, Self) -> Bool
 pub fn FetchRangeKind::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
-pub(all) enum FetchType {
-  StandaloneFetch(TrackName, FetchLocation, FetchLocation)
-  RelativeJoiningFetch(UInt64, UInt64)
-  AbsoluteJoiningFetch(UInt64, UInt64)
-}
-pub fn FetchType::equal(Self, Self) -> Bool
-pub fn FetchType::not_equal(Self, Self) -> Bool
-pub fn FetchType::to_repr(Self) -> @debug.Repr
-
-#derive(Eq, @debug.Debug)
-pub(all) struct GoAwayControlMessage {
-  uri : Bytes
-  timeout_ms : UInt64
-  request_id : UInt64
-}
-pub fn GoAwayControlMessage::equal(Self, Self) -> Bool
-pub fn GoAwayControlMessage::not_equal(Self, Self) -> Bool
-pub fn GoAwayControlMessage::to_repr(Self) -> @debug.Repr
-
-#derive(Eq, @debug.Debug)
-pub(all) struct GoAwayRequestMessage {
+pub(all) struct GoAwayMessage {
   uri : Bytes
   timeout_ms : UInt64
 }
-pub fn GoAwayRequestMessage::equal(Self, Self) -> Bool
-pub fn GoAwayRequestMessage::not_equal(Self, Self) -> Bool
-pub fn GoAwayRequestMessage::to_repr(Self) -> @debug.Repr
+pub fn GoAwayMessage::equal(Self, Self) -> Bool
+pub fn GoAwayMessage::not_equal(Self, Self) -> Bool
+pub fn GoAwayMessage::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LocationFilter {
+  Unfiltered
+  RelativeStart(UInt64)
+  AbsoluteStart(UInt64, UInt64)
+  AbsoluteGroupRange(UInt64, UInt64, UInt64)
+  AbsoluteRange(UInt64, UInt64, UInt64, UInt64)
+  NextObject
+}
+pub fn LocationFilter::equal(Self, Self) -> Bool
+pub fn LocationFilter::not_equal(Self, Self) -> Bool
+pub fn LocationFilter::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
 pub(all) struct MessageParameter {
@@ -357,12 +361,23 @@ pub(all) enum ParameterValue {
   Byte(Byte)
   Data(Bytes)
   Location(UInt64, UInt64)
-  Filter(SubscriptionFilter)
+  LocationFilter(LocationFilter)
   NamespacePrefix(TrackNamespace)
+  FillParameters(Array[MessageParameter])
+  RangeFilter(RangeFilter)
 }
 pub fn ParameterValue::equal(Self, Self) -> Bool
 pub fn ParameterValue::not_equal(Self, Self) -> Bool
 pub fn ParameterValue::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PropertyRange {
+  start : UInt64
+  end : UInt64?
+}
+pub fn PropertyRange::equal(Self, Self) -> Bool
+pub fn PropertyRange::not_equal(Self, Self) -> Bool
+pub fn PropertyRange::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
 pub(all) struct PublishDoneMessage {
@@ -385,6 +400,33 @@ pub(all) struct PublishMessage {
 pub fn PublishMessage::equal(Self, Self) -> Bool
 pub fn PublishMessage::not_equal(Self, Self) -> Bool
 pub fn PublishMessage::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PublishSkippedMessage {
+  track_namespace_suffix : TrackNamespace
+  track_name : Bytes
+}
+pub fn PublishSkippedMessage::equal(Self, Self) -> Bool
+pub fn PublishSkippedMessage::not_equal(Self, Self) -> Bool
+pub fn PublishSkippedMessage::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PublishStateNotifyMessage {
+  parameters : Array[MessageParameter]
+}
+pub fn PublishStateNotifyMessage::equal(Self, Self) -> Bool
+pub fn PublishStateNotifyMessage::not_equal(Self, Self) -> Bool
+pub fn PublishStateNotifyMessage::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RangeFilter {
+  set_id : Byte?
+  property_type : UInt64?
+  ranges : Array[PropertyRange]
+}
+pub fn RangeFilter::equal(Self, Self) -> Bool
+pub fn RangeFilter::not_equal(Self, Self) -> Bool
+pub fn RangeFilter::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ReceivedDatagram {
@@ -516,17 +558,6 @@ pub(all) struct SubscribeOkMessage {
 pub fn SubscribeOkMessage::equal(Self, Self) -> Bool
 pub fn SubscribeOkMessage::not_equal(Self, Self) -> Bool
 pub fn SubscribeOkMessage::to_repr(Self) -> @debug.Repr
-
-#derive(Eq, @debug.Debug)
-pub(all) enum SubscriptionFilter {
-  NextGroupStart
-  LargestObject
-  AbsoluteStart(UInt64, UInt64)
-  AbsoluteRange(UInt64, UInt64, UInt64)
-}
-pub fn SubscriptionFilter::equal(Self, Self) -> Bool
-pub fn SubscriptionFilter::not_equal(Self, Self) -> Bool
-pub fn SubscriptionFilter::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TrackName {

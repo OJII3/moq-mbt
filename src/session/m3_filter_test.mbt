@@ -6,7 +6,9 @@ fn m3_absolute_range(
 ) -> @protocol.MessageParameter {
   {
     kind: 0x21,
-    value: Filter(AbsoluteRange(start_group, start_object, end_group)),
+    value: LocationFilter(
+      AbsoluteGroupRange(start_group, start_object, end_group),
+    ),
   }
 }
 
@@ -98,7 +100,7 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
     .unwrap(),
   )
   let largest_object : Array[@protocol.MessageParameter] = [
-    { kind: 0x21UL, value: Filter(LargestObject), },
+    { kind: 0x21UL, value: LocationFilter(NextObject), },
   ]
   ignore(
     publisher

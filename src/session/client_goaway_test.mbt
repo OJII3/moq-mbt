@@ -1,10 +1,10 @@
 ///|
 fn client_goaway_control(
-  request_id : UInt64,
+  _request_id : UInt64,
   timeout_ms : UInt64,
   uri : Bytes,
 ) -> Bytes {
-  @protocol.encode_goaway_control({ uri, timeout_ms, request_id, }).unwrap()
+  @protocol.encode_goaway({ uri, timeout_ms, }).unwrap()
 }
 
 ///|
@@ -257,7 +257,7 @@ test "peer REQUEST_UPDATE after control GOAWAY is rejected and ends that subscri
 }
 
 ///|
-test "received control GOAWAY rejects pending boundary requests and blocks new requests" {
+test "received control GOAWAY blocks new requests and leaves in-flight ones alone" {
   let subscriber = client_session_ready()
   let track = client_track(b"video")
   let (before, _) = subscriber.subscribe_track(track).unwrap()
@@ -265,13 +265,6 @@ test "received control GOAWAY rejects pending boundary requests and blocks new r
     .subscribe_track(client_track(b"audio"))
     .unwrap()
   assert_eq((before, at_boundary), (0UL, 2UL))
-
-  let going_away = @protocol.RequestErrorMessage::{
-    code: 6UL,
-    retry_interval: 0UL,
-    reason: b"",
-    redirect: b"",
-  }
   assert_eq(
     subscriber.receive(
       StreamData(11, client_goaway_control(2UL, 0UL, b"moqt://next")),
@@ -279,15 +272,10 @@ test "received control GOAWAY rejects pending boundary requests and blocks new r
     Ok([
       EmitNotice(
         ControlMessageReceived(
-          GoAwayControl({
-            uri: b"moqt://next",
-            timeout_ms: 0UL,
-            request_id: 2UL,
-          }),
+          GoAway({ uri: b"moqt://next", timeout_ms: 0UL, }),
         ),
       ),
-      EmitNotice(ControlGoAwayReceived(b"moqt://next", 0UL, 2UL)),
-      EmitNotice(SubscribeRejected(at_boundary, going_away)),
+      EmitNotice(ControlGoAwayReceived(b"moqt://next", 0UL)),
     ]),
   )
   assert_eq(subscriber.state(), Draining)
@@ -301,40 +289,39 @@ test "received control GOAWAY rejects pending boundary requests and blocks new r
   )
   assert_eq(
     subscriber.receive(StreamOpened(Request(at_boundary), 32)),
-    Ok([AbortSend(32, 4UL), StopReceiving(32, 4UL)]),
+    Ok([
+      SendChunk(
+        32,
+        @protocol.encode_subscribe({
+          request_id: at_boundary.to_uint64(),
+          track: client_track(b"audio"),
+          parameters: [],
+        }).unwrap(),
+      ),
+    ]),
   )
-  assert_eq(
-    subscriber.cancel_request(before),
-    Ok([CloseConnection(0UL, b""), EmitNotice(SessionEnded(Local(0UL, b"")))]),
-  )
-  assert_eq(subscriber.state(), Closed)
+  assert_eq(subscriber.state(), Draining)
 }
 
 ///|
-test "GOAWAY request ID parity and duplicate control GOAWAY close the session" {
-  let invalid = client_session_ready()
-  assert_eq(
-    invalid.receive(StreamData(11, client_goaway_control(1UL, 0UL, b""))),
-    Ok([CloseConnection(4UL, b""), EmitNotice(SessionEnded(Local(4UL, b"")))]),
-  )
-
+test "duplicate control GOAWAY closes the session" {
   let duplicate = client_session_ready()
   let (_, _) = duplicate.subscribe_track(client_track(b"video")).unwrap()
   let goaway = client_goaway_control(2UL, 0UL, b"")
   assert_eq(
     duplicate.receive(StreamData(11, goaway)),
     Ok([
-      EmitNotice(
-        ControlMessageReceived(
-          GoAwayControl({ uri: b"", timeout_ms: 0UL, request_id: 2UL, }),
-        ),
-      ),
-      EmitNotice(ControlGoAwayReceived(b"", 0UL, 2UL)),
+      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, }))),
+      EmitNotice(ControlGoAwayReceived(b"", 0UL)),
     ]),
   )
   assert_eq(
     duplicate.receive(StreamData(11, goaway)),
-    Ok([CloseConnection(3UL, b""), EmitNotice(SessionEnded(Local(3UL, b"")))]),
+    Ok([
+      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, }))),
+      CloseConnection(3UL, b""),
+      EmitNotice(SessionEnded(Local(3UL, b""))),
+    ]),
   )
 }
 
@@ -375,11 +362,11 @@ test "request GOAWAY is scoped to its stream and resets after its deadline" {
     Ok([EmitNotice(SubscribeEstablished(request_id, 1UL))]),
   )
   assert_eq(subscriber.receive(Clock(100UL)), Ok([]))
-  let request_goaway = @protocol.GoAwayRequestMessage::{
+  let request_goaway = @protocol.GoAwayMessage::{
     uri: b"moqt://next",
     timeout_ms: 10UL,
   }
-  let request_goaway_wire = @protocol.encode_goaway_request(request_goaway).unwrap()
+  let request_goaway_wire = @protocol.encode_goaway(request_goaway).unwrap()
   assert_eq(
     subscriber.receive(StreamData(20, request_goaway_wire)),
     Ok([EmitNotice(RequestGoAwayReceived(request_id, 20, b"moqt://next", 10UL))]),
@@ -421,7 +408,7 @@ test "request GOAWAY timeout zero does not reset and duplicate GOAWAY is a viola
       ),
     ]),
   )
-  let goaway = @protocol.encode_goaway_request({ uri: b"", timeout_ms: 0UL, }).unwrap()
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
   assert_eq(
     subscriber.receive(StreamData(20, goaway)),
     Ok([EmitNotice(RequestGoAwayReceived(request_id, 20, b"", 0UL))]),
@@ -435,7 +422,7 @@ test "request GOAWAY timeout zero does not reset and duplicate GOAWAY is a viola
 }
 
 ///|
-test "drain closes after rejecting a local request that has not opened" {
+test "drain waits for a pending local request after a control GOAWAY" {
   let subscriber = client_session_ready()
   let (request_id, _) = subscriber
     .subscribe_track(client_track(b"video"))
@@ -443,26 +430,24 @@ test "drain closes after rejecting a local request that has not opened" {
   assert_eq(
     subscriber.receive(StreamData(11, client_goaway_control(0UL, 0UL, b""))),
     Ok([
-      EmitNotice(
-        ControlMessageReceived(
-          GoAwayControl({ uri: b"", timeout_ms: 0UL, request_id: 0UL, }),
-        ),
-      ),
-      EmitNotice(ControlGoAwayReceived(b"", 0UL, 0UL)),
-      EmitNotice(
-        SubscribeRejected(request_id, {
-          code: 6UL,
-          retry_interval: 0UL,
-          reason: b"",
-          redirect: b"",
-        }),
-      ),
-      CloseConnection(0UL, b""),
-      EmitNotice(SessionEnded(Local(0UL, b""))),
+      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, }))),
+      EmitNotice(ControlGoAwayReceived(b"", 0UL)),
     ]),
   )
-  assert_eq(subscriber.state(), Closed)
-  assert_eq(subscriber.receive(StreamOpened(Request(request_id), 20)), Ok([]))
+  assert_eq(subscriber.state(), Draining)
+  assert_eq(
+    subscriber.receive(StreamOpened(Request(request_id), 20)),
+    Ok([
+      SendChunk(
+        20,
+        @protocol.encode_subscribe({
+          request_id: request_id.to_uint64(),
+          track: client_track(b"video"),
+          parameters: [],
+        }).unwrap(),
+      ),
+    ]),
+  )
 }
 
 ///|
@@ -548,12 +533,8 @@ test "existing object delivery continues during session drain" {
   assert_eq(
     subscriber.receive(StreamData(11, client_goaway_control(2UL, 0UL, b""))),
     Ok([
-      EmitNotice(
-        ControlMessageReceived(
-          GoAwayControl({ uri: b"", timeout_ms: 0UL, request_id: 2UL, }),
-        ),
-      ),
-      EmitNotice(ControlGoAwayReceived(b"", 0UL, 2UL)),
+      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, }))),
+      EmitNotice(ControlGoAwayReceived(b"", 0UL)),
     ]),
   )
   let header = client_subgroup_header(1UL, 9UL)

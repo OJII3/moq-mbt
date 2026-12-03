@@ -169,7 +169,7 @@ test "Object receive buffer rejects configured limit" {
 }
 
 ///|
-test "incremental Object encodes the full UInt64 payload length with Draft18 vi64" {
+test "incremental Object encodes the full UInt64 payload length with Draft22 vi64" {
   for
     (length, encoded_length) in [
       (0x4000000000000000UL, b"\xff\x40\x00\x00\x00\x00\x00\x00\x00"),

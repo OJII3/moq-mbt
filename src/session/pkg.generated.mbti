@@ -35,8 +35,6 @@ pub fn ClientSession::cancel_fetch(Self, RequestId) -> Result[Array[SessionActio
 pub fn ClientSession::cancel_request(Self, RequestId) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::close(Self, UInt64, Bytes) -> Array[SessionAction]
 pub fn ClientSession::desired_subscriptions(Self) -> Array[DesiredSubscription]
-pub fn ClientSession::fetch_joining_absolute(Self, subscription_request_id~ : UInt64, start_group~ : UInt64, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::fetch_joining_relative(Self, subscription_request_id~ : UInt64, groups_back~ : UInt64, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
 pub fn ClientSession::fetch_track(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
 pub fn ClientSession::finish_fetch(Self, RequestId) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::finish_object_stream(Self, StreamId) -> Result[Array[SessionAction], ClientSessionError]
@@ -323,7 +321,8 @@ pub(all) enum SessionNotice {
   StreamSendFinished(StreamId, SendCompletion)
   DatagramQueued(UInt64)
   DatagramLocalWriteFailed(UInt64, Int64)
-  ControlGoAwayReceived(Bytes, UInt64, UInt64)
+  ControlGoAwayReceived(Bytes, UInt64)
+  PublishStateNotifyReceived(RequestId, @protocol.PublishStateNotifyMessage)
   RequestGoAwayReceived(RequestId, StreamId, Bytes, UInt64)
   SessionEnded(ClientSessionEnd)
 }
@@ -384,7 +383,7 @@ pub fn TrackSessionError::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Version {
-  Draft18
+  Draft22
 }
 pub fn Version::equal(Self, Self) -> Bool
 pub fn Version::not_equal(Self, Self) -> Bool

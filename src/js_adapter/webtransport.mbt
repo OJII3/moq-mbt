@@ -30,7 +30,7 @@ pub(all) enum WebTransportClose {
 }
 
 ///|
-/// Browser WebTransport session for MOQT draft-18.
+/// Browser WebTransport session for MOQT draft-22.
 /// `closed` resolves once with the local or peer close and rejects on failure.
 /// Closing while `ready` is pending cancels that connection.
 pub struct WebTransportConnection {
@@ -56,7 +56,7 @@ pub fn WebTransportConnection::connect(
     let url = ffi_webtransport_url(moqt_uri)
     let raw = ffi_webtransport_new(
       url,
-      moqt_draft18_protocol,
+      moqt_protocol,
       FixedArray::from_array(certificate_hashes),
     )
     let ready_raw : @js.Any = raw["ready"]
@@ -79,7 +79,7 @@ pub fn WebTransportConnection::connect(
           )
         } else {
           let selected : String = raw["protocol"].cast()
-          if selected != moqt_draft18_protocol {
+          if selected != moqt_protocol {
             let error = WebTransportFailure::{
               name: "ProtocolError",
               message: "server selected unsupported WebTransport protocol: " +
@@ -272,7 +272,7 @@ pub fn WebTransportConnection::abort_stream_write(
 }
 
 ///|
-/// Resolves `true` when Draft 18 negotiation succeeds. If the timeout expires,
+/// Resolves `true` when Draft 22 negotiation succeeds. If the timeout expires,
 /// the pending WebTransport connection is closed and this resolves `false`.
 /// Rejections from the browser's `ready` promise are preserved.
 pub fn WebTransportConnection::wait_ready(

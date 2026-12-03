@@ -26,7 +26,7 @@ fn wait_for_datagram_final(
 
 ///|
 /// Exercise the real MsQuic send limit, local queue bound, final callback, and
-/// close path against the configured Draft 18 relay.
+/// close path against the configured Draft 22 relay.
 fn run_datagram_smoke(
   host : String,
   port : Int32,

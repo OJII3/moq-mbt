@@ -184,7 +184,7 @@ pub fn WebTransportSessionDriver::from_setup(
 ) -> Result[WebTransportSessionDriver, @protocol.CodecError] {
   match
     @session.ClientSession::new(
-      Draft18,
+      Draft22,
       setup.for_webtransport(),
       desired_subscriptions~,
     ) {

@@ -1,5 +1,5 @@
 ///|
-/// Draft 18 §1.4.1 Table 2 (including a nonminimal encoding).
+/// Draft 22 §1.4.1 Table 2 (including a nonminimal encoding).
 test "vi64 specification examples" {
   let examples : Array[(Bytes, UInt64)] = [
     (b"\x25", 37UL),

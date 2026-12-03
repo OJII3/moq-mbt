@@ -36,9 +36,13 @@ fn ClientSession::receive_peer_request(
               return Err(DuplicateRequestId)
             }
             self.peer_request_ids[request.request_id] = stream
-            self.note_peer_request_id(request.request_id)
             if !valid_fetch_group_order(request.parameters) {
-              let error = joining_fetch_error(request_error_invalid_range)
+              let error = @protocol.RequestErrorMessage::{
+                code: 0x11UL,
+                retry_interval: 0UL,
+                reason: b"",
+                redirect: b"",
+              }
               let error_bytes = match @protocol.encode_request_error(error) {
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
@@ -55,80 +59,79 @@ fn ClientSession::receive_peer_request(
               )
               continue
             }
-            match request.fetch_type {
-              StandaloneFetch(track, start, end) =>
-                if self.control_goaway_sent {
-                  let error = @protocol.RequestErrorMessage::{
-                    code: request_error_going_away,
-                    retry_interval: 0UL,
-                    reason: b"",
-                    redirect: b"",
-                  }
-                  let error_bytes = match
-                    @protocol.encode_request_error(error) {
-                    Ok(value) => value
-                    Err(codec_error) => return Err(Encoding(codec_error))
-                  }
-                  actions.push(SendFin(stream, error_bytes))
-                  actions.push(
-                    EmitNotice(
-                      FetchRejected(
-                        RequestId(request.request_id),
-                        StreamId(stream),
-                        error,
-                      ),
-                    ),
-                  )
-                } else {
-                  self.fetch_streams[stream] = request.request_id
-                  self.fetches[request.request_id] = new_client_fetch(
-                    request.request_id,
-                    track,
+            let (start, end) = fetch_range_from_location_filter(
+              fetch_location_filter(request.parameters),
+            )
+            if start.group > end.group ||
+              (
+                start.group == end.group &&
+                end.object != 0UL &&
+                start.object >= end.object
+              ) {
+              let error = @protocol.RequestErrorMessage::{
+                code: 0x11UL,
+                retry_interval: 0UL,
+                reason: b"",
+                redirect: b"",
+              }
+              let error_bytes = match @protocol.encode_request_error(error) {
+                Ok(value) => value
+                Err(codec_error) => return Err(Encoding(codec_error))
+              }
+              actions.push(SendFin(stream, error_bytes))
+              actions.push(
+                EmitNotice(
+                  FetchRejected(
+                    RequestId(request.request_id),
+                    StreamId(stream),
+                    error,
+                  ),
+                ),
+              )
+            } else if self.control_goaway_sent {
+              let error = @protocol.RequestErrorMessage::{
+                code: request_error_going_away,
+                retry_interval: 0UL,
+                reason: b"",
+                redirect: b"",
+              }
+              let error_bytes = match @protocol.encode_request_error(error) {
+                Ok(value) => value
+                Err(codec_error) => return Err(Encoding(codec_error))
+              }
+              actions.push(SendFin(stream, error_bytes))
+              actions.push(
+                EmitNotice(
+                  FetchRejected(
+                    RequestId(request.request_id),
+                    StreamId(stream),
+                    error,
+                  ),
+                ),
+              )
+            } else {
+              self.fetch_streams[stream] = request.request_id
+              self.fetches[request.request_id] = new_client_fetch(
+                request.request_id,
+                request.track,
+                start,
+                end,
+                false,
+                Some(stream),
+                request.parameters,
+              )
+              actions.push(
+                EmitNotice(
+                  FetchRequested(
+                    RequestId(request.request_id),
+                    StreamId(stream),
+                    request.track,
                     start,
                     end,
-                    false,
-                    Some(stream),
                     request.parameters,
-                  )
-                  actions.push(
-                    EmitNotice(
-                      FetchRequested(
-                        RequestId(request.request_id),
-                        StreamId(stream),
-                        track,
-                        start,
-                        end,
-                        request.parameters,
-                      ),
-                    ),
-                  )
-                }
-              RelativeJoiningFetch(joining_id, joining_start) =>
-                match
-                  self.receive_joining_fetch(
-                    stream,
-                    request.request_id,
-                    joining_id,
-                    joining_start,
-                    true,
-                    request.parameters,
-                  ) {
-                  Ok(values) => actions.append(values)
-                  Err(error) => return Err(error)
-                }
-              AbsoluteJoiningFetch(joining_id, joining_start) =>
-                match
-                  self.receive_joining_fetch(
-                    stream,
-                    request.request_id,
-                    joining_id,
-                    joining_start,
-                    false,
-                    request.parameters,
-                  ) {
-                  Ok(values) => actions.append(values)
-                  Err(error) => return Err(error)
-                }
+                  ),
+                ),
+              )
             }
           }
           (None, SubscribeNamespace(request)) =>
@@ -144,7 +147,6 @@ fn ClientSession::receive_peer_request(
               return Err(DuplicateRequestId)
             }
             self.peer_request_ids[request.request_id] = stream
-            self.note_peer_request_id(request.request_id)
             if self.control_goaway_sent {
               let error = match
                 @protocol.encode_request_error({
@@ -191,19 +193,17 @@ fn ClientSession::receive_peer_request(
               Ok(values) => actions.append(values)
               Err(error) => return Err(error)
             }
-          (Some(inbound), GoAwayRequest(goaway)) => {
+          (Some(inbound), GoAway(goaway)) => {
             actions.append(self.receive_request_goaway(stream, goaway))
             if self.state == Closed {
               return Ok(actions)
             }
             ignore(inbound)
           }
-          (None, GoAwayRequest(goaway)) if self.namespace_request_streams.get(
-              stream,
-            )
+          (None, GoAway(goaway)) if self.namespace_request_streams.get(stream)
             is Some(_) =>
             actions.append(self.receive_request_goaway(stream, goaway))
-          (None, GoAwayRequest(goaway)) if self.inbound_namespace_subscriptions.get(
+          (None, GoAway(goaway)) if self.inbound_namespace_subscriptions.get(
               stream,
             )
             is Some(_) =>
@@ -383,21 +383,42 @@ pub fn ClientSession::accept_subscription(
       None
     },
   }
-  Ok(
-    self.finish_actions(
-      [
-        SendChunk(stream, response),
-        EmitNotice(
-          SubscriptionAccepted(
-            RequestId(inbound.request_id),
-            StreamId(stream),
-            TrackAlias(request.track_alias.unwrap()),
-          ),
-        ),
-      ] +
-      self.drain_joining_fetches(inbound.request_id, stream),
+  let actions : Array[SessionAction] = [
+    SendChunk(stream, response),
+    EmitNotice(
+      SubscriptionAccepted(
+        RequestId(inbound.request_id),
+        StreamId(stream),
+        TrackAlias(request.track_alias.unwrap()),
+      ),
     ),
-  )
+  ]
+  if fill_parameter_list(inbound.parameters) is Some(fill) {
+    let filter = fill_location_filter(fill, inbound.parameters)
+    match
+      resolve_fill_range(
+        filter,
+        self.largest_published_locations.get(inbound.publisher_request_id),
+      ) {
+      Some((start, end)) => {
+        self.register_fill_fetch(
+          inbound.request_id,
+          request.track,
+          start,
+          end,
+          false,
+          fill,
+        )
+        self.published_subscriptions[stream].opened_stream_count = self.published_subscriptions[stream].opened_stream_count +
+          1UL
+        actions.push(
+          OpenStream(Unidirectional, FetchData(RequestId(inbound.request_id))),
+        )
+      }
+      None => ()
+    }
+  }
+  Ok(self.finish_actions(actions))
 }
 
 ///|
@@ -424,21 +445,14 @@ pub fn ClientSession::reject_subscription(
   }
   inbound.state = Ended
   self.note_request_local_fin(stream)
-  let joining_actions = self.fail_pending_joining_fetches(
-    inbound.request_id,
-    request_error_invalid_joining_request_id,
-  )
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)
   Ok(
-    self.finish_actions(
-      [
-        SendFin(stream, response),
-        EmitNotice(
-          SubscriptionRejected(RequestId(inbound.request_id), StreamId(stream)),
-        ),
-      ] +
-      joining_actions,
-    ),
+    self.finish_actions([
+      SendFin(stream, response),
+      EmitNotice(
+        SubscriptionRejected(RequestId(inbound.request_id), StreamId(stream)),
+      ),
+    ]),
   )
 }
 
@@ -466,9 +480,9 @@ fn ClientSession::end_inbound_subscription(
   let error_code = inbound.lifetime.cancel_error_code.unwrap()
   inbound.state = Ended
   self.inbound_buffers.remove(stream)
-  let actions = self.fail_pending_joining_fetches(
+  let actions : Array[SessionAction] = self.remove_fill_fetch(
     inbound.request_id,
-    request_error_invalid_joining_request_id,
+    error_code,
   )
   if effects.abort_send {
     actions.push(AbortSend(stream, error_code))

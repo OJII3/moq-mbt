@@ -80,10 +80,11 @@ pub fn run_fetch(
           println("FETCH_OK received")
         }
         FetchResponseAccepted(id, _, response) if id == request_id => {
+          // FETCH_OK End Location is inclusive in Draft 22.
           let response_end_object = if end_object == 0UL {
-            group_size
+            group_size - 1UL
           } else {
-            end_object
+            end_object - 1UL
           }
           guard response.end_location.group == end_group &&
             response.end_location.object == response_end_object else {

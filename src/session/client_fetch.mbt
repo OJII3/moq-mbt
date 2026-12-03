@@ -13,6 +13,7 @@ priv struct ClientFetch {
   mut start : @protocol.FetchLocation
   mut end : @protocol.FetchLocation
   locally_initiated : Bool
+  mut fill : Bool
   mut stream : Int64?
   mut response_buffer : Bytes
   mut state : ClientFetchState
@@ -25,10 +26,6 @@ priv struct ClientFetch {
   mut terminal_notified : Bool
   mut pending_update_id : UInt64?
   mut pending_update_parameters : Array[@protocol.MessageParameter]
-  mut joining_start : UInt64?
-  mut joining_relative : Bool
-  mut pending_deadline : UInt64?
-  mut outgoing_fetch_type : @protocol.FetchType?
 }
 
 ///|
@@ -40,12 +37,214 @@ priv enum FetchDataDisposition {
 }
 
 ///|
+fn new_client_fetch(
+  request_id : UInt64,
+  track : @protocol.TrackName,
+  start : @protocol.FetchLocation,
+  end : @protocol.FetchLocation,
+  locally_initiated : Bool,
+  stream : Int64?,
+  parameters : Array[@protocol.MessageParameter],
+) -> ClientFetch {
+  {
+    request_id,
+    track,
+    start,
+    end,
+    locally_initiated,
+    fill: false,
+    stream,
+    response_buffer: b"",
+    state: FetchPending,
+    lifetime: @lifecycle.RequestLifetime::new(),
+    parameters,
+    end_location: None,
+    end_of_track: false,
+    data_stream: None,
+    data_finished: false,
+    terminal_notified: false,
+    pending_update_id: None,
+    pending_update_parameters: [],
+  }
+}
+
+///|
+fn ClientSession::terminate_fetch(
+  self : ClientSession,
+  fetch : ClientFetch,
+  actions : Array[SessionAction],
+  notification : SessionAction?,
+  data_disposition : FetchDataDisposition,
+) -> Array[SessionAction] {
+  fetch.state = FetchTerminal
+  let should_notify = !fetch.terminal_notified
+  fetch.terminal_notified = true
+  match fetch.data_stream {
+    Some(stream) =>
+      match data_disposition {
+        KeepFetchData => ()
+        StopFetchData(code) => {
+          actions.push(StopReceiving(stream, code))
+          self.clear_fetch_data_stream(fetch, stream, true)
+        }
+        AbortFetchData(code) => {
+          actions.push(AbortSend(stream, code))
+          self.clear_fetch_data_stream(fetch, stream, false)
+        }
+        RemoveFetchData => self.clear_fetch_data_stream(fetch, stream, false)
+      }
+    None => ()
+  }
+  if !fetch.lifetime.cancelled {
+    match fetch.stream {
+      Some(stream) if !fetch.lifetime.local_send_closed =>
+        actions.append(self.request_local_fin_actions(stream))
+      _ => ()
+    }
+  }
+  match notification {
+    Some(action) if should_notify => actions.push(action)
+    Some(_) | None => ()
+  }
+  actions
+}
+
+///|
+fn location_filter_from_fetch_range(
+  start : @protocol.FetchLocation,
+  end : @protocol.FetchLocation,
+) -> Result[@protocol.LocationFilter, ClientSessionError] {
+  if end.group < start.group ||
+    (
+      end.group == start.group &&
+      end.object != 0UL &&
+      start.object >= end.object
+    ) {
+    return Err(InvalidFetchRange)
+  }
+  if end.object == 0UL {
+    if end.group == start.group {
+      Ok(
+        AbsoluteRange(
+          start.group,
+          start.object,
+          end.group,
+          0xffffffffffffffffUL,
+        ),
+      )
+    } else {
+      Ok(AbsoluteGroupRange(start.group, start.object, end.group))
+    }
+  } else {
+    Ok(AbsoluteRange(start.group, start.object, end.group, end.object - 1UL))
+  }
+}
+
+///|
+fn fetch_location(group : UInt64, object : UInt64) -> @protocol.FetchLocation {
+  { group, object, }
+}
+
+///|
+/// Convert an inclusive FETCH_OK End Location to the d18-style [start, end)
+/// representation this session keeps internally.
+fn exclusive_end_from_inclusive(
+  location : @protocol.FetchLocation,
+) -> @protocol.FetchLocation {
+  if location.object == 0xffffffffffffffffUL {
+    if location.group == 0xffffffffffffffffUL {
+      fetch_location(0xffffffffffffffffUL, 0UL)
+    } else {
+      fetch_location(location.group + 1UL, 0UL)
+    }
+  } else {
+    fetch_location(location.group, location.object + 1UL)
+  }
+}
+
+///|
+fn fetch_range_from_location_filter(
+  filter : @protocol.LocationFilter,
+) -> (@protocol.FetchLocation, @protocol.FetchLocation) {
+  let open_end = fetch_location(0xffffffffffffffffUL, 0UL)
+  match filter {
+    Unfiltered => (fetch_location(0UL, 0UL), open_end)
+    RelativeStart(_) => (fetch_location(0UL, 0UL), open_end)
+    NextObject => (fetch_location(0UL, 0UL), open_end)
+    AbsoluteStart(group, object) => (fetch_location(group, object), open_end)
+    AbsoluteGroupRange(group, object, end_group) =>
+      (fetch_location(group, object), fetch_location(end_group, 0UL))
+    AbsoluteRange(group, object, end_group, end_object) =>
+      (
+        fetch_location(group, object),
+        if end_object == 0xffffffffffffffffUL {
+          if end_group == 0xffffffffffffffffUL {
+            open_end
+          } else {
+            fetch_location(end_group + 1UL, 0UL)
+          }
+        } else {
+          fetch_location(end_group, end_object + 1UL)
+        },
+      )
+  }
+}
+
+///|
+fn fetch_location_filter(
+  parameters : Array[@protocol.MessageParameter],
+) -> @protocol.LocationFilter {
+  for parameter in parameters {
+    if parameter.kind == 0x21 {
+      match parameter.value {
+        LocationFilter(filter) => return filter
+        _ => ()
+      }
+    }
+  }
+  Unfiltered
+}
+
+///|
+fn with_fetch_range(
+  parameters : Array[@protocol.MessageParameter],
+  filter : @protocol.LocationFilter,
+) -> Array[@protocol.MessageParameter] {
+  let result : Array[@protocol.MessageParameter] = []
+  let mut inserted = false
+  for parameter in parameters {
+    if parameter.kind == 0x21 {
+      if !inserted {
+        result.push({ kind: 0x21, value: LocationFilter(filter), })
+        inserted = true
+      }
+    } else if parameter.kind > 0x21 && !inserted {
+      result.push({ kind: 0x21, value: LocationFilter(filter), })
+      inserted = true
+      result.push(parameter)
+    } else {
+      result.push(parameter)
+    }
+  }
+  if !inserted {
+    result.push({ kind: 0x21, value: LocationFilter(filter), })
+  }
+  result
+}
+
+///|
 fn ClientSession::clear_fetch_data_stream(
   self : ClientSession,
   fetch : ClientFetch,
   stream : Int64,
   discard_inbound : Bool,
 ) -> Unit {
+  if fetch.fill && fetch.locally_initiated && fetch.data_stream == Some(stream) {
+    match self.requests.get(fetch.request_id) {
+      Some(request) => request.object_drain.note_stream_closed()
+      None => ()
+    }
+  }
   self.inbound_fetch_streams.remove(stream)
   self.inbound_fetch_request_ids.remove(fetch.request_id)
   self.outgoing_fetch_streams.remove(stream)
@@ -101,10 +300,15 @@ pub fn ClientSession::fetch_track(
   if !valid_fetch_group_order(parameters) {
     return Err(InvalidFetchRange)
   }
+  let filter = match location_filter_from_fetch_range(start, end) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let parameters = with_fetch_range(parameters, filter)
   match
     @protocol.encode_fetch({
       request_id: @lifecycle.peek_request_id(self.next_request_id),
-      fetch_type: StandaloneFetch(track, start, end),
+      track,
       parameters,
     }) {
     Ok(_) => ()
@@ -119,9 +323,6 @@ pub fn ClientSession::fetch_track(
     true,
     None,
     parameters,
-  )
-  self.fetches.get(request_id).unwrap().outgoing_fetch_type = Some(
-    StandaloneFetch(track, start, end),
   )
   Ok(
     (
@@ -146,7 +347,7 @@ pub fn ClientSession::accept_fetch(
       value
     _ => return Err(UnknownRequest)
   }
-  let effective_end = response.end_location
+  let effective_end = exclusive_end_from_inclusive(response.end_location)
   if effective_end.group < fetch.start.group ||
     (
       effective_end.group == fetch.start.group &&
@@ -414,6 +615,12 @@ fn ClientSession::start_inbound_fetch_data(
     return Err(DuplicateRequestId)
   }
   fetch.data_stream = Some(stream)
+  if fetch.fill && fetch.locally_initiated {
+    match self.requests.get(request_id) {
+      Some(request) => request.object_drain.note_stream_open()
+      None => ()
+    }
+  }
   let decoder = @protocol.FetchDataDecoder::new(
     ClientSession::fetch_group_order(fetch.parameters),
   )
@@ -643,7 +850,7 @@ fn ClientSession::receive_fetch_response(
       fetch.response_buffer = b""
       let actions : Array[SessionAction] = match message {
         FetchOk(response) if fetch.state == FetchPending => {
-          let end_location = response.end_location
+          let end_location = exclusive_end_from_inclusive(response.end_location)
           if end_location.group < fetch.start.group ||
             (
               end_location.group == fetch.start.group &&
@@ -690,7 +897,6 @@ fn ClientSession::receive_fetch_response(
             return Err(DuplicateRequestId)
           }
           self.peer_request_ids[update.request_id] = stream
-          self.note_peer_request_id(update.request_id)
           if fetch.pending_update_id is Some(_) {
             return Err(UnexpectedMessage)
           }
@@ -758,7 +964,7 @@ fn ClientSession::receive_fetch_response(
             ),
           ]
         }
-        GoAwayRequest(goaway) => self.receive_request_goaway(stream, goaway)
+        GoAway(goaway) => self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)
       }
       if trailing.is_empty() {
@@ -876,4 +1082,175 @@ fn valid_fetch_group_order(
     }
   }
   true
+}
+
+///|
+/// The nested parameter list carried by FILL_PARAMETERS, if present.
+fn fill_parameter_list(
+  parameters : Array[@protocol.MessageParameter],
+) -> Array[@protocol.MessageParameter]? {
+  for parameter in parameters {
+    if parameter.kind == 0x23 {
+      match parameter.value {
+        FillParameters(inner) => return Some(inner)
+        _ => ()
+      }
+    }
+  }
+  None
+}
+
+///|
+/// The fill range filter: the LOCATION_FILTER inside FILL_PARAMETERS when
+/// present, then the subscription's own LOCATION_FILTER.
+fn fill_location_filter(
+  fill : Array[@protocol.MessageParameter],
+  subscription : Array[@protocol.MessageParameter],
+) -> @protocol.LocationFilter {
+  for parameter in fill {
+    if parameter.kind == 0x21 {
+      match parameter.value {
+        LocationFilter(filter) => return filter
+        _ => ()
+      }
+    }
+  }
+  fetch_location_filter(subscription)
+}
+
+///|
+/// Resolve a fill filter to the d18-style [start, end) range its fetch stream
+/// carries. None when nothing has been published or the range is empty.
+fn resolve_fill_range(
+  filter : @protocol.LocationFilter,
+  largest : (UInt64, UInt64)?,
+) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
+  guard largest is Some(largest) else { return None }
+  let (largest_group, largest_object) = largest
+  let largest_location = fetch_location(largest_group, largest_object)
+  let (start, inclusive_end) = match filter {
+    Unfiltered => (fetch_location(0UL, 0UL), largest_location)
+    RelativeStart(groups_back) => {
+      let next = largest_group + 1UL
+      let group = if groups_back >= next { 0UL } else { next - groups_back }
+      (fetch_location(group, 0UL), largest_location)
+    }
+    NextObject => {
+      let start = if largest_object < 0xffffffffffffffffUL {
+        fetch_location(largest_group, largest_object + 1UL)
+      } else if largest_group < 0xffffffffffffffffUL {
+        fetch_location(largest_group + 1UL, 0UL)
+      } else {
+        return None
+      }
+      (start, largest_location)
+    }
+    AbsoluteStart(group, object) =>
+      (fetch_location(group, object), largest_location)
+    AbsoluteGroupRange(group, object, end_group) =>
+      (
+        fetch_location(group, object),
+        fetch_location(end_group, 0xffffffffffffffffUL),
+      )
+    AbsoluteRange(group, object, end_group, end_object) =>
+      (fetch_location(group, object), fetch_location(end_group, end_object))
+  }
+  let end = if inclusive_end.object == 0xffffffffffffffffUL {
+    if inclusive_end.group == 0xffffffffffffffffUL {
+      fetch_location(0xffffffffffffffffUL, 0UL)
+    } else {
+      fetch_location(inclusive_end.group + 1UL, 0UL)
+    }
+  } else {
+    fetch_location(inclusive_end.group, inclusive_end.object + 1UL)
+  }
+  if start.group > end.group ||
+    (
+      start.group == end.group &&
+      end.object != 0UL &&
+      start.object >= end.object
+    ) {
+    return None
+  }
+  Some((start, end))
+}
+
+///|
+/// Create the fetch state for a fill fetch stream. Fill streams have no
+/// request stream and no FETCH_OK, so they start accepted.
+fn ClientSession::register_fill_fetch(
+  self : ClientSession,
+  request_id : UInt64,
+  track : @protocol.TrackName,
+  start : @protocol.FetchLocation,
+  end : @protocol.FetchLocation,
+  locally_initiated : Bool,
+  parameters : Array[@protocol.MessageParameter],
+) -> Unit {
+  let fetch = new_client_fetch(
+    request_id,
+    track,
+    start,
+    end,
+    locally_initiated,
+    None,
+    parameters,
+  )
+  fetch.state = FetchAccepted
+  fetch.fill = true
+  self.fetches[request_id] = fetch
+}
+
+///|
+/// Update a local fill fetch's range once SUBSCRIBE_OK reports Largest Object.
+fn ClientSession::update_local_fill_range(
+  self : ClientSession,
+  request_id : UInt64,
+  track : @protocol.TrackName,
+  subscription_parameters : Array[@protocol.MessageParameter],
+) -> Bool {
+  let fill = match self.fetches.get(request_id) {
+    Some(value) if value.locally_initiated &&
+      value.track == track &&
+      value.state == FetchAccepted &&
+      value.data_stream is None => value
+    _ => return false
+  }
+  let filter = fill_location_filter(fill.parameters, subscription_parameters)
+  let largest = subscription_largest_location(subscription_parameters)
+  match resolve_fill_range(filter, largest) {
+    Some((start, end)) => {
+      fill.start = start
+      fill.end = end
+      true
+    }
+    None => false
+  }
+}
+
+///|
+/// Drop the fill fetch state associated with a subscription request.
+fn ClientSession::remove_fill_fetch(
+  self : ClientSession,
+  request_id : UInt64,
+  error_code : UInt64,
+) -> Array[SessionAction] {
+  let fetch = match self.fetches.get(request_id) {
+    Some(value) if value.fill => value
+    _ => return []
+  }
+  let actions : Array[SessionAction] = []
+  match fetch.data_stream {
+    Some(stream) => {
+      if fetch.locally_initiated {
+        actions.push(StopReceiving(stream, error_code))
+      } else {
+        actions.push(AbortSend(stream, error_code))
+      }
+      self.clear_fetch_data_stream(fetch, stream, fetch.locally_initiated)
+    }
+    None => ()
+  }
+  self.fetches.remove(request_id)
+  actions
 }

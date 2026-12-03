@@ -41,7 +41,7 @@ port=${MOQ_INTEROP_PORT:-4443}
 interop_relay_start "$task_tmp/cert.pem" "$task_tmp/key.pem" "$port" \
   "$task_tmp/relay.log"
 
-echo "Checking Draft 18 interoperability with the pinned aiomoqt relay"
+echo "Checking Draft 22 interoperability with the pinned aiomoqt relay"
 
 # An untrusted self-signed certificate must fail with validation enabled.
 if moon run --release --target native src/cmd/setup_probe -- \

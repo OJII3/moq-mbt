@@ -52,21 +52,12 @@ pub(all) struct FetchLocation {
 }
 
 ///|
-/// End Location stores the wire value: Object is exclusive (last Object + 1),
-/// and zero requests the entire Group.
-#derive(Debug, Eq)
-pub(all) enum FetchType {
-  StandaloneFetch(TrackName, FetchLocation, FetchLocation)
-  RelativeJoiningFetch(UInt64, UInt64)
-  AbsoluteJoiningFetch(UInt64, UInt64)
-}
-
-///|
-/// A FETCH request for Objects in a track.
+/// A FETCH request for Objects in a track. Draft 22 carries the range in a
+/// LOCATION_FILTER parameter rather than in dedicated fields.
 #derive(Debug, Eq)
 pub(all) struct FetchMessage {
   request_id : UInt64
-  fetch_type : FetchType
+  track : TrackName
   parameters : Array[MessageParameter]
 }
 
@@ -81,18 +72,9 @@ pub(all) struct FetchOkMessage {
 }
 
 ///|
-/// A GOAWAY sent on the control stream, including the URI and timeout.
+/// A GOAWAY sent on the control stream or on a request stream.
 #derive(Debug, Eq)
-pub(all) struct GoAwayControlMessage {
-  uri : Bytes
-  timeout_ms : UInt64
-  request_id : UInt64
-}
-
-///|
-/// A GOAWAY sent on a request stream, where the Request ID is implied.
-#derive(Debug, Eq)
-pub(all) struct GoAwayRequestMessage {
+pub(all) struct GoAwayMessage {
   uri : Bytes
   timeout_ms : UInt64
 }
@@ -107,8 +89,6 @@ pub(all) enum RequestOkContext {
   TrackStatus
   Namespace
 }
-
-///|
 
 ///|
 /// Where a control message was read from, and which request a response answers.
@@ -127,6 +107,7 @@ pub(all) enum ControlStreamContext {
 }
 
 ///|
+/// The parameter set permitted in a message.
 priv enum ParameterScope {
   Subscribe
   Publish
@@ -136,6 +117,9 @@ priv enum ParameterScope {
   FetchUpdate
   FetchOk
   NamespaceRequest
+  SubscribeTracks
+  PublishStateNotify
+  FillParameters
   RequestOk(RequestOkContext)
 }
 
@@ -168,6 +152,21 @@ pub(all) struct NamespaceRequestMessage {
 }
 
 ///|
+/// A PUBLISH_STATE_NOTIFY notification carrying the parameters that changed.
+#derive(Debug, Eq)
+pub(all) struct PublishStateNotifyMessage {
+  parameters : Array[MessageParameter]
+}
+
+///|
+/// A PUBLISH_SKIPPED notification for a track under a SUBSCRIBE_TRACKS prefix.
+#derive(Debug, Eq)
+pub(all) struct PublishSkippedMessage {
+  track_namespace_suffix : TrackNamespace
+  track_name : Bytes
+}
+
+///|
 /// A NAMESPACE or NAMESPACE_DONE notification for a namespace suffix.
 #derive(Debug, Eq)
 pub(all) struct NamespaceSuffixMessage {
@@ -185,14 +184,16 @@ pub(all) enum ControlMessage {
   RequestUpdate(RequestUpdateMessage)
   Fetch(FetchMessage)
   FetchOk(FetchOkMessage)
-  GoAwayControl(GoAwayControlMessage)
-  GoAwayRequest(GoAwayRequestMessage)
+  GoAway(GoAwayMessage)
   RequestError(RequestErrorMessage)
   PublishDone(PublishDoneMessage)
   PublishNamespace(NamespaceRequestMessage)
   SubscribeNamespace(NamespaceRequestMessage)
+  SubscribeTracks(NamespaceRequestMessage)
   Namespace(NamespaceSuffixMessage)
   NamespaceDone(NamespaceSuffixMessage)
+  PublishSkipped(PublishSkippedMessage)
+  PublishStateNotify(PublishStateNotifyMessage)
 }
 
 ///|
@@ -220,8 +221,23 @@ fn parameter_allowed(kind : UInt64, context : ParameterScope) -> Bool {
       kind == 0x20 ||
       kind == 0x21 ||
       kind == 0x22 ||
-      kind == 0x32
-    Publish => kind == 0x03 || kind == 0x08 || kind == 0x09 || kind == 0x10
+      kind == 0x23 ||
+      kind == 0x25 ||
+      kind == 0x26 ||
+      kind == 0x27 ||
+      kind == 0x28 ||
+      kind == 0x32 ||
+      kind == 0x35
+    Publish =>
+      kind == 0x02 ||
+      kind == 0x03 ||
+      kind == 0x06 ||
+      kind == 0x08 ||
+      kind == 0x09 ||
+      kind == 0x10 ||
+      kind == 0x20 ||
+      kind == 0x21 ||
+      kind == 0x22
     SubscribeOk => kind == 0x08 || kind == 0x09
     RequestUpdate =>
       kind == 0x02 ||
@@ -230,27 +246,62 @@ fn parameter_allowed(kind : UInt64, context : ParameterScope) -> Bool {
       kind == 0x10 ||
       kind == 0x20 ||
       kind == 0x21 ||
+      kind == 0x23 ||
+      kind == 0x25 ||
+      kind == 0x26 ||
+      kind == 0x27 ||
+      kind == 0x28 ||
+      kind == 0x29 ||
       kind == 0x32 ||
       kind == 0x34
-    Fetch => kind == 0x03 || kind == 0x0a || kind == 0x20 || kind == 0x22
+    Fetch =>
+      kind == 0x03 ||
+      kind == 0x0a ||
+      kind == 0x20 ||
+      kind == 0x21 ||
+      kind == 0x22 ||
+      kind == 0x25 ||
+      kind == 0x26 ||
+      kind == 0x27 ||
+      kind == 0x28 ||
+      kind == 0x35
     FetchUpdate => kind == 0x03 || kind == 0x20
     FetchOk => false
     NamespaceRequest => kind == 0x03
+    SubscribeTracks =>
+      kind == 0x02 ||
+      kind == 0x03 ||
+      kind == 0x04 ||
+      kind == 0x06 ||
+      kind == 0x10 ||
+      kind == 0x20 ||
+      kind == 0x21 ||
+      kind == 0x22 ||
+      kind == 0x23 ||
+      kind == 0x25 ||
+      kind == 0x26 ||
+      kind == 0x27 ||
+      kind == 0x28 ||
+      kind == 0x29 ||
+      kind == 0x32 ||
+      kind == 0x35
+    PublishStateNotify => kind == 0x09 || kind == 0x10 || kind == 0x21
+    FillParameters =>
+      kind == 0x0a ||
+      kind == 0x20 ||
+      kind == 0x21 ||
+      kind == 0x22 ||
+      kind == 0x25 ||
+      kind == 0x26 ||
+      kind == 0x27 ||
+      kind == 0x28
     RequestOk(context) =>
       match context {
-        Publish =>
-          kind == 0x02 ||
-          kind == 0x06 ||
-          kind == 0x08 ||
-          kind == 0x10 ||
-          kind == 0x20 ||
-          kind == 0x21 ||
-          kind == 0x22 ||
-          kind == 0x32
+        Publish => kind == 0x08
         RequestUpdate => kind == 0x08 || kind == 0x09
         FetchUpdate => false
         TrackStatus => kind == 0x09
-        Namespace => false
+        Namespace => kind == 0x08
       }
   }
 }
@@ -307,12 +358,6 @@ pub extend FetchLocation with Debug::{to_repr}
 pub extend FetchLocation with Eq::{equal, not_equal}
 
 ///|
-pub extend FetchType with Debug::{to_repr}
-
-///|
-pub extend FetchType with Eq::{equal, not_equal}
-
-///|
 pub extend FetchMessage with Debug::{to_repr}
 
 ///|
@@ -325,16 +370,10 @@ pub extend FetchOkMessage with Debug::{to_repr}
 pub extend FetchOkMessage with Eq::{equal, not_equal}
 
 ///|
-pub extend GoAwayControlMessage with Debug::{to_repr}
+pub extend GoAwayMessage with Debug::{to_repr}
 
 ///|
-pub extend GoAwayControlMessage with Eq::{equal, not_equal}
-
-///|
-pub extend GoAwayRequestMessage with Debug::{to_repr}
-
-///|
-pub extend GoAwayRequestMessage with Eq::{equal, not_equal}
+pub extend GoAwayMessage with Eq::{equal, not_equal}
 
 ///|
 pub extend RequestOkContext with Debug::{to_repr}
@@ -365,6 +404,18 @@ pub extend NamespaceRequestMessage with Debug::{to_repr}
 
 ///|
 pub extend NamespaceRequestMessage with Eq::{equal, not_equal}
+
+///|
+pub extend PublishStateNotifyMessage with Debug::{to_repr}
+
+///|
+pub extend PublishStateNotifyMessage with Eq::{equal, not_equal}
+
+///|
+pub extend PublishSkippedMessage with Debug::{to_repr}
+
+///|
+pub extend PublishSkippedMessage with Eq::{equal, not_equal}
 
 ///|
 pub extend NamespaceSuffixMessage with Debug::{to_repr}

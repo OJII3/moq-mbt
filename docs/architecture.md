@@ -2,13 +2,13 @@
 
 ## 対象
 
-MoQ Transport Draft 18 を実装する。プロトコルのバージョンはトランスポートでの交渉結果からセッション作成時に明示し、セッション中は固定する。受信データからバージョンを推測しない。
+MoQ Transport Draft 22 を実装する。プロトコルのバージョンはトランスポートでの交渉結果からセッション作成時に明示し、セッション中は固定する。受信データからバージョンを推測しない。
 
 ## パッケージの役割
 
 | パッケージ | 責務 |
 | --- | --- |
-| `protocol` | Draft 18 のメッセージ、wire format、エンコードとデコード |
+| `protocol` | Draft 22 のメッセージ、wire format、エンコードとデコード |
 | `session` | MoQ セッションの状態、制御メッセージ、受信イベントと送信アクション |
 | `driver` | 送信アクションをトランスポートへ流す portable な pump と queue 管理 |
 | `transport` | セッションと QUIC / WebTransport の接続、ストリームと接続のライフサイクル処理 |
@@ -70,10 +70,10 @@ local PUBLISH、local SUBSCRIBE、peer SUBSCRIBE は同じ `RequestLifetime` で
 
 request stream の ID 索引は session の存続中 tombstone として保持する。終了後に遅れて届いた event を新しい peer request として誤配送しないため、解放は session が破棄される時とする。Object stream tombstone はその stream の FIN または RESET で解放する。通常の SUBSCRIBE Alias は、`PUBLISH_DONE` の stream 数と観測済み stream 数が一致し、active Object stream がなくなった時に解放する。cancel で `PUBLISH_DONE` を待てなくなった Alias は session 終了まで保持し、遅れて到着する Object stream を同じ request に結び付けて破棄できるようにする。
 
-## Draft 18 のスコープと制約
+## Draft 22 のスコープと制約
 
 購読フィルターは stream と Datagram の Object 送信に共通して適用する。相対フィルターの開始位置は初回要求の受理時とフィルターを明示した更新時に確定し、他のパラメーターだけの更新では維持する。`NEW_GROUP_REQUEST` の送信には、相手の `SUBSCRIBE_OK` に `DYNAMIC_GROUPS=1` が必要となる。
 
-Draft 18 では `MAX_REQUEST_ID` / `REQUESTS_BLOCKED` と独立したキャンセルメッセージが削除されている。購読更新には `REQUEST_UPDATE`、キャンセルには開いているストリーム方向への `STOP_SENDING` / reset を使う。仕様の [§3.3.2](https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html#section-3.3.2)、[§10.9](https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html#section-10.9)、[Appendix A.2](https://www.ietf.org/archive/id/draft-ietf-moq-transport-18.html#appendix-A.2) を参照する。
+Draft 22 は `LOCATION_FILTER` に明示的な filter type を持ち、`FETCH` の範囲もこのパラメーターで運ぶ。Joining FETCH は削除され、過去の範囲は `FILL_PARAMETERS` を付けた購読が開く fill fetch stream で取得する。`GOAWAY` からは Request ID が削除され、新しい要求を開始しない境界としてだけ扱う。購読更新には `REQUEST_UPDATE`、キャンセルには開いているストリーム方向への `STOP_SENDING` / reset を使う。仕様の [§3.3](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-3.3)、[§3.4](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-3.4)、[§9.20.9](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-9.20.9) を参照する。
 
 E2E 経路は Browser WebTransport ↔ aiomoqt relay ↔ Native raw QUIC である。Native WebTransport は未対応。Origin allowlist と拒否は [#104](https://github.com/OJII3/moq-mbt/issues/104) で扱う。

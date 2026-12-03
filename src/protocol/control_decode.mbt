@@ -1,5 +1,5 @@
 ///|
-/// Decode one complete Draft 18 control message. Bytes after the returned
+/// Decode one complete control message. Bytes after the returned
 /// consumed count belong to the next control message on the same stream.
 ///
 /// This entry point assumes `AnyStream`. Use `decode_control_with_context`
@@ -157,65 +157,10 @@ pub fn decode_control_with_context(
       guard read_varint_at(input, start, end) is Some((request_id, offset)) else {
         return invalid
       }
-      guard read_varint_at(input, offset, end) is Some((fetch_kind, offset)) else {
+      guard read_track_at(input, offset, end) is Some((track, offset)) else {
         return invalid
       }
-      let fetch_type = match fetch_kind {
-        1 => {
-          guard read_track_at(input, offset, end) is Some((track, offset)) else {
-            return invalid
-          }
-          guard read_varint_at(input, offset, end)
-            is Some((start_group, offset)) else {
-            return invalid
-          }
-          guard read_varint_at(input, offset, end)
-            is Some((start_object, offset)) else {
-            return invalid
-          }
-          guard read_varint_at(input, offset, end) is Some((end_group, offset)) else {
-            return invalid
-          }
-          guard read_varint_at(input, offset, end) is Some((end_object, offset)) else {
-            return invalid
-          }
-          if start_group > end_group ||
-            (
-              start_group == end_group &&
-              end_object != 0UL &&
-              start_object >= end_object
-            ) {
-            return invalid
-          }
-          (
-            StandaloneFetch(
-              track,
-              { group: start_group, object: start_object, },
-              { group: end_group, object: end_object, },
-            ),
-            offset,
-          )
-        }
-        2 | 3 => {
-          guard read_varint_at(input, offset, end)
-            is Some((joining_request_id, offset)) else {
-            return invalid
-          }
-          guard read_varint_at(input, offset, end)
-            is Some((joining_start, offset)) else {
-            return invalid
-          }
-          let value = if fetch_kind == 2 {
-            RelativeJoiningFetch(joining_request_id, joining_start)
-          } else {
-            AbsoluteJoiningFetch(joining_request_id, joining_start)
-          }
-          (value, offset)
-        }
-        _ => return invalid
-      }
-      guard read_parameters_at(input, fetch_type.1, end)
-        is Some((parameters, offset)) else {
+      guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
         return invalid
       }
       match validate_parameters_scope(parameters, Fetch) {
@@ -225,10 +170,7 @@ pub fn decode_control_with_context(
       if offset != end {
         return invalid
       }
-      Complete(
-        Fetch({ request_id, fetch_type: fetch_type.0, parameters, }),
-        end,
-      )
+      Complete(Fetch({ request_id, track, parameters, }), end)
     }
     0x18 => {
       match context {
@@ -277,36 +219,10 @@ pub fn decode_control_with_context(
       guard read_varint_at(input, offset, end) is Some((timeout_ms, offset)) else {
         return invalid
       }
-      match context {
-        ControlStream => {
-          guard read_varint_at(input, offset, end) is Some((request_id, offset)) else {
-            return invalid
-          }
-          if offset != end {
-            return invalid
-          }
-          Complete(GoAwayControl({ uri, timeout_ms, request_id, }), end)
-        }
-        RequestStream | RequestStreamFor(_) | FetchRequestStream => {
-          if offset != end {
-            return invalid
-          }
-          Complete(GoAwayRequest({ uri, timeout_ms, }), end)
-        }
-        AnyStream =>
-          if offset == end {
-            Complete(GoAwayRequest({ uri, timeout_ms, }), end)
-          } else {
-            guard read_varint_at(input, offset, end)
-              is Some((request_id, offset)) else {
-              return invalid
-            }
-            if offset != end {
-              return invalid
-            }
-            Complete(GoAwayControl({ uri, timeout_ms, request_id, }), end)
-          }
+      if offset != end {
+        return invalid
       }
+      Complete(GoAway({ uri, timeout_ms, }), end)
     }
     5 => {
       if context == ControlStream {
@@ -319,6 +235,9 @@ pub fn decode_control_with_context(
         return invalid
       }
       guard read_reason_at(input, offset, end) is Some((reason, offset)) else {
+        return invalid
+      }
+      if code != 0x34 && offset != end {
         return invalid
       }
       Complete(
@@ -346,7 +265,7 @@ pub fn decode_control_with_context(
       }
       Complete(PublishDone({ code, stream_count, reason, }), end)
     }
-    6 | 0x50 => {
+    6 | 0x50 | 0x51 => {
       if context == ControlStream {
         return invalid
       }
@@ -360,7 +279,12 @@ pub fn decode_control_with_context(
       guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
         return invalid
       }
-      match validate_parameters_scope(parameters, NamespaceRequest) {
+      let scope = if kind == 0x51 {
+        ParameterScope::SubscribeTracks
+      } else {
+        NamespaceRequest
+      }
+      match validate_parameters_scope(parameters, scope) {
         Ok(_) => ()
         Err(_) => return invalid
       }
@@ -374,8 +298,10 @@ pub fn decode_control_with_context(
       }
       if kind == 6 {
         Complete(PublishNamespace(message), end)
-      } else {
+      } else if kind == 0x50 {
         Complete(SubscribeNamespace(message), end)
+      } else {
+        Complete(SubscribeTracks(message), end)
       }
     }
     8 | 0xe => {
@@ -394,6 +320,38 @@ pub fn decode_control_with_context(
       } else {
         Complete(NamespaceDone({ track_namespace, }), end)
       }
+    }
+    0xf => {
+      if context == ControlStream {
+        return invalid
+      }
+      guard read_track_namespace_at(input, start, end)
+        is Some((track_namespace_suffix, offset)) else {
+        return invalid
+      }
+      guard read_bytes_at(input, offset, end) is Some((track_name, offset)) else {
+        return invalid
+      }
+      if offset != end {
+        return invalid
+      }
+      Complete(PublishSkipped({ track_namespace_suffix, track_name, }), end)
+    }
+    0x22 => {
+      if context == ControlStream {
+        return invalid
+      }
+      guard read_parameters_at(input, start, end) is Some((parameters, offset)) else {
+        return invalid
+      }
+      match validate_parameters_scope(parameters, PublishStateNotify) {
+        Ok(_) => ()
+        Err(_) => return invalid
+      }
+      if offset != end {
+        return invalid
+      }
+      Complete(PublishStateNotify({ parameters, }), end)
     }
     _ => Invalid(UnsupportedControlMessage(kind))
   }

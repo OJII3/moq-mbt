@@ -23,7 +23,7 @@ fingerprint=$(openssl x509 -in "$task_tmp/cert.pem" -outform DER \
   | openssl dgst -sha256 -binary | openssl base64 -A)
 printf 'WebTransport certificate SHA-256 (base64): %s\n' "$fingerprint"
 printf '\nWebTransport URL: https://127.0.0.1:%s/\n' "$port"
-printf 'WebTransport protocol offer: moqt-18\n'
+printf 'WebTransport protocol offer: moqt-22\n'
 
 interop_relay_start "$task_tmp/cert.pem" "$task_tmp/key.pem" "$port" \
   "$task_tmp/relay.log"

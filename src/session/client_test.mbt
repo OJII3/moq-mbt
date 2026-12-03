@@ -3,7 +3,7 @@ fn client_session_ready(
   max_object_buffer_bytes~ : UInt64 = 16UL * 1024UL * 1024UL,
 ) -> @session.ClientSession raise {
   let client = @session.ClientSession::new(
-    Draft18,
+    Draft22,
     { options: [], },
     max_object_buffer_bytes~,
   ).unwrap()
@@ -435,19 +435,15 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
 
 ///|
 test "ClientSession preserves SETUP trailing control bytes" {
-  let client = @session.ClientSession::new(Draft18, { options: [], }).unwrap()
+  let client = @session.ClientSession::new(Draft22, { options: [], }).unwrap()
   assert_eq(client.receive(InboundStreamStarted(11, Unidirectional)), Ok([]))
   assert_eq(client.receive(StreamData(11, b"\xaf\x00")), Ok([]))
   assert_eq(
-    client.receive(StreamData(11, b"\x00\x00" + b"\x10\x00\x03\x00\x00\x00")),
+    client.receive(StreamData(11, b"\x00\x00" + b"\x10\x00\x02\x00\x00")),
     Ok([
       EmitNotice(HandshakeComplete({ options: [], })),
-      EmitNotice(
-        ControlMessageReceived(
-          GoAwayControl({ uri: b"", timeout_ms: 0, request_id: 0, }),
-        ),
-      ),
-      EmitNotice(ControlGoAwayReceived(b"", 0UL, 0UL)),
+      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0, }))),
+      EmitNotice(ControlGoAwayReceived(b"", 0UL)),
       CloseConnection(0UL, b""),
       EmitNotice(SessionEnded(Local(0UL, b""))),
     ]),

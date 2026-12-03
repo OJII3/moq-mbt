@@ -25,7 +25,7 @@ fn pow128(n : Int32) -> UInt64 {
 }
 
 ///|
-/// Number of bytes the Draft 18 vi64 width loop assigns to `value`.
+/// Number of bytes the Draft 22 vi64 width loop assigns to `value`.
 pub fn encoded_width(
   value : UInt64,
 ) -> Int32 where {
@@ -45,7 +45,7 @@ pub fn encoded_width(
 }
 
 ///|
-/// Number of bytes the Draft 18 vi64 decoder consumes for a first byte.
+/// Number of bytes the Draft 22 vi64 decoder consumes for a first byte.
 pub fn decoded_width(
   first : Int32,
 ) -> Int32 where {

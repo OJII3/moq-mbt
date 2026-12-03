@@ -39,6 +39,15 @@ fn merge_subscription_parameters(
 }
 
 ///|
+/// FILL_PARAMETERS applies only to the message that carries it, so it is not
+/// retained as subscription state.
+fn without_fill_parameters(
+  parameters : Array[@protocol.MessageParameter],
+) -> Array[@protocol.MessageParameter] {
+  parameters.filter(fn(parameter) { parameter.kind != 0x23UL })
+}
+
+///|
 fn subscription_forward(parameters : Array[@protocol.MessageParameter]) -> Bool {
   @protocol.forward_requested(parameters)
 }
@@ -76,7 +85,6 @@ fn ClientSession::receive_peer_subscription_update(
     return Err(SubscriptionNotAccepted)
   }
   self.peer_request_ids[message.request_id] = stream
-  self.note_peer_request_id(message.request_id)
   if self.control_goaway_sent {
     let error = @protocol.RequestErrorMessage::{
       code: request_error_going_away,
@@ -127,14 +135,14 @@ fn ClientSession::receive_peer_subscription_update(
   } else {
     subscription.pending_updates[subscription.pending_updates.length() - 1].effective_parameters
   }
-  let effective_parameters = merge_subscription_parameters(
-    previous,
-    message.parameters,
+  let effective_parameters = without_fill_parameters(
+    merge_subscription_parameters(previous, message.parameters),
   )
   subscription.pending_updates.push({
     request_id: message.request_id,
     effective_parameters,
     filter_updated: subscription_filter_parameter(message.parameters) is Some(_),
+    fill: fill_parameter_list(message.parameters),
   })
   Ok([
     EmitNotice(
@@ -191,11 +199,11 @@ pub fn ClientSession::update_subscription(
   }
   request.pending_local_update = Some({
     request_id: update_id,
-    effective_parameters: merge_subscription_parameters(
-      request.parameters,
-      parameters,
+    effective_parameters: without_fill_parameters(
+      merge_subscription_parameters(request.parameters, parameters),
     ),
     filter_updated: subscription_filter_parameter(parameters) is Some(_),
+    fill: fill_parameter_list(parameters),
   })
   Ok((RequestId(update_id), self.finish_actions([SendChunk(stream, bytes)])))
 }
@@ -290,6 +298,21 @@ pub fn ClientSession::accept_subscription_update(
   if was_forwarding && !forwarding {
     actions.append(self.stop_subscription_object_sends(stream, 0UL))
   }
+  if pending.fill is Some(fill) {
+    let track = self.requests.get(publisher_request_id).unwrap().track
+    let filter = fill_location_filter(fill, subscription.parameters)
+    match resolve_fill_range(filter, response_largest) {
+      Some((start, end)) => {
+        self.register_fill_fetch(update_id, track, start, end, false, fill)
+        subscription.opened_stream_count = subscription.opened_stream_count +
+          1UL
+        actions.push(
+          OpenStream(Unidirectional, FetchData(RequestId(update_id))),
+        )
+      }
+      None => ()
+    }
+  }
   let request_id = subscription.request_id
   Ok(
     self.finish_actions(
@@ -303,8 +326,7 @@ pub fn ClientSession::accept_subscription_update(
             subscription.parameters,
           ),
         ),
-      ] +
-      self.drain_joining_fetches(subscription.request_id, stream),
+      ],
     ),
   )
 }
@@ -351,11 +373,7 @@ pub fn ClientSession::reject_subscription_update(
     reason: b"",
   }
   subscription.pending_failure = Some(failure)
-  let actions : Array[SessionAction] = [SendChunk(stream, error_bytes)] +
-    self.fail_pending_joining_fetches(
-      subscription.request_id,
-      request_error_invalid_joining_request_id,
-    )
+  let actions : Array[SessionAction] = [SendChunk(stream, error_bytes)]
   actions.append(self.stop_subscription_object_sends(stream, 0UL))
   actions.append(self.finish_failed_subscription(stream))
   Ok(self.finish_actions(actions))

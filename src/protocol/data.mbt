@@ -8,7 +8,7 @@ pub(all) enum SubgroupIdMode {
 }
 
 ///|
-/// Status values defined by Draft 18 for subscription Objects.
+/// Status values defined by Draft 22 for subscription Objects.
 #derive(Debug, Eq)
 pub(all) enum ObjectStatus {
   Normal
@@ -42,7 +42,7 @@ pub(all) struct SubgroupFrame {
 }
 
 ///|
-/// Encode a Subgroup stream header according to Draft 18.
+/// Encode a Subgroup stream header according to Draft 22.
 pub fn encode_subgroup_header(header : SubgroupHeader) -> Bytes {
   let mode = match header.subgroup_id_mode {
     Zero => 0UL
@@ -241,7 +241,7 @@ pub fn SubgroupDecoder::decode_next(
 
 ///|
 /// Append one Object frame after a Subgroup header. Object IDs are absolute in
-/// memory and encoded as Draft 18 deltas on the wire.
+/// memory and encoded as Draft 22 deltas on the wire.
 fn append_subgroup_frame(
   bytes : Array[Byte],
   header : SubgroupHeader,
@@ -288,7 +288,7 @@ fn append_subgroup_frame(
 
 ///|
 /// Encode one Object frame after a Subgroup header. Object IDs are absolute in
-/// memory and encoded as Draft 18 deltas on the wire.
+/// memory and encoded as Draft 22 deltas on the wire.
 pub fn encode_subgroup_frame(
   header : SubgroupHeader,
   previous_object_id : UInt64?,
@@ -341,7 +341,7 @@ pub fn encode_subgroup_object_header(
 
 ///|
 /// Encode one or more Objects with a Subgroup header. Object IDs are absolute
-/// in `frames` and encoded as Draft 18 deltas on the wire.
+/// in `frames` and encoded as Draft 22 deltas on the wire.
 pub fn encode_subgroup_stream(
   header : SubgroupHeader,
   frames : Array[SubgroupFrame],

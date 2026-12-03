@@ -13,7 +13,7 @@ fn probe(
   } else {
     "\{host}:\{port}"
   }
-  let handshake = @session.ClientHandshake::new(Draft18, {
+  let handshake = @session.ClientHandshake::new(Draft22, {
     options: [
       { kind: 1, value: Data(@utf8.encode(path)), },
       { kind: 5, value: Data(@utf8.encode(authority)), },
@@ -30,7 +30,7 @@ fn probe(
   while @env.now() < deadline {
     match client.next_event(100) {
       Connected => {
-        println("QUIC connected: ALPN moqt-18, DATAGRAM negotiated")
+        println("QUIC connected: ALPN moqt-22, DATAGRAM negotiated")
         let stream = client.open_uni()
         outbound_stream = Some(stream)
         client.send(stream, handshake.outbound_setup())
@@ -45,7 +45,7 @@ fn probe(
           Ok(Pending) => ()
           Ok(Ready(setup, trailing)) => {
             println(
-              "MoQT Draft 18 SETUP received (\{setup.options.length()} options)",
+              "MoQT Draft 22 SETUP received (\{setup.options.length()} options)",
             )
             if !trailing.is_empty() {
               println("\{trailing.length()} bytes follow SETUP")

@@ -157,6 +157,7 @@ priv struct PendingSubscriptionUpdate {
   request_id : UInt64
   effective_parameters : Array[@protocol.MessageParameter]
   filter_updated : Bool
+  fill : Array[@protocol.MessageParameter]?
 }
 
 ///|
@@ -322,8 +323,7 @@ fn ClientSession::receive_response(
                 TrackAlias(request.track_alias.unwrap()),
               ),
             ),
-          ] +
-          self.drain_joining_fetches(request_id, stream)
+          ]
         }
         (Subscribing, SubscribeOk(response)) if !request.is_accepted() => {
           guard track_supports_dynamic_groups(response.properties)
@@ -355,6 +355,13 @@ fn ClientSession::receive_response(
               Some({ group: group_id, object: object_id, })
             None => None
           }
+          ignore(
+            self.update_local_fill_range(
+              request_id,
+              request.track,
+              response.parameters,
+            ),
+          )
           request.mark_accepted()
           [
             EmitNotice(
@@ -368,10 +375,7 @@ fn ClientSession::receive_response(
         (Publishing, RequestError(error)) if !request.is_accepted() => {
           request.mark_terminal()
           self.request_local_fin_actions(stream) +
-          [EmitNotice(PublishRejected(RequestId(request_id), error))] +
-          self.fail_pending_joining_fetches(
-            request_id, request_error_invalid_joining_request_id,
-          )
+          [EmitNotice(PublishRejected(RequestId(request_id), error))]
         }
         (Subscribing, RequestError(error)) if !request.is_accepted() => {
           request.mark_terminal()
@@ -383,6 +387,17 @@ fn ClientSession::receive_response(
             Ok(values) => values
             Err(error) => return Err(error)
           }
+        (Subscribing, PublishStateNotify(notify)) if request.is_accepted() => {
+          request.parameters = merge_subscription_parameters(
+            request.parameters,
+            notify.parameters,
+          )
+          [
+            EmitNotice(
+              PublishStateNotifyReceived(RequestId(request_id), notify),
+            ),
+          ]
+        }
         (Subscribing, RequestOk(response)) if request.pending_local_update
           is Some(pending) => {
           let was_forwarding = subscription_forward(request.parameters)
@@ -400,6 +415,30 @@ fn ClientSession::receive_response(
               Some((group_id, object_id)) =>
                 Some({ group: group_id, object: object_id, })
               None => request.joining_location
+            }
+          }
+          if pending.fill is Some(fill) {
+            let filter = fill_location_filter(fill, request.parameters)
+            let largest = match
+              subscription_largest_location(response.parameters) {
+              Some(value) => Some(value)
+              None =>
+                match request.joining_location {
+                  Some(location) => Some((location.group, location.object))
+                  None => None
+                }
+            }
+            match resolve_fill_range(filter, largest) {
+              Some((start, end)) =>
+                self.register_fill_fetch(
+                  pending.request_id,
+                  request.track,
+                  start,
+                  end,
+                  true,
+                  fill,
+                )
+              None => ()
             }
           }
           request.pending_local_update = None
@@ -432,8 +471,7 @@ fn ClientSession::receive_response(
             Ok(values) => values
             Err(error) => return Err(error)
           }
-        (_, GoAwayRequest(goaway)) =>
-          self.receive_request_goaway(stream, goaway)
+        (_, GoAway(goaway)) => self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)
       }
       if trailing.is_empty() {
@@ -495,14 +533,19 @@ fn ClientSession::receive_publish_done(
   request.mark_terminal()
   request.pending_local_update = None
   request.object_drain.begin(message)
+  let fill_actions = self.remove_fill_fetch(request_id, 0UL)
   let fin_actions = match request.stream {
     Some(stream) => self.request_local_fin_actions(stream)
     None => []
   }
   match self.take_ready_publish_done(request_id) {
     Some(done) =>
-      Ok(fin_actions + [EmitNotice(PublishDone(RequestId(request_id), done))])
-    None => Ok(fin_actions)
+      Ok(
+        fill_actions +
+        fin_actions +
+        [EmitNotice(PublishDone(RequestId(request_id), done))],
+      )
+    None => Ok(fill_actions + fin_actions)
   }
 }
 
@@ -540,7 +583,7 @@ fn ClientSession::request_local_fin_actions(
 }
 
 ///|
-/// Scan Draft 18 Track Properties, ignoring unknown properties safely.
+/// Scan Draft 22 Track Properties, ignoring unknown properties safely.
 fn track_supports_dynamic_groups(properties : Bytes) -> Bool? {
   match @protocol.find_track_property_varint(properties, 0x30UL) {
     Ok(Some(value)) => if value > 1UL { None } else { Some(value == 1UL) }
@@ -702,6 +745,16 @@ fn ClientSession::start_subscription_request(
     update_failed: false,
     namespace_publisher: false,
   }
+  if fill_parameter_list(parameters) is Some(fill) {
+    self.register_fill_fetch(
+      request_id,
+      track,
+      fetch_location(0UL, 0UL),
+      fetch_location(0xffffffffffffffffUL, 0UL),
+      true,
+      fill,
+    )
+  }
   Ok(
     (
       request_id,
@@ -758,7 +811,7 @@ pub fn ClientSession::cancel_request(
     Err(error) => return Err(error)
   }
   match self.fetches.get(request_id) {
-    Some(fetch) if fetch.locally_initiated =>
+    Some(fetch) if fetch.locally_initiated && !fetch.fill =>
       return self.cancel_fetch(RequestId(request_id))
     _ => ()
   }
@@ -775,15 +828,24 @@ pub fn ClientSession::cancel_request(
         (request.is_fully_terminal() && !publisher_pending_publish_done) {
         return Ok([])
       }
+      let fill_actions = if request.kind == Subscribing {
+        self.remove_fill_fetch(request_id, 1UL)
+      } else {
+        []
+      }
       match request.stream {
         Some(stream) =>
-          Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
+          Ok(
+            self.finish_actions(
+              fill_actions + self.end_request_stream(stream, Cancel(1UL)),
+            ),
+          )
         None => {
           request.mark_terminal()
           request.lifetime = request.lifetime.advance(Cancel(1UL), false)
           request.response_buffer = b""
           request.pending_local_update = None
-          Ok(self.finish_actions([]))
+          Ok(self.finish_actions(fill_actions))
         }
       }
     }
@@ -894,13 +956,7 @@ fn ClientSession::end_request_stream(
   request.pending_local_update = None
   request.object_drain.cancel()
 
-  let actions : Array[SessionAction] = if request.kind == Publishing {
-    self.fail_pending_joining_fetches(
-      request_id, request_error_invalid_joining_request_id,
-    )
-  } else {
-    []
-  }
+  let actions : Array[SessionAction] = []
   if effects.abort_send {
     actions.push(AbortSend(stream, error_code))
   }

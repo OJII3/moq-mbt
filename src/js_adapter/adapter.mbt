@@ -15,5 +15,5 @@ pub fn uint8array_to_bytes(view : @arraybuffer.Uint8Array) -> Bytes {
 
 ///|
 /// WebTransport uses the WebTransport protocol negotiation extension for the
-/// application protocol. Draft 18 identifies MOQT with "moqt-18".
-pub let moqt_draft18_protocol : String = "moqt-18"
+/// application protocol. Draft 22 identifies MOQT with "moqt-22".
+pub let moqt_protocol : String = "moqt-22"

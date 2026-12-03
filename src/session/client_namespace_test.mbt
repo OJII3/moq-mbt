@@ -435,7 +435,7 @@ test "request GOAWAY timeout terminates a namespace request through its lifetime
       ),
     ),
   )
-  let goaway = @protocol.encode_goaway_request({ uri: b"", timeout_ms: 5UL, }).unwrap()
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
   assert_eq(
     publisher.receive(StreamData(30, goaway)),
     Ok([EmitNotice(RequestGoAwayReceived(request_id, 30, b"", 5UL))]),
@@ -482,7 +482,7 @@ test "PUBLISH_NAMESPACE must be the only initial request on its bidi" {
 }
 
 ///|
-test "GOAWAY cancels an opening namespace request before its delayed stream opens" {
+test "GOAWAY leaves an opening namespace request alone" {
   let publisher = client_session_ready()
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
@@ -505,17 +505,22 @@ test "GOAWAY cancels an opening namespace request before its delayed stream open
   assert_eq(
     publisher.receive(StreamData(11, client_goaway_control(0UL, 0UL, b""))),
     Ok([
-      EmitNotice(
-        ControlMessageReceived(
-          GoAwayControl({ uri: b"", timeout_ms: 0UL, request_id: 0UL, }),
-        ),
-      ),
-      EmitNotice(ControlGoAwayReceived(b"", 0UL, 0UL)),
+      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, }))),
+      EmitNotice(ControlGoAwayReceived(b"", 0UL)),
     ]),
   )
   assert_eq(
     publisher.receive(StreamOpened(Request(request_id), 30)),
-    Ok([AbortSend(30, 4UL), StopReceiving(30, 4UL)]),
+    Ok([
+      SendChunk(
+        30,
+        @protocol.encode_publish_namespace({
+          request_id: request_id.to_uint64(),
+          track_namespace: { fields: [b"example", b"room"], },
+          parameters: [],
+        }).unwrap(),
+      ),
+    ]),
   )
 }
 
@@ -565,7 +570,7 @@ test "GOAWAY cannot be the initial PUBLISH_NAMESPACE response" {
     .publish_namespace(namespace_request(), [])
     .unwrap()
   ignore(publisher.receive(StreamOpened(Request(request_id), 30)))
-  let goaway = @protocol.encode_goaway_request({ uri: b"", timeout_ms: 0UL, }).unwrap()
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
   assert_eq(
     publisher.receive(StreamData(30, goaway)),
     Ok([CloseConnection(3UL, b""), EmitNotice(SessionEnded(Local(3UL, b"")))]),

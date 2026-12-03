@@ -244,7 +244,8 @@ pub(all) enum SessionNotice {
   StreamSendFinished(StreamId, SendCompletion)
   DatagramQueued(UInt64)
   DatagramLocalWriteFailed(UInt64, Int64)
-  ControlGoAwayReceived(Bytes, UInt64, UInt64)
+  ControlGoAwayReceived(Bytes, UInt64)
+  PublishStateNotifyReceived(RequestId, @protocol.PublishStateNotifyMessage)
   RequestGoAwayReceived(RequestId, StreamId, Bytes, UInt64)
   SessionEnded(ClientSessionEnd)
 }
@@ -316,7 +317,7 @@ priv enum RequestStreamRoute {
 }
 
 ///|
-/// Draft 18 Sans-I/O client session. It owns requests, subscriptions, Object
+/// Draft 22 Sans-I/O client session. It owns requests, subscriptions, Object
 /// streams, and track aliases; transport references remain opaque.
 pub struct ClientSession {
   priv handshake : ClientHandshake
@@ -339,7 +340,6 @@ pub struct ClientSession {
   priv mut clock_initialized : Bool
   priv request_goaway_streams : Map[Int64, Bool]
   priv request_goaway_deadlines : Map[Int64, UInt64]
-  priv mut max_peer_request_id : UInt64?
   priv pending_sends : Map[Int64, UInt64]
   priv pending_datagram_sends : Map[UInt64, Bool]
   priv mut datagram_send_enabled : Bool
@@ -351,7 +351,6 @@ pub struct ClientSession {
   priv fetch_streams : Map[Int64, UInt64]
   priv inbound_fetch_streams : Map[Int64, InboundFetchDataStream]
   priv inbound_fetch_request_ids : Map[UInt64, Int64]
-  priv pending_joining_fetches : Map[UInt64, Array[UInt64]]
   priv outgoing_fetch_streams : Map[Int64, OutgoingFetchDataStream]
   priv request_streams : Map[Int64, UInt64]
   priv inbound_buffers : Map[Int64, Bytes]
@@ -419,7 +418,6 @@ pub fn ClientSession::new(
         clock_initialized: false,
         request_goaway_streams: {},
         request_goaway_deadlines: {},
-        max_peer_request_id: None,
         pending_sends: {},
         pending_datagram_sends: {},
         datagram_send_enabled: false,
@@ -431,7 +429,6 @@ pub fn ClientSession::new(
         fetch_streams: {},
         inbound_fetch_streams: {},
         inbound_fetch_request_ids: {},
-        pending_joining_fetches: {},
         outgoing_fetch_streams: {},
         request_streams: {},
         inbound_buffers: {},
@@ -722,12 +719,7 @@ fn ClientSession::decode_control_messages(
       Complete(message, consumed) => {
         self.control_buffer = self.control_buffer[consumed:].to_owned()
         match message {
-          GoAwayControl(goaway) => {
-            if self.control_goaway_received || (goaway.request_id & 1UL) != 0UL {
-              actions.append(self.receive_control_goaway(goaway))
-              self.control_buffer = b""
-              return Ok(actions)
-            }
+          GoAway(goaway) => {
             actions.push(EmitNotice(ControlMessageReceived(message)))
             actions.append(self.receive_control_goaway(goaway))
           }

@@ -43,7 +43,7 @@ pub fn run_late_join(
         FetchAccepted(id, _) if id == fetch_id => fetch_accepted = true
         FetchResponseAccepted(id, _, response) if id == fetch_id => {
           guard response.end_location.group == 0UL &&
-            response.end_location.object == 2UL else {
+            response.end_location.object == 1UL else {
             fail("late-join FETCH_OK returned an unexpected end location")
           }
           guard response.end_of_track == 0 else {
