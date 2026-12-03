@@ -91,7 +91,6 @@ fn ClientSession::receive_peer_namespace_subscription_update(
     Err(error) => return Err(error)
   }
   self.peer_request_ids[update.request_id] = stream
-  self.note_peer_request_id(update.request_id)
   inbound.pending_updates.push({ request_id: update.request_id, prefix, })
   if self.control_goaway_sent {
     let error = @protocol.RequestErrorMessage::{
@@ -135,7 +134,6 @@ fn ClientSession::receive_peer_namespace_subscription(
     return Err(DuplicateRequestId)
   }
   self.peer_request_ids[message.request_id] = stream
-  self.note_peer_request_id(message.request_id)
   let mut overlaps = false
   for (_, existing) in self.inbound_namespace_subscriptions {
     if existing.state == Active &&
@@ -796,8 +794,7 @@ fn ClientSession::receive_namespace_subscription_response(
           ignore(request.active_namespaces.remove(index))
           [EmitNotice(NamespaceNoLongerAvailable(RequestId(request_id), ns))]
         }
-        (true, GoAwayRequest(goaway)) =>
-          self.receive_request_goaway(stream, goaway)
+        (true, GoAway(goaway)) => self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)
       }
       if trailing.is_empty() {

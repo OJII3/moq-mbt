@@ -122,7 +122,6 @@ fn ClientSession::end_session(
   self.inbound_fetch_streams.clear()
   self.inbound_fetch_request_ids.clear()
   self.outgoing_fetch_streams.clear()
-  self.pending_joining_fetches.clear()
   let actions : Array[SessionAction] = []
   if close_code is Some(code) {
     actions.push(CloseConnection(code, reason))
@@ -140,8 +139,7 @@ fn ClientSession::clock(
     self.now_ms = now_ms
   }
   self.clock_initialized = true
-  let actions : Array[SessionAction] = self.expire_pending_joining_fetches()
-  actions.append(self.expire_object_streams())
+  let actions : Array[SessionAction] = self.expire_object_streams()
   let expired_requests = self.request_goaway_deadlines
     .iter()
     .filter_map(fn(entry) {
@@ -200,12 +198,7 @@ pub fn ClientSession::send_goaway(
   guard self.outbound_control_stream is Some(stream) else {
     return Err(HandshakeNotComplete)
   }
-  let request_id = match self.max_peer_request_id {
-    Some(value) => value + 2UL
-    None => 1UL
-  }
-  let bytes = match
-    @protocol.encode_goaway_control({ uri: b"", timeout_ms, request_id, }) {
+  let bytes = match @protocol.encode_goaway({ uri: b"", timeout_ms, }) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
@@ -220,72 +213,9 @@ pub fn ClientSession::send_goaway(
 }
 
 ///|
-fn ClientSession::note_peer_request_id(
-  self : ClientSession,
-  request_id : UInt64,
-) -> Unit {
-  match self.max_peer_request_id {
-    Some(value) if request_id > value =>
-      self.max_peer_request_id = Some(request_id)
-    None => self.max_peer_request_id = Some(request_id)
-    _ => ()
-  }
-}
-
-///|
-fn ClientSession::reject_local_request_for_goaway(
-  _self : ClientSession,
-  request_id : UInt64,
-  request : ClientRequest,
-) -> Array[SessionAction] {
-  if request.is_accepted() || request.is_terminal() {
-    return []
-  }
-  request.mark_terminal()
-  let update = request.lifetime.transition(
-    Cancel(request_reset_going_away),
-    request.stream is Some(_),
-  )
-  request.lifetime = update.state
-  let effects = update.actions
-  request.response_buffer = b""
-  request.pending_local_update = None
-  let error = @protocol.RequestErrorMessage::{
-    code: request_error_going_away,
-    retry_interval: 0UL,
-    reason: b"",
-    redirect: b"",
-  }
-  let actions : Array[SessionAction] = []
-  match request.stream {
-    Some(stream) => {
-      if effects.abort_send {
-        actions.push(AbortSend(stream, request_reset_going_away))
-      }
-      if effects.stop_receiving {
-        actions.push(StopReceiving(stream, request_reset_going_away))
-      }
-    }
-    None => ()
-  }
-  if effects.notify_end || !request.lifetime.end_notified {
-    match request.kind {
-      Publishing =>
-        actions.push(EmitNotice(PublishRejected(RequestId(request_id), error)))
-      Subscribing =>
-        actions.push(
-          EmitNotice(SubscribeRejected(RequestId(request_id), error)),
-        )
-    }
-    request.lifetime = request.lifetime.with_end_notified()
-  }
-  actions
-}
-
-///|
 fn ClientSession::receive_control_goaway(
   self : ClientSession,
-  message : @protocol.GoAwayControlMessage,
+  message : @protocol.GoAwayMessage,
 ) -> Array[SessionAction] {
   if self.control_goaway_received {
     return self.end_session(
@@ -294,76 +224,19 @@ fn ClientSession::receive_control_goaway(
       b"",
     )
   }
-  if (message.request_id & 1UL) != 0UL {
-    return self.end_session(
-      Local(close_invalid_request_id, b""),
-      Some(close_invalid_request_id),
-      b"",
-    )
-  }
   self.control_goaway_received = true
-  self.peer_goaway_boundary = Some(message.request_id)
+  // Draft 22 removes the Request ID boundary. Stop initiating new requests,
+  // but leave in-flight requests to their normal responses.
+  self.peer_goaway_boundary = Some(0UL)
   self.state = Draining
-  let actions : Array[SessionAction] = [
-    EmitNotice(
-      ControlGoAwayReceived(message.uri, message.timeout_ms, message.request_id),
-    ),
-  ]
-  for (request_id, request) in self.requests {
-    if request_id >= message.request_id && !request.is_accepted() {
-      actions.append(self.reject_local_request_for_goaway(request_id, request))
-    }
-  }
-  for (request_id, fetch) in self.fetches {
-    if fetch.locally_initiated &&
-      request_id >= message.request_id &&
-      fetch.state == FetchPending {
-      let update = fetch.lifetime.transition(
-        Cancel(request_reset_going_away),
-        fetch.stream is Some(_),
-      )
-      fetch.lifetime = update.state
-      let effects = update.actions
-      match fetch.stream {
-        Some(stream) => {
-          if effects.abort_send {
-            actions.push(AbortSend(stream, request_reset_going_away))
-          }
-          if effects.stop_receiving {
-            actions.push(StopReceiving(stream, request_reset_going_away))
-          }
-        }
-        None => ()
-      }
-      for
-        action in self.terminate_fetch(
-          fetch,
-          [],
-          Some(
-            EmitNotice(
-              FetchFailed(RequestId(request_id), {
-                code: request_error_going_away,
-                retry_interval: 0UL,
-                reason: b"",
-                redirect: b"",
-              }),
-            ),
-          ),
-          StopFetchData(request_reset_going_away),
-        ) {
-        actions.push(action)
-      }
-    }
-  }
-  actions.append(self.reject_namespace_requests_for_goaway(message.request_id))
-  actions
+  [EmitNotice(ControlGoAwayReceived(message.uri, message.timeout_ms))]
 }
 
 ///|
 fn ClientSession::receive_request_goaway(
   self : ClientSession,
   stream : Int64,
-  message : @protocol.GoAwayRequestMessage,
+  message : @protocol.GoAwayMessage,
 ) -> Array[SessionAction] {
   if self.request_goaway_streams.get(stream) is Some(_) {
     return self.end_session(

@@ -38,7 +38,6 @@ fn ClientSession::receive_peer_namespace_publication(
     return Err(DuplicateRequestId)
   }
   self.peer_request_ids[message.request_id] = stream
-  self.note_peer_request_id(message.request_id)
   if self.control_goaway_sent {
     let error = match
       @protocol.encode_request_error({
@@ -556,7 +555,7 @@ fn ClientSession::receive_namespace_response(
             ),
           ]
         }
-        (NamespaceAccepted, GoAwayRequest(goaway)) =>
+        (NamespaceAccepted, GoAway(goaway)) =>
           self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)
       }
@@ -590,7 +589,6 @@ fn ClientSession::receive_peer_namespace_update(
     return Err(UnexpectedMessage)
   }
   self.peer_request_ids[update.request_id] = stream
-  self.note_peer_request_id(update.request_id)
   if self.control_goaway_sent {
     let error = @protocol.RequestErrorMessage::{
       code: request_error_going_away,
@@ -785,51 +783,4 @@ fn ClientSession::has_active_namespace_work(self : ClientSession) -> Bool {
     }
   }
   false
-}
-
-///|
-fn ClientSession::reject_namespace_requests_for_goaway(
-  self : ClientSession,
-  request_id_boundary : UInt64,
-) -> Array[SessionAction] {
-  let actions : Array[SessionAction] = []
-  for (request_id, request) in self.namespace_requests {
-    if request.locally_initiated &&
-      request_id >= request_id_boundary &&
-      request.state == NamespacePending {
-      request.state = NamespaceTerminal
-      request.pending_local_update_id = None
-      request.pending_local_update_parameters = []
-      request.pending_updates = []
-      let update = request.lifetime.transition(
-        Cancel(request_reset_going_away),
-        request.stream is Some(_),
-      )
-      request.lifetime = update.state.with_end_notified()
-      let effects = update.actions
-      if request.stream is Some(stream) {
-        if effects.abort_send {
-          actions.push(AbortSend(stream, request_reset_going_away))
-        }
-        if effects.stop_receiving {
-          actions.push(StopReceiving(stream, request_reset_going_away))
-        }
-        actions.push(
-          EmitNotice(
-            NamespacePublicationRejected(
-              RequestId(request_id),
-              StreamId(stream),
-              {
-                code: request_error_going_away,
-                retry_interval: 0UL,
-                reason: b"",
-                redirect: b"",
-              },
-            ),
-          ),
-        )
-      }
-    }
-  }
-  actions
 }

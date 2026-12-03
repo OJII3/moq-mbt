@@ -3,8 +3,8 @@
 `WebTransportConnection::connect` accepts an `https://` URL or a `moqt://` URI. For `moqt:`
 it preserves the authority, path, and query while opening the corresponding
 `https://` URL. It offers the WebTransport
-subprotocol `moqt-18`, as required by MOQT Draft 18. Once `ready` fulfills, the
-server-selected `protocol` must equal `moqt-18`; an empty or different selection
+subprotocol `moqt-22`, as required by MOQT Draft 22. Once `ready` fulfills, the
+server-selected `protocol` must equal `moqt-22`; an empty or different selection
 returns `Err(WebTransportFailure)`. The relay must advertise and select this protocol through
 WebTransport's `WT-Available-Protocols` negotiation.
 
@@ -82,7 +82,7 @@ releases the reader and writer and resolves waiting reads with `DatagramsClosed`
 
 ## Client session driver
 
-`WebTransportSessionDriver::from_setup(connection, setup)` creates a Draft 18
+`WebTransportSessionDriver::from_setup(connection, setup)` creates a Draft 22
 `ClientSession` and removes Native-only PATH and AUTHORITY parameters from its
 SETUP options; the WebTransport URL supplies those values. Pass
 `desired_subscriptions=desired` to restore subscriptions after reconnecting.
@@ -120,7 +120,7 @@ proof of peer delivery.
 
 ## Browser client facade
 
-`BrowserClient::connect(url, setup)` creates a connection and a Draft 18 session
+`BrowserClient::connect(url, setup)` creates a connection and a Draft 22 session
 driver. Call `start()`, use `session()` to make MoQ requests, pass each
 operation's returned actions to `dispatch()`, and await `next_notice()` for
 results. `dispatch()` returns `Accepted`, `QueueFull`, `TooLarge`, or

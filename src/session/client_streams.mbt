@@ -107,7 +107,9 @@ fn ClientSession::stream_opened(
         return Err(DuplicateStream)
       }
       match self.fetches.get(request_id) {
-        Some(fetch) if fetch.locally_initiated && fetch.stream is None => {
+        Some(fetch) if fetch.locally_initiated &&
+          !fetch.fill &&
+          fetch.stream is None => {
           fetch.stream = Some(stream)
           self.fetch_streams[stream] = request_id
           if fetch.lifetime.cancelled {
@@ -118,9 +120,7 @@ fn ClientSession::stream_opened(
           }
           let encoded = @protocol.encode_fetch({
             request_id,
-            fetch_type: fetch.outgoing_fetch_type.unwrap_or(
-              StandaloneFetch(fetch.track, fetch.start, fetch.end),
-            ),
+            track: fetch.track,
             parameters: fetch.parameters,
           })
           let bytes = match encoded {
@@ -129,8 +129,8 @@ fn ClientSession::stream_opened(
           }
           return Ok([SendChunk(stream, bytes)])
         }
-        Some(_) => return Err(DuplicateStream)
-        None => ()
+        Some(fetch) if !fetch.fill => return Err(DuplicateStream)
+        _ => ()
       }
       if self.open_namespace_stream(request_id, stream) is Some(result) {
         return result

@@ -1,8 +1,8 @@
 ///|
-/// Cross-check a small, stable Draft 18 wire corpus against moq5's independent
+/// Cross-check a small, stable Draft 22 wire corpus against moq5's independent
 /// C tests: test_d18_setup_options.c and test_d18_datagram.c, plus its
 /// FETCH_HEADER value 42 case in test_control_d18.c.
-test "moq5 Draft 18 reference wire vectors" {
+test "moq5 Draft 22 reference wire vectors" {
   let setup = @protocol.Setup::{ options: [{ kind: 4, value: Integer(100), }], }
   let setup_wire = b"\xaf\x00\x00\x02\x04\x64"
   assert_eq(@protocol.encode_setup(setup), Ok(setup_wire))

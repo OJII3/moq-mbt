@@ -12,7 +12,7 @@ fn control_frame(kind : UInt64, payload : Bytes) -> Result[Bytes, CodecError] {
 }
 
 ///|
-/// Encode a Draft 18 SUBSCRIBE request (type 0x3).
+/// Encode a SUBSCRIBE request (type 0x3).
 pub fn encode_subscribe(
   message : SubscribeMessage,
 ) -> Result[Bytes, CodecError] {
@@ -32,7 +32,7 @@ pub fn encode_subscribe(
 }
 
 ///|
-/// Encode a Draft 18 PUBLISH request (type 0x1d).
+/// Encode a PUBLISH request (type 0x1d).
 pub fn encode_publish(message : PublishMessage) -> Result[Bytes, CodecError] {
   match validate_parameters_scope(message.parameters, Publish) {
     Ok(_) => ()
@@ -133,51 +133,25 @@ pub fn encode_request_update_for(
 }
 
 ///|
-/// Encode a Draft 18 FETCH request (type 0x16).
+/// Encode a FETCH request (type 0x16). The range travels in a
+/// LOCATION_FILTER parameter.
 pub fn encode_fetch(message : FetchMessage) -> Result[Bytes, CodecError] {
   match validate_parameters_scope(message.parameters, Fetch) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let mut payload = encode_vi64(message.request_id)
-  match message.fetch_type {
-    StandaloneFetch(track, start, end) => {
-      if start.group > end.group ||
-        (
-          start.group == end.group &&
-          end.object != 0UL &&
-          start.object >= end.object
-        ) {
-        return Err(InvalidFetchRange)
-      }
-      let track_bytes = match encode_track_name(track) {
-        Ok(bytes) => bytes
-        Err(error) => return Err(error)
-      }
-      payload = payload +
-        encode_vi64(1UL) +
-        track_bytes +
-        encode_vi64(start.group) +
-        encode_vi64(start.object) +
-        encode_vi64(end.group) +
-        encode_vi64(end.object)
-    }
-    RelativeJoiningFetch(joining_request_id, joining_start) =>
-      payload = payload +
-        encode_vi64(2UL) +
-        encode_vi64(joining_request_id) +
-        encode_vi64(joining_start)
-    AbsoluteJoiningFetch(joining_request_id, joining_start) =>
-      payload = payload +
-        encode_vi64(3UL) +
-        encode_vi64(joining_request_id) +
-        encode_vi64(joining_start)
+  let track_bytes = match encode_track_name(message.track) {
+    Ok(bytes) => bytes
+    Err(error) => return Err(error)
   }
   let parameters = match encode_parameters(message.parameters) {
     Ok(bytes) => bytes
     Err(error) => return Err(error)
   }
-  control_frame(0x16, payload + parameters)
+  control_frame(
+    0x16,
+    encode_vi64(message.request_id) + track_bytes + parameters,
+  )
 }
 
 ///|
@@ -208,41 +182,17 @@ pub fn encode_fetch_ok(message : FetchOkMessage) -> Result[Bytes, CodecError] {
 }
 
 ///|
-/// Encode a GOAWAY sent on the control stream. This form includes a Request ID.
-pub fn encode_goaway_control(
-  message : GoAwayControlMessage,
-) -> Result[Bytes, CodecError] {
-  encode_goaway_payload(
-    message.uri,
-    message.timeout_ms,
-    Some(message.request_id),
-  )
-}
-
-///|
-/// Encode a GOAWAY sent on a request stream. This form has no Request ID.
-pub fn encode_goaway_request(
-  message : GoAwayRequestMessage,
-) -> Result[Bytes, CodecError] {
-  encode_goaway_payload(message.uri, message.timeout_ms, None)
-}
-
-///|
-fn encode_goaway_payload(
-  uri : Bytes,
-  timeout_ms : UInt64,
-  request_id : UInt64?,
-) -> Result[Bytes, CodecError] {
-  if uri.length() > 8192 {
+/// Encode a GOAWAY sent on the control stream or a request stream.
+pub fn encode_goaway(message : GoAwayMessage) -> Result[Bytes, CodecError] {
+  if message.uri.length() > 8192 {
     return Err(InvalidGoAwayUri)
   }
-  let mut payload = encode_vi64(uri.length().to_uint64()) +
-    uri +
-    encode_vi64(timeout_ms)
-  if request_id is Some(value) {
-    payload = payload + encode_vi64(value)
-  }
-  control_frame(0x10, payload)
+  control_frame(
+    0x10,
+    encode_vi64(message.uri.length().to_uint64()) +
+    message.uri +
+    encode_vi64(message.timeout_ms),
+  )
 }
 
 ///|
@@ -259,6 +209,26 @@ pub fn encode_subscribe_namespace(
   message : NamespaceRequestMessage,
 ) -> Result[Bytes, CodecError] {
   encode_namespace_request(0x50, message)
+}
+
+///|
+/// Encode a SUBSCRIBE_TRACKS request.
+pub fn encode_subscribe_tracks(
+  message : NamespaceRequestMessage,
+) -> Result[Bytes, CodecError] {
+  match validate_parameters_scope(message.parameters, SubscribeTracks) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let ns_bytes = match encode_track_namespace(message.track_namespace) {
+    Ok(bytes) => bytes
+    Err(error) => return Err(error)
+  }
+  let parameters = match encode_parameters(message.parameters) {
+    Ok(bytes) => bytes
+    Err(error) => return Err(error)
+  }
+  control_frame(0x51, encode_vi64(message.request_id) + ns_bytes + parameters)
 }
 
 ///|
@@ -310,7 +280,40 @@ fn encode_namespace_suffix(
 }
 
 ///|
-/// Encode REQUEST_ERROR (type 0x5). Redirect is an optional raw structure.
+/// Encode PUBLISH_SKIPPED (type 0xf).
+pub fn encode_publish_skipped(
+  message : PublishSkippedMessage,
+) -> Result[Bytes, CodecError] {
+  let ns_bytes = match encode_track_namespace(message.track_namespace_suffix) {
+    Ok(bytes) => bytes
+    Err(error) => return Err(error)
+  }
+  control_frame(
+    0xf,
+    ns_bytes +
+    encode_vi64(message.track_name.length().to_uint64()) +
+    message.track_name,
+  )
+}
+
+///|
+/// Encode PUBLISH_STATE_NOTIFY (type 0x22).
+pub fn encode_publish_state_notify(
+  message : PublishStateNotifyMessage,
+) -> Result[Bytes, CodecError] {
+  match validate_parameters_scope(message.parameters, PublishStateNotify) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let parameters = match encode_parameters(message.parameters) {
+    Ok(bytes) => bytes
+    Err(error) => return Err(error)
+  }
+  control_frame(0x22, parameters)
+}
+
+///|
+/// Encode REQUEST_ERROR (type 0x5). Redirect is present only for REDIRECT.
 pub fn encode_request_error(
   message : RequestErrorMessage,
 ) -> Result[Bytes, CodecError] {

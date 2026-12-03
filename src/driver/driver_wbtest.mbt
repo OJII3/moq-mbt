@@ -142,7 +142,7 @@ fn FakeTransport::complete_send(
 
 ///|
 fn driver_session() -> @session.ClientSession {
-  @session.ClientSession::new(Draft18, { options: [], }).unwrap()
+  @session.ClientSession::new(Draft22, { options: [], }).unwrap()
 }
 
 ///|

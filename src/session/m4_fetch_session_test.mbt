@@ -1,5 +1,5 @@
 ///|
-test "GROUP_ORDER Byte values are accepted for standalone and joining FETCH" {
+test "GROUP_ORDER Byte values are accepted for FETCH" {
   let ascending : Array[@protocol.MessageParameter] = [
     { kind: 0x22UL, value: Byte(1), },
   ]
@@ -26,36 +26,6 @@ test "GROUP_ORDER Byte values are accepted for standalone and joining FETCH" {
     )
     is Ok(_),
   )
-
-  let joined = client_session_ready()
-  ignore(joined.subscribe_track(track).unwrap())
-  ignore(joined.receive(StreamOpened(Request(0UL), 20)))
-  let subscribe_ok = @protocol.SubscribeOkMessage::{
-    track_alias: 7UL,
-    parameters: [{ kind: 0x09UL, value: Location(12UL, 3UL), }],
-    properties: b"",
-  }
-  ignore(
-    joined.receive(
-      StreamData(20, @protocol.encode_subscribe_ok(subscribe_ok).unwrap()),
-    ),
-  )
-  assert_true(
-    joined.fetch_joining_relative(
-      subscription_request_id=0UL,
-      groups_back=2UL,
-      parameters=descending,
-    )
-    is Ok(_),
-  )
-  assert_true(
-    joined.fetch_joining_absolute(
-      subscription_request_id=0UL,
-      start_group=8UL,
-      parameters=descending,
-    )
-    is Ok(_),
-  )
 }
 
 ///|
@@ -67,8 +37,16 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
   let end = @protocol.FetchLocation::{ group: 3UL, object: 0UL, }
   let fetch = @protocol.FetchMessage::{
     request_id,
-    fetch_type: StandaloneFetch(track, start, end),
-    parameters: [{ kind: 0x22UL, value: Byte(2), }],
+    track,
+    parameters: [
+      {
+        kind: 0x21UL,
+        value: LocationFilter(
+          AbsoluteGroupRange(start.group, start.object, end.group),
+        ),
+      },
+      { kind: 0x22UL, value: Byte(2), },
+    ],
   }
   ignore(server.receive(InboundStreamStarted(20, Bidirectional)))
   assert_true(

@@ -7,7 +7,7 @@ with the real `SessionDriver` on both native and JavaScript targets.
 
 ```moonbit
 let session = @session.ClientSession::new(
-  @session.Draft18,
+  @session.Draft22,
   { options: [] },
 ).unwrap()
 let transport = @test_support.ScriptedTransport::new()

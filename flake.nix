@@ -34,6 +34,7 @@
             pkgs.libmsquic
             pkgs.moonbit-bin.nightly
             pkgs.z3
+            pkgs.why3
             pkgs.docker-client
             pkgs.nodejs
             pkgs.playwright-driver

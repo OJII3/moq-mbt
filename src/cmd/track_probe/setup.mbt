@@ -365,7 +365,7 @@ fn setup_client(
   } else {
     "\{host}:\{port}"
   }
-  let session = @session.ClientSession::new(Draft18, {
+  let session = @session.ClientSession::new(Draft22, {
     options: [
       { kind: 1, value: Data(@utf8.encode(path)), },
       { kind: 5, value: Data(@utf8.encode(authority)), },
@@ -426,7 +426,7 @@ fn setup_client(
           match notice {
             HandshakeComplete(setup) => {
               eprintln(
-                "MoQT Draft 18 SETUP complete (\{setup.options.length()} options)",
+                "MoQT Draft 22 SETUP complete (\{setup.options.length()} options)",
               )
               setup_received = true
             }

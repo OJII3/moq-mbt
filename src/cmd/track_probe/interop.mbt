@@ -256,7 +256,7 @@ fn print_interop_tap_point(
     println("  sessions:")
     for (role, dcid) in sessions {
       println("    \{role}:")
-      println("      moqt_version: \"moqt-18\"")
+      println("      moqt_version: \"moqt-22\"")
       println("      transport: \"quic\"")
       match dcid {
         Some(value) =>
@@ -312,7 +312,7 @@ fn run_interop_client(args : Array[String]) -> Unit {
     None => interop_test_cases
   }
   println("TAP version 14")
-  println("# moq-mbt Draft 18 native client")
+  println("# moq-mbt Draft 22 native client")
   println("# Relay: \{relay_url}")
   println("1..\{test_cases.length()}")
   let mut failures = 0

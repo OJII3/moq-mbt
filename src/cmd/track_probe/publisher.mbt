@@ -242,7 +242,11 @@ fn serve_publisher_fetch(
   }
   let response_end = @protocol.FetchLocation::{
     group: last_group,
-    object: fetch_end_object,
+    object: if fetch_end_object == 0UL {
+      0UL
+    } else {
+      fetch_end_object - 1UL
+    },
   }
   ignore(
     drive_session_result(
@@ -350,9 +354,9 @@ fn handle_publisher_notices(
         serve_publisher_fetch(
           client, session, driver, state, request_id, track, start, end,
         )
-      ControlGoAwayReceived(uri, timeout_ms, request_id) =>
+      ControlGoAwayReceived(uri, timeout_ms) =>
         eprintln(
-          "session GOAWAY received (URI \{uri.length()} bytes, timeout \{timeout_ms} ms, request ID \{request_id})",
+          "session GOAWAY received (URI \{uri.length()} bytes, timeout \{timeout_ms} ms)",
         )
       RequestGoAwayReceived(request_id, stream, uri, timeout_ms) =>
         eprintln(

@@ -17,14 +17,10 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     Ok([
       EmitNotice(
         ControlMessageReceived(
-          GoAwayControl({
-            uri: b"moqt://next",
-            timeout_ms: 100UL,
-            request_id: 2UL,
-          }),
+          GoAway({ uri: b"moqt://next", timeout_ms: 100UL, }),
         ),
       ),
-      EmitNotice(ControlGoAwayReceived(b"moqt://next", 100UL, 2UL)),
+      EmitNotice(ControlGoAwayReceived(b"moqt://next", 100UL)),
     ]),
   )
   assert_eq(subscriber.state(), Draining)

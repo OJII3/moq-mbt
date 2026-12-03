@@ -304,6 +304,22 @@ fn wait_lifecycle_publishes(
           accepted_a = true
         PublishAccepted(request_id, _, _) if request_id.to_uint64() == publish_b =>
           accepted_b = true
+        SubscriptionUpdateRequested(_, update_id, stream, _, _) => {
+          let response = @protocol.RequestOkMessage::{
+            parameters: [],
+            properties: b"",
+          }
+          ignore(
+            drive_session_result(
+              publisher.client,
+              publisher.session,
+              publisher.session.accept_subscription_update(
+                stream, update_id, response,
+              ),
+              publisher.driver,
+            ),
+          )
+        }
         PublishRejected(_, _) => fail("PUBLISH rejected")
         SessionEnded(_) => fail("publisher session ended")
         _ => ()
@@ -410,7 +426,7 @@ fn LifecycleState::observe_subscriber(
         self.done_b_received = true
         println("Verified track B PUBLISH_DONE (2 object streams)")
       }
-      SessionEnded(_) => fail("subscriber session ended")
+      SessionEnded(end) => fail("subscriber session ended: \{end.to_repr()}")
       _ => ()
     }
   }
@@ -684,7 +700,7 @@ pub fn run_lifecycle(
     @utf8.encode("lifecycle-b-group-1"),
   )
   wait_lifecycle_stage(publisher, subscriber, state, TrackBGroup1)
-  let done_actions = publisher_session.publish_done(publish_stream_b, 3UL, b"")
+  let done_actions = publisher_session.publish_done(publish_stream_b, 2UL, b"")
   state.done_b_sent = true
   let (done_notices, _) = drive_session_result(
     publisher_client,

@@ -77,7 +77,7 @@ pub struct Client {
 }
 
 ///|
-/// Start a QUIC connection using ALPN `moqt-18`. Wait for `Connected` before sending.
+/// Start a QUIC connection using ALPN `moqt-22`. Wait for `Connected` before sending.
 /// Certificate validation is enabled unless `insecure=true` is explicitly supplied.
 pub fn Client::connect(
   host : String,
@@ -92,7 +92,7 @@ pub fn Client::connect(
     raise TransportError("invalid host or port")
   }
   let host_cstr = @utf8.encode(host) + b"\x00"
-  let alpn = b"moqt-18"
+  let alpn = b"moqt-22"
   let raw = native_connect(
     host_cstr,
     port,

@@ -12,7 +12,7 @@ pub struct BrowserClient {
 pub(all) enum BrowserClientError {
   /// The WebTransport constructor or URL conversion failed.
   Connection(String)
-  /// The local SETUP could not be encoded for a Draft 18 client.
+  /// The local SETUP could not be encoded for a Draft 22 client.
   InvalidSetup(@protocol.CodecError)
 }
 
@@ -31,7 +31,7 @@ pub impl Show for BrowserClientError with fn output(self, logger) {
 }
 
 ///|
-/// Open a WebTransport connection and create a Draft 18 client session.
+/// Open a WebTransport connection and create a Draft 22 client session.
 /// Optional certificate hashes enable certificate pinning; desired
 /// subscriptions are restored after SETUP.
 ///

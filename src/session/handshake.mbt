@@ -2,7 +2,7 @@
 /// The transport selects the version before constructing the handshake.
 #derive(Debug, Eq)
 pub(all) enum Version {
-  Draft18
+  Draft22
 }
 
 ///|
@@ -124,7 +124,7 @@ pub fn ClientHandshake::receive(
 }
 
 ///|
-/// A control stream ending at any point is a protocol violation (Draft 18 §3.3).
+/// A control stream ending at any point is a protocol violation (Draft 22 §3.3).
 pub fn ClientHandshake::control_closed(
   _self : ClientHandshake,
 ) -> HandshakeError {

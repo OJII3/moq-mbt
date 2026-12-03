@@ -36,7 +36,7 @@ pub fn Setup::for_webtransport(self : Setup) -> Setup {
 
 ///|
 fn unique_option(kind : UInt64) -> Bool {
-  kind == 1 || kind == 4 || kind == 5 || kind == 7
+  kind == 1 || kind == 4 || kind == 5 || kind == 6 || kind == 7 || kind == 8
 }
 
 ///|

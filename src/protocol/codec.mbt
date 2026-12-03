@@ -1,5 +1,5 @@
 ///|
-/// Early Draft 18 codecs, using vi64 rather than QUIC's 62-bit varint.
+/// Early Draft 22 codecs, using vi64 rather than QUIC's 62-bit varint.
 #derive(Debug, Eq)
 pub(all) enum CodecError {
   UnexpectedMessageType(UInt64)
@@ -35,7 +35,7 @@ pub(all) enum DecodeResult[T] {
 }
 
 ///|
-/// Encode a non-negative integer with the Draft 18 variable-length prefix form.
+/// Encode a non-negative integer with the Draft 22 variable-length prefix form.
 pub fn encode_vi64(value : UInt64) -> Bytes {
   let width = @vi64.encoded_width(value)
   let bytes : Array[Byte] = Array::make(width, 0)

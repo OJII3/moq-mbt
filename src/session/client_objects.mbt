@@ -24,6 +24,7 @@ priv struct ResolvedSubscriptionFilter {
   start_group : UInt64
   start_object : UInt64
   end_group : UInt64?
+  end_object : UInt64?
   impossible : Bool
 }
 
@@ -107,6 +108,11 @@ fn subscription_allows_location(
       }
       match window.end_group {
         Some(end_group) if group_id > end_group => false
+        Some(end_group) if group_id == end_group =>
+          match window.end_object {
+            Some(end_object) => object_id <= end_object
+            None => true
+          }
         _ => true
       }
     }
@@ -121,21 +127,28 @@ fn resolve_subscription_filter(
   for parameter in parameters {
     if parameter.kind == 0x21 {
       match parameter.value {
-        Filter(AbsoluteStart(group_id, object_id)) =>
+        LocationFilter(Unfiltered) => return None
+        LocationFilter(RelativeStart(groups_back)) => {
+          let start_group = match largest {
+            None => 0UL
+            Some((group_id, _)) => {
+              let next = group_id + 1UL
+              if groups_back >= next {
+                0UL
+              } else {
+                next - groups_back
+              }
+            }
+          }
           return Some({
-            start_group: group_id,
-            start_object: object_id,
+            start_group,
+            start_object: 0UL,
             end_group: None,
+            end_object: None,
             impossible: false,
           })
-        Filter(AbsoluteRange(group_id, object_id, end_group)) =>
-          return Some({
-            start_group: group_id,
-            start_object: object_id,
-            end_group: Some(end_group),
-            impossible: end_group < group_id,
-          })
-        Filter(LargestObject) => {
+        }
+        LocationFilter(NextObject) => {
           let (start_group, start_object, impossible) = match largest {
             None => (0UL, 0UL, false)
             Some((group_id, object_id)) if object_id < 0xffffffffffffffffUL =>
@@ -148,23 +161,37 @@ fn resolve_subscription_filter(
             start_group,
             start_object,
             end_group: None,
+            end_object: None,
             impossible,
           })
         }
-        Filter(NextGroupStart) => {
-          let (start_group, impossible) = match largest {
-            None => (0UL, false)
-            Some((group_id, _)) if group_id < 0xffffffffffffffffUL =>
-              (group_id + 1UL, false)
-            Some(_) => (0UL, true)
-          }
+        LocationFilter(AbsoluteStart(group_id, object_id)) =>
           return Some({
-            start_group,
-            start_object: 0UL,
+            start_group: group_id,
+            start_object: object_id,
             end_group: None,
-            impossible,
+            end_object: None,
+            impossible: false,
           })
-        }
+        LocationFilter(AbsoluteGroupRange(group_id, object_id, end_group)) =>
+          return Some({
+            start_group: group_id,
+            start_object: object_id,
+            end_group: Some(end_group),
+            end_object: None,
+            impossible: end_group < group_id,
+          })
+        LocationFilter(
+          AbsoluteRange(group_id, object_id, end_group, end_object),
+        ) =>
+          return Some({
+            start_group: group_id,
+            start_object: object_id,
+            end_group: Some(end_group),
+            end_object: Some(end_object),
+            impossible: end_group < group_id ||
+            (end_group == group_id && end_object < object_id),
+          })
         _ => return None
       }
     }
@@ -195,8 +222,8 @@ fn subscription_has_relative_filter(
   parameters : Array[@protocol.MessageParameter],
 ) -> Bool {
   match subscription_filter_parameter(parameters) {
-    Some({ value: Filter(LargestObject), .. }) => true
-    Some({ value: Filter(NextGroupStart), .. }) => true
+    Some({ value: LocationFilter(RelativeStart(_)), .. }) => true
+    Some({ value: LocationFilter(NextObject), .. }) => true
     _ => false
   }
 }
@@ -761,7 +788,12 @@ pub fn ClientSession::publish_done(
   if !subscription.pending_updates.is_empty() {
     return Err(RequestUpdatePending)
   }
+  let fill_open = match self.fetches.get(subscription.request_id) {
+    Some(fetch) if fetch.fill => fetch.state != FetchTerminal
+    _ => false
+  }
   if subscription.open_stream_count != 0UL ||
+    fill_open ||
     self.has_pending_object_streams(subscription_stream) {
     return Err(Track(ObjectStreamsStillOpen))
   }

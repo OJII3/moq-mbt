@@ -4,15 +4,15 @@ Media over QUIC (MoQ) Transport implementation in [MoonBit](https://www.moonbitl
 
 ## Overview
 
-`moq-mbt` is a cross-platform implementation of the MoQ Transport protocol targeting **draft-ietf-moq-transport-18** (Draft 18). It provides both native QUIC (via MsQuic) and browser WebTransport adapters.
+`moq-mbt` is a cross-platform implementation of the MoQ Transport protocol targeting **draft-ietf-moq-transport-22** (Draft 22). It provides both native QUIC (via MsQuic) and browser WebTransport adapters.
 
 ## Features
 
-- **Specification**: Targeting [draft-ietf-moq-transport-18](https://datatracker.ietf.org/doc/draft-ietf-moq-transport/18/)
-  - SETUP handshake (`moqt-18` ALPN / WebTransport subprotocol)
+- **Specification**: Targeting [draft-ietf-moq-transport-22](https://datatracker.ietf.org/doc/draft-ietf-moq-transport/22/)
+  - SETUP handshake (`moqt-22` ALPN / WebTransport subprotocol)
   - Multi-track Publish and Subscribe lifecycles
   - Namespace publication and subscription
-  - Standalone FETCH and Joining FETCH
+  - FETCH with LOCATION_FILTER ranges and fill fetch streams
   - Subgroup streams and Object Datagrams
   - `GOAWAY` handling and graceful session draining
 - **Multi-Target Support**:
@@ -95,7 +95,7 @@ uses `--wait-for-fetch --fetch-after-groups=1`.
 
 #### MoQ Interop Runner client mode
 
-`track_probe` also provides the Draft 18 native-QUIC test-client interface for
+`track_probe` also provides the Draft 22 native-QUIC test-client interface for
 [`moq-interop-runner`](https://github.com/englishm/moq-interop-runner). It
 supports `setup-only`, `announce-only`, `publish-namespace-done`,
 `subscribe-namespace-lifecycle`,
@@ -130,7 +130,7 @@ docker run --rm \
 
 The image is published to `ghcr.io/ojii3/moq-mbt-interop-client` on pushes to
 `main` (`:latest`) and release tags. Release tags are prefixed with the
-supported MOQT draft, for example `draft18-v0.4.5`.
+supported MOQT draft, for example `draft22-v0.5.0`.
 
 The relay hostname must be reachable from the container's Docker network.
 
@@ -173,7 +173,7 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 ```json
 {
   "import": {
-    "OJII3/moq-mbt": "0.4.5"
+    "OJII3/moq-mbt": "0.5.0"
   }
 }
 ```
@@ -221,7 +221,7 @@ bash scripts/check-native-leaks.sh
 bash scripts/check-browser-leaks.sh
 ```
 
-The interop scripts run a pinned aiomoqt Draft 18 relay in Docker. They cover
+The interop scripts run a pinned aiomoqt Draft 22 relay in Docker. They cover
 multi-Group/Object transfer, a 2 MiB Object through the incremental writer,
 same-track fan-out to three Native subscribers, Native/Browser large payloads
 and Object Datagrams, standalone FETCH with object offsets, late join, and all
@@ -237,7 +237,7 @@ ten moq-interop-runner client scenarios. See
 
 ## References
 
-- [MoQ Transport Draft 18](https://datatracker.ietf.org/doc/draft-ietf-moq-transport/18/)
+- [MoQ Transport Draft 22](https://datatracker.ietf.org/doc/draft-ietf-moq-transport/22/)
 - [openmoq/moq5](https://github.com/openmoq/moq5)
 - [aiomoqt](https://github.com/gmarzot/aiomoqt)
 - [libmsquic](https://github.com/microsoft/msquic)

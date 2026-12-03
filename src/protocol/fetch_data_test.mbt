@@ -272,3 +272,20 @@ test "FETCH rejects undefined flags and leading marker state references" {
   assert_true(decoder.decode_next(b"\x81\x0c\x01\x02") is Complete(_, _))
   assert_eq(decoder.decode_next(b"\x01\x00"), Invalid(InvalidFetchObject))
 }
+
+///|
+test "FETCH timed-out range marker uses Draft 22 flags" {
+  let marker = @protocol.FetchRangeEnd::{
+    group_id: 7,
+    object_id: 9,
+    kind: EndOfTimedOutRange,
+  }
+  let encoder = @protocol.FetchDataEncoder::new(Ascending)
+  let wire = encoder.encode(FetchDataRangeEnd(marker)).unwrap()
+  assert_eq(wire, b"\x82\x0c\x07\x09")
+  let decoder = @protocol.FetchDataDecoder::new(Ascending)
+  assert_eq(
+    decoder.decode_next(wire),
+    Complete(FetchDataRangeEnd(marker), wire.length()),
+  )
+}

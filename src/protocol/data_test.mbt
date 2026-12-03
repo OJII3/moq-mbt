@@ -315,7 +315,7 @@ test "subgroup stream decoder handles every byte split" {
 }
 
 ///|
-test "draft 18 rejects undefined subgroup object statuses" {
+test "draft 22 rejects undefined subgroup object statuses" {
   assert_true(
     @protocol.SubgroupDecoder::new({
       track_alias: 1,

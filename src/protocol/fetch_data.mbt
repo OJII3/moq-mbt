@@ -58,6 +58,7 @@ pub(all) struct FetchObject {
 pub(all) enum FetchRangeKind {
   EndOfNonExistentRange
   EndOfUnknownRange
+  EndOfTimedOutRange
 }
 
 ///|
@@ -115,6 +116,8 @@ pub fn FetchDataDecoder::decode_next(
     Some(EndOfNonExistentRange)
   } else if flags == 0x10cUL {
     Some(EndOfUnknownRange)
+  } else if flags == 0x20cUL {
+    Some(EndOfTimedOutRange)
   } else {
     None
   }
@@ -404,7 +407,13 @@ pub fn FetchDataEncoder::encode(
   }
   match frame {
     FetchDataRangeEnd(range) => {
-      flags = if range.kind == EndOfNonExistentRange { 0x8cUL } else { 0x10cUL }
+      flags = if range.kind == EndOfNonExistentRange {
+        0x8cUL
+      } else if range.kind == EndOfUnknownRange {
+        0x10cUL
+      } else {
+        0x20cUL
+      }
       // Range end fields are always explicit, even if the group is unchanged.
       let fields : Array[Byte] = Array(capacity=32)
       append_vi64s(fields, group_delta)

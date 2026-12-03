@@ -101,7 +101,7 @@ async function main() {
     await page.goto(`http://127.0.0.1:${originServer.address().port}`);
     const result = await page.evaluate(async ({ url, fingerprint, setup }) => {
       const transport = new WebTransport(url, {
-        protocols: ["moqt-18"],
+        protocols: ["moqt-22"],
         serverCertificateHashes: [{
           algorithm: "sha-256",
           value: new Uint8Array(fingerprint),
@@ -155,7 +155,7 @@ async function main() {
     }, { url, fingerprint: [...fingerprint], setup: [...encodeClientSetup()] });
     result.options = decodeServerSetup(Buffer.from(result.serverSetup));
 
-    if (result.protocol !== "moqt-18") {
+    if (result.protocol !== "moqt-22") {
       throw new Error(`unexpected WebTransport protocol: ${JSON.stringify(result.protocol)}`);
     }
     console.log(
@@ -168,7 +168,7 @@ async function main() {
     const rejected = await page.evaluate(async ({ url, fingerprint }) => {
       try {
         const transport = new WebTransport(url, {
-          protocols: ["moqt-18"],
+          protocols: ["moqt-22"],
           serverCertificateHashes: [{
             algorithm: "sha-256",
             value: new Uint8Array(fingerprint),

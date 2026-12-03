@@ -1,14 +1,14 @@
 ///|
 async test "WebTransport connection and session lifecycle" {
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let connection = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/live?q=1") {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
   assert_eq(ffi_fake_url(), "https://example.test/live?q=1")
-  assert_eq(ffi_fake_protocol(), "moqt-18")
-  assert_true(connection.ready().wait() is Ok("moqt-18"))
+  assert_eq(ffi_fake_protocol(), "moqt-22")
+  assert_true(connection.ready().wait() is Ok("moqt-22"))
   ffi_fake_peer_close(37, "peer done")
   match connection.closed().wait() {
     PeerClose(info) => {
@@ -19,7 +19,7 @@ async test "WebTransport connection and session lifecycle" {
     Failed(error) => fail("unexpected close failure: " + error.message)
   }
 
-  ffi_install_fake_webtransport("not-moqt-18", false, false)
+  ffi_install_fake_webtransport("not-moqt-22", false, false)
   let mismatch = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/mismatch") {
     Ok(connection) => connection
@@ -36,7 +36,7 @@ async test "WebTransport connection and session lifecycle" {
   let mismatch_closed = mismatch.closed().wait()
   assert_true(mismatch_closed is LocalClose)
 
-  ffi_install_fake_webtransport("moqt-18", false, true)
+  ffi_install_fake_webtransport("moqt-22", false, true)
   let failed = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/failure") {
     Ok(connection) => connection
@@ -47,7 +47,7 @@ async test "WebTransport connection and session lifecycle" {
     Ok(_) => fail("a rejected ready promise was accepted")
   }
 
-  ffi_install_fake_webtransport("moqt-18", true, false)
+  ffi_install_fake_webtransport("moqt-22", true, false)
   let pending = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/path") {
     Ok(connection) => connection
@@ -68,7 +68,7 @@ async test "WebTransport connection and session lifecycle" {
     Failed(error) => fail("unexpected close failure: " + error.message)
   }
 
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   ffi_remove_fake_webtransport()
   assert_true(
     @js_adapter.WebTransportConnection::connect(
@@ -76,7 +76,7 @@ async test "WebTransport connection and session lifecycle" {
     )
     is Err(_),
   )
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let https_connection = match
     @js_adapter.WebTransportConnection::connect("https://example.test/path") {
     Ok(connection) => connection
@@ -99,7 +99,7 @@ async test "WebTransport connection and session lifecycle" {
     Err(message) => fail(message)
   }
   assert_eq(ffi_fake_certificate_hash_algorithm(), "sha-256")
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let connection = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/streams") {
     Ok(connection) => connection
@@ -276,7 +276,7 @@ async test "WebTransport connection and session lifecycle" {
   ignore(connection.close(0L, "done"))
   ignore(connection.closed().wait())
 
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let capped_connection = match
     @js_adapter.WebTransportConnection::connect(
       "moqt://example.test/active-limit",
@@ -332,7 +332,7 @@ async test "WebTransport connection and session lifecycle" {
   ignore(capped_connection.close(0L, "done"))
   ignore(capped_connection.closed().wait())
 
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let pending_connection = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/open-race") {
     Ok(connection) => connection
@@ -358,7 +358,7 @@ async test "WebTransport connection and session lifecycle" {
     ConnectionClosed(LocalClose) => ()
     _ => fail("connection close event was not retained")
   }
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let connection = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/datagrams") {
     Ok(connection) => connection
@@ -467,7 +467,7 @@ async test "WebTransport connection and session lifecycle" {
     _ => fail("send after connection close was not rejected")
   }
 
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   ffi_fake_disable_next_datagrams()
   let unavailable = match
     @js_adapter.WebTransportConnection::connect(
@@ -484,7 +484,7 @@ async test "WebTransport connection and session lifecycle" {
   assert_true(unavailable.next_datagram().wait() is DatagramsClosed)
   ignore(unavailable.close(0L, "done"))
 
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let blocked = match
     @js_adapter.WebTransportConnection::connect(
       "moqt://example.test/datagram-backpressure",
@@ -520,13 +520,13 @@ async test "WebTransport connection and session lifecycle" {
 
 ///|
 async fn webtransport_session_driver_routes_setup() -> Unit {
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let connection = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/session") {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.ClientSession::new(Draft18, { options: [], }) {
+  let session = match @session.ClientSession::new(Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -548,7 +548,7 @@ async fn webtransport_session_driver_routes_setup() -> Unit {
 
 ///|
 async fn webtransport_session_driver_reports_close() -> Unit {
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let connection = match
     @js_adapter.WebTransportConnection::connect(
       "moqt://example.test/session-close",
@@ -556,7 +556,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.ClientSession::new(Draft18, { options: [], }) {
+  let session = match @session.ClientSession::new(Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -581,7 +581,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
     Some(_) => fail("session driver emitted more than one terminal notice")
   }
 
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let failed_connection = match
     @js_adapter.WebTransportConnection::connect(
       "moqt://example.test/session-failure",
@@ -590,7 +590,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
     Err(message) => fail(message)
   }
   let failed_session = match
-    @session.ClientSession::new(Draft18, { options: [], }) {
+    @session.ClientSession::new(Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -620,7 +620,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
 
 ///|
 async fn webtransport_session_driver_finishes_after_callback_failure() -> Unit {
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   ffi_fake_reject_stream_opens()
   let connection = match
     @js_adapter.WebTransportConnection::connect(
@@ -629,7 +629,7 @@ async fn webtransport_session_driver_finishes_after_callback_failure() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.ClientSession::new(Draft18, { options: [], }) {
+  let session = match @session.ClientSession::new(Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -646,7 +646,7 @@ async fn webtransport_session_driver_finishes_after_callback_failure() -> Unit {
 
 ///|
 async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Unit {
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let connection = match
     @js_adapter.WebTransportConnection::connect(
       "moqt://example.test/stream-isolation",
@@ -654,7 +654,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.ClientSession::new(Draft18, { options: [], }) {
+  let session = match @session.ClientSession::new(Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -769,7 +769,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
 
 ///|
 async fn webtransport_reports_event_byte_overflow() -> Unit {
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let connection = match
     @js_adapter.WebTransportConnection::connect(
       "moqt://example.test/event-byte-overflow",
@@ -804,7 +804,7 @@ async fn webtransport_reports_event_byte_overflow() -> Unit {
 
 ///|
 async fn webtransport_session_driver_drops_only_overflowed_stream() -> Unit {
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let connection = match
     @js_adapter.WebTransportConnection::connect(
       "moqt://example.test/stream-overflow",
@@ -812,7 +812,7 @@ async fn webtransport_session_driver_drops_only_overflowed_stream() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.ClientSession::new(Draft18, { options: [], }) {
+  let session = match @session.ClientSession::new(Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -870,14 +870,14 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   ffi_install_timer_tracker()
   errdefer ffi_uninstall_timer_tracker()
   // 1. Clean local close clears clock_timer.
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let clean_conn = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/clean") {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
   let clean_session = match
-    @session.ClientSession::new(Draft18, { options: [], }) {
+    @session.ClientSession::new(Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -892,7 +892,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   assert_eq(ffi_active_timer_count(), 0)
 
   // 2. PeerClose clears clock_timer.
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let peer_conn = match
     @js_adapter.WebTransportConnection::connect(
       "moqt://example.test/peer-close",
@@ -901,7 +901,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
     Err(message) => fail(message)
   }
   let peer_session = match
-    @session.ClientSession::new(Draft18, { options: [], }) {
+    @session.ClientSession::new(Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -916,7 +916,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   assert_eq(ffi_active_timer_count(), 0)
 
   // 3. Ready rejection clears clock_timer.
-  ffi_install_fake_webtransport("moqt-18", false, true)
+  ffi_install_fake_webtransport("moqt-22", false, true)
   let fail_conn = match
     @js_adapter.WebTransportConnection::connect(
       "moqt://example.test/ready-reject",
@@ -925,7 +925,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
     Err(message) => fail(message)
   }
   let fail_session = match
-    @session.ClientSession::new(Draft18, { options: [], }) {
+    @session.ClientSession::new(Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -939,7 +939,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   ffi_uninstall_timer_tracker()
 
   // 4. Sequential outgoing and incoming unidirectional streams leave the stream table empty.
-  ffi_install_fake_webtransport("moqt-18", false, false)
+  ffi_install_fake_webtransport("moqt-22", false, false)
   let stream_conn = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/stream-gc") {
     Ok(connection) => connection
