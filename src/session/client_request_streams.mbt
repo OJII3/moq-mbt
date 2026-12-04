@@ -8,6 +8,10 @@ fn ClientSession::request_stream_exists(
   self.fetch_streams.get(stream) is Some(_) ||
   self.namespace_request_streams.get(stream) is Some(_) ||
   self.namespace_subscription_streams.get(stream) is Some(_) ||
+  self.track_status_streams.get(stream) is Some(_) ||
+  self.inbound_track_status.get(stream) is Some(_) ||
+  self.subscribe_tracks_streams.get(stream) is Some(_) ||
+  self.inbound_subscribe_tracks.get(stream) is Some(_) ||
   self.inbound_namespace_subscriptions.get(stream) is Some(_)
 }
 
@@ -18,7 +22,11 @@ fn ClientSession::request_stream_requires_cancel(
 ) -> Bool {
   self.request_streams.get(stream) is Some(_) ||
   self.inbound_subscriptions.get(stream) is Some(_) ||
-  self.namespace_request_streams.get(stream) is Some(_)
+  self.namespace_request_streams.get(stream) is Some(_) ||
+  self.track_status_streams.get(stream) is Some(_) ||
+  self.inbound_track_status.get(stream) is Some(_) ||
+  self.subscribe_tracks_streams.get(stream) is Some(_) ||
+  self.inbound_subscribe_tracks.get(stream) is Some(_)
 }
 
 ///|
@@ -38,6 +46,8 @@ fn ClientSession::has_active_request_family_work(self : ClientSession) -> Bool {
       return true
     }
   }
+  self.has_active_track_status_work() ||
+  self.has_active_subscribe_tracks_work() ||
   self.has_active_namespace_work()
 }
 
@@ -55,6 +65,18 @@ fn ClientSession::request_stream_id(
   if self.namespace_subscription_streams.get(stream) is Some(request_id) {
     return request_id
   }
+  if self.track_status_streams.get(stream) is Some(request_id) {
+    return request_id
+  }
+  if self.subscribe_tracks_streams.get(stream) is Some(request_id) {
+    return request_id
+  }
+  if self.inbound_subscribe_tracks.get(stream) is Some(inbound) {
+    return inbound.request_id
+  }
+  if self.inbound_track_status.get(stream) is Some(inbound) {
+    return inbound.request_id
+  }
   if self.inbound_subscriptions.get(stream) is Some(inbound) {
     return inbound.request_id
   }
@@ -69,6 +91,12 @@ fn ClientSession::finish_request_stream(
   self : ClientSession,
   stream : Int64,
 ) -> Result[Array[SessionAction], ClientSessionError]? {
+  if self.finish_track_status_stream(stream) is Some(result) {
+    return Some(result)
+  }
+  if self.finish_subscribe_tracks_stream(stream) is Some(result) {
+    return Some(result)
+  }
   if self.finish_namespace_stream(stream) is Some(result) {
     return Some(result)
   }

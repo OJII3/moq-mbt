@@ -88,6 +88,7 @@ pub(all) enum RequestOkContext {
   FetchUpdate
   TrackStatus
   Namespace
+  SubscribeTracks
 }
 
 ///|
@@ -110,6 +111,7 @@ pub(all) enum ControlStreamContext {
 /// The parameter set permitted in a message.
 priv enum ParameterScope {
   Subscribe
+  TrackStatus
   Publish
   SubscribeOk
   RequestUpdate
@@ -178,6 +180,7 @@ pub(all) struct NamespaceSuffixMessage {
 #derive(Debug, Eq)
 pub(all) enum ControlMessage {
   Subscribe(SubscribeMessage)
+  TrackStatus(SubscribeMessage)
   Publish(PublishMessage)
   SubscribeOk(SubscribeOkMessage)
   RequestOk(RequestOkMessage)
@@ -228,6 +231,7 @@ fn parameter_allowed(kind : UInt64, context : ParameterScope) -> Bool {
       kind == 0x28 ||
       kind == 0x32 ||
       kind == 0x35
+    TrackStatus => kind == 0x03 || kind == 0x35
     Publish =>
       kind == 0x02 ||
       kind == 0x03 ||
@@ -302,6 +306,7 @@ fn parameter_allowed(kind : UInt64, context : ParameterScope) -> Bool {
         FetchUpdate => false
         TrackStatus => kind == 0x09
         Namespace => kind == 0x08
+        SubscribeTracks => kind == 0x08
       }
   }
 }

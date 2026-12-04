@@ -74,6 +74,8 @@ pub fn encode_subscribe_ok(SubscribeOkMessage) -> Result[Bytes, CodecError]
 
 pub fn encode_subscribe_tracks(NamespaceRequestMessage) -> Result[Bytes, CodecError]
 
+pub fn encode_track_status(SubscribeMessage) -> Result[Bytes, CodecError]
+
 pub fn encode_vi64(UInt64) -> Bytes
 
 pub let fill_parameters_parameter_kind : UInt64
@@ -87,6 +89,8 @@ pub fn forward_requested(Array[MessageParameter]) -> Bool
 pub fn join_track_namespace(TrackNamespace, TrackNamespace) -> Result[TrackNamespace, CodecError]
 
 pub let location_filter_parameter_kind : UInt64
+
+pub fn property_varint_values(Bytes, UInt64) -> Array[UInt64]?
 
 pub fn rendezvous_timeout_parameter(UInt64) -> MessageParameter
 
@@ -124,6 +128,7 @@ pub fn CodecError::to_repr(Self) -> @debug.Repr
 #derive(Eq, @debug.Debug)
 pub(all) enum ControlMessage {
   Subscribe(SubscribeMessage)
+  TrackStatus(SubscribeMessage)
   Publish(PublishMessage)
   SubscribeOk(SubscribeOkMessage)
   RequestOk(RequestOkMessage)
@@ -455,6 +460,7 @@ pub(all) enum RequestOkContext {
   FetchUpdate
   TrackStatus
   Namespace
+  SubscribeTracks
 }
 pub fn RequestOkContext::equal(Self, Self) -> Bool
 pub fn RequestOkContext::not_equal(Self, Self) -> Bool

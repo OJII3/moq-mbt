@@ -17,6 +17,7 @@ priv enum ClientRequestState {
 priv struct ClientRequest {
   kind : ClientRequestKind
   track : @protocol.TrackName
+  locally_initiated : Bool
   mut track_alias : UInt64?
   mut stream : Int64?
   mut response_buffer : Bytes
@@ -156,7 +157,8 @@ fn ObjectDrain::take_ready_done(
 priv struct PendingSubscriptionUpdate {
   request_id : UInt64
   effective_parameters : Array[@protocol.MessageParameter]
-  filter_updated : Bool
+  location_filter_updated : Bool
+  range_filter_updated : Bool
   fill : Array[@protocol.MessageParameter]?
 }
 
@@ -222,6 +224,12 @@ fn ClientSession::receive_request(
       self.receive_namespace_response(request_id, stream, bytes)
     FetchResponse(request_id) =>
       self.receive_fetch_response(request_id, stream, bytes)
+    TrackStatusResponse(request_id) =>
+      self.receive_track_status_response(request_id, stream, bytes)
+    SubscribeTracksResponse(request_id) =>
+      self.receive_subscribe_tracks_response(request_id, stream, bytes)
+    PublicationResponse(request_id) =>
+      self.receive_publication_message(request_id, stream, bytes)
     TrackResponse(request_id) =>
       self.receive_response(request_id, stream, bytes)
     UnknownRequestStream => self.receive_peer_request(stream, bytes)
@@ -247,8 +255,19 @@ fn ClientSession::request_stream_route(
   if self.fetch_streams.get(stream) is Some(request_id) {
     return FetchResponse(request_id)
   }
+  if self.track_status_streams.get(stream) is Some(request_id) {
+    return TrackStatusResponse(request_id)
+  }
+  if self.subscribe_tracks_streams.get(stream) is Some(request_id) {
+    return SubscribeTracksResponse(request_id)
+  }
   match self.request_streams.get(stream) {
-    Some(request_id) => TrackResponse(request_id)
+    Some(request_id) =>
+      match self.requests.get(request_id) {
+        Some(request) if !request.locally_initiated &&
+          request.kind == Subscribing => PublicationResponse(request_id)
+        _ => TrackResponse(request_id)
+      }
     None => UnknownRequestStream
   }
 }
@@ -293,20 +312,29 @@ fn ClientSession::receive_response(
       let actions = match (request.kind, message) {
         (Publishing, RequestOk(response)) if !request.is_accepted() => {
           request.mark_accepted()
-          request.parameters = response.parameters
+          request.parameters = without_fill_parameters(
+            merge_subscription_parameters(
+              request.parameters,
+              response.parameters,
+            ),
+          )
           self.published_subscriptions[stream] = {
             opened_stream_count: 0UL,
             open_stream_count: 0UL,
-            parameters: response.parameters,
+            parameters: request.parameters,
             pending_updates: [],
             pending_failure: None,
             resolved_filter: resolve_subscription_filter(
-              response.parameters,
+              request.parameters,
               self.largest_published_locations.get(request_id),
             ),
+            resolved_range_filters: resolve_range_filters(
+              request.parameters,
+              request.properties,
+            ),
             request_id,
-            joining_location: if subscription_forward(response.parameters) {
-              match subscription_largest_location(response.parameters) {
+            joining_location: if subscription_forward(request.parameters) {
+              match subscription_largest_location(request.parameters) {
                 Some((group_id, object_id)) =>
                   Some({ group: group_id, object: object_id, })
                 None => None
@@ -573,6 +601,36 @@ fn ClientSession::request_local_fin_actions(
     self.note_request_local_fin(stream)
     return [SendFin(stream, b"")]
   }
+  if self.track_status_streams.get(stream) is Some(request_id) {
+    let request = self.track_status_requests.get(request_id).unwrap()
+    if request.lifetime.local_send_closed {
+      return []
+    }
+    self.note_request_local_fin(stream)
+    return [SendFin(stream, b"")]
+  }
+  if self.inbound_track_status.get(stream) is Some(inbound) {
+    if inbound.lifetime.local_send_closed {
+      return []
+    }
+    self.note_request_local_fin(stream)
+    return [SendFin(stream, b"")]
+  }
+  if self.subscribe_tracks_streams.get(stream) is Some(request_id) {
+    let request = self.subscribe_tracks_requests.get(request_id).unwrap()
+    if request.lifetime.local_send_closed {
+      return []
+    }
+    self.note_request_local_fin(stream)
+    return [SendFin(stream, b"")]
+  }
+  if self.inbound_subscribe_tracks.get(stream) is Some(inbound) {
+    if inbound.lifetime.local_send_closed {
+      return []
+    }
+    self.note_request_local_fin(stream)
+    return [SendFin(stream, b"")]
+  }
   guard self.request_streams.get(stream) is Some(request_id) else { return [] }
   let request = self.requests.get(request_id).unwrap()
   if request.lifetime.local_send_closed {
@@ -627,6 +685,18 @@ fn ClientSession::note_request_local_fin(
       let fetch = self.fetches.get(request_id).unwrap()
       fetch.lifetime = fetch.lifetime.advance(LocalFin, true)
     }
+    None if self.track_status_streams.get(stream) is Some(request_id) => {
+      let request = self.track_status_requests.get(request_id).unwrap()
+      request.lifetime = request.lifetime.advance(LocalFin, true)
+    }
+    None if self.inbound_track_status.get(stream) is Some(inbound) =>
+      inbound.lifetime = inbound.lifetime.advance(LocalFin, true)
+    None if self.subscribe_tracks_streams.get(stream) is Some(request_id) => {
+      let request = self.subscribe_tracks_requests.get(request_id).unwrap()
+      request.lifetime = request.lifetime.advance(LocalFin, true)
+    }
+    None if self.inbound_subscribe_tracks.get(stream) is Some(inbound) =>
+      inbound.lifetime = inbound.lifetime.advance(LocalFin, true)
     None =>
       if self.request_streams.get(stream) is Some(request_id) {
         let request = self.requests.get(request_id).unwrap()
@@ -643,6 +713,7 @@ pub fn ClientSession::publish_track(
   track : @protocol.TrackName,
   track_alias : TrackAlias,
   properties~ : Bytes = b"",
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(RequestId, Array[SessionAction]), ClientSessionError] {
   let track_alias = track_alias.to_uint64()
   match self.ensure_new_request_allowed() {
@@ -659,26 +730,31 @@ pub fn ClientSession::publish_track(
       return Err(AliasInUse)
     }
   }
-  if track_supports_dynamic_groups(properties) is None {
-    return Err(UnexpectedMessage)
+  let dynamic_groups = match track_supports_dynamic_groups(properties) {
+    Some(value) => value
+    None => return Err(UnexpectedMessage)
+  }
+  if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
+    return Err(InvalidFilter)
   }
   let request_id = self.allocate_request_id()
   self.requests[request_id] = {
     kind: Publishing,
     properties,
     track,
+    locally_initiated: true,
     track_alias: Some(track_alias),
     stream: None,
     response_buffer: b"",
     state: RequestPending,
-    dynamic_groups: false,
+    dynamic_groups,
     lifetime: @lifecycle.RequestLifetime::new(),
     object_drain: {
       observed_streams: 0UL,
       active_streams: 0UL,
       pending_done: None,
     },
-    parameters: [],
+    parameters,
     joining_location: None,
     pending_local_update: None,
     update_failed: false,
@@ -723,11 +799,15 @@ fn ClientSession::start_subscription_request(
   if !self.ready {
     return Err(HandshakeNotComplete)
   }
+  if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
+    return Err(InvalidFilter)
+  }
   let request_id = self.allocate_request_id()
   self.requests[request_id] = {
     kind: Subscribing,
     properties: b"",
     track,
+    locally_initiated: true,
     track_alias: None,
     stream: None,
     response_buffer: b"",
@@ -817,7 +897,7 @@ pub fn ClientSession::cancel_request(
   }
   match self.requests.get(request_id) {
     Some(request) => {
-      if request.kind == Subscribing {
+      if request.kind == Subscribing && request.locally_initiated {
         self.forget_desired_subscription(request.track, request.parameters)
       }
       let publisher_pending_publish_done = match request.stream {
@@ -867,6 +947,26 @@ pub fn ClientSession::cancel_request(
     }
     None if self.namespace_subscriptions.get(request_id) is Some(_) =>
       self.cancel_namespace_subscription(request_id)
+    None if self.track_status_requests.get(request_id) is Some(request) =>
+      match request.stream {
+        Some(stream) =>
+          Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
+        None => {
+          request.state = TrackStatusTerminal
+          request.lifetime = request.lifetime.advance(Cancel(1UL), false)
+          Ok(self.finish_actions([]))
+        }
+      }
+    None if self.subscribe_tracks_requests.get(request_id) is Some(request) =>
+      match request.stream {
+        Some(stream) =>
+          Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
+        None => {
+          request.state = SubscribeTracksTerminal
+          request.lifetime = request.lifetime.advance(Cancel(1UL), false)
+          Ok(self.finish_actions([]))
+        }
+      }
     None =>
       match self.peer_request_ids.get(request_id) {
         Some(stream) => {
@@ -889,6 +989,14 @@ fn ClientSession::end_request_stream(
   stream : Int64,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
+  if self.track_status_streams.get(stream) is Some(_) ||
+    self.inbound_track_status.get(stream) is Some(_) {
+    return self.end_track_status_request(stream, event)
+  }
+  if self.subscribe_tracks_streams.get(stream) is Some(_) ||
+    self.inbound_subscribe_tracks.get(stream) is Some(_) {
+    return self.end_subscribe_tracks_request(stream, event)
+  }
   self.request_goaway_deadlines.remove(stream)
   match self.fetch_streams.get(stream) {
     Some(request_id) => {

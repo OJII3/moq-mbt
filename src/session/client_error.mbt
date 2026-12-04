@@ -38,6 +38,7 @@ pub fn ClientSessionError::message(self : ClientSessionError) -> String {
       "Subscription is not in a state that allows this operation"
     RequestUpdatePending => "A request update is already pending"
     PrefixOverlap => "Namespace prefix overlaps another active subscription"
+    InvalidFilter => "Range Filter is invalid or exceeds the negotiated limit"
     UnexpectedMessage =>
       "Message or operation is unexpected in the current state"
     DeliveryTimeoutUnsupported =>

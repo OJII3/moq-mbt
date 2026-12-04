@@ -109,6 +109,30 @@ fn ClientSession::receive_peer_request(
                   ),
                 ),
               )
+            } else if range_filters_invalid(
+                request.parameters,
+                self.local_max_filter_ranges,
+              ) {
+              let error = @protocol.RequestErrorMessage::{
+                code: 0x36UL,
+                retry_interval: 0UL,
+                reason: b"",
+                redirect: b"",
+              }
+              let error_bytes = match @protocol.encode_request_error(error) {
+                Ok(value) => value
+                Err(codec_error) => return Err(Encoding(codec_error))
+              }
+              actions.push(SendFin(stream, error_bytes))
+              actions.push(
+                EmitNotice(
+                  FetchRejected(
+                    RequestId(request.request_id),
+                    StreamId(stream),
+                    error,
+                  ),
+                ),
+              )
             } else {
               self.fetch_streams[stream] = request.request_id
               self.fetches[request.request_id] = new_client_fetch(
@@ -134,6 +158,11 @@ fn ClientSession::receive_peer_request(
               )
             }
           }
+          (None, SubscribeTracks(request)) =>
+            match self.receive_peer_subscribe_tracks(stream, request) {
+              Ok(values) => actions.append(values)
+              Err(error) => return Err(error)
+            }
           (None, SubscribeNamespace(request)) =>
             match self.receive_peer_namespace_subscription(stream, request) {
               Ok(values) => actions.append(values)
@@ -159,6 +188,29 @@ fn ClientSession::receive_peer_request(
                 Err(error) => return Err(Encoding(error))
               }
               actions.push(SendFin(stream, error))
+            } else if range_filters_invalid(
+                request.parameters,
+                self.local_max_filter_ranges,
+              ) {
+              let error = @protocol.RequestErrorMessage::{
+                code: 0x36UL,
+                retry_interval: 0UL,
+                reason: b"",
+                redirect: b"",
+              }
+              let encoded = match @protocol.encode_request_error(error) {
+                Ok(value) => value
+                Err(error) => return Err(Encoding(error))
+              }
+              actions.push(SendFin(stream, encoded))
+              actions.push(
+                EmitNotice(
+                  SubscriptionRejected(
+                    RequestId(request.request_id),
+                    StreamId(stream),
+                  ),
+                ),
+              )
             } else {
               let publisher_request_id = match
                 self.find_publisher(request.track) {
@@ -188,6 +240,16 @@ fn ClientSession::receive_peer_request(
               )
             }
           }
+          (None, Publish(request)) =>
+            match self.receive_peer_publication(stream, request) {
+              Ok(values) => actions.append(values)
+              Err(error) => return Err(error)
+            }
+          (None, TrackStatus(request)) =>
+            match self.receive_peer_track_status(stream, request) {
+              Ok(values) => actions.append(values)
+              Err(error) => return Err(error)
+            }
           (None, PublishNamespace(request)) =>
             match self.receive_peer_namespace_publication(stream, request) {
               Ok(values) => actions.append(values)
@@ -208,6 +270,12 @@ fn ClientSession::receive_peer_request(
             )
             is Some(_) =>
             actions.append(self.receive_request_goaway(stream, goaway))
+          (None, GoAway(goaway)) if self.inbound_track_status.get(stream)
+            is Some(_) =>
+            actions.append(self.receive_request_goaway(stream, goaway))
+          (None, GoAway(goaway)) if self.inbound_subscribe_tracks.get(stream)
+            is Some(_) =>
+            actions.append(self.receive_request_goaway(stream, goaway))
           (Some(_), RequestUpdate(update)) =>
             match self.receive_peer_subscription_update(stream, update) {
               Ok(values) => actions.append(values)
@@ -218,6 +286,14 @@ fn ClientSession::receive_peer_request(
             )
             is Some(_) =>
             match self.receive_peer_namespace_update(stream, update) {
+              Ok(values) => actions.append(values)
+              Err(error) => return Err(error)
+            }
+          (None, RequestUpdate(update)) if self.inbound_subscribe_tracks.get(
+              stream,
+            )
+            is Some(_) =>
+            match self.receive_peer_subscribe_tracks_update(stream, update) {
               Ok(values) => actions.append(values)
               Err(error) => return Err(error)
             }
@@ -309,6 +385,7 @@ fn ClientSession::register_namespace_publisher_track(
     kind: Publishing,
     properties: b"",
     track,
+    locally_initiated: true,
     track_alias: Some(track_alias),
     stream: None,
     response_buffer: b"",
@@ -371,6 +448,10 @@ pub fn ClientSession::accept_subscription(
     resolved_filter: resolve_subscription_filter(
       inbound.parameters,
       self.largest_published_locations.get(inbound.publisher_request_id),
+    ),
+    resolved_range_filters: resolve_range_filters(
+      inbound.parameters,
+      request.properties,
     ),
     request_id: inbound.request_id,
     joining_location: if subscription_forward(inbound.parameters) {

@@ -43,14 +43,27 @@ pub fn ObjectGroupWriter::begin_object(
   if !self.session.subscription_is_active(outgoing.subscription_stream) {
     return Err(SubscriptionNotAccepted)
   }
-  if !subscription_allows_location(
-      self.session.published_subscriptions
-      .get(outgoing.subscription_stream)
-      .unwrap().resolved_filter,
+  let subscription = self.session.published_subscriptions
+    .get(outgoing.subscription_stream)
+    .unwrap()
+  let subgroup_id = outgoing_subgroup_id(
+    outgoing.header,
+    outgoing.resolved_subgroup_id,
+    self.next_object_id,
+  )
+  if !subscription_allows_object(
+      subscription.resolved_filter,
+      subscription.resolved_range_filters,
       outgoing.header.group_id,
       self.next_object_id,
+      subgroup_id,
+      outgoing.header.publisher_priority,
+      properties,
     ) {
     return Err(SubscriptionNotAccepted)
+  }
+  if outgoing.resolved_subgroup_id is None {
+    outgoing.resolved_subgroup_id = subgroup_id
   }
   let bytes = match
     @protocol.encode_subgroup_object_header(

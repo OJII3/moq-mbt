@@ -51,6 +51,46 @@ test "Draft 22 single-track request and response wire formats" {
 }
 
 ///|
+test "Draft 22 TRACK_STATUS shares SUBSCRIBE fields without subscription state" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let request = @protocol.SubscribeMessage::{
+    request_id: 0,
+    track,
+    parameters: [],
+  }
+  let wire = b"\x0d\x00\x0e\x00\x01\x04demo\x05video\x00"
+  assert_eq(@protocol.encode_track_status(request), Ok(wire))
+  assert_eq(
+    @protocol.decode_control_with_context(wire, RequestStream),
+    Complete(TrackStatus(request), wire.length()),
+  )
+  assert_eq(
+    @protocol.encode_track_status({
+      request_id: 2,
+      track,
+      parameters: [{ kind: 0x20, value: Byte(1), }],
+    }),
+    Err(InvalidParameterScope(0x20)),
+  )
+  let ok = @protocol.RequestOkMessage::{
+    parameters: [{ kind: 0x08, value: VarInt(60), }],
+    properties: b"",
+  }
+  let ok_wire = b"\x07\x00\x03\x01\x08\x3c"
+  assert_eq(@protocol.encode_request_ok_for(ok, SubscribeTracks), Ok(ok_wire))
+  assert_eq(
+    @protocol.decode_control_with_context(
+      ok_wire,
+      RequestStreamFor(SubscribeTracks),
+    ),
+    Complete(RequestOk(ok), ok_wire.length()),
+  )
+}
+
+///|
 test "Draft 22 FETCH carries its range in LOCATION_FILTER" {
   let track = @protocol.TrackName::{ namespace_fields: [b"a"], name: b"x", }
   let group_range = @protocol.FetchMessage::{

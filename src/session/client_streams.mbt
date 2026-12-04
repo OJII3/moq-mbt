@@ -72,6 +72,9 @@ fn ClientSession::receive_stream_data(
             NamespaceSubscriptionResponse(_)
             | NamespacePublicationResponse(_)
             | FetchResponse(_)
+            | TrackStatusResponse(_)
+            | SubscribeTracksResponse(_)
+            | PublicationResponse(_)
             | TrackResponse(_) => self.receive_request(stream, bytes)
             UnknownRequestStream => Err(UnknownStream)
           }
@@ -103,7 +106,9 @@ fn ClientSession::stream_opened(
     Request(request_id) => {
       let request_id = request_id.to_uint64()
       if self.request_streams.get(stream) is Some(_) ||
-        self.namespace_stream_exists(stream) {
+        self.namespace_stream_exists(stream) ||
+        self.track_status_streams.get(stream) is Some(_) ||
+        self.subscribe_tracks_streams.get(stream) is Some(_) {
         return Err(DuplicateStream)
       }
       match self.fetches.get(request_id) {
@@ -135,6 +140,12 @@ fn ClientSession::stream_opened(
       if self.open_namespace_stream(request_id, stream) is Some(result) {
         return result
       }
+      if self.open_track_status_stream(request_id, stream) is Some(result) {
+        return result
+      }
+      if self.open_subscribe_tracks_stream(request_id, stream) is Some(result) {
+        return result
+      }
       let request = match self.requests.get(request_id) {
         Some(value) if value.stream is None => value
         Some(_) => return Err(DuplicateStream)
@@ -155,7 +166,7 @@ fn ClientSession::stream_opened(
             request_id,
             track: request.track,
             track_alias: request.track_alias.unwrap(),
-            parameters: [],
+            parameters: request.parameters,
             properties: request.properties,
           })
         Subscribing =>
@@ -217,6 +228,11 @@ fn ClientSession::stream_opened(
         header: pending.header,
         token,
         previous_object_id: None,
+        resolved_subgroup_id: match pending.header.subgroup_id_mode {
+          Zero => Some(0UL)
+          Explicit(subgroup_id) => Some(subgroup_id)
+          FirstObject => None
+        },
         partial_object: None,
         finishing: pending.finish_requested,
         abort_sent: false,

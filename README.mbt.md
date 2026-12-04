@@ -13,6 +13,9 @@ Media over QUIC (MoQ) Transport implementation in [MoonBit](https://www.moonbitl
   - Multi-track Publish and Subscribe lifecycles
   - Namespace publication and subscription
   - FETCH with LOCATION_FILTER ranges and fill fetch streams
+  - Range Filters on subscriptions and fetches
+  - SUBSCRIBE_TRACKS, PUBLISH_SKIPPED, and TRACK_STATUS
+  - Publisher-initiated PUBLISH acceptance and rejection
   - Subgroup streams and Object Datagrams
   - `GOAWAY` handling and graceful session draining
 - **Multi-Target Support**:

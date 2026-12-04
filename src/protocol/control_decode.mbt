@@ -150,6 +150,28 @@ pub fn decode_control_with_context(
       }
       Complete(RequestUpdate({ request_id, parameters, }), end)
     }
+    0xd => {
+      if context == ControlStream {
+        return invalid
+      }
+      guard read_varint_at(input, start, end) is Some((request_id, offset)) else {
+        return invalid
+      }
+      guard read_track_at(input, offset, end) is Some((track, offset)) else {
+        return invalid
+      }
+      guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
+        return invalid
+      }
+      match validate_parameters_scope(parameters, TrackStatus) {
+        Ok(_) => ()
+        Err(_) => return invalid
+      }
+      if offset != end {
+        return invalid
+      }
+      Complete(TrackStatus({ request_id, track, parameters, }), end)
+    }
     0x16 => {
       if context == ControlStream {
         return invalid

@@ -1,0 +1,459 @@
+///|
+test "local TRACK_STATUS sends the request and reports LARGEST_OBJECT" {
+  let client = client_session_with_filter_budget()
+  let track = client_track(b"video")
+  let (request_id, actions) = client
+    .track_status(track, parameters=[{ kind: 0x03, value: Data(b"token"), }])
+    .unwrap()
+  assert_eq(request_id, RequestId(0))
+  assert_eq(actions, [OpenStream(Bidirectional, Request(0))])
+  let wire = client_send_bytes(
+    client.receive(StreamOpened(Request(0), 30)).unwrap(),
+  )
+  match @protocol.decode_control_with_context(wire, RequestStream) {
+    Complete(TrackStatus(request), _) => {
+      assert_eq(request.request_id, 0UL)
+      assert_eq(request.track, track)
+      assert_eq(request.parameters, [{ kind: 0x03, value: Data(b"token"), }])
+    }
+    _ => fail("expected TRACK_STATUS")
+  }
+  let response = @protocol.RequestOkMessage::{
+    parameters: [{ kind: 0x09, value: Location(10, 2), }],
+    properties: b"\x0e\x80",
+  }
+  let response_wire = @protocol.encode_request_ok_for(response, TrackStatus).unwrap()
+  assert_eq(
+    client.receive(StreamData(30, response_wire)),
+    Ok([
+      SendFin(30, b""),
+      EmitNotice(TrackStatusReceived(RequestId(0), response)),
+    ]),
+  )
+  assert_eq(client.receive(InboundStreamFinished(30)), Ok([]))
+}
+
+///|
+test "publisher answers TRACK_STATUS without creating subscription state" {
+  let publisher = client_session_with_filter_budget()
+  let track = client_track(b"video")
+  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        40,
+        @protocol.encode_track_status({
+          request_id: 1,
+          track,
+          parameters: [{ kind: 0x35, value: Byte(1), }],
+        }).unwrap(),
+      ),
+    ),
+    Ok([
+      EmitNotice(
+        TrackStatusRequested(1, 40, track, [{ kind: 0x35, value: Byte(1), }]),
+      ),
+    ]),
+  )
+  let response = @protocol.RequestOkMessage::{
+    parameters: [{ kind: 0x09, value: Location(4, 5), }],
+    properties: b"\x0e\x80",
+  }
+  let encoded = @protocol.encode_request_ok_for(response, TrackStatus).unwrap()
+  assert_eq(
+    publisher.accept_track_status(StreamId(40), response),
+    Ok([SendFin(40, encoded), EmitNotice(TrackStatusAccepted(1, 40))]),
+  )
+  assert_eq(publisher.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(
+    publisher.accept_track_status(StreamId(40), response),
+    Err(UnexpectedMessage),
+  )
+}
+
+///|
+test "local SUBSCRIBE_TRACKS reports establishment and PUBLISH_SKIPPED" {
+  let client = client_session_with_filter_budget()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  let filter = range_filter(0x29, 1, Some(0x0e), [filter_range(1, Some(10))])
+  let (request_id, actions) = client
+    .subscribe_tracks(prefix, parameters=[filter])
+    .unwrap()
+  assert_eq(request_id, RequestId(0))
+  assert_eq(actions, [OpenStream(Bidirectional, Request(0))])
+  let wire = client_send_bytes(
+    client.receive(StreamOpened(Request(0), 30)).unwrap(),
+  )
+  match @protocol.decode_control_with_context(wire, RequestStream) {
+    Complete(SubscribeTracks(request), _) => {
+      assert_eq(request.request_id, 0UL)
+      assert_eq(request.track_namespace, prefix)
+      assert_eq(request.parameters, [filter])
+    }
+    _ => fail("expected SUBSCRIBE_TRACKS")
+  }
+  let ok = @protocol.RequestOkMessage::{
+    parameters: [{ kind: 0x08, value: VarInt(60), }],
+    properties: b"",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(
+        30,
+        @protocol.encode_request_ok_for(ok, SubscribeTracks).unwrap(),
+      ),
+    ),
+    Ok([EmitNotice(SubscribeTracksEstablished(RequestId(0)))]),
+  )
+  let skipped = @protocol.PublishSkippedMessage::{
+    track_namespace_suffix: { fields: [b"extra"], },
+    track_name: b"cam",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(30, @protocol.encode_publish_skipped(skipped).unwrap()),
+    ),
+    Ok([
+      EmitNotice(
+        PublishSkippedReceived(RequestId(0), {
+          namespace_fields: [b"demo", b"extra"],
+          name: b"cam",
+        }),
+      ),
+    ]),
+  )
+}
+
+///|
+test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
+  let publisher = client_session_with_filter_budget()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  let filter = range_filter(0x29, 4, Some(0x0e), [filter_range(100, Some(200))])
+  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        40,
+        @protocol.encode_subscribe_tracks({
+          request_id: 1,
+          track_namespace: prefix,
+          parameters: [filter],
+        }).unwrap(),
+      ),
+    ),
+    Ok([EmitNotice(SubscribeTracksRequested(1, 40, prefix, [filter]))]),
+  )
+  let ok = @protocol.RequestOkMessage::{
+    parameters: [{ kind: 0x08, value: VarInt(30), }],
+    properties: b"",
+  }
+  let encoded = @protocol.encode_request_ok_for(ok, SubscribeTracks).unwrap()
+  assert_eq(
+    publisher.accept_subscribe_tracks(StreamId(40), response=ok),
+    Ok([SendChunk(40, encoded), EmitNotice(SubscribeTracksAccepted(1, 40))]),
+  )
+  let tracked = @protocol.TrackName::{
+    namespace_fields: [b"demo", b"news"],
+    name: b"cam",
+  }
+  assert_eq(
+    publisher.publish_skipped(RequestId(1), tracked),
+    Ok([
+      SendChunk(
+        40,
+        @protocol.encode_publish_skipped({
+          track_namespace_suffix: { fields: [b"news"], },
+          track_name: b"cam",
+        }).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(
+    publisher.publish_skipped(RequestId(1), tracked),
+    Err(UnexpectedMessage),
+  )
+}
+
+///|
+test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
+  let publisher = client_session_with_filter_budget()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    publisher
+    .receive(
+      StreamData(
+        40,
+        @protocol.encode_subscribe_tracks({
+          request_id: 1,
+          track_namespace: prefix,
+          parameters: [],
+        }).unwrap(),
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(publisher.accept_subscribe_tracks(StreamId(40)).unwrap())
+  ignore(publisher.receive(InboundStreamStarted(42, Bidirectional)).unwrap())
+  let actions = publisher
+    .receive(
+      StreamData(
+        42,
+        @protocol.encode_subscribe_tracks({
+          request_id: 3,
+          track_namespace: { fields: [b"demo", b"nested"], },
+          parameters: [],
+        }).unwrap(),
+      ),
+    )
+    .unwrap()
+  assert_eq(actions.length(), 2)
+  match actions[0] {
+    SendFin(42, bytes) =>
+      match @protocol.decode_control(bytes) {
+        Complete(RequestError(error), _) => assert_eq(error.code, 0x30UL)
+        _ => fail("expected PREFIX_OVERLAP")
+      }
+    _ => fail("expected REQUEST_ERROR and FIN")
+  }
+  assert_eq(
+    actions[1],
+    EmitNotice(
+      SubscribeTracksRejected(3, 42, {
+        code: 0x30UL,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      }),
+    ),
+  )
+}
+
+///|
+test "subscriber accepts an inbound PUBLISH and receives its objects" {
+  let subscriber = client_session_with_filter_budget()
+  let track = client_track(b"video")
+  let publish = @protocol.PublishMessage::{
+    request_id: 1,
+    track,
+    track_alias: 1,
+    parameters: [],
+    properties: b"",
+  }
+  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  assert_eq(
+    subscriber.receive(
+      StreamData(40, @protocol.encode_publish(publish).unwrap()),
+    ),
+    Ok([EmitNotice(PublicationRequested(1, 40, track, [], b""))]),
+  )
+  let ok = @protocol.RequestOkMessage::{ parameters: [], properties: b"", }
+  assert_eq(
+    subscriber.accept_publication(StreamId(40), response=ok),
+    Ok([
+      SendChunk(40, @protocol.encode_request_ok_for(ok, Publish).unwrap()),
+      EmitNotice(PublicationAccepted(1, 40)),
+    ]),
+  )
+  let header = client_subgroup_header(1, 0)
+  let frames = [client_object(0, b"hello")]
+  ignore(subscriber.receive(InboundStreamStarted(50, Unidirectional)).unwrap())
+  assert_eq(
+    subscriber.receive(
+      StreamData(50, @protocol.encode_subgroup_stream(header, frames).unwrap()),
+    ),
+    Ok([EmitNotice(ObjectReceived(1, track, header, frames))]),
+  )
+  let done = @protocol.PublishDoneMessage::{
+    code: 3,
+    stream_count: 1,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(40, @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(40, b"")]),
+  )
+  assert_eq(
+    subscriber.receive(InboundStreamFinished(50)),
+    Ok([EmitNotice(GroupFinished(1, 0)), EmitNotice(PublishDone(1, done))]),
+  )
+  assert_eq(subscriber.receive(InboundStreamFinished(40)), Ok([]))
+}
+
+///|
+test "subscriber rejects an unwanted PUBLISH and ignores late objects" {
+  let subscriber = client_session_with_filter_budget()
+  let track = client_track(b"video")
+  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    subscriber
+    .receive(
+      StreamData(
+        40,
+        @protocol.encode_publish({
+          request_id: 1,
+          track,
+          track_alias: 1,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    )
+    .unwrap(),
+  )
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x20,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  assert_eq(
+    subscriber.reject_publication(StreamId(40), error),
+    Ok([
+      SendFin(40, @protocol.encode_request_error(error).unwrap()),
+      EmitNotice(PublicationRejected(1, 40, error)),
+    ]),
+  )
+  let header = client_subgroup_header(1, 0)
+  ignore(subscriber.receive(InboundStreamStarted(50, Unidirectional)).unwrap())
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        50,
+        @protocol.encode_subgroup_stream(header, [client_object(0, b"x")]).unwrap(),
+      ),
+    ),
+    Ok([StopReceiving(50, 1)]),
+  )
+  assert_eq(subscriber.receive(InboundStreamFinished(50)), Ok([]))
+}
+
+///|
+test "subscriber updates a peer PUBLISH with REQUEST_UPDATE" {
+  let subscriber = client_session_with_filter_budget()
+  let track = client_track(b"video")
+  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    subscriber
+    .receive(
+      StreamData(
+        40,
+        @protocol.encode_publish({
+          request_id: 1,
+          track,
+          track_alias: 1,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(subscriber.accept_publication(StreamId(40)).unwrap())
+  let (update_id, actions) = subscriber
+    .update_subscription(RequestId(1), [
+      { kind: 0x21, value: LocationFilter(NextObject), },
+    ])
+    .unwrap()
+  assert_eq(update_id, RequestId(0))
+  match actions {
+    [SendChunk(40, bytes)] =>
+      match @protocol.decode_control(bytes) {
+        Complete(RequestUpdate(update), _) => {
+          assert_eq(update.request_id, 0UL)
+          assert_eq(update.parameters, [
+            { kind: 0x21, value: LocationFilter(NextObject), },
+          ])
+        }
+        _ => fail("expected REQUEST_UPDATE")
+      }
+    _ => fail("expected one REQUEST_UPDATE")
+  }
+  let ok = @protocol.RequestOkMessage::{
+    parameters: [{ kind: 0x09, value: Location(7, 1), }],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        40,
+        @protocol.encode_request_ok_for(ok, RequestUpdate).unwrap(),
+      ),
+    ),
+    Ok([EmitNotice(SubscriptionUpdateAccepted(1, 0, ok))]),
+  )
+}
+
+///|
+test "publisher rejects TRACK_STATUS without changing track state" {
+  let publisher = client_session_with_filter_budget()
+  let track = client_track(b"video")
+  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    publisher
+    .receive(
+      StreamData(
+        40,
+        @protocol.encode_track_status({ request_id: 1, track, parameters: [], }).unwrap(),
+      ),
+    )
+    .unwrap(),
+  )
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x10,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  assert_eq(
+    publisher.reject_track_status(StreamId(40), error),
+    Ok([
+      SendFin(40, @protocol.encode_request_error(error).unwrap()),
+      EmitNotice(TrackStatusRejected(1, 40, error)),
+    ]),
+  )
+  assert_eq(publisher.receive(InboundStreamFinished(40)), Ok([]))
+}
+
+///|
+test "subscriber merges PUBLISH_STATE_NOTIFY on a peer PUBLISH" {
+  let subscriber = client_session_with_filter_budget()
+  let track = client_track(b"video")
+  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    subscriber
+    .receive(
+      StreamData(
+        40,
+        @protocol.encode_publish({
+          request_id: 1,
+          track,
+          track_alias: 1,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(subscriber.accept_publication(StreamId(40)).unwrap())
+  let notify = @protocol.PublishStateNotifyMessage::{
+    parameters: [
+      { kind: 0x09, value: Location(8, 2), },
+      { kind: 0x10, value: Byte(0), },
+    ],
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(40, @protocol.encode_publish_state_notify(notify).unwrap()),
+    ),
+    Ok([EmitNotice(PublishStateNotifyReceived(1, notify))]),
+  )
+  let (update_id, actions) = subscriber
+    .update_subscription(RequestId(1), [{ kind: 0x10, value: Byte(1), }])
+    .unwrap()
+  assert_eq(update_id, RequestId(0))
+  assert_eq(actions.length(), 1)
+}

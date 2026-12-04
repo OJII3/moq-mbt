@@ -203,6 +203,52 @@ pub(all) enum SessionNotice {
     RequestId,
     @protocol.RequestErrorMessage,
   )
+  TrackStatusRequested(
+    RequestId,
+    StreamId,
+    @protocol.TrackName,
+    Array[@protocol.MessageParameter],
+  )
+  TrackStatusAccepted(RequestId, StreamId)
+  TrackStatusRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
+  TrackStatusReceived(RequestId, @protocol.RequestOkMessage)
+  TrackStatusRequestRejected(RequestId, @protocol.RequestErrorMessage)
+  SubscribeTracksRequested(
+    RequestId,
+    StreamId,
+    @protocol.TrackNamespace,
+    Array[@protocol.MessageParameter],
+  )
+  SubscribeTracksAccepted(RequestId, StreamId)
+  SubscribeTracksRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
+  SubscribeTracksEstablished(RequestId)
+  SubscribeTracksRequestRejected(RequestId, @protocol.RequestErrorMessage)
+  SubscribeTracksUpdateRequested(
+    RequestId,
+    RequestId,
+    StreamId,
+    @protocol.TrackNamespace,
+  )
+  SubscribeTracksUpdateAccepted(
+    RequestId,
+    RequestId,
+    @protocol.RequestOkMessage,
+  )
+  SubscribeTracksUpdateRejected(
+    RequestId,
+    RequestId,
+    @protocol.RequestErrorMessage,
+  )
+  PublishSkippedReceived(RequestId, @protocol.TrackName)
+  PublicationRequested(
+    RequestId,
+    StreamId,
+    @protocol.TrackName,
+    Array[@protocol.MessageParameter],
+    Bytes,
+  )
+  PublicationAccepted(RequestId, StreamId)
+  PublicationRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
   SubscriptionAccepted(RequestId, StreamId, TrackAlias)
   SubscriptionRejected(RequestId, StreamId)
   SubscriptionUpdateRequested(
@@ -287,6 +333,7 @@ pub(all) enum ClientSessionError {
   SubscriptionNotAccepted
   RequestUpdatePending
   PrefixOverlap
+  InvalidFilter
   UnexpectedMessage
   ObjectStreamNotReady
   DeliveryTimeoutUnsupported
@@ -312,6 +359,9 @@ priv enum RequestStreamRoute {
   NamespaceSubscriptionResponse(UInt64)
   NamespacePublicationResponse(UInt64)
   FetchResponse(UInt64)
+  TrackStatusResponse(UInt64)
+  SubscribeTracksResponse(UInt64)
+  PublicationResponse(UInt64)
   TrackResponse(UInt64)
   UnknownRequestStream
 }
@@ -338,6 +388,8 @@ pub struct ClientSession {
   priv mut control_goaway_deadline : UInt64?
   priv mut now_ms : UInt64
   priv mut clock_initialized : Bool
+  priv local_max_filter_ranges : UInt64
+  priv mut peer_max_filter_ranges : UInt64
   priv request_goaway_streams : Map[Int64, Bool]
   priv request_goaway_deadlines : Map[Int64, UInt64]
   priv pending_sends : Map[Int64, UInt64]
@@ -360,6 +412,12 @@ pub struct ClientSession {
   priv namespace_request_streams : Map[Int64, UInt64]
   priv namespace_subscriptions : Map[UInt64, NamespaceSubscription]
   priv namespace_subscription_streams : Map[Int64, UInt64]
+  priv track_status_requests : Map[UInt64, TrackStatusRequest]
+  priv track_status_streams : Map[Int64, UInt64]
+  priv inbound_track_status : Map[Int64, InboundTrackStatus]
+  priv subscribe_tracks_requests : Map[UInt64, SubscribeTracksRequest]
+  priv subscribe_tracks_streams : Map[Int64, UInt64]
+  priv inbound_subscribe_tracks : Map[Int64, InboundSubscribeTracks]
   priv inbound_namespace_subscriptions : Map[
     Int64,
     InboundNamespaceSubscription,
@@ -416,6 +474,8 @@ pub fn ClientSession::new(
         control_goaway_deadline: None,
         now_ms: 0UL,
         clock_initialized: false,
+        local_max_filter_ranges: setup_max_filter_ranges(setup),
+        peer_max_filter_ranges: 0UL,
         request_goaway_streams: {},
         request_goaway_deadlines: {},
         pending_sends: {},
@@ -438,6 +498,12 @@ pub fn ClientSession::new(
         namespace_request_streams: {},
         namespace_subscriptions: {},
         namespace_subscription_streams: {},
+        track_status_requests: {},
+        track_status_streams: {},
+        inbound_track_status: {},
+        subscribe_tracks_requests: {},
+        subscribe_tracks_streams: {},
+        inbound_subscribe_tracks: {},
         inbound_namespace_subscriptions: {},
         application_namespaces: [],
         largest_published_locations: {},
@@ -672,6 +738,7 @@ fn ClientSession::receive_control(
       Ok(Pending) => Ok([])
       Ok(Ready(setup, trailing)) => {
         self.peer_control_stream = Some(stream)
+        self.peer_max_filter_ranges = setup_max_filter_ranges(setup)
         self.ready = true
         let mut actions = [EmitNotice(HandshakeComplete(setup))]
         if !trailing.is_empty() {

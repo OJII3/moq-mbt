@@ -26,6 +26,7 @@ priv struct ClientFetch {
   mut terminal_notified : Bool
   mut pending_update_id : UInt64?
   mut pending_update_parameters : Array[@protocol.MessageParameter]
+  mut resolved_range_filters : ResolvedRangeFilters?
 }
 
 ///|
@@ -65,6 +66,7 @@ fn new_client_fetch(
     terminal_notified: false,
     pending_update_id: None,
     pending_update_parameters: [],
+    resolved_range_filters: None,
   }
 }
 
@@ -305,6 +307,9 @@ pub fn ClientSession::fetch_track(
     Err(error) => return Err(error)
   }
   let parameters = with_fetch_range(parameters, filter)
+  if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
+    return Err(InvalidFilter)
+  }
   match
     @protocol.encode_fetch({
       request_id: @lifecycle.peek_request_id(self.next_request_id),
@@ -364,6 +369,14 @@ pub fn ClientSession::accept_fetch(
   fetch.state = FetchAccepted
   fetch.end_location = Some(effective_end)
   fetch.end_of_track = response.end_of_track == 1
+  let track_properties = match self.find_publisher(fetch.track) {
+    Some(publisher_id) => self.requests.get(publisher_id).unwrap().properties
+    None => b""
+  }
+  fetch.resolved_range_filters = resolve_range_filters(
+    fetch.parameters,
+    track_properties,
+  )
   let stream = fetch.stream.unwrap()
   Ok(
     self.finish_actions([
@@ -428,6 +441,18 @@ pub fn ClientSession::send_fetch_object(
   }
   if !fetch_object_in_range(fetch, object) {
     return Err(InvalidFetchRange)
+  }
+  match fetch.resolved_range_filters {
+    Some(filters) =>
+      if !filters.allows_object(
+          object.subgroup_id,
+          object.object_id,
+          Some(object.publisher_priority),
+          object.properties,
+        ) {
+        return Ok([])
+      }
+    None => ()
   }
   guard fetch.data_stream is Some(stream) else { return Err(UnknownStream) }
   let encoder = match self.outgoing_fetch_streams.get(stream) {
@@ -1198,6 +1223,7 @@ fn ClientSession::register_fill_fetch(
   )
   fetch.state = FetchAccepted
   fetch.fill = true
+  fetch.resolved_range_filters = resolve_range_filters(parameters, b"")
   self.fetches[request_id] = fetch
 }
 
