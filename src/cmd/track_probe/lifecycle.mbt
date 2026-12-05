@@ -327,7 +327,7 @@ fn wait_lifecycle_publishes(
     }
   }
   guard accepted_a && accepted_b else {
-    fail("timed out waiting for both PUBLISH_OK responses")
+    fail("timed out waiting for both REQUEST_OK responses")
   }
 }
 
