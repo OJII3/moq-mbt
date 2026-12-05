@@ -97,7 +97,8 @@ pub fn encode_subscribe_ok(
 }
 
 ///|
-/// Encode REQUEST_OK (type 0x7), including the PUBLISH_OK response alias.
+/// Encode REQUEST_OK (type 0x7) as the response to a publisher-initiated
+/// PUBLISH.
 pub fn encode_request_ok(
   message : RequestOkMessage,
 ) -> Result[Bytes, CodecError] {

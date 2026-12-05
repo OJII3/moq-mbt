@@ -1,5 +1,6 @@
 ///|
-/// Sends PUBLISH_OK and starts delivering the subscription's Objects.
+/// Sends REQUEST_OK for a publisher-initiated PUBLISH and starts delivering
+/// the subscription's Objects.
 pub fn ClientSession::accept_publication(
   self : ClientSession,
   stream : StreamId,

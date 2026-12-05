@@ -274,7 +274,7 @@ async function runBrowserPublishScenario(page, options) {
       objectBytes,
     });
 
-    await withTimeout(publishedPromise, 20000, "timed out waiting for browser PUBLISH_OK");
+    await withTimeout(publishedPromise, 20000, "timed out waiting for browser REQUEST_OK");
     nativeSubscriber = await runNative("subscribe", trackName, {
       groups,
       objectsPerGroup,
