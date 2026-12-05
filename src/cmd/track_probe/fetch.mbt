@@ -101,6 +101,8 @@ pub fn run_fetch(
         }
         FetchRejected(id, _, error) if id == request_id =>
           fail("FETCH rejected (code \{error.code})")
+        FetchFailed(id, error) if id == request_id =>
+          fail("FETCH failed (code \{error.code})")
         FetchObjectReceived(id, object) if id == request_id => {
           guard accepted else { fail("FETCH Object arrived before FETCH_OK") }
           guard object.group_id == expected_group &&

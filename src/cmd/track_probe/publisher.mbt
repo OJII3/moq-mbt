@@ -12,7 +12,6 @@ priv struct PublisherProbeState {
   mut publish_accepted : Bool
   mut publish_after : UInt64
   mut peer_ready : Bool
-  wait_for_start : Bool
   wait_for_fetch : Bool
   fetch_after_groups : Int32
   mut fetch_served : Bool
@@ -46,6 +45,14 @@ fn start_probe_group(
       has_properties=true,
     ) {
     Ok(value) => value
+    Err(SubscriptionNotAccepted) => {
+      // A relay pauses the publication with REQUEST_UPDATE FORWARD=0 until a
+      // subscriber forwards. Opening an Object stream now would be rejected,
+      // so wait for the next update instead of failing the probe.
+      eprintln("Publishing paused by the relay; waiting for forwarding")
+      state.peer_ready = false
+      return notices
+    }
     Err(error) => fail("could not open group \{group_id}: \{error.to_repr()}")
   }
   let (more, opened) = drive_session_result(
@@ -326,10 +333,17 @@ fn handle_publisher_notices(
         eprintln(
           "PUBLISH update requested (request \{request_id}, update \{update_id}, stream \{stream})",
         )
-        if update_enables_forwarding(parameters) && !state.wait_for_start {
-          state.peer_ready = true
-          eprintln("PUBLISH subscriber forwarding enabled")
-        }
+        // REQUEST_UPDATE replaces the subscription's parameters, so an absent
+        // FORWARD means forwarding is enabled again.
+        let forwarding = update_enables_forwarding(parameters)
+        state.peer_ready = forwarding
+        eprintln(
+          if forwarding {
+            "PUBLISH subscriber forwarding enabled"
+          } else {
+            "PUBLISH subscriber forwarding paused"
+          },
+        )
         let response = @protocol.RequestOkMessage::{
           parameters: [],
           properties: [],
@@ -439,7 +453,6 @@ fn run_publisher(
     publish_accepted: false,
     publish_after: 0UL,
     peer_ready: !wait_for_start,
-    wait_for_start,
     wait_for_fetch,
     fetch_after_groups,
     fetch_served: false,
