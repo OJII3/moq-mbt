@@ -65,15 +65,15 @@ fn Client::record_datagram_send_state(
 
 ///|
 /// Native QUIC client. Call `close` when finished; methods run on the calling thread.
-pub struct Client {
-  priv mut raw : RawClient?
-  priv streams : Map[Int64, RawStream]
-  priv send_sizes : Array[(Int64, Int32)]
-  priv datagram_send_sizes : Map[Int64, Int32]
-  priv mut next_datagram_id : Int64
-  priv mut pending_send_bytes : Int32
-  priv mut pending_datagram_bytes : Int32
-  priv mut pending_datagrams : Int32
+struct Client {
+  mut raw : RawClient?
+  streams : Map[Int64, RawStream]
+  send_sizes : Array[(Int64, Int32)]
+  datagram_send_sizes : Map[Int64, Int32]
+  mut next_datagram_id : Int64
+  mut pending_send_bytes : Int32
+  mut pending_datagram_bytes : Int32
+  mut pending_datagrams : Int32
 }
 
 ///|

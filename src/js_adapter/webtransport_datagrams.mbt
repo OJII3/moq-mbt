@@ -173,7 +173,7 @@ fn WebTransportDatagramManager::next_datagram(
   if self.ended.val || self.reader is None {
     return @js.Promise::resolve(DatagramsClosed)
   }
-  @js.Promise::new(fn(resolve, _reject) { self.waiters.push(resolve) })
+  Promise(fn(resolve, _reject) { self.waiters.push(resolve) })
 }
 
 ///|

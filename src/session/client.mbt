@@ -369,71 +369,68 @@ priv enum RequestStreamRoute {
 ///|
 /// Draft 22 Sans-I/O client session. It owns requests, subscriptions, Object
 /// streams, and track aliases; transport references remain opaque.
-pub struct ClientSession {
-  priv handshake : ClientHandshake
-  priv mut started : Bool
-  priv mut ready : Bool
-  priv mut state : ClientSessionState
-  priv mut desired_subscriptions : Array[DesiredSubscription]
-  priv mut outbound_control_stream : Int64?
-  priv mut next_request_id : UInt64
-  priv mut next_object_token : UInt64
-  priv mut next_datagram_token : UInt64
-  priv mut next_track_alias : UInt64
-  priv mut peer_control_stream : Int64?
-  priv mut control_buffer : Bytes
-  priv mut control_goaway_sent : Bool
-  priv mut control_goaway_received : Bool
-  priv mut peer_goaway_boundary : UInt64?
-  priv mut control_goaway_deadline : UInt64?
-  priv mut now_ms : UInt64
-  priv mut clock_initialized : Bool
-  priv local_max_filter_ranges : UInt64
-  priv mut peer_max_filter_ranges : UInt64
-  priv request_goaway_streams : Map[Int64, Bool]
-  priv request_goaway_deadlines : Map[Int64, UInt64]
-  priv pending_sends : Map[Int64, UInt64]
-  priv pending_datagram_sends : Map[UInt64, Bool]
-  priv mut datagram_send_enabled : Bool
-  priv mut max_datagram_length : Int32
-  priv inbound_stream_kinds : Map[Int64, InboundStreamKind]
-  priv inbound_unclassified_buffers : Map[Int64, Bytes]
-  priv requests : Map[UInt64, ClientRequest]
-  priv fetches : Map[UInt64, ClientFetch]
-  priv fetch_streams : Map[Int64, UInt64]
-  priv inbound_fetch_streams : Map[Int64, InboundFetchDataStream]
-  priv inbound_fetch_request_ids : Map[UInt64, Int64]
-  priv outgoing_fetch_streams : Map[Int64, OutgoingFetchDataStream]
-  priv request_streams : Map[Int64, UInt64]
-  priv inbound_buffers : Map[Int64, Bytes]
-  priv inbound_subscriptions : Map[Int64, InboundSubscription]
-  priv peer_request_ids : Map[UInt64, Int64]
-  priv namespace_requests : Map[UInt64, NamespaceRequest]
-  priv namespace_request_streams : Map[Int64, UInt64]
-  priv namespace_subscriptions : Map[UInt64, NamespaceSubscription]
-  priv namespace_subscription_streams : Map[Int64, UInt64]
-  priv track_status_requests : Map[UInt64, TrackStatusRequest]
-  priv track_status_streams : Map[Int64, UInt64]
-  priv inbound_track_status : Map[Int64, InboundTrackStatus]
-  priv subscribe_tracks_requests : Map[UInt64, SubscribeTracksRequest]
-  priv subscribe_tracks_streams : Map[Int64, UInt64]
-  priv inbound_subscribe_tracks : Map[Int64, InboundSubscribeTracks]
-  priv inbound_namespace_subscriptions : Map[
-    Int64,
-    InboundNamespaceSubscription,
-  ]
-  priv application_namespaces : Array[@protocol.TrackNamespace]
-  priv largest_published_locations : Map[UInt64, (UInt64, UInt64)]
-  priv aliases : Map[UInt64, UInt64]
-  priv incoming_object_streams : Map[Int64, IncomingObjectStream]
-  priv published_subscriptions : Map[Int64, PublishedSubscription]
-  priv ignored_object_streams : Map[Int64, IgnoredObjectStream]
-  priv pending_object_streams : Map[UInt64, PendingObjectStream]
-  priv outgoing_object_streams : Map[Int64, OutgoingObjectStream]
-  priv group_streams : Map[UInt64, Int64]
-  priv max_object_buffer_bytes : UInt64
-  priv mut stream_committed_supported : Bool
-  priv mut abort_after_fin_supported : Bool
+struct ClientSession {
+  handshake : ClientHandshake
+  mut started : Bool
+  mut ready : Bool
+  mut state : ClientSessionState
+  mut desired_subscriptions : Array[DesiredSubscription]
+  mut outbound_control_stream : Int64?
+  mut next_request_id : UInt64
+  mut next_object_token : UInt64
+  mut next_datagram_token : UInt64
+  mut next_track_alias : UInt64
+  mut peer_control_stream : Int64?
+  mut control_buffer : Bytes
+  mut control_goaway_sent : Bool
+  mut control_goaway_received : Bool
+  mut peer_goaway_boundary : UInt64?
+  mut control_goaway_deadline : UInt64?
+  mut now_ms : UInt64
+  mut clock_initialized : Bool
+  local_max_filter_ranges : UInt64
+  mut peer_max_filter_ranges : UInt64
+  request_goaway_streams : Map[Int64, Bool]
+  request_goaway_deadlines : Map[Int64, UInt64]
+  pending_sends : Map[Int64, UInt64]
+  pending_datagram_sends : Map[UInt64, Bool]
+  mut datagram_send_enabled : Bool
+  mut max_datagram_length : Int32
+  inbound_stream_kinds : Map[Int64, InboundStreamKind]
+  inbound_unclassified_buffers : Map[Int64, Bytes]
+  requests : Map[UInt64, ClientRequest]
+  fetches : Map[UInt64, ClientFetch]
+  fetch_streams : Map[Int64, UInt64]
+  inbound_fetch_streams : Map[Int64, InboundFetchDataStream]
+  inbound_fetch_request_ids : Map[UInt64, Int64]
+  outgoing_fetch_streams : Map[Int64, OutgoingFetchDataStream]
+  request_streams : Map[Int64, UInt64]
+  inbound_buffers : Map[Int64, Bytes]
+  inbound_subscriptions : Map[Int64, InboundSubscription]
+  peer_request_ids : Map[UInt64, Int64]
+  namespace_requests : Map[UInt64, NamespaceRequest]
+  namespace_request_streams : Map[Int64, UInt64]
+  namespace_subscriptions : Map[UInt64, NamespaceSubscription]
+  namespace_subscription_streams : Map[Int64, UInt64]
+  track_status_requests : Map[UInt64, TrackStatusRequest]
+  track_status_streams : Map[Int64, UInt64]
+  inbound_track_status : Map[Int64, InboundTrackStatus]
+  subscribe_tracks_requests : Map[UInt64, SubscribeTracksRequest]
+  subscribe_tracks_streams : Map[Int64, UInt64]
+  inbound_subscribe_tracks : Map[Int64, InboundSubscribeTracks]
+  inbound_namespace_subscriptions : Map[Int64, InboundNamespaceSubscription]
+  application_namespaces : Array[@protocol.TrackNamespace]
+  largest_published_locations : Map[UInt64, (UInt64, UInt64)]
+  aliases : Map[UInt64, UInt64]
+  incoming_object_streams : Map[Int64, IncomingObjectStream]
+  published_subscriptions : Map[Int64, PublishedSubscription]
+  ignored_object_streams : Map[Int64, IgnoredObjectStream]
+  pending_object_streams : Map[UInt64, PendingObjectStream]
+  outgoing_object_streams : Map[Int64, OutgoingObjectStream]
+  group_streams : Map[UInt64, Int64]
+  max_object_buffer_bytes : UInt64
+  mut stream_committed_supported : Bool
+  mut abort_after_fin_supported : Bool
 }
 
 ///|

@@ -8,11 +8,11 @@ priv struct PartialObject {
 ///|
 /// Incremental payload writer. Each write returns its own send action and does
 /// not retain payload bytes in the session. Finish validates the declared length.
-pub struct ObjectWriter {
-  priv session : ClientSession
-  priv stream : Int64
-  priv object_id : UInt64
-  priv mut finished : Bool
+struct ObjectWriter {
+  session : ClientSession
+  stream : Int64
+  object_id : UInt64
+  mut finished : Bool
 }
 
 ///|

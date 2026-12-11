@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "OJII3/moq-mbt/driver"
 
 import {
@@ -22,9 +22,7 @@ pub fn DriverDispatchResult::equal(Self, Self) -> Bool
 pub fn DriverDispatchResult::not_equal(Self, Self) -> Bool
 pub fn DriverDispatchResult::to_repr(Self) -> @debug.Repr
 
-pub struct SessionDriver[T] {
-  // private fields
-}
+type SessionDriver[T]
 pub fn[T : SessionTransport] SessionDriver::dispatch(Self[T], Array[@session.SessionAction]) -> DriverDispatchResult
 pub fn[T] SessionDriver::failed(Self[T]) -> Bool
 pub fn[T] SessionDriver::failure(Self[T]) -> SessionDriverFailureReason?

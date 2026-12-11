@@ -2,15 +2,15 @@
 /// Thin writer for one Object group. The session owns the stream, Object ID
 /// allocation, FIN waiting, and abort state; this handle only carries the
 /// group token and the next Object ID.
-pub struct ObjectGroupWriter {
-  priv session : ClientSession
-  priv subscription_stream : Int64
-  priv mut group_id : UInt64
-  priv mut token : UInt64
-  priv mut next_object_id : UInt64
-  priv mut finished : Bool
-  priv has_properties : Bool
-  priv mut aborted : Bool
+struct ObjectGroupWriter {
+  session : ClientSession
+  subscription_stream : Int64
+  mut group_id : UInt64
+  mut token : UInt64
+  mut next_object_id : UInt64
+  mut finished : Bool
+  has_properties : Bool
+  mut aborted : Bool
 }
 
 ///|

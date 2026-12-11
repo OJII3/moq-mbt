@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "OJII3/moq-mbt/session"
 
 import {
@@ -11,18 +11,14 @@ import {
 // Errors
 
 // Types and methods
-pub struct ClientHandshake {
-  // private fields
-}
+type ClientHandshake
 pub fn ClientHandshake::control_closed(Self) -> HandshakeError
 pub fn ClientHandshake::new(Version, @protocol.Setup) -> Result[Self, @protocol.CodecError]
 pub fn ClientHandshake::outbound_setup(Self) -> Bytes
 pub fn ClientHandshake::receive(Self, Int64, Bytes) -> Result[HandshakeProgress, HandshakeError]
 pub fn ClientHandshake::version(Self) -> Version
 
-pub struct ClientSession {
-  // private fields
-}
+type ClientSession
 pub fn ClientSession::accept_fetch(Self, RequestId, @protocol.FetchOkMessage) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::accept_fetch_update(Self, RequestId, RequestId) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::accept_namespace_publication(Self, StreamId) -> Result[Array[SessionAction], ClientSessionError]
@@ -200,9 +196,7 @@ pub fn HandshakeProgress::equal(Self, Self) -> Bool
 pub fn HandshakeProgress::not_equal(Self, Self) -> Bool
 pub fn HandshakeProgress::to_repr(Self) -> @debug.Repr
 
-pub struct ObjectGroupWriter {
-  // private fields
-}
+type ObjectGroupWriter
 pub fn ObjectGroupWriter::abort(Self, UInt64) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ObjectGroupWriter::begin_object(Self, UInt64, properties? : Bytes) -> Result[(ObjectWriter, Array[SessionAction]), ClientSessionError]
 pub fn ObjectGroupWriter::finish(Self) -> Result[Array[SessionAction], ClientSessionError]
@@ -211,9 +205,7 @@ pub fn ObjectGroupWriter::send(Self, Bytes) -> Result[Array[SessionAction], Clie
 pub fn ObjectGroupWriter::send_frame(Self, @protocol.SubgroupFrame) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ObjectGroupWriter::token(Self) -> UInt64
 
-pub struct ObjectWriter {
-  // private fields
-}
+type ObjectWriter
 pub fn ObjectWriter::finish(Self) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ObjectWriter::write(Self, Bytes) -> Result[Array[SessionAction], ClientSessionError]
 

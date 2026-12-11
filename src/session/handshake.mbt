@@ -40,12 +40,12 @@ pub(all) enum HandshakeProgress {
 ///|
 /// Client-side SETUP exchange only. No sockets, clocks, or transport stream IDs
 /// are interpreted here. Stream references are opaque caller-provided values.
-pub struct ClientHandshake {
-  priv version : Version
-  priv outbound : Bytes
-  priv mut peer_stream : Int64?
-  priv mut buffer : Bytes
-  priv mut completed : Bool
+struct ClientHandshake {
+  version : Version
+  outbound : Bytes
+  mut peer_stream : Int64?
+  mut buffer : Bytes
+  mut completed : Bool
 }
 
 ///|

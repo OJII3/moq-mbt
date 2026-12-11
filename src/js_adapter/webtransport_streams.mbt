@@ -304,10 +304,7 @@ fn WebTransportStreamManager::next_stream_event(
   } else {
     match self.final_close.val {
       Some(close) => @js.Promise::resolve(ConnectionClosed(close))
-      None =>
-        @js.Promise::new(fn(resolve, _reject) {
-          self.event_waiters.push(resolve)
-        })
+      None => Promise(fn(resolve, _reject) { self.event_waiters.push(resolve) })
     }
   }
 }

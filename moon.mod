@@ -23,7 +23,7 @@ preferred_target = "native"
 warnings = "+all-missing_invariant-missing_reasoning"
 
 import {
-  "mizchi/js_core@0.13.0",
-  "mizchi/js_web@0.13.0",
-  "mizchi/js_builtin@0.13.0",
+  "mizchi/js_core@0.13.1",
+  "mizchi/js_web@0.13.2",
+  "mizchi/js_builtin@0.13.1",
 }
