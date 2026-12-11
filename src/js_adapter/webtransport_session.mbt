@@ -301,7 +301,7 @@ pub fn WebTransportSessionDriver::next_notice(
   if !self.active {
     return @js.Promise::resolve(None)
   }
-  @js.Promise::new(fn(resolve, _reject) { self.notice_waiters.push(resolve) })
+  Promise(fn(resolve, _reject) { self.notice_waiters.push(resolve) })
 }
 
 ///|
@@ -319,9 +319,7 @@ pub fn WebTransportSessionDriver::next_opened_stream(
   if !self.active {
     return @js.Promise::resolve(None)
   }
-  @js.Promise::new(fn(resolve, _reject) {
-    self.opened_stream_waiters.push(resolve)
-  })
+  Promise(fn(resolve, _reject) { self.opened_stream_waiters.push(resolve) })
 }
 
 ///|
