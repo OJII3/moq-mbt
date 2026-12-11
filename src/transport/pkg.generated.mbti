@@ -22,9 +22,7 @@ pub(all) suberror TransportError {
 pub fn TransportError::to_repr(Self) -> @debug.Repr
 
 // Types and methods
-pub struct Client {
-  // private fields
-}
+type Client
 pub fn Client::abort_send(Self, Int64, Int64) -> Unit raise TransportError
 pub fn Client::close(Self, error_code? : Int64) -> Unit
 pub fn Client::connect(String, Int32, insecure? : Bool) -> Self raise TransportError

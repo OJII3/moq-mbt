@@ -12,9 +12,7 @@ import {
 // Errors
 
 // Types and methods
-pub struct ScriptedTransport {
-  // private fields
-}
+type ScriptedTransport
 pub fn ScriptedTransport::abort_send(Self, Int64, UInt64) -> Unit
 pub fn ScriptedTransport::close_connection(Self, UInt64, Bytes) -> Unit
 pub fn ScriptedTransport::complete_datagram(Self, @driver.TransportWriteOutcome) -> Bool

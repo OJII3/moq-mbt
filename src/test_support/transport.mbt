@@ -18,14 +18,14 @@ pub(all) enum TransportCall {
 /// defaults to `Accepted` when its script is empty. Accepted operations remain
 /// pending until explicitly completed; `Retry` and `Fatal` retain no callback.
 /// No protocol or session behavior is implemented here.
-pub struct ScriptedTransport {
-  priv open_script : Array[@driver.TransportAcceptance]
-  priv send_script : Array[@driver.TransportAcceptance]
-  priv datagram_script : Array[@driver.TransportAcceptance]
-  priv mut calls : Array[TransportCall]
-  priv open_callbacks : Array[(@driver.TransportOpenOutcome) -> Unit]
-  priv send_callbacks : Array[(Int64, (@driver.TransportWriteOutcome) -> Unit)]
-  priv datagram_callbacks : Array[(@driver.TransportWriteOutcome) -> Unit]
+struct ScriptedTransport {
+  open_script : Array[@driver.TransportAcceptance]
+  send_script : Array[@driver.TransportAcceptance]
+  datagram_script : Array[@driver.TransportAcceptance]
+  mut calls : Array[TransportCall]
+  open_callbacks : Array[(@driver.TransportOpenOutcome) -> Unit]
+  send_callbacks : Array[(Int64, (@driver.TransportWriteOutcome) -> Unit)]
+  datagram_callbacks : Array[(@driver.TransportWriteOutcome) -> Unit]
 }
 
 ///|

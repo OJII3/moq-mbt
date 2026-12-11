@@ -114,31 +114,29 @@ priv struct PendingState {
 /// including transport completion callbacks, must be serialized on one thread.
 /// Adapters only implement `SessionTransport`; they do not match on
 /// `SessionAction`.
-pub struct SessionDriver[T] {
-  priv transport : T
-  priv session : @session.ClientSession
-  priv config : SessionDriverConfig
-  priv mut pending : Array[PendingAction]
-  priv mut now_ms : UInt64
-  priv mut clock : (() -> UInt64)?
-  priv mut events : Array[@session.SessionEvent]
-  priv mut notices : Array[@session.SessionNotice]
-  priv mut opened_streams : Array[
-    (@session.ClientStreamPurpose, @session.StreamId),
-  ]
-  priv mut in_flight_opens : Int32
-  priv mut in_flight_sends : Int32
-  priv send_streams : Map[Int64, Int32]
-  priv mut in_flight_datagrams : Int32
-  priv blocked_streams : Array[Int64]
-  priv chunk_blocked_streams : Array[Int64]
-  priv mut blocked_datagrams : Bool
-  priv mut blocked_opens : Bool
-  priv mut pumping : Bool
-  priv mut repump : Bool
-  priv mut failed : Bool
-  priv mut failure_reason : SessionDriverFailureReason?
-  priv mut update_handler : (() -> Unit)?
+struct SessionDriver[T] {
+  transport : T
+  session : @session.ClientSession
+  config : SessionDriverConfig
+  mut pending : Array[PendingAction]
+  mut now_ms : UInt64
+  mut clock : (() -> UInt64)?
+  mut events : Array[@session.SessionEvent]
+  mut notices : Array[@session.SessionNotice]
+  mut opened_streams : Array[(@session.ClientStreamPurpose, @session.StreamId)]
+  mut in_flight_opens : Int32
+  mut in_flight_sends : Int32
+  send_streams : Map[Int64, Int32]
+  mut in_flight_datagrams : Int32
+  blocked_streams : Array[Int64]
+  chunk_blocked_streams : Array[Int64]
+  mut blocked_datagrams : Bool
+  mut blocked_opens : Bool
+  mut pumping : Bool
+  mut repump : Bool
+  mut failed : Bool
+  mut failure_reason : SessionDriverFailureReason?
+  mut update_handler : (() -> Unit)?
 }
 
 ///|
