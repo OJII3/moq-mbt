@@ -245,6 +245,7 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
   self : SessionDriver[T],
   actions : Array[@session.SessionAction],
 ) -> DriverDispatchResult {
+  self.drain_session_notices()
   if self.failed {
     return DriverFailed
   }
@@ -361,11 +362,13 @@ fn[T : SessionTransport] SessionDriver::advance_session_clock(
   self.last_clock_ms = Some(now_ms)
   match self.session.receive(Clock(now_ms)) {
     Ok(actions) => {
+      self.drain_session_notices()
       let had_actions = !actions.is_empty()
       self.route_session_actions(actions)
       had_actions
     }
     Err(error) => {
+      self.drain_session_notices()
       self.fail_session(error)
       true
     }
@@ -378,6 +381,7 @@ fn[T : SessionTransport] SessionDriver::advance_session_clock(
 pub fn[T : SessionTransport] SessionDriver::tick(
   self : SessionDriver[T],
 ) -> Unit {
+  self.drain_session_notices()
   if self.failed {
     return
   }
@@ -402,6 +406,7 @@ pub fn[T : SessionTransport] SessionDriver::receive(
 pub fn[T] SessionDriver::take_notices(
   self : SessionDriver[T],
 ) -> Array[@session.SessionNotice] {
+  self.drain_session_notices()
   let notices = self.notices
   self.notices = []
   notices
@@ -438,6 +443,13 @@ pub fn[T] SessionDriver::pending_action_count(self : SessionDriver[T]) -> Int32 
 }
 
 ///|
+fn[T] SessionDriver::drain_session_notices(self : SessionDriver[T]) -> Unit {
+  for notice in self.session.take_notices() {
+    self.notices.push(notice)
+  }
+}
+
+///|
 fn[T] SessionDriver::notify_update(self : SessionDriver[T]) -> Unit {
   if self.update_handler is Some(handler) {
     handler()
@@ -449,6 +461,7 @@ fn[T : SessionTransport] SessionDriver::enqueue_event(
   self : SessionDriver[T],
   event : @session.SessionEvent,
 ) -> Unit {
+  self.drain_session_notices()
   if self.failed {
     return
   }
@@ -464,6 +477,7 @@ fn[T : SessionTransport] SessionDriver::enqueue_event(
 pub fn[T : SessionTransport] SessionDriver::pump(
   self : SessionDriver[T],
 ) -> Unit {
+  self.drain_session_notices()
   if self.failed || self.pumping {
     return
   }
@@ -484,6 +498,7 @@ pub fn[T : SessionTransport] SessionDriver::pump(
     }
   }
   self.pumping = false
+  self.drain_session_notices()
   self.notify_update()
 }
 
@@ -643,10 +658,6 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
         self.transport.close_connection(code, reason)
         self.repump = true
       }
-      EmitNotice(notice) => {
-        self.notices.push(notice)
-        self.repump = true
-      }
     }
   }
   if self.failed {
@@ -718,8 +729,14 @@ fn[T : SessionTransport] SessionDriver::deliver_events(
       TransportFailed(status) => self.fail(status)
       _ =>
         match self.session.receive(event) {
-          Ok(actions) => self.route_session_actions(actions)
-          Err(error) => self.fail_session(error)
+          Ok(actions) => {
+            self.drain_session_notices()
+            self.route_session_actions(actions)
+          }
+          Err(error) => {
+            self.drain_session_notices()
+            self.fail_session(error)
+          }
         }
     }
   }
@@ -852,6 +869,7 @@ fn[T] SessionDriver::at_datagram_limit(self : SessionDriver[T]) -> Bool {
 ///|
 /// Stop without a transport event. Used when the session rejects an event.
 fn[T] SessionDriver::abort(self : SessionDriver[T]) -> Unit {
+  self.drain_session_notices()
   self.failed = true
   self.pending = []
   self.events = []
@@ -877,16 +895,17 @@ fn[T : SessionTransport] SessionDriver::fail(
   self.pending = []
   self.events = []
   match self.session.receive(TransportFailed(status)) {
-    Ok(actions) =>
+    Ok(actions) => {
+      self.drain_session_notices()
       for action in actions {
         match action {
-          EmitNotice(notice) => self.notices.push(notice)
           CloseConnection(code, reason) =>
             self.transport.close_connection(code, reason)
           _ => ()
         }
       }
-    Err(_) => ()
+    }
+    Err(_) => self.drain_session_notices()
   }
 }
 

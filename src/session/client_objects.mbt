@@ -358,14 +358,11 @@ fn ClientSession::receive_subgroup(
   } else {
     let request = self.requests.get(request_id).unwrap()
     if request.can_receive_object_data() {
-      Ok([
-        EmitNotice(
-          ObjectReceived(RequestId(request_id), request.track, header, frames),
-        ),
-      ])
-    } else {
-      Ok([])
+      self.emit_notice(
+        ObjectReceived(RequestId(request_id), request.track, header, frames),
+      )
     }
+    Ok([])
   }
 }
 
@@ -396,11 +393,10 @@ fn ClientSession::receive_object_datagram(
   if !request.can_receive_object_data() {
     return Ok([])
   }
-  Ok([
-    EmitNotice(
-      ObjectDatagramReceived(RequestId(request_id), request.track, datagram),
-    ),
-  ])
+  self.emit_notice(
+    ObjectDatagramReceived(RequestId(request_id), request.track, datagram),
+  )
+  Ok([])
 }
 
 ///|
@@ -634,12 +630,12 @@ pub fn ClientSession::send_object_datagram(
   )
   let token = self.next_datagram_token
   self.next_datagram_token = token + 1UL
+  self.emit_notice(DatagramQueued(token))
   Ok(
     (
       token,
       self.finish_actions([
         self.object_datagram_action(token, subscription_stream, bytes, now_ms),
-        EmitNotice(DatagramQueued(token)),
       ]),
     ),
   )
@@ -689,6 +685,7 @@ pub fn ClientSession::send_object_datagram_for_track(
   }
   let tokens : Array[UInt64] = []
   let actions : Array[SessionAction] = []
+  let queued_notices : Array[SessionNotice] = []
   let now_ms = self.current_time()
   for (subscription_stream, subscription) in self.published_subscriptions {
     // The local PUBLISH request also has a published_subscriptions entry; it
@@ -733,13 +730,16 @@ pub fn ClientSession::send_object_datagram_for_track(
     actions.push(
       self.object_datagram_action(token, subscription_stream, bytes, now_ms),
     )
-    actions.push(EmitNotice(DatagramQueued(token)))
+    queued_notices.push(DatagramQueued(token))
   }
   self.note_published_location(
     publisher_request_id,
     datagram.group_id,
     datagram.object_id,
   )
+  for notice in queued_notices {
+    self.emit_notice(notice)
+  }
   Ok((tokens, self.finish_actions(actions)))
 }
 
@@ -904,10 +904,6 @@ pub fn ClientSession::publish_done(
     inbound.state = Terminal
   }
   self.note_request_local_fin(subscription_stream)
-  Ok(
-    self.finish_actions([
-      SendFin(subscription_stream, bytes),
-      EmitNotice(PublishDone(RequestId(request_id), message)),
-    ]),
-  )
+  self.emit_notice(PublishDone(RequestId(request_id), message))
+  Ok(self.finish_actions([SendFin(subscription_stream, bytes)]))
 }

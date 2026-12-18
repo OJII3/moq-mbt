@@ -133,6 +133,7 @@ pub fn ObjectGroupWriter::send_frame(
 pub fn ObjectGroupWriter::rotate(
   self : ObjectGroupWriter,
 ) -> Result[Array[SessionAction], ClientSessionError] {
+  let notice_start = self.session.notices.length()
   let finish_actions = match self.finish() {
     Ok(value) => value
     Err(error) => return Err(error)
@@ -144,7 +145,10 @@ pub fn ObjectGroupWriter::rotate(
       has_properties=self.has_properties,
     ) {
     Ok(value) => value
-    Err(error) => return Err(error)
+    Err(error) => {
+      self.session.rollback_notices(notice_start)
+      return Err(error)
+    }
   }
   self.group_id = next.group_id
   self.token = next.token
@@ -270,11 +274,7 @@ fn ClientSession::abort_outgoing_object_stream(
   }
   let subscription_stream = outgoing.subscription_stream
   self.close_outgoing_object_stream(stream)
+  self.emit_notice(StreamSendFinished(stream, Reset))
   let extra = self.finish_failed_subscription(subscription_stream)
-  Ok(
-    self.finish_actions(
-      [AbortSend(stream, code), EmitNotice(StreamSendFinished(stream, Reset))] +
-      extra,
-    ),
-  )
+  Ok(self.finish_actions([AbortSend(stream, code)] + extra))
 }

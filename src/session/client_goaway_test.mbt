@@ -27,10 +27,9 @@ test "client control GOAWAY sends an empty URI and rejects late peer requests" {
       ),
     ]),
   )
-  assert_eq(
-    publisher.receive(SendCompleted(20, Sent)),
-    Ok([EmitNotice(StreamSendFinished(20, Sent))]),
-  )
+  assert_eq(publisher.receive(SendCompleted(20, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(20, Sent)])
+
   assert_eq(
     publisher.receive(
       StreamData(
@@ -38,16 +37,16 @@ test "client control GOAWAY sends an empty URI and rejects late peer requests" {
         @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
       ),
     ),
-    Ok([
-      EmitNotice(
-        PublishAccepted(
-          publish_id,
-          { namespace_fields: [b"demo"], name: b"video", },
-          1UL,
-        ),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [
+    PublishAccepted(
+      publish_id,
+      { namespace_fields: [b"demo"], name: b"video", },
+      1UL,
+    ),
+  ])
+
   assert_eq(publisher.receive(InboundStreamStarted(30, Bidirectional)), Ok([]))
   assert_eq(
     publisher.receive(
@@ -56,8 +55,10 @@ test "client control GOAWAY sends an empty URI and rejects late peer requests" {
         @protocol.encode_subscribe({ request_id: 1UL, track, parameters: [], }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscriptionRequested(1UL, 30, track))]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [SubscriptionRequested(1UL, 30, track)])
+
   assert_eq(
     publisher.accept_subscription(StreamId(30)),
     Ok([
@@ -69,13 +70,13 @@ test "client control GOAWAY sends an empty URI and rejects late peer requests" {
           properties: b"",
         }).unwrap(),
       ),
-      EmitNotice(SubscriptionAccepted(1UL, 30, 1UL)),
     ]),
   )
-  assert_eq(
-    publisher.receive(SendCompleted(30, Sent)),
-    Ok([EmitNotice(StreamSendFinished(30, Sent))]),
-  )
+  assert_eq(publisher.take_notices(), [SubscriptionAccepted(1UL, 30, 1UL)])
+
+  assert_eq(publisher.receive(SendCompleted(30, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(30, Sent)])
+
   assert_eq(
     publisher.send_goaway(0UL),
     Ok([SendChunk(10, client_goaway_control(3UL, 0UL, b""))]),
@@ -98,10 +99,8 @@ test "client control GOAWAY sends an empty URI and rejects late peer requests" {
     ),
     Ok([SendFin(31, @protocol.encode_request_error(going_away).unwrap())]),
   )
-  assert_eq(
-    publisher.receive(SendCompleted(31, Sent)),
-    Ok([EmitNotice(StreamSendFinished(31, Sent))]),
-  )
+  assert_eq(publisher.receive(SendCompleted(31, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(31, Sent)])
 
   let done = @protocol.PublishDoneMessage::{
     code: 3UL,
@@ -110,38 +109,35 @@ test "client control GOAWAY sends an empty URI and rejects late peer requests" {
   }
   assert_eq(
     publisher.publish_done(StreamId(30), 3UL, b""),
-    Ok([
-      SendFin(30, @protocol.encode_publish_done(done).unwrap()),
-      EmitNotice(PublishDone(1UL, done)),
-    ]),
+    Ok([SendFin(30, @protocol.encode_publish_done(done).unwrap())]),
   )
+  assert_eq(publisher.take_notices(), [PublishDone(1UL, done)])
+
   assert_eq(publisher.state(), Draining)
   assert_eq(
     publisher.cancel_request(publish_id),
-    Ok([
-      AbortSend(20, 1UL),
-      StopReceiving(20, 1UL),
-      EmitNotice(
-        SubscriptionEnded(publish_id, 20, {
-          namespace_fields: [b"demo"],
-          name: b"video",
-        }),
-      ),
-    ]),
+    Ok([AbortSend(20, 1UL), StopReceiving(20, 1UL)]),
   )
-  assert_eq(
-    publisher.receive(SendCompleted(30, Sent)),
-    Ok([EmitNotice(StreamSendFinished(30, Sent))]),
-  )
+  assert_eq(publisher.take_notices(), [
+    SubscriptionEnded(publish_id, 20, {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
+  ])
+
+  assert_eq(publisher.receive(SendCompleted(30, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(30, Sent)])
+
   assert_eq(publisher.state(), Draining)
   assert_eq(
     publisher.receive(SendCompleted(10, Sent)),
-    Ok([
-      EmitNotice(StreamSendFinished(10, Sent)),
-      CloseConnection(0UL, b""),
-      EmitNotice(SessionEnded(Local(0UL, b""))),
-    ]),
+    Ok([CloseConnection(0UL, b"")]),
   )
+  assert_eq(publisher.take_notices(), [
+    StreamSendFinished(10, Sent),
+    SessionEnded(Local(0UL, b"")),
+  ])
+
   assert_eq(publisher.state(), Closed)
 }
 
@@ -166,6 +162,7 @@ test "peer REQUEST_UPDATE after control GOAWAY is rejected and ends that subscri
     ]),
   )
   ignore(publisher.receive(SendCompleted(20, Sent)))
+  ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
@@ -173,16 +170,16 @@ test "peer REQUEST_UPDATE after control GOAWAY is rejected and ends that subscri
         @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
       ),
     ),
-    Ok([
-      EmitNotice(
-        PublishAccepted(
-          publish_id,
-          { namespace_fields: [b"demo"], name: b"video", },
-          1UL,
-        ),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [
+    PublishAccepted(
+      publish_id,
+      { namespace_fields: [b"demo"], name: b"video", },
+      1UL,
+    ),
+  ])
+
   assert_eq(publisher.receive(InboundStreamStarted(30, Bidirectional)), Ok([]))
   assert_eq(
     publisher.receive(
@@ -191,10 +188,14 @@ test "peer REQUEST_UPDATE after control GOAWAY is rejected and ends that subscri
         @protocol.encode_subscribe({ request_id: 1UL, track, parameters: [], }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscriptionRequested(1UL, 30, track))]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [SubscriptionRequested(1UL, 30, track)])
+
   ignore(publisher.accept_subscription(StreamId(30)).unwrap())
+  ignore(publisher.take_notices())
   ignore(publisher.receive(SendCompleted(30, Sent)))
+  ignore(publisher.take_notices())
   assert_eq(
     publisher.send_goaway(0UL),
     Ok([SendChunk(10, client_goaway_control(3UL, 0UL, b""))]),
@@ -219,41 +220,40 @@ test "peer REQUEST_UPDATE after control GOAWAY is rejected and ends that subscri
     ),
     Ok([
       SendChunk(30, @protocol.encode_request_error(error).unwrap()),
-      EmitNotice(SubscriptionUpdateRejected(1UL, 3UL, error)),
       SendFin(30, @protocol.encode_publish_done(done).unwrap()),
-      EmitNotice(PublishDone(1UL, done)),
     ]),
   )
+  assert_eq(publisher.take_notices(), [
+    SubscriptionUpdateRejected(1UL, 3UL, error),
+    PublishDone(1UL, done),
+  ])
+
   assert_eq(
     publisher.cancel_request(publish_id),
-    Ok([
-      AbortSend(20, 1UL),
-      StopReceiving(20, 1UL),
-      EmitNotice(
-        SubscriptionEnded(publish_id, 20, {
-          namespace_fields: [b"demo"],
-          name: b"video",
-        }),
-      ),
-    ]),
+    Ok([AbortSend(20, 1UL), StopReceiving(20, 1UL)]),
   )
-  assert_eq(
-    publisher.receive(SendCompleted(30, Sent)),
-    Ok([EmitNotice(StreamSendFinished(30, Sent))]),
-  )
+  assert_eq(publisher.take_notices(), [
+    SubscriptionEnded(publish_id, 20, {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
+  ])
+
+  assert_eq(publisher.receive(SendCompleted(30, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(30, Sent)])
+
   assert_eq(publisher.state(), Draining)
-  assert_eq(
-    publisher.receive(SendCompleted(30, Sent)),
-    Ok([EmitNotice(StreamSendFinished(30, Sent))]),
-  )
+  assert_eq(publisher.receive(SendCompleted(30, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(30, Sent)])
+
   assert_eq(
     publisher.receive(SendCompleted(10, Sent)),
-    Ok([
-      EmitNotice(StreamSendFinished(10, Sent)),
-      CloseConnection(0UL, b""),
-      EmitNotice(SessionEnded(Local(0UL, b""))),
-    ]),
+    Ok([CloseConnection(0UL, b"")]),
   )
+  assert_eq(publisher.take_notices(), [
+    StreamSendFinished(10, Sent),
+    SessionEnded(Local(0UL, b"")),
+  ])
 }
 
 ///|
@@ -269,15 +269,13 @@ test "received control GOAWAY blocks new requests and leaves in-flight ones alon
     subscriber.receive(
       StreamData(11, client_goaway_control(2UL, 0UL, b"moqt://next")),
     ),
-    Ok([
-      EmitNotice(
-        ControlMessageReceived(
-          GoAway({ uri: b"moqt://next", timeout_ms: 0UL, }),
-        ),
-      ),
-      EmitNotice(ControlGoAwayReceived(b"moqt://next", 0UL)),
-    ]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    ControlMessageReceived(GoAway({ uri: b"moqt://next", timeout_ms: 0UL, })),
+    ControlGoAwayReceived(b"moqt://next", 0UL),
+  ])
+
   assert_eq(subscriber.state(), Draining)
   assert_eq(
     subscriber.subscribe_track(client_track(b"captions")),
@@ -308,21 +306,20 @@ test "duplicate control GOAWAY closes the session" {
   let duplicate = client_session_ready()
   let (_, _) = duplicate.subscribe_track(client_track(b"video")).unwrap()
   let goaway = client_goaway_control(2UL, 0UL, b"")
+  assert_eq(duplicate.receive(StreamData(11, goaway)), Ok([]))
+  assert_eq(duplicate.take_notices(), [
+    ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, })),
+    ControlGoAwayReceived(b"", 0UL),
+  ])
+
   assert_eq(
     duplicate.receive(StreamData(11, goaway)),
-    Ok([
-      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, }))),
-      EmitNotice(ControlGoAwayReceived(b"", 0UL)),
-    ]),
+    Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(
-    duplicate.receive(StreamData(11, goaway)),
-    Ok([
-      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, }))),
-      CloseConnection(3UL, b""),
-      EmitNotice(SessionEnded(Local(3UL, b""))),
-    ]),
-  )
+  assert_eq(duplicate.take_notices(), [
+    ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, })),
+    SessionEnded(Local(3UL, b"")),
+  ])
 }
 
 ///|
@@ -344,10 +341,9 @@ test "request GOAWAY is scoped to its stream and resets after its deadline" {
       ),
     ]),
   )
-  assert_eq(
-    subscriber.receive(SendCompleted(20, Sent)),
-    Ok([EmitNotice(StreamSendFinished(20, Sent))]),
-  )
+  assert_eq(subscriber.receive(SendCompleted(20, Sent)), Ok([]))
+  assert_eq(subscriber.take_notices(), [StreamSendFinished(20, Sent)])
+
   assert_eq(
     subscriber.receive(
       StreamData(
@@ -359,33 +355,34 @@ test "request GOAWAY is scoped to its stream and resets after its deadline" {
         }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscribeEstablished(request_id, 1UL))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [SubscribeEstablished(request_id, 1UL)])
+
   assert_eq(subscriber.receive(Clock(100UL)), Ok([]))
   let request_goaway = @protocol.GoAwayMessage::{
     uri: b"moqt://next",
     timeout_ms: 10UL,
   }
   let request_goaway_wire = @protocol.encode_goaway(request_goaway).unwrap()
-  assert_eq(
-    subscriber.receive(StreamData(20, request_goaway_wire)),
-    Ok([EmitNotice(RequestGoAwayReceived(request_id, 20, b"moqt://next", 10UL))]),
-  )
+  assert_eq(subscriber.receive(StreamData(20, request_goaway_wire)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    RequestGoAwayReceived(request_id, 20, b"moqt://next", 10UL),
+  ])
+
   assert_eq(subscriber.state(), Active)
   assert_eq(subscriber.receive(Clock(109UL)), Ok([]))
   assert_eq(
     subscriber.receive(Clock(110UL)),
-    Ok([
-      AbortSend(20, 4UL),
-      StopReceiving(20, 4UL),
-      EmitNotice(
-        SubscriptionEnded(request_id, 20, {
-          namespace_fields: [b"demo"],
-          name: b"video",
-        }),
-      ),
-    ]),
+    Ok([AbortSend(20, 4UL), StopReceiving(20, 4UL)]),
   )
+  assert_eq(subscriber.take_notices(), [
+    SubscriptionEnded(request_id, 20, {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
+  ])
+
   assert_eq(subscriber.state(), Active)
 }
 
@@ -409,16 +406,18 @@ test "request GOAWAY timeout zero does not reset and duplicate GOAWAY is a viola
     ]),
   )
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
-  assert_eq(
-    subscriber.receive(StreamData(20, goaway)),
-    Ok([EmitNotice(RequestGoAwayReceived(request_id, 20, b"", 0UL))]),
-  )
+  assert_eq(subscriber.receive(StreamData(20, goaway)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    RequestGoAwayReceived(request_id, 20, b"", 0UL),
+  ])
+
   assert_eq(subscriber.receive(Clock(100000UL)), Ok([]))
   assert_eq(subscriber.state(), Active)
   assert_eq(
     subscriber.receive(StreamData(20, goaway)),
-    Ok([CloseConnection(3UL, b""), EmitNotice(SessionEnded(Local(3UL, b"")))]),
+    Ok([CloseConnection(3UL, b"")]),
   )
+  assert_eq(subscriber.take_notices(), [SessionEnded(Local(3UL, b""))])
 }
 
 ///|
@@ -429,11 +428,13 @@ test "drain waits for a pending local request after a control GOAWAY" {
     .unwrap()
   assert_eq(
     subscriber.receive(StreamData(11, client_goaway_control(0UL, 0UL, b""))),
-    Ok([
-      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, }))),
-      EmitNotice(ControlGoAwayReceived(b"", 0UL)),
-    ]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, })),
+    ControlGoAwayReceived(b"", 0UL),
+  ])
+
   assert_eq(subscriber.state(), Draining)
   assert_eq(
     subscriber.receive(StreamOpened(Request(request_id), 20)),
@@ -466,12 +467,13 @@ test "zero GOAWAY timeout does not expire a request and drain waits for sends" {
   assert_eq(subscriber.state(), Draining)
   assert_eq(
     subscriber.receive(SendCompleted(10, Sent)),
-    Ok([
-      EmitNotice(StreamSendFinished(10, Sent)),
-      CloseConnection(0UL, b""),
-      EmitNotice(SessionEnded(Local(0UL, b""))),
-    ]),
+    Ok([CloseConnection(0UL, b"")]),
   )
+  assert_eq(subscriber.take_notices(), [
+    StreamSendFinished(10, Sent),
+    SessionEnded(Local(0UL, b"")),
+  ])
+
   assert_eq(subscriber.state(), Closed)
 }
 
@@ -485,13 +487,9 @@ test "sent control GOAWAY times out while requests remain" {
     publisher.send_goaway(10UL),
     Ok([SendChunk(10, client_goaway_control(1UL, 10UL, b""))]),
   )
-  assert_eq(
-    publisher.receive(Clock(10UL)),
-    Ok([
-      CloseConnection(0x10UL, b""),
-      EmitNotice(SessionEnded(Local(0x10UL, b""))),
-    ]),
-  )
+  assert_eq(publisher.receive(Clock(10UL)), Ok([CloseConnection(0x10UL, b"")]))
+  assert_eq(publisher.take_notices(), [SessionEnded(Local(0x10UL, b""))])
+
   assert_eq(publisher.state(), Closed)
 }
 
@@ -513,10 +511,9 @@ test "existing object delivery continues during session drain" {
       ),
     ]),
   )
-  assert_eq(
-    subscriber.receive(SendCompleted(20, Sent)),
-    Ok([EmitNotice(StreamSendFinished(20, Sent))]),
-  )
+  assert_eq(subscriber.receive(SendCompleted(20, Sent)), Ok([]))
+  assert_eq(subscriber.take_notices(), [StreamSendFinished(20, Sent)])
+
   assert_eq(
     subscriber.receive(
       StreamData(
@@ -528,15 +525,19 @@ test "existing object delivery continues during session drain" {
         }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscribeEstablished(request_id, 1UL))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [SubscribeEstablished(request_id, 1UL)])
+
   assert_eq(
     subscriber.receive(StreamData(11, client_goaway_control(2UL, 0UL, b""))),
-    Ok([
-      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, }))),
-      EmitNotice(ControlGoAwayReceived(b"", 0UL)),
-    ]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, })),
+    ControlGoAwayReceived(b"", 0UL),
+  ])
+
   let header = client_subgroup_header(1UL, 9UL)
   let frame = client_object(0UL, b"payload")
   assert_eq(
@@ -547,31 +548,29 @@ test "existing object delivery continues during session drain" {
     subscriber.receive(
       StreamData(41, @protocol.encode_subgroup_stream(header, [frame]).unwrap()),
     ),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          request_id,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header,
-          [frame],
-        ),
-      ),
-    ]),
+    Ok([]),
   )
-  assert_eq(
-    subscriber.receive(InboundStreamFinished(41)),
-    Ok([EmitNotice(GroupFinished(request_id, 9UL))]),
-  )
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      request_id,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header,
+      [frame],
+    ),
+  ])
+
+  assert_eq(subscriber.receive(InboundStreamFinished(41)), Ok([]))
+  assert_eq(subscriber.take_notices(), [GroupFinished(request_id, 9UL)])
+
   assert_eq(subscriber.state(), Draining)
 }
 
 ///|
 test "peer and transport close notifications are one-shot" {
   let peer_closed = client_session_ready()
-  assert_eq(
-    peer_closed.receive(PeerClosed(7UL)),
-    Ok([EmitNotice(SessionEnded(Peer(7UL)))]),
-  )
+  assert_eq(peer_closed.receive(PeerClosed(7UL)), Ok([]))
+  assert_eq(peer_closed.take_notices(), [SessionEnded(Peer(7UL))])
+
   assert_eq(peer_closed.receive(PeerClosed(7UL)), Ok([]))
   assert_eq(peer_closed.close(0UL, b""), [])
   assert_eq(
@@ -580,16 +579,15 @@ test "peer and transport close notifications are one-shot" {
   )
 
   let transport_failed = client_session_ready()
-  assert_eq(
-    transport_failed.receive(TransportFailed(Unavailable)),
-    Ok([EmitNotice(SessionEnded(Transport(Unavailable)))]),
-  )
+  assert_eq(transport_failed.receive(TransportFailed(Unavailable)), Ok([]))
+  assert_eq(transport_failed.take_notices(), [
+    SessionEnded(Transport(Unavailable)),
+  ])
 
   let locally_closed = client_session_ready()
-  assert_eq(locally_closed.close(9UL, b"done"), [
-    CloseConnection(9UL, b"done"),
-    EmitNotice(SessionEnded(Local(9UL, b"done"))),
-  ])
+  assert_eq(locally_closed.close(9UL, b"done"), [CloseConnection(9UL, b"done")])
+  assert_eq(locally_closed.take_notices(), [SessionEnded(Local(9UL, b"done"))])
+
   assert_eq(locally_closed.close(10UL, b"ignored"), [])
 }
 
@@ -601,22 +599,24 @@ test "aborting a request releases its pending sends for drain" {
     Ok([SendChunk(10, client_goaway_control(1UL, 0UL, b""))]),
   )
   ignore(subscriber.update_subscription(0UL, [forward_parameter(0)]).unwrap())
+  ignore(subscriber.take_notices())
   assert_eq(
     subscriber.cancel_request(0UL),
-    Ok([
-      AbortSend(30, 1UL),
-      StopReceiving(30, 1UL),
-      EmitNotice(SubscriptionEnded(0, 30, subscriber_track())),
-    ]),
+    Ok([AbortSend(30, 1UL), StopReceiving(30, 1UL)]),
   )
+  assert_eq(subscriber.take_notices(), [
+    SubscriptionEnded(0, 30, subscriber_track()),
+  ])
+
   assert_eq(subscriber.state(), Draining)
   assert_eq(
     subscriber.receive(SendCompleted(10, Sent)),
-    Ok([
-      EmitNotice(StreamSendFinished(10, Sent)),
-      CloseConnection(0UL, b""),
-      EmitNotice(SessionEnded(Local(0UL, b""))),
-    ]),
+    Ok([CloseConnection(0UL, b"")]),
   )
+  assert_eq(subscriber.take_notices(), [
+    StreamSendFinished(10, Sent),
+    SessionEnded(Local(0UL, b"")),
+  ])
+
   assert_eq(subscriber.state(), Closed)
 }

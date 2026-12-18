@@ -155,7 +155,7 @@ fn ClientSession::end_session(
   if close_code is Some(code) {
     actions.push(CloseConnection(code, reason))
   }
-  actions.push(EmitNotice(SessionEnded(end)))
+  self.emit_notice(SessionEnded(end))
   actions
 }
 
@@ -287,7 +287,8 @@ fn ClientSession::receive_control_goaway(
   // but leave in-flight requests to their normal responses.
   self.peer_goaway_boundary = Some(0UL)
   self.state = Draining
-  [EmitNotice(ControlGoAwayReceived(message.uri, message.timeout_ms))]
+  self.emit_notice(ControlGoAwayReceived(message.uri, message.timeout_ms))
+  []
 }
 
 ///|
@@ -309,16 +310,15 @@ fn ClientSession::receive_request_goaway(
       message.timeout_ms
   }
   let request_id = self.request_stream_id(stream)
-  [
-    EmitNotice(
-      RequestGoAwayReceived(
-        RequestId(request_id),
-        StreamId(stream),
-        message.uri,
-        message.timeout_ms,
-      ),
+  self.emit_notice(
+    RequestGoAwayReceived(
+      RequestId(request_id),
+      StreamId(stream),
+      message.uri,
+      message.timeout_ms,
     ),
-  ]
+  )
+  []
 }
 
 ///|

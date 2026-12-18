@@ -128,13 +128,11 @@ fn ClientSession::receive_peer_subscription_update(
     let actions : Array[SessionAction] = []
     for update_id in rejected_updates {
       actions.push(SendChunk(stream, bytes))
-      actions.push(
-        EmitNotice(
-          SubscriptionUpdateRejected(
-            RequestId(request_id),
-            RequestId(update_id),
-            error,
-          ),
+      self.emit_notice(
+        SubscriptionUpdateRejected(
+          RequestId(request_id),
+          RequestId(update_id),
+          error,
         ),
       )
     }
@@ -169,17 +167,16 @@ fn ClientSession::receive_peer_subscription_update(
     )
   }
   subscription.pending_updates.push(pending)
-  Ok([
-    EmitNotice(
-      SubscriptionUpdateRequested(
-        RequestId(request_id),
-        RequestId(message.request_id),
-        StreamId(stream),
-        message.parameters,
-        effective_parameters,
-      ),
+  self.emit_notice(
+    SubscriptionUpdateRequested(
+      RequestId(request_id),
+      RequestId(message.request_id),
+      StreamId(stream),
+      message.parameters,
+      effective_parameters,
     ),
-  ])
+  )
+  Ok([])
 }
 
 ///|
@@ -355,21 +352,15 @@ pub fn ClientSession::accept_subscription_update(
     }
   }
   let request_id = subscription.request_id
-  Ok(
-    self.finish_actions(
-      actions +
-      [
-        EmitNotice(
-          SubscriptionUpdateApplied(
-            RequestId(request_id),
-            RequestId(update_id),
-            StreamId(stream),
-            subscription.parameters,
-          ),
-        ),
-      ],
+  self.emit_notice(
+    SubscriptionUpdateApplied(
+      RequestId(request_id),
+      RequestId(update_id),
+      StreamId(stream),
+      subscription.parameters,
     ),
   )
+  Ok(self.finish_actions(actions))
 }
 
 ///|
@@ -494,8 +485,6 @@ fn ClientSession::finish_failed_subscription(
     Err(_) => return []
   }
   self.note_request_local_fin(stream)
-  [
-    SendFin(stream, bytes),
-    EmitNotice(PublishDone(RequestId(subscription.request_id), done)),
-  ]
+  self.emit_notice(PublishDone(RequestId(subscription.request_id), done))
+  [SendFin(stream, bytes)]
 }

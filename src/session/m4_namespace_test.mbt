@@ -5,10 +5,14 @@ test "namespace subscription enumerates previously published application namespa
   let ns = test_namespace([b"root", b"child"])
   let outside = test_namespace([b"other", b"child"])
   ignore(publisher.publish_application_namespace(ns).unwrap())
+  ignore(publisher.take_notices())
   ignore(publisher.publish_application_namespace(ns).unwrap())
+  ignore(publisher.take_notices())
   ignore(publisher.publish_application_namespace(outside).unwrap())
+  ignore(publisher.take_notices())
 
   ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
@@ -21,6 +25,7 @@ test "namespace subscription enumerates previously published application namespa
       ),
     ),
   )
+  ignore(publisher.take_notices())
 
   assert_eq(
     publisher.accept_namespace_subscription(StreamId(40), []).unwrap(),
@@ -32,14 +37,16 @@ test "namespace subscription enumerates previously published application namespa
           Namespace,
         ).unwrap(),
       ),
-      EmitNotice(NamespaceSubscriptionEstablished(1UL, 40)),
       SendChunk(
         40,
         @protocol.encode_namespace({
           track_namespace: test_namespace([b"child"]),
         }).unwrap(),
       ),
-      EmitNotice(NamespaceDiscovered(1UL, ns)),
     ],
   )
+  assert_eq(publisher.take_notices(), [
+    NamespaceSubscriptionEstablished(1UL, 40),
+    NamespaceDiscovered(1UL, ns),
+  ])
 }

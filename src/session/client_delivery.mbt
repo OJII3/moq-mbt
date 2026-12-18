@@ -147,10 +147,8 @@ fn ClientSession::object_stream_committed(
     Some(outgoing) if outgoing.finishing => {
       let subscription_stream = outgoing.subscription_stream
       self.close_outgoing_object_stream(stream)
-      Ok(
-        [EmitNotice(ObjectStreamSendFinished(StreamId(stream)))] +
-        self.finish_failed_subscription(subscription_stream),
-      )
+      self.emit_notice(ObjectStreamSendFinished(StreamId(stream)))
+      Ok(self.finish_failed_subscription(subscription_stream))
     }
     _ => Ok([])
   }

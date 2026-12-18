@@ -28,26 +28,22 @@ test "SUBSCRIBE PUBLISH_DONE closes its request direction once while objects dra
         ).unwrap(),
       ),
     ),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0UL,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header,
-          [subscriber_frame(0UL, b"late")],
-        ),
-      ),
-    ]),
+    Ok([]),
   )
-  assert_eq(
-    subscriber.receive(InboundStreamFinished(40)),
-    Ok([
-      EmitNotice(GroupFinished(0UL, 0UL)),
-      EmitNotice(
-        PublishDone(0UL, { code: 0UL, stream_count: 1UL, reason: b"", }),
-      ),
-    ]),
-  )
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0UL,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header,
+      [subscriber_frame(0UL, b"late")],
+    ),
+  ])
+
+  assert_eq(subscriber.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    GroupFinished(0UL, 0UL),
+    PublishDone(0UL, { code: 0UL, stream_count: 1UL, reason: b"", }),
+  ])
 }
 
 ///|
@@ -78,8 +74,10 @@ test "PUBLISH_DONE received before malformed Object FIN reports once after strea
   )
   assert_eq(
     subscriber.receive(InboundStreamFinished(40)),
-    Ok([EmitNotice(PublishDone(0UL, done)), StopReceiving(40, 3UL)]),
+    Ok([StopReceiving(40, 3UL)]),
   )
+  assert_eq(subscriber.take_notices(), [PublishDone(0UL, done)])
+
   assert_eq(subscriber.receive(StreamReset(40, 1UL)), Ok([]))
 }
 
@@ -96,8 +94,10 @@ test "initial REQUEST_ERROR closes the request direction once" {
     subscriber.receive(
       StreamData(30, @protocol.encode_request_error(error).unwrap()),
     ),
-    Ok([SendFin(30, b""), EmitNotice(SubscribeRejected(0UL, error))]),
+    Ok([SendFin(30, b"")]),
   )
+  assert_eq(subscriber.take_notices(), [SubscribeRejected(0UL, error)])
+
   assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
   assert_eq(subscriber.cancel_request(0UL), Ok([]))
 }
@@ -121,6 +121,7 @@ test "NEW_GROUP_REQUEST requires DYNAMIC_GROUPS in SUBSCRIBE_OK properties" {
       properties,
     }).unwrap()
     ignore(subscriber.receive(StreamData(30, response)).unwrap())
+    ignore(subscriber.take_notices())
     match subscriber.update_subscription(0UL, new_group) {
       Ok((_, [SendChunk(30, _)])) if supported => ()
       Err(Encoding(InvalidParameterValue(0x32UL))) if !supported => ()
@@ -137,8 +138,9 @@ test "NEW_GROUP_REQUEST requires DYNAMIC_GROUPS in SUBSCRIBE_OK properties" {
     }).unwrap()
     assert_eq(
       subscriber.receive(StreamData(30, response)),
-      Ok([CloseConnection(3UL, b""), EmitNotice(SessionEnded(Local(3UL, b"")))]),
+      Ok([CloseConnection(3UL, b"")]),
     )
+    assert_eq(subscriber.take_notices(), [SessionEnded(Local(3UL, b""))])
   }
 }
 
@@ -152,10 +154,9 @@ test "SUBSCRIBE update FIN still accepts SUBSCRIBE_OK, late Objects, and PUBLISH
     parameters: [],
     properties: b"",
   }).unwrap()
-  assert_eq(
-    subscriber.receive(StreamData(30, subscribe_ok)),
-    Ok([EmitNotice(SubscribeEstablished(0UL, 1UL))]),
-  )
+  assert_eq(subscriber.receive(StreamData(30, subscribe_ok)), Ok([]))
+  assert_eq(subscriber.take_notices(), [SubscribeEstablished(0UL, 1UL)])
+
   assert_eq(
     subscriber.update_subscription(0UL, []),
     Err(SubscriptionNotAccepted),
@@ -189,19 +190,20 @@ test "SUBSCRIBE update FIN still accepts SUBSCRIBE_OK, late Objects, and PUBLISH
         @protocol.encode_subgroup_frame(header, None, frame).unwrap(),
       ),
     ),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0UL,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header,
-          [frame],
-        ),
-      ),
-    ]),
+    Ok([]),
   )
-  assert_eq(
-    subscriber.receive(InboundStreamFinished(40)),
-    Ok([EmitNotice(GroupFinished(0UL, 0UL)), EmitNotice(PublishDone(0UL, done))]),
-  )
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0UL,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header,
+      [frame],
+    ),
+  ])
+
+  assert_eq(subscriber.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    GroupFinished(0UL, 0UL),
+    PublishDone(0UL, done),
+  ])
 }

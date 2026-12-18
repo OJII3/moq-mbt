@@ -567,6 +567,7 @@ fn driver_ready_session() -> @session.ClientSession {
   ignore(session.receive(InboundStreamStarted(11, Unidirectional)))
   ignore(session.receive(StreamData(11, b"\xaf\x00\x00\x00")))
   ignore(session.receive(SendCompleted(10, Sent)))
+  ignore(session.take_notices())
   session
 }
 
@@ -597,6 +598,7 @@ fn driver_timed_publisher() -> @session.ClientSession {
     ),
   )
   ignore(session.accept_subscription(StreamId(40)).unwrap())
+  ignore(session.take_notices())
   session
 }
 
@@ -668,4 +670,43 @@ test "driver set_now_ms expires queued object writes on tick" {
   driver.tick()
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.pending_action_count(), 0)
+}
+
+///|
+test "driver delivers notices from rejected action batches without duplication" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  let session = driver_timed_publisher()
+  let config = { ..driver_config(8, 8, 8), max_pending_actions: 1, }
+  let driver = SessionDriver::new(transport, session, config)
+  assert_eq(driver.dispatch([SendChunk(6L, b"fill")]), Accepted)
+  assert_eq(driver.pending_action_count(), 1)
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  assert_eq(session.receive(InboundStreamStarted(42, Bidirectional)), Ok([]))
+  assert_eq(
+    session.receive(
+      StreamData(
+        42,
+        @protocol.encode_subscribe({ request_id: 3UL, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(session.take_notices())
+  let actions = session.accept_subscription(StreamId(42)).unwrap()
+  assert_eq(driver.dispatch(actions), QueueFull)
+  assert_eq(driver.take_notices(), [
+    SubscriptionAccepted(RequestId(3UL), StreamId(42), TrackAlias(1UL)),
+  ])
+  assert_eq(driver.pending_action_count(), 1)
+  transport.send_acceptance = Accepted
+  driver.pump()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(driver.dispatch(actions), Accepted)
+  assert_eq(driver.take_notices(), [])
+  assert_eq(transport.sends.length(), 3)
+  assert_eq(transport.sends[2].0, 42L)
 }

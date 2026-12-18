@@ -19,7 +19,7 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 
 ## セッションとトランスポートの境界
 
-セッションはネットワーク I/O やスレッドを持たない Sans-I/O の状態機械とする。受信バイト列や datagram、ストリームの終了・リセット、明示的な時刻更新を入力として受け取り、送信アクションを返す。生の `ClientSession` は呼び出し元が渡す `Clock` イベントで時刻を管理でき、単調時計の読み取り関数を差し込むこともできる。ドライバー経由では `SessionDriver` が単一の時計を所有する。
+セッションはネットワーク I/O やスレッドを持たない Sans-I/O の状態機械とする。受信バイト列や datagram、ストリームの終了・リセット、明示的な時刻更新を入力として受け取り、トランスポート操作の `SessionAction` を返す。`SessionAction` はストリームの開設・送信・abort・stop receiving・接続終了だけを表し、アプリケーション向けの `SessionNotice` は別のキューに入る。生の `ClientSession` は送信アクションを実行した後に `take_notices()` を呼んで notice を回収する必要がある。`SessionDriver` は `dispatch`、`receive`、`pump`、`tick`、`take_notices`、失敗処理の各境界でセッションの notice を自動的に回収するため、driver を使うアダプターや facade は個別に session を drain しない。また、直接呼んだ `accept_*` などのセッション操作が返すアクションを `dispatch` する前でも、その操作が発行した notice は `dispatch` 入口で失われずに driver の queue へ移される。生の `ClientSession` は呼び出し元が渡す `Clock` イベントで時刻を管理でき、単調時計の読み取り関数を差し込むこともできる。ドライバー経由では `SessionDriver` が単一の時計を所有する。
 
 アダプターはセッションの送信アクションを QUIC / WebTransport の操作に変換し、トランスポートの受信イベントをセッションへ渡す。ストリーム参照はセッション内では不透明な値として扱い、実際のストリーム ID との対応はアダプターが管理する。
 
@@ -27,7 +27,7 @@ Native 側は `transport` の `QuicSessionTransport` が `Client` に対する `
 
 アダプターがローカル上限（受信イベント数、受信バイト数、active stream 数）に達した場合、Native adapter は該当 stream の受信 callback を停止し、アプリケーションが event を取り出した後に再開する。停止したまま継続できない stream は `SessionEvent::StreamDropped` でそのストリームだけを通知する。session は該当ストリームの受信状態と Object drain を解放し、`SessionNotice::StreamDropped` で理由をアプリケーションへ返す。`TransportFailed` は接続全体の I/O が継続できない場合に限る。control stream の停止だけはプロトコルを継続できないため session の終了にする。
 
-送信アクションの実行は `driver` の `SessionDriver` に集約する。アダプターは `SessionTransport` の primitive 操作だけを実装する。driver は Stream ごとの順序を守り、transport の一時的な拒否を再試行する。`SessionDriverConfig` は送信中の操作数に加え、driver で待機中のアクション数とバイト数、および一回の Stream write のサイズを制限する。`dispatch` が `QueueFull` を返した場合、呼び出し元は同じアクションを保持し、空きができた後に再試行する。session 操作自体は繰り返さない。`TooLarge` はバッチまたは単一アクションが上限を超えたことを示す。バッチは順序を保って小さく分割し、それぞれを再ディスパッチできる。単一アクションがバイト上限を超える場合だけは再試行できない。
+送信アクションの実行は `driver` の `SessionDriver` に集約する。アダプターは `SessionTransport` の primitive 操作だけを実装する。driver は Stream ごとの順序を守り、transport の一時的な拒否を再試行する。`SessionDriverConfig` は送信中の操作数に加え、driver で待機中のアクション数とバイト数、および一回の Stream write のサイズを制限する。`dispatch` が `QueueFull` を返した場合、呼び出し元は同じアクションを保持し、空きができた後に再試行する。session 操作自体は繰り返さない。`TooLarge` はバッチまたは単一アクションが上限を超えたことを示す。バッチは順序を保って小さく分割し、それぞれを再ディスパッチできる。単一アクションがバイト上限を超える場合だけは再試行できない。notice はアクションバッチの admission や再試行の対象外であり、`QueueFull` や `TooLarge` でアクションが拒否されてもセッション操作で発生した notice は一度だけ driver の notice queue に届き、同じアクションを再ディスパッチしても重複しない。
 
 driver は開設や書き込みの完了、失敗をセッションイベントに変換する。書き込みのローカル完了と、FIN を含む Stream 全体が transport で確定した `StreamDataCommitted` は別のイベントである。どちらも相手アプリケーションの処理完了を意味しない。Subgroup Delivery Timeout は Stream 確定まで有効とする。
 

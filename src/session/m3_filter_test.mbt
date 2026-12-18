@@ -21,7 +21,9 @@ test "M3 accepted absolute range constrains publisher Object sends" {
     .receive(StreamData(40, request_update_bytes(3UL, filter)))
     .unwrap(),
   )
+  ignore(publisher.take_notices())
   ignore(publisher.accept_subscription_update(40, 3UL, update_ok()).unwrap())
+  ignore(publisher.take_notices())
   ignore(publisher_open(publisher, 40, 50, publisher_header(10UL, false)))
   assert_eq(
     publisher.send_object(StreamId(50), publisher_frame(0UL, b"outside")),
@@ -42,7 +44,9 @@ test "M3 accepted absolute range constrains publisher Object Datagrams" {
     .receive(StreamData(40, request_update_bytes(3UL, filter)))
     .unwrap(),
   )
+  ignore(publisher.take_notices())
   ignore(publisher.accept_subscription_update(40, 3UL, update_ok()).unwrap())
+  ignore(publisher.take_notices())
   assert_eq(
     publisher.send_object_datagram(
       StreamId(40),
@@ -85,6 +89,7 @@ test "M3 publish done waits for an Object stream opening callback" {
     .open_object_stream(StreamId(40), publisher_header(1UL, false))
     .unwrap(),
   )
+  ignore(publisher.take_notices())
   assert_eq(
     publisher.publish_done(StreamId(40), 2UL, b""),
     Err(Track(ObjectStreamsStillOpen)),
@@ -99,6 +104,7 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
     .send_object_datagram(StreamId(40), update_datagram(1UL, 5UL, b"seed"))
     .unwrap(),
   )
+  ignore(publisher.take_notices())
   let largest_object : Array[@protocol.MessageParameter] = [
     { kind: 0x21UL, value: LocationFilter(NextObject), },
   ]
@@ -107,7 +113,9 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
     .receive(StreamData(40, request_update_bytes(3UL, largest_object)))
     .unwrap(),
   )
+  ignore(publisher.take_notices())
   ignore(publisher.accept_subscription_update(40, 3UL, update_ok()).unwrap())
+  ignore(publisher.take_notices())
   assert_eq(
     publisher.send_object_datagram(
       StreamId(40),
@@ -123,13 +131,16 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
     )
     .unwrap(),
   )
+  ignore(publisher.take_notices())
   let priority = [subscriber_priority_parameter(4)]
   ignore(
     publisher
     .receive(StreamData(40, request_update_bytes(5UL, priority)))
     .unwrap(),
   )
+  ignore(publisher.take_notices())
   ignore(publisher.accept_subscription_update(40, 5UL, update_ok()).unwrap())
+  ignore(publisher.take_notices())
   assert_true(
     publisher.send_object_datagram(
       40,
@@ -142,7 +153,9 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
     .receive(StreamData(40, request_update_bytes(7UL, largest_object)))
     .unwrap(),
   )
+  ignore(publisher.take_notices())
   ignore(publisher.accept_subscription_update(40, 7UL, update_ok()).unwrap())
+  ignore(publisher.take_notices())
   assert_eq(
     publisher.send_object_datagram(
       40,

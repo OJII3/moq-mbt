@@ -25,11 +25,10 @@ test "local TRACK_STATUS sends the request and reports LARGEST_OBJECT" {
   let response_wire = @protocol.encode_request_ok_for(response, TrackStatus).unwrap()
   assert_eq(
     client.receive(StreamData(30, response_wire)),
-    Ok([
-      SendFin(30, b""),
-      EmitNotice(TrackStatusReceived(RequestId(0), response)),
-    ]),
+    Ok([SendFin(30, b"")]),
   )
+  assert_eq(client.take_notices(), [TrackStatusReceived(RequestId(0), response)])
+
   assert_eq(client.receive(InboundStreamFinished(30)), Ok([]))
 }
 
@@ -38,6 +37,7 @@ test "publisher answers TRACK_STATUS without creating subscription state" {
   let publisher = client_session_with_filter_budget()
   let track = client_track(b"video")
   ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
@@ -49,12 +49,12 @@ test "publisher answers TRACK_STATUS without creating subscription state" {
         }).unwrap(),
       ),
     ),
-    Ok([
-      EmitNotice(
-        TrackStatusRequested(1, 40, track, [{ kind: 0x35, value: Byte(1), }]),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [
+    TrackStatusRequested(1, 40, track, [{ kind: 0x35, value: Byte(1), }]),
+  ])
+
   let response = @protocol.RequestOkMessage::{
     parameters: [{ kind: 0x09, value: Location(4, 5), }],
     properties: b"\x0e\x80",
@@ -62,8 +62,10 @@ test "publisher answers TRACK_STATUS without creating subscription state" {
   let encoded = @protocol.encode_request_ok_for(response, TrackStatus).unwrap()
   assert_eq(
     publisher.accept_track_status(StreamId(40), response),
-    Ok([SendFin(40, encoded), EmitNotice(TrackStatusAccepted(1, 40))]),
+    Ok([SendFin(40, encoded)]),
   )
+  assert_eq(publisher.take_notices(), [TrackStatusAccepted(1, 40)])
+
   assert_eq(publisher.receive(InboundStreamFinished(40)), Ok([]))
   assert_eq(
     publisher.accept_track_status(StreamId(40), response),
@@ -103,8 +105,10 @@ test "local SUBSCRIBE_TRACKS reports establishment and PUBLISH_SKIPPED" {
         @protocol.encode_request_ok_for(ok, SubscribeTracks).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscribeTracksEstablished(RequestId(0)))]),
+    Ok([]),
   )
+  assert_eq(client.take_notices(), [SubscribeTracksEstablished(RequestId(0))])
+
   let skipped = @protocol.PublishSkippedMessage::{
     track_namespace_suffix: { fields: [b"extra"], },
     track_name: b"cam",
@@ -113,15 +117,14 @@ test "local SUBSCRIBE_TRACKS reports establishment and PUBLISH_SKIPPED" {
     client.receive(
       StreamData(30, @protocol.encode_publish_skipped(skipped).unwrap()),
     ),
-    Ok([
-      EmitNotice(
-        PublishSkippedReceived(RequestId(0), {
-          namespace_fields: [b"demo", b"extra"],
-          name: b"cam",
-        }),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(client.take_notices(), [
+    PublishSkippedReceived(RequestId(0), {
+      namespace_fields: [b"demo", b"extra"],
+      name: b"cam",
+    }),
+  ])
 }
 
 ///|
@@ -130,6 +133,7 @@ test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
   let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
   let filter = range_filter(0x29, 4, Some(0x0e), [filter_range(100, Some(200))])
   ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
@@ -141,8 +145,12 @@ test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
         }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscribeTracksRequested(1, 40, prefix, [filter]))]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [
+    SubscribeTracksRequested(1, 40, prefix, [filter]),
+  ])
+
   let ok = @protocol.RequestOkMessage::{
     parameters: [{ kind: 0x08, value: VarInt(30), }],
     properties: b"",
@@ -150,8 +158,10 @@ test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
   let encoded = @protocol.encode_request_ok_for(ok, SubscribeTracks).unwrap()
   assert_eq(
     publisher.accept_subscribe_tracks(StreamId(40), response=ok),
-    Ok([SendChunk(40, encoded), EmitNotice(SubscribeTracksAccepted(1, 40))]),
+    Ok([SendChunk(40, encoded)]),
   )
+  assert_eq(publisher.take_notices(), [SubscribeTracksAccepted(1, 40)])
+
   let tracked = @protocol.TrackName::{
     namespace_fields: [b"demo", b"news"],
     name: b"cam",
@@ -179,6 +189,7 @@ test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
   let publisher = client_session_with_filter_budget()
   let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
   ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(publisher.take_notices())
   ignore(
     publisher
     .receive(
@@ -193,8 +204,11 @@ test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
     )
     .unwrap(),
   )
+  ignore(publisher.take_notices())
   ignore(publisher.accept_subscribe_tracks(StreamId(40)).unwrap())
+  ignore(publisher.take_notices())
   ignore(publisher.receive(InboundStreamStarted(42, Bidirectional)).unwrap())
+  ignore(publisher.take_notices())
   let actions = publisher
     .receive(
       StreamData(
@@ -207,7 +221,7 @@ test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
       ),
     )
     .unwrap()
-  assert_eq(actions.length(), 2)
+  assert_eq(actions.length(), 1)
   match actions[0] {
     SendFin(42, bytes) =>
       match @protocol.decode_control(bytes) {
@@ -216,17 +230,14 @@ test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
       }
     _ => fail("expected REQUEST_ERROR and FIN")
   }
-  assert_eq(
-    actions[1],
-    EmitNotice(
-      SubscribeTracksRejected(3, 42, {
-        code: 0x30UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }),
-    ),
-  )
+  assert_eq(publisher.take_notices(), [
+    SubscribeTracksRejected(3, 42, {
+      code: 0x30UL,
+      retry_interval: 0UL,
+      reason: b"",
+      redirect: b"",
+    }),
+  ])
 }
 
 ///|
@@ -241,29 +252,38 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
     properties: b"",
   }
   ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(subscriber.take_notices())
   assert_eq(
     subscriber.receive(
       StreamData(40, @protocol.encode_publish(publish).unwrap()),
     ),
-    Ok([EmitNotice(PublicationRequested(1, 40, track, [], b""))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    PublicationRequested(1, 40, track, [], b""),
+  ])
+
   let ok = @protocol.RequestOkMessage::{ parameters: [], properties: b"", }
   assert_eq(
     subscriber.accept_publication(StreamId(40), response=ok),
-    Ok([
-      SendChunk(40, @protocol.encode_request_ok_for(ok, Publish).unwrap()),
-      EmitNotice(PublicationAccepted(1, 40)),
-    ]),
+    Ok([SendChunk(40, @protocol.encode_request_ok_for(ok, Publish).unwrap())]),
   )
+  assert_eq(subscriber.take_notices(), [PublicationAccepted(1, 40)])
+
   let header = client_subgroup_header(1, 0)
   let frames = [client_object(0, b"hello")]
   ignore(subscriber.receive(InboundStreamStarted(50, Unidirectional)).unwrap())
+  ignore(subscriber.take_notices())
   assert_eq(
     subscriber.receive(
       StreamData(50, @protocol.encode_subgroup_stream(header, frames).unwrap()),
     ),
-    Ok([EmitNotice(ObjectReceived(1, track, header, frames))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(1, track, header, frames),
+  ])
+
   let done = @protocol.PublishDoneMessage::{
     code: 3,
     stream_count: 1,
@@ -275,10 +295,12 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
     ),
     Ok([SendFin(40, b"")]),
   )
-  assert_eq(
-    subscriber.receive(InboundStreamFinished(50)),
-    Ok([EmitNotice(GroupFinished(1, 0)), EmitNotice(PublishDone(1, done))]),
-  )
+  assert_eq(subscriber.receive(InboundStreamFinished(50)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    GroupFinished(1, 0),
+    PublishDone(1, done),
+  ])
+
   assert_eq(subscriber.receive(InboundStreamFinished(40)), Ok([]))
 }
 
@@ -287,6 +309,7 @@ test "subscriber rejects an unwanted PUBLISH and ignores late objects" {
   let subscriber = client_session_with_filter_budget()
   let track = client_track(b"video")
   ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(subscriber.take_notices())
   ignore(
     subscriber
     .receive(
@@ -303,6 +326,7 @@ test "subscriber rejects an unwanted PUBLISH and ignores late objects" {
     )
     .unwrap(),
   )
+  ignore(subscriber.take_notices())
   let error = @protocol.RequestErrorMessage::{
     code: 0x20,
     retry_interval: 0UL,
@@ -311,13 +335,13 @@ test "subscriber rejects an unwanted PUBLISH and ignores late objects" {
   }
   assert_eq(
     subscriber.reject_publication(StreamId(40), error),
-    Ok([
-      SendFin(40, @protocol.encode_request_error(error).unwrap()),
-      EmitNotice(PublicationRejected(1, 40, error)),
-    ]),
+    Ok([SendFin(40, @protocol.encode_request_error(error).unwrap())]),
   )
+  assert_eq(subscriber.take_notices(), [PublicationRejected(1, 40, error)])
+
   let header = client_subgroup_header(1, 0)
   ignore(subscriber.receive(InboundStreamStarted(50, Unidirectional)).unwrap())
+  ignore(subscriber.take_notices())
   assert_eq(
     subscriber.receive(
       StreamData(
@@ -335,6 +359,7 @@ test "subscriber updates a peer PUBLISH with REQUEST_UPDATE" {
   let subscriber = client_session_with_filter_budget()
   let track = client_track(b"video")
   ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(subscriber.take_notices())
   ignore(
     subscriber
     .receive(
@@ -351,7 +376,9 @@ test "subscriber updates a peer PUBLISH with REQUEST_UPDATE" {
     )
     .unwrap(),
   )
+  ignore(subscriber.take_notices())
   ignore(subscriber.accept_publication(StreamId(40)).unwrap())
+  ignore(subscriber.take_notices())
   let (update_id, actions) = subscriber
     .update_subscription(RequestId(1), [
       { kind: 0x21, value: LocationFilter(NextObject), },
@@ -382,8 +409,9 @@ test "subscriber updates a peer PUBLISH with REQUEST_UPDATE" {
         @protocol.encode_request_ok_for(ok, RequestUpdate).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscriptionUpdateAccepted(1, 0, ok))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [SubscriptionUpdateAccepted(1, 0, ok)])
 }
 
 ///|
@@ -391,6 +419,7 @@ test "publisher rejects TRACK_STATUS without changing track state" {
   let publisher = client_session_with_filter_budget()
   let track = client_track(b"video")
   ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(publisher.take_notices())
   ignore(
     publisher
     .receive(
@@ -401,6 +430,7 @@ test "publisher rejects TRACK_STATUS without changing track state" {
     )
     .unwrap(),
   )
+  ignore(publisher.take_notices())
   let error = @protocol.RequestErrorMessage::{
     code: 0x10,
     retry_interval: 0UL,
@@ -409,11 +439,10 @@ test "publisher rejects TRACK_STATUS without changing track state" {
   }
   assert_eq(
     publisher.reject_track_status(StreamId(40), error),
-    Ok([
-      SendFin(40, @protocol.encode_request_error(error).unwrap()),
-      EmitNotice(TrackStatusRejected(1, 40, error)),
-    ]),
+    Ok([SendFin(40, @protocol.encode_request_error(error).unwrap())]),
   )
+  assert_eq(publisher.take_notices(), [TrackStatusRejected(1, 40, error)])
+
   assert_eq(publisher.receive(InboundStreamFinished(40)), Ok([]))
 }
 
@@ -422,6 +451,7 @@ test "subscriber merges PUBLISH_STATE_NOTIFY on a peer PUBLISH" {
   let subscriber = client_session_with_filter_budget()
   let track = client_track(b"video")
   ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(subscriber.take_notices())
   ignore(
     subscriber
     .receive(
@@ -438,7 +468,9 @@ test "subscriber merges PUBLISH_STATE_NOTIFY on a peer PUBLISH" {
     )
     .unwrap(),
   )
+  ignore(subscriber.take_notices())
   ignore(subscriber.accept_publication(StreamId(40)).unwrap())
+  ignore(subscriber.take_notices())
   let notify = @protocol.PublishStateNotifyMessage::{
     parameters: [
       { kind: 0x09, value: Location(8, 2), },
@@ -449,8 +481,10 @@ test "subscriber merges PUBLISH_STATE_NOTIFY on a peer PUBLISH" {
     subscriber.receive(
       StreamData(40, @protocol.encode_publish_state_notify(notify).unwrap()),
     ),
-    Ok([EmitNotice(PublishStateNotifyReceived(1, notify))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [PublishStateNotifyReceived(1, notify)])
+
   let (update_id, actions) = subscriber
     .update_subscription(RequestId(1), [{ kind: 0x10, value: Byte(1), }])
     .unwrap()

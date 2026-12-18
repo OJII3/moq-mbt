@@ -77,6 +77,7 @@ pub fn ClientSession::subscribe_track(Self, @protocol.TrackName, parameters? : A
 pub fn ClientSession::subscribe_tracks(Self, @protocol.TrackNamespace, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
 pub fn ClientSession::subscribe_tracks_allows_track(Self, RequestId, Bytes) -> Result[Bool, ClientSessionError]
 pub fn ClientSession::subscription_track(Self, StreamId) -> @protocol.TrackName?
+pub fn ClientSession::take_notices(Self) -> Array[SessionNotice]
 pub fn ClientSession::track_alias_for_request(Self, RequestId) -> TrackAlias?
 pub fn ClientSession::track_for_request(Self, RequestId) -> @protocol.TrackName?
 pub fn ClientSession::track_status(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
@@ -242,7 +243,6 @@ pub(all) enum SessionAction {
   AbortSend(Int64, UInt64)
   StopReceiving(Int64, UInt64)
   CloseConnection(UInt64, Bytes)
-  EmitNotice(SessionNotice)
 }
 pub fn SessionAction::equal(Self, Self) -> Bool
 pub fn SessionAction::not_equal(Self, Self) -> Bool

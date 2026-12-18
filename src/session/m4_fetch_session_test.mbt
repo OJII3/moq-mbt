@@ -49,6 +49,7 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
     ],
   }
   ignore(server.receive(InboundStreamStarted(20, Bidirectional)))
+  ignore(server.take_notices())
   assert_true(
     server.receive(StreamData(20, @protocol.encode_fetch(fetch).unwrap()))
     is Ok(_),
@@ -59,6 +60,7 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
     .fetch_track(track, start, end, [{ kind: 0x22UL, value: Byte(2), }])
     .unwrap()
   ignore(client.receive(StreamOpened(Request(local_id), 22)))
+  ignore(client.take_notices())
   let response = @protocol.FetchOkMessage::{
     end_of_track: 0,
     end_location: end,
@@ -68,6 +70,7 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
   ignore(
     client.receive(StreamData(22, @protocol.encode_fetch_ok(response).unwrap())),
   )
+  ignore(client.take_notices())
   let object = @protocol.FetchObject::{
     group_id: 2UL,
     subgroup_id: Some(0UL),
@@ -95,13 +98,12 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
     encoder.encode(FetchDataObject(object)).unwrap() +
     encoder.encode(FetchDataObject({ ..object, group_id: 1UL, })).unwrap()
   ignore(client.receive(InboundStreamStarted(30, Unidirectional)))
-  assert_eq(
-    client.receive(StreamData(30, data)),
-    Ok([
-      EmitNotice(FetchObjectReceived(local_id, object)),
-      EmitNotice(FetchObjectReceived(local_id, { ..object, group_id: 1UL, })),
-    ]),
-  )
+  ignore(client.take_notices())
+  assert_eq(client.receive(StreamData(30, data)), Ok([]))
+  assert_eq(client.take_notices(), [
+    FetchObjectReceived(local_id, object),
+    FetchObjectReceived(local_id, { ..object, group_id: 1UL, }),
+  ])
 }
 
 ///|
@@ -117,7 +119,9 @@ test "FETCH data stream FIN prevents another stream for the same request" {
     )
     .unwrap()
   ignore(client.receive(StreamOpened(Request(request_id), 20)))
+  ignore(client.take_notices())
   ignore(client.receive(InboundStreamStarted(30, Unidirectional)))
+  ignore(client.take_notices())
   let header = @protocol.encode_fetch_header({
     request_id: request_id.to_uint64(),
   })
@@ -125,6 +129,8 @@ test "FETCH data stream FIN prevents another stream for the same request" {
   assert_eq(client.receive(InboundStreamFinished(30)), Ok([]))
 
   ignore(client.receive(InboundStreamStarted(32, Unidirectional)))
+  ignore(client.take_notices())
   ignore(client.receive(StreamData(32, header)))
+  ignore(client.take_notices())
   assert_eq(client.state(), Closed)
 }

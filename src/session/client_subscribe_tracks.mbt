@@ -81,16 +81,15 @@ fn ClientSession::receive_peer_subscribe_tracks(
       Ok(value) => value
       Err(error) => return Err(Encoding(error))
     }
-    return Ok([
-      SendFin(stream, error),
-      EmitNotice(
-        SubscribeTracksRejected(
-          RequestId(message.request_id),
-          StreamId(stream),
-          { code: 0x36UL, retry_interval: 0UL, reason: b"", redirect: b"", },
-        ),
-      ),
-    ])
+    self.emit_notice(
+      SubscribeTracksRejected(RequestId(message.request_id), StreamId(stream), {
+        code: 0x36UL,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      }),
+    )
+    return Ok([SendFin(stream, error)])
   }
   for (_, existing) in self.inbound_subscribe_tracks {
     if existing.state.is_accepted() &&
@@ -105,16 +104,14 @@ fn ClientSession::receive_peer_subscribe_tracks(
         Ok(value) => value
         Err(error) => return Err(Encoding(error))
       }
-      return Ok([
-        SendFin(stream, bytes),
-        EmitNotice(
-          SubscribeTracksRejected(
-            RequestId(message.request_id),
-            StreamId(stream),
-            error,
-          ),
+      self.emit_notice(
+        SubscribeTracksRejected(
+          RequestId(message.request_id),
+          StreamId(stream),
+          error,
         ),
-      ])
+      )
+      return Ok([SendFin(stream, bytes)])
     }
   }
   let inbound = InboundSubscribeTracks::{
@@ -131,16 +128,15 @@ fn ClientSession::receive_peer_subscribe_tracks(
     stream,
     InboundSubscribeTracks(inbound.request_id),
   )
-  Ok([
-    EmitNotice(
-      SubscribeTracksRequested(
-        RequestId(inbound.request_id),
-        StreamId(stream),
-        inbound.prefix,
-        inbound.parameters,
-      ),
+  self.emit_notice(
+    SubscribeTracksRequested(
+      RequestId(inbound.request_id),
+      StreamId(stream),
+      inbound.prefix,
+      inbound.parameters,
     ),
-  ])
+  )
+  Ok([])
 }
 
 ///|
@@ -182,30 +178,27 @@ fn ClientSession::receive_peer_subscribe_tracks_update(
       }
       inbound.state = Terminal
       self.note_request_local_fin(stream)
-      return Ok([
-        SendFin(stream, bytes),
-        EmitNotice(
-          SubscribeTracksUpdateRejected(
-            RequestId(inbound.request_id),
-            RequestId(update.request_id),
-            error,
-          ),
+      self.emit_notice(
+        SubscribeTracksUpdateRejected(
+          RequestId(inbound.request_id),
+          RequestId(update.request_id),
+          error,
         ),
-      ])
+      )
+      return Ok([SendFin(stream, bytes)])
     }
   }
   self.peer_request_ids[update.request_id] = stream
   inbound.pending_updates.push((update.request_id, prefix))
-  Ok([
-    EmitNotice(
-      SubscribeTracksUpdateRequested(
-        RequestId(inbound.request_id),
-        RequestId(update.request_id),
-        StreamId(stream),
-        prefix,
-      ),
+  self.emit_notice(
+    SubscribeTracksUpdateRequested(
+      RequestId(inbound.request_id),
+      RequestId(update.request_id),
+      StreamId(stream),
+      prefix,
     ),
-  ])
+  )
+  Ok([])
 }
 
 ///|
@@ -310,16 +303,16 @@ fn ClientSession::receive_subscribe_tracks_response(
       let actions = match (request.state, message) {
         (Pending, RequestOk(_)) => {
           request.state = Accepted
-          [EmitNotice(SubscribeTracksEstablished(RequestId(request_id)))]
+          self.emit_notice(SubscribeTracksEstablished(RequestId(request_id)))
+          []
         }
         (Pending, RequestError(error)) => {
           request.state = Terminal
-          self.request_local_fin_actions(stream) +
-          [
-            EmitNotice(
-              SubscribeTracksRequestRejected(RequestId(request_id), error),
-            ),
-          ]
+          let fin_actions = self.request_local_fin_actions(stream)
+          self.emit_notice(
+            SubscribeTracksRequestRejected(RequestId(request_id), error),
+          )
+          fin_actions
         }
         (Accepted, PublishSkipped(skipped)) =>
           match
@@ -328,38 +321,40 @@ fn ClientSession::receive_subscribe_tracks_response(
               skipped.track_namespace_suffix,
               skipped.track_name,
             ) {
-            Some(track) =>
-              [EmitNotice(PublishSkippedReceived(RequestId(request_id), track))]
+            Some(track) => {
+              self.emit_notice(
+                PublishSkippedReceived(RequestId(request_id), track),
+              )
+              []
+            }
             None => return Err(UnexpectedMessage)
           }
         (Accepted, RequestOk(response)) if request.pending_update
           is Some((update_id, prefix)) => {
           request.pending_update = None
           request.prefix = prefix
-          [
-            EmitNotice(
-              SubscribeTracksUpdateAccepted(
-                RequestId(request_id),
-                RequestId(update_id),
-                response,
-              ),
+          self.emit_notice(
+            SubscribeTracksUpdateAccepted(
+              RequestId(request_id),
+              RequestId(update_id),
+              response,
             ),
-          ]
+          )
+          []
         }
         (Accepted, RequestError(error)) if request.pending_update
           is Some((update_id, _)) => {
           request.pending_update = None
           request.state = Terminal
-          self.request_local_fin_actions(stream) +
-          [
-            EmitNotice(
-              SubscribeTracksUpdateRejected(
-                RequestId(request_id),
-                RequestId(update_id),
-                error,
-              ),
+          let fin_actions = self.request_local_fin_actions(stream)
+          self.emit_notice(
+            SubscribeTracksUpdateRejected(
+              RequestId(request_id),
+              RequestId(update_id),
+              error,
             ),
-          ]
+          )
+          fin_actions
         }
         (_, GoAway(goaway)) => self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)
@@ -450,16 +445,14 @@ pub fn ClientSession::accept_subscribe_tracks(
       }
       inbound.state = Terminal
       self.note_request_local_fin(stream)
-      return Ok([
-        SendFin(stream, encoded),
-        EmitNotice(
-          SubscribeTracksRejected(
-            RequestId(inbound.request_id),
-            StreamId(stream),
-            error,
-          ),
+      self.emit_notice(
+        SubscribeTracksRejected(
+          RequestId(inbound.request_id),
+          StreamId(stream),
+          error,
         ),
-      ])
+      )
+      return Ok([SendFin(stream, encoded)])
     }
   }
   let bytes = match @protocol.encode_request_ok_for(response, SubscribeTracks) {
@@ -467,14 +460,10 @@ pub fn ClientSession::accept_subscribe_tracks(
     Err(error) => return Err(Encoding(error))
   }
   inbound.state = Accepted
-  Ok(
-    self.finish_actions([
-      SendChunk(stream, bytes),
-      EmitNotice(
-        SubscribeTracksAccepted(RequestId(inbound.request_id), StreamId(stream)),
-      ),
-    ]),
+  self.emit_notice(
+    SubscribeTracksAccepted(RequestId(inbound.request_id), StreamId(stream)),
   )
+  Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
 ///|
@@ -503,18 +492,14 @@ pub fn ClientSession::reject_subscribe_tracks(
   }
   inbound.state = Terminal
   self.note_request_local_fin(stream)
-  Ok(
-    self.finish_actions([
-      SendFin(stream, bytes),
-      EmitNotice(
-        SubscribeTracksRejected(
-          RequestId(inbound.request_id),
-          StreamId(stream),
-          error,
-        ),
-      ),
-    ]),
+  self.emit_notice(
+    SubscribeTracksRejected(
+      RequestId(inbound.request_id),
+      StreamId(stream),
+      error,
+    ),
   )
+  Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
 ///|
@@ -548,18 +533,14 @@ pub fn ClientSession::accept_subscribe_tracks_update(
   }
   ignore(inbound.pending_updates.remove(0))
   inbound.prefix = prefix
-  Ok(
-    self.finish_actions([
-      SendChunk(stream, bytes),
-      EmitNotice(
-        SubscribeTracksUpdateAccepted(
-          RequestId(inbound.request_id),
-          RequestId(update_id),
-          response,
-        ),
-      ),
-    ]),
+  self.emit_notice(
+    SubscribeTracksUpdateAccepted(
+      RequestId(inbound.request_id),
+      RequestId(update_id),
+      response,
+    ),
   )
+  Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
 ///|
@@ -593,18 +574,14 @@ pub fn ClientSession::reject_subscribe_tracks_update(
   inbound.pending_updates = []
   inbound.state = Terminal
   self.note_request_local_fin(stream)
-  Ok(
-    self.finish_actions([
-      SendFin(stream, bytes),
-      EmitNotice(
-        SubscribeTracksUpdateRejected(
-          RequestId(inbound.request_id),
-          RequestId(update_id),
-          error,
-        ),
-      ),
-    ]),
+  self.emit_notice(
+    SubscribeTracksUpdateRejected(
+      RequestId(inbound.request_id),
+      RequestId(update_id),
+      error,
+    ),
   )
+  Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
 ///|

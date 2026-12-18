@@ -20,11 +20,12 @@ fn client_session_ready(
     Ok([SendChunk(10, b"\xaf\x00\x00\x00")]),
   )
   assert_eq(client.receive(InboundStreamStarted(11, Unidirectional)), Ok([]))
-  assert_eq(
-    client.receive(StreamData(11, b"\xaf\x00\x00\x00")),
-    Ok([EmitNotice(HandshakeComplete({ options: [], }))]),
-  )
+  assert_eq(client.receive(StreamData(11, b"\xaf\x00\x00\x00")), Ok([]))
+  assert_eq(client.take_notices(), [HandshakeComplete({ options: [], })])
+
   ignore(client.receive(SendCompleted(10, Sent)))
+  ignore(client.take_notices())
+  ignore(client.take_notices())
   client
 }
 
@@ -124,22 +125,13 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
     parameters: [],
     properties: b"",
   }).unwrap()
-  assert_eq(
-    publisher.receive(StreamData(22, publish_ok)),
-    Ok([EmitNotice(PublishAccepted(2, track_b, 2UL))]),
-  )
-  assert_eq(
-    publisher.receive(StreamData(20, publish_ok)),
-    Ok([
-      EmitNotice(
-        PublishAccepted(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          1UL,
-        ),
-      ),
-    ]),
-  )
+  assert_eq(publisher.receive(StreamData(22, publish_ok)), Ok([]))
+  assert_eq(publisher.take_notices(), [PublishAccepted(2, track_b, 2UL)])
+
+  assert_eq(publisher.receive(StreamData(20, publish_ok)), Ok([]))
+  assert_eq(publisher.take_notices(), [
+    PublishAccepted(0, { namespace_fields: [b"demo"], name: b"video", }, 1UL),
+  ])
 
   let (subscribe_a, open_subscribe_a) = subscriber
     .subscribe_track(track_a)
@@ -188,15 +180,12 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
     parameters: [],
   }).unwrap()
   assert_eq(publisher.receive(InboundStreamStarted(40, Bidirectional)), Ok([]))
-  assert_eq(
-    publisher.receive(StreamData(40, subscribe_a_from_relay)),
-    Ok([EmitNotice(SubscriptionRequested(1, 40, track_a))]),
-  )
+  assert_eq(publisher.receive(StreamData(40, subscribe_a_from_relay)), Ok([]))
+  assert_eq(publisher.take_notices(), [SubscriptionRequested(1, 40, track_a)])
+
   assert_eq(publisher.receive(InboundStreamStarted(42, Bidirectional)), Ok([]))
-  assert_eq(
-    publisher.receive(StreamData(42, subscribe_b_from_relay)),
-    Ok([EmitNotice(SubscriptionRequested(3, 42, track_b))]),
-  )
+  assert_eq(publisher.receive(StreamData(42, subscribe_b_from_relay)), Ok([]))
+  assert_eq(publisher.take_notices(), [SubscriptionRequested(3, 42, track_b)])
 
   assert_eq(
     publisher.accept_subscription(StreamId(40)),
@@ -209,9 +198,10 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
           properties: b"",
         }).unwrap(),
       ),
-      EmitNotice(SubscriptionAccepted(1, 40, 1)),
     ]),
   )
+  assert_eq(publisher.take_notices(), [SubscriptionAccepted(1, 40, 1)])
+
   assert_eq(
     publisher.accept_subscription(StreamId(42)),
     Ok([
@@ -223,9 +213,10 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
           properties: b"",
         }).unwrap(),
       ),
-      EmitNotice(SubscriptionAccepted(3, 42, 2)),
     ]),
   )
+  assert_eq(publisher.take_notices(), [SubscriptionAccepted(3, 42, 2)])
+
   assert_eq(
     subscriber.receive(
       StreamData(
@@ -237,8 +228,10 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
         }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscribeEstablished(2, 20))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [SubscribeEstablished(2, 20)])
+
   assert_eq(
     subscriber.receive(
       StreamData(
@@ -250,8 +243,9 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
         }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscribeEstablished(0, 10))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [SubscribeEstablished(0, 10)])
 
   let header_a = client_subgroup_header(1, 5)
   let header_b = client_subgroup_header(2, 7)
@@ -310,40 +304,35 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
   let object_b1 = client_send_bytes(
     publisher.send_object(StreamId(52), frame_b1).unwrap(),
   )
-  assert_eq(
-    subscriber.receive(StreamData(60, object_a0)),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          subscriber_header_a,
-          [frame_a0],
-        ),
-      ),
-    ]),
-  )
-  assert_eq(
-    subscriber.receive(StreamData(62, object_b0)),
-    Ok([EmitNotice(ObjectReceived(2, track_b, subscriber_header_b, [frame_b0]))]),
-  )
-  assert_eq(
-    subscriber.receive(StreamData(60, object_a1)),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          subscriber_header_a,
-          [frame_a1],
-        ),
-      ),
-    ]),
-  )
-  assert_eq(
-    subscriber.receive(StreamData(62, object_b1)),
-    Ok([EmitNotice(ObjectReceived(2, track_b, subscriber_header_b, [frame_b1]))]),
-  )
+  assert_eq(subscriber.receive(StreamData(60, object_a0)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      subscriber_header_a,
+      [frame_a0],
+    ),
+  ])
+
+  assert_eq(subscriber.receive(StreamData(62, object_b0)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(2, track_b, subscriber_header_b, [frame_b0]),
+  ])
+
+  assert_eq(subscriber.receive(StreamData(60, object_a1)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      subscriber_header_a,
+      [frame_a1],
+    ),
+  ])
+
+  assert_eq(subscriber.receive(StreamData(62, object_b1)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(2, track_b, subscriber_header_b, [frame_b1]),
+  ])
 
   assert_eq(
     publisher.finish_object_stream(StreamId(50)),
@@ -354,31 +343,24 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
     Ok([SendFin(52, b"")]),
   )
   for _ in 0..<3 {
-    assert_eq(
-      publisher.receive(SendCompleted(50, Sent)),
-      Ok([EmitNotice(StreamSendFinished(50, Sent))]),
-    )
-    assert_eq(
-      publisher.receive(SendCompleted(52, Sent)),
-      Ok([EmitNotice(StreamSendFinished(52, Sent))]),
-    )
+    assert_eq(publisher.receive(SendCompleted(50, Sent)), Ok([]))
+    assert_eq(publisher.take_notices(), [StreamSendFinished(50, Sent)])
+
+    assert_eq(publisher.receive(SendCompleted(52, Sent)), Ok([]))
+    assert_eq(publisher.take_notices(), [StreamSendFinished(52, Sent)])
   }
-  assert_eq(
-    publisher.receive(SendCompleted(50, Sent)),
-    Ok([EmitNotice(StreamSendFinished(50, Sent))]),
-  )
-  assert_eq(
-    publisher.receive(StreamDataCommitted(50)),
-    Ok([EmitNotice(ObjectStreamSendFinished(50))]),
-  )
-  assert_eq(
-    publisher.receive(SendCompleted(52, Sent)),
-    Ok([EmitNotice(StreamSendFinished(52, Sent))]),
-  )
-  assert_eq(
-    publisher.receive(StreamDataCommitted(52)),
-    Ok([EmitNotice(ObjectStreamSendFinished(52))]),
-  )
+  assert_eq(publisher.receive(SendCompleted(50, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(50, Sent)])
+
+  assert_eq(publisher.receive(StreamDataCommitted(50)), Ok([]))
+  assert_eq(publisher.take_notices(), [ObjectStreamSendFinished(50)])
+
+  assert_eq(publisher.receive(SendCompleted(52, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(52, Sent)])
+
+  assert_eq(publisher.receive(StreamDataCommitted(52)), Ok([]))
+  assert_eq(publisher.take_notices(), [ObjectStreamSendFinished(52)])
+
   assert_eq(
     publisher.publish_done(StreamId(40), 3, b""),
     Ok([
@@ -386,9 +368,12 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
         40,
         @protocol.encode_publish_done({ code: 3, stream_count: 1, reason: b"", }).unwrap(),
       ),
-      EmitNotice(PublishDone(1, { code: 3, stream_count: 1, reason: b"", })),
     ]),
   )
+  assert_eq(publisher.take_notices(), [
+    PublishDone(1, { code: 3, stream_count: 1, reason: b"", }),
+  ])
+
   assert_eq(
     publisher.publish_done(StreamId(42), 3, b""),
     Ok([
@@ -396,9 +381,12 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
         42,
         @protocol.encode_publish_done({ code: 3, stream_count: 1, reason: b"", }).unwrap(),
       ),
-      EmitNotice(PublishDone(3, { code: 3, stream_count: 1, reason: b"", })),
     ]),
   )
+  assert_eq(publisher.take_notices(), [
+    PublishDone(3, { code: 3, stream_count: 1, reason: b"", }),
+  ])
+
   assert_eq(
     subscriber.receive(
       StreamData(
@@ -417,20 +405,17 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
     ),
     Ok([SendFin(30, b"")]),
   )
-  assert_eq(
-    subscriber.receive(InboundStreamFinished(60)),
-    Ok([
-      EmitNotice(GroupFinished(0, 5)),
-      EmitNotice(PublishDone(0, { code: 3, stream_count: 1, reason: b"", })),
-    ]),
-  )
-  assert_eq(
-    subscriber.receive(InboundStreamFinished(62)),
-    Ok([
-      EmitNotice(GroupFinished(2, 7)),
-      EmitNotice(PublishDone(2, { code: 3, stream_count: 1, reason: b"", })),
-    ]),
-  )
+  assert_eq(subscriber.receive(InboundStreamFinished(60)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    GroupFinished(0, 5),
+    PublishDone(0, { code: 3, stream_count: 1, reason: b"", }),
+  ])
+
+  assert_eq(subscriber.receive(InboundStreamFinished(62)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    GroupFinished(2, 7),
+    PublishDone(2, { code: 3, stream_count: 1, reason: b"", }),
+  ])
 }
 
 ///|
@@ -440,14 +425,14 @@ test "ClientSession preserves SETUP trailing control bytes" {
   assert_eq(client.receive(StreamData(11, b"\xaf\x00")), Ok([]))
   assert_eq(
     client.receive(StreamData(11, b"\x00\x00" + b"\x10\x00\x02\x00\x00")),
-    Ok([
-      EmitNotice(HandshakeComplete({ options: [], })),
-      EmitNotice(ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0, }))),
-      EmitNotice(ControlGoAwayReceived(b"", 0UL)),
-      CloseConnection(0UL, b""),
-      EmitNotice(SessionEnded(Local(0UL, b""))),
-    ]),
+    Ok([CloseConnection(0UL, b"")]),
   )
+  assert_eq(client.take_notices(), [
+    HandshakeComplete({ options: [], }),
+    ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0, })),
+    ControlGoAwayReceived(b"", 0UL),
+    SessionEnded(Local(0UL, b"")),
+  ])
 }
 
 ///|
@@ -462,8 +447,10 @@ test "peer request ID parity and duplicate violations close the session" {
         @protocol.encode_subscribe({ request_id: 2, track, parameters: [], }).unwrap(),
       ),
     ),
-    Ok([CloseConnection(4, b""), EmitNotice(SessionEnded(Local(4, b"")))]),
+    Ok([CloseConnection(4, b"")]),
   )
+  assert_eq(invalid.take_notices(), [SessionEnded(Local(4, b""))])
+
   assert_eq(invalid.receive(StreamData(40, b"")), Ok([]))
   assert_eq(invalid.state(), Closed)
 
@@ -474,15 +461,16 @@ test "peer request ID parity and duplicate violations close the session" {
     track,
     parameters: [],
   }).unwrap()
-  assert_eq(
-    duplicate.receive(StreamData(40, first)),
-    Ok([EmitNotice(SubscriptionRequested(1, 40, track))]),
-  )
+  assert_eq(duplicate.receive(StreamData(40, first)), Ok([]))
+  assert_eq(duplicate.take_notices(), [SubscriptionRequested(1, 40, track)])
+
   assert_eq(duplicate.receive(InboundStreamStarted(41, Bidirectional)), Ok([]))
   assert_eq(
     duplicate.receive(StreamData(41, first)),
-    Ok([CloseConnection(4, b""), EmitNotice(SessionEnded(Local(4, b"")))]),
+    Ok([CloseConnection(4, b"")]),
   )
+  assert_eq(duplicate.take_notices(), [SessionEnded(Local(4, b""))])
+
   assert_eq(duplicate.receive(StreamData(41, b"")), Ok([]))
   assert_eq(duplicate.state(), Closed)
 }
@@ -493,8 +481,10 @@ test "duplicate inbound stream starts close the session" {
   assert_eq(client.receive(InboundStreamStarted(40, Unidirectional)), Ok([]))
   assert_eq(
     client.receive(InboundStreamStarted(40, Unidirectional)),
-    Ok([CloseConnection(3UL, b""), EmitNotice(SessionEnded(Local(3UL, b"")))]),
+    Ok([CloseConnection(3UL, b"")]),
   )
+  assert_eq(client.take_notices(), [SessionEnded(Local(3UL, b""))])
+
   assert_eq(client.state(), Closed)
 }
 
@@ -514,8 +504,11 @@ test "peer request ID parity accepts distinct odd IDs" {
           @protocol.encode_subscribe({ request_id, track, parameters: [], }).unwrap(),
         ),
       ),
-      Ok([EmitNotice(SubscriptionRequested(request_id, stream, track))]),
+      Ok([]),
     )
+    assert_eq(publisher.take_notices(), [
+      SubscriptionRequested(request_id, stream, track),
+    ])
   }
   assert_eq(
     publisher.accept_subscription(StreamId(40)),
@@ -528,9 +521,10 @@ test "peer request ID parity accepts distinct odd IDs" {
           properties: b"",
         }).unwrap(),
       ),
-      EmitNotice(SubscriptionAccepted(1, 40, 1)),
     ]),
   )
+  assert_eq(publisher.take_notices(), [SubscriptionAccepted(1, 40, 1)])
+
   assert_eq(
     publisher.accept_subscription(StreamId(41)),
     Ok([
@@ -542,9 +536,9 @@ test "peer request ID parity accepts distinct odd IDs" {
           properties: b"",
         }).unwrap(),
       ),
-      EmitNotice(SubscriptionAccepted(3, 41, 1)),
     ]),
   )
+  assert_eq(publisher.take_notices(), [SubscriptionAccepted(3, 41, 1)])
 }
 
 ///|
@@ -575,16 +569,11 @@ test "ClientSession sends Objects and PUBLISH_DONE on a local PUBLISH stream" {
         @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
       ),
     ),
-    Ok([
-      EmitNotice(
-        PublishAccepted(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          1UL,
-        ),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [
+    PublishAccepted(0, { namespace_fields: [b"demo"], name: b"video", }, 1UL),
+  ])
 
   let header = client_subgroup_header(1, 7)
   assert_eq(
@@ -605,22 +594,18 @@ test "ClientSession sends Objects and PUBLISH_DONE on a local PUBLISH stream" {
     publisher.finish_object_stream(StreamId(22)),
     Ok([SendFin(22, b"")]),
   )
-  assert_eq(
-    publisher.receive(SendCompleted(22, Sent)),
-    Ok([EmitNotice(StreamSendFinished(22, Sent))]),
-  )
-  assert_eq(
-    publisher.receive(SendCompleted(22, Sent)),
-    Ok([EmitNotice(StreamSendFinished(22, Sent))]),
-  )
-  assert_eq(
-    publisher.receive(SendCompleted(22, Sent)),
-    Ok([EmitNotice(StreamSendFinished(22, Sent))]),
-  )
-  assert_eq(
-    publisher.receive(StreamDataCommitted(22)),
-    Ok([EmitNotice(ObjectStreamSendFinished(22))]),
-  )
+  assert_eq(publisher.receive(SendCompleted(22, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(22, Sent)])
+
+  assert_eq(publisher.receive(SendCompleted(22, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(22, Sent)])
+
+  assert_eq(publisher.receive(SendCompleted(22, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(22, Sent)])
+
+  assert_eq(publisher.receive(StreamDataCommitted(22)), Ok([]))
+  assert_eq(publisher.take_notices(), [ObjectStreamSendFinished(22)])
+
   assert_eq(
     publisher.publish_done(StreamId(20), 3, b""),
     Ok([
@@ -628,9 +613,11 @@ test "ClientSession sends Objects and PUBLISH_DONE on a local PUBLISH stream" {
         20,
         @protocol.encode_publish_done({ code: 3, stream_count: 1, reason: b"", }).unwrap(),
       ),
-      EmitNotice(PublishDone(0, { code: 3, stream_count: 1, reason: b"", })),
     ]),
   )
+  assert_eq(publisher.take_notices(), [
+    PublishDone(0, { code: 3, stream_count: 1, reason: b"", }),
+  ])
 }
 
 ///|
@@ -661,16 +648,11 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
         @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
       ),
     ),
-    Ok([
-      EmitNotice(
-        PublishAccepted(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          1UL,
-        ),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [
+    PublishAccepted(0, { namespace_fields: [b"demo"], name: b"video", }, 1UL),
+  ])
 
   assert_eq(publisher.receive(InboundStreamStarted(40, Bidirectional)), Ok([]))
   assert_eq(
@@ -680,8 +662,10 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
         @protocol.encode_subscribe({ request_id: 1, track, parameters: [], }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscriptionRequested(1, 40, track))]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [SubscriptionRequested(1, 40, track)])
+
   assert_eq(
     publisher.accept_subscription(StreamId(40)),
     Ok([
@@ -693,9 +677,9 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
           properties: b"",
         }).unwrap(),
       ),
-      EmitNotice(SubscriptionAccepted(1, 40, 1)),
     ]),
   )
+  assert_eq(publisher.take_notices(), [SubscriptionAccepted(1, 40, 1)])
 
   let header = client_subgroup_header(1, 7)
   assert_eq(
@@ -708,17 +692,12 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
   )
   assert_eq(
     publisher.receive(StreamReset(40, 9UL)),
-    Ok([
-      AbortSend(40, 9UL),
-      AbortSend(50, 9UL),
-      EmitNotice(
-        SubscriptionEnded(1, 40, {
-          namespace_fields: [b"demo"],
-          name: b"video",
-        }),
-      ),
-    ]),
+    Ok([AbortSend(40, 9UL), AbortSend(50, 9UL)]),
   )
+  assert_eq(publisher.take_notices(), [
+    SubscriptionEnded(1, 40, { namespace_fields: [b"demo"], name: b"video", }),
+  ])
+
   assert_eq(
     publisher.open_object_stream(StreamId(40), header),
     Err(SubscriptionNotAccepted),
@@ -736,8 +715,10 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
         @protocol.encode_subscribe({ request_id: 3, track, parameters: [], }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscriptionRequested(3, 42, track))]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [SubscriptionRequested(3, 42, track)])
+
   assert_eq(
     publisher.accept_subscription(StreamId(42)),
     Ok([
@@ -749,25 +730,22 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
           properties: b"",
         }).unwrap(),
       ),
-      EmitNotice(SubscriptionAccepted(3, 42, 1)),
     ]),
   )
+  assert_eq(publisher.take_notices(), [SubscriptionAccepted(3, 42, 1)])
+
   assert_eq(
     publisher.open_object_stream(StreamId(42), header),
     Ok([OpenStream(Unidirectional, Object(1))]),
   )
   assert_eq(
     publisher.receive(SendStopped(42, 5UL)),
-    Ok([
-      StopReceiving(42, 5UL),
-      EmitNotice(
-        SubscriptionEnded(3, 42, {
-          namespace_fields: [b"demo"],
-          name: b"video",
-        }),
-      ),
-    ]),
+    Ok([StopReceiving(42, 5UL)]),
   )
+  assert_eq(publisher.take_notices(), [
+    SubscriptionEnded(3, 42, { namespace_fields: [b"demo"], name: b"video", }),
+  ])
+
   assert_eq(
     publisher.receive(StreamOpened(Object(1), 52)),
     Ok([AbortSend(52, 5UL)]),
@@ -800,8 +778,10 @@ test "ClientSession stops incoming object streams when a subscription request en
         }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscribeEstablished(0, 10))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [SubscribeEstablished(0, 10)])
+
   assert_eq(
     subscriber.receive(InboundStreamStarted(60, Unidirectional)),
     Ok([]),
@@ -821,17 +801,12 @@ test "ClientSession stops incoming object streams when a subscription request en
   )
   assert_eq(
     subscriber.receive(StreamReset(30, 1UL)),
-    Ok([
-      AbortSend(30, 1UL),
-      StopReceiving(60, 1UL),
-      EmitNotice(
-        SubscriptionEnded(0, 30, {
-          namespace_fields: [b"demo"],
-          name: b"video",
-        }),
-      ),
-    ]),
+    Ok([AbortSend(30, 1UL), StopReceiving(60, 1UL)]),
   )
+  assert_eq(subscriber.take_notices(), [
+    SubscriptionEnded(0, 30, { namespace_fields: [b"demo"], name: b"video", }),
+  ])
+
   assert_eq(
     subscriber.receive(
       StreamData(
@@ -876,8 +851,10 @@ test "ClientSession releases a completed subscription alias" {
         }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscribeEstablished(0, 10))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [SubscribeEstablished(0, 10)])
+
   assert_eq(
     subscriber.receive(
       StreamData(
@@ -885,11 +862,12 @@ test "ClientSession releases a completed subscription alias" {
         @protocol.encode_publish_done({ code: 0, stream_count: 0, reason: b"", }).unwrap(),
       ),
     ),
-    Ok([
-      SendFin(30, b""),
-      EmitNotice(PublishDone(0, { code: 0, stream_count: 0, reason: b"", })),
-    ]),
+    Ok([SendFin(30, b"")]),
   )
+  assert_eq(subscriber.take_notices(), [
+    PublishDone(0, { code: 0, stream_count: 0, reason: b"", }),
+  ])
+
   assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
 
   assert_eq(subscriber.subscribe_track(second_track).unwrap().0, 2UL)
@@ -917,8 +895,9 @@ test "ClientSession releases a completed subscription alias" {
         }).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscribeEstablished(2, 10))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [SubscribeEstablished(2, 10)])
 }
 
 ///|
@@ -948,16 +927,11 @@ test "ClientSession ends local PUBLISH subscriptions on STOP_SENDING" {
         @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
       ),
     ),
-    Ok([
-      EmitNotice(
-        PublishAccepted(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          1UL,
-        ),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(publisher.take_notices(), [
+    PublishAccepted(0, { namespace_fields: [b"demo"], name: b"video", }, 1UL),
+  ])
 
   let header = client_subgroup_header(1, 7)
   assert_eq(
@@ -970,17 +944,12 @@ test "ClientSession ends local PUBLISH subscriptions on STOP_SENDING" {
   )
   assert_eq(
     publisher.receive(SendStopped(20, 4UL)),
-    Ok([
-      StopReceiving(20, 4UL),
-      AbortSend(50, 4UL),
-      EmitNotice(
-        SubscriptionEnded(0, 20, {
-          namespace_fields: [b"demo"],
-          name: b"video",
-        }),
-      ),
-    ]),
+    Ok([StopReceiving(20, 4UL), AbortSend(50, 4UL)]),
   )
+  assert_eq(publisher.take_notices(), [
+    SubscriptionEnded(0, 20, { namespace_fields: [b"demo"], name: b"video", }),
+  ])
+
   assert_eq(
     publisher.open_object_stream(StreamId(20), header),
     Err(SubscriptionNotAccepted),
@@ -996,6 +965,6 @@ test "dropping the control stream ends the session locally" {
   let client = client_session_ready()
   let actions = client.receive(StreamDropped(11, EventQueueCount)).unwrap()
   assert_true(actions.contains(CloseConnection(3, b"")))
-  assert_true(actions.contains(EmitNotice(SessionEnded(Local(3, b"")))))
+  assert_true(client.take_notices().contains(SessionEnded(Local(3, b""))))
   assert_eq(client.state(), Closed)
 }

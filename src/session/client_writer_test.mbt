@@ -80,6 +80,7 @@ test "object group writer sends immediately after the stream opens" {
   let publisher = publisher_started()
   let (group, token) = writer_group_open(publisher, 4UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50)))
+  ignore(publisher.take_notices())
   match group.send(b"payload") {
     Ok([SendChunk(50, bytes)]) => {
       assert_true(!bytes.is_empty())
@@ -109,6 +110,7 @@ test "object group writer rotates to the next group" {
   let publisher = publisher_started()
   let (group, token) = writer_group_open(publisher, 7UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50)))
+  ignore(publisher.take_notices())
   ignore(group.send(b"first"))
   let rotate = group.rotate().unwrap()
   let next_token = match rotate {
@@ -141,11 +143,11 @@ test "object group writer aborts an open stream without FIN" {
   let publisher = publisher_started()
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50)))
+  ignore(publisher.take_notices())
   ignore(group.send(b"payload"))
-  assert_eq(
-    group.abort(6UL),
-    Ok([AbortSend(50, 6UL), EmitNotice(StreamSendFinished(50, Reset))]),
-  )
+  assert_eq(group.abort(6UL), Ok([AbortSend(50, 6UL)]))
+  assert_eq(publisher.take_notices(), [StreamSendFinished(50, Reset)])
+
   assert_eq(group.send(b"late"), Err(UnexpectedMessage))
 }
 

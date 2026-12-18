@@ -67,7 +67,7 @@ fn ClientSession::terminate_fetch(
   self : ClientSession,
   fetch : ClientFetch,
   actions : Array[SessionAction],
-  notification : SessionAction?,
+  notification : SessionNotice?,
   data_disposition : FetchDataDisposition,
 ) -> Array[SessionAction] {
   fetch.state = Terminal
@@ -97,7 +97,7 @@ fn ClientSession::terminate_fetch(
     }
   }
   match notification {
-    Some(action) if should_notify => actions.push(action)
+    Some(notice) if should_notify => self.emit_notice(notice)
     Some(_) | None => ()
   }
   actions
@@ -369,10 +369,10 @@ pub fn ClientSession::accept_fetch(
     track_properties,
   )
   let stream = fetch.stream.unwrap()
+  self.emit_notice(FetchAccepted(RequestId(request_id), StreamId(stream)))
   Ok(
     self.finish_actions([
       SendChunk(stream, bytes),
-      EmitNotice(FetchAccepted(RequestId(request_id), StreamId(stream))),
       OpenStream(Unidirectional, FetchData(RequestId(request_id))),
     ]),
   )
@@ -402,12 +402,10 @@ pub fn ClientSession::reject_fetch(
         fetch,
         [],
         Some(
-          EmitNotice(
-            FetchRejected(
-              RequestId(request_id),
-              StreamId(fetch.stream.unwrap()),
-              error,
-            ),
+          FetchRejected(
+            RequestId(request_id),
+            StreamId(fetch.stream.unwrap()),
+            error,
           ),
         ),
         RemoveFetchData,
@@ -549,7 +547,7 @@ pub fn ClientSession::cancel_fetch(
       self.terminate_fetch(
         fetch,
         actions,
-        Some(EmitNotice(FetchCancelled(RequestId(request_id), 1UL))),
+        Some(FetchCancelled(RequestId(request_id), 1UL)),
         StopFetchData(1UL),
       ),
     ),
@@ -602,7 +600,7 @@ fn ClientSession::complete_inbound_fetch_if_ready(
     return self.terminate_fetch(
       fetch,
       [],
-      Some(EmitNotice(FetchFinished(RequestId(fetch.request_id)))),
+      Some(FetchFinished(RequestId(fetch.request_id))),
       KeepFetchData,
     )
   }
@@ -711,13 +709,7 @@ fn ClientSession::reset_inbound_fetch_data(
       fetch,
       [],
       Some(
-        EmitNotice(
-          FetchReset(
-            RequestId(inbound.request_id),
-            StreamId(stream),
-            error_code,
-          ),
-        ),
+        FetchReset(RequestId(inbound.request_id), StreamId(stream), error_code),
       ),
       RemoveFetchData,
     ),
@@ -754,10 +746,8 @@ fn ClientSession::receive_fetch_data(
             if !fetch_object_in_range(fetch, object) {
               return Err(InvalidFetchRange)
             }
-            actions.push(
-              EmitNotice(
-                FetchObjectReceived(RequestId(data.request_id), object),
-              ),
+            self.emit_notice(
+              FetchObjectReceived(RequestId(data.request_id), object),
             )
           }
           FetchDataRangeEnd(range_end) => {
@@ -768,8 +758,8 @@ fn ClientSession::receive_fetch_data(
             if !fetch_location_in_range(fetch, location) {
               return Err(InvalidFetchRange)
             }
-            actions.push(
-              EmitNotice(FetchRangeEnded(RequestId(data.request_id), range_end)),
+            self.emit_notice(
+              FetchRangeEnded(RequestId(data.request_id), range_end),
             )
           }
         }
@@ -879,26 +869,26 @@ fn ClientSession::receive_fetch_response(
           fetch.end_location = Some(end_location)
           fetch.end_of_track = response.end_of_track == 1
           fetch.state = Accepted
-          let values : Array[SessionAction] = [
-            EmitNotice(FetchAccepted(RequestId(request_id), StreamId(stream))),
-            EmitNotice(
-              FetchResponseAccepted(
-                RequestId(request_id),
-                StreamId(stream),
-                response,
-              ),
+          self.emit_notice(
+            FetchAccepted(RequestId(request_id), StreamId(stream)),
+          )
+          self.emit_notice(
+            FetchResponseAccepted(
+              RequestId(request_id),
+              StreamId(stream),
+              response,
             ),
-          ]
+          )
           if fetch.end_of_track {
-            values.push(EmitNotice(FetchEndOfTrack(RequestId(request_id))))
+            self.emit_notice(FetchEndOfTrack(RequestId(request_id)))
           }
-          values + self.complete_inbound_fetch_if_ready(fetch)
+          self.complete_inbound_fetch_if_ready(fetch)
         }
         RequestError(error) if fetch.state.is_pending() =>
           self.terminate_fetch(
             fetch,
             [],
-            Some(EmitNotice(FetchFailed(RequestId(request_id), error))),
+            Some(FetchFailed(RequestId(request_id), error)),
             StopFetchData(error.code),
           )
         RequestUpdate(update) if !fetch.locally_initiated &&
@@ -931,16 +921,15 @@ fn ClientSession::receive_fetch_response(
             fetch.pending_update_parameters = []
             return Ok([SendChunk(stream, error_bytes)])
           }
-          [
-            EmitNotice(
-              FetchUpdateRequested(
-                RequestId(request_id),
-                RequestId(update.request_id),
-                StreamId(stream),
-                update.parameters,
-              ),
+          self.emit_notice(
+            FetchUpdateRequested(
+              RequestId(request_id),
+              RequestId(update.request_id),
+              StreamId(stream),
+              update.parameters,
             ),
-          ]
+          )
+          []
         }
         RequestOk(response) if fetch.locally_initiated &&
           fetch.pending_update_id is Some(update_id) => {
@@ -953,30 +942,28 @@ fn ClientSession::receive_fetch_response(
             fetch.pending_update_parameters,
           )
           fetch.pending_update_parameters = []
-          [
-            EmitNotice(
-              FetchUpdateAccepted(
-                RequestId(request_id),
-                RequestId(update_id),
-                response,
-              ),
+          self.emit_notice(
+            FetchUpdateAccepted(
+              RequestId(request_id),
+              RequestId(update_id),
+              response,
             ),
-          ]
+          )
+          []
         }
         RequestError(error) if fetch.locally_initiated &&
           fetch.pending_update_id is Some(_) => {
           let update_id = fetch.pending_update_id.unwrap()
           fetch.pending_update_id = None
           fetch.pending_update_parameters = []
-          [
-            EmitNotice(
-              FetchUpdateRejected(
-                RequestId(request_id),
-                RequestId(update_id),
-                error,
-              ),
+          self.emit_notice(
+            FetchUpdateRejected(
+              RequestId(request_id),
+              RequestId(update_id),
+              error,
             ),
-          ]
+          )
+          []
         }
         GoAway(goaway) => self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)
@@ -1061,7 +1048,7 @@ pub fn ClientSession::reject_fetch_update(
       self.terminate_fetch(
         fetch,
         actions,
-        Some(EmitNotice(FetchFailed(RequestId(request_id), error))),
+        Some(FetchFailed(RequestId(request_id), error)),
         AbortFetchData(error.code),
       ),
     ),

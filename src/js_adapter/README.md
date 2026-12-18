@@ -88,8 +88,14 @@ SETUP options; the WebTransport URL supplies those values. Pass
 `desired_subscriptions=desired` to restore subscriptions after reconnecting.
 Call `start()` after connection creation, then use `dispatch(actions)` for
 operations on `driver.session()` and `next_notice()` to receive session
-notices. The adapter implements `SessionTransport` from the shared `driver`
-package; action queueing, per-stream ordering, and retry live there, with
+notices. `SessionDriver` automatically drains notices from the underlying
+`ClientSession` at its `dispatch`, `receive`, `pump`, `tick`, `take_notices`,
+and failure boundaries, including notices emitted by a direct session
+operation before the caller dispatches its returned actions. Callers using a
+raw Sans-I/O `ClientSession` without the driver must call
+`session.take_notices()` themselves instead. The adapter implements
+`SessionTransport` from the shared `driver` package; action queueing,
+per-stream ordering, and retry live there, with
 in-flight limits (8 opens / 128 sends / 32 datagrams) passed as
 `SessionDriverConfig`. These limits count transport-accepted operations whose
 completion callback has not run. The adapter also bounds pending actions to
@@ -124,7 +130,9 @@ network acknowledgement, so a queued datagram is not proof of peer delivery.
 driver. Call `start()`, use `session()` to make MoQ requests, pass each
 operation's returned actions to `dispatch()`, and await `next_notice()` for
 results. `dispatch()` returns `Accepted`, `QueueFull`, `TooLarge`, or
-`DriverFailed`; retain and retry the same actions after `QueueFull`. `TooLarge`
+`DriverFailed`; retain and retry the same actions after `QueueFull` (notices
+from the session operation are delivered independently and are never
+duplicated by action retries). `TooLarge`
 means the batch exceeds a configured per-dispatch limit: split the batch and
 dispatch the smaller batches in order. Only an individual action larger than
 the byte limit is unrecoverable: abort its Subgroup and use

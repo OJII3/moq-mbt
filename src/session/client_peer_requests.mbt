@@ -52,13 +52,11 @@ fn ClientSession::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              actions.push(
-                EmitNotice(
-                  FetchRejected(
-                    RequestId(request.request_id),
-                    StreamId(stream),
-                    error,
-                  ),
+              self.emit_notice(
+                FetchRejected(
+                  RequestId(request.request_id),
+                  StreamId(stream),
+                  error,
                 ),
               )
               continue
@@ -83,13 +81,11 @@ fn ClientSession::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              actions.push(
-                EmitNotice(
-                  FetchRejected(
-                    RequestId(request.request_id),
-                    StreamId(stream),
-                    error,
-                  ),
+              self.emit_notice(
+                FetchRejected(
+                  RequestId(request.request_id),
+                  StreamId(stream),
+                  error,
                 ),
               )
             } else if self.control_goaway_sent {
@@ -104,13 +100,11 @@ fn ClientSession::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              actions.push(
-                EmitNotice(
-                  FetchRejected(
-                    RequestId(request.request_id),
-                    StreamId(stream),
-                    error,
-                  ),
+              self.emit_notice(
+                FetchRejected(
+                  RequestId(request.request_id),
+                  StreamId(stream),
+                  error,
                 ),
               )
             } else if range_filters_invalid(
@@ -128,13 +122,11 @@ fn ClientSession::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              actions.push(
-                EmitNotice(
-                  FetchRejected(
-                    RequestId(request.request_id),
-                    StreamId(stream),
-                    error,
-                  ),
+              self.emit_notice(
+                FetchRejected(
+                  RequestId(request.request_id),
+                  StreamId(stream),
+                  error,
                 ),
               )
             } else {
@@ -151,16 +143,14 @@ fn ClientSession::receive_peer_request(
                 Some(stream),
                 request.parameters,
               )
-              actions.push(
-                EmitNotice(
-                  FetchRequested(
-                    RequestId(request.request_id),
-                    StreamId(stream),
-                    request.track,
-                    start,
-                    end,
-                    request.parameters,
-                  ),
+              self.emit_notice(
+                FetchRequested(
+                  RequestId(request.request_id),
+                  StreamId(stream),
+                  request.track,
+                  start,
+                  end,
+                  request.parameters,
                 ),
               )
             }
@@ -210,12 +200,10 @@ fn ClientSession::receive_peer_request(
                 Err(error) => return Err(Encoding(error))
               }
               actions.push(SendFin(stream, encoded))
-              actions.push(
-                EmitNotice(
-                  SubscriptionRejected(
-                    RequestId(request.request_id),
-                    StreamId(stream),
-                  ),
+              self.emit_notice(
+                SubscriptionRejected(
+                  RequestId(request.request_id),
+                  StreamId(stream),
                 ),
               )
             } else {
@@ -240,13 +228,11 @@ fn ClientSession::receive_peer_request(
                 stream,
                 InboundSubscription(request.request_id),
               )
-              actions.push(
-                EmitNotice(
-                  SubscriptionRequested(
-                    RequestId(request.request_id),
-                    StreamId(stream),
-                    request.track,
-                  ),
+              self.emit_notice(
+                SubscriptionRequested(
+                  RequestId(request.request_id),
+                  StreamId(stream),
+                  request.track,
                 ),
               )
             }
@@ -459,16 +445,14 @@ pub fn ClientSession::accept_subscription(
       None
     },
   }
-  let actions : Array[SessionAction] = [
-    SendChunk(stream, response),
-    EmitNotice(
-      SubscriptionAccepted(
-        RequestId(inbound.request_id),
-        StreamId(stream),
-        TrackAlias(request.track_alias.unwrap()),
-      ),
+  self.emit_notice(
+    SubscriptionAccepted(
+      RequestId(inbound.request_id),
+      StreamId(stream),
+      TrackAlias(request.track_alias.unwrap()),
     ),
-  ]
+  )
+  let actions : Array[SessionAction] = [SendChunk(stream, response)]
   if fill_parameter_list(inbound.parameters) is Some(fill) {
     let filter = fill_location_filter(fill, inbound.parameters)
     match
@@ -523,14 +507,10 @@ pub fn ClientSession::reject_subscription(
   inbound.state = Terminal
   self.note_request_local_fin(stream)
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)
-  Ok(
-    self.finish_actions([
-      SendFin(stream, response),
-      EmitNotice(
-        SubscriptionRejected(RequestId(inbound.request_id), StreamId(stream)),
-      ),
-    ]),
+  self.emit_notice(
+    SubscriptionRejected(RequestId(inbound.request_id), StreamId(stream)),
   )
+  Ok(self.finish_actions([SendFin(stream, response)]))
 }
 
 ///|
@@ -571,14 +551,8 @@ fn ClientSession::end_inbound_subscription(
   actions.append(self.cancel_outgoing_object_streams(stream, error_code))
   if effects.notify_end {
     let track = self.requests.get(inbound.publisher_request_id).unwrap().track
-    actions.push(
-      EmitNotice(
-        SubscriptionEnded(
-          RequestId(inbound.request_id),
-          StreamId(stream),
-          track,
-        ),
-      ),
+    self.emit_notice(
+      SubscriptionEnded(RequestId(inbound.request_id), StreamId(stream), track),
     )
   }
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)

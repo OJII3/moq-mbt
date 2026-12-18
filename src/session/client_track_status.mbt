@@ -116,14 +116,16 @@ fn ClientSession::receive_track_status_response(
         RequestOk(response) => {
           request.state = Terminal
           let actions = self.request_local_fin_actions(stream)
-          actions +
-          [EmitNotice(TrackStatusReceived(RequestId(request_id), response))]
+          self.emit_notice(TrackStatusReceived(RequestId(request_id), response))
+          actions
         }
         RequestError(error) => {
           request.state = Terminal
           let actions = self.request_local_fin_actions(stream)
-          actions +
-          [EmitNotice(TrackStatusRequestRejected(RequestId(request_id), error))]
+          self.emit_notice(
+            TrackStatusRequestRejected(RequestId(request_id), error),
+          )
+          actions
         }
         _ => return Err(UnexpectedMessage)
       }
@@ -164,14 +166,10 @@ pub fn ClientSession::accept_track_status(
   }
   inbound.answered = true
   self.note_request_local_fin(stream)
-  Ok(
-    self.finish_actions([
-      SendFin(stream, bytes),
-      EmitNotice(
-        TrackStatusAccepted(RequestId(inbound.request_id), StreamId(stream)),
-      ),
-    ]),
+  self.emit_notice(
+    TrackStatusAccepted(RequestId(inbound.request_id), StreamId(stream)),
   )
+  Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
 ///|
@@ -199,18 +197,10 @@ pub fn ClientSession::reject_track_status(
   }
   inbound.answered = true
   self.note_request_local_fin(stream)
-  Ok(
-    self.finish_actions([
-      SendFin(stream, bytes),
-      EmitNotice(
-        TrackStatusRejected(
-          RequestId(inbound.request_id),
-          StreamId(stream),
-          error,
-        ),
-      ),
-    ]),
+  self.emit_notice(
+    TrackStatusRejected(RequestId(inbound.request_id), StreamId(stream), error),
   )
+  Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
 ///|
@@ -248,16 +238,15 @@ fn ClientSession::receive_peer_track_status(
   }
   self.inbound_track_status[stream] = inbound
   self.set_request_stream_owner(stream, InboundTrackStatus(inbound.request_id))
-  Ok([
-    EmitNotice(
-      TrackStatusRequested(
-        RequestId(inbound.request_id),
-        StreamId(stream),
-        inbound.track,
-        inbound.parameters,
-      ),
+  self.emit_notice(
+    TrackStatusRequested(
+      RequestId(inbound.request_id),
+      StreamId(stream),
+      inbound.track,
+      inbound.parameters,
     ),
-  ])
+  )
+  Ok([])
 }
 
 ///|

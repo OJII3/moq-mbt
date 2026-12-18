@@ -29,12 +29,8 @@ pub fn ClientSession::accept_publication(
     Err(error) => return Err(Encoding(error))
   }
   request.mark_accepted()
-  Ok(
-    self.finish_actions([
-      SendChunk(stream, bytes),
-      EmitNotice(PublicationAccepted(RequestId(request_id), StreamId(stream))),
-    ]),
-  )
+  self.emit_notice(PublicationAccepted(RequestId(request_id), StreamId(stream)))
+  Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
 ///|
@@ -68,14 +64,10 @@ pub fn ClientSession::reject_publication(
   request.mark_terminal()
   request.lifetime = request.lifetime.advance(Cancel(0x20UL), false)
   self.note_request_local_fin(stream)
-  Ok(
-    self.finish_actions([
-      SendFin(stream, bytes),
-      EmitNotice(
-        PublicationRejected(RequestId(request_id), StreamId(stream), error),
-      ),
-    ]),
+  self.emit_notice(
+    PublicationRejected(RequestId(request_id), StreamId(stream), error),
   )
+  Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
 ///|
@@ -143,17 +135,16 @@ fn ClientSession::receive_peer_publication(
     namespace_publisher: false,
   }
   self.set_request_stream_owner(stream, PublicationResponse(message.request_id))
-  Ok([
-    EmitNotice(
-      PublicationRequested(
-        RequestId(message.request_id),
-        StreamId(stream),
-        message.track,
-        message.parameters,
-        message.properties,
-      ),
+  self.emit_notice(
+    PublicationRequested(
+      RequestId(message.request_id),
+      StreamId(stream),
+      message.track,
+      message.parameters,
+      message.properties,
     ),
-  ])
+  )
+  Ok([])
 }
 
 ///|
@@ -192,11 +183,10 @@ fn ClientSession::receive_publication_message(
             request.parameters,
             notify.parameters,
           )
-          [
-            EmitNotice(
-              PublishStateNotifyReceived(RequestId(request_id), notify),
-            ),
-          ]
+          self.emit_notice(
+            PublishStateNotifyReceived(RequestId(request_id), notify),
+          )
+          []
         }
         PublishDone(done) if request.is_accepted() =>
           match self.receive_publish_done(request_id, done) {
@@ -240,28 +230,26 @@ fn ClientSession::receive_publication_message(
             }
           }
           request.pending_local_update = None
-          [
-            EmitNotice(
-              SubscriptionUpdateAccepted(
-                RequestId(request_id),
-                RequestId(pending.request_id),
-                response,
-              ),
+          self.emit_notice(
+            SubscriptionUpdateAccepted(
+              RequestId(request_id),
+              RequestId(pending.request_id),
+              response,
             ),
-          ]
+          )
+          []
         }
         RequestError(error) if request.pending_local_update is Some(pending) => {
           request.pending_local_update = None
           request.update_failed = true
-          [
-            EmitNotice(
-              SubscriptionUpdateRejected(
-                RequestId(request_id),
-                RequestId(pending.request_id),
-                error,
-              ),
+          self.emit_notice(
+            SubscriptionUpdateRejected(
+              RequestId(request_id),
+              RequestId(pending.request_id),
+              error,
             ),
-          ]
+          )
+          []
         }
         GoAway(goaway) => self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)

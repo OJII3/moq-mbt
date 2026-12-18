@@ -322,7 +322,6 @@ pub(all) enum SessionAction {
   AbortSend(Int64, UInt64)
   StopReceiving(Int64, UInt64)
   CloseConnection(UInt64, Bytes)
-  EmitNotice(SessionNotice)
 }
 
 ///|
@@ -370,6 +369,10 @@ priv enum InboundStreamKind {
 ///|
 /// Draft 22 Sans-I/O client session. It owns requests, subscriptions, Object
 /// streams, and track aliases; transport references remain opaque.
+///
+/// Public operations return only transport actions. Application notices are
+/// queued separately and must be drained with `take_notices` after operations
+/// that can emit them. `SessionDriver` drains the queue automatically.
 struct ClientSession {
   handshake : ClientHandshake
   mut started : Bool
@@ -428,6 +431,7 @@ struct ClientSession {
   max_object_buffer_bytes : UInt64
   mut stream_committed_supported : Bool
   mut abort_after_fin_supported : Bool
+  mut notices : Array[SessionNotice]
 }
 
 ///|
@@ -451,6 +455,7 @@ pub fn ClientSession::new(
         max_object_buffer_bytes,
         stream_committed_supported: false,
         abort_after_fin_supported: false,
+        notices: [],
         started: false,
         ready: false,
         state: Active,
@@ -509,7 +514,8 @@ pub fn ClientSession::new(
 }
 
 ///|
-/// Ask the adapter to open the local unidirectional control stream.
+/// Ask the adapter to open the local unidirectional control stream. Notices
+/// emitted by session operations are drained separately with `take_notices`.
 pub fn ClientSession::start(
   self : ClientSession,
 ) -> Result[Array[SessionAction], ClientSessionError] {
@@ -524,7 +530,11 @@ pub fn ClientSession::start(
 }
 
 ///|
-/// Apply one transport event to the session and return the actions it produces.
+/// Apply one transport event to the session and return the transport actions
+/// it produces. Notices emitted while handling the event are queued; call
+/// `take_notices` to retrieve them (or use `SessionDriver`, which drains them
+/// automatically). Protocol violations are converted into terminal actions
+/// and notices rather than returned as errors.
 pub fn ClientSession::receive(
   self : ClientSession,
   event : SessionEvent,
@@ -532,6 +542,7 @@ pub fn ClientSession::receive(
   if self.state == Closed {
     return Ok([])
   }
+  let notice_start = self.notices.length()
   let result = match event {
     InboundStreamStarted(stream, direction) =>
       if self.inbound_stream_kinds.get(stream) is Some(_) ||
@@ -573,11 +584,7 @@ pub fn ClientSession::receive(
               self.terminate_fetch(
                 fetch,
                 [AbortSend(stream, code)],
-                Some(
-                  EmitNotice(
-                    FetchReset(RequestId(request_id), StreamId(stream), code),
-                  ),
-                ),
+                Some(FetchReset(RequestId(request_id), StreamId(stream), code)),
                 RemoveFetchData,
               ),
             )
@@ -587,11 +594,9 @@ pub fn ClientSession::receive(
               Some(outgoing) => {
                 let subscription_stream = outgoing.subscription_stream
                 self.close_outgoing_object_stream(stream)
+                self.emit_notice(StreamSendFinished(StreamId(stream), Reset))
                 Ok(
-                  [
-                    AbortSend(stream, code),
-                    EmitNotice(StreamSendFinished(StreamId(stream), Reset)),
-                  ] +
+                  [AbortSend(stream, code)] +
                   self.finish_failed_subscription(subscription_stream),
                 )
               }
@@ -610,7 +615,8 @@ pub fn ClientSession::receive(
     }
     DatagramSendFailed(token, status) => {
       self.pending_datagram_sends.remove(token)
-      Ok([EmitNotice(DatagramLocalWriteFailed(token, status))])
+      self.emit_notice(DatagramLocalWriteFailed(token, status))
+      Ok([])
     }
     Clock(now_ms) => Ok(self.clock(now_ms))
     PeerClosed(code) => Ok(self.end_session(Peer(code), None, b""))
@@ -620,11 +626,13 @@ pub fn ClientSession::receive(
   }
   match result {
     Ok(actions) => Ok(self.finish_actions(actions))
-    Err(error) =>
+    Err(error) => {
+      self.rollback_notices(notice_start)
       match self.protocol_error_actions(event, error) {
         Some(actions) => Ok(self.finish_actions(actions))
         None => Err(error)
       }
+    }
   }
 }
 
@@ -681,7 +689,7 @@ fn ClientSession::protocol_error_actions(
             let request = self.requests.get(request_id).unwrap()
             request.object_drain.note_stream_closed()
             if self.take_ready_publish_done(request_id) is Some(done) {
-              actions.push(EmitNotice(PublishDone(RequestId(request_id), done)))
+              self.emit_notice(PublishDone(RequestId(request_id), done))
             }
           }
           self.incoming_object_streams.remove(stream)
@@ -712,6 +720,35 @@ pub fn ClientSession::close(
 }
 
 ///|
+/// Drain notices emitted since the last call. Raw Sans-I/O users must call
+/// this after operations that can emit notices (including transport events,
+/// public request APIs, and close/session-end transitions); `SessionDriver`
+/// drains them automatically at its boundaries. Notices are not part of
+/// `SessionAction` batches and are never subject to driver admission or retry.
+pub fn ClientSession::take_notices(
+  self : ClientSession,
+) -> Array[SessionNotice] {
+  let notices = self.notices
+  self.notices = []
+  notices
+}
+
+///|
+fn ClientSession::emit_notice(
+  self : ClientSession,
+  notice : SessionNotice,
+) -> Unit {
+  self.notices.push(notice)
+}
+
+///|
+fn ClientSession::rollback_notices(self : ClientSession, start : Int32) -> Unit {
+  if self.notices.length() > start {
+    self.notices = self.notices[0:start].to_owned()
+  }
+}
+
+///|
 fn ClientSession::receive_control(
   self : ClientSession,
   stream : Int64,
@@ -725,7 +762,8 @@ fn ClientSession::receive_control(
         self.peer_control_stream = Some(stream)
         self.peer_max_filter_ranges = setup_max_filter_ranges(setup)
         self.ready = true
-        let mut actions = [EmitNotice(HandshakeComplete(setup))]
+        self.emit_notice(HandshakeComplete(setup))
+        let mut actions : Array[SessionAction] = []
         if !trailing.is_empty() {
           match self.decode_control_messages(trailing) {
             Ok(more) => actions = actions + more
@@ -772,10 +810,10 @@ fn ClientSession::decode_control_messages(
         self.control_buffer = self.control_buffer[consumed:].to_owned()
         match message {
           GoAway(goaway) => {
-            actions.push(EmitNotice(ControlMessageReceived(message)))
+            self.emit_notice(ControlMessageReceived(message))
             actions.append(self.receive_control_goaway(goaway))
           }
-          _ => actions.push(EmitNotice(ControlMessageReceived(message)))
+          _ => self.emit_notice(ControlMessageReceived(message))
         }
         if self.state == Closed {
           self.control_buffer = b""

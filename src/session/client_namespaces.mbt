@@ -73,16 +73,15 @@ fn ClientSession::receive_peer_namespace_publication(
     stream,
     PeerNamespacePublication(message.request_id),
   )
-  Ok([
-    EmitNotice(
-      NamespacePublicationRequested(
-        RequestId(message.request_id),
-        StreamId(stream),
-        message.track_namespace,
-        message.parameters,
-      ),
+  self.emit_notice(
+    NamespacePublicationRequested(
+      RequestId(message.request_id),
+      StreamId(stream),
+      message.track_namespace,
+      message.parameters,
     ),
-  ])
+  )
+  Ok([])
 }
 
 ///|
@@ -290,14 +289,10 @@ pub fn ClientSession::accept_namespace_publication(
     Err(error) => return Err(Encoding(error))
   }
   request.state = Accepted
-  Ok(
-    self.finish_actions([
-      SendChunk(stream, bytes),
-      EmitNotice(
-        NamespacePublicationAccepted(RequestId(request_id), StreamId(stream)),
-      ),
-    ]),
+  self.emit_notice(
+    NamespacePublicationAccepted(RequestId(request_id), StreamId(stream)),
   )
+  Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
 ///|
@@ -327,18 +322,10 @@ pub fn ClientSession::reject_namespace_publication(
   request.state = Terminal
   request.ignore_late_bytes = true
   self.note_request_local_fin(stream)
-  Ok(
-    self.finish_actions([
-      SendFin(stream, bytes),
-      EmitNotice(
-        NamespacePublicationRejected(
-          RequestId(request_id),
-          StreamId(stream),
-          error,
-        ),
-      ),
-    ]),
+  self.emit_notice(
+    NamespacePublicationRejected(RequestId(request_id), StreamId(stream), error),
   )
+  Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
 ///|
@@ -381,18 +368,14 @@ pub fn ClientSession::accept_namespace_update(
     request.parameters,
     update_parameters,
   )
-  Ok(
-    self.finish_actions([
-      SendChunk(stream, bytes),
-      EmitNotice(
-        NamespaceUpdateAccepted(
-          RequestId(request_id),
-          RequestId(update_id),
-          response,
-        ),
-      ),
-    ]),
+  self.emit_notice(
+    NamespaceUpdateAccepted(
+      RequestId(request_id),
+      RequestId(update_id),
+      response,
+    ),
   )
+  Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
 ///|
@@ -429,20 +412,17 @@ pub fn ClientSession::reject_namespace_update(
   request.state = Terminal
   request.ignore_late_bytes = true
   self.note_request_local_fin(stream)
-  let actions = self.end_namespace_request(stream, Cancel(1UL))
-  let responses : Array[SessionAction] = [SendFin(stream, bytes)]
   for rejected_id in rejected_updates {
-    responses.push(
-      EmitNotice(
-        NamespaceUpdateRejected(
-          RequestId(request_id),
-          RequestId(rejected_id),
-          error,
-        ),
+    self.emit_notice(
+      NamespaceUpdateRejected(
+        RequestId(request_id),
+        RequestId(rejected_id),
+        error,
       ),
     )
   }
-  Ok(self.finish_actions(responses + actions))
+  let actions = self.end_namespace_request(stream, Cancel(1UL))
+  Ok(self.finish_actions([SendFin(stream, bytes)] + actions))
 }
 
 ///|
@@ -483,33 +463,29 @@ fn ClientSession::receive_namespace_response(
       let actions = match (request.state, message) {
         (Pending, RequestOk(_)) => {
           request.state = Accepted
-          let actions : Array[SessionAction] = [
-            EmitNotice(
-              NamespacePublicationAccepted(
-                RequestId(request_id),
-                StreamId(stream),
-              ),
+          self.emit_notice(
+            NamespacePublicationAccepted(
+              RequestId(request_id),
+              StreamId(stream),
             ),
-          ]
+          )
           match self.broadcast_namespace_available(request.track_namespace) {
-            Ok(extra) => actions.append(extra)
+            Ok(extra) => extra
             Err(error) => return Err(error)
           }
-          actions
         }
         (Pending, RequestError(error)) => {
           request.state = Terminal
           request.pending_updates = []
-          self.request_local_fin_actions(stream) +
-          [
-            EmitNotice(
-              NamespacePublicationRejected(
-                RequestId(request_id),
-                StreamId(stream),
-                error,
-              ),
+          let fin_actions = self.request_local_fin_actions(stream)
+          self.emit_notice(
+            NamespacePublicationRejected(
+              RequestId(request_id),
+              StreamId(stream),
+              error,
             ),
-          ]
+          )
+          fin_actions
         }
         (Accepted, RequestOk(response)) if request.pending_local_update_id
           is Some(update_id) => {
@@ -519,31 +495,29 @@ fn ClientSession::receive_namespace_response(
             request.pending_local_update_parameters,
           )
           request.pending_local_update_parameters = []
-          [
-            EmitNotice(
-              NamespaceUpdateAccepted(
-                RequestId(request_id),
-                RequestId(update_id),
-                response,
-              ),
+          self.emit_notice(
+            NamespaceUpdateAccepted(
+              RequestId(request_id),
+              RequestId(update_id),
+              response,
             ),
-          ]
+          )
+          []
         }
         (Accepted, RequestError(error)) if request.pending_local_update_id
           is Some(update_id) => {
           request.pending_local_update_id = None
           request.state = Terminal
           request.ignore_late_bytes = true
-          self.end_request_stream(stream, Cancel(1UL)) +
-          [
-            EmitNotice(
-              NamespaceUpdateRejected(
-                RequestId(request_id),
-                RequestId(update_id),
-                error,
-              ),
+          let actions = self.end_request_stream(stream, Cancel(1UL))
+          self.emit_notice(
+            NamespaceUpdateRejected(
+              RequestId(request_id),
+              RequestId(update_id),
+              error,
             ),
-          ]
+          )
+          actions
         }
         (Accepted, GoAway(goaway)) =>
           self.receive_request_goaway(stream, goaway)
@@ -596,37 +570,29 @@ fn ClientSession::receive_peer_namespace_update(
     request.pending_updates = []
     request.state = Terminal
     request.lifetime = request.lifetime.advance(LocalFin, true)
+    self.emit_notice(
+      NamespaceUpdateRejected(
+        RequestId(request_id),
+        RequestId(update.request_id),
+        error,
+      ),
+    )
     let actions = self.end_namespace_request(
       stream,
       Cancel(request_reset_going_away),
     )
-    return Ok(
-      self.finish_actions(
-        [
-          SendFin(stream, bytes),
-          EmitNotice(
-            NamespaceUpdateRejected(
-              RequestId(request_id),
-              RequestId(update.request_id),
-              error,
-            ),
-          ),
-        ] +
-        actions,
-      ),
-    )
+    return Ok(self.finish_actions([SendFin(stream, bytes)] + actions))
   }
   request.pending_updates.push((update.request_id, update.parameters))
-  Ok([
-    EmitNotice(
-      NamespaceUpdateRequested(
-        RequestId(request_id),
-        RequestId(update.request_id),
-        StreamId(stream),
-        update.parameters,
-      ),
+  self.emit_notice(
+    NamespaceUpdateRequested(
+      RequestId(request_id),
+      RequestId(update.request_id),
+      StreamId(stream),
+      update.parameters,
     ),
-  ])
+  )
+  Ok([])
 }
 
 ///|
@@ -690,16 +656,12 @@ fn ClientSession::end_namespace_request(
       }
       let publisher_withdrew = request.locally_initiated == local_cancel
       if publisher_withdrew {
-        actions.push(
-          EmitNotice(
-            NamespaceWithdrawn(RequestId(request_id), StreamId(stream)),
-          ),
+        self.emit_notice(
+          NamespaceWithdrawn(RequestId(request_id), StreamId(stream)),
         )
       } else {
-        actions.push(
-          EmitNotice(
-            NamespaceAcceptanceRevoked(RequestId(request_id), StreamId(stream)),
-          ),
+        self.emit_notice(
+          NamespaceAcceptanceRevoked(RequestId(request_id), StreamId(stream)),
         )
       }
     }

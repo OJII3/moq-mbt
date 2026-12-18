@@ -294,15 +294,14 @@ fn ClientSession::receive_response(
               None
             },
           }
-          [
-            EmitNotice(
-              PublishAccepted(
-                RequestId(request_id),
-                request.track,
-                TrackAlias(request.track_alias.unwrap()),
-              ),
+          self.emit_notice(
+            PublishAccepted(
+              RequestId(request_id),
+              request.track,
+              TrackAlias(request.track_alias.unwrap()),
             ),
-          ]
+          )
+          []
         }
         (Subscribing, SubscribeOk(response)) if !request.is_accepted() => {
           guard track_supports_dynamic_groups(response.properties)
@@ -342,24 +341,25 @@ fn ClientSession::receive_response(
             ),
           )
           request.mark_accepted()
-          [
-            EmitNotice(
-              SubscribeEstablished(
-                RequestId(request_id),
-                TrackAlias(response.track_alias),
-              ),
+          self.emit_notice(
+            SubscribeEstablished(
+              RequestId(request_id),
+              TrackAlias(response.track_alias),
             ),
-          ]
+          )
+          []
         }
         (Publishing, RequestError(error)) if !request.is_accepted() => {
           request.mark_terminal()
-          self.request_local_fin_actions(stream) +
-          [EmitNotice(PublishRejected(RequestId(request_id), error))]
+          let fin_actions = self.request_local_fin_actions(stream)
+          self.emit_notice(PublishRejected(RequestId(request_id), error))
+          fin_actions
         }
         (Subscribing, RequestError(error)) if !request.is_accepted() => {
           request.mark_terminal()
-          self.request_local_fin_actions(stream) +
-          [EmitNotice(SubscribeRejected(RequestId(request_id), error))]
+          let fin_actions = self.request_local_fin_actions(stream)
+          self.emit_notice(SubscribeRejected(RequestId(request_id), error))
+          fin_actions
         }
         (Publishing, RequestUpdate(update)) if request.is_accepted() =>
           match self.receive_peer_subscription_update(stream, update) {
@@ -371,11 +371,10 @@ fn ClientSession::receive_response(
             request.parameters,
             notify.parameters,
           )
-          [
-            EmitNotice(
-              PublishStateNotifyReceived(RequestId(request_id), notify),
-            ),
-          ]
+          self.emit_notice(
+            PublishStateNotifyReceived(RequestId(request_id), notify),
+          )
+          []
         }
         (Subscribing, RequestOk(response)) if request.pending_local_update
           is Some(pending) => {
@@ -421,29 +420,27 @@ fn ClientSession::receive_response(
             }
           }
           request.pending_local_update = None
-          [
-            EmitNotice(
-              SubscriptionUpdateAccepted(
-                RequestId(request_id),
-                RequestId(pending.request_id),
-                response,
-              ),
+          self.emit_notice(
+            SubscriptionUpdateAccepted(
+              RequestId(request_id),
+              RequestId(pending.request_id),
+              response,
             ),
-          ]
+          )
+          []
         }
         (Subscribing, RequestError(error)) if request.pending_local_update
           is Some(pending) => {
           request.pending_local_update = None
           request.update_failed = true
-          [
-            EmitNotice(
-              SubscriptionUpdateRejected(
-                RequestId(request_id),
-                RequestId(pending.request_id),
-                error,
-              ),
+          self.emit_notice(
+            SubscriptionUpdateRejected(
+              RequestId(request_id),
+              RequestId(pending.request_id),
+              error,
             ),
-          ]
+          )
+          []
         }
         (Subscribing, PublishDone(message)) if request.is_accepted() =>
           match self.receive_publish_done(request_id, message) {
@@ -518,12 +515,10 @@ fn ClientSession::receive_publish_done(
     None => []
   }
   match self.take_ready_publish_done(request_id) {
-    Some(done) =>
-      Ok(
-        fill_actions +
-        fin_actions +
-        [EmitNotice(PublishDone(RequestId(request_id), done))],
-      )
+    Some(done) => {
+      self.emit_notice(PublishDone(RequestId(request_id), done))
+      Ok(fill_actions + fin_actions)
+    }
     None => Ok(fill_actions + fin_actions)
   }
 }
@@ -883,7 +878,7 @@ fn ClientSession::end_fetch_request_stream(
   self.terminate_fetch(
     fetch,
     actions,
-    Some(EmitNotice(FetchCancelled(RequestId(request_id), code))),
+    Some(FetchCancelled(RequestId(request_id), code)),
     if fetch.locally_initiated {
       StopFetchData(code)
     } else {
@@ -954,14 +949,8 @@ fn ClientSession::end_track_request_stream(
     }
   }
   if effects.notify_end {
-    actions.push(
-      EmitNotice(
-        SubscriptionEnded(
-          RequestId(request_id),
-          StreamId(stream),
-          request.track,
-        ),
-      ),
+    self.emit_notice(
+      SubscriptionEnded(RequestId(request_id), StreamId(stream), request.track),
     )
   }
   actions
