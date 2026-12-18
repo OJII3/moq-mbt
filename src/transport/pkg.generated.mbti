@@ -86,7 +86,7 @@ pub fn Event::to_repr(Self) -> @debug.Repr
 
 type QuicSessionDriver
 pub fn QuicSessionDriver::committed(Self, Int64) -> Unit
-pub fn QuicSessionDriver::complete_datagram(Self) -> Unit
+pub fn QuicSessionDriver::complete_datagram(Self, Int64, DatagramSendState) -> Unit
 pub fn QuicSessionDriver::complete_send(Self, Int64, Bool) -> Unit
 pub fn QuicSessionDriver::dispatch(Self, Array[@session.SessionAction]) -> @driver.DriverDispatchResult
 pub fn QuicSessionDriver::failed(Self) -> Bool
@@ -102,7 +102,7 @@ pub fn QuicSessionDriver::take_opened_streams(Self) -> Array[(@session.ClientStr
 pub fn QuicSessionDriver::tick(Self) -> Unit
 
 type QuicSessionTransport
-pub fn QuicSessionTransport::complete_datagram(Self) -> Unit
+pub fn QuicSessionTransport::complete_datagram(Self, Int64, DatagramSendState) -> Unit
 pub fn QuicSessionTransport::complete_send(Self, Int64, Bool) -> Unit
 pub fn QuicSessionTransport::new(Client) -> Self
 

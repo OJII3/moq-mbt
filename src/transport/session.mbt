@@ -1,19 +1,20 @@
 ///|
 /// Native QUIC `SessionTransport` backed by a MsQuic `Client`.
 ///
-/// Stream opens complete synchronously. Stream sends and datagrams are tracked
-/// until the caller forwards the matching `Client` completion event through
-/// `complete_send` or `complete_datagram`.
+/// Stream opens complete synchronously. Stream sends are tracked per stream and
+/// datagram sends per transport-assigned datagram send ID until the caller
+/// forwards the matching `Client` completion event through `complete_send` or
+/// `complete_datagram`.
 struct QuicSessionTransport {
   client : Client
   send_waiters : Map[Int64, Array[(@driver.TransportWriteOutcome) -> Unit]]
-  datagram_waiters : Array[(@driver.TransportWriteOutcome) -> Unit]
+  mut datagram_waiters : Map[Int64, (@driver.TransportWriteOutcome) -> Unit]
 }
 
 ///|
 /// Create a session transport that sends through `client`.
 pub fn QuicSessionTransport::new(client : Client) -> QuicSessionTransport {
-  { client, send_waiters: Map([]), datagram_waiters: [], }
+  { client, send_waiters: Map([]), datagram_waiters: Map([]), }
 }
 
 ///|
@@ -89,14 +90,14 @@ impl @driver.SessionTransport for QuicSessionTransport with fn send_datagram(
   bytes,
   on_done,
 ) {
-  ignore(self.client.send_datagram(bytes)) catch {
+  // Completion events identify datagrams by the ID returned from send, and
+  // QUIC may acknowledge or discard them out of send order. Key waiters by ID
+  // rather than assuming FIFO completion.
+  let id = self.client.send_datagram(bytes) catch {
     DatagramSendQueueFull => return Retry
-    error => {
-      on_done(WriteFailed(transport_failure_from_error(error)))
-      return Accepted
-    }
+    error => return Fatal(transport_failure_from_error(error))
   }
-  self.datagram_waiters.push(on_done)
+  self.datagram_waiters[id] = on_done
   Accepted
 }
 
@@ -132,6 +133,9 @@ impl @driver.SessionTransport for QuicSessionTransport with fn close_connection(
   _reason,
 ) -> Unit {
   self.client.close(error_code=code.reinterpret_as_int64())
+  // Shutdown stops MsQuic from delivering further datagram state events.
+  // Release any still-pending callbacks after the native connection is closed.
+  self.abandon_datagrams()
 }
 
 ///|
@@ -154,13 +158,56 @@ pub fn QuicSessionTransport::complete_send(
 }
 
 ///|
-/// Complete the oldest pending datagram send.
+/// Map a transport-reported datagram send state to the completion outcome for
+/// the pending write. Non-final states keep the waiter tracked; final states
+/// release it exactly once. QUIC acknowledgement is not application delivery.
+/// A discarded datagram is reported as `Unavailable` rather than a magic
+/// backend code, and cancellation as `WriteCanceled`.
+fn datagram_send_outcome(
+  state : DatagramSendState,
+) -> @driver.TransportWriteOutcome? {
+  match state {
+    Acknowledged | AcknowledgedSpurious => Some(Written)
+    Canceled => Some(WriteCanceled)
+    LostDiscarded => Some(WriteFailed(Unavailable))
+    Unknown(_) | Sent | LostSuspect => None
+  }
+}
+
+///|
+/// Complete the pending datagram send `id` according to its transport state.
+///
+/// Non-final states leave the waiter in place, unknown IDs are ignored, and a
+/// completed waiter is removed before its callback runs so duplicate final
+/// state events cannot complete it twice.
 pub fn QuicSessionTransport::complete_datagram(
   self : QuicSessionTransport,
+  id : Int64,
+  state : DatagramSendState,
 ) -> Unit {
-  if !self.datagram_waiters.is_empty() {
-    let callback = self.datagram_waiters.remove(0)
-    callback(Written)
+  match datagram_send_outcome(state) {
+    Some(outcome) =>
+      match self.datagram_waiters.get(id) {
+        Some(callback) => {
+          self.datagram_waiters.remove(id)
+          callback(outcome)
+        }
+        None => ()
+      }
+    None => ()
+  }
+}
+
+///|
+/// Release every pending datagram waiter after the connection can no longer
+/// report completion for it. `Abandoned` only releases the driver's in-flight
+/// slots, matching stream-abort cleanup; connection termination itself is
+/// reported separately by the peer-close or transport-failure event.
+fn QuicSessionTransport::abandon_datagrams(self : QuicSessionTransport) -> Unit {
+  let waiters = self.datagram_waiters
+  self.datagram_waiters = Map([])
+  for _, waiter in waiters {
+    waiter(Abandoned)
   }
 }
 
@@ -361,9 +408,13 @@ pub fn QuicSessionDriver::complete_send(
 }
 
 ///|
-/// Complete the oldest pending datagram send.
-pub fn QuicSessionDriver::complete_datagram(self : QuicSessionDriver) -> Unit {
-  self.transport.complete_datagram()
+/// Complete the pending datagram send `id` from its transport state.
+pub fn QuicSessionDriver::complete_datagram(
+  self : QuicSessionDriver,
+  id : Int64,
+  state : DatagramSendState,
+) -> Unit {
+  self.transport.complete_datagram(id, state)
 }
 
 ///|
@@ -388,15 +439,23 @@ pub fn QuicSessionDriver::handle_transport_event(
 ) -> Unit {
   match event {
     Connected | StreamClosed(_) => ()
-    DatagramSendStateChanged(_, state) =>
-      if state.is_final() {
-        self.transport.complete_datagram()
-      }
+    DatagramSendStateChanged(id, state) =>
+      self.transport.complete_datagram(id, state)
     SendComplete(stream, canceled) =>
       self.transport.complete_send(stream, canceled)
     StreamDataCommitted(stream) =>
       self.driver.receive(StreamDataCommitted(stream))
     Timeout => self.driver.tick()
+    Closed(_) | TransportClosed(_) | QueueOverflow => {
+      // Terminal transport events stop further completion events. Deliver the
+      // terminal session state first, then release remaining datagram waiters
+      // so driver in-flight slots are not stranded.
+      match session_event_from_transport_event(event) {
+        Some(session_event) => self.driver.receive(session_event)
+        None => ()
+      }
+      self.transport.abandon_datagrams()
+    }
     _ =>
       match session_event_from_transport_event(event) {
         Some(session_event) => self.driver.receive(session_event)
