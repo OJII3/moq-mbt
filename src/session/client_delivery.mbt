@@ -174,7 +174,8 @@ fn ClientSession::ensure_delivery_clock(
   self : ClientSession,
   subscription_stream : Int64,
 ) -> Result[Unit, ClientSessionError] {
-  if !self.clock_initialized &&
+  if self.clock_source is None &&
+    !self.clock_initialized &&
     (
       self.delivery_timeout(subscription_stream, 0x02UL) != 0UL ||
       self.delivery_timeout(subscription_stream, 0x06UL) != 0UL

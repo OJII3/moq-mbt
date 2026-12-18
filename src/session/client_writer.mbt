@@ -85,8 +85,9 @@ pub fn ClientSession::open_object_group(
 }
 
 ///|
-/// Send one normal Object. The Object ID is allocated by the writer.
-/// Supply a fresh monotonic Clock event immediately before this operation.
+/// Send one normal Object. The Object ID is allocated by the writer. Timed
+/// operations read the session clock source; raw Sans-I/O sessions without
+/// one need a fresh monotonic Clock event immediately before this operation.
 pub fn ObjectGroupWriter::send(
   self : ObjectGroupWriter,
   payload : Bytes,
@@ -101,7 +102,8 @@ pub fn ObjectGroupWriter::send(
 
 ///|
 /// Send one Object with an explicit status and properties. `frame.object_id`
-/// must be the writer's next Object ID. Supply a fresh Clock before sending.
+/// must be the writer's next Object ID. Raw Sans-I/O sessions without a clock
+/// source need a fresh Clock before sending; `SessionDriver` supplies it.
 pub fn ObjectGroupWriter::send_frame(
   self : ObjectGroupWriter,
   frame : @protocol.SubgroupFrame,
@@ -152,8 +154,9 @@ pub fn ObjectGroupWriter::rotate(
 }
 
 ///|
-/// Finish the current group. Supply a fresh Clock immediately beforehand;
-/// the Subgroup delivery timer starts here.
+/// Finish the current group. The Subgroup delivery timer starts at the fresh
+/// session clock time; raw Sans-I/O sessions without a clock source need a
+/// fresh Clock immediately beforehand.
 pub fn ObjectGroupWriter::finish(
   self : ObjectGroupWriter,
 ) -> Result[Array[SessionAction], ClientSessionError] {
@@ -229,7 +232,7 @@ fn ClientSession::finish_pending_group(
         Err(error) => return Err(error)
       }
       pending.finish_requested = true
-      pending.finish_time_ms = Some(self.now_ms)
+      pending.finish_time_ms = Some(self.current_time())
       Ok([])
     }
     None => Err(UnknownStream)

@@ -552,3 +552,120 @@ test "driver handles terminal transport event before retrying queued data" {
   assert_true(driver.failed())
   assert_eq(driver.pending_action_count(), 0)
 }
+
+///|
+fn driver_ready_session() -> @session.ClientSession {
+  let session = @session.ClientSession::new(Draft22, { options: [], }).unwrap()
+  session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
+  ignore(
+    session.receive(
+      DatagramSendCapabilityChanged(enabled=true, max_length=65535),
+    ),
+  )
+  ignore(session.start().unwrap())
+  ignore(session.receive(StreamOpened(Control, 10)))
+  ignore(session.receive(InboundStreamStarted(11, Unidirectional)))
+  ignore(session.receive(StreamData(11, b"\xaf\x00\x00\x00")))
+  ignore(session.receive(SendCompleted(10, Sent)))
+  session
+}
+
+///|
+fn driver_timed_publisher() -> @session.ClientSession {
+  let session = driver_ready_session()
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  ignore(session.publish_track(track, TrackAlias(1UL)).unwrap())
+  ignore(session.receive(StreamOpened(Request(0UL), 20)))
+  ignore(session.receive(StreamData(20, b"\x07\x00\x01\x00")))
+  ignore(session.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(
+    session.receive(
+      StreamData(
+        40,
+        @protocol.encode_subscribe({
+          request_id: 1UL,
+          track,
+          parameters: [
+            { kind: 0x02UL, value: VarInt(10UL), },
+            { kind: 0x06UL, value: VarInt(20UL), },
+          ],
+        }).unwrap(),
+      ),
+    ),
+  )
+  ignore(session.accept_subscription(StreamId(40)).unwrap())
+  session
+}
+
+///|
+test "driver set_clock supplies session time without Clock events" {
+  let transport = FakeTransport::new()
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let now = Ref(100UL)
+  driver.set_clock(fn() { now.val })
+  let (group, open_actions) = session
+    .open_object_group(StreamId(40), 0UL)
+    .unwrap()
+  let token = match open_actions {
+    [OpenStream(Unidirectional, Object(token))] => token
+    _ => fail("expected one object stream open")
+  }
+  assert_eq(driver.dispatch(open_actions), Accepted)
+  driver.receive(StreamOpened(Object(token), 50L))
+  let actions = group.send(b"payload").unwrap()
+  assert_true(actions[0] is SendObjectChunk(50L, _, 110UL))
+  assert_eq(driver.dispatch(actions), Accepted)
+  let finish = group.finish().unwrap()
+  assert_eq(driver.dispatch(finish), Accepted)
+  now.val = 119UL
+  driver.tick()
+  assert_true(transport.aborts.is_empty())
+  now.val = 120UL
+  driver.tick()
+  assert_eq(transport.aborts, [(50L, 2UL)])
+}
+
+///|
+test "driver set_now_ms anchors and expires session GOAWAY deadlines on tick" {
+  let transport = FakeTransport::new()
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  driver.set_now_ms(100UL)
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  ignore(session.publish_track(track, TrackAlias(1UL)).unwrap())
+  let actions = session.send_goaway(10UL).unwrap()
+  assert_eq(driver.dispatch(actions), Accepted)
+  driver.set_now_ms(109UL)
+  driver.tick()
+  assert_eq(driver.take_notices(), [])
+  driver.set_now_ms(110UL)
+  driver.tick()
+  assert_eq(driver.take_notices(), [SessionEnded(Local(0x10UL, b""))])
+  assert_eq(transport.closes, [(0x10UL, b"")])
+}
+
+///|
+test "driver set_now_ms expires queued object writes on tick" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(1, 1, 1),
+  )
+  driver.set_now_ms(10UL)
+  assert_eq(driver.dispatch([SendObjectChunk(4L, b"body", 20UL)]), Accepted)
+  assert_eq(transport.sends.length(), 1)
+  transport.send_acceptance = Accepted
+  driver.set_now_ms(21UL)
+  driver.tick()
+  assert_eq(transport.sends.length(), 1)
+  assert_eq(driver.pending_action_count(), 0)
+}

@@ -218,13 +218,10 @@ fn run_subscriber(
     match client.next_event(100) {
       Connected => ()
       StreamStarted(stream, direction) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            InboundStreamStarted(stream, client_stream_direction(direction)),
-          ),
+          InboundStreamStarted(stream, client_stream_direction(direction)),
           driver,
         )
         if handle_subscriber_notices(notices, state) {
@@ -232,10 +229,10 @@ fn run_subscriber(
         }
       }
       Data(stream, bytes) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(session, StreamData(stream, bytes)),
+          StreamData(stream, bytes),
           driver,
         )
         if handle_subscriber_notices(notices, state) {
@@ -243,10 +240,10 @@ fn run_subscriber(
         }
       }
       Datagram(bytes) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(session, DatagramReceived(bytes)),
+          DatagramReceived(bytes),
           driver,
         )
         if handle_subscriber_notices(notices, state) {
@@ -254,10 +251,10 @@ fn run_subscriber(
         }
       }
       StreamFinished(stream) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(session, InboundStreamFinished(stream)),
+          InboundStreamFinished(stream),
           driver,
         )
         if handle_subscriber_notices(notices, state) {
@@ -266,13 +263,10 @@ fn run_subscriber(
       }
       StreamClosed(_) => ()
       StreamReset(stream, code) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            StreamReset(stream, code.reinterpret_as_uint64()),
-          ),
+          StreamReset(stream, code.reinterpret_as_uint64()),
           driver,
         )
         if handle_subscriber_notices(notices, state) {
@@ -297,13 +291,10 @@ fn run_subscriber(
         }
       }
       SendStopped(stream, code) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            SendStopped(stream, code.reinterpret_as_uint64()),
-          ),
+          SendStopped(stream, code.reinterpret_as_uint64()),
           driver,
         )
         if handle_subscriber_notices(notices, state) {
@@ -311,15 +302,12 @@ fn run_subscriber(
         }
       }
       DatagramStateChanged(capability) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            DatagramSendCapabilityChanged(
-              enabled=capability.enabled,
-              max_length=capability.max_length,
-            ),
+          DatagramSendCapabilityChanged(
+            enabled=capability.enabled,
+            max_length=capability.max_length,
           ),
           driver,
         )
@@ -336,13 +324,10 @@ fn run_subscriber(
           }
         }
       Closed(code) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            PeerClosed(code.reinterpret_as_uint64()),
-          ),
+          PeerClosed(code.reinterpret_as_uint64()),
           driver,
         )
         if handle_subscriber_notices(notices, state) {
@@ -350,13 +335,10 @@ fn run_subscriber(
         }
       }
       TransportClosed(status) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            TransportFailed(Backend(status.to_int64())),
-          ),
+          TransportFailed(Backend(status.to_int64())),
           driver,
         )
         if handle_subscriber_notices(notices, state) {
@@ -365,12 +347,8 @@ fn run_subscriber(
       }
       QueueOverflow => fail("transport event buffer overflow")
       Timeout => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_clock(session),
-          driver,
-        )
+        driver.tick()
+        let (notices, _) = take_driver_events(driver)
         if handle_subscriber_notices(notices, state) {
           return
         }

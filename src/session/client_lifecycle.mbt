@@ -165,14 +165,43 @@ fn ClientSession::end_session(
 }
 
 ///|
-fn ClientSession::clock(
+/// Install a monotonic millisecond time source for this session. Timed
+/// operations read it directly; raw Sans-I/O callers without a source must
+/// supply explicit `Clock` events before timed operations.
+pub fn ClientSession::set_clock_source(
   self : ClientSession,
-  now_ms : UInt64,
-) -> Array[SessionAction] {
+  source : () -> UInt64,
+) -> Unit {
+  self.clock_source = Some(source)
+}
+
+///|
+fn ClientSession::update_time(self : ClientSession, now_ms : UInt64) -> Unit {
   if !self.clock_initialized || now_ms > self.now_ms {
     self.now_ms = now_ms
   }
   self.clock_initialized = true
+}
+
+///|
+/// Read the current monotonic time from the installed source, or fall back to
+/// the latest explicit Clock event. The session clock never rewinds.
+fn ClientSession::current_time(self : ClientSession) -> UInt64 {
+  match self.clock_source {
+    Some(source) => {
+      self.update_time(source())
+      self.now_ms
+    }
+    None => self.now_ms
+  }
+}
+
+///|
+fn ClientSession::clock(
+  self : ClientSession,
+  now_ms : UInt64,
+) -> Array[SessionAction] {
+  self.update_time(now_ms)
   let actions : Array[SessionAction] = self.expire_object_streams()
   let expired_requests = self.request_goaway_deadlines
     .iter()
@@ -241,7 +270,7 @@ pub fn ClientSession::send_goaway(
   self.control_goaway_deadline = if timeout_ms == 0UL {
     None
   } else {
-    Some(self.now_ms + timeout_ms)
+    Some(self.current_time() + timeout_ms)
   }
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
@@ -281,7 +310,8 @@ fn ClientSession::receive_request_goaway(
   }
   self.request_goaway_streams[stream] = true
   if message.timeout_ms > 0UL {
-    self.request_goaway_deadlines[stream] = self.now_ms + message.timeout_ms
+    self.request_goaway_deadlines[stream] = self.current_time() +
+      message.timeout_ms
   }
   let request_id = self.request_stream_id(stream)
   [

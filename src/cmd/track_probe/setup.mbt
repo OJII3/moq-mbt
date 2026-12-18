@@ -260,6 +260,13 @@ fn SessionActionDriver::complete_datagram(self : SessionActionDriver) -> Unit {
 }
 
 ///|
+fn SessionActionDriver::tick(self : SessionActionDriver) -> Unit {
+  if self.inner is Some(inner) {
+    inner.tick()
+  }
+}
+
+///|
 fn SessionActionDriver::has_pending_sends(
   self : SessionActionDriver,
   stream : Int64,
@@ -331,25 +338,22 @@ fn drive_session_result(
 }
 
 ///|
-fn receive_session_event(
+fn drive_session_event(
+  client : @transport.Client,
   session : @session.ClientSession,
   event : @session.SessionEvent,
-) -> Result[Array[@session.SessionAction], @session.ClientSessionError] {
-  match session.receive(Clock(@env.now())) {
-    Err(error) => Err(error)
-    Ok(clock_actions) =>
-      match session.receive(event) {
-        Err(error) => Err(error)
-        Ok(actions) => Ok(clock_actions + actions)
-      }
+  driver : SessionActionDriver,
+) -> (
+  Array[@session.SessionNotice],
+  Array[(@session.ClientStreamPurpose, Int64)],
+) raise {
+  let inner = driver.ensure(client, session)
+  inner.receive(event)
+  match inner.failure() {
+    Some(error) => fail("client session error: \{error.to_repr()}")
+    None => ()
   }
-}
-
-///|
-fn receive_session_clock(
-  session : @session.ClientSession,
-) -> Result[Array[@session.SessionAction], @session.ClientSessionError] {
-  session.receive(Clock(@env.now()))
+  take_driver_events(driver)
 }
 
 ///|
@@ -404,22 +408,19 @@ fn setup_client(
         }
       }
       StreamStarted(stream, direction) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            InboundStreamStarted(stream, client_stream_direction(direction)),
-          ),
+          InboundStreamStarted(stream, client_stream_direction(direction)),
           driver,
         )
         ignore(notices)
       }
       Data(stream, bytes) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(session, StreamData(stream, bytes)),
+          StreamData(stream, bytes),
           driver,
         )
         for notice in notices {
@@ -435,10 +436,10 @@ fn setup_client(
         }
       }
       Datagram(bytes) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(session, DatagramReceived(bytes)),
+          DatagramReceived(bytes),
           driver,
         )
         ignore(notices)
@@ -460,15 +461,12 @@ fn setup_client(
         ignore(notices)
       }
       DatagramStateChanged(capability) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            DatagramSendCapabilityChanged(
-              enabled=capability.enabled,
-              max_length=capability.max_length,
-            ),
+          DatagramSendCapabilityChanged(
+            enabled=capability.enabled,
+            max_length=capability.max_length,
           ),
           driver,
         )
@@ -485,26 +483,20 @@ fn setup_client(
       | StreamReset(_, _)
       | SendStopped(_, _) => fail("peer control stream ended during SETUP")
       Closed(code) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            PeerClosed(code.reinterpret_as_uint64()),
-          ),
+          PeerClosed(code.reinterpret_as_uint64()),
           driver,
         )
         ignore(notices)
         fail("peer closed during SETUP (application code \{code})")
       }
       TransportClosed(status) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            TransportFailed(Backend(status.to_int64())),
-          ),
+          TransportFailed(Backend(status.to_int64())),
           driver,
         )
         ignore(notices)
@@ -512,12 +504,8 @@ fn setup_client(
       }
       QueueOverflow => fail("transport event buffer overflow")
       Timeout => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_clock(session),
-          driver,
-        )
+        driver.tick()
+        let (notices, _) = take_driver_events(driver)
         ignore(notices)
       }
     }

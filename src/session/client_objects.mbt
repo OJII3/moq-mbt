@@ -465,8 +465,9 @@ pub fn ClientSession::open_object_stream(
 }
 
 ///|
-/// Encode and send an Object on an open outgoing Subgroup stream.
-/// Supply a fresh Clock event immediately before this timed operation.
+/// Encode and send an Object on an open outgoing Subgroup stream. Timed
+/// operations read the session clock source; raw Sans-I/O sessions without
+/// one need a fresh Clock event immediately before this operation.
 pub fn ClientSession::send_object(
   self : ClientSession,
   stream : StreamId,
@@ -512,6 +513,7 @@ pub fn ClientSession::send_object(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  let now_ms = self.current_time()
   let bytes = match encode_outgoing_object(outgoing, frame) {
     Ok(value) => value
     Err(error) => return Err(Track(error))
@@ -533,7 +535,7 @@ pub fn ClientSession::send_object(
         stream,
         outgoing.subscription_stream,
         bytes,
-        self.now_ms,
+        now_ms,
       ),
     ]),
   )
@@ -606,6 +608,7 @@ pub fn ClientSession::send_object_datagram(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  let now_ms = self.current_time()
   self.note_published_location(
     publisher_request_id,
     datagram.group_id,
@@ -617,12 +620,7 @@ pub fn ClientSession::send_object_datagram(
     (
       token,
       self.finish_actions([
-        self.object_datagram_action(
-          token,
-          subscription_stream,
-          bytes,
-          self.now_ms,
-        ),
+        self.object_datagram_action(token, subscription_stream, bytes, now_ms),
         EmitNotice(DatagramQueued(token)),
       ]),
     ),
@@ -673,6 +671,7 @@ pub fn ClientSession::send_object_datagram_for_track(
   }
   let tokens : Array[UInt64] = []
   let actions : Array[SessionAction] = []
+  let now_ms = self.current_time()
   for (subscription_stream, subscription) in self.published_subscriptions {
     // The local PUBLISH request also has a published_subscriptions entry; it
     // is the publisher's own state, not a peer subscription.
@@ -712,12 +711,7 @@ pub fn ClientSession::send_object_datagram_for_track(
     self.next_datagram_token = token + 1UL
     tokens.push(token)
     actions.push(
-      self.object_datagram_action(
-        token,
-        subscription_stream,
-        bytes,
-        self.now_ms,
-      ),
+      self.object_datagram_action(token, subscription_stream, bytes, now_ms),
     )
     actions.push(EmitNotice(DatagramQueued(token)))
   }
@@ -777,7 +771,8 @@ fn ClientSession::note_published_location(
 
 ///|
 /// Finish an outgoing Subgroup stream after all of its Objects have been sent.
-/// Supply a fresh Clock immediately beforehand to start the Subgroup timer.
+/// The Subgroup timer starts at the fresh session clock time; raw Sans-I/O
+/// sessions without a clock source need a fresh Clock immediately beforehand.
 pub fn ClientSession::finish_object_stream(
   self : ClientSession,
   stream : StreamId,
@@ -801,10 +796,11 @@ pub fn ClientSession::finish_object_stream(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  let now_ms = self.current_time()
   outgoing.finishing = true
   outgoing.delivery_deadline_ms = self.subgroup_deadline(
     outgoing.subscription_stream,
-    self.now_ms,
+    now_ms,
   )
   outgoing.pending_send_count = outgoing.pending_send_count + 1UL
   Ok(self.finish_actions([SendFin(stream, b"")]))

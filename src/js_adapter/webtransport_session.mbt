@@ -539,8 +539,8 @@ fn WebTransportSessionDriver::schedule_clock(
           self.clock_timer = None
           if self.active {
             self.refresh_datagram_capability()
-            let now = ffi_webtransport_monotonic_now().to_uint64()
-            self.receive_event(Clock(now))
+            self.driver.tick()
+            self.flush()
             self.schedule_clock()
           }
         },

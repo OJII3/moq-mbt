@@ -470,31 +470,28 @@ fn run_publisher(
     match client.next_event(100) {
       Connected => ()
       StreamStarted(stream, direction) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            InboundStreamStarted(stream, client_stream_direction(direction)),
-          ),
+          InboundStreamStarted(stream, client_stream_direction(direction)),
           driver,
         )
         handle_publisher_notices(client, session, notices, driver, state)
       }
       Data(stream, bytes) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(session, StreamData(stream, bytes)),
+          StreamData(stream, bytes),
           driver,
         )
         handle_publisher_notices(client, session, notices, driver, state)
       }
       Datagram(bytes) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(session, DatagramReceived(bytes)),
+          DatagramReceived(bytes),
           driver,
         )
         handle_publisher_notices(client, session, notices, driver, state)
@@ -533,49 +530,40 @@ fn run_publisher(
         handle_publisher_notices(client, session, notices, driver, state)
       }
       StreamFinished(stream) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(session, InboundStreamFinished(stream)),
+          InboundStreamFinished(stream),
           driver,
         )
         handle_publisher_notices(client, session, notices, driver, state)
       }
       StreamClosed(_) => ()
       StreamReset(stream, code) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            StreamReset(stream, code.reinterpret_as_uint64()),
-          ),
+          StreamReset(stream, code.reinterpret_as_uint64()),
           driver,
         )
         handle_publisher_notices(client, session, notices, driver, state)
       }
       SendStopped(stream, code) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            SendStopped(stream, code.reinterpret_as_uint64()),
-          ),
+          SendStopped(stream, code.reinterpret_as_uint64()),
           driver,
         )
         handle_publisher_notices(client, session, notices, driver, state)
       }
       DatagramStateChanged(capability) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            DatagramSendCapabilityChanged(
-              enabled=capability.enabled,
-              max_length=capability.max_length,
-            ),
+          DatagramSendCapabilityChanged(
+            enabled=capability.enabled,
+            max_length=capability.max_length,
           ),
           driver,
         )
@@ -594,37 +582,27 @@ fn run_publisher(
         }
       }
       Closed(code) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            PeerClosed(code.reinterpret_as_uint64()),
-          ),
+          PeerClosed(code.reinterpret_as_uint64()),
           driver,
         )
         handle_publisher_notices(client, session, notices, driver, state)
       }
       TransportClosed(status) => {
-        let (notices, _) = drive_session_result(
+        let (notices, _) = drive_session_event(
           client,
           session,
-          receive_session_event(
-            session,
-            TransportFailed(Backend(status.to_int64())),
-          ),
+          TransportFailed(Backend(status.to_int64())),
           driver,
         )
         handle_publisher_notices(client, session, notices, driver, state)
       }
       QueueOverflow => fail("transport event buffer overflow")
       Timeout => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_clock(session),
-          driver,
-        )
+        driver.tick()
+        let (notices, _) = take_driver_events(driver)
         handle_publisher_notices(client, session, notices, driver, state)
       }
     }

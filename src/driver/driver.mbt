@@ -109,6 +109,28 @@ priv struct PendingState {
 }
 
 ///|
+/// Monotonic clock shared by a driver and its session. The session reads the
+/// same boxed time source without capturing the driver itself.
+priv struct DriverClock {
+  mut now_ms : UInt64
+  mut source : (() -> UInt64)?
+  mut configured : Bool
+}
+
+///|
+fn DriverClock::new() -> DriverClock {
+  { now_ms: 0UL, source: None, configured: false, }
+}
+
+///|
+fn DriverClock::current(self : DriverClock) -> UInt64 {
+  match self.source {
+    Some(source) => source()
+    None => self.now_ms
+  }
+}
+
+///|
 /// Portable pump for `SessionAction` values.
 ///
 /// The driver tracks transport-accepted operations in flight, retries
@@ -123,8 +145,9 @@ struct SessionDriver[T] {
   session : @session.ClientSession
   config : SessionDriverConfig
   mut pending : Array[PendingAction]
-  mut now_ms : UInt64
-  mut clock : (() -> UInt64)?
+  clock : DriverClock
+  mut session_clock_source_installed : Bool
+  mut last_clock_ms : UInt64?
   mut events : Array[@session.SessionEvent]
   mut notices : Array[@session.SessionNotice]
   mut opened_streams : Array[(@session.ClientStreamPurpose, @session.StreamId)]
@@ -155,8 +178,9 @@ pub fn[T] SessionDriver::new(
     session,
     config,
     pending: [],
-    now_ms: 0UL,
-    clock: None,
+    clock: DriverClock::new(),
+    session_clock_source_installed: false,
+    last_clock_ms: None,
     events: [],
     notices: [],
     opened_streams: [],
@@ -224,15 +248,25 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
   if self.failed {
     return DriverFailed
   }
+  let clock_actions = self.advance_session_clock()
+  if self.failed {
+    return DriverFailed
+  }
   let (count, bytes) = action_size(actions)
   if count > self.config.max_pending_actions ||
     bytes > self.config.max_pending_bytes {
+    if clock_actions {
+      self.pump()
+    }
     return TooLarge
   }
   let existing = self.pending.map(fn(item) { item.action })
   let (pending_count, pending_bytes) = action_size(existing)
   if count + pending_count > self.config.max_pending_actions ||
     bytes + pending_bytes > self.config.max_pending_bytes {
+    if clock_actions {
+      self.pump()
+    }
     return QueueFull
   }
   self.append_actions(actions)
@@ -272,30 +306,86 @@ fn[T] SessionDriver::append_actions(
 }
 
 ///|
-/// Update the monotonic time used to expire queued object writes.
+/// Update the monotonic time shared with the session and used to expire queued
+/// object writes. Call `tick` or `pump` to apply it to session deadlines.
 pub fn[T] SessionDriver::set_now_ms(
   self : SessionDriver[T],
   now_ms : UInt64,
 ) -> Unit {
-  self.now_ms = now_ms
+  self.clock.now_ms = now_ms
+  self.clock.configured = true
+  self.install_clock_source()
 }
 
 ///|
-/// Supply the monotonic clock. It is read immediately before queued writes,
-/// including writes resumed by completion callbacks.
+/// Supply the monotonic clock shared by the driver and its session. Timed
+/// session operations read it directly, and driver boundaries feed it as
+/// `Clock` events before delivering events, dispatching actions, and pumping.
 pub fn[T] SessionDriver::set_clock(
   self : SessionDriver[T],
   clock : () -> UInt64,
 ) -> Unit {
-  self.clock = Some(clock)
+  self.clock.source = Some(clock)
+  self.clock.configured = true
+  self.install_clock_source()
+}
+
+///|
+fn[T] SessionDriver::install_clock_source(self : SessionDriver[T]) -> Unit {
+  if !self.session_clock_source_installed {
+    self.session_clock_source_installed = true
+    let clock = self.clock
+    self.session.set_clock_source(fn() { clock.current() })
+  }
 }
 
 ///|
 fn[T] SessionDriver::current_time(self : SessionDriver[T]) -> UInt64 {
-  match self.clock {
-    Some(clock) => clock()
-    None => self.now_ms
+  self.clock.current()
+}
+
+///|
+/// Advance the session to the shared clock time at a driver boundary. Returns
+/// true when expiry produced actions.
+fn[T : SessionTransport] SessionDriver::advance_session_clock(
+  self : SessionDriver[T],
+) -> Bool {
+  if self.failed || !self.clock.configured {
+    return false
   }
+  let now_ms = self.clock.current()
+  match self.last_clock_ms {
+    Some(last) if now_ms <= last => return false
+    _ => ()
+  }
+  self.last_clock_ms = Some(now_ms)
+  match self.session.receive(Clock(now_ms)) {
+    Ok(actions) => {
+      let had_actions = !actions.is_empty()
+      self.route_session_actions(actions)
+      had_actions
+    }
+    Err(error) => {
+      self.fail_session(error)
+      true
+    }
+  }
+}
+
+///|
+/// Advance the shared monotonic clock, expire timed session state, and pump
+/// pending actions. Adapters use this for periodic deadline checks.
+pub fn[T : SessionTransport] SessionDriver::tick(
+  self : SessionDriver[T],
+) -> Unit {
+  if self.failed {
+    return
+  }
+  if self.pumping {
+    self.repump = true
+    return
+  }
+  self.pump()
 }
 
 ///|
@@ -384,6 +474,7 @@ pub fn[T : SessionTransport] SessionDriver::pump(
   while true {
     self.repump = false
     self.chunk_blocked_streams.clear()
+    ignore(self.advance_session_clock())
     self.deliver_events()
     if !self.failed {
       self.attempt_pending()
@@ -580,6 +671,42 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
 }
 
 ///|
+/// Route session actions through the normal pending limits and keep pumping.
+fn[T : SessionTransport] SessionDriver::route_session_actions(
+  self : SessionDriver[T],
+  actions : Array[@session.SessionAction],
+) -> Unit {
+  if actions.is_empty() {
+    return
+  }
+  let existing = self.pending.map(fn(item) { item.action })
+  let (count, bytes) = action_size(existing + actions)
+  if count > self.config.max_pending_actions ||
+    bytes > self.config.max_pending_bytes {
+    self.failure_reason = Some(PendingOverflow)
+    self.transport.close_connection(1UL, b"driver pending queue overflow")
+    self.abort()
+  } else {
+    self.append_actions(actions)
+  }
+  self.repump = true
+}
+
+///|
+fn[T : SessionTransport] SessionDriver::fail_session(
+  self : SessionDriver[T],
+  error : @session.ClientSessionError,
+) -> Unit {
+  let code = match error.close_code() {
+    Some(code) => code
+    None => close_driver_session_error
+  }
+  self.failure_reason = Some(SessionError(error))
+  self.transport.close_connection(code, b"session error")
+  self.abort()
+}
+
+///|
 fn[T : SessionTransport] SessionDriver::deliver_events(
   self : SessionDriver[T],
 ) -> Unit {
@@ -591,31 +718,8 @@ fn[T : SessionTransport] SessionDriver::deliver_events(
       TransportFailed(status) => self.fail(status)
       _ =>
         match self.session.receive(event) {
-          Ok(actions) =>
-            if !actions.is_empty() {
-              let existing = self.pending.map(fn(item) { item.action })
-              let (count, bytes) = action_size(existing + actions)
-              if count > self.config.max_pending_actions ||
-                bytes > self.config.max_pending_bytes {
-                self.failure_reason = Some(PendingOverflow)
-                self.transport.close_connection(
-                  1UL, b"driver pending queue overflow",
-                )
-                self.abort()
-              } else {
-                self.append_actions(actions)
-              }
-              self.repump = true
-            }
-          Err(error) => {
-            let code = match error.close_code() {
-              Some(code) => code
-              None => close_driver_session_error
-            }
-            self.failure_reason = Some(SessionError(error))
-            self.transport.close_connection(code, b"session error")
-            self.abort()
-          }
+          Ok(actions) => self.route_session_actions(actions)
+          Err(error) => self.fail_session(error)
         }
     }
   }

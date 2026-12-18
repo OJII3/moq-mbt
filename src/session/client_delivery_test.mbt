@@ -1,7 +1,11 @@
 ///|
-fn delivery_publisher() -> @session.ClientSession raise {
+fn delivery_publisher_with_clock(
+  initialize_clock : Bool,
+) -> @session.ClientSession raise {
   let publisher = publisher_announced()
-  ignore(publisher.receive(Clock(0UL)).unwrap())
+  if initialize_clock {
+    ignore(publisher.receive(Clock(0UL)).unwrap())
+  }
   ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
   ignore(
     publisher
@@ -22,6 +26,37 @@ fn delivery_publisher() -> @session.ClientSession raise {
   )
   ignore(publisher.accept_subscription(StreamId(40)).unwrap())
   publisher
+}
+
+///|
+fn delivery_publisher() -> @session.ClientSession raise {
+  delivery_publisher_with_clock(true)
+}
+
+///|
+fn delivery_publisher_without_clock() -> @session.ClientSession raise {
+  delivery_publisher_with_clock(false)
+}
+
+///|
+test "raw session requires explicit clock and installed source supplies fresh time" {
+  let publisher = delivery_publisher_without_clock()
+  let (group, token) = writer_group_open(publisher, 0UL)
+  ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  assert_eq(group.send(b"payload"), Err(ClockNotInitialized))
+  let now = Ref(100UL)
+  publisher.set_clock_source(fn() { now.val })
+  let actions = group.send(b"payload").unwrap()
+  assert_true(actions[0] is SendObjectChunk(50, _, 110UL))
+  now.val = 105UL
+  let (_, datagram_actions) = publisher
+    .send_object_datagram(StreamId(40), update_datagram(1UL, 0UL, b"payload"))
+    .unwrap()
+  assert_true(datagram_actions[0] is SendObjectDatagram(_, _, 115UL))
+  ignore(group.finish().unwrap())
+  assert_eq(publisher.receive(Clock(124UL)), Ok([]))
+  let expired = publisher.receive(Clock(125UL)).unwrap()
+  assert_true(expired.contains(AbortSend(50, 2UL)))
 }
 
 ///|

@@ -83,6 +83,24 @@ test "incremental Object starts timeout at first nonempty payload chunk" {
 }
 
 ///|
+test "incremental Object write uses installed clock source" {
+  let publisher = delivery_publisher_without_clock()
+  let now = Ref(100UL)
+  publisher.set_clock_source(fn() { now.val })
+  let (group, token) = writer_group_open(publisher, 0UL)
+  ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  let (object, header) = group.begin_object(2UL).unwrap()
+  assert_true(header[0] is SendChunk(50, _))
+  assert_eq(object.write(b""), Ok([]))
+  now.val = 120UL
+  let first = object.write(b"a").unwrap()
+  assert_true(first[0] is SendObjectChunk(50, b"a", 130UL))
+  now.val = 125UL
+  let next = object.write(b"b").unwrap()
+  assert_true(next[0] is SendObjectChunk(50, b"b", 130UL))
+}
+
+///|
 test "aborting group invalidates incremental Object writer" {
   let publisher = publisher_started()
   let (group, token) = writer_group_open(publisher, 0UL)

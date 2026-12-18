@@ -97,40 +97,37 @@ fn lifecycle_poll(
   match peer.client.next_event(timeout_ms) {
     Connected => []
     StreamStarted(stream, direction) => {
-      let (notices, _) = drive_session_result(
+      let (notices, _) = drive_session_event(
         peer.client,
         peer.session,
-        receive_session_event(
-          peer.session,
-          InboundStreamStarted(stream, client_stream_direction(direction)),
-        ),
+        InboundStreamStarted(stream, client_stream_direction(direction)),
         peer.driver,
       )
       notices
     }
     Data(stream, bytes) => {
-      let (notices, _) = drive_session_result(
+      let (notices, _) = drive_session_event(
         peer.client,
         peer.session,
-        receive_session_event(peer.session, StreamData(stream, bytes)),
+        StreamData(stream, bytes),
         peer.driver,
       )
       notices
     }
     Datagram(bytes) => {
-      let (notices, _) = drive_session_result(
+      let (notices, _) = drive_session_event(
         peer.client,
         peer.session,
-        receive_session_event(peer.session, DatagramReceived(bytes)),
+        DatagramReceived(bytes),
         peer.driver,
       )
       notices
     }
     StreamFinished(stream) => {
-      let (notices, _) = drive_session_result(
+      let (notices, _) = drive_session_event(
         peer.client,
         peer.session,
-        receive_session_event(peer.session, InboundStreamFinished(stream)),
+        InboundStreamFinished(stream),
         peer.driver,
       )
       notices
@@ -140,13 +137,10 @@ fn lifecycle_poll(
       []
     }
     StreamReset(stream, code) => {
-      let (notices, _) = drive_session_result(
+      let (notices, _) = drive_session_event(
         peer.client,
         peer.session,
-        receive_session_event(
-          peer.session,
-          StreamReset(stream, code.reinterpret_as_uint64()),
-        ),
+        StreamReset(stream, code.reinterpret_as_uint64()),
         peer.driver,
       )
       notices
@@ -162,27 +156,21 @@ fn lifecycle_poll(
       notices
     }
     SendStopped(stream, code) => {
-      let (notices, _) = drive_session_result(
+      let (notices, _) = drive_session_event(
         peer.client,
         peer.session,
-        receive_session_event(
-          peer.session,
-          SendStopped(stream, code.reinterpret_as_uint64()),
-        ),
+        SendStopped(stream, code.reinterpret_as_uint64()),
         peer.driver,
       )
       notices
     }
     DatagramStateChanged(capability) => {
-      let (notices, _) = drive_session_result(
+      let (notices, _) = drive_session_event(
         peer.client,
         peer.session,
-        receive_session_event(
-          peer.session,
-          DatagramSendCapabilityChanged(
-            enabled=capability.enabled,
-            max_length=capability.max_length,
-          ),
+        DatagramSendCapabilityChanged(
+          enabled=capability.enabled,
+          max_length=capability.max_length,
         ),
         peer.driver,
       )
@@ -195,37 +183,27 @@ fn lifecycle_poll(
     }
     DatagramSendStateChanged(_, _) => []
     Closed(code) => {
-      let (notices, _) = drive_session_result(
+      let (notices, _) = drive_session_event(
         peer.client,
         peer.session,
-        receive_session_event(
-          peer.session,
-          PeerClosed(code.reinterpret_as_uint64()),
-        ),
+        PeerClosed(code.reinterpret_as_uint64()),
         peer.driver,
       )
       notices
     }
     TransportClosed(status) => {
-      let (notices, _) = drive_session_result(
+      let (notices, _) = drive_session_event(
         peer.client,
         peer.session,
-        receive_session_event(
-          peer.session,
-          TransportFailed(Backend(status.to_int64())),
-        ),
+        TransportFailed(Backend(status.to_int64())),
         peer.driver,
       )
       notices
     }
     QueueOverflow => fail("transport event buffer overflow")
     Timeout => {
-      let (notices, _) = drive_session_result(
-        peer.client,
-        peer.session,
-        receive_session_clock(peer.session),
-        peer.driver,
-      )
+      peer.driver.tick()
+      let (notices, _) = take_driver_events(peer.driver)
       notices
     }
   }

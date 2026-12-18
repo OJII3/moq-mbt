@@ -68,6 +68,7 @@ pub fn ClientSession::send_goaway(Self, UInt64) -> Result[Array[SessionAction], 
 pub fn ClientSession::send_object(Self, StreamId, @protocol.SubgroupFrame) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::send_object_datagram(Self, StreamId, @protocol.ObjectDatagram) -> Result[(UInt64, Array[SessionAction]), ClientSessionError]
 pub fn ClientSession::send_object_datagram_for_track(Self, @protocol.TrackName, @protocol.ObjectDatagram) -> Result[(Array[UInt64], Array[SessionAction]), ClientSessionError]
+pub fn ClientSession::set_clock_source(Self, () -> UInt64) -> Unit
 pub fn ClientSession::set_stream_delivery_capability(Self, committed~ : Bool, abort_after_fin~ : Bool) -> Unit
 pub fn ClientSession::start(Self) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::state(Self) -> ClientSessionState
