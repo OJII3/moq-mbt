@@ -139,6 +139,7 @@ fn ClientSession::receive_peer_subscription_update(
         ),
       )
     }
+    actions.append(self.remove_fill_fetches(request_id, error.code))
     actions.append(self.stop_subscription_object_sends(stream, 0UL))
     actions.append(self.finish_failed_subscription(stream))
     return Ok(actions)
@@ -352,7 +353,9 @@ pub fn ClientSession::accept_subscription_update(
     let filter = fill_location_filter(fill, subscription.parameters)
     match resolve_fill_range(filter, response_largest) {
       Some((start, end)) => {
-        self.register_fill_fetch(update_id, track, start, end, false, fill)
+        self.register_fill_fetch(
+          request_id, update_id, track, start, end, false, fill,
+        )
         subscription.opened_stream_count = subscription.opened_stream_count +
           1UL
         actions.push(
@@ -422,6 +425,7 @@ pub fn ClientSession::reject_subscription_update(
   }
   subscription.pending_failure = Some(failure)
   let actions : Array[SessionAction] = [SendChunk(stream, error_bytes)]
+  actions.append(self.remove_fill_fetches(request_id, error.code))
   actions.append(self.stop_subscription_object_sends(stream, 0UL))
   actions.append(self.finish_failed_subscription(stream))
   Ok(self.finish_actions(actions))

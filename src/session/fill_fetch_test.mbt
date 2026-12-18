@@ -130,3 +130,1390 @@ test "publisher opens a fill fetch stream for a subscription with FILL_PARAMETER
   )
   assert_eq(publisher.finish_fetch(3UL), Ok([SendFin(60, b"")]))
 }
+
+///|
+fn fill_test_parameters() -> Array[@protocol.MessageParameter] {
+  [
+    {
+      kind: 0x23UL,
+      value: FillParameters([
+        { kind: 0x21UL, value: LocationFilter(AbsoluteStart(0UL, 0UL)), },
+      ]),
+    },
+  ]
+}
+
+///|
+fn fill_test_local_update_subscription() -> (
+  @session.ClientSession,
+  @session.RequestId,
+  @session.RequestId,
+) raise {
+  let subscriber = client_session_ready()
+  let track = client_track(b"archive")
+  let (subscription_id, _) = subscriber.subscribe_track(track).unwrap()
+  let subscribe = @protocol.encode_subscribe({
+    request_id: subscription_id.to_uint64(),
+    track,
+    parameters: [],
+  }).unwrap()
+  assert_eq(
+    subscriber.receive(StreamOpened(Request(subscription_id), 20)),
+    Ok([SendChunk(20, subscribe)]),
+  )
+  let subscribe_ok = @protocol.SubscribeOkMessage::{
+    track_alias: 1UL,
+    parameters: [{ kind: 0x09UL, value: Location(0UL, 1UL), }],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_subscribe_ok(subscribe_ok).unwrap()),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscribeEstablished(subscription_id, 1UL),
+  ])
+  let (update_id, _) = subscriber
+    .update_subscription(subscription_id, fill_test_parameters())
+    .unwrap()
+  let update_ok = @protocol.RequestOkMessage::{
+    parameters: [],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        20,
+        @protocol.encode_request_ok_for(update_ok, RequestUpdate).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscriptionUpdateAccepted(subscription_id, update_id, update_ok),
+  ])
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(30, Unidirectional)),
+    Ok([]),
+  )
+  let header = @protocol.encode_fetch_header({
+    request_id: update_id.to_uint64(),
+  })
+  assert_eq(subscriber.receive(StreamData(30, header)), Ok([]))
+  (subscriber, subscription_id, update_id)
+}
+
+///|
+fn fill_test_peer_initial_fill_subscription() -> @session.ClientSession raise {
+  let publisher = publisher_started()
+  let header = publisher_header(0, true)
+  ignore(publisher_open(publisher, 40, 50, header))
+  ignore(
+    publisher.send_object(StreamId(50), publisher_frame(0, b"payload")).unwrap(),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(publisher.receive(InboundStreamStarted(42, Bidirectional)), Ok([]))
+  let subscribe = @protocol.encode_subscribe({
+    request_id: 3UL,
+    track: publisher_track(),
+    parameters: fill_test_parameters(),
+  }).unwrap()
+  assert_eq(publisher.receive(StreamData(42, subscribe)), Ok([]))
+  ignore(publisher.take_notices())
+  let response = @protocol.encode_subscribe_ok({
+    track_alias: 1UL,
+    parameters: [{ kind: 0x09UL, value: Location(0UL, 0UL), }],
+    properties: b"",
+  }).unwrap()
+  assert_eq(
+    publisher.accept_subscription(@session.InboundRequest::new(3UL, 42)),
+    Ok([SendChunk(42, response), OpenStream(Unidirectional, FetchData(3UL))]),
+  )
+  ignore(publisher.take_notices())
+  publisher
+}
+
+///|
+fn fill_test_peer_update_fill_subscription() -> @session.ClientSession raise {
+  let publisher = publisher_started()
+  let header = publisher_header(0, true)
+  ignore(publisher_open(publisher, 40, 50, header))
+  ignore(
+    publisher.send_object(StreamId(50), publisher_frame(0, b"payload")).unwrap(),
+  )
+  ignore(publisher.take_notices())
+  publisher_finish(publisher, 50, 1)
+  let fill = fill_test_parameters()
+  let update = @protocol.encode_request_update({
+    request_id: 3UL,
+    parameters: fill,
+  }).unwrap()
+  assert_eq(publisher.receive(StreamData(40, update)), Ok([]))
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      fill,
+      [],
+    ),
+  ])
+  let update_ok = @protocol.RequestOkMessage::{
+    parameters: [],
+    properties: b"",
+  }
+  assert_eq(
+    publisher.accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      update_ok,
+    ),
+    Ok([
+      SendChunk(
+        40,
+        @protocol.encode_request_ok_for(update_ok, RequestUpdate).unwrap(),
+      ),
+      OpenStream(Unidirectional, FetchData(3UL)),
+    ]),
+  )
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionUpdateAccepted(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      [],
+    ),
+  ])
+  publisher
+}
+
+///|
+test "rejected SUBSCRIBE with FILL_PARAMETERS releases fill fetch and allows drain" {
+  let client = client_session_ready()
+  let track = client_track(b"archive")
+  let fill = fill_test_parameters()
+  let (subscription_id, _) = client
+    .subscribe_track(track, parameters=fill)
+    .unwrap()
+  let subscribe = @protocol.encode_subscribe({
+    request_id: subscription_id.to_uint64(),
+    track,
+    parameters: fill,
+  }).unwrap()
+  assert_eq(
+    client.receive(StreamOpened(Request(subscription_id), 20)),
+    Ok([SendChunk(20, subscribe)]),
+  )
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x20UL,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(20, @protocol.encode_request_error(error).unwrap()),
+    ),
+    Ok([SendFin(20, b"")]),
+  )
+  assert_eq(client.take_notices(), [
+    LocalSubscribeRejected(subscription_id, error),
+  ])
+
+  // A late fill data stream for the terminated subscription is discarded.
+  assert_eq(client.receive(InboundStreamStarted(30, Unidirectional)), Ok([]))
+  let header = @protocol.encode_fetch_header({
+    request_id: subscription_id.to_uint64(),
+  })
+  assert_eq(client.receive(StreamData(30, header)), Ok([]))
+  assert_eq(client.receive(StreamData(30, b"late")), Ok([]))
+  assert_eq(client.receive(InboundStreamFinished(30)), Ok([]))
+
+  ignore(client.receive(SendCompleted(20, Sent)))
+  ignore(client.receive(SendCompleted(20, Sent)))
+  ignore(client.take_notices())
+  assert_eq(
+    client.send_goaway(0UL),
+    Ok([
+      SendChunk(
+        10,
+        @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(
+    client.receive(SendCompleted(10, Sent)),
+    Ok([CloseConnection(0UL, b"")]),
+  )
+  assert_eq(client.state(), Closed)
+}
+
+///|
+test "local update-created fill fetch is stopped when the subscription is cancelled" {
+  let (subscriber, subscription_id, update_id) = fill_test_local_update_subscription()
+  assert_eq(
+    subscriber.cancel_request(subscription_id),
+    Ok([StopReceiving(30, 1UL), AbortSend(20, 1UL), StopReceiving(20, 1UL)]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscriptionEnded(subscription_id, 20, client_track(b"archive")),
+  ])
+  assert_eq(subscriber.receive(StreamData(30, b"late")), Ok([]))
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(32, Unidirectional)),
+    Ok([]),
+  )
+  let header = @protocol.encode_fetch_header({
+    request_id: update_id.to_uint64(),
+  })
+  assert_eq(subscriber.receive(StreamData(32, header)), Ok([]))
+  assert_eq(subscriber.receive(StreamData(32, b"late")), Ok([]))
+  assert_eq(
+    subscriber.send_goaway(0UL),
+    Ok([
+      SendChunk(
+        10,
+        @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(
+    subscriber.receive(SendCompleted(10, Sent)),
+    Ok([CloseConnection(0UL, b"")]),
+  )
+  assert_eq(subscriber.state(), Closed)
+}
+
+///|
+test "local update-created fill fetch stops on PUBLISH_DONE" {
+  let (subscriber, subscription_id, _) = fill_test_local_update_subscription()
+  let done = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([StopReceiving(30, 0UL), SendFin(20, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [PublishDone(subscription_id, done)])
+}
+
+///|
+test "peer PUBLISH update-created fill fetch counts toward PUBLISH_DONE drain" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"video")
+  assert_eq(subscriber.receive(InboundStreamStarted(40, Bidirectional)), Ok([]))
+  ignore(
+    subscriber
+    .receive(
+      StreamData(
+        40,
+        @protocol.encode_publish({
+          request_id: 1UL,
+          track,
+          track_alias: 1UL,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(subscriber.take_notices())
+  let publish_ok = @protocol.RequestOkMessage::{
+    parameters: [],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.accept_publication(
+      @session.InboundRequest::new(1UL, 40),
+      response=publish_ok,
+    ),
+    Ok([
+      SendChunk(
+        40,
+        @protocol.encode_request_ok_for(publish_ok, Publish).unwrap(),
+      ),
+    ]),
+  )
+  ignore(subscriber.take_notices())
+
+  let fill = fill_test_parameters()
+  let (update_id, _) = subscriber
+    .update_subscription(RequestId(1UL), fill)
+    .unwrap()
+  assert_eq(update_id, RequestId(0UL))
+  let update_ok = @protocol.RequestOkMessage::{
+    parameters: [{ kind: 0x09UL, value: Location(0UL, 0UL), }],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        40,
+        @protocol.encode_request_ok_for(update_ok, RequestUpdate).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscriptionUpdateAccepted(RequestId(1UL), update_id, update_ok),
+  ])
+
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(34, Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        34,
+        @protocol.encode_fetch_header({ request_id: update_id.to_uint64(), }),
+      ),
+    ),
+    Ok([]),
+  )
+  let done = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(40, @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([StopReceiving(34, 0UL), SendFin(40, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [PublishDone(RequestId(1UL), done)])
+  assert_eq(subscriber.state(), Active)
+}
+
+///|
+test "local update-created fill fetch stops on parent peer reset and stop" {
+  let (subscriber, subscription_id, _) = fill_test_local_update_subscription()
+  assert_eq(
+    subscriber.receive(StreamReset(20, 4UL)),
+    Ok([AbortSend(20, 4UL), StopReceiving(30, 4UL)]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscriptionEnded(subscription_id, 20, client_track(b"archive")),
+  ])
+
+  let (stopped, stopped_id, _) = fill_test_local_update_subscription()
+  assert_eq(
+    stopped.receive(SendStopped(20, 5UL)),
+    Ok([StopReceiving(20, 5UL), StopReceiving(30, 5UL)]),
+  )
+  assert_eq(stopped.take_notices(), [
+    LocalSubscriptionEnded(stopped_id, 20, client_track(b"archive")),
+  ])
+}
+
+///|
+test "peer initial fill fetch cleanup aborts its stream and late StreamOpened" {
+  let publisher = fill_test_peer_initial_fill_subscription()
+  let fill_header = @protocol.encode_fetch_header({ request_id: 3UL, })
+  assert_eq(
+    publisher.receive(StreamOpened(FetchData(3UL), 60)),
+    Ok([SendChunk(60, fill_header)]),
+  )
+  assert_eq(
+    publisher.cancel_request(RequestId(3UL)),
+    Ok([AbortSend(60, 1UL), AbortSend(42, 1UL), StopReceiving(42, 1UL)]),
+  )
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionEnded(
+      @session.InboundRequest::new(3UL, 42),
+      publisher_track(),
+    ),
+  ])
+  assert_eq(publisher.state(), Active)
+  assert_eq(
+    publisher.receive(StreamOpened(FetchData(3UL), 62)),
+    Ok([AbortSend(62, 1UL)]),
+  )
+  assert_eq(publisher.state(), Active)
+}
+
+///|
+test "peer update-created fill fetch blocks PUBLISH_DONE and aborts on reset" {
+  let publisher = fill_test_peer_update_fill_subscription()
+  let fill_header = @protocol.encode_fetch_header({ request_id: 3UL, })
+  assert_eq(
+    publisher.receive(StreamOpened(FetchData(3UL), 60)),
+    Ok([SendChunk(60, fill_header)]),
+  )
+  assert_eq(
+    publisher.publish_done(StreamId(40), 3UL, b""),
+    Err(Track(ObjectStreamsStillOpen)),
+  )
+  assert_eq(
+    publisher.receive(StreamReset(40, 7UL)),
+    Ok([AbortSend(60, 7UL), AbortSend(40, 7UL)]),
+  )
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionEnded(
+      @session.InboundRequest::new(1UL, 40),
+      publisher_track(),
+    ),
+  ])
+}
+
+///|
+test "peer update-created fill fetch cleanup allows PUBLISH_DONE after FIN" {
+  let publisher = fill_test_peer_update_fill_subscription()
+  let fill_header = @protocol.encode_fetch_header({ request_id: 3UL, })
+  assert_eq(
+    publisher.receive(StreamOpened(FetchData(3UL), 60)),
+    Ok([SendChunk(60, fill_header)]),
+  )
+  assert_eq(publisher.finish_fetch(3UL), Ok([SendFin(60, b"")]))
+  assert_eq(publisher.receive(SendCompleted(60, Sent)), Ok([]))
+  assert_eq(publisher.receive(SendCompleted(60, Sent)), Ok([]))
+  ignore(publisher.take_notices())
+  let done = @protocol.PublishDoneMessage::{
+    code: 3UL,
+    stream_count: 2UL,
+    reason: b"",
+  }
+  assert_eq(
+    publisher.publish_done(StreamId(40), 3UL, b""),
+    Ok([SendFin(40, @protocol.encode_publish_done(done).unwrap())]),
+  )
+  assert_eq(publisher.take_notices(), [PublishDone(1UL, done)])
+  assert_eq(
+    publisher.receive(StreamOpened(FetchData(3UL), 62)),
+    Ok([AbortSend(62, 0UL)]),
+  )
+  assert_eq(publisher.state(), Active)
+}
+
+///|
+test "rejected peer update clears an earlier update-created fill fetch" {
+  let publisher = fill_test_peer_update_fill_subscription()
+  let update = @protocol.encode_request_update({
+    request_id: 5UL,
+    parameters: [],
+  }).unwrap()
+  assert_eq(publisher.receive(StreamData(40, update)), Ok([]))
+  ignore(publisher.take_notices())
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x20UL,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  let done = @protocol.PublishDoneMessage::{
+    code: 8UL,
+    stream_count: 2UL,
+    reason: b"",
+  }
+  assert_eq(
+    publisher.reject_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 5UL, 40),
+      error,
+    ),
+    Ok([
+      SendChunk(40, @protocol.encode_request_error(error).unwrap()),
+      SendFin(40, @protocol.encode_publish_done(done).unwrap()),
+    ]),
+  )
+  assert_eq(publisher.take_notices(), [PublishDone(1UL, done)])
+  assert_eq(
+    publisher.receive(StreamOpened(FetchData(3UL), 60)),
+    Ok([AbortSend(60, 0x20UL)]),
+  )
+  assert_eq(publisher.state(), Active)
+}
+
+///|
+fn fill_relative_parameters(
+  groups_back : UInt64,
+) -> Array[@protocol.MessageParameter] {
+  [
+    {
+      kind: 0x23UL,
+      value: FillParameters([
+        { kind: 0x21UL, value: LocationFilter(RelativeStart(groups_back)), },
+      ]),
+    },
+  ]
+}
+
+///|
+fn fill_relative_object(
+  group_id : UInt64,
+  object_id : UInt64,
+) -> @protocol.FetchObject {
+  {
+    group_id,
+    subgroup_id: Some(0UL),
+    object_id,
+    publisher_priority: 0,
+    datagram_forwarding: false,
+    properties: b"",
+    payload: b"fill",
+  }
+}
+
+///|
+test "publisher handles RelativeStart fill filters at UInt64 maximum" {
+  let publisher = publisher_started()
+  assert_true(
+    publisher.send_object_datagram(
+      StreamId(40),
+      relative_filter_datagram(0xffffffffffffffffUL, 0UL),
+    )
+    is Ok(_),
+  )
+  ignore(publisher.take_notices())
+
+  let impossible = accept_peer_filter_subscription(
+    publisher,
+    3UL,
+    42,
+    fill_relative_parameters(0UL),
+  )
+  assert_true(impossible is [SendChunk(_, _)])
+
+  let valid = accept_peer_filter_subscription(
+    publisher,
+    5UL,
+    44,
+    fill_relative_parameters(2UL),
+  )
+  match valid {
+    [SendChunk(_, _), OpenStream(Unidirectional, FetchData(request_id))] =>
+      assert_eq(request_id, RequestId(5UL))
+    _ => fail("expected a fill fetch stream for RelativeStart(2)")
+  }
+  ignore(publisher.receive(StreamOpened(FetchData(5UL), 60)).unwrap())
+  assert_eq(
+    publisher.send_fetch_object(
+      RequestId(5UL),
+      fill_relative_object(0xffffffffffffffffUL - 2UL, 0UL),
+    ),
+    Err(InvalidFetchRange),
+  )
+  assert_true(
+    publisher.send_fetch_object(
+      RequestId(5UL),
+      fill_relative_object(0xffffffffffffffffUL - 1UL, 0UL),
+    )
+    is Ok(_),
+  )
+}
+
+///|
+test "publisher handles RelativeStart fill filters below UInt64 maximum" {
+  let publisher = publisher_started()
+  assert_true(
+    publisher.send_object_datagram(
+      StreamId(40),
+      relative_filter_datagram(5UL, 0UL),
+    )
+    is Ok(_),
+  )
+  ignore(publisher.take_notices())
+
+  let valid = accept_peer_filter_subscription(
+    publisher,
+    3UL,
+    42,
+    fill_relative_parameters(2UL),
+  )
+  match valid {
+    [SendChunk(_, _), OpenStream(Unidirectional, FetchData(request_id))] =>
+      assert_eq(request_id, RequestId(3UL))
+    _ => fail("expected a fill fetch stream for RelativeStart(2)")
+  }
+  ignore(publisher.receive(StreamOpened(FetchData(3UL), 60)).unwrap())
+  assert_eq(
+    publisher.send_fetch_object(RequestId(3UL), fill_relative_object(3UL, 0UL)),
+    Err(InvalidFetchRange),
+  )
+  assert_true(
+    publisher.send_fetch_object(RequestId(3UL), fill_relative_object(4UL, 0UL))
+    is Ok(_),
+  )
+}
+
+///|
+fn fill_test_empty_relative_fill_parameters() -> Array[
+  @protocol.MessageParameter,
+] {
+  [
+    {
+      kind: 0x23UL,
+      value: FillParameters([
+        { kind: 0x21UL, value: LocationFilter(RelativeStart(0UL)), },
+      ]),
+    },
+  ]
+}
+
+///|
+test "local SUBSCRIBE with empty RelativeStart fill range keeps no phantom fill fetch" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"archive")
+  let fill = fill_test_empty_relative_fill_parameters()
+  let (subscription_id, _) = subscriber
+    .subscribe_track(track, parameters=fill)
+    .unwrap()
+  let subscribe = @protocol.encode_subscribe({
+    request_id: subscription_id.to_uint64(),
+    track,
+    parameters: fill,
+  }).unwrap()
+  assert_eq(
+    subscriber.receive(StreamOpened(Request(subscription_id), 20)),
+    Ok([SendChunk(20, subscribe)]),
+  )
+  assert_eq(subscriber.receive(SendCompleted(20, Sent)), Ok([]))
+  ignore(subscriber.take_notices())
+  let subscribe_ok = @protocol.SubscribeOkMessage::{
+    track_alias: 1UL,
+    parameters: [{ kind: 0x09UL, value: Location(0xffffffffffffffffUL, 0UL), }],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_subscribe_ok(subscribe_ok).unwrap()),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscribeEstablished(subscription_id, 1UL),
+  ])
+
+  // The publisher never opens a fill stream for an empty range. A stray fill
+  // stream for the subscription Request ID must be discarded, not accepted.
+  let stray_object = fill_relative_object(0xffffffffffffffffUL, 0UL)
+  let wire = @protocol.encode_fetch_header({
+      request_id: subscription_id.to_uint64(),
+    }) +
+    @protocol.FetchDataEncoder::new(Ascending)
+    .encode(FetchDataObject(stray_object))
+    .unwrap()
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(30, Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(subscriber.receive(StreamData(30, wire)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(subscriber.take_notices(), [])
+
+  let done = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 0UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(20, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [PublishDone(subscription_id, done)])
+  assert_eq(subscriber.receive(SendCompleted(20, Sent)), Ok([]))
+  ignore(subscriber.take_notices())
+
+  assert_eq(
+    subscriber.send_goaway(0UL),
+    Ok([
+      SendChunk(
+        10,
+        @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(
+    subscriber.receive(SendCompleted(10, Sent)),
+    Ok([CloseConnection(0UL, b"")]),
+  )
+  assert_eq(subscriber.state(), Closed)
+}
+
+///|
+test "local SUBSCRIBE with valid RelativeStart fill range accepts fill objects" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"archive")
+  let fill = fill_relative_parameters(2UL)
+  let (subscription_id, _) = subscriber
+    .subscribe_track(track, parameters=fill)
+    .unwrap()
+  let subscribe = @protocol.encode_subscribe({
+    request_id: subscription_id.to_uint64(),
+    track,
+    parameters: fill,
+  }).unwrap()
+  assert_eq(
+    subscriber.receive(StreamOpened(Request(subscription_id), 20)),
+    Ok([SendChunk(20, subscribe)]),
+  )
+  assert_eq(subscriber.receive(SendCompleted(20, Sent)), Ok([]))
+  ignore(subscriber.take_notices())
+  let subscribe_ok = @protocol.SubscribeOkMessage::{
+    track_alias: 1UL,
+    parameters: [{ kind: 0x09UL, value: Location(0xffffffffffffffffUL, 0UL), }],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_subscribe_ok(subscribe_ok).unwrap()),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscribeEstablished(subscription_id, 1UL),
+  ])
+
+  let object = fill_relative_object(0xffffffffffffffffUL - 1UL, 0UL)
+  let wire = @protocol.encode_fetch_header({
+      request_id: subscription_id.to_uint64(),
+    }) +
+    @protocol.FetchDataEncoder::new(Ascending)
+    .encode(FetchDataObject(object))
+    .unwrap()
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(30, Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(subscriber.receive(StreamData(30, wire)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    FetchObjectReceived(subscription_id, object),
+  ])
+  assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(subscriber.take_notices(), [LocalFetchFinished(subscription_id)])
+}
+
+///|
+fn fill_test_local_publish_update() -> @session.ClientSession raise {
+  let publisher = publisher_announced()
+  let fill = fill_test_parameters()
+  let update = @protocol.encode_request_update({
+    request_id: 3UL,
+    parameters: fill,
+  }).unwrap()
+  assert_eq(publisher.receive(StreamData(20, update)), Ok([]))
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(0UL, 3UL, 20),
+      fill,
+      [],
+    ),
+  ])
+  let update_ok = @protocol.RequestOkMessage::{
+    parameters: [{ kind: 0x09UL, value: Location(0UL, 0UL), }],
+    properties: b"",
+  }
+  assert_eq(
+    publisher.accept_subscription_update(
+      @session.InboundRequestUpdate::new(0UL, 3UL, 20),
+      update_ok,
+    ),
+    Ok([
+      SendChunk(
+        20,
+        @protocol.encode_request_ok_for(update_ok, RequestUpdate).unwrap(),
+      ),
+      OpenStream(Unidirectional, FetchData(3UL)),
+    ]),
+  )
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionUpdateAccepted(
+      @session.InboundRequestUpdate::new(0UL, 3UL, 20),
+      [],
+    ),
+  ])
+  let header = @protocol.encode_fetch_header({ request_id: 3UL, })
+  assert_eq(
+    publisher.receive(StreamOpened(FetchData(3UL), 60)),
+    Ok([SendChunk(60, header)]),
+  )
+  publisher
+}
+
+///|
+test "cancelling local PUBLISH stops its update-created fill fetch and releases drain" {
+  let publisher = fill_test_local_publish_update()
+  assert_eq(
+    publisher.cancel_request(0UL),
+    Ok([AbortSend(60, 1UL), AbortSend(20, 1UL), StopReceiving(20, 1UL)]),
+  )
+  assert_eq(publisher.take_notices(), [
+    LocalSubscriptionEnded(0UL, 20, publisher_track()),
+  ])
+  assert_eq(
+    publisher.receive(StreamOpened(FetchData(3UL), 62)),
+    Ok([AbortSend(62, 1UL)]),
+  )
+  assert_eq(
+    publisher.send_goaway(0UL),
+    Ok([
+      SendChunk(
+        10,
+        @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(
+    publisher.receive(SendCompleted(10, Sent)),
+    Ok([CloseConnection(0UL, b"")]),
+  )
+  assert_eq(publisher.state(), Closed)
+}
+
+///|
+test "resetting or stopping local PUBLISH aborts its update-created fill fetch" {
+  let reset = fill_test_local_publish_update()
+  assert_eq(
+    reset.receive(StreamReset(20, 7UL)),
+    Ok([AbortSend(20, 7UL), AbortSend(60, 7UL)]),
+  )
+  assert_eq(reset.take_notices(), [
+    LocalSubscriptionEnded(0UL, 20, publisher_track()),
+  ])
+  assert_eq(
+    reset.receive(StreamOpened(FetchData(3UL), 62)),
+    Ok([AbortSend(62, 7UL)]),
+  )
+
+  let stopped = fill_test_local_publish_update()
+  assert_eq(
+    stopped.receive(SendStopped(20, 5UL)),
+    Ok([StopReceiving(20, 5UL), AbortSend(60, 5UL)]),
+  )
+  assert_eq(stopped.take_notices(), [
+    LocalSubscriptionEnded(0UL, 20, publisher_track()),
+  ])
+  assert_eq(
+    stopped.receive(StreamOpened(FetchData(3UL), 62)),
+    Ok([AbortSend(62, 5UL)]),
+  )
+}
+
+///|
+test "GOAWAY timeout on local PUBLISH removes update-created fill fetch and allows drain" {
+  let publisher = fill_test_local_publish_update()
+  assert_eq(
+    publisher.send_goaway(0UL),
+    Ok([
+      SendChunk(
+        10,
+        @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(publisher.receive(SendCompleted(10, Sent)), Ok([]))
+  ignore(publisher.take_notices())
+  assert_eq(publisher.state(), Draining)
+
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
+  assert_eq(publisher.receive(StreamData(20, goaway)), Ok([]))
+  assert_eq(publisher.take_notices(), [
+    RequestGoAwayReceived(RequestId(0UL), StreamId(20), b"", 5UL),
+  ])
+  assert_eq(
+    publisher.receive(Clock(5UL)),
+    Ok([
+      AbortSend(20, 4UL),
+      StopReceiving(20, 4UL),
+      AbortSend(60, 4UL),
+      CloseConnection(0UL, b""),
+    ]),
+  )
+  assert_eq(publisher.state(), Closed)
+}
+
+///|
+fn fill_test_object() -> @protocol.FetchObject {
+  {
+    group_id: 0UL,
+    subgroup_id: Some(0UL),
+    object_id: 0UL,
+    publisher_priority: 0,
+    datagram_forwarding: false,
+    properties: b"",
+    payload: b"fill",
+  }
+}
+
+///|
+fn fill_test_wire(request_id : UInt64, object : @protocol.FetchObject) -> Bytes {
+  @protocol.encode_fetch_header({ request_id, }) +
+  @protocol.FetchDataEncoder::new(Ascending)
+  .encode(FetchDataObject(object))
+  .unwrap()
+}
+
+///|
+test "PUBLISH_DONE before initial fill FetchHeader completes drain and releases alias" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"archive")
+  let fill = fill_test_parameters()
+  let (subscription_id, _) = subscriber
+    .subscribe_track(track, parameters=fill)
+    .unwrap()
+  let subscribe = @protocol.encode_subscribe({
+    request_id: subscription_id.to_uint64(),
+    track,
+    parameters: fill,
+  }).unwrap()
+  assert_eq(
+    subscriber.receive(StreamOpened(Request(subscription_id), 20)),
+    Ok([SendChunk(20, subscribe)]),
+  )
+  let subscribe_ok = @protocol.SubscribeOkMessage::{
+    track_alias: 1UL,
+    parameters: [{ kind: 0x09UL, value: Location(0UL, 1UL), }],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_subscribe_ok(subscribe_ok).unwrap()),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscribeEstablished(subscription_id, 1UL),
+  ])
+
+  let done = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(20, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [])
+
+  let object = fill_test_object()
+  let wire = fill_test_wire(subscription_id.to_uint64(), object)
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(30, Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(subscriber.receive(StreamData(30, wire)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    FetchObjectReceived(subscription_id, object),
+  ])
+  assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    LocalFetchFinished(subscription_id),
+    PublishDone(subscription_id, done),
+  ])
+  assert_eq(subscriber.state(), Active)
+
+  let (next_id, _) = subscriber.subscribe_track(client_track(b"next")).unwrap()
+  ignore(subscriber.receive(StreamOpened(Request(next_id), 32)).unwrap())
+  ignore(subscriber.take_notices())
+  let ok = @protocol.encode_subscribe_ok({
+    track_alias: 1UL,
+    parameters: [],
+    properties: b"",
+  }).unwrap()
+  assert_eq(subscriber.receive(StreamData(32, ok)), Ok([]))
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(next_id, 1UL)])
+}
+
+///|
+test "PUBLISH_DONE before update fill FetchHeader completes completion and drain" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"archive")
+  let (subscription_id, _) = subscriber.subscribe_track(track).unwrap()
+  let subscribe = @protocol.encode_subscribe({
+    request_id: subscription_id.to_uint64(),
+    track,
+    parameters: [],
+  }).unwrap()
+  assert_eq(
+    subscriber.receive(StreamOpened(Request(subscription_id), 20)),
+    Ok([SendChunk(20, subscribe)]),
+  )
+  let subscribe_ok = @protocol.SubscribeOkMessage::{
+    track_alias: 1UL,
+    parameters: [{ kind: 0x09UL, value: Location(0UL, 1UL), }],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_subscribe_ok(subscribe_ok).unwrap()),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscribeEstablished(subscription_id, 1UL),
+  ])
+  let (update_id, _) = subscriber
+    .update_subscription(subscription_id, fill_test_parameters())
+    .unwrap()
+  let update_ok = @protocol.RequestOkMessage::{
+    parameters: [],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        20,
+        @protocol.encode_request_ok_for(update_ok, RequestUpdate).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscriptionUpdateAccepted(subscription_id, update_id, update_ok),
+  ])
+
+  let done = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(20, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [])
+
+  let object = fill_test_object()
+  let wire = fill_test_wire(update_id.to_uint64(), object)
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(30, Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(subscriber.receive(StreamData(30, wire)), Ok([]))
+  assert_eq(subscriber.take_notices(), [FetchObjectReceived(update_id, object)])
+  assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    LocalFetchFinished(update_id),
+    PublishDone(subscription_id, done),
+  ])
+
+  ignore(subscriber.receive(SendCompleted(20, Sent)))
+  ignore(subscriber.receive(SendCompleted(20, Sent)))
+  ignore(subscriber.receive(SendCompleted(20, Sent)))
+  ignore(subscriber.take_notices())
+  assert_eq(
+    subscriber.send_goaway(0UL),
+    Ok([
+      SendChunk(
+        10,
+        @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(
+    subscriber.receive(SendCompleted(10, Sent)),
+    Ok([CloseConnection(0UL, b"")]),
+  )
+  assert_eq(subscriber.state(), Closed)
+}
+
+///|
+test "PUBLISH_DONE before peer PUBLISH update fill FetchHeader completes drain" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"video")
+  assert_eq(subscriber.receive(InboundStreamStarted(40, Bidirectional)), Ok([]))
+  ignore(
+    subscriber
+    .receive(
+      StreamData(
+        40,
+        @protocol.encode_publish({
+          request_id: 1UL,
+          track,
+          track_alias: 1UL,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(subscriber.take_notices())
+  let publish_ok = @protocol.RequestOkMessage::{
+    parameters: [],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.accept_publication(
+      @session.InboundRequest::new(1UL, 40),
+      response=publish_ok,
+    ),
+    Ok([
+      SendChunk(
+        40,
+        @protocol.encode_request_ok_for(publish_ok, Publish).unwrap(),
+      ),
+    ]),
+  )
+  ignore(subscriber.take_notices())
+  let (update_id, _) = subscriber
+    .update_subscription(RequestId(1UL), fill_test_parameters())
+    .unwrap()
+  assert_eq(update_id, RequestId(0UL))
+  let update_ok = @protocol.RequestOkMessage::{
+    parameters: [{ kind: 0x09UL, value: Location(0UL, 0UL), }],
+    properties: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        40,
+        @protocol.encode_request_ok_for(update_ok, RequestUpdate).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscriptionUpdateAccepted(RequestId(1UL), update_id, update_ok),
+  ])
+  let done = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(40, @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(40, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [])
+
+  let object = fill_test_object()
+  let wire = fill_test_wire(update_id.to_uint64(), object)
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(34, Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(subscriber.receive(StreamData(34, wire)), Ok([]))
+  assert_eq(subscriber.take_notices(), [FetchObjectReceived(update_id, object)])
+  assert_eq(subscriber.receive(InboundStreamFinished(34)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    LocalFetchFinished(update_id),
+    PublishDone(RequestId(1UL), done),
+  ])
+  assert_eq(subscriber.state(), Active)
+}
+
+///|
+test "PUBLISH_DONE before fill stream reset or drop completes drain" {
+  for kind in [0UL, 1UL] {
+    let subscriber = client_session_ready()
+    let track = client_track(b"archive")
+    let fill = fill_test_parameters()
+    let (subscription_id, _) = subscriber
+      .subscribe_track(track, parameters=fill)
+      .unwrap()
+    ignore(subscriber.receive(StreamOpened(Request(subscription_id), 20)))
+    ignore(subscriber.take_notices())
+    let subscribe_ok = @protocol.SubscribeOkMessage::{
+      track_alias: 1UL,
+      parameters: [{ kind: 0x09UL, value: Location(0UL, 1UL), }],
+      properties: b"",
+    }
+    ignore(
+      subscriber.receive(
+        StreamData(20, @protocol.encode_subscribe_ok(subscribe_ok).unwrap()),
+      ),
+    )
+    ignore(subscriber.take_notices())
+    let done = @protocol.PublishDoneMessage::{
+      code: 0UL,
+      stream_count: 1UL,
+      reason: b"",
+    }
+    ignore(
+      subscriber.receive(
+        StreamData(20, @protocol.encode_publish_done(done).unwrap()),
+      ),
+    )
+    ignore(subscriber.take_notices())
+
+    assert_eq(
+      subscriber.receive(InboundStreamStarted(30, Unidirectional)),
+      Ok([]),
+    )
+    assert_eq(
+      subscriber.receive(
+        StreamData(
+          30,
+          @protocol.encode_fetch_header({
+            request_id: subscription_id.to_uint64(),
+          }),
+        ),
+      ),
+      Ok([]),
+    )
+    if kind == 0UL {
+      assert_eq(subscriber.receive(StreamReset(30, 7UL)), Ok([]))
+      assert_eq(subscriber.take_notices(), [
+        LocalFetchReset(subscription_id, 30, 7UL),
+        PublishDone(subscription_id, done),
+      ])
+    } else {
+      assert_eq(subscriber.receive(StreamDropped(30, EventQueueCount)), Ok([]))
+      assert_eq(subscriber.take_notices(), [
+        StreamDropped(30, EventQueueCount),
+        PublishDone(subscription_id, done),
+      ])
+    }
+    assert_eq(subscriber.state(), Active)
+  }
+}
+
+///|
+test "PUBLISH_DONE rejects a late fill FetchHeader beyond the announced stream count" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"archive")
+  let fill = fill_test_parameters()
+  let (subscription_id, _) = subscriber
+    .subscribe_track(track, parameters=fill)
+    .unwrap()
+  ignore(subscriber.receive(StreamOpened(Request(subscription_id), 20)))
+  ignore(subscriber.take_notices())
+  let subscribe_ok = @protocol.SubscribeOkMessage::{
+    track_alias: 1UL,
+    parameters: [{ kind: 0x09UL, value: Location(0UL, 1UL), }],
+    properties: b"",
+  }
+  ignore(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_subscribe_ok(subscribe_ok).unwrap()),
+    ),
+  )
+  ignore(subscriber.take_notices())
+
+  let subgroup = @protocol.SubgroupHeader::{
+    track_alias: 1UL,
+    group_id: 0UL,
+    subgroup_id_mode: Zero,
+    publisher_priority: None,
+    end_of_group: true,
+    first_object: true,
+    has_properties: false,
+  }
+  let frame = client_object(0UL, b"active")
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(30, Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        30,
+        @protocol.encode_subgroup_stream(subgroup, [frame]).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(subscription_id, track, subgroup, [frame]),
+  ])
+
+  let done = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(20, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [])
+
+  // A fill FetchHeader beyond stream_count must not be counted as an observed
+  // stream; reject it like an unexpected subgroup stream without closing the
+  // session.
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(32, Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        32,
+        @protocol.encode_fetch_header({
+          request_id: subscription_id.to_uint64(),
+        }),
+      ),
+    ),
+    Ok([StopReceiving(32, 3UL)]),
+  )
+  assert_eq(subscriber.receive(StreamData(32, b"late")), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(32)), Ok([]))
+
+  assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    GroupFinished(subscription_id, 0UL),
+    PublishDone(subscription_id, done),
+  ])
+  assert_eq(subscriber.state(), Active)
+
+  let (next_id, _) = subscriber.subscribe_track(client_track(b"next")).unwrap()
+  ignore(subscriber.receive(StreamOpened(Request(next_id), 34)).unwrap())
+  ignore(subscriber.take_notices())
+  let next_ok = @protocol.encode_subscribe_ok({
+    track_alias: 1UL,
+    parameters: [],
+    properties: b"",
+  }).unwrap()
+  assert_eq(subscriber.receive(StreamData(34, next_ok)), Ok([]))
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(next_id, 1UL)])
+}
+
+///|
+test "PUBLISH_DONE discards a fill fetch that arrives after drain completion" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"archive")
+  let fill = fill_test_parameters()
+  let (subscription_id, _) = subscriber
+    .subscribe_track(track, parameters=fill)
+    .unwrap()
+  ignore(subscriber.receive(StreamOpened(Request(subscription_id), 20)))
+  ignore(subscriber.take_notices())
+  let subscribe_ok = @protocol.SubscribeOkMessage::{
+    track_alias: 1UL,
+    parameters: [{ kind: 0x09UL, value: Location(0UL, 1UL), }],
+    properties: b"",
+  }
+  ignore(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_subscribe_ok(subscribe_ok).unwrap()),
+    ),
+  )
+  ignore(subscriber.take_notices())
+  let done = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 0UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(20, @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(20, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [PublishDone(subscription_id, done)])
+
+  let object = fill_test_object()
+  let wire = fill_test_wire(subscription_id.to_uint64(), object)
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(30, Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(subscriber.receive(StreamData(30, wire)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(subscriber.take_notices(), [])
+  assert_eq(subscriber.state(), Active)
+}

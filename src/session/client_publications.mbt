@@ -224,6 +224,7 @@ fn ClientSession::receive_publication_message(
             match resolve_fill_range(filter, largest) {
               Some((start, end)) =>
                 self.register_fill_fetch(
+                  request_id,
                   pending.request_id,
                   request.track,
                   start,

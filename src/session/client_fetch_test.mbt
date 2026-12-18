@@ -644,3 +644,61 @@ test "completed, failed, and peer FETCH close request stream local send once" {
   assert_eq(server.receive(SendCompleted(40, Sent)), Ok([]))
   assert_eq(server.take_notices(), [StreamSendFinished(40, Sent)])
 }
+
+///|
+fn accepted_peer_fetch_before_data_stream() -> @session.ClientSession raise {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 1UL, object: 3UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  assert_eq(server.receive(InboundStreamStarted(20, Bidirectional)), Ok([]))
+  assert_eq(
+    server.receive(StreamData(20, @protocol.encode_fetch(fetch).unwrap())),
+    Ok([]),
+  )
+  ignore(server.take_notices())
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 0,
+    end_location: { group: 1UL, object: 2UL, },
+    parameters: [],
+    track_properties: b"",
+  }
+  assert_eq(
+    server.accept_fetch(@session.InboundRequest::new(1UL, 20), response),
+    Ok([
+      SendChunk(20, @protocol.encode_fetch_ok(response).unwrap()),
+      OpenStream(Unidirectional, FetchData(1UL)),
+    ]),
+  )
+  ignore(server.take_notices())
+  server
+}
+
+///|
+test "terminal standalone peer FETCH aborts a late data stream open" {
+  let reset = accepted_peer_fetch_before_data_stream()
+  assert_eq(reset.receive(StreamReset(20, 7UL)), Ok([AbortSend(20, 7UL)]))
+  assert_eq(reset.take_notices(), [
+    PeerFetchCancelled(@session.InboundRequest::new(1UL, 20), 7UL),
+  ])
+  assert_eq(
+    reset.receive(StreamOpened(FetchData(1UL), 30)),
+    Ok([AbortSend(30, 7UL)]),
+  )
+  assert_eq(reset.state(), Active)
+
+  let cancelled = accepted_peer_fetch_before_data_stream()
+  assert_eq(
+    cancelled.cancel_request(RequestId(1UL)),
+    Ok([AbortSend(20, 1UL), StopReceiving(20, 1UL)]),
+  )
+  assert_eq(cancelled.take_notices(), [
+    PeerFetchCancelled(@session.InboundRequest::new(1UL, 20), 1UL),
+  ])
+  assert_eq(
+    cancelled.receive(StreamOpened(FetchData(1UL), 30)),
+    Ok([AbortSend(30, 1UL)]),
+  )
+  assert_eq(cancelled.state(), Active)
+}

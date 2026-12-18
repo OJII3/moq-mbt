@@ -107,7 +107,7 @@ fn ClientSession::has_active_request_family_work(self : ClientSession) -> Bool {
     }
   }
   for (_, inbound) in self.inbound_track_status {
-    if !inbound.answered {
+    if !inbound.state.is_terminal() {
       return true
     }
   }
@@ -333,6 +333,40 @@ fn ClientSession::request_route_local_send_closed(
       self.subscribe_tracks_requests.get(request_id).unwrap().lifetime.local_send_closed
     InboundSubscribeTracks(_) =>
       self.inbound_subscribe_tracks.get(stream).unwrap().lifetime.local_send_closed
+  }
+}
+
+///|
+fn ClientSession::request_route_cancelled(
+  self : ClientSession,
+  stream : Int64,
+  owner : RequestStreamOwner,
+) -> Bool {
+  match owner {
+    TrackResponse(request_id) =>
+      self.requests.get(request_id).unwrap().lifetime.cancelled
+    PublicationResponse(request_id) =>
+      self.requests.get(request_id).unwrap().lifetime.cancelled
+    InboundSubscription(_) =>
+      self.inbound_subscriptions.get(stream).unwrap().lifetime.cancelled
+    FetchResponse(request_id) =>
+      self.fetches.get(request_id).unwrap().lifetime.cancelled
+    NamespacePublicationResponse(request_id) =>
+      self.namespace_requests.get(request_id).unwrap().lifetime.cancelled
+    PeerNamespacePublication(request_id) =>
+      self.namespace_requests.get(request_id).unwrap().lifetime.cancelled
+    NamespaceSubscriptionResponse(request_id) =>
+      self.namespace_subscriptions.get(request_id).unwrap().lifetime.cancelled
+    InboundNamespaceSubscription(_) =>
+      self.inbound_namespace_subscriptions.get(stream).unwrap().lifetime.cancelled
+    TrackStatusResponse(request_id) =>
+      self.track_status_requests.get(request_id).unwrap().lifetime.cancelled
+    InboundTrackStatus(_) =>
+      self.inbound_track_status.get(stream).unwrap().lifetime.cancelled
+    SubscribeTracksResponse(request_id) =>
+      self.subscribe_tracks_requests.get(request_id).unwrap().lifetime.cancelled
+    InboundSubscribeTracks(_) =>
+      self.inbound_subscribe_tracks.get(stream).unwrap().lifetime.cancelled
   }
 }
 

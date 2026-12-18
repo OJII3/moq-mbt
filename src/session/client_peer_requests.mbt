@@ -442,6 +442,7 @@ pub fn ClientSession::accept_subscription(
       Some((start, end)) => {
         self.register_fill_fetch(
           inbound.request_id,
+          inbound.request_id,
           publisher_request.track,
           start,
           end,
@@ -489,10 +490,11 @@ pub fn ClientSession::reject_subscription(
     Err(error) => return Err(Encoding(error))
   }
   inbound.state = Terminal
+  let fill_actions = self.remove_fill_fetches(inbound.request_id, error.code)
   self.note_request_local_fin(stream)
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)
   self.emit_notice(PeerSubscriptionRejected(request))
-  Ok(self.finish_actions([SendFin(stream, response)]))
+  Ok(self.finish_actions(fill_actions + [SendFin(stream, response)]))
 }
 
 ///|
@@ -520,7 +522,7 @@ fn ClientSession::end_inbound_subscription(
   let error_code = inbound.lifetime.cancel_error_code.unwrap()
   inbound.state = Terminal
   self.inbound_buffers.remove(stream)
-  let actions : Array[SessionAction] = self.remove_fill_fetch(
+  let actions : Array[SessionAction] = self.remove_fill_fetches(
     inbound.request_id,
     error_code,
   )

@@ -333,12 +333,10 @@ fn ClientSession::receive_response(
               Some({ group: group_id, object: object_id, })
             None => None
           }
-          ignore(
-            self.update_local_fill_range(
-              request_id,
-              request.track,
-              response.parameters,
-            ),
+          let fill_actions = self.update_local_fill_range(
+            request_id,
+            request.track,
+            response.parameters,
           )
           request.mark_accepted()
           self.emit_notice(
@@ -347,7 +345,7 @@ fn ClientSession::receive_response(
               TrackAlias(response.track_alias),
             ),
           )
-          []
+          fill_actions
         }
         (Publishing, RequestError(error)) if !request.is_accepted() => {
           request.mark_terminal()
@@ -357,9 +355,10 @@ fn ClientSession::receive_response(
         }
         (Subscribing, RequestError(error)) if !request.is_accepted() => {
           request.mark_terminal()
+          let fill_actions = self.remove_fill_fetches(request_id, error.code)
           let fin_actions = self.request_local_fin_actions(stream)
           self.emit_notice(LocalSubscribeRejected(RequestId(request_id), error))
-          fin_actions
+          fill_actions + fin_actions
         }
         (Publishing, RequestUpdate(update)) if request.is_accepted() =>
           match self.receive_peer_subscription_update(stream, update) {
@@ -409,6 +408,7 @@ fn ClientSession::receive_response(
             match resolve_fill_range(filter, largest) {
               Some((start, end)) =>
                 self.register_fill_fetch(
+                  request_id,
                   pending.request_id,
                   request.track,
                   start,
@@ -512,7 +512,7 @@ fn ClientSession::receive_publish_done(
   request.mark_terminal()
   request.pending_local_update = None
   request.object_drain.begin(message)
-  let fill_actions = self.remove_fill_fetch(request_id, 0UL)
+  let fill_actions = self.stop_open_fill_fetches_on_publish_done(request_id)
   let fin_actions = match request.stream {
     Some(stream) => self.request_local_fin_actions(stream)
     None => []
@@ -537,6 +537,24 @@ fn track_supports_dynamic_groups(properties : Bytes) -> Bool? {
 }
 
 ///|
+fn ClientSession::note_request_object_stream_opened(
+  self : ClientSession,
+  request_id : UInt64,
+) -> Unit {
+  let request = self.requests.get(request_id).unwrap()
+  request.object_drain.note_stream_open()
+}
+
+///|
+fn ClientSession::note_request_object_stream_closed(
+  self : ClientSession,
+  request_id : UInt64,
+) -> Unit {
+  let request = self.requests.get(request_id).unwrap()
+  request.object_drain.note_stream_closed()
+}
+
+///|
 fn ClientSession::take_ready_publish_done(
   self : ClientSession,
   request_id : UInt64,
@@ -550,6 +568,7 @@ fn ClientSession::take_ready_publish_done(
         _ => ()
       }
       request.track_alias = None
+      self.discard_unopened_fill_fetches(request_id)
       Some(message)
     }
     None => None
@@ -679,6 +698,7 @@ fn ClientSession::start_subscription_request(
   if fill_parameter_list(parameters) is Some(fill) {
     self.register_fill_fetch(
       request_id,
+      request_id,
       track,
       fetch_location(0UL, 0UL),
       fetch_location(0xffffffffffffffffUL, 0UL),
@@ -755,14 +775,13 @@ pub fn ClientSession::cancel_request(
         Some(stream) => self.has_pending_publish_done(stream)
         None => false
       }
+      let fill_actions = self.remove_fill_fetches(request_id, 1UL)
       if request.lifetime.cancelled ||
         (request.is_fully_terminal() && !publisher_pending_publish_done) {
-        return Ok([])
-      }
-      let fill_actions = if request.kind == Subscribing {
-        self.remove_fill_fetch(request_id, 1UL)
-      } else {
-        []
+        if fill_actions.is_empty() {
+          return Ok([])
+        }
+        return Ok(self.finish_actions(fill_actions))
       }
       match request.stream {
         Some(stream) =>
@@ -910,7 +929,7 @@ fn ClientSession::end_track_request_stream(
   if request.is_fully_terminal() &&
     !publisher_pending_publish_done &&
     !request.lifetime.cancelled {
-    return []
+    return self.remove_fill_fetches(request_id, 1UL)
   }
   let update = request.lifetime.transition(event, true)
   request.lifetime = update.state
@@ -930,6 +949,7 @@ fn ClientSession::end_track_request_stream(
 
   let actions = lifetime_transition_actions(stream, update)
   actions.append(self.cancel_outgoing_object_streams(stream, error_code))
+  actions.append(self.remove_fill_fetches(request_id, error_code))
   if request.kind == Subscribing {
     actions.append(self.cancel_incoming_object_streams(request_id, error_code))
   }

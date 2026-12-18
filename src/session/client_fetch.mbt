@@ -6,6 +6,7 @@ priv struct ClientFetch {
   mut end : @protocol.FetchLocation
   locally_initiated : Bool
   mut fill : Bool
+  mut fill_owner : UInt64?
   mut stream : Int64?
   mut response_buffer : Bytes
   mut state : RequestPhase
@@ -46,6 +47,7 @@ fn new_client_fetch(
     end,
     locally_initiated,
     fill: false,
+    fill_owner: None,
     stream,
     response_buffer: b"",
     state: Pending,
@@ -99,6 +101,9 @@ fn ClientSession::terminate_fetch(
   match notification {
     Some(notice) if should_notify => self.emit_notice(notice)
     Some(_) | None => ()
+  }
+  if fetch.fill && fetch.locally_initiated {
+    self.complete_fill_owner_publish_done(fetch.drain_owner())
   }
   actions
 }
@@ -227,6 +232,11 @@ fn with_fetch_range(
 }
 
 ///|
+fn ClientFetch::drain_owner(self : ClientFetch) -> UInt64 {
+  self.fill_owner.unwrap_or(self.request_id)
+}
+
+///|
 fn ClientSession::clear_fetch_data_stream(
   self : ClientSession,
   fetch : ClientFetch,
@@ -234,10 +244,7 @@ fn ClientSession::clear_fetch_data_stream(
   discard_inbound : Bool,
 ) -> Unit {
   if fetch.fill && fetch.locally_initiated && fetch.data_stream == Some(stream) {
-    match self.requests.get(fetch.request_id) {
-      Some(request) => request.object_drain.note_stream_closed()
-      None => ()
-    }
+    self.note_request_object_stream_closed(fetch.drain_owner())
   }
   self.inbound_fetch_streams.remove(stream)
   self.inbound_fetch_request_ids.remove(fetch.request_id)
@@ -623,6 +630,25 @@ fn ClientSession::start_inbound_fetch_data(
     self.inbound_stream_kinds[stream] = Discarded
     return Ok([])
   }
+  if fetch.fill {
+    let request = match self.requests.get(fetch.drain_owner()) {
+      Some(request) => request
+      None => {
+        self.inbound_stream_kinds[stream] = Discarded
+        return Ok([])
+      }
+    }
+    let active = !request.lifetime.cancelled &&
+      (!request.is_terminal() || request.object_drain.has_pending_done())
+    if !active {
+      self.inbound_stream_kinds[stream] = Discarded
+      return Ok([])
+    }
+    if !request.object_drain.can_observe_stream() {
+      self.inbound_stream_kinds[stream] = Discarded
+      return Ok([StopReceiving(stream, close_protocol_violation)])
+    }
+  }
   if fetch.data_finished ||
     self.inbound_fetch_request_ids.get(request_id) is Some(_) ||
     fetch.data_stream is Some(_) {
@@ -630,10 +656,7 @@ fn ClientSession::start_inbound_fetch_data(
   }
   fetch.data_stream = Some(stream)
   if fetch.fill && fetch.locally_initiated {
-    match self.requests.get(request_id) {
-      Some(request) => request.object_drain.note_stream_open()
-      None => ()
-    }
+    self.note_request_object_stream_opened(fetch.drain_owner())
   }
   let decoder = @protocol.FetchDataDecoder::new(
     ClientSession::fetch_group_order(fetch.parameters),
@@ -656,6 +679,16 @@ fn ClientSession::start_outbound_fetch_data(
   let fetch = match self.fetches.get(request_id) {
     Some(value) if !value.locally_initiated && value.state.is_accepted() =>
       value
+    Some(value) if value.state.is_terminal() || value.lifetime.cancelled => {
+      let error_code = value.lifetime.cancel_error_code.unwrap_or(1UL)
+      return Ok([
+        if value.locally_initiated {
+          StopReceiving(stream, error_code)
+        } else {
+          AbortSend(stream, error_code)
+        },
+      ])
+    }
     _ => return Err(UnknownRequest)
   }
   if fetch.data_stream is Some(_) ||
@@ -1149,8 +1182,10 @@ fn resolve_fill_range(
   let (start, inclusive_end) = match filter {
     Unfiltered => (fetch_location(0UL, 0UL), largest_location)
     RelativeStart(groups_back) => {
-      let next = largest_group + 1UL
-      let group = if groups_back >= next { 0UL } else { next - groups_back }
+      let group = match relative_start_group(largest_group, groups_back) {
+        Some(group) => group
+        None => return None
+      }
       (fetch_location(group, 0UL), largest_location)
     }
     NextObject => {
@@ -1198,6 +1233,7 @@ fn resolve_fill_range(
 /// request stream and no FETCH_OK, so they start accepted.
 fn ClientSession::register_fill_fetch(
   self : ClientSession,
+  subscription_request_id : UInt64,
   request_id : UInt64,
   track : @protocol.TrackName,
   start : @protocol.FetchLocation,
@@ -1216,60 +1252,130 @@ fn ClientSession::register_fill_fetch(
   )
   fetch.state = Accepted
   fetch.fill = true
+  fetch.fill_owner = Some(subscription_request_id)
   fetch.resolved_range_filters = resolve_range_filters(parameters, b"")
   self.fetches[request_id] = fetch
 }
 
 ///|
 /// Update a local fill fetch's range once SUBSCRIBE_OK reports Largest Object.
+/// Remove the fetch when the resolved range is empty so no phantom fill stream
+/// remains accepted.
 fn ClientSession::update_local_fill_range(
   self : ClientSession,
   request_id : UInt64,
   track : @protocol.TrackName,
   subscription_parameters : Array[@protocol.MessageParameter],
-) -> Bool {
+) -> Array[SessionAction] {
   let fill = match self.fetches.get(request_id) {
     Some(value) if value.locally_initiated &&
       value.track == track &&
-      value.state.is_accepted() &&
-      value.data_stream is None => value
-    _ => return false
+      value.state.is_accepted() => value
+    _ => return []
   }
   let filter = fill_location_filter(fill.parameters, subscription_parameters)
   let largest = subscription_largest_location(subscription_parameters)
   match resolve_fill_range(filter, largest) {
     Some((start, end)) => {
-      fill.start = start
-      fill.end = end
-      true
+      if fill.data_stream is None {
+        fill.start = start
+        fill.end = end
+      }
+      []
     }
-    None => false
+    None => self.remove_fill_fetches(request_id, 0UL)
   }
 }
 
 ///|
-/// Drop the fill fetch state associated with a subscription request.
-fn ClientSession::remove_fill_fetch(
+fn ClientSession::complete_fill_owner_publish_done(
   self : ClientSession,
   request_id : UInt64,
+) -> Unit {
+  guard self.requests.get(request_id) is Some(_) else { return }
+  if self.take_ready_publish_done(request_id) is Some(done) {
+    self.emit_notice(PublishDone(RequestId(request_id), done))
+  }
+}
+
+///|
+/// Stop fill fetches that already have an open data stream when PUBLISH_DONE
+/// arrives. Unopened fill fetches stay accepted until their FetchHeader
+/// arrives so their stream is still counted toward the subscription drain.
+fn ClientSession::stop_open_fill_fetches_on_publish_done(
+  self : ClientSession,
+  subscription_request_id : UInt64,
+) -> Array[SessionAction] {
+  let actions : Array[SessionAction] = []
+  for (_, fetch) in self.fetches {
+    if !fetch.fill ||
+      fetch.fill_owner != Some(subscription_request_id) ||
+      fetch.state.is_terminal() ||
+      fetch.lifetime.cancelled {
+      continue
+    }
+    match fetch.data_stream {
+      Some(stream) => {
+        if fetch.locally_initiated {
+          actions.push(StopReceiving(stream, 0UL))
+        } else {
+          actions.push(AbortSend(stream, 0UL))
+        }
+        self.clear_fetch_data_stream(fetch, stream, fetch.locally_initiated)
+        fetch.state = Terminal
+        fetch.lifetime = fetch.lifetime.advance(Cancel(0UL), false)
+      }
+      None => ()
+    }
+  }
+  actions
+}
+
+///|
+/// Discard unopened fill fetches once a subscription's PUBLISH_DONE drain has
+/// completed so they cannot linger as stale accepted requests.
+fn ClientSession::discard_unopened_fill_fetches(
+  self : ClientSession,
+  subscription_request_id : UInt64,
+) -> Unit {
+  for (_, fetch) in self.fetches {
+    if fetch.fill &&
+      fetch.fill_owner == Some(subscription_request_id) &&
+      fetch.data_stream is None &&
+      !fetch.state.is_terminal() {
+      fetch.state = Terminal
+      fetch.lifetime = fetch.lifetime.advance(Cancel(0UL), false)
+    }
+  }
+}
+
+///|
+/// Terminate and release every fill fetch owned by a subscription. The
+/// terminal fetch records remain as tombstones so late transport events for
+/// their fetch Request IDs can still be rejected without ending the session.
+fn ClientSession::remove_fill_fetches(
+  self : ClientSession,
+  subscription_request_id : UInt64,
   error_code : UInt64,
 ) -> Array[SessionAction] {
-  let fetch = match self.fetches.get(request_id) {
-    Some(value) if value.fill => value
-    _ => return []
-  }
   let actions : Array[SessionAction] = []
-  match fetch.data_stream {
-    Some(stream) => {
-      if fetch.locally_initiated {
-        actions.push(StopReceiving(stream, error_code))
-      } else {
-        actions.push(AbortSend(stream, error_code))
-      }
-      self.clear_fetch_data_stream(fetch, stream, fetch.locally_initiated)
+  for (_, fetch) in self.fetches {
+    if !fetch.fill || fetch.fill_owner != Some(subscription_request_id) {
+      continue
     }
-    None => ()
+    match fetch.data_stream {
+      Some(stream) => {
+        if fetch.locally_initiated {
+          actions.push(StopReceiving(stream, error_code))
+        } else {
+          actions.push(AbortSend(stream, error_code))
+        }
+        self.clear_fetch_data_stream(fetch, stream, fetch.locally_initiated)
+      }
+      None => ()
+    }
+    fetch.state = Terminal
+    fetch.lifetime = fetch.lifetime.advance(Cancel(error_code), false)
   }
-  self.fetches.remove(request_id)
   actions
 }
