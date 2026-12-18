@@ -134,7 +134,7 @@ docker run --rm \
 
 The image is published to `ghcr.io/ojii3/moq-mbt-interop-client` on pushes to
 `main` (`:latest`) and release tags. Release tags are prefixed with the
-supported MOQT draft, for example `draft22-v0.5.0`.
+supported MOQT draft, for example `draft22-v0.6.0`.
 
 The relay hostname must be reachable from the container's Docker network.
 
@@ -177,7 +177,7 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 ```json
 {
   "import": {
-    "OJII3/moq-mbt": "0.5.0"
+    "OJII3/moq-mbt": "0.6.0"
   }
 }
 ```
