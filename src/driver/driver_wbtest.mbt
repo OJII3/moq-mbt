@@ -12,6 +12,7 @@ priv struct FakeTransport {
   open_callbacks : Array[(TransportOpenOutcome) -> Unit]
   send_callbacks : Array[(Int64, (TransportWriteOutcome) -> Unit)]
   datagram_callbacks : Array[(TransportWriteOutcome) -> Unit]
+  closes : Array[(UInt64, Bytes)]
 }
 
 ///|
@@ -29,6 +30,7 @@ fn FakeTransport::new() -> FakeTransport {
     open_callbacks: [],
     send_callbacks: [],
     datagram_callbacks: [],
+    closes: [],
   }
 }
 
@@ -103,11 +105,11 @@ impl SessionTransport for FakeTransport with fn stop_receiving(
 
 ///|
 impl SessionTransport for FakeTransport with fn close_connection(
-  _self,
-  _code,
-  _reason,
+  self,
+  code,
+  reason,
 ) -> Unit {
-
+  self.closes.push((code, reason))
 }
 
 ///|
@@ -259,10 +261,10 @@ test "driver terminates on an asynchronous stream open failure" {
   let session = driver_session()
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
   let _ = driver.dispatch(session.start().unwrap())
-  transport.complete_open(OpenFailed(-10L))
+  transport.complete_open(OpenFailed(Backend(-10L)))
   assert_true(driver.failed())
-  assert_eq(driver.failure(), Some(Transport(-10L)))
-  assert_eq(driver.take_notices(), [SessionEnded(Transport(-10L))])
+  assert_eq(driver.failure(), Some(Transport(Backend(-10L))))
+  assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-10L)))])
 }
 
 ///|
@@ -274,10 +276,10 @@ test "driver terminates on an asynchronous stream write failure" {
     driver_config(8, 8, 8),
   )
   let _ = driver.dispatch([SendChunk(4L, b"payload")])
-  transport.complete_send(4L, WriteFailed(-11L))
+  transport.complete_send(4L, WriteFailed(Backend(-11L)))
   assert_true(driver.failed())
-  assert_eq(driver.failure(), Some(Transport(-11L)))
-  assert_eq(driver.take_notices(), [SessionEnded(Transport(-11L))])
+  assert_eq(driver.failure(), Some(Transport(Backend(-11L))))
+  assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-11L)))])
 }
 
 ///|
@@ -287,16 +289,16 @@ test "driver treats a transport failure event as terminal" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  driver.receive(TransportFailed(-12L))
+  driver.receive(TransportFailed(Backend(-12L)))
   assert_true(driver.failed())
-  assert_eq(driver.failure(), Some(Transport(-12L)))
-  assert_eq(driver.take_notices(), [SessionEnded(Transport(-12L))])
+  assert_eq(driver.failure(), Some(Transport(Backend(-12L))))
+  assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-12L)))])
 }
 
 ///|
 test "driver turns a fatal transport result into a session end" {
   let transport = FakeTransport::new()
-  transport.send_acceptance = Fatal(-9L)
+  transport.send_acceptance = Fatal(Backend(-9L))
   let driver = SessionDriver::new(
     transport,
     driver_session(),
@@ -304,8 +306,8 @@ test "driver turns a fatal transport result into a session end" {
   )
   let _ = driver.dispatch([SendChunk(4L, b"payload")])
   assert_true(driver.failed())
-  assert_eq(driver.failure(), Some(Transport(-9L)))
-  assert_eq(driver.take_notices(), [SessionEnded(Transport(-9L))])
+  assert_eq(driver.failure(), Some(Transport(Backend(-9L))))
+  assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-9L)))])
 }
 
 ///|
@@ -352,10 +354,24 @@ test "driver reports datagram write failure without failing the session" {
   )
   let _ = driver.dispatch([SendDatagram(7UL, b"payload")])
   assert_eq(transport.datagrams.length(), 1)
-  transport.datagram_callbacks[0](WriteFailed(-4L))
+  transport.datagram_callbacks[0](WriteFailed(Unavailable))
   assert_false(driver.failed())
   assert_eq(driver.failure(), None)
-  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(7UL, -4L)])
+  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(7UL, Unavailable)])
+}
+
+///|
+test "driver reports a canceled datagram send as closed" {
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 8, 8),
+  )
+  let _ = driver.dispatch([SendDatagram(8UL, b"payload")])
+  transport.datagram_callbacks[0](WriteCanceled)
+  assert_false(driver.failed())
+  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(8UL, Closed)])
 }
 
 ///|
@@ -507,6 +523,20 @@ test "driver applies queued abort before earlier data and preserves other stream
 }
 
 ///|
+test "driver closes the transport when the session rejects an event with an error" {
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 8, 8),
+  )
+  driver.receive(StreamOpened(Control, 4L))
+  assert_true(driver.failed())
+  assert_eq(driver.failure(), Some(SessionError(UnexpectedMessage)))
+  assert_eq(transport.closes, [(1UL, b"session error")])
+}
+
+///|
 test "driver handles terminal transport event before retrying queued data" {
   let transport = FakeTransport::new()
   transport.send_acceptance = Retry
@@ -517,7 +547,7 @@ test "driver handles terminal transport event before retrying queued data" {
   )
   assert_eq(driver.dispatch([SendChunk(4L, b"queued")]), Accepted)
   transport.send_acceptance = Accepted
-  driver.receive(TransportFailed(-10L))
+  driver.receive(TransportFailed(Backend(-10L)))
   assert_eq(transport.sends.length(), 1)
   assert_true(driver.failed())
   assert_eq(driver.pending_action_count(), 0)

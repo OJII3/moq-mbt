@@ -210,7 +210,10 @@ fn lifecycle_poll(
       let (notices, _) = drive_session_result(
         peer.client,
         peer.session,
-        receive_session_event(peer.session, TransportFailed(status.to_int64())),
+        receive_session_event(
+          peer.session,
+          TransportFailed(Backend(status.to_int64())),
+        ),
         peer.driver,
       )
       notices

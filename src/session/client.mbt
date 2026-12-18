@@ -71,12 +71,24 @@ pub(all) enum ClientSessionState {
 }
 
 ///|
+/// Why a transport operation failed or could not continue. `Backend` carries
+/// a real backend-specific numeric status, such as a MsQuic status code.
+#derive(Debug, Eq)
+pub(all) enum TransportFailure {
+  Closed
+  Unavailable
+  QueueOverflow
+  Internal
+  Backend(Int64)
+}
+
+///|
 /// How a client session ended.
 #derive(Debug, Eq)
 pub(all) enum ClientSessionEnd {
   Local(UInt64, Bytes)
   Peer(UInt64)
-  Transport(Int64)
+  Transport(TransportFailure)
 }
 
 ///|
@@ -109,13 +121,13 @@ pub(all) enum SessionEvent {
   SendCompleted(Int64, SendCompletion)
   StreamDataCommitted(Int64)
   DatagramSendComplete(UInt64)
-  DatagramSendFailed(UInt64, Int64)
+  DatagramSendFailed(UInt64, TransportFailure)
   Clock(UInt64)
   PeerClosed(UInt64)
   /// The adapter stopped reading this stream because a local limit was
   /// exceeded. Unlike `TransportFailed`, this does not end the session.
   StreamDropped(Int64, StreamDropReason)
-  TransportFailed(Int64)
+  TransportFailed(TransportFailure)
 }
 
 ///|
@@ -289,7 +301,7 @@ pub(all) enum SessionNotice {
   PublishDone(RequestId, @protocol.PublishDoneMessage)
   StreamSendFinished(StreamId, SendCompletion)
   DatagramQueued(UInt64)
-  DatagramLocalWriteFailed(UInt64, Int64)
+  DatagramLocalWriteFailed(UInt64, TransportFailure)
   ControlGoAwayReceived(Bytes, UInt64)
   PublishStateNotifyReceived(RequestId, @protocol.PublishStateNotifyMessage)
   RequestGoAwayReceived(RequestId, StreamId, Bytes, UInt64)
@@ -540,24 +552,24 @@ pub fn ClientSession::receive(
     return Ok([])
   }
   let result = match event {
-    InboundStreamStarted(stream, direction) => {
+    InboundStreamStarted(stream, direction) =>
       if self.inbound_stream_kinds.get(stream) is Some(_) ||
         self.inbound_unclassified_buffers.get(stream) is Some(_) ||
         self.inbound_buffers.get(stream) is Some(_) ||
         self.inbound_fetch_streams.get(stream) is Some(_) ||
         self.request_stream_exists(stream) ||
         self.incoming_object_streams.get(stream) is Some(_) {
-        return Err(DuplicateStream)
-      }
-      match direction {
-        Bidirectional => {
-          self.inbound_stream_kinds[stream] = Request
-          self.inbound_buffers[stream] = b""
+        Err(DuplicateStream)
+      } else {
+        match direction {
+          Bidirectional => {
+            self.inbound_stream_kinds[stream] = Request
+            self.inbound_buffers[stream] = b""
+          }
+          Unidirectional => self.inbound_unclassified_buffers[stream] = b""
         }
-        Unidirectional => self.inbound_unclassified_buffers[stream] = b""
+        Ok([])
       }
-      Ok([])
-    }
     StreamData(stream, bytes) => self.receive_stream_data(stream, bytes)
     DatagramReceived(bytes) => self.receive_object_datagram(bytes)
     DatagramSendCapabilityChanged(enabled~, max_length~) => {
@@ -646,17 +658,10 @@ fn ClientSession::protocol_error_actions(
   let code = match error {
     InvalidRequestId | DuplicateRequestId => close_invalid_request_id
     Handshake(handshake_error) => handshake_error.close_code()
-    UnexpectedMessage
-    | Track(_)
-    | UnknownStream
-    | UnknownRequest
-    | DuplicateStream
-    | SubscriptionNotAccepted
-    | BufferLimitExceeded => close_protocol_violation
-    _ => return None
+    _ => close_protocol_violation
   }
   match error {
-    InvalidRequestId | DuplicateRequestId =>
+    InvalidRequestId | DuplicateRequestId | AliasInUse =>
       return Some(self.end_session(Local(code, b""), Some(code), b""))
     _ => ()
   }
@@ -816,6 +821,12 @@ pub extend SendCompletion with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
 pub extend SendCompletion with Eq::{equal, not_equal}
+
+///|
+pub extend TransportFailure with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub extend TransportFailure with Eq::{equal, not_equal}
 
 ///|
 pub extend StreamDropReason with @moonbitlang/core/debug.Debug::{to_repr}

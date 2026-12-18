@@ -90,7 +90,7 @@ pub fn ClientSession::withdraw_application_namespace(Self, @protocol.TrackNamesp
 pub(all) enum ClientSessionEnd {
   Local(UInt64, Bytes)
   Peer(UInt64)
-  Transport(Int64)
+  Transport(TransportFailure)
 }
 pub fn ClientSessionEnd::equal(Self, Self) -> Bool
 pub fn ClientSessionEnd::not_equal(Self, Self) -> Bool
@@ -260,11 +260,11 @@ pub(all) enum SessionEvent {
   SendCompleted(Int64, SendCompletion)
   StreamDataCommitted(Int64)
   DatagramSendComplete(UInt64)
-  DatagramSendFailed(UInt64, Int64)
+  DatagramSendFailed(UInt64, TransportFailure)
   Clock(UInt64)
   PeerClosed(UInt64)
   StreamDropped(Int64, StreamDropReason)
-  TransportFailed(Int64)
+  TransportFailed(TransportFailure)
 }
 pub fn SessionEvent::equal(Self, Self) -> Bool
 pub fn SessionEvent::not_equal(Self, Self) -> Bool
@@ -343,7 +343,7 @@ pub(all) enum SessionNotice {
   PublishDone(RequestId, @protocol.PublishDoneMessage)
   StreamSendFinished(StreamId, SendCompletion)
   DatagramQueued(UInt64)
-  DatagramLocalWriteFailed(UInt64, Int64)
+  DatagramLocalWriteFailed(UInt64, TransportFailure)
   ControlGoAwayReceived(Bytes, UInt64)
   PublishStateNotifyReceived(RequestId, @protocol.PublishStateNotifyMessage)
   RequestGoAwayReceived(RequestId, StreamId, Bytes, UInt64)
@@ -403,6 +403,18 @@ pub(all) enum TrackSessionError {
 pub fn TrackSessionError::equal(Self, Self) -> Bool
 pub fn TrackSessionError::not_equal(Self, Self) -> Bool
 pub fn TrackSessionError::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TransportFailure {
+  Closed
+  Unavailable
+  QueueOverflow
+  Internal
+  Backend(Int64)
+}
+pub fn TransportFailure::equal(Self, Self) -> Bool
+pub fn TransportFailure::not_equal(Self, Self) -> Bool
+pub fn TransportFailure::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Version {

@@ -9,7 +9,7 @@
 pub(all) enum TransportAcceptance {
   Accepted
   Retry
-  Fatal(Int64)
+  Fatal(@session.TransportFailure)
 }
 
 ///|
@@ -17,7 +17,7 @@ pub(all) enum TransportAcceptance {
 #derive(Debug, Eq)
 pub(all) enum TransportOpenOutcome {
   Opened(Int64)
-  OpenFailed(Int64)
+  OpenFailed(@session.TransportFailure)
 }
 
 ///|
@@ -31,7 +31,7 @@ pub(all) enum TransportWriteOutcome {
   Written
   WriteCanceled
   WriteReset(UInt64)
-  WriteFailed(Int64)
+  WriteFailed(@session.TransportFailure)
   Abandoned
 }
 
@@ -40,7 +40,7 @@ pub(all) enum TransportWriteOutcome {
 #derive(Debug, Eq)
 pub(all) enum SessionDriverFailureReason {
   SessionError(@session.ClientSessionError)
-  Transport(Int64)
+  Transport(@session.TransportFailure)
   PendingOverflow
 }
 
@@ -83,7 +83,11 @@ pub(all) struct SessionDriverConfig {
 }
 
 ///|
-/// The result of handing one action to the driver.
+/// The result of handing one action batch to the driver. `QueueFull` means
+/// the same batch can be retried after progress. `TooLarge` means the batch
+/// exceeds a configured per-dispatch limit: split a multi-action batch and
+/// dispatch the smaller batches in order. Only a single action larger than the
+/// byte limit is unrecoverable and must be aborted at the session level.
 #derive(Debug, Eq)
 pub(all) enum DriverDispatchResult {
   Accepted
@@ -209,7 +213,9 @@ pub fn[T] SessionDriver::failure(
 /// the transport. `Accepted` means the batch was admitted, not that any bytes
 /// reached the peer. When a transport asks for `Retry`, retain the entire batch
 /// and dispatch it again after progress; never repeat the session operation
-/// that produced it. `TooLarge` cannot succeed even when the queue is empty.
+/// that produced it. `TooLarge` means the batch exceeds a configured limit and
+/// cannot be admitted as-is: split it and dispatch the smaller batches in
+/// order. Only a single action larger than the byte limit is unrecoverable.
 /// Control-only batches remain admissible when the data queue is full.
 pub fn[T : SessionTransport] SessionDriver::dispatch(
   self : SessionDriver[T],
@@ -602,7 +608,12 @@ fn[T : SessionTransport] SessionDriver::deliver_events(
               self.repump = true
             }
           Err(error) => {
+            let code = match error.close_code() {
+              Some(code) => code
+              None => close_driver_session_error
+            }
             self.failure_reason = Some(SessionError(error))
+            self.transport.close_connection(code, b"session error")
             self.abort()
           }
         }
@@ -703,9 +714,11 @@ fn[T : SessionTransport] SessionDriver::note_datagram(
   }
   match outcome {
     Written => self.events.push(DatagramSendComplete(token))
-    WriteCanceled => self.events.push(DatagramSendFailed(token, 0))
+    WriteCanceled => self.events.push(DatagramSendFailed(token, Closed))
     WriteReset(code) =>
-      self.events.push(DatagramSendFailed(token, code.reinterpret_as_int64()))
+      self.events.push(
+        DatagramSendFailed(token, Backend(code.reinterpret_as_int64())),
+      )
     WriteFailed(status) => self.events.push(DatagramSendFailed(token, status))
     Abandoned => self.events.push(DatagramSendComplete(token))
   }
@@ -741,11 +754,16 @@ fn[T] SessionDriver::abort(self : SessionDriver[T]) -> Unit {
 }
 
 ///|
+/// MoQT Internal Error close code used when a session rejects an event with
+/// an error that carries no more specific close code.
+let close_driver_session_error : UInt64 = 1UL
+
+///|
 /// Report an unrecoverable transport failure to the session and execute only
 /// the terminal actions, since no further I/O can be accepted.
 fn[T : SessionTransport] SessionDriver::fail(
   self : SessionDriver[T],
-  status : Int64,
+  status : @session.TransportFailure,
 ) -> Unit {
   if self.failed {
     return

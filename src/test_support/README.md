@@ -38,7 +38,7 @@ assert_eq(driver.take_notices(), [
 results for the corresponding operation kind. Scripts are consumed per attempt,
 including retries, and default to `Accepted` once exhausted. For example,
 `transport.script_send(@driver.Retry)` refuses the next send; `driver.pump()`
-retries it. `Fatal(status)` exercises the driver's transport failure path.
+retries it. `Fatal(failure)` exercises the driver's transport failure path.
 
 `take_calls()` drains all attempted transport operations, including refused
 attempts, aborts, receive stops, and connection closes. It does not drain pending

@@ -488,6 +488,17 @@ test "peer request ID parity and duplicate violations close the session" {
 }
 
 ///|
+test "duplicate inbound stream starts close the session" {
+  let client = client_session_ready()
+  assert_eq(client.receive(InboundStreamStarted(40, Unidirectional)), Ok([]))
+  assert_eq(
+    client.receive(InboundStreamStarted(40, Unidirectional)),
+    Ok([CloseConnection(3UL, b""), EmitNotice(SessionEnded(Local(3UL, b"")))]),
+  )
+  assert_eq(client.state(), Closed)
+}
+
+///|
 test "peer request ID parity accepts distinct odd IDs" {
   let publisher = publisher_announced()
   let track = publisher_track()

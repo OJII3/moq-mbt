@@ -353,7 +353,10 @@ fn run_subscriber(
         let (notices, _) = drive_session_result(
           client,
           session,
-          receive_session_event(session, TransportFailed(status.to_int64())),
+          receive_session_event(
+            session,
+            TransportFailed(Backend(status.to_int64())),
+          ),
           driver,
         )
         if handle_subscriber_notices(notices, state) {

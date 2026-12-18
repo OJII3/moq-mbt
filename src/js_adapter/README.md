@@ -114,9 +114,9 @@ QUIC commitment therefore require a backend with that capability.
 
 Object Datagrams are tracked by token. `send_object_datagram` returns a token
 and emits `DatagramQueued(token)` once the session has queued it for transport.
-A local write failure produces `DatagramLocalWriteFailed(token, status)`; the
-browser API exposes no network acknowledgement, so a queued datagram is not
-proof of peer delivery.
+A local write failure produces `DatagramLocalWriteFailed(token, failure)`,
+where `failure` is a session `TransportFailure`; the browser API exposes no
+network acknowledgement, so a queued datagram is not proof of peer delivery.
 
 ## Browser client facade
 
@@ -124,11 +124,12 @@ proof of peer delivery.
 driver. Call `start()`, use `session()` to make MoQ requests, pass each
 operation's returned actions to `dispatch()`, and await `next_notice()` for
 results. `dispatch()` returns `Accepted`, `QueueFull`, `TooLarge`, or
-`DriverFailed`; retain and retry the same actions after `QueueFull`. A batch
-that is too large can be dispatched in order as smaller batches. An individual
-action larger than the byte limit cannot be retried: abort its Subgroup and
-use `ObjectWriter::write` with smaller chunks on a new Subgroup. Choose chunk
-sizes within the driver's byte limit before calling the session API.
+`DriverFailed`; retain and retry the same actions after `QueueFull`. `TooLarge`
+means the batch exceeds a configured per-dispatch limit: split the batch and
+dispatch the smaller batches in order. Only an individual action larger than
+the byte limit is unrecoverable: abort its Subgroup and use
+`ObjectWriter::write` with smaller chunks on a new Subgroup. Choose chunk sizes
+within the driver's byte limit before calling the session API.
 Call `close(code, reason)` when the application is done; `closed()`
 reports whether the local peer, remote peer, or transport failure ended the
 connection. To restore subscriptions after reconnecting, pass the previous

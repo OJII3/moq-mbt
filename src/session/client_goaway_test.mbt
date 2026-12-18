@@ -581,8 +581,8 @@ test "peer and transport close notifications are one-shot" {
 
   let transport_failed = client_session_ready()
   assert_eq(
-    transport_failed.receive(TransportFailed(-1L)),
-    Ok([EmitNotice(SessionEnded(Transport(-1L)))]),
+    transport_failed.receive(TransportFailed(Unavailable)),
+    Ok([EmitNotice(SessionEnded(Transport(Unavailable)))]),
   )
 
   let locally_closed = client_session_ready()

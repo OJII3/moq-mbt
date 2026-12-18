@@ -462,14 +462,14 @@ test "cancelling a SUBSCRIBE while PUBLISH_DONE waits for Object streams" {
         }).unwrap(),
       ),
     ),
-    Err(AliasInUse),
+    Ok([CloseConnection(3UL, b""), EmitNotice(SessionEnded(Local(3UL, b"")))]),
   )
+  assert_eq(subscriber.state(), Closed)
 }
 
 ///|
 test "SUBSCRIBE Alias remains reserved until PUBLISH_DONE Object drain completes" {
   let subscriber = subscriber_started()
-  let request_id = 0UL
   assert_eq(
     subscriber.receive(InboundStreamStarted(40, Unidirectional)),
     Ok([]),
@@ -499,16 +499,38 @@ test "SUBSCRIBE Alias remains reserved until PUBLISH_DONE Object drain completes
     parameters: [],
     properties: b"",
   }).unwrap()
-  assert_eq(subscriber.receive(StreamData(32, response)), Err(AliasInUse))
   assert_eq(
-    subscriber.receive(InboundStreamFinished(40)),
+    subscriber.receive(StreamData(32, response)),
+    Ok([CloseConnection(3UL, b""), EmitNotice(SessionEnded(Local(3UL, b"")))]),
+  )
+  assert_eq(subscriber.state(), Closed)
+
+  let released = subscriber_started()
+  let request_id = 0UL
+  assert_eq(released.receive(InboundStreamStarted(40, Unidirectional)), Ok([]))
+  assert_eq(
+    released.receive(StreamData(40, @protocol.encode_subgroup_header(header))),
+    Ok([]),
+  )
+  assert_eq(
+    released.receive(
+      StreamData(30, @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(30, b"")]),
+  )
+  assert_eq(
+    released.receive(InboundStreamFinished(40)),
     Ok([
       EmitNotice(GroupFinished(request_id, 0UL)),
       EmitNotice(PublishDone(request_id, done)),
     ]),
   )
+  let (released_request_id, _) = released
+    .subscribe_track(client_track(b"next"))
+    .unwrap()
+  ignore(released.receive(StreamOpened(Request(released_request_id), 32)))
   assert_eq(
-    subscriber.receive(StreamData(32, response)),
-    Ok([EmitNotice(SubscribeEstablished(next_request_id, 1UL))]),
+    released.receive(StreamData(32, response)),
+    Ok([EmitNotice(SubscribeEstablished(released_request_id, 1UL))]),
   )
 }

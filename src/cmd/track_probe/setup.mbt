@@ -66,7 +66,7 @@ impl @driver.SessionTransport for ProbeTransport with fn open_stream(
       Bidirectional => self.client.open_bidi()
     }
   } catch {
-    _ => return Fatal(-1L)
+    _ => return Fatal(Unavailable)
   }
   on_done(Opened(opened))
   Accepted
@@ -85,7 +85,7 @@ impl @driver.SessionTransport for ProbeTransport with fn send(
     true
   } catch {
     SendQueueFull => false
-    _ => return Fatal(-1L)
+    _ => return Fatal(Unavailable)
   }
   if !accepted {
     return Retry
@@ -106,7 +106,7 @@ impl @driver.SessionTransport for ProbeTransport with fn send_datagram(
     true
   } catch {
     DatagramSendQueueFull => false
-    _ => return Fatal(-1L)
+    _ => return Fatal(Unavailable)
   }
   if !accepted {
     return Retry
@@ -501,7 +501,10 @@ fn setup_client(
         let (notices, _) = drive_session_result(
           client,
           session,
-          receive_session_event(session, TransportFailed(status.to_int64())),
+          receive_session_event(
+            session,
+            TransportFailed(Backend(status.to_int64())),
+          ),
           driver,
         )
         ignore(notices)

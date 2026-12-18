@@ -609,7 +609,10 @@ fn run_publisher(
         let (notices, _) = drive_session_result(
           client,
           session,
-          receive_session_event(session, TransportFailed(status.to_int64())),
+          receive_session_event(
+            session,
+            TransportFailed(Backend(status.to_int64())),
+          ),
           driver,
         )
         handle_publisher_notices(client, session, notices, driver, state)

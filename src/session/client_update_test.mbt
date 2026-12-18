@@ -1086,8 +1086,8 @@ test "datagram send failure reports its token without closing the session" {
     EmitNotice(DatagramQueued(0UL)),
   ])
   assert_eq(
-    publisher.receive(DatagramSendFailed(token, -4L)),
-    Ok([EmitNotice(DatagramLocalWriteFailed(token, -4L))]),
+    publisher.receive(DatagramSendFailed(token, Unavailable)),
+    Ok([EmitNotice(DatagramLocalWriteFailed(token, Unavailable))]),
   )
   assert_eq(publisher.state(), Active)
   assert_eq(

@@ -1,0 +1,47 @@
+///|
+test "closing a session releases request and buffer state but keeps reconnect intent" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let session = ClientSession::new(Draft22, { options: [], }).unwrap()
+  ignore(
+    session.receive(
+      DatagramSendCapabilityChanged(enabled=true, max_length=65535),
+    ),
+  )
+  ignore(session.start())
+  ignore(session.receive(StreamOpened(Control, 10)))
+  ignore(session.receive(InboundStreamStarted(11, Unidirectional)))
+  ignore(session.receive(StreamData(11, b"\xaf\x00\x00\x00")))
+  let (request_id, _) = session.subscribe_track(track).unwrap()
+  ignore(session.receive(StreamOpened(Request(request_id), 30)))
+  let subscribe_ok = @protocol.encode_subscribe_ok({
+    track_alias: 1UL,
+    parameters: [],
+    properties: b"",
+  }).unwrap()
+  ignore(session.receive(StreamData(30, subscribe_ok)))
+  ignore(session.receive(InboundStreamStarted(40, Unidirectional)))
+  ignore(session.receive(StreamData(40, b"\x80")))
+  assert_true(!session.requests.is_empty())
+  assert_true(!session.aliases.is_empty())
+  assert_true(!session.request_streams.is_empty())
+  assert_true(!session.pending_sends.is_empty())
+  assert_true(!session.inbound_unclassified_buffers.is_empty())
+  assert_eq(session.desired_subscriptions.length(), 1)
+
+  assert_eq(
+    session.receive(PeerClosed(0UL)),
+    Ok([EmitNotice(SessionEnded(Peer(0UL)))]),
+  )
+  assert_eq(session.state(), Closed)
+  assert_true(session.requests.is_empty())
+  assert_true(session.aliases.is_empty())
+  assert_true(session.request_streams.is_empty())
+  assert_true(session.pending_sends.is_empty())
+  assert_true(session.inbound_unclassified_buffers.is_empty())
+  assert_true(session.inbound_stream_kinds.is_empty())
+  assert_true(session.incoming_object_streams.is_empty())
+  assert_eq(session.desired_subscriptions.length(), 1)
+}
