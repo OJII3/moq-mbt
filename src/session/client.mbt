@@ -814,8 +814,7 @@ fn ClientSession::protocol_error_actions(
         let actions : Array[SessionAction] = []
         if self.incoming_object_streams.get(stream) is Some(state) {
           if state.request_id is Some(request_id) {
-            let request = self.requests.get(request_id).unwrap()
-            request.object_drain.note_stream_closed()
+            self.note_request_object_stream_closed(request_id)
             if self.take_ready_publish_done(request_id) is Some(done) {
               self.emit_notice(PublishDone(RequestId(request_id), done))
             }

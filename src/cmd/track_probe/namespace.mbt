@@ -81,6 +81,26 @@ fn namespace_poll_publisher(
 }
 
 ///|
+fn namespace_check_independent_publish(
+  notices : Array[@session.SessionNotice],
+  independent_publish : UInt64,
+) -> Bool raise {
+  let mut accepted = false
+  for notice in notices {
+    match notice {
+      LocalPublishAccepted(id, _, _) if id.to_uint64() == independent_publish =>
+        accepted = true
+      LocalPublishRejected(_, error) =>
+        fail("PUBLISH rejected (code \{error.code})")
+      SessionEnded(end) =>
+        fail("Namespace probe publisher session ended: \{end.to_repr()}")
+      _ => ()
+    }
+  }
+  accepted
+}
+
+///|
 fn NamespaceProbeState::observe(
   self : NamespaceProbeState,
   notices : Array[@session.SessionNotice],
@@ -309,6 +329,25 @@ pub fn run_namespace(
   let publish_stream = lifecycle_request_stream(
     publish_opened, independent_publish,
   )
+  let publisher_notices = namespace_service_publisher(
+    publisher, publish_notices,
+  )
+  let mut independent_published = namespace_check_independent_publish(
+    publisher_notices, independent_publish,
+  )
+  let publish_deadline = @env.now() + 30000UL
+  while !independent_published && @env.now() < publish_deadline {
+    let polled = namespace_poll_publisher(publisher, 20)
+    if namespace_check_independent_publish(polled, independent_publish) {
+      independent_published = true
+    }
+    for notice in polled {
+      publisher_notices.push(notice)
+    }
+  }
+  guard independent_published else {
+    fail("timed out waiting for independent track PUBLISH acceptance")
+  }
   let (subscription, actions) = subscriber_session
     .subscribe_namespace(prefix)
     .unwrap()
@@ -346,7 +385,7 @@ pub fn run_namespace(
     publisher_session_ended: false,
     ended: false,
   }
-  state.observe(namespace_service_publisher(publisher, publish_notices), true)
+  state.observe(publisher_notices, true)
   state.observe(subscribe_notices, false)
   state.observe(notices, false)
   wait_namespace_stage(publisher, subscriber, state, Established)

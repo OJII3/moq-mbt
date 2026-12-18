@@ -161,6 +161,26 @@ fn subscription_allows_object(
 }
 
 ///|
+/// Start group for `RelativeStart(groups_back)` against `largest_group`:
+/// `largest_group + 1 - groups_back`, clamped to 0. None when groups_back is
+/// 0 and the next group after the UInt64 maximum is not representable.
+fn relative_start_group(
+  largest_group : UInt64,
+  groups_back : UInt64,
+) -> UInt64? {
+  if largest_group == 0xffffffffffffffffUL {
+    if groups_back == 0UL {
+      None
+    } else {
+      Some(largest_group - (groups_back - 1UL))
+    }
+  } else {
+    let next = largest_group + 1UL
+    Some(if groups_back >= next { 0UL } else { next - groups_back })
+  }
+}
+
+///|
 fn resolve_subscription_filter(
   parameters : Array[@protocol.MessageParameter],
   largest : (UInt64, UInt64)?,
@@ -170,23 +190,20 @@ fn resolve_subscription_filter(
       match parameter.value {
         LocationFilter(Unfiltered) => return None
         LocationFilter(RelativeStart(groups_back)) => {
-          let start_group = match largest {
-            None => 0UL
-            Some((group_id, _)) => {
-              let next = group_id + 1UL
-              if groups_back >= next {
-                0UL
-              } else {
-                next - groups_back
+          let (start_group, impossible) = match largest {
+            None => (0UL, false)
+            Some((group_id, _)) =>
+              match relative_start_group(group_id, groups_back) {
+                Some(group) => (group, false)
+                None => (0UL, true)
               }
-            }
           }
           return Some({
             start_group,
             start_object: 0UL,
             end_group: None,
             end_object: None,
-            impossible: false,
+            impossible,
           })
         }
         LocationFilter(NextObject) => {
@@ -332,7 +349,7 @@ fn ClientSession::receive_subgroup(
           state.header = Some(header)
           state.decoder = Some(@protocol.SubgroupDecoder::new(header))
           state.buffer = state.buffer[consumed:].to_owned()
-          request.object_drain.note_stream_open()
+          self.note_request_object_stream_opened(request_id)
         }
       }
     Some(_) => ()
@@ -878,9 +895,13 @@ pub fn ClientSession::publish_done(
   if !subscription.pending_updates.is_empty() {
     return Err(RequestUpdatePending)
   }
-  let fill_open = match self.fetches.get(subscription.request_id) {
-    Some(fetch) if fetch.fill => !fetch.state.is_terminal()
-    _ => false
+  let mut fill_open = false
+  for (_, fetch) in self.fetches {
+    if fetch.fill &&
+      fetch.fill_owner == Some(subscription.request_id) &&
+      !fetch.state.is_terminal() {
+      fill_open = true
+    }
   }
   if subscription.open_stream_count != 0UL ||
     fill_open ||
@@ -905,5 +926,6 @@ pub fn ClientSession::publish_done(
   }
   self.note_request_local_fin(subscription_stream)
   self.emit_notice(PublishDone(RequestId(request_id), message))
-  Ok(self.finish_actions([SendFin(subscription_stream, bytes)]))
+  let fill_actions = self.remove_fill_fetches(subscription.request_id, 0UL)
+  Ok(self.finish_actions(fill_actions + [SendFin(subscription_stream, bytes)]))
 }

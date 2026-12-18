@@ -530,3 +530,167 @@ test "subscriber merges PUBLISH_STATE_NOTIFY on a peer PUBLISH" {
   assert_eq(update_id, RequestId(0))
   assert_eq(actions.length(), 1)
 }
+
+///|
+test "cancelled inbound TRACK_STATUS rejects late answers and releases drain" {
+  let publisher = client_session_ready()
+  let track = publisher_track()
+  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        40,
+        @protocol.encode_track_status({ request_id: 1, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.send_goaway(0UL),
+    Ok([
+      SendChunk(
+        10,
+        @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(publisher.state(), Draining)
+  assert_eq(
+    publisher.cancel_request(RequestId(1UL)),
+    Ok([AbortSend(40, 1UL), StopReceiving(40, 1UL)]),
+  )
+  let response = @protocol.RequestOkMessage::{
+    parameters: [],
+    properties: b"",
+  }
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x10,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  assert_eq(
+    publisher.accept_track_status(@session.InboundRequest::new(1, 40), response),
+    Err(UnexpectedMessage),
+  )
+  assert_eq(
+    publisher.reject_track_status(@session.InboundRequest::new(1, 40), error),
+    Err(UnexpectedMessage),
+  )
+  assert_eq(publisher.take_notices(), [])
+  assert_eq(
+    publisher.receive(SendCompleted(10, Sent)),
+    Ok([CloseConnection(0UL, b"")]),
+  )
+  assert_eq(publisher.take_notices(), [
+    StreamSendFinished(10, Sent),
+    SessionEnded(Local(0UL, b"")),
+  ])
+  assert_eq(publisher.state(), Closed)
+}
+
+///|
+test "reset and stopped inbound TRACK_STATUS reject late answers" {
+  let publisher = client_session_ready()
+  let track = publisher_track()
+  let response = @protocol.RequestOkMessage::{
+    parameters: [],
+    properties: b"",
+  }
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x10,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        40,
+        @protocol.encode_track_status({ request_id: 1, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(publisher.receive(StreamReset(40, 7UL)), Ok([AbortSend(40, 7UL)]))
+  assert_eq(
+    publisher.accept_track_status(@session.InboundRequest::new(1, 40), response),
+    Err(UnexpectedMessage),
+  )
+  assert_eq(
+    publisher.reject_track_status(@session.InboundRequest::new(1, 40), error),
+    Err(UnexpectedMessage),
+  )
+  assert_eq(publisher.receive(StreamReset(40, 7UL)), Ok([]))
+  assert_eq(publisher.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(publisher.receive(SendCompleted(40, Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [])
+
+  ignore(publisher.receive(InboundStreamStarted(42, Bidirectional)))
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        42,
+        @protocol.encode_track_status({ request_id: 3, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.receive(SendStopped(42, 9UL)),
+    Ok([StopReceiving(42, 9UL)]),
+  )
+  assert_eq(
+    publisher.accept_track_status(@session.InboundRequest::new(3, 42), response),
+    Err(UnexpectedMessage),
+  )
+  assert_eq(
+    publisher.reject_track_status(@session.InboundRequest::new(3, 42), error),
+    Err(UnexpectedMessage),
+  )
+  assert_eq(publisher.receive(SendStopped(42, 9UL)), Ok([]))
+  assert_eq(publisher.receive(InboundStreamFinished(42)), Ok([]))
+  assert_eq(publisher.take_notices(), [])
+}
+
+///|
+test "peer FIN alone still lets a publisher answer inbound TRACK_STATUS" {
+  let publisher = client_session_ready()
+  let track = publisher_track()
+  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        40,
+        @protocol.encode_track_status({ request_id: 1, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(publisher.receive(InboundStreamFinished(40)), Ok([]))
+  let response = @protocol.RequestOkMessage::{
+    parameters: [],
+    properties: b"",
+  }
+  assert_eq(
+    publisher.accept_track_status(@session.InboundRequest::new(1, 40), response),
+    Ok([
+      SendFin(
+        40,
+        @protocol.encode_request_ok_for(response, TrackStatus).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(publisher.take_notices(), [
+    PeerTrackStatusAccepted(@session.InboundRequest::new(1, 40)),
+  ])
+}

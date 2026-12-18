@@ -13,7 +13,7 @@ priv struct InboundTrackStatus {
   request_id : UInt64
   track : @protocol.TrackName
   parameters : Array[@protocol.MessageParameter]
-  mut answered : Bool
+  mut state : RequestPhase
   mut lifetime : @lifecycle.RequestLifetime
 }
 
@@ -167,14 +167,14 @@ pub fn ClientSession::accept_track_status(
     return Err(UnknownRequest)
   }
   let inbound = self.inbound_track_status.get(stream).unwrap()
-  if inbound.answered {
+  if !inbound.state.is_pending() {
     return Err(UnexpectedMessage)
   }
   let bytes = match @protocol.encode_request_ok_for(response, TrackStatus) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  inbound.answered = true
+  inbound.state = Terminal
   self.note_request_local_fin(stream)
   self.emit_notice(PeerTrackStatusAccepted(request))
   Ok(self.finish_actions([SendFin(stream, bytes)]))
@@ -201,14 +201,14 @@ pub fn ClientSession::reject_track_status(
     return Err(UnknownRequest)
   }
   let inbound = self.inbound_track_status.get(stream).unwrap()
-  if inbound.answered {
+  if !inbound.state.is_pending() {
     return Err(UnexpectedMessage)
   }
   let bytes = match @protocol.encode_request_error(error) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  inbound.answered = true
+  inbound.state = Terminal
   self.note_request_local_fin(stream)
   self.emit_notice(PeerTrackStatusRejected(request, error))
   Ok(self.finish_actions([SendFin(stream, bytes)]))
@@ -244,7 +244,7 @@ fn ClientSession::receive_peer_track_status(
     request_id: message.request_id,
     track: message.track,
     parameters: message.parameters,
-    answered: false,
+    state: Pending,
     lifetime: @lifecycle.RequestLifetime::new(),
   }
   self.inbound_track_status[stream] = inbound
@@ -280,6 +280,7 @@ fn ClientSession::end_track_status_request(
       let inbound = self.inbound_track_status.get(stream).unwrap()
       let update = inbound.lifetime.transition(event, true)
       inbound.lifetime = update.state
+      inbound.state = Terminal
       self.inbound_buffers.remove(stream)
       lifetime_transition_actions(stream, update)
     }

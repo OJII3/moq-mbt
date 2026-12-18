@@ -287,8 +287,7 @@ fn ClientSession::stream_finished(
       self.ignored_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       if ignored.counted_active {
-        let request = self.requests.get(ignored.request_id).unwrap()
-        request.object_drain.note_stream_closed()
+        self.note_request_object_stream_closed(ignored.request_id)
       }
       return Ok([])
     }
@@ -314,8 +313,7 @@ fn ClientSession::stream_finished(
       }
       let group_id = state.header.unwrap().group_id
       let group_finished = state.header.unwrap().end_of_group
-      let request = self.requests.get(request_id).unwrap()
-      request.object_drain.note_stream_closed()
+      self.note_request_object_stream_closed(request_id)
       self.incoming_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       if group_finished {
@@ -359,8 +357,7 @@ fn ClientSession::stream_reset(
       self.ignored_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       if ignored.counted_active {
-        let request = self.requests.get(ignored.request_id).unwrap()
-        request.object_drain.note_stream_closed()
+        self.note_request_object_stream_closed(ignored.request_id)
       }
       return Ok([])
     }
@@ -376,8 +373,7 @@ fn ClientSession::stream_reset(
           return Ok([])
         }
       }
-      let request = self.requests.get(request_id).unwrap()
-      request.object_drain.note_stream_closed()
+      self.note_request_object_stream_closed(request_id)
       self.incoming_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       self.emit_notice(
@@ -424,8 +420,7 @@ fn ClientSession::stream_dropped(
       self.ignored_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       if ignored.counted_active {
-        let request = self.requests.get(ignored.request_id).unwrap()
-        request.object_drain.note_stream_closed()
+        self.note_request_object_stream_closed(ignored.request_id)
       }
       self.emit_notice(notice)
       return Ok([])
@@ -436,8 +431,7 @@ fn ClientSession::stream_dropped(
     Some(state) => {
       self.emit_notice(notice)
       if state.request_id is Some(request_id) {
-        let request = self.requests.get(request_id).unwrap()
-        request.object_drain.note_stream_closed()
+        self.note_request_object_stream_closed(request_id)
         if self.take_ready_publish_done(request_id) is Some(done) {
           self.emit_notice(PublishDone(RequestId(request_id), done))
         }
@@ -514,19 +508,8 @@ fn ClientSession::send_complete(
         }
         None => {
           let suppressed = match self.request_stream_routes.get(stream) {
-            Some(NamespacePublicationResponse(request_id)) =>
-              self.namespace_requests.get(request_id).unwrap().lifetime.cancelled
-            Some(PeerNamespacePublication(request_id)) =>
-              self.namespace_requests.get(request_id).unwrap().lifetime.cancelled
-            Some(NamespaceSubscriptionResponse(request_id)) =>
-              self.namespace_subscriptions.get(request_id).unwrap().lifetime.cancelled
-            Some(FetchResponse(request_id)) =>
-              self.fetches.get(request_id).unwrap().lifetime.cancelled
-            Some(TrackResponse(request_id)) =>
-              self.requests.get(request_id).unwrap().lifetime.cancelled
-            Some(PublicationResponse(request_id)) =>
-              self.requests.get(request_id).unwrap().lifetime.cancelled
-            _ => false
+            Some(owner) => self.request_route_cancelled(stream, owner)
+            None => false
           }
           if suppressed {
             Ok([])
