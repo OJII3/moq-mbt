@@ -3,6 +3,7 @@ priv struct FakeTransport {
   open_acceptance : TransportAcceptance
   mut send_acceptance : TransportAcceptance
   mut sync_sends : Bool
+  mut sync_opens : Bool
   retry_streams : Array[Int64]
   mut datagram_acceptance : TransportAcceptance
   opens : Array[(@session.ClientStreamDirection, @session.ClientStreamPurpose)]
@@ -21,6 +22,7 @@ fn FakeTransport::new() -> FakeTransport {
     open_acceptance: Accepted,
     send_acceptance: Accepted,
     sync_sends: false,
+    sync_opens: false,
     retry_streams: [],
     datagram_acceptance: Accepted,
     opens: [],
@@ -43,7 +45,12 @@ impl SessionTransport for FakeTransport with fn open_stream(
 ) {
   self.opens.push((direction, purpose))
   match self.open_acceptance {
-    Accepted => self.open_callbacks.push(on_done)
+    Accepted =>
+      if self.sync_opens {
+        on_done(Opened(self.opens.length().to_int64() + 100L))
+      } else {
+        self.open_callbacks.push(on_done)
+      }
     _ => ()
   }
   self.open_acceptance
@@ -289,10 +296,33 @@ test "driver treats a transport failure event as terminal" {
     driver_session(),
     driver_config(8, 8, 8),
   )
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
   driver.receive(TransportFailed(Backend(-12L)))
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(Transport(Backend(-12L))))
   assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-12L)))])
+  assert_eq(updates.val, 1)
+}
+
+///|
+test "driver opens stay within the in-flight limit with synchronous completions" {
+  let session = driver_ready_session()
+  let (_, first) = session
+    .subscribe_track({ namespace_fields: [b"demo"], name: b"first", })
+    .unwrap()
+  let (_, second) = session
+    .subscribe_track({ namespace_fields: [b"demo"], name: b"second", })
+    .unwrap()
+  let transport = FakeTransport::new()
+  transport.sync_opens = true
+  let driver = SessionDriver::new(transport, session, driver_config(1, 8, 8))
+  assert_eq(driver.dispatch(first + second), Accepted)
+  assert_eq(transport.opens.length(), 2)
+  assert_eq(driver.take_opened_streams(), [
+    (Request(RequestId(0UL)), 101L),
+    (Request(RequestId(2UL)), 102L),
+  ])
 }
 
 ///|
@@ -681,7 +711,10 @@ test "driver delivers notices from rejected action batches without duplication" 
   let session = driver_timed_publisher()
   let config = { ..driver_config(8, 8, 8), max_pending_actions: 1, }
   let driver = SessionDriver::new(transport, session, config)
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
   assert_eq(driver.dispatch([SendChunk(6L, b"fill")]), Accepted)
+  assert_eq(updates.val, 0)
   assert_eq(driver.pending_action_count(), 1)
   let track = @protocol.TrackName::{
     namespace_fields: [b"demo"],
@@ -702,6 +735,7 @@ test "driver delivers notices from rejected action batches without duplication" 
     .accept_subscription(@session.InboundRequest::new(3UL, 42))
     .unwrap()
   assert_eq(driver.dispatch(actions), QueueFull)
+  assert_eq(updates.val, 1)
   assert_eq(driver.take_notices(), [
     PeerSubscriptionAccepted(
       @session.InboundRequest::new(RequestId(3UL), StreamId(42)),
@@ -714,6 +748,69 @@ test "driver delivers notices from rejected action batches without duplication" 
   assert_eq(driver.pending_action_count(), 0)
   assert_eq(driver.dispatch(actions), Accepted)
   assert_eq(driver.take_notices(), [])
+  assert_eq(updates.val, 1)
   assert_eq(transport.sends.length(), 3)
   assert_eq(transport.sends[2].0, 42L)
+}
+
+///|
+test "driver update handler fires for too-large dispatches that drain notices" {
+  let transport = FakeTransport::new()
+  let session = driver_session()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_bytes: 4L,
+  })
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
+  assert_eq(session.receive(PeerClosed(1UL)), Ok([]))
+  assert_eq(driver.dispatch([SendChunk(4L, b"12345")]), TooLarge)
+  assert_eq(updates.val, 1)
+  assert_eq(driver.take_notices(), [SessionEnded(Peer(1UL))])
+  assert_eq(driver.dispatch([SendChunk(4L, b"12345")]), TooLarge)
+  assert_eq(updates.val, 1)
+}
+
+///|
+test "driver update handler fires on failed event and dispatch boundaries" {
+  let transport = FakeTransport::new()
+  let session = driver_session()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
+  driver.receive(StreamOpened(Control, 4L))
+  assert_true(driver.failed())
+  assert_eq(updates.val, 1)
+
+  assert_eq(session.receive(DatagramSendFailed(1UL, Unavailable)), Ok([]))
+  driver.receive(DatagramSendCapabilityChanged(enabled=false, max_length=0))
+  assert_eq(updates.val, 2)
+  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(1UL, Unavailable)])
+
+  assert_eq(session.receive(DatagramSendFailed(2UL, Closed)), Ok([]))
+  assert_eq(driver.dispatch([SendChunk(4L, b"x")]), DriverFailed)
+  assert_eq(updates.val, 3)
+  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(2UL, Closed)])
+
+  assert_eq(session.receive(DatagramSendFailed(3UL, Internal)), Ok([]))
+  driver.pumping = true
+  driver.pump()
+  assert_eq(updates.val, 4)
+  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(3UL, Internal)])
+  driver.pumping = false
+}
+
+///|
+test "driver update handler fires when pump is called re-entrantly" {
+  let transport = FakeTransport::new()
+  let session = driver_session()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
+  assert_eq(session.receive(DatagramSendFailed(4UL, Unavailable)), Ok([]))
+  driver.pumping = true
+  driver.pump()
+  assert_eq(updates.val, 1)
+  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(4UL, Unavailable)])
+  driver.pumping = false
 }

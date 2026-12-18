@@ -46,7 +46,7 @@ pub fn run_late_join(
             fail("late-join FETCH_OK reported end-of-track")
           }
         }
-        PeerFetchRejected(request, error) if request.request_id() == fetch_id =>
+        LocalFetchFailed(id, error) if id == fetch_id =>
           fail("late-join FETCH rejected (code \{error.code})")
         FetchObjectReceived(id, object) if id == fetch_id => {
           guard fetch_accepted else {

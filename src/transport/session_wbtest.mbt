@@ -1,6 +1,7 @@
 ///|
 test "transport errors map to typed session failures" {
   assert_eq(transport_failure_from_error(DatagramSendFailed(-7)), Backend(-7L))
+  assert_eq(transport_failure_from_error(ClientClosed), Closed)
   assert_eq(transport_failure_from_error(SendQueueFull), Unavailable)
   assert_eq(transport_failure_from_error(DatagramSendUnavailable), Unavailable)
   assert_eq(

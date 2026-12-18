@@ -131,6 +131,9 @@ fn ClientSession::receive_track_status_response(
         }
         _ => return Err(UnexpectedMessage)
       }
+      if self.state == Closed {
+        return Ok(actions)
+      }
       if trailing.is_empty() {
         Ok(actions)
       } else {

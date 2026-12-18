@@ -398,7 +398,10 @@ pub fn ClientSession::accept_namespace_subscription_update(
   )
   for ns in inbound.active_namespaces {
     self.emit_notice(
-      PeerNamespaceNoLongerAvailable(RequestId(inbound.request_id), ns),
+      PeerNamespaceNoLongerAvailable(
+        InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+        ns,
+      ),
     )
   }
   inbound.active_namespaces = []
@@ -469,7 +472,10 @@ pub fn ClientSession::reject_namespace_subscription_update(
   ]
   for ns in inbound.active_namespaces {
     self.emit_notice(
-      PeerNamespaceNoLongerAvailable(RequestId(inbound.request_id), ns),
+      PeerNamespaceNoLongerAvailable(
+        InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+        ns,
+      ),
     )
   }
   inbound.active_namespaces = []
@@ -603,7 +609,12 @@ fn ClientSession::send_namespace_available(
     Err(error) => return Err(Encoding(error))
   }
   inbound.active_namespaces.push(ns)
-  self.emit_notice(PeerNamespaceDiscovered(RequestId(request_id), ns))
+  self.emit_notice(
+    PeerNamespaceDiscovered(
+      InboundRequest::new(RequestId(request_id), StreamId(stream)),
+      ns,
+    ),
+  )
   Ok([SendChunk(stream, bytes)])
 }
 
@@ -627,7 +638,10 @@ fn ClientSession::send_namespace_done(
   }
   ignore(inbound.active_namespaces.remove(index))
   self.emit_notice(
-    PeerNamespaceNoLongerAvailable(RequestId(inbound.request_id), ns),
+    PeerNamespaceNoLongerAvailable(
+      InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+      ns,
+    ),
   )
   Ok([SendChunk(stream, bytes)])
 }
@@ -792,6 +806,9 @@ fn ClientSession::receive_namespace_subscription_response(
           self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)
       }
+      if self.state == Closed {
+        return Ok(actions)
+      }
       if trailing.is_empty() {
         Ok(actions)
       } else {
@@ -942,7 +959,10 @@ fn ClientSession::end_inbound_namespace_subscription(
   if effects.notify_end || fin_end {
     for ns in inbound.active_namespaces {
       self.emit_notice(
-        PeerNamespaceNoLongerAvailable(RequestId(inbound.request_id), ns),
+        PeerNamespaceNoLongerAvailable(
+          InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+          ns,
+        ),
       )
     }
     inbound.active_namespaces = []

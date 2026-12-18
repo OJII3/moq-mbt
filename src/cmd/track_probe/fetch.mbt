@@ -95,8 +95,6 @@ pub fn run_fetch(
             "Verified FETCH_OK end location (group \{response.end_location.group}, object \{response.end_location.object}, end-of-track \{response.end_of_track})",
           )
         }
-        PeerFetchRejected(request, error) if request.request_id() == request_id =>
-          fail("FETCH rejected (code \{error.code})")
         LocalFetchFailed(id, error) if id == request_id =>
           fail("FETCH failed (code \{error.code})")
         FetchObjectReceived(id, object) if id == request_id => {

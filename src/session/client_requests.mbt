@@ -450,6 +450,9 @@ fn ClientSession::receive_response(
         (_, GoAway(goaway)) => self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)
       }
+      if self.state == Closed {
+        return Ok(actions)
+      }
       if trailing.is_empty() {
         Ok(actions)
       } else {
@@ -878,7 +881,10 @@ fn ClientSession::end_fetch_request_stream(
   let notice = if fetch.locally_initiated {
     LocalFetchCancelled(RequestId(request_id), code)
   } else {
-    PeerFetchCancelled(RequestId(request_id), code)
+    PeerFetchCancelled(
+      InboundRequest::new(RequestId(request_id), StreamId(stream)),
+      code,
+    )
   }
   self.terminate_fetch(
     fetch,

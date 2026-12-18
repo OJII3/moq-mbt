@@ -21,6 +21,7 @@ fn transport_failure_from_error(
   error : TransportError,
 ) -> @session.TransportFailure {
   match error {
+    ClientClosed => Closed
     SendQueueFull | DatagramSendQueueFull => Unavailable
     SendTooLarge(_, _) | DatagramTooLarge(_, _) => Internal
     DatagramSendUnavailable | DatagramSendAllocationFailed => Unavailable
@@ -36,6 +37,14 @@ impl @driver.SessionTransport for QuicSessionTransport with fn open_stream(
   _purpose,
   on_done,
 ) {
+  // The local stream table is bounded. Exhaustion is a temporary backpressure
+  // condition until peer or local streams close, not a fatal connection error.
+  let has_capacity = self.client.has_stream_capacity() catch {
+    error => return Fatal(transport_failure_from_error(error))
+  }
+  if !has_capacity {
+    return Retry
+  }
   let opened = try {
     match direction {
       Unidirectional => self.client.open_uni()
@@ -44,6 +53,9 @@ impl @driver.SessionTransport for QuicSessionTransport with fn open_stream(
   } catch {
     error => return Fatal(transport_failure_from_error(error))
   }
+  // Native stream opens complete synchronously. The callback runs before
+  // open_stream returns, so the driver releases its in-flight open slot here
+  // rather than counting the open until a later pump.
   on_done(Opened(opened))
   Accepted
 }

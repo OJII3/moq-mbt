@@ -211,10 +211,14 @@ pub(all) enum SessionEvent {
 /// Request lifecycle notices carry an explicit direction prefix: `Local`
 /// notices report outcomes or progress for a request this session started or
 /// sent, while `Peer` notices report requests or updates initiated by the peer.
-/// Peer request notices carry opaque `InboundRequest` / `InboundRequestUpdate`
-/// tokens; pass them back to the matching accept/reject API instead of
-/// reconstructing raw IDs. Data, object, stream, handshake, and control notices
-/// keep their direction-neutral names.
+/// Peer request lifecycle notices carry opaque `InboundRequest` /
+/// `InboundRequestUpdate` tokens; pass them back to the matching accept/reject
+/// API instead of reconstructing raw IDs. `PeerFetchReset` is the exception:
+/// it reports a reset of an outgoing fetch data stream, so its `StreamId` is
+/// the data stream rather than the request stream and its `RequestId`
+/// identifies the owning fetch (including a fill fetch for a peer
+/// SUBSCRIBE). Data, object, stream, handshake, and control notices keep their
+/// direction-neutral names.
 #derive(Debug, Eq)
 pub(all) enum SessionNotice {
   HandshakeComplete(@protocol.Setup)
@@ -243,7 +247,7 @@ pub(all) enum SessionNotice {
   LocalFetchCancelled(RequestId, UInt64)
   LocalFetchReset(RequestId, StreamId, UInt64)
   PeerFetchReset(RequestId, StreamId, UInt64)
-  PeerFetchCancelled(RequestId, UInt64)
+  PeerFetchCancelled(InboundRequest, UInt64)
   PeerSubscriptionUpdateRequested(
     InboundRequestUpdate,
     Array[@protocol.MessageParameter],
@@ -312,9 +316,9 @@ pub(all) enum SessionNotice {
     @protocol.RequestErrorMessage,
   )
   LocalNamespaceDiscovered(RequestId, @protocol.TrackNamespace)
-  PeerNamespaceDiscovered(RequestId, @protocol.TrackNamespace)
+  PeerNamespaceDiscovered(InboundRequest, @protocol.TrackNamespace)
   LocalNamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
-  PeerNamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
+  PeerNamespaceNoLongerAvailable(InboundRequest, @protocol.TrackNamespace)
   LocalNamespaceSubscriptionEnded(RequestId, StreamId)
   PeerNamespaceSubscriptionEnded(InboundRequest)
   PeerNamespaceSubscriptionUpdateRequested(
@@ -703,6 +707,10 @@ pub fn ClientSession::receive(
                 fetch,
                 [AbortSend(stream, code)],
                 Some(
+                  // `stream` is the outgoing fetch data stream. It belongs to
+                  // an inbound peer FETCH or a peer SUBSCRIBE fill fetch, so
+                  // this notice intentionally carries the fetch RequestId and
+                  // data StreamId rather than an InboundRequest token.
                   PeerFetchReset(RequestId(request_id), StreamId(stream), code),
                 ),
                 RemoveFetchData,

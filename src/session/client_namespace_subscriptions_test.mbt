@@ -301,7 +301,7 @@ test "peer namespace subscriptions enumerate app names and reject tuple prefix o
   ])
   assert_eq(publisher.take_notices(), [
     PeerNamespaceSubscriptionAccepted(@session.InboundRequest::new(1UL, 40)),
-    PeerNamespaceDiscovered(1UL, child),
+    PeerNamespaceDiscovered(@session.InboundRequest::new(1UL, 40), child),
   ])
 
   ignore(publisher.receive(InboundStreamStarted(42, Bidirectional)))
@@ -488,7 +488,7 @@ test "peer namespace prefix update is accepted and re-enumerates under new prefi
       @session.InboundRequestUpdate::new(1UL, update_id, 72),
       { parameters: [], properties: b"", },
     ),
-    PeerNamespaceDiscovered(1UL, current),
+    PeerNamespaceDiscovered(@session.InboundRequest::new(1UL, 72), current),
   ])
 }
 
@@ -607,7 +607,12 @@ test "namespace prefix updates reject overlap and rejection leaves other subscri
   assert_true(rejected.contains(StopReceiving(75, 1UL)))
   let notices = publisher.take_notices()
   assert_true(
-    notices.contains(PeerNamespaceNoLongerAvailable(1UL, active_name)),
+    notices.contains(
+      PeerNamespaceNoLongerAvailable(
+        @session.InboundRequest::new(1UL, 75),
+        active_name,
+      ),
+    ),
   )
   assert_true(
     notices.contains(
@@ -940,7 +945,7 @@ test "accepted local namespace publications are enumerated and withdrawn to peer
   )
   assert_eq(publisher.take_notices(), [
     PeerNamespaceSubscriptionAccepted(@session.InboundRequest::new(1UL, 40)),
-    PeerNamespaceDiscovered(1UL, full),
+    PeerNamespaceDiscovered(@session.InboundRequest::new(1UL, 40), full),
   ])
 
   assert_eq(
@@ -957,7 +962,7 @@ test "accepted local namespace publications are enumerated and withdrawn to peer
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerNamespaceNoLongerAvailable(1UL, full),
+    PeerNamespaceNoLongerAvailable(@session.InboundRequest::new(1UL, 40), full),
     LocalNamespaceWithdrawn(publish_id, 30),
   ])
 }

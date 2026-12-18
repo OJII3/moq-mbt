@@ -164,6 +164,9 @@ struct SessionDriver[T] {
   mut failed : Bool
   mut failure_reason : SessionDriverFailureReason?
   mut update_handler : (() -> Unit)?
+  mut observed_version : UInt64
+  mut notified_version : UInt64
+  mut notifying_update : Bool
 }
 
 ///|
@@ -197,6 +200,9 @@ pub fn[T] SessionDriver::new(
     failed: false,
     failure_reason: None,
     update_handler: None,
+    observed_version: 0UL,
+    notified_version: 0UL,
+    notifying_update: false,
   }
 }
 
@@ -247,10 +253,12 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
 ) -> DriverDispatchResult {
   self.drain_session_notices()
   if self.failed {
+    self.notify_update()
     return DriverFailed
   }
   let clock_actions = self.advance_session_clock()
   if self.failed {
+    self.notify_update()
     return DriverFailed
   }
   let (count, bytes) = action_size(actions)
@@ -259,6 +267,7 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
     if clock_actions {
       self.pump()
     }
+    self.notify_update()
     return TooLarge
   }
   let existing = self.pending.map(fn(item) { item.action })
@@ -268,6 +277,7 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
     if clock_actions {
       self.pump()
     }
+    self.notify_update()
     return QueueFull
   }
   self.append_actions(actions)
@@ -383,10 +393,12 @@ pub fn[T : SessionTransport] SessionDriver::tick(
 ) -> Unit {
   self.drain_session_notices()
   if self.failed {
+    self.notify_update()
     return
   }
   if self.pumping {
     self.repump = true
+    self.notify_update()
     return
   }
   self.pump()
@@ -406,7 +418,9 @@ pub fn[T : SessionTransport] SessionDriver::receive(
 pub fn[T] SessionDriver::take_notices(
   self : SessionDriver[T],
 ) -> Array[@session.SessionNotice] {
-  self.drain_session_notices()
+  for notice in self.session.take_notices() {
+    self.notices.push(notice)
+  }
   let notices = self.notices
   self.notices = []
   notices
@@ -444,15 +458,40 @@ pub fn[T] SessionDriver::pending_action_count(self : SessionDriver[T]) -> Int32 
 
 ///|
 fn[T] SessionDriver::drain_session_notices(self : SessionDriver[T]) -> Unit {
-  for notice in self.session.take_notices() {
-    self.notices.push(notice)
+  let drained = self.session.take_notices()
+  if !drained.is_empty() {
+    for notice in drained {
+      self.notices.push(notice)
+    }
+    self.observed_version = self.observed_version + 1UL
   }
 }
 
 ///|
+fn[T] SessionDriver::mark_update(self : SessionDriver[T]) -> Unit {
+  self.observed_version = self.observed_version + 1UL
+}
+
+///|
 fn[T] SessionDriver::notify_update(self : SessionDriver[T]) -> Unit {
-  if self.update_handler is Some(handler) {
-    handler()
+  while true {
+    match self.update_handler {
+      None => {
+        self.notified_version = self.observed_version
+        return
+      }
+      Some(_) => ()
+    }
+    if self.notifying_update || self.notified_version == self.observed_version {
+      return
+    }
+    self.notified_version = self.observed_version
+    self.notifying_update = true
+    match self.update_handler {
+      Some(handler) => handler()
+      None => ()
+    }
+    self.notifying_update = false
   }
 }
 
@@ -463,6 +502,7 @@ fn[T : SessionTransport] SessionDriver::enqueue_event(
 ) -> Unit {
   self.drain_session_notices()
   if self.failed {
+    self.notify_update()
     return
   }
   self.events.push(event)
@@ -479,6 +519,7 @@ pub fn[T : SessionTransport] SessionDriver::pump(
 ) -> Unit {
   self.drain_session_notices()
   if self.failed || self.pumping {
+    self.notify_update()
     return
   }
   self.pumping = true
@@ -768,6 +809,7 @@ fn[T : SessionTransport] SessionDriver::note_open(
     Opened(stream) => {
       self.opened_streams.push((purpose, StreamId(stream)))
       self.events.push(StreamOpened(purpose, stream))
+      self.mark_update()
     }
     OpenFailed(status) => self.events.push(TransportFailed(status))
   }
@@ -873,6 +915,7 @@ fn[T] SessionDriver::abort(self : SessionDriver[T]) -> Unit {
   self.failed = true
   self.pending = []
   self.events = []
+  self.mark_update()
 }
 
 ///|
@@ -894,6 +937,7 @@ fn[T : SessionTransport] SessionDriver::fail(
   self.failed = true
   self.pending = []
   self.events = []
+  self.mark_update()
   match self.session.receive(TransportFailed(status)) {
     Ok(actions) => {
       self.drain_session_notices()

@@ -529,6 +529,9 @@ fn ClientSession::receive_namespace_response(
           self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)
       }
+      if self.state == Closed {
+        return Ok(actions)
+      }
       if trailing.is_empty() {
         Ok(actions)
       } else {

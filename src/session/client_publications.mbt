@@ -259,6 +259,9 @@ fn ClientSession::receive_publication_message(
         GoAway(goaway) => self.receive_request_goaway(stream, goaway)
         _ => return Err(UnexpectedMessage)
       }
+      if self.state == Closed {
+        return Ok(actions)
+      }
       if trailing.is_empty() {
         Ok(actions)
       } else {

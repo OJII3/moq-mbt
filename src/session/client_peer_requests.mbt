@@ -226,12 +226,8 @@ fn ClientSession::receive_peer_request(
               Ok(values) => actions.append(values)
               Err(error) => return Err(error)
             }
-          (Some(InboundSubscription(_)), GoAway(goaway)) => {
+          (Some(InboundSubscription(_)), GoAway(goaway)) =>
             actions.append(self.receive_request_goaway(stream, goaway))
-            if self.state == Closed {
-              return Ok(actions)
-            }
-          }
           (Some(NamespacePublicationResponse(_)), GoAway(goaway))
           | (Some(PeerNamespacePublication(_)), GoAway(goaway))
           | (Some(InboundNamespaceSubscription(_)), GoAway(goaway))
@@ -261,6 +257,9 @@ fn ClientSession::receive_peer_request(
               Err(error) => return Err(error)
             }
           _ => return Err(UnexpectedMessage)
+        }
+        if self.state == Closed {
+          return Ok(actions)
         }
       }
     }

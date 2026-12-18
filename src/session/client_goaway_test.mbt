@@ -436,6 +436,72 @@ test "request GOAWAY timeout zero does not reset and duplicate GOAWAY is a viola
 }
 
 ///|
+test "duplicate request GOAWAY with trailing bytes closes without parsing further" {
+  let subscriber = client_session_ready()
+  let (request_id, _) = subscriber
+    .subscribe_track(client_track(b"video"))
+    .unwrap()
+  ignore(subscriber.receive(StreamOpened(Request(request_id), 20)))
+  ignore(subscriber.take_notices())
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
+  let subscribe_ok = @protocol.encode_subscribe_ok({
+    track_alias: 1UL,
+    parameters: [],
+    properties: b"",
+  }).unwrap()
+  assert_eq(
+    subscriber.receive(StreamData(20, goaway + goaway + subscribe_ok)),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    RequestGoAwayReceived(request_id, 20, b"", 0UL),
+    SessionEnded(Local(3UL, b"")),
+  ])
+  assert_eq(subscriber.state(), Closed)
+}
+
+///|
+test "peer request bytes after session end do not create requests" {
+  let session = client_session_ready()
+  let track = client_track(b"video")
+  assert_eq(session.receive(InboundStreamStarted(40, Bidirectional)), Ok([]))
+  assert_eq(
+    session.receive(
+      StreamData(
+        40,
+        @protocol.encode_track_status({
+          request_id: 1UL,
+          track,
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(session.take_notices(), [
+    PeerTrackStatusRequested(@session.InboundRequest::new(1UL, 40), track, []),
+  ])
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
+  assert_eq(session.receive(StreamData(40, goaway)), Ok([]))
+  assert_eq(session.take_notices(), [
+    RequestGoAwayReceived(RequestId(1UL), 40, b"", 0UL),
+  ])
+  let publish = @protocol.encode_publish({
+    request_id: 3UL,
+    track,
+    track_alias: 1UL,
+    parameters: [],
+    properties: b"",
+  }).unwrap()
+  assert_eq(
+    session.receive(StreamData(40, goaway + publish)),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(session.state(), Closed)
+}
+
+///|
 test "drain waits for a pending local request after a control GOAWAY" {
   let subscriber = client_session_ready()
   let (request_id, _) = subscriber
