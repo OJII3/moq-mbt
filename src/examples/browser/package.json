@@ -6,7 +6,7 @@
     "preview": "vite preview"
   },
   "devDependencies": {
-    "vite": "^8.3.5",
-    "vite-plugin-moonbit": "^0.5.1"
+    "vite": "^8.4.4",
+    "vite-plugin-moonbit": "^0.5.2"
   }
 }
