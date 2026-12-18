@@ -31,17 +31,18 @@ fn subscriber_frame(
 fn subscriber_pending() -> @session.ClientSession raise {
   let subscriber = client_session_ready()
   ignore(subscriber.subscribe_track(subscriber_track()).unwrap())
+  ignore(subscriber.take_notices())
   ignore(subscriber.receive(StreamOpened(Request(0), 30)).unwrap())
+  ignore(subscriber.take_notices())
   subscriber
 }
 
 ///|
 fn subscriber_started() -> @session.ClientSession raise {
   let subscriber = subscriber_pending()
-  assert_eq(
-    subscriber.receive(StreamData(30, b"\x04\x00\x02\x01\x00")),
-    Ok([EmitNotice(SubscribeEstablished(0, 1))]),
-  )
+  assert_eq(subscriber.receive(StreamData(30, b"\x04\x00\x02\x01\x00")), Ok([]))
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0, 1)])
+
   subscriber
 }
 
@@ -58,18 +59,16 @@ fn subscriber_start_stream(
 
 ///|
 fn collect_frames(
-  actions : Array[@session.SessionAction],
+  notices : Array[@session.SessionNotice],
 ) -> Array[@protocol.SubgroupFrame] {
   let frames : Array[@protocol.SubgroupFrame] = []
-  for action in actions {
-    match action {
-      EmitNotice(
-        ObjectReceived(
-          _,
-          { namespace_fields: [b"demo"], name: b"video", },
-          _,
-          received,
-        ),
+  for notice in notices {
+    match notice {
+      ObjectReceived(
+        _,
+        { namespace_fields: [b"demo"], name: b"video", },
+        _,
+        received,
       ) =>
         for frame in received {
           frames.push(frame)
@@ -87,19 +86,15 @@ test "subscriber decodes multiple objects from one stream chunk" {
   let wire = @protocol.encode_subgroup_stream(header, frames).unwrap()
   let subscriber = subscriber_started()
   subscriber_start_stream(subscriber, 9)
-  assert_eq(
-    subscriber.receive(StreamData(9, wire)),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header,
-          frames,
-        ),
-      ),
-    ]),
-  )
+  assert_eq(subscriber.receive(StreamData(9, wire)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header,
+      frames,
+    ),
+  ])
 }
 
 ///|
@@ -118,7 +113,8 @@ test "subscriber handles every split across a header and multiple frames" {
     let second = subscriber
       .receive(StreamData(9, wire[split:].to_owned()))
       .unwrap()
-    assert_eq(collect_frames(first) + collect_frames(second), frames)
+    assert_eq(first + second, [])
+    assert_eq(collect_frames(subscriber.take_notices()), frames)
   }
 }
 
@@ -142,47 +138,46 @@ test "subscriber isolates interleaved subgroup streams" {
   subscriber_start_stream(subscriber, 23)
   assert_eq(
     subscriber.receive(StreamData(21, wire_a[:split_a].to_owned())),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header_a,
-          [subscriber_frame(1, b"a1")],
-        ),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header_a,
+      [subscriber_frame(1, b"a1")],
+    ),
+  ])
+
   assert_eq(
     subscriber.receive(StreamData(23, wire_b[:split_b].to_owned())),
     Ok([]),
   )
   assert_eq(
     subscriber.receive(StreamData(21, wire_a[split_a:].to_owned())),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header_a,
-          [subscriber_frame(3, b"a2")],
-        ),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header_a,
+      [subscriber_frame(3, b"a2")],
+    ),
+  ])
+
   assert_eq(
     subscriber.receive(StreamData(23, wire_b[split_b:].to_owned())),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header_b,
-          [subscriber_frame(7, b"b1")],
-        ),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header_b,
+      [subscriber_frame(7, b"b1")],
+    ),
+  ])
 }
 
 ///|
@@ -219,29 +214,27 @@ test "subscriber distinguishes FIN, reset, and incomplete frames" {
   let header_bytes = @protocol.encode_subgroup_header(header)
   subscriber_start_stream(subscriber, 40)
   assert_eq(subscriber.receive(StreamData(40, header_bytes)), Ok([]))
-  assert_eq(
-    subscriber.receive(InboundStreamFinished(40)),
-    Ok([EmitNotice(GroupFinished(0, 1))]),
-  )
+  assert_eq(subscriber.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(subscriber.take_notices(), [GroupFinished(0, 1)])
+
   assert_eq(subscriber.receive(InboundStreamFinished(40)), Ok([]))
   subscriber_start_stream(subscriber, 41)
   assert_eq(
     subscriber.receive(StreamData(41, header_bytes + b"\x00\x01x")),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header,
-          [subscriber_frame(0, b"x")],
-        ),
-      ),
-    ]),
+    Ok([]),
   )
-  assert_eq(
-    subscriber.receive(StreamReset(41, 1)),
-    Ok([EmitNotice(ObjectStreamReset(0, 41))]),
-  )
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header,
+      [subscriber_frame(0, b"x")],
+    ),
+  ])
+
+  assert_eq(subscriber.receive(StreamReset(41, 1)), Ok([]))
+  assert_eq(subscriber.take_notices(), [ObjectStreamReset(0, 41)])
+
   assert_eq(subscriber.receive(InboundStreamFinished(41)), Ok([]))
   subscriber_start_stream(subscriber, 42)
   assert_eq(
@@ -250,8 +243,10 @@ test "subscriber distinguishes FIN, reset, and incomplete frames" {
   )
   assert_eq(
     subscriber.receive(InboundStreamFinished(42)),
-    Ok([CloseConnection(3, b""), EmitNotice(SessionEnded(Local(3, b"")))]),
+    Ok([CloseConnection(3, b"")]),
   )
+  assert_eq(subscriber.take_notices(), [SessionEnded(Local(3, b""))])
+
   let malformed_subscriber = subscriber_started()
   subscriber_start_stream(malformed_subscriber, 43)
   assert_eq(
@@ -276,19 +271,16 @@ test "EndOfGroup object status does not imply header End of Group" {
   }
   subscriber_start_stream(subscriber, 44)
   let wire = @protocol.encode_subgroup_stream(header, [frame]).unwrap()
-  assert_eq(
-    subscriber.receive(StreamData(44, wire)),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header,
-          [frame],
-        ),
-      ),
-    ]),
-  )
+  assert_eq(subscriber.receive(StreamData(44, wire)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header,
+      [frame],
+    ),
+  ])
+
   assert_eq(subscriber.receive(InboundStreamFinished(44)), Ok([]))
 }
 
@@ -307,8 +299,10 @@ test "subscriber accepts concatenated SUBSCRIBE_OK and PUBLISH_DONE while object
         b"\x04\x00\x02\x01\x00" + @protocol.encode_publish_done(done).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscribeEstablished(0, 1)), SendFin(30, b"")]),
+    Ok([SendFin(30, b"")]),
   )
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0, 1)])
+
   let header = subscriber_header(1, true)
   let frames = [subscriber_frame(0, b"last")]
   subscriber_start_stream(subscriber, 44)
@@ -316,21 +310,22 @@ test "subscriber accepts concatenated SUBSCRIBE_OK and PUBLISH_DONE while object
     subscriber.receive(
       StreamData(44, @protocol.encode_subgroup_stream(header, frames).unwrap()),
     ),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header,
-          frames,
-        ),
-      ),
-    ]),
+    Ok([]),
   )
-  assert_eq(
-    subscriber.receive(InboundStreamFinished(44)),
-    Ok([EmitNotice(GroupFinished(0, 1)), EmitNotice(PublishDone(0, done))]),
-  )
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header,
+      frames,
+    ),
+  ])
+
+  assert_eq(subscriber.receive(InboundStreamFinished(44)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    GroupFinished(0, 1),
+    PublishDone(0, done),
+  ])
 }
 
 ///|
@@ -357,6 +352,7 @@ test "subscriber resets incomplete subgroup headers without counting an unbound 
     )
     .unwrap(),
   )
+  ignore(subscriber.take_notices())
   let done = @protocol.PublishDoneMessage::{
     code: 3,
     stream_count: 1,
@@ -368,10 +364,8 @@ test "subscriber resets incomplete subgroup headers without counting an unbound 
     ),
     Ok([SendFin(30, b"")]),
   )
-  assert_eq(
-    subscriber.receive(InboundStreamFinished(41)),
-    Ok([EmitNotice(PublishDone(0, done))]),
-  )
+  assert_eq(subscriber.receive(InboundStreamFinished(41)), Ok([]))
+  assert_eq(subscriber.take_notices(), [PublishDone(0, done)])
 }
 
 ///|
@@ -399,8 +393,9 @@ test "subscriber can reset an incomplete object stream after FIN validation fail
     subscriber.receive(
       StreamData(30, @protocol.encode_publish_done(done).unwrap()),
     ),
-    Ok([SendFin(30, b""), EmitNotice(PublishDone(0, done))]),
+    Ok([SendFin(30, b"")]),
   )
+  assert_eq(subscriber.take_notices(), [PublishDone(0, done)])
 }
 
 ///|
@@ -413,20 +408,22 @@ test "dropped object stream releases drain state without ending the session" {
     subscriber.receive(
       StreamData(40, @protocol.encode_subgroup_stream(header, [frame]).unwrap()),
     ),
-    Ok([
-      EmitNotice(
-        ObjectReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          header,
-          [frame],
-        ),
-      ),
-    ]),
+    Ok([]),
   )
-  let actions = subscriber.receive(StreamDropped(40, EventQueueBytes)).unwrap()
+  assert_eq(subscriber.take_notices(), [
+    ObjectReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      header,
+      [frame],
+    ),
+  ])
+
+  ignore(subscriber.receive(StreamDropped(40, EventQueueBytes)).unwrap())
   assert_true(
-    actions.contains(EmitNotice(StreamDropped(StreamId(40), EventQueueBytes))),
+    subscriber
+    .take_notices()
+    .contains(StreamDropped(StreamId(40), EventQueueBytes)),
   )
   assert_eq(subscriber.state(), Active)
   let done = @protocol.PublishDoneMessage::{
@@ -438,6 +435,7 @@ test "dropped object stream releases drain state without ending the session" {
     subscriber.receive(
       StreamData(30, @protocol.encode_publish_done(done).unwrap()),
     ),
-    Ok([SendFin(30, b""), EmitNotice(PublishDone(0, done))]),
+    Ok([SendFin(30, b"")]),
   )
+  assert_eq(subscriber.take_notices(), [PublishDone(0, done)])
 }

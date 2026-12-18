@@ -14,15 +14,13 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     subscriber.receive(
       StreamData(11, client_goaway_control(2UL, 100UL, b"moqt://next")),
     ),
-    Ok([
-      EmitNotice(
-        ControlMessageReceived(
-          GoAway({ uri: b"moqt://next", timeout_ms: 100UL, }),
-        ),
-      ),
-      EmitNotice(ControlGoAwayReceived(b"moqt://next", 100UL)),
-    ]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    ControlMessageReceived(GoAway({ uri: b"moqt://next", timeout_ms: 100UL, })),
+    ControlGoAwayReceived(b"moqt://next", 100UL),
+  ])
+
   assert_eq(subscriber.state(), Draining)
 
   let datagram = update_datagram(1, 7, b"in-flight")
@@ -30,16 +28,16 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     subscriber.receive(
       DatagramReceived(@protocol.encode_object_datagram(datagram).unwrap()),
     ),
-    Ok([
-      EmitNotice(
-        ObjectDatagramReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          datagram,
-        ),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    ObjectDatagramReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      datagram,
+    ),
+  ])
+
   assert_eq(
     subscriber.receive(
       StreamData(
@@ -47,8 +45,12 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
         @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
       ),
     ),
-    Ok([EmitNotice(SubscriptionUpdateAccepted(0, 2, update_ok()))]),
+    Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscriptionUpdateAccepted(0, 2, update_ok()),
+  ])
+
   assert_eq(
     subscriber.receive(
       DatagramReceived(@protocol.encode_object_datagram(datagram).unwrap()),
@@ -62,17 +64,15 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
   )
   assert_eq(
     subscriber.cancel_request(0UL),
-    Ok([
-      AbortSend(30, 1UL),
-      StopReceiving(30, 1UL),
-      EmitNotice(
-        SubscriptionEnded(0, 30, {
-          namespace_fields: [b"demo"],
-          name: b"video",
-        }),
-      ),
-    ]),
+    Ok([AbortSend(30, 1UL), StopReceiving(30, 1UL)]),
   )
+  assert_eq(subscriber.take_notices(), [
+    LocalSubscriptionEnded(0, 30, {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
+  ])
+
   assert_eq(
     subscriber.receive(
       DatagramReceived(@protocol.encode_object_datagram(datagram).unwrap()),
@@ -107,13 +107,12 @@ test "Datagram send completion is separate from peer Object delivery" {
     Ok(
       (
         0UL,
-        [
-          SendDatagram(0UL, @protocol.encode_object_datagram(object).unwrap()),
-          EmitNotice(DatagramQueued(0UL)),
-        ],
+        [SendDatagram(0UL, @protocol.encode_object_datagram(object).unwrap())],
       ),
     ),
   )
+  assert_eq(publisher.take_notices(), [DatagramQueued(0UL)])
+
   assert_eq(publisher.receive(DatagramSendComplete(0UL)), Ok([]))
 
   let peer = subscriber_started()
@@ -121,14 +120,13 @@ test "Datagram send completion is separate from peer Object delivery" {
     peer.receive(
       DatagramReceived(@protocol.encode_object_datagram(object).unwrap()),
     ),
-    Ok([
-      EmitNotice(
-        ObjectDatagramReceived(
-          0,
-          { namespace_fields: [b"demo"], name: b"video", },
-          object,
-        ),
-      ),
-    ]),
+    Ok([]),
   )
+  assert_eq(peer.take_notices(), [
+    ObjectDatagramReceived(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      object,
+    ),
+  ])
 }

@@ -29,9 +29,8 @@ extern "C" fn ffi_wait_for_start() -> Int32 = "getchar"
 
 ///|
 fn start_probe_group(
-  client : @transport.Client,
   session : @session.ClientSession,
-  driver : SessionActionDriver,
+  driver : @transport.QuicSessionDriver,
   state : PublisherProbeState,
   group_index : Int32,
 ) -> Array[@session.SessionNotice] raise {
@@ -55,12 +54,7 @@ fn start_probe_group(
     }
     Err(error) => fail("could not open group \{group_id}: \{error.to_repr()}")
   }
-  let (more, opened) = drive_session_result(
-    client,
-    session,
-    Ok(open_actions),
-    driver,
-  )
+  let (more, opened) = drive_session_result(Ok(open_actions), driver)
   for notice in more {
     notices.push(notice)
   }
@@ -82,8 +76,6 @@ fn start_probe_group(
         payload: probe_payload(group_id, object_index.to_uint64()),
       }
       let (object_notices, _) = drive_session_result(
-        client,
-        session,
         writer.send_frame(frame),
         driver,
       )
@@ -108,12 +100,7 @@ fn start_probe_group(
             "could not begin group \{group_id} object \{object_id}: \{error.to_repr()}",
           )
       }
-      let (header_notices, _) = drive_session_result(
-        client,
-        session,
-        Ok(header_actions),
-        driver,
-      )
+      let (header_notices, _) = drive_session_result(Ok(header_actions), driver)
       for notice in header_notices {
         notices.push(notice)
       }
@@ -126,8 +113,6 @@ fn start_probe_group(
           payload.length()
         }
         let (write_notices, _) = drive_session_result(
-          client,
-          session,
           object.write(payload[offset:end].to_owned()),
           driver,
         )
@@ -137,8 +122,6 @@ fn start_probe_group(
         offset = end
       }
       let (object_finish_notices, _) = drive_session_result(
-        client,
-        session,
         object.finish(),
         driver,
       )
@@ -147,12 +130,7 @@ fn start_probe_group(
       }
     }
   }
-  let (finish_notices, _) = drive_session_result(
-    client,
-    session,
-    writer.finish(),
-    driver,
-  )
+  let (finish_notices, _) = drive_session_result(writer.finish(), driver)
   for notice in finish_notices {
     notices.push(notice)
   }
@@ -216,15 +194,15 @@ fn update_enables_forwarding(
 
 ///|
 fn serve_publisher_fetch(
-  client : @transport.Client,
   session : @session.ClientSession,
-  driver : SessionActionDriver,
+  driver : @transport.QuicSessionDriver,
   state : PublisherProbeState,
-  request_id : @session.RequestId,
+  request : @session.InboundRequest,
   track : @protocol.TrackName,
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
 ) -> Unit raise {
+  let request_id = request.request_id()
   guard track == state.track else {
     fail("relay FETCH requested an unexpected track")
   }
@@ -257,9 +235,7 @@ fn serve_publisher_fetch(
   }
   ignore(
     drive_session_result(
-      client,
-      session,
-      session.accept_fetch(request_id, {
+      session.accept_fetch(request, {
         end_of_track: 0,
         end_location: response_end,
         parameters: [],
@@ -280,8 +256,6 @@ fn serve_publisher_fetch(
     while object < end_object {
       ignore(
         drive_session_result(
-          client,
-          session,
           session.send_fetch_object(request_id, {
             group_id: group,
             subgroup_id: Some(0UL),
@@ -298,14 +272,7 @@ fn serve_publisher_fetch(
     }
     group = group + 1UL
   }
-  ignore(
-    drive_session_result(
-      client,
-      session,
-      session.finish_fetch(request_id),
-      driver,
-    ),
-  )
+  ignore(drive_session_result(session.finish_fetch(request_id), driver))
   state.fetch_served = true
   if state.fetch_after_groups > 0 {
     state.publish_after = @env.now() + 10000UL
@@ -315,21 +282,23 @@ fn serve_publisher_fetch(
 
 ///|
 fn handle_publisher_notices(
-  client : @transport.Client,
   session : @session.ClientSession,
   notices : Array[@session.SessionNotice],
-  driver : SessionActionDriver,
+  driver : @transport.QuicSessionDriver,
   state : PublisherProbeState,
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      PublishAccepted(_, _, _) => {
+      LocalPublishAccepted(_, _, _) => {
         eprintln("PUBLISH request accepted")
         state.publish_accepted = true
         state.publish_after = @env.now() + 1000UL
       }
-      PublishRejected(_, error) => fail("PUBLISH rejected (\{error.code})")
-      SubscriptionUpdateRequested(request_id, update_id, stream, _, parameters) => {
+      LocalPublishRejected(_, error) => fail("PUBLISH rejected (\{error.code})")
+      PeerSubscriptionUpdateRequested(update, parameters, _) => {
+        let request_id = update.request_id()
+        let update_id = update.update_id()
+        let stream = update.stream()
         eprintln(
           "PUBLISH update requested (request \{request_id}, update \{update_id}, stream \{stream})",
         )
@@ -349,24 +318,22 @@ fn handle_publisher_notices(
           properties: [],
         }
         let (update_notices, _) = drive_session_result(
-          client,
-          session,
-          session.accept_subscription_update(stream, update_id, response),
+          session.accept_subscription_update(update, response),
           driver,
         )
         for update_notice in update_notices {
           match update_notice {
-            SubscriptionUpdateApplied(_, applied_id, _, _) =>
+            PeerSubscriptionUpdateAccepted(accepted_update, _) =>
               eprintln(
-                "PUBLISH subscription update accepted (request \{applied_id})",
+                "PUBLISH subscription update accepted (request \{accepted_update.update_id()})",
               )
             _ => ()
           }
         }
       }
-      FetchRequested(request_id, _, track, start, end, _) =>
+      PeerFetchRequested(request, track, start, end, _) =>
         serve_publisher_fetch(
-          client, session, driver, state, request_id, track, start, end,
+          session, driver, state, request, track, start, end,
         )
       ControlGoAwayReceived(uri, timeout_ms) =>
         eprintln(
@@ -423,13 +390,11 @@ fn run_publisher(
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, session) = setup_client(host, port, path, insecure)
+  let (client, driver) = setup_client(host, port, path, insecure)
   defer client.close()
-  let driver = SessionActionDriver::new()
+  let session = driver.session()
   let (request_id, actions) = session.publish_track(track, 1).unwrap()
-  let (notices, opened) = drive_session_actions(
-    client, session, actions, driver,
-  )
+  let (notices, opened) = drive_session_actions(actions, driver)
   eprintln("PUBLISH request sent")
   let mut request_stream : Int64? = None
   for (purpose, stream) in opened {
@@ -463,46 +428,27 @@ fn run_publisher(
     next_group_index: 0,
     publish_done_sent: false,
   }
-  handle_publisher_notices(client, session, notices, driver, state)
+  handle_publisher_notices(session, notices, driver, state)
   let mut waiting_for_start = false
   let deadline = @env.now() + 60000
   while @env.now() < deadline {
-    match client.next_event(100) {
-      Connected => ()
-      StreamStarted(stream, direction) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(
-            session,
-            InboundStreamStarted(stream, client_stream_direction(direction)),
-          ),
-          driver,
-        )
-        handle_publisher_notices(client, session, notices, driver, state)
+    let event = client.next_event(100)
+    match event {
+      DatagramSendStateChanged(id, send_state) => {
+        println("Datagram send \{id} state: \{send_state.to_repr()}")
+        if send_state.is_final() && state.datagrams {
+          state.datagram_send_final_count = state.datagram_send_final_count +
+            1UL
+        }
       }
-      Data(stream, bytes) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(session, StreamData(stream, bytes)),
-          driver,
-        )
-        handle_publisher_notices(client, session, notices, driver, state)
-      }
-      Datagram(bytes) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(session, DatagramReceived(bytes)),
-          driver,
-        )
-        handle_publisher_notices(client, session, notices, driver, state)
-      }
+      QueueOverflow => fail("transport event buffer overflow")
+      _ => ()
+    }
+    driver.handle_transport_event(event)
+    let (notices, _) = take_driver_events(driver)
+    handle_publisher_notices(session, notices, driver, state)
+    match event {
       SendComplete(stream, canceled) => {
-        driver.complete_send(stream, canceled)
-        let (notices, _) = take_driver_events(driver)
-        handle_publisher_notices(client, session, notices, driver, state)
         if canceled {
           fail("publisher send was canceled")
         }
@@ -527,103 +473,7 @@ fn run_publisher(
           return
         }
       }
-      StreamDataCommitted(stream) => {
-        driver.committed(stream)
-        let (notices, _) = take_driver_events(driver)
-        handle_publisher_notices(client, session, notices, driver, state)
-      }
-      StreamFinished(stream) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(session, InboundStreamFinished(stream)),
-          driver,
-        )
-        handle_publisher_notices(client, session, notices, driver, state)
-      }
-      StreamClosed(_) => ()
-      StreamReset(stream, code) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(
-            session,
-            StreamReset(stream, code.reinterpret_as_uint64()),
-          ),
-          driver,
-        )
-        handle_publisher_notices(client, session, notices, driver, state)
-      }
-      SendStopped(stream, code) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(
-            session,
-            SendStopped(stream, code.reinterpret_as_uint64()),
-          ),
-          driver,
-        )
-        handle_publisher_notices(client, session, notices, driver, state)
-      }
-      DatagramStateChanged(capability) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(
-            session,
-            DatagramSendCapabilityChanged(
-              enabled=capability.enabled,
-              max_length=capability.max_length,
-            ),
-          ),
-          driver,
-        )
-        handle_publisher_notices(client, session, notices, driver, state)
-      }
-      DatagramSendStateChanged(id, send_state) => {
-        println("Datagram send \{id} state: \{send_state.to_repr()}")
-        if send_state.is_final() {
-          if state.datagrams {
-            state.datagram_send_final_count = state.datagram_send_final_count +
-              1UL
-          }
-          driver.complete_datagram()
-          let (notices, _) = take_driver_events(driver)
-          handle_publisher_notices(client, session, notices, driver, state)
-        }
-      }
-      Closed(code) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(
-            session,
-            PeerClosed(code.reinterpret_as_uint64()),
-          ),
-          driver,
-        )
-        handle_publisher_notices(client, session, notices, driver, state)
-      }
-      TransportClosed(status) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(session, TransportFailed(status.to_int64())),
-          driver,
-        )
-        handle_publisher_notices(client, session, notices, driver, state)
-      }
-      QueueOverflow => fail("transport event buffer overflow")
-      Timeout => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_clock(session),
-          driver,
-        )
-        handle_publisher_notices(client, session, notices, driver, state)
-      }
+      _ => ()
     }
     if state.publish_accepted && wait_for_start && !waiting_for_start {
       waiting_for_start = true
@@ -647,8 +497,8 @@ fn run_publisher(
           Ok((_, actions)) => Ok(actions)
           Err(error) => Err(error)
         }
-        let (notices, _) = drive_session_result(client, session, result, driver)
-        handle_publisher_notices(client, session, notices, driver, state)
+        let (notices, _) = drive_session_result(result, driver)
+        handle_publisher_notices(session, notices, driver, state)
         state.datagram_send_count = state.datagram_send_count + 1UL
       }
       println("Sent four Object Datagrams (best effort)")
@@ -676,13 +526,12 @@ fn run_publisher(
       !fetch_gate &&
       client.has_stream_capacity() {
       let notices = start_probe_group(
-        client,
         session,
         driver,
         state,
         state.next_group_index,
       )
-      handle_publisher_notices(client, session, notices, driver, state)
+      handle_publisher_notices(session, notices, driver, state)
     } else if state.publish_accepted &&
       state.peer_ready &&
       @env.now() >= state.publish_after &&
@@ -700,12 +549,10 @@ fn run_publisher(
       state.publish_done_sent = true
       state.done_stream = Some(state.publish_stream)
       let (notices, _) = drive_session_result(
-        client,
-        session,
         session.publish_done(state.publish_stream, 2, b""),
         driver,
       )
-      handle_publisher_notices(client, session, notices, driver, state)
+      handle_publisher_notices(session, notices, driver, state)
     }
   }
   fail("timed out waiting for a subscriber (PUBLISH request \{request_id})")

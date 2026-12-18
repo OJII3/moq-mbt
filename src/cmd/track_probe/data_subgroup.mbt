@@ -84,9 +84,9 @@ fn DataSubgroupObservation::observe_notices(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      SubscribeEstablished(id, _) if id.to_uint64() == subscription =>
+      LocalSubscribeEstablished(id, _) if id.to_uint64() == subscription =>
         self.established = true
-      SubscribeRejected(_, error) =>
+      LocalSubscribeRejected(_, error) =>
         fail("SUBSCRIBE rejected: \{error.to_repr()}")
       ObjectReceived(_, _, header, frames) => self.observe(header, frames)
       PublishDone(_, done) => self.done = Some(done)
@@ -148,12 +148,10 @@ fn DataSubgroupObservation::observe(
 /// Accept the upstream SUBSCRIBE so the relay can establish the downstream one.
 fn interop_accept_data_subscription(
   peer : LifecyclePeer,
-  subscription_stream : @session.StreamId,
+  request : @session.InboundRequest,
 ) -> Unit raise {
   let (notices, _) = drive_session_result(
-    peer.client,
-    peer.session,
-    peer.session.accept_subscription(subscription_stream),
+    peer.session.accept_subscription(request),
     peer.driver,
   )
   for notice in notices {
@@ -179,29 +177,17 @@ fn interop_publish_data_subgroup(
       Ok(value) => value
       Err(error) => fail("could not open a subgroup stream: \{error.to_repr()}")
     }
-    let (notices, _) = drive_session_actions(
-      peer.client,
-      peer.session,
-      actions,
-      peer.driver,
-    )
+    let (notices, _) = drive_session_actions(actions, peer.driver)
     finished += interop_finished_streams(notices)
     for object_id in 0..<5 {
       let length = if object_id == 0 { 64 } else { 32 }
       let (_, _) = drive_session_result(
-        peer.client,
-        peer.session,
         writer.send(interop_data_payload(length)),
         peer.driver,
       )
       interop_pace(2UL)
     }
-    let (notices, _) = drive_session_result(
-      peer.client,
-      peer.session,
-      writer.finish(),
-      peer.driver,
-    )
+    let (notices, _) = drive_session_result(writer.finish(), peer.driver)
     finished += interop_finished_streams(notices)
   }
   let deadline = @env.now() + 2000UL
@@ -213,8 +199,6 @@ fn interop_publish_data_subgroup(
     fail("timed out waiting for the subgroup streams to finish")
   }
   let (notices, _) = drive_session_result(
-    peer.client,
-    peer.session,
     peer.session.publish_done(subscription_stream, 2UL, b""),
     peer.driver,
   )
@@ -256,12 +240,7 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
     Err(error) => fail("could not publish the namespace: \{error.to_repr()}")
   }
   let publication = publication.to_uint64()
-  let (notices, _) = drive_session_actions(
-    publisher.client,
-    publisher.session,
-    actions,
-    publisher.driver,
-  )
+  let (notices, _) = drive_session_actions(actions, publisher.driver)
   interop_wait_namespace_accepted(publisher, publication, notices, 5000UL)
 
   let subscriber = context.connect("subscriber")
@@ -274,12 +253,7 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
     Err(error) => fail("could not subscribe: \{error.to_repr()}")
   }
   let subscription = subscription.to_uint64()
-  let (notices, _) = drive_session_actions(
-    subscriber.client,
-    subscriber.session,
-    actions,
-    subscriber.driver,
-  )
+  let (notices, _) = drive_session_actions(actions, subscriber.driver)
   let observation = DataSubgroupObservation::new()
   observation.observe_notices(notices, subscription)
 
@@ -289,14 +263,14 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
     if subscription_stream is None {
       for notice in lifecycle_poll(publisher, 10) {
         match notice {
-          SubscriptionRequested(_, stream, subscribed_track) => {
+          PeerSubscriptionRequested(request, subscribed_track) => {
             guard subscribed_track == track else {
               fail(
                 "upstream SUBSCRIBE used \{subscribed_track.to_display_string()}; expected the 19-field namespace",
               )
             }
-            interop_accept_data_subscription(publisher, stream)
-            subscription_stream = Some(stream)
+            interop_accept_data_subscription(publisher, request)
+            subscription_stream = Some(request.stream())
           }
           SessionEnded(end) =>
             fail("relay ended the publisher session: \{end.to_repr()}")

@@ -14,14 +14,10 @@ pub fn run_late_join(
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, session) = setup_client(host, port, path, insecure)
+  let (client, driver) = setup_client(host, port, path, insecure)
   defer client.close()
-  let peer = LifecyclePeer::{
-    client,
-    session,
-    driver: SessionActionDriver::new(),
-    closed_streams: {},
-  }
+  let session = driver.session()
+  let peer = LifecyclePeer::{ client, session, driver, closed_streams: {}, }
   let (fetch_id, fetch_actions) = session
     .fetch_track(
       track,
@@ -30,7 +26,7 @@ pub fn run_late_join(
       [],
     )
     .unwrap()
-  ignore(drive_session_actions(client, session, fetch_actions, peer.driver))
+  ignore(drive_session_actions(fetch_actions, peer.driver))
   println("Late-join FETCH request sent")
 
   let mut fetch_accepted = false
@@ -40,8 +36,8 @@ pub fn run_late_join(
   while !fetch_finished && @env.now() < fetch_deadline {
     for notice in lifecycle_poll(peer, 100) {
       match notice {
-        FetchAccepted(id, _) if id == fetch_id => fetch_accepted = true
-        FetchResponseAccepted(id, _, response) if id == fetch_id => {
+        LocalFetchAccepted(id, _) if id == fetch_id => fetch_accepted = true
+        LocalFetchResponseAccepted(id, _, response) if id == fetch_id => {
           guard response.end_location.group == 0UL &&
             response.end_location.object == 1UL else {
             fail("late-join FETCH_OK returned an unexpected end location")
@@ -50,7 +46,7 @@ pub fn run_late_join(
             fail("late-join FETCH_OK reported end-of-track")
           }
         }
-        FetchRejected(id, _, error) if id == fetch_id =>
+        LocalFetchFailed(id, error) if id == fetch_id =>
           fail("late-join FETCH rejected (code \{error.code})")
         FetchObjectReceived(id, object) if id == fetch_id => {
           guard fetch_accepted else {
@@ -64,7 +60,7 @@ pub fn run_late_join(
           }
           fetch_objects = fetch_objects + 1UL
         }
-        FetchFinished(id) if id == fetch_id => fetch_finished = true
+        LocalFetchFinished(id) if id == fetch_id => fetch_finished = true
         SessionEnded(end) => fail("session ended: \{end.to_repr()}")
         _ => ()
       }
@@ -78,12 +74,7 @@ pub fn run_late_join(
   let (subscribe_id, subscribe_actions) = session
     .subscribe_track(track)
     .unwrap()
-  let (notices, _) = drive_session_actions(
-    client,
-    session,
-    subscribe_actions,
-    peer.driver,
-  )
+  let (notices, _) = drive_session_actions(subscribe_actions, peer.driver)
   let mut subscribed = false
   let mut live_alias : UInt64? = None
   let mut live_objects = 0UL
@@ -91,11 +82,11 @@ pub fn run_late_join(
   let mut done = false
   for notice in notices {
     match notice {
-      SubscribeEstablished(id, track_alias_value) if id == subscribe_id => {
+      LocalSubscribeEstablished(id, track_alias_value) if id == subscribe_id => {
         subscribed = true
         live_alias = Some(track_alias_value.to_uint64())
       }
-      SubscribeRejected(_, error) =>
+      LocalSubscribeRejected(_, error) =>
         fail("late-join SUBSCRIBE rejected (code \{error.code})")
       SessionEnded(end) => fail("session ended: \{end.to_repr()}")
       _ => ()
@@ -105,11 +96,11 @@ pub fn run_late_join(
   while !done && @env.now() < live_deadline {
     for notice in lifecycle_poll(peer, 100) {
       match notice {
-        SubscribeEstablished(id, track_alias_value) if id == subscribe_id => {
+        LocalSubscribeEstablished(id, track_alias_value) if id == subscribe_id => {
           subscribed = true
           live_alias = Some(track_alias_value.to_uint64())
         }
-        SubscribeRejected(_, error) =>
+        LocalSubscribeRejected(_, error) =>
           fail("late-join SUBSCRIBE rejected (code \{error.code})")
         ObjectReceived(id, _, header, frames) if id == subscribe_id => {
           guard subscribed && live_alias == Some(header.track_alias) else {

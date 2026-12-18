@@ -147,10 +147,8 @@ fn ClientSession::object_stream_committed(
     Some(outgoing) if outgoing.finishing => {
       let subscription_stream = outgoing.subscription_stream
       self.close_outgoing_object_stream(stream)
-      Ok(
-        [EmitNotice(ObjectStreamSendFinished(StreamId(stream)))] +
-        self.finish_failed_subscription(subscription_stream),
-      )
+      self.emit_notice(ObjectStreamSendFinished(StreamId(stream)))
+      Ok(self.finish_failed_subscription(subscription_stream))
     }
     _ => Ok([])
   }
@@ -174,7 +172,8 @@ fn ClientSession::ensure_delivery_clock(
   self : ClientSession,
   subscription_stream : Int64,
 ) -> Result[Unit, ClientSessionError] {
-  if !self.clock_initialized &&
+  if self.clock_source is None &&
+    !self.clock_initialized &&
     (
       self.delivery_timeout(subscription_stream, 0x02UL) != 0UL ||
       self.delivery_timeout(subscription_stream, 0x06UL) != 0UL

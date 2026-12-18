@@ -2,6 +2,8 @@
 package "OJII3/moq-mbt/transport"
 
 import {
+  "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/session",
   "moonbitlang/core/debug",
 }
 
@@ -11,6 +13,7 @@ import {
 #derive(@debug.Debug)
 pub(all) suberror TransportError {
   TransportError(String)
+  ClientClosed
   SendQueueFull
   SendTooLarge(Int32, Int32)
   DatagramSendUnavailable
@@ -80,6 +83,28 @@ pub(all) enum Event {
   Timeout
 }
 pub fn Event::to_repr(Self) -> @debug.Repr
+
+type QuicSessionDriver
+pub fn QuicSessionDriver::committed(Self, Int64) -> Unit
+pub fn QuicSessionDriver::complete_datagram(Self, Int64, DatagramSendState) -> Unit
+pub fn QuicSessionDriver::complete_send(Self, Int64, Bool) -> Unit
+pub fn QuicSessionDriver::dispatch(Self, Array[@session.SessionAction]) -> @driver.DriverDispatchResult
+pub fn QuicSessionDriver::failed(Self) -> Bool
+pub fn QuicSessionDriver::failure(Self) -> @driver.SessionDriverFailureReason?
+pub fn QuicSessionDriver::handle_transport_event(Self, Event) -> Unit
+pub fn QuicSessionDriver::has_pending_sends(Self, Int64) -> Bool
+pub fn QuicSessionDriver::new(Client, @session.ClientSession, clock? : () -> UInt64) -> Self
+pub fn QuicSessionDriver::pump(Self) -> Unit
+pub fn QuicSessionDriver::receive(Self, @session.SessionEvent) -> Unit
+pub fn QuicSessionDriver::session(Self) -> @session.ClientSession
+pub fn QuicSessionDriver::take_notices(Self) -> Array[@session.SessionNotice]
+pub fn QuicSessionDriver::take_opened_streams(Self) -> Array[(@session.ClientStreamPurpose, @session.StreamId)]
+pub fn QuicSessionDriver::tick(Self) -> Unit
+
+type QuicSessionTransport
+pub fn QuicSessionTransport::complete_datagram(Self, Int64, DatagramSendState) -> Unit
+pub fn QuicSessionTransport::complete_send(Self, Int64, Bool) -> Unit
+pub fn QuicSessionTransport::new(Client) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum StreamDirection {

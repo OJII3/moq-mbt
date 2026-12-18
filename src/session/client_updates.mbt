@@ -64,22 +64,33 @@ fn ClientSession::receive_peer_subscription_update(
   if self.peer_request_ids.get(message.request_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
-  let request_id = match self.inbound_subscriptions.get(stream) {
-    Some(inbound) if inbound.state == Active => inbound.request_id
-    Some(_) => return Err(SubscriptionNotAccepted)
-    None =>
-      match self.request_streams.get(stream) {
-        Some(request_id) => {
-          let request = self.requests.get(request_id).unwrap()
-          if request.kind != Publishing ||
-            !request.is_accepted() ||
-            request.is_terminal() {
-            return Err(SubscriptionNotAccepted)
-          }
-          request_id
-        }
-        None => return Err(UnknownStream)
+  let request_id = match self.request_stream_routes.get(stream) {
+    Some(InboundSubscription(_)) => {
+      let inbound = self.inbound_subscriptions.get(stream).unwrap()
+      if !inbound.state.is_accepted() {
+        return Err(SubscriptionNotAccepted)
       }
+      inbound.request_id
+    }
+    Some(TrackResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      if request.kind != Publishing ||
+        !request.is_accepted() ||
+        request.is_terminal() {
+        return Err(SubscriptionNotAccepted)
+      }
+      request_id
+    }
+    Some(PublicationResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      if request.kind != Publishing ||
+        !request.is_accepted() ||
+        request.is_terminal() {
+        return Err(SubscriptionNotAccepted)
+      }
+      request_id
+    }
+    _ => return Err(UnknownStream)
   }
   guard self.published_subscriptions.get(stream) is Some(subscription) else {
     return Err(SubscriptionNotAccepted)
@@ -101,9 +112,10 @@ fn ClientSession::receive_peer_subscription_update(
     })
     rejected_updates.push(message.request_id)
     subscription.pending_updates = []
-    match self.inbound_subscriptions.get(stream) {
-      Some(inbound) => inbound.state = Ended
-      None =>
+    match self.request_stream_routes.get(stream) {
+      Some(InboundSubscription(_)) =>
+        self.inbound_subscriptions.get(stream).unwrap().state = Terminal
+      _ =>
         if self.requests.get(request_id) is Some(request) {
           request.mark_terminal()
         }
@@ -116,13 +128,14 @@ fn ClientSession::receive_peer_subscription_update(
     let actions : Array[SessionAction] = []
     for update_id in rejected_updates {
       actions.push(SendChunk(stream, bytes))
-      actions.push(
-        EmitNotice(
-          SubscriptionUpdateRejected(
+      self.emit_notice(
+        PeerSubscriptionUpdateRejected(
+          InboundRequestUpdate::new(
             RequestId(request_id),
             RequestId(update_id),
-            error,
+            StreamId(stream),
           ),
+          error,
         ),
       )
     }
@@ -151,23 +164,27 @@ fn ClientSession::receive_peer_subscription_update(
   if range_filters_invalid(effective_parameters, self.local_max_filter_ranges) {
     subscription.pending_updates.push(pending)
     return self.reject_subscription_update(
-      StreamId(stream),
-      RequestId(message.request_id),
+      InboundRequestUpdate::new(
+        RequestId(request_id),
+        RequestId(message.request_id),
+        StreamId(stream),
+      ),
       { code: 0x36UL, retry_interval: 0UL, reason: b"", redirect: b"", },
     )
   }
   subscription.pending_updates.push(pending)
-  Ok([
-    EmitNotice(
-      SubscriptionUpdateRequested(
+  self.emit_notice(
+    PeerSubscriptionUpdateRequested(
+      InboundRequestUpdate::new(
         RequestId(request_id),
         RequestId(message.request_id),
         StreamId(stream),
-        message.parameters,
-        effective_parameters,
       ),
+      message.parameters,
+      effective_parameters,
     ),
-  ])
+  )
+  Ok([])
 }
 
 ///|
@@ -231,18 +248,21 @@ pub fn ClientSession::update_subscription(
 /// Accept the next peer update waiting on a published subscription.
 pub fn ClientSession::accept_subscription_update(
   self : ClientSession,
-  stream : StreamId,
-  update_id : RequestId,
+  update : InboundRequestUpdate,
   response : @protocol.RequestOkMessage,
 ) -> Result[Array[SessionAction], ClientSessionError] {
-  let stream = stream.to_int64()
-  let update_id = update_id.to_uint64()
+  let stream = update.stream.to_int64()
+  let update_id = update.update_id.to_uint64()
+  let request_id = update.request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
   guard self.published_subscriptions.get(stream) is Some(subscription) else {
     return Err(UnknownStream)
+  }
+  if subscription.request_id != request_id {
+    return Err(UnknownRequest)
   }
   if subscription.pending_failure is Some(_) {
     return Err(SubscriptionNotAccepted)
@@ -254,10 +274,9 @@ pub fn ClientSession::accept_subscription_update(
   let pending = subscription.pending_updates[0]
   let location_filter_was_updated = pending.location_filter_updated
   let range_filter_was_updated = pending.range_filter_updated
-  let publisher_request_id = match self.inbound_subscriptions.get(stream) {
-    Some(inbound) => inbound.publisher_request_id
-    None => self.request_streams.get(stream).unwrap()
-  }
+  let publisher_request_id = self
+    .publisher_request_for_subscription(stream)
+    .unwrap()
   let response_largest = match
     subscription_largest_location(response.parameters) {
     Some(value) => Some(value)
@@ -343,40 +362,38 @@ pub fn ClientSession::accept_subscription_update(
       None => ()
     }
   }
-  let request_id = subscription.request_id
-  Ok(
-    self.finish_actions(
-      actions +
-      [
-        EmitNotice(
-          SubscriptionUpdateApplied(
-            RequestId(request_id),
-            RequestId(update_id),
-            StreamId(stream),
-            subscription.parameters,
-          ),
-        ),
-      ],
+  self.emit_notice(
+    PeerSubscriptionUpdateAccepted(
+      InboundRequestUpdate::new(
+        RequestId(request_id),
+        RequestId(update_id),
+        StreamId(stream),
+      ),
+      subscription.parameters,
     ),
   )
+  Ok(self.finish_actions(actions))
 }
 
 ///|
 /// Reject a peer update and terminate the subscription with UPDATE_FAILED.
 pub fn ClientSession::reject_subscription_update(
   self : ClientSession,
-  stream : StreamId,
-  update_id : RequestId,
+  update : InboundRequestUpdate,
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], ClientSessionError] {
-  let stream = stream.to_int64()
-  let update_id = update_id.to_uint64()
+  let stream = update.stream.to_int64()
+  let update_id = update.update_id.to_uint64()
+  let request_id = update.request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
   guard self.published_subscriptions.get(stream) is Some(subscription) else {
     return Err(UnknownStream)
+  }
+  if subscription.request_id != request_id {
+    return Err(UnknownRequest)
   }
   if subscription.pending_failure is Some(_) {
     return Err(SubscriptionNotAccepted)
@@ -390,9 +407,10 @@ pub fn ClientSession::reject_subscription_update(
     Err(error) => return Err(Encoding(error))
   }
   subscription.pending_updates = []
-  match self.inbound_subscriptions.get(stream) {
-    Some(inbound) => inbound.state = Ended
-    None =>
+  match self.request_stream_routes.get(stream) {
+    Some(InboundSubscription(_)) =>
+      self.inbound_subscriptions.get(stream).unwrap().state = Terminal
+    _ =>
       if self.requests.get(subscription.request_id) is Some(request) {
         request.mark_terminal()
       }
@@ -482,8 +500,6 @@ fn ClientSession::finish_failed_subscription(
     Err(_) => return []
   }
   self.note_request_local_fin(stream)
-  [
-    SendFin(stream, bytes),
-    EmitNotice(PublishDone(RequestId(subscription.request_id), done)),
-  ]
+  self.emit_notice(PublishDone(RequestId(subscription.request_id), done))
+  [SendFin(stream, bytes)]
 }

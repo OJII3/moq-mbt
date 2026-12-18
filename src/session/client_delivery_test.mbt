@@ -1,8 +1,14 @@
 ///|
-fn delivery_publisher() -> @session.ClientSession raise {
+fn delivery_publisher_with_clock(
+  initialize_clock : Bool,
+) -> @session.ClientSession raise {
   let publisher = publisher_announced()
-  ignore(publisher.receive(Clock(0UL)).unwrap())
+  if initialize_clock {
+    ignore(publisher.receive(Clock(0UL)).unwrap())
+    ignore(publisher.take_notices())
+  }
   ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(publisher.take_notices())
   ignore(
     publisher
     .receive(
@@ -20,18 +26,59 @@ fn delivery_publisher() -> @session.ClientSession raise {
     )
     .unwrap(),
   )
-  ignore(publisher.accept_subscription(StreamId(40)).unwrap())
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .accept_subscription(@session.InboundRequest::new(1UL, 40))
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
   publisher
+}
+
+///|
+fn delivery_publisher() -> @session.ClientSession raise {
+  delivery_publisher_with_clock(true)
+}
+
+///|
+fn delivery_publisher_without_clock() -> @session.ClientSession raise {
+  delivery_publisher_with_clock(false)
+}
+
+///|
+test "raw session requires explicit clock and installed source supplies fresh time" {
+  let publisher = delivery_publisher_without_clock()
+  let (group, token) = writer_group_open(publisher, 0UL)
+  ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.take_notices())
+  assert_eq(group.send(b"payload"), Err(ClockNotInitialized))
+  let now = Ref(100UL)
+  publisher.set_clock_source(fn() { now.val })
+  let actions = group.send(b"payload").unwrap()
+  assert_true(actions[0] is SendObjectChunk(50, _, 110UL))
+  now.val = 105UL
+  let (_, datagram_actions) = publisher
+    .send_object_datagram(StreamId(40), update_datagram(1UL, 0UL, b"payload"))
+    .unwrap()
+  assert_true(datagram_actions[0] is SendObjectDatagram(_, _, 115UL))
+  ignore(group.finish().unwrap())
+  assert_eq(publisher.receive(Clock(124UL)), Ok([]))
+  let expired = publisher.receive(Clock(125UL)).unwrap()
+  assert_true(expired.contains(AbortSend(50, 2UL)))
 }
 
 ///|
 test "object delivery deadline starts after stream opens" {
   let publisher = delivery_publisher()
   ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(publisher.take_notices())
   let (group, token) = writer_group_open(publisher, 0UL)
   assert_eq(group.send(b"payload"), Err(ObjectStreamNotReady))
   ignore(publisher.receive(Clock(108UL)).unwrap())
+  ignore(publisher.take_notices())
   ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.take_notices())
   let actions = group.send(b"payload").unwrap()
   assert_true(actions[0] is SendObjectChunk(50, _, 118UL))
 }
@@ -40,12 +87,15 @@ test "object delivery deadline starts after stream opens" {
 test "subgroup timeout waits for committed data after local FIN completion" {
   let publisher = delivery_publisher()
   ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(publisher.take_notices())
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.take_notices())
   ignore(group.send(b"payload").unwrap())
   ignore(group.finish().unwrap())
   for _ in 0..<3 {
     ignore(publisher.receive(SendCompleted(50, Sent)).unwrap())
+    ignore(publisher.take_notices())
   }
   assert_eq(publisher.receive(Clock(119UL)), Ok([]))
   let expired = publisher.receive(Clock(120UL)).unwrap()
@@ -58,6 +108,7 @@ test "committed subgroup cancels deadline and finish permits safe abort" {
   let publisher = delivery_publisher()
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.take_notices())
   ignore(group.finish().unwrap())
   let aborted = group.abort(7UL).unwrap()
   assert_true(aborted.contains(AbortSend(50, 7UL)))
@@ -71,8 +122,10 @@ test "commit before deadline makes later abort harmless" {
   let publisher = delivery_publisher()
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.take_notices())
   ignore(group.finish().unwrap())
   ignore(publisher.receive(StreamDataCommitted(50)).unwrap())
+  ignore(publisher.take_notices())
   assert_eq(group.abort(7UL), Ok([]))
   assert_eq(publisher.receive(Clock(50UL)), Ok([]))
 }
@@ -81,10 +134,12 @@ test "commit before deadline makes later abort harmless" {
 test "pending FIN deadline expires before stream opens" {
   let publisher = delivery_publisher()
   ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(publisher.take_notices())
   let (group, token) = writer_group_open(publisher, 0UL)
   assert_eq(group.send(b"queued"), Err(ObjectStreamNotReady))
   ignore(group.finish().unwrap())
   ignore(publisher.receive(Clock(120UL)).unwrap())
+  ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(StreamOpened(Object(token), 50)),
     Ok([AbortSend(50, 2UL)]),
@@ -95,7 +150,9 @@ test "pending FIN deadline expires before stream opens" {
 test "datagram uses smaller nonzero timeout and clock never rewinds" {
   let publisher = delivery_publisher()
   ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(publisher.take_notices())
   ignore(publisher.receive(Clock(90UL)).unwrap())
+  ignore(publisher.take_notices())
   let (_, actions) = publisher
     .send_object_datagram(StreamId(40), update_datagram(1UL, 0UL, b"payload"))
     .unwrap()
@@ -128,9 +185,11 @@ test "local FIN completion without timeout still permits abort" {
   let publisher = publisher_started()
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.take_notices())
   ignore(group.finish().unwrap())
   for _ in 0..<2 {
     ignore(publisher.receive(SendCompleted(50, Sent)).unwrap())
+    ignore(publisher.take_notices())
   }
   assert_true(group.abort(9UL).unwrap().contains(AbortSend(50, 9UL)))
 }
@@ -144,9 +203,11 @@ test "abort after FIN explicitly rejects transports without support" {
   )
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.take_notices())
   ignore(group.finish().unwrap())
   assert_eq(group.abort(9UL), Err(DeliveryTimeoutUnsupported))
   ignore(publisher.receive(StreamDataCommitted(50)).unwrap())
+  ignore(publisher.take_notices())
   assert_eq(group.abort(9UL), Ok([]))
 }
 
@@ -158,6 +219,7 @@ fn delivery_properties_publisher(
 ) -> @session.ClientSession raise {
   let publisher = client_session_ready()
   ignore(publisher.publish_track(publisher_track(), 1UL, properties~).unwrap())
+  ignore(publisher.take_notices())
   let opened = publisher.receive(StreamOpened(Request(0UL), 20L)).unwrap()
   assert_eq(opened, [
     SendChunk(
@@ -172,8 +234,11 @@ fn delivery_properties_publisher(
     ),
   ])
   ignore(publisher.receive(StreamData(20L, b"\x07\x00\x01\x00")).unwrap())
+  ignore(publisher.take_notices())
   ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(publisher.take_notices())
   ignore(publisher.receive(InboundStreamStarted(40L, Bidirectional)).unwrap())
+  ignore(publisher.take_notices())
   ignore(
     publisher
     .receive(
@@ -191,7 +256,10 @@ fn delivery_properties_publisher(
     )
     .unwrap(),
   )
-  let accepted = publisher.accept_subscription(40L).unwrap()
+  ignore(publisher.take_notices())
+  let accepted = publisher
+    .accept_subscription(@session.InboundRequest::new(1UL, 40L))
+    .unwrap()
   assert_eq(
     accepted[0],
     SendChunk(
@@ -212,6 +280,7 @@ test "publisher Track Properties are sent and cap subscriber delivery timeouts" 
   let publisher = delivery_properties_publisher(b"\x02\x05\x04\x07", 10UL, 20UL)
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50L)).unwrap())
+  ignore(publisher.take_notices())
   assert_true(
     group.send(b"payload").unwrap()[0] is SendObjectChunk(50L, _, 105UL),
   )
@@ -227,6 +296,7 @@ test "zero timeout on either endpoint preserves the other endpoint timeout" {
   let publisher = delivery_properties_publisher(b"\x02\x05\x04\x00", 0UL, 20UL)
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50L)).unwrap())
+  ignore(publisher.take_notices())
   assert_true(
     group.send(b"payload").unwrap()[0] is SendObjectChunk(50L, _, 105UL),
   )
@@ -248,9 +318,19 @@ test "accepted REQUEST_UPDATE recomputes subscriber timeout under publisher cap"
     ],
   }).unwrap()
   ignore(publisher.receive(StreamData(40L, update)).unwrap())
-  ignore(publisher.accept_subscription_update(40L, 3UL, update_ok()).unwrap())
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40L),
+      update_ok(),
+    )
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50L)).unwrap())
+  ignore(publisher.take_notices())
   assert_true(
     group.send(b"payload").unwrap()[0] is SendObjectChunk(50L, _, 103UL),
   )
@@ -266,12 +346,14 @@ test "subscriber timeout wins when smaller and both zero leave writes unbounded"
   let publisher = delivery_properties_publisher(b"\x02\x1e\x04\x28", 10UL, 20UL)
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50L)).unwrap())
+  ignore(publisher.take_notices())
   assert_true(
     group.send(b"payload").unwrap()[0] is SendObjectChunk(50L, _, 110UL),
   )
   let publisher = delivery_properties_publisher(b"\x02\x00\x04\x00", 0UL, 0UL)
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50L)).unwrap())
+  ignore(publisher.take_notices())
   assert_true(group.send(b"payload").unwrap()[0] is SendChunk(50L, _))
 }
 
@@ -289,12 +371,14 @@ test "invalid publisher Track Properties do not allocate a PUBLISH request" {
 test "finishing open group rejects timeout enabled after stream creation" {
   let publisher = publisher_started()
   ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(publisher.take_notices())
   publisher.set_stream_delivery_capability(
     committed=true,
     abort_after_fin=false,
   )
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50L)).unwrap())
+  ignore(publisher.take_notices())
   ignore(
     publisher
     .receive(
@@ -305,7 +389,16 @@ test "finishing open group rejects timeout enabled after stream creation" {
     )
     .unwrap(),
   )
-  ignore(publisher.accept_subscription_update(40L, 3UL, update_ok()).unwrap())
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40L),
+      update_ok(),
+    )
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
   assert_eq(group.finish(), Err(DeliveryTimeoutUnsupported))
   // Failure must not mark the writer finished or emit FIN.
   ignore(
@@ -318,7 +411,16 @@ test "finishing open group rejects timeout enabled after stream creation" {
     )
     .unwrap(),
   )
-  ignore(publisher.accept_subscription_update(40L, 5UL, update_ok()).unwrap())
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 5UL, 40L),
+      update_ok(),
+    )
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
   assert_eq(group.finish(), Ok([SendFin(50L, b"")]))
 }
 
@@ -326,6 +428,7 @@ test "finishing open group rejects timeout enabled after stream creation" {
 test "finishing pending group rejects timeout enabled after open request" {
   let publisher = publisher_started()
   ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(publisher.take_notices())
   publisher.set_stream_delivery_capability(
     committed=true,
     abort_after_fin=false,
@@ -341,7 +444,16 @@ test "finishing pending group rejects timeout enabled after open request" {
     )
     .unwrap(),
   )
-  ignore(publisher.accept_subscription_update(40L, 3UL, update_ok()).unwrap())
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40L),
+      update_ok(),
+    )
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
   assert_eq(group.finish(), Err(DeliveryTimeoutUnsupported))
   let actions = publisher.receive(StreamOpened(Object(token), 50L)).unwrap()
   assert_eq(actions.length(), 1)

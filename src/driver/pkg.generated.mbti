@@ -37,6 +37,7 @@ pub fn[T] SessionDriver::set_now_ms(Self[T], UInt64) -> Unit
 pub fn[T] SessionDriver::set_update_handler(Self[T], () -> Unit) -> Unit
 pub fn[T] SessionDriver::take_notices(Self[T]) -> Array[@session.SessionNotice]
 pub fn[T] SessionDriver::take_opened_streams(Self[T]) -> Array[(@session.ClientStreamPurpose, @session.StreamId)]
+pub fn[T : SessionTransport] SessionDriver::tick(Self[T]) -> Unit
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SessionDriverConfig {
@@ -54,7 +55,7 @@ pub fn SessionDriverConfig::to_repr(Self) -> @debug.Repr
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionDriverFailureReason {
   SessionError(@session.ClientSessionError)
-  Transport(Int64)
+  Transport(@session.TransportFailure)
   PendingOverflow
 }
 pub fn SessionDriverFailureReason::equal(Self, Self) -> Bool
@@ -65,7 +66,7 @@ pub fn SessionDriverFailureReason::to_repr(Self) -> @debug.Repr
 pub(all) enum TransportAcceptance {
   Accepted
   Retry
-  Fatal(Int64)
+  Fatal(@session.TransportFailure)
 }
 pub fn TransportAcceptance::equal(Self, Self) -> Bool
 pub fn TransportAcceptance::not_equal(Self, Self) -> Bool
@@ -74,7 +75,7 @@ pub fn TransportAcceptance::to_repr(Self) -> @debug.Repr
 #derive(Eq, @debug.Debug)
 pub(all) enum TransportOpenOutcome {
   Opened(Int64)
-  OpenFailed(Int64)
+  OpenFailed(@session.TransportFailure)
 }
 pub fn TransportOpenOutcome::equal(Self, Self) -> Bool
 pub fn TransportOpenOutcome::not_equal(Self, Self) -> Bool
@@ -85,7 +86,7 @@ pub(all) enum TransportWriteOutcome {
   Written
   WriteCanceled
   WriteReset(UInt64)
-  WriteFailed(Int64)
+  WriteFailed(@session.TransportFailure)
   Abandoned
 }
 pub fn TransportWriteOutcome::equal(Self, Self) -> Bool

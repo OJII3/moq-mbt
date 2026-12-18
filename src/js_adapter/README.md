@@ -88,8 +88,14 @@ SETUP options; the WebTransport URL supplies those values. Pass
 `desired_subscriptions=desired` to restore subscriptions after reconnecting.
 Call `start()` after connection creation, then use `dispatch(actions)` for
 operations on `driver.session()` and `next_notice()` to receive session
-notices. The adapter implements `SessionTransport` from the shared `driver`
-package; action queueing, per-stream ordering, and retry live there, with
+notices. `SessionDriver` automatically drains notices from the underlying
+`ClientSession` at its `dispatch`, `receive`, `pump`, `tick`, `take_notices`,
+and failure boundaries, including notices emitted by a direct session
+operation before the caller dispatches its returned actions. Callers using a
+raw Sans-I/O `ClientSession` without the driver must call
+`session.take_notices()` themselves instead. The adapter implements
+`SessionTransport` from the shared `driver` package; action queueing,
+per-stream ordering, and retry live there, with
 in-flight limits (8 opens / 128 sends / 32 datagrams) passed as
 `SessionDriverConfig`. These limits count transport-accepted operations whose
 completion callback has not run. The adapter also bounds pending actions to
@@ -114,9 +120,9 @@ QUIC commitment therefore require a backend with that capability.
 
 Object Datagrams are tracked by token. `send_object_datagram` returns a token
 and emits `DatagramQueued(token)` once the session has queued it for transport.
-A local write failure produces `DatagramLocalWriteFailed(token, status)`; the
-browser API exposes no network acknowledgement, so a queued datagram is not
-proof of peer delivery.
+A local write failure produces `DatagramLocalWriteFailed(token, failure)`,
+where `failure` is a session `TransportFailure`; the browser API exposes no
+network acknowledgement, so a queued datagram is not proof of peer delivery.
 
 ## Browser client facade
 
@@ -124,11 +130,14 @@ proof of peer delivery.
 driver. Call `start()`, use `session()` to make MoQ requests, pass each
 operation's returned actions to `dispatch()`, and await `next_notice()` for
 results. `dispatch()` returns `Accepted`, `QueueFull`, `TooLarge`, or
-`DriverFailed`; retain and retry the same actions after `QueueFull`. A batch
-that is too large can be dispatched in order as smaller batches. An individual
-action larger than the byte limit cannot be retried: abort its Subgroup and
-use `ObjectWriter::write` with smaller chunks on a new Subgroup. Choose chunk
-sizes within the driver's byte limit before calling the session API.
+`DriverFailed`; retain and retry the same actions after `QueueFull` (notices
+from the session operation are delivered independently and are never
+duplicated by action retries). `TooLarge`
+means the batch exceeds a configured per-dispatch limit: split the batch and
+dispatch the smaller batches in order. Only an individual action larger than
+the byte limit is unrecoverable: abort its Subgroup and use
+`ObjectWriter::write` with smaller chunks on a new Subgroup. Choose chunk sizes
+within the driver's byte limit before calling the session API.
 Call `close(code, reason)` when the application is done; `closed()`
 reports whether the local peer, remote peer, or transport failure ended the
 connection. To restore subscriptions after reconnecting, pass the previous

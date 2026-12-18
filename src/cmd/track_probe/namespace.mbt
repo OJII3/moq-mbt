@@ -44,26 +44,22 @@ fn namespace_service_publisher(
   let processed : Array[@session.SessionNotice] = []
   for notice in notices {
     match notice {
-      SubscriptionRequested(_, stream, _) => {
+      PeerSubscriptionRequested(request, _) => {
         let (more, _) = drive_session_result(
-          peer.client,
-          peer.session,
-          peer.session.accept_subscription(stream),
+          peer.session.accept_subscription(request),
           peer.driver,
         )
         for item in more {
           processed.push(item)
         }
       }
-      SubscriptionUpdateRequested(_, update_id, stream, _, _) => {
+      PeerSubscriptionUpdateRequested(update, _, _) => {
         let response = @protocol.RequestOkMessage::{
           parameters: [],
           properties: [],
         }
         let (more, _) = drive_session_result(
-          peer.client,
-          peer.session,
-          peer.session.accept_subscription_update(stream, update_id, response),
+          peer.session.accept_subscription_update(update, response),
           peer.driver,
         )
         for item in more {
@@ -92,10 +88,10 @@ fn NamespaceProbeState::observe(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      PublishAccepted(id, _, _) if publisher &&
+      LocalPublishAccepted(id, _, _) if publisher &&
         id.to_uint64() == self.independent_publish =>
         self.independent_published = true
-      SubscribeEstablished(id, track_alias) if !publisher &&
+      LocalSubscribeEstablished(id, track_alias) if !publisher &&
         Some(id.to_uint64()) == self.independent_subscribe => {
         self.independent_alias = Some(track_alias.to_uint64())
         self.independent_subscribed = true
@@ -128,7 +124,7 @@ fn NamespaceProbeState::observe(
         }
         self.independent_group_finished = true
       }
-      NamespaceSubscriptionEstablished(id, stream) if !publisher &&
+      LocalNamespaceSubscriptionEstablished(id, stream) if !publisher &&
         id.to_uint64() == self.subscription => {
         guard stream.to_int64() == self.subscription_stream && !self.established else {
           fail("unexpected Namespace subscription establishment")
@@ -136,7 +132,7 @@ fn NamespaceProbeState::observe(
         self.established = true
         println("SUBSCRIBE_NAMESPACE established")
       }
-      NamespacePublicationAccepted(id, stream) if publisher &&
+      LocalNamespacePublicationAccepted(id, stream) if publisher &&
         Some(id.to_uint64()) == self.publication => {
         guard Some(stream.to_int64()) == self.publication_stream &&
           !self.accepted else {
@@ -145,7 +141,7 @@ fn NamespaceProbeState::observe(
         self.accepted = true
         println("PUBLISH_NAMESPACE accepted")
       }
-      NamespaceDiscovered(id, track_namespace) if !publisher &&
+      LocalNamespaceDiscovered(id, track_namespace) if !publisher &&
         id.to_uint64() == self.subscription => {
         guard self.established &&
           track_namespace == self.track_namespace &&
@@ -155,7 +151,7 @@ fn NamespaceProbeState::observe(
         self.discovered = true
         println("NAMESPACE discovered with matching prefix and suffix")
       }
-      NamespaceWithdrawn(id, stream) if publisher &&
+      LocalNamespaceWithdrawn(id, stream) if publisher &&
         Some(id.to_uint64()) == self.publication => {
         guard self.cancelling_publication &&
           Some(stream.to_int64()) == self.publication_stream else {
@@ -164,7 +160,7 @@ fn NamespaceProbeState::observe(
         self.withdrawn = true
         println("Namespace publication cancelled")
       }
-      NamespaceNoLongerAvailable(id, track_namespace) if !publisher &&
+      LocalNamespaceNoLongerAvailable(id, track_namespace) if !publisher &&
         id.to_uint64() == self.subscription => {
         // Cancellation also clears discoveries locally. Require this notice
         // while discovery is still active, before cancelling the subscription.
@@ -178,7 +174,7 @@ fn NamespaceProbeState::observe(
         self.unavailable = true
         println("NAMESPACE_DONE received for withdrawn namespace")
       }
-      NamespaceSubscriptionEnded(id, stream) if !publisher &&
+      LocalNamespaceSubscriptionEnded(id, stream) if !publisher &&
         id.to_uint64() == self.subscription => {
         guard self.cancelling_subscription && stream == self.subscription_stream else {
           fail("Namespace subscription ended before cancellation")
@@ -186,11 +182,17 @@ fn NamespaceProbeState::observe(
         self.ended = true
         println("Namespace subscription cancelled")
       }
-      NamespacePublicationRejected(_, _, error) =>
+      LocalNamespacePublicationRejected(_, _, error) =>
         fail("PUBLISH_NAMESPACE rejected (code \{error.code})")
-      NamespaceSubscriptionRejected(_, _, error) =>
+      PeerNamespacePublicationRejected(_, error) =>
+        fail("PUBLISH_NAMESPACE rejected (code \{error.code})")
+      LocalNamespaceSubscriptionRejected(_, _, error) =>
         fail("SUBSCRIBE_NAMESPACE rejected (code \{error.code})")
-      NamespaceAcceptanceRevoked(_, _) =>
+      PeerNamespaceSubscriptionRejected(_, error) =>
+        fail("SUBSCRIBE_NAMESPACE rejected (code \{error.code})")
+      LocalNamespaceAcceptanceRevoked(_, _) =>
+        fail("Namespace publication acceptance revoked")
+      PeerNamespaceAcceptanceRevoked(_) =>
         fail("Namespace publication acceptance revoked")
       SessionEnded(end) =>
         if publisher && self.cancelling_publication && self.withdrawn {
@@ -267,24 +269,26 @@ pub fn run_namespace(
   path : String,
   insecure : Bool,
 ) -> Unit raise {
-  let (subscriber_client, subscriber_session) = setup_client(
+  let (subscriber_client, subscriber_driver) = setup_client(
     host, port, path, insecure,
   )
   defer subscriber_client.close()
+  let subscriber_session = subscriber_driver.session()
   let subscriber = LifecyclePeer::{
     client: subscriber_client,
     session: subscriber_session,
-    driver: SessionActionDriver::new(),
+    driver: subscriber_driver,
     closed_streams: {},
   }
-  let (publisher_client, publisher_session) = setup_client(
+  let (publisher_client, publisher_driver) = setup_client(
     host, port, path, insecure,
   )
   defer publisher_client.close()
+  let publisher_session = publisher_driver.session()
   let publisher = LifecyclePeer::{
     client: publisher_client,
     session: publisher_session,
-    driver: SessionActionDriver::new(),
+    driver: publisher_driver,
     closed_streams: {},
   }
   let prefix = @protocol.TrackNamespace::{
@@ -299,8 +303,6 @@ pub fn run_namespace(
     .unwrap()
   let independent_publish = independent_publish.to_uint64()
   let (publish_notices, publish_opened) = drive_session_actions(
-    publisher_client,
-    publisher_session,
     publish_actions,
     publisher.driver,
   )
@@ -311,19 +313,12 @@ pub fn run_namespace(
     .subscribe_namespace(prefix)
     .unwrap()
   let subscription = subscription.to_uint64()
-  let (notices, opened) = drive_session_actions(
-    subscriber_client,
-    subscriber_session,
-    actions,
-    subscriber.driver,
-  )
+  let (notices, opened) = drive_session_actions(actions, subscriber.driver)
   let (independent_subscribe, subscribe_actions) = subscriber_session
     .subscribe_track(independent_track)
     .unwrap()
   let independent_subscribe = independent_subscribe.to_uint64()
   let (subscribe_notices, _) = drive_session_actions(
-    subscriber_client,
-    subscriber_session,
     subscribe_actions,
     subscriber.driver,
   )
@@ -370,20 +365,13 @@ pub fn run_namespace(
     .unwrap()
   let publication = publication.to_uint64()
   state.publication = Some(publication)
-  let (notices, opened) = drive_session_actions(
-    publisher_client,
-    publisher_session,
-    actions,
-    publisher.driver,
-  )
+  let (notices, opened) = drive_session_actions(actions, publisher.driver)
   state.publication_stream = Some(lifecycle_request_stream(opened, publication))
   state.observe(notices, true)
   wait_namespace_stage(publisher, subscriber, state, Discovered)
 
   state.cancelling_publication = true
   let (notices, _) = drive_session_result(
-    publisher_client,
-    publisher_session,
     publisher_session.cancel_request(RequestId(publication)),
     publisher.driver,
   )
@@ -396,8 +384,6 @@ pub fn run_namespace(
 
   state.cancelling_subscription = true
   let (notices, _) = drive_session_result(
-    subscriber_client,
-    subscriber_session,
     subscriber_session.cancel_request(subscription),
     subscriber.driver,
   )
@@ -420,8 +406,6 @@ pub fn run_namespace(
   // the namespace publication. Send one more group on the same publisher and
   // verify that the subscription still receives it after the namespace ended.
   let (_, object_streams) = drive_session_result(
-    publisher.client,
-    publisher.session,
     publisher.session.open_object_stream(publish_stream, {
       track_alias: 7UL,
       group_id: 0UL,
@@ -443,8 +427,6 @@ pub fn run_namespace(
   let object_stream = object_stream.unwrap()
   ignore(
     drive_session_result(
-      publisher.client,
-      publisher.session,
       publisher.session.send_object(object_stream, {
         object_id: 0UL,
         status: Normal,
@@ -456,8 +438,6 @@ pub fn run_namespace(
   )
   ignore(
     drive_session_result(
-      publisher.client,
-      publisher.session,
       publisher.session.finish_object_stream(object_stream),
       publisher.driver,
     ),

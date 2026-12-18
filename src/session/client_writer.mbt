@@ -85,8 +85,9 @@ pub fn ClientSession::open_object_group(
 }
 
 ///|
-/// Send one normal Object. The Object ID is allocated by the writer.
-/// Supply a fresh monotonic Clock event immediately before this operation.
+/// Send one normal Object. The Object ID is allocated by the writer. Timed
+/// operations read the session clock source; raw Sans-I/O sessions without
+/// one need a fresh monotonic Clock event immediately before this operation.
 pub fn ObjectGroupWriter::send(
   self : ObjectGroupWriter,
   payload : Bytes,
@@ -101,7 +102,8 @@ pub fn ObjectGroupWriter::send(
 
 ///|
 /// Send one Object with an explicit status and properties. `frame.object_id`
-/// must be the writer's next Object ID. Supply a fresh Clock before sending.
+/// must be the writer's next Object ID. Raw Sans-I/O sessions without a clock
+/// source need a fresh Clock before sending; `SessionDriver` supplies it.
 pub fn ObjectGroupWriter::send_frame(
   self : ObjectGroupWriter,
   frame : @protocol.SubgroupFrame,
@@ -131,6 +133,7 @@ pub fn ObjectGroupWriter::send_frame(
 pub fn ObjectGroupWriter::rotate(
   self : ObjectGroupWriter,
 ) -> Result[Array[SessionAction], ClientSessionError] {
+  let notice_start = self.session.notices.length()
   let finish_actions = match self.finish() {
     Ok(value) => value
     Err(error) => return Err(error)
@@ -142,7 +145,10 @@ pub fn ObjectGroupWriter::rotate(
       has_properties=self.has_properties,
     ) {
     Ok(value) => value
-    Err(error) => return Err(error)
+    Err(error) => {
+      self.session.rollback_notices(notice_start)
+      return Err(error)
+    }
   }
   self.group_id = next.group_id
   self.token = next.token
@@ -152,8 +158,9 @@ pub fn ObjectGroupWriter::rotate(
 }
 
 ///|
-/// Finish the current group. Supply a fresh Clock immediately beforehand;
-/// the Subgroup delivery timer starts here.
+/// Finish the current group. The Subgroup delivery timer starts at the fresh
+/// session clock time; raw Sans-I/O sessions without a clock source need a
+/// fresh Clock immediately beforehand.
 pub fn ObjectGroupWriter::finish(
   self : ObjectGroupWriter,
 ) -> Result[Array[SessionAction], ClientSessionError] {
@@ -207,9 +214,14 @@ fn ClientSession::publisher_request_for_subscription(
   self : ClientSession,
   subscription_stream : Int64,
 ) -> UInt64? {
-  match self.inbound_subscriptions.get(subscription_stream) {
-    Some(inbound) => Some(inbound.publisher_request_id)
-    None => self.request_streams.get(subscription_stream)
+  match self.request_stream_routes.get(subscription_stream) {
+    Some(InboundSubscription(_)) =>
+      Some(
+        self.inbound_subscriptions.get(subscription_stream).unwrap().publisher_request_id,
+      )
+    Some(TrackResponse(request_id)) => Some(request_id)
+    Some(PublicationResponse(request_id)) => Some(request_id)
+    _ => None
   }
 }
 
@@ -229,7 +241,7 @@ fn ClientSession::finish_pending_group(
         Err(error) => return Err(error)
       }
       pending.finish_requested = true
-      pending.finish_time_ms = Some(self.now_ms)
+      pending.finish_time_ms = Some(self.current_time())
       Ok([])
     }
     None => Err(UnknownStream)
@@ -262,11 +274,7 @@ fn ClientSession::abort_outgoing_object_stream(
   }
   let subscription_stream = outgoing.subscription_stream
   self.close_outgoing_object_stream(stream)
+  self.emit_notice(StreamSendFinished(stream, Reset))
   let extra = self.finish_failed_subscription(subscription_stream)
-  Ok(
-    self.finish_actions(
-      [AbortSend(stream, code), EmitNotice(StreamSendFinished(stream, Reset))] +
-      extra,
-    ),
-  )
+  Ok(self.finish_actions([AbortSend(stream, code)] + extra))
 }

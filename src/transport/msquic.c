@@ -219,6 +219,10 @@ static QUIC_STATUS QUIC_API conn_cb(HQUIC conn, void *ctx, QUIC_CONNECTION_EVENT
         push(c, 4, 0, e->SHUTDOWN_INITIATED_BY_PEER.ErrorCode, NULL, NULL, 0);
         break;
     case QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE: {
+        /* MsQuic will not report final states for sends still owned here.
+         * This callback is the last one for the connection, so buffers can be
+         * freed safely; MoonBit abandons the matching datagram waiters when it
+         * observes the connection-close event. */
         pthread_mutex_lock(&c->mutex);
         datagram_send *pending = c->pending_datagrams;
         c->pending_datagrams = NULL;

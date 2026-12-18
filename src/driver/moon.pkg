@@ -2,3 +2,7 @@ import {
   "OJII3/moq-mbt/session",
   "moonbitlang/core/debug",
 }
+
+import {
+  "OJII3/moq-mbt/protocol",
+} for "wbtest"

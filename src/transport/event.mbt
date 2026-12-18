@@ -3,6 +3,7 @@
 #derive(Debug)
 pub(all) suberror TransportError {
   TransportError(String)
+  ClientClosed
   SendQueueFull
   SendTooLarge(Int32, Int32)
   DatagramSendUnavailable

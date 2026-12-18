@@ -21,12 +21,13 @@ fn handle_subscriber_notices(
   let mut finished = false
   for notice in notices {
     match notice {
-      SubscribeEstablished(_, track_alias) => {
+      LocalSubscribeEstablished(_, track_alias) => {
         state.track_alias = Some(track_alias.to_uint64())
         eprintln("SUBSCRIBE_OK received")
         println("Subscription accepted (track alias \{track_alias})")
       }
-      SubscribeRejected(_, error) => fail("SUBSCRIBE rejected (\{error.code})")
+      LocalSubscribeRejected(_, error) =>
+        fail("SUBSCRIBE rejected (\{error.code})")
       ControlGoAwayReceived(uri, timeout_ms) =>
         eprintln(
           "session GOAWAY received (URI \{uri.length()} bytes, timeout \{timeout_ms} ms)",
@@ -179,16 +180,14 @@ fn run_subscriber(
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, session) = setup_client(host, port, path, insecure)
+  let (client, driver) = setup_client(host, port, path, insecure)
   defer client.close()
-  let driver = SessionActionDriver::new()
+  let session = driver.session()
   let (request_id, actions) = session
     .subscribe_track(track, parameters=[{ kind: 4UL, value: VarInt(10000UL), }])
     .unwrap()
   let request_id = request_id.to_uint64()
-  let (notices, opened) = drive_session_actions(
-    client, session, actions, driver,
-  )
+  let (notices, opened) = drive_session_actions(actions, driver)
   eprintln("SUBSCRIBE request sent")
   let state = SubscriberProbeState::{
     request_id,
@@ -215,163 +214,22 @@ fn run_subscriber(
   let request_stream = request_stream.unwrap()
   let deadline = @env.now() + 30000
   while @env.now() < deadline {
-    match client.next_event(100) {
-      Connected => ()
-      StreamStarted(stream, direction) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(
-            session,
-            InboundStreamStarted(stream, client_stream_direction(direction)),
-          ),
-          driver,
-        )
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
-      Data(stream, bytes) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(session, StreamData(stream, bytes)),
-          driver,
-        )
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
-      Datagram(bytes) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(session, DatagramReceived(bytes)),
-          driver,
-        )
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
-      StreamFinished(stream) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(session, InboundStreamFinished(stream)),
-          driver,
-        )
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
-      StreamClosed(_) => ()
-      StreamReset(stream, code) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(
-            session,
-            StreamReset(stream, code.reinterpret_as_uint64()),
-          ),
-          driver,
-        )
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
-      SendComplete(stream, canceled) => {
-        driver.complete_send(stream, canceled)
-        let (notices, _) = take_driver_events(driver)
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
+    let event = client.next_event(100)
+    match event {
+      QueueOverflow => fail("transport event buffer overflow")
+      _ => ()
+    }
+    driver.handle_transport_event(event)
+    let (notices, _) = take_driver_events(driver)
+    if handle_subscriber_notices(notices, state) {
+      return
+    }
+    match event {
+      SendComplete(stream, canceled) =>
         if canceled && stream == request_stream {
           fail("SUBSCRIBE send was canceled")
         }
-      }
-      StreamDataCommitted(stream) => {
-        driver.committed(stream)
-        let (notices, _) = take_driver_events(driver)
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
-      SendStopped(stream, code) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(
-            session,
-            SendStopped(stream, code.reinterpret_as_uint64()),
-          ),
-          driver,
-        )
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
-      DatagramStateChanged(capability) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(
-            session,
-            DatagramSendCapabilityChanged(
-              enabled=capability.enabled,
-              max_length=capability.max_length,
-            ),
-          ),
-          driver,
-        )
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
-      DatagramSendStateChanged(_, send_state) =>
-        if send_state.is_final() {
-          driver.complete_datagram()
-          let (notices, _) = take_driver_events(driver)
-          if handle_subscriber_notices(notices, state) {
-            return
-          }
-        }
-      Closed(code) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(
-            session,
-            PeerClosed(code.reinterpret_as_uint64()),
-          ),
-          driver,
-        )
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
-      TransportClosed(status) => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_event(session, TransportFailed(status.to_int64())),
-          driver,
-        )
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
-      QueueOverflow => fail("transport event buffer overflow")
-      Timeout => {
-        let (notices, _) = drive_session_result(
-          client,
-          session,
-          receive_session_clock(session),
-          driver,
-        )
-        if handle_subscriber_notices(notices, state) {
-          return
-        }
-      }
+      _ => ()
     }
   }
   fail(

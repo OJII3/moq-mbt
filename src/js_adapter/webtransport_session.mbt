@@ -21,7 +21,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn open_stream(
     opening.then(fn(result) {
       match result {
         Ok(stream) => on_done(Opened(stream))
-        Err(_) => on_done(OpenFailed(-1L))
+        Err(_) => on_done(OpenFailed(Unavailable))
       }
       @js.Promise::resolve(())
     }),
@@ -47,7 +47,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn send(
             Some(code) => on_done(WriteReset(code.reinterpret_as_uint64()))
             None =>
               if failure.source == Some("session") {
-                on_done(WriteFailed(-1L))
+                on_done(WriteFailed(Closed))
               } else {
                 on_done(WriteCanceled)
               }
@@ -70,7 +70,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn send_datagram(
     sending.then(fn(result) {
       match result {
         Ok(_) => on_done(Written)
-        Err(_) => on_done(WriteFailed(-4L))
+        Err(_) => on_done(WriteFailed(Unavailable))
       }
       @js.Promise::resolve(())
     }),
@@ -233,8 +233,12 @@ pub fn WebTransportSessionDriver::start(
               Ok(actions) =>
                 match self.driver.dispatch(actions) {
                   Accepted => ()
-                  QueueFull | TooLarge | DriverFailed => {
-                    self.receive_event(TransportFailed(-7L))
+                  QueueFull => {
+                    self.receive_event(TransportFailed(QueueOverflow))
+                    self.fail_close()
+                  }
+                  TooLarge | DriverFailed => {
+                    self.receive_event(TransportFailed(Internal))
                     self.fail_close()
                   }
                 }
@@ -243,7 +247,7 @@ pub fn WebTransportSessionDriver::start(
             self.flush()
           }
           Err(_) => {
-            self.receive_event(TransportFailed(-1L))
+            self.receive_event(TransportFailed(Unavailable))
             self.fail_close()
           }
         }
@@ -257,7 +261,9 @@ pub fn WebTransportSessionDriver::start(
 ///|
 /// Apply actions returned by a public ClientSession operation. On QueueFull, retain
 /// these actions and retry dispatch after progress; do not repeat the session
-/// operation that produced them. TooLarge requires a smaller action batch.
+/// operation that produced them. TooLarge requires splitting the batch and
+/// dispatching smaller batches in order; only a single action larger than the
+/// byte limit is unrecoverable.
 pub fn WebTransportSessionDriver::dispatch(
   self : WebTransportSessionDriver,
   actions : Array[@session.SessionAction],
@@ -460,7 +466,8 @@ fn WebTransportSessionDriver::read_datagrams(
       let mut continue_reading = true
       match event {
         DatagramReceived(bytes) => self.receive_event(DatagramReceived(bytes))
-        DatagramReceiveQueueFull => self.receive_event(TransportFailed(-3L))
+        DatagramReceiveQueueFull =>
+          self.receive_event(TransportFailed(QueueOverflow))
         DatagramsClosed => {
           continue_reading = false
           self.datagram_read_ended = true
@@ -505,7 +512,7 @@ fn WebTransportSessionDriver::read_close(
           self.receive_event(
             PeerClosed(info.close_code.reinterpret_as_uint64()),
           )
-        Failed(_) => self.receive_event(TransportFailed(-1L))
+        Failed(_) => self.receive_event(TransportFailed(Unavailable))
         LocalClose => self.finish()
       }
       self.finish()
@@ -532,8 +539,8 @@ fn WebTransportSessionDriver::schedule_clock(
           self.clock_timer = None
           if self.active {
             self.refresh_datagram_capability()
-            let now = ffi_webtransport_monotonic_now().to_uint64()
-            self.receive_event(Clock(now))
+            self.driver.tick()
+            self.flush()
             self.schedule_clock()
           }
         },

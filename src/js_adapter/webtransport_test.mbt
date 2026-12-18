@@ -604,7 +604,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
   let mut failure_ended = false
   while !failure_ended {
     match failed_driver.next_notice().wait() {
-      Some(SessionEnded(Transport(-1L))) => failure_ended = true
+      Some(SessionEnded(Transport(Unavailable))) => failure_ended = true
       Some(StreamSendFinished(_, _)) => ()
       Some(_) =>
         fail("transport failure did not produce the expected session end")
@@ -636,7 +636,7 @@ async fn webtransport_session_driver_finishes_after_callback_failure() -> Unit {
   let driver = @js_adapter.WebTransportSessionDriver::new(connection, session)
   assert_true(driver.start() is Ok(_))
   match driver.next_notice().wait() {
-    Some(SessionEnded(Transport(-1L))) => ()
+    Some(SessionEnded(Transport(Unavailable))) => ()
     Some(_) => fail("stream open failure did not end the session")
     None => fail("stream open failure ended without a SessionEnded notice")
   }
@@ -694,7 +694,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   let mut saw_sub1_ended = false
   while !saw_sub1_ended {
     match driver.next_notice().wait() {
-      Some(SubscriptionEnded(id, _, ended_track)) => {
+      Some(LocalSubscriptionEnded(id, _, ended_track)) => {
         assert_eq(id, sub1_id)
         assert_eq(ended_track, track1)
         saw_sub1_ended = true
@@ -722,7 +722,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   let mut saw_sub2_ended = false
   while !saw_sub2_ended {
     match driver.next_notice().wait() {
-      Some(SubscriptionEnded(id, _, ended_track)) => {
+      Some(LocalSubscriptionEnded(id, _, ended_track)) => {
         assert_eq(id, sub2_id)
         assert_eq(ended_track, track2)
         saw_sub2_ended = true
@@ -750,7 +750,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   let mut saw_sub3_ended = false
   while !saw_sub3_ended {
     match driver.next_notice().wait() {
-      Some(SubscriptionEnded(id, _, ended_track)) => {
+      Some(LocalSubscriptionEnded(id, _, ended_track)) => {
         assert_eq(id, sub3_id)
         assert_eq(ended_track, track3)
         saw_sub3_ended = true

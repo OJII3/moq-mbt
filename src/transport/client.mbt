@@ -122,7 +122,7 @@ pub fn Client::connect(
 
 ///|
 fn Client::handle(self : Client) -> RawClient raise TransportError {
-  guard self.raw is Some(raw) else { raise TransportError("client is closed") }
+  guard self.raw is Some(raw) else { raise ClientClosed }
   raw
 }
 

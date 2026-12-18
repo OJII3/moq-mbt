@@ -1,0 +1,465 @@
+///|
+/// Native QUIC `SessionTransport` backed by a MsQuic `Client`.
+///
+/// Stream opens complete synchronously. Stream sends are tracked per stream and
+/// datagram sends per transport-assigned datagram send ID until the caller
+/// forwards the matching `Client` completion event through `complete_send` or
+/// `complete_datagram`.
+struct QuicSessionTransport {
+  client : Client
+  send_waiters : Map[Int64, Array[(@driver.TransportWriteOutcome) -> Unit]]
+  mut datagram_waiters : Map[Int64, (@driver.TransportWriteOutcome) -> Unit]
+}
+
+///|
+/// Create a session transport that sends through `client`.
+pub fn QuicSessionTransport::new(client : Client) -> QuicSessionTransport {
+  { client, send_waiters: Map([]), datagram_waiters: Map([]), }
+}
+
+///|
+fn transport_failure_from_error(
+  error : TransportError,
+) -> @session.TransportFailure {
+  match error {
+    ClientClosed => Closed
+    SendQueueFull | DatagramSendQueueFull => Unavailable
+    SendTooLarge(_, _) | DatagramTooLarge(_, _) => Internal
+    DatagramSendUnavailable | DatagramSendAllocationFailed => Unavailable
+    DatagramSendFailed(status) => Backend(status.to_int64())
+    TransportError(_) => Unavailable
+  }
+}
+
+///|
+impl @driver.SessionTransport for QuicSessionTransport with fn open_stream(
+  self,
+  direction,
+  _purpose,
+  on_done,
+) {
+  // The local stream table is bounded. Exhaustion is a temporary backpressure
+  // condition until peer or local streams close, not a fatal connection error.
+  let has_capacity = self.client.has_stream_capacity() catch {
+    error => return Fatal(transport_failure_from_error(error))
+  }
+  if !has_capacity {
+    return Retry
+  }
+  let opened = try {
+    match direction {
+      Unidirectional => self.client.open_uni()
+      Bidirectional => self.client.open_bidi()
+    }
+  } catch {
+    error => return Fatal(transport_failure_from_error(error))
+  }
+  // Native stream opens complete synchronously. The callback runs before
+  // open_stream returns, so the driver releases its in-flight open slot here
+  // rather than counting the open until a later pump.
+  on_done(Opened(opened))
+  Accepted
+}
+
+///|
+impl @driver.SessionTransport for QuicSessionTransport with fn send(
+  self,
+  stream,
+  bytes,
+  fin,
+  on_done,
+) {
+  let accepted = try {
+    self.client.send(stream, bytes, fin~)
+    true
+  } catch {
+    SendQueueFull => false
+    error => return Fatal(transport_failure_from_error(error))
+  }
+  if !accepted {
+    return Retry
+  }
+  let waiters = self.send_waiters.get_or_init(stream, fn() { [] })
+  waiters.push(on_done)
+  Accepted
+}
+
+///|
+impl @driver.SessionTransport for QuicSessionTransport with fn send_datagram(
+  self,
+  bytes,
+  on_done,
+) {
+  // Completion events identify datagrams by the ID returned from send, and
+  // QUIC may acknowledge or discard them out of send order. Key waiters by ID
+  // rather than assuming FIFO completion.
+  let id = self.client.send_datagram(bytes) catch {
+    DatagramSendQueueFull => return Retry
+    error => return Fatal(transport_failure_from_error(error))
+  }
+  self.datagram_waiters[id] = on_done
+  Accepted
+}
+
+///|
+impl @driver.SessionTransport for QuicSessionTransport with fn abort_send(
+  self,
+  stream,
+  code,
+) -> Unit {
+  // The session already closed this stream, so late SendComplete events are
+  // ignored. Release the in-flight slots without producing session events.
+  self.abandon_send(stream)
+  self.client.abort_send(stream, code.reinterpret_as_int64()) catch {
+    _ => ()
+  }
+}
+
+///|
+impl @driver.SessionTransport for QuicSessionTransport with fn stop_receiving(
+  self,
+  stream,
+  code,
+) -> Unit {
+  self.client.stop_receiving(stream, code.reinterpret_as_int64()) catch {
+    _ => ()
+  }
+}
+
+///|
+impl @driver.SessionTransport for QuicSessionTransport with fn close_connection(
+  self,
+  code,
+  _reason,
+) -> Unit {
+  self.client.close(error_code=code.reinterpret_as_int64())
+  // Shutdown stops MsQuic from delivering further datagram state events.
+  // Release any still-pending callbacks after the native connection is closed.
+  self.abandon_datagrams()
+}
+
+///|
+/// Complete the oldest pending stream send for `stream`.
+pub fn QuicSessionTransport::complete_send(
+  self : QuicSessionTransport,
+  stream : Int64,
+  canceled : Bool,
+) -> Unit {
+  match self.send_waiters.get(stream) {
+    Some(waiters) if !waiters.is_empty() => {
+      let callback = waiters.remove(0)
+      if waiters.is_empty() {
+        self.send_waiters.remove(stream)
+      }
+      callback(if canceled { WriteCanceled } else { Written })
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Map a transport-reported datagram send state to the completion outcome for
+/// the pending write. Non-final states keep the waiter tracked; final states
+/// release it exactly once. QUIC acknowledgement is not application delivery.
+/// A discarded datagram is reported as `Unavailable` rather than a magic
+/// backend code, and cancellation as `WriteCanceled`.
+fn datagram_send_outcome(
+  state : DatagramSendState,
+) -> @driver.TransportWriteOutcome? {
+  match state {
+    Acknowledged | AcknowledgedSpurious => Some(Written)
+    Canceled => Some(WriteCanceled)
+    LostDiscarded => Some(WriteFailed(Unavailable))
+    Unknown(_) | Sent | LostSuspect => None
+  }
+}
+
+///|
+/// Complete the pending datagram send `id` according to its transport state.
+///
+/// Non-final states leave the waiter in place, unknown IDs are ignored, and a
+/// completed waiter is removed before its callback runs so duplicate final
+/// state events cannot complete it twice.
+pub fn QuicSessionTransport::complete_datagram(
+  self : QuicSessionTransport,
+  id : Int64,
+  state : DatagramSendState,
+) -> Unit {
+  match datagram_send_outcome(state) {
+    Some(outcome) =>
+      match self.datagram_waiters.get(id) {
+        Some(callback) => {
+          self.datagram_waiters.remove(id)
+          callback(outcome)
+        }
+        None => ()
+      }
+    None => ()
+  }
+}
+
+///|
+/// Release every pending datagram waiter after the connection can no longer
+/// report completion for it. `Abandoned` only releases the driver's in-flight
+/// slots, matching stream-abort cleanup; connection termination itself is
+/// reported separately by the peer-close or transport-failure event.
+fn QuicSessionTransport::abandon_datagrams(self : QuicSessionTransport) -> Unit {
+  let waiters = self.datagram_waiters
+  self.datagram_waiters = Map([])
+  for _, waiter in waiters {
+    waiter(Abandoned)
+  }
+}
+
+///|
+fn QuicSessionTransport::abandon_send(
+  self : QuicSessionTransport,
+  stream : Int64,
+) -> Unit {
+  match self.send_waiters.get(stream) {
+    Some(waiters) => {
+      self.send_waiters.remove(stream)
+      for waiter in waiters {
+        waiter(Abandoned)
+      }
+    }
+    None => ()
+  }
+}
+
+///|
+fn client_stream_direction(
+  direction : StreamDirection,
+) -> @session.ClientStreamDirection {
+  match direction {
+    Unidirectional => Unidirectional
+    Bidirectional => Bidirectional
+  }
+}
+
+///|
+/// Translate a transport event that corresponds directly to one session event.
+/// Completion events and timeouts return `None` because they drive the
+/// transport or driver instead.
+fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
+  match event {
+    StreamStarted(stream, direction) =>
+      Some(InboundStreamStarted(stream, client_stream_direction(direction)))
+    Data(stream, bytes) => Some(StreamData(stream, bytes))
+    Datagram(bytes) => Some(DatagramReceived(bytes))
+    DatagramStateChanged(capability) =>
+      Some(
+        DatagramSendCapabilityChanged(
+          enabled=capability.enabled,
+          max_length=capability.max_length,
+        ),
+      )
+    StreamFinished(stream) => Some(InboundStreamFinished(stream))
+    StreamReset(stream, code) =>
+      Some(StreamReset(stream, code.reinterpret_as_uint64()))
+    SendStopped(stream, code) =>
+      Some(SendStopped(stream, code.reinterpret_as_uint64()))
+    Closed(code) => Some(PeerClosed(code.reinterpret_as_uint64()))
+    TransportClosed(status) => Some(TransportFailed(Backend(status.to_int64())))
+    QueueOverflow => Some(TransportFailed(QueueOverflow))
+    Connected
+    | DatagramSendStateChanged(_, _)
+    | StreamClosed(_)
+    | SendComplete(_, _)
+    | StreamDataCommitted(_)
+    | Timeout => None
+  }
+}
+
+///|
+/// Native QUIC session facade that owns a `SessionDriver` and its
+/// `QuicSessionTransport`.
+///
+/// The facade configures stream delivery as committed with abort after FIN,
+/// installs one monotonic clock shared with the session, and translates raw
+/// `Client` events into session events and transport completion callbacks.
+struct QuicSessionDriver {
+  transport : QuicSessionTransport
+  driver : @driver.SessionDriver[QuicSessionTransport]
+}
+
+///|
+fn QuicSessionDriver::config() -> @driver.SessionDriverConfig {
+  {
+    max_in_flight_opens: 8,
+    max_in_flight_sends: 128,
+    max_in_flight_datagrams: 32,
+    max_pending_actions: 1024,
+    max_pending_bytes: 16777216L,
+    max_send_chunk_bytes: 65536,
+  }
+}
+
+///|
+/// Create a session driver for `session` over `client`.
+///
+/// The driver uses the same bounded queue configuration as the browser
+/// adapter: 8 in-flight opens, 128 in-flight sends, 32 in-flight datagrams,
+/// 1024 pending actions, 16 MiB pending bytes, and 64 KiB send chunks.
+/// `clock` defaults to `@env.now()` and is shared with the session through the
+/// driver's single monotonic clock.
+pub fn QuicSessionDriver::new(
+  client : Client,
+  session : @session.ClientSession,
+  clock~ : () -> UInt64 = fn() { @env.now() },
+) -> QuicSessionDriver {
+  session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
+  let transport = QuicSessionTransport::new(client)
+  let driver = @driver.SessionDriver::new(
+    transport,
+    session,
+    QuicSessionDriver::config(),
+  )
+  driver.set_clock(clock)
+  { transport, driver, }
+}
+
+///|
+/// Access the driven session to invoke its Sans-I/O operations.
+pub fn QuicSessionDriver::session(
+  self : QuicSessionDriver,
+) -> @session.ClientSession {
+  self.driver.session()
+}
+
+///|
+/// Apply actions returned by a session operation.
+pub fn QuicSessionDriver::dispatch(
+  self : QuicSessionDriver,
+  actions : Array[@session.SessionAction],
+) -> @driver.DriverDispatchResult {
+  self.driver.dispatch(actions)
+}
+
+///|
+/// Retry temporarily refused actions after transport progress.
+pub fn QuicSessionDriver::pump(self : QuicSessionDriver) -> Unit {
+  self.driver.pump()
+}
+
+///|
+/// Advance the shared monotonic clock, expire timed session state, and pump
+/// pending actions.
+pub fn QuicSessionDriver::tick(self : QuicSessionDriver) -> Unit {
+  self.driver.tick()
+}
+
+///|
+/// Drain session notices produced since the last call.
+pub fn QuicSessionDriver::take_notices(
+  self : QuicSessionDriver,
+) -> Array[@session.SessionNotice] {
+  self.driver.take_notices()
+}
+
+///|
+/// Drain streams opened since the last call.
+pub fn QuicSessionDriver::take_opened_streams(
+  self : QuicSessionDriver,
+) -> Array[(@session.ClientStreamPurpose, @session.StreamId)] {
+  self.driver.take_opened_streams()
+}
+
+///|
+/// The reason the driver entered its terminal failure state, if any.
+pub fn QuicSessionDriver::failure(
+  self : QuicSessionDriver,
+) -> @driver.SessionDriverFailureReason? {
+  self.driver.failure()
+}
+
+///|
+/// Whether the driver has entered its terminal failure state.
+pub fn QuicSessionDriver::failed(self : QuicSessionDriver) -> Bool {
+  self.driver.failed()
+}
+
+///|
+/// Whether a send accepted for this stream has not completed yet.
+pub fn QuicSessionDriver::has_pending_sends(
+  self : QuicSessionDriver,
+  stream : Int64,
+) -> Bool {
+  self.driver.has_pending_sends(stream)
+}
+
+///|
+/// Feed a session-level event directly to the driver.
+pub fn QuicSessionDriver::receive(
+  self : QuicSessionDriver,
+  event : @session.SessionEvent,
+) -> Unit {
+  self.driver.receive(event)
+}
+
+///|
+/// Complete the oldest pending stream send with a `SendComplete` event.
+pub fn QuicSessionDriver::complete_send(
+  self : QuicSessionDriver,
+  stream : Int64,
+  canceled : Bool,
+) -> Unit {
+  self.transport.complete_send(stream, canceled)
+}
+
+///|
+/// Complete the pending datagram send `id` from its transport state.
+pub fn QuicSessionDriver::complete_datagram(
+  self : QuicSessionDriver,
+  id : Int64,
+  state : DatagramSendState,
+) -> Unit {
+  self.transport.complete_datagram(id, state)
+}
+
+///|
+/// Report that the peer committed all data and FIN for `stream`.
+pub fn QuicSessionDriver::committed(
+  self : QuicSessionDriver,
+  stream : Int64,
+) -> Unit {
+  self.driver.receive(StreamDataCommitted(stream))
+}
+
+///|
+/// Translate and deliver one raw transport event.
+///
+/// `SendComplete` and final `DatagramSendStateChanged` events complete the
+/// matching pending transport operation, `StreamDataCommitted` reports stream
+/// commitment, `Timeout` ticks the driver clock, and terminal transport events
+/// become session events.
+pub fn QuicSessionDriver::handle_transport_event(
+  self : QuicSessionDriver,
+  event : Event,
+) -> Unit {
+  match event {
+    Connected | StreamClosed(_) => ()
+    DatagramSendStateChanged(id, state) =>
+      self.transport.complete_datagram(id, state)
+    SendComplete(stream, canceled) =>
+      self.transport.complete_send(stream, canceled)
+    StreamDataCommitted(stream) =>
+      self.driver.receive(StreamDataCommitted(stream))
+    Timeout => self.driver.tick()
+    Closed(_) | TransportClosed(_) | QueueOverflow => {
+      // Terminal transport events stop further completion events. Deliver the
+      // terminal session state first, then release remaining datagram waiters
+      // so driver in-flight slots are not stranded.
+      match session_event_from_transport_event(event) {
+        Some(session_event) => self.driver.receive(session_event)
+        None => ()
+      }
+      self.transport.abandon_datagrams()
+    }
+    _ =>
+      match session_event_from_transport_event(event) {
+        Some(session_event) => self.driver.receive(session_event)
+        None => ()
+      }
+  }
+}

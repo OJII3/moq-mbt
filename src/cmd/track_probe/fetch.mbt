@@ -31,14 +31,10 @@ pub fn run_fetch(
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, session) = setup_client(host, port, path, insecure)
+  let (client, driver) = setup_client(host, port, path, insecure)
   defer client.close()
-  let peer = LifecyclePeer::{
-    client,
-    session,
-    driver: SessionActionDriver::new(),
-    closed_streams: {},
-  }
+  let session = driver.session()
+  let peer = LifecyclePeer::{ client, session, driver, closed_streams: {}, }
   let (request_id, actions) = session
     .fetch_track(
       track,
@@ -47,7 +43,7 @@ pub fn run_fetch(
       [],
     )
     .unwrap()
-  ignore(drive_session_actions(client, session, actions, peer.driver))
+  ignore(drive_session_actions(actions, peer.driver))
   println("FETCH request sent")
 
   let mut expected_count = 0UL
@@ -75,11 +71,11 @@ pub fn run_fetch(
     let notices = lifecycle_poll(peer, 100)
     for notice in notices {
       match notice {
-        FetchAccepted(id, _) if id == request_id => {
+        LocalFetchAccepted(id, _) if id == request_id => {
           accepted = true
           println("FETCH_OK received")
         }
-        FetchResponseAccepted(id, _, response) if id == request_id => {
+        LocalFetchResponseAccepted(id, _, response) if id == request_id => {
           // FETCH_OK End Location is inclusive in Draft 22.
           let response_end_object = if end_object == 0UL {
             group_size - 1UL
@@ -99,9 +95,7 @@ pub fn run_fetch(
             "Verified FETCH_OK end location (group \{response.end_location.group}, object \{response.end_location.object}, end-of-track \{response.end_of_track})",
           )
         }
-        FetchRejected(id, _, error) if id == request_id =>
-          fail("FETCH rejected (code \{error.code})")
-        FetchFailed(id, error) if id == request_id =>
+        LocalFetchFailed(id, error) if id == request_id =>
           fail("FETCH failed (code \{error.code})")
         FetchObjectReceived(id, object) if id == request_id => {
           guard accepted else { fail("FETCH Object arrived before FETCH_OK") }
@@ -138,7 +132,7 @@ pub fn run_fetch(
         }
         FetchRangeEnded(id, _) if id == request_id =>
           fail("FETCH relay returned a range-end marker")
-        FetchFinished(id) if id == request_id => finished = true
+        LocalFetchFinished(id) if id == request_id => finished = true
         SessionEnded(end) => fail("session ended: \{end.to_repr()}")
         _ => ()
       }

@@ -27,6 +27,80 @@ pub fn StreamId::to_int64(self : StreamId) -> Int64 {
 pub(all) struct TrackAlias(UInt64)
 
 ///|
+/// Opaque token identifying a peer-initiated request by its Request ID and
+/// request stream. Pass the token from a `Peer...Requested` notice back to the
+/// matching accept or reject method; its fields stay private so callers use
+/// `request_id()` and `stream()` to inspect them.
+#derive(Debug, Eq, Hash)
+pub struct InboundRequest {
+  request_id : RequestId
+  stream : StreamId
+}
+
+///|
+/// Construct a token for a peer-initiated request.
+pub fn InboundRequest::new(
+  request_id : RequestId,
+  stream : StreamId,
+) -> InboundRequest {
+  { request_id, stream, }
+}
+
+///|
+/// The Request ID carried by the peer request.
+pub fn InboundRequest::request_id(self : InboundRequest) -> RequestId {
+  self.request_id
+}
+
+///|
+/// The request stream carrying the peer request.
+pub fn InboundRequest::stream(self : InboundRequest) -> StreamId {
+  self.stream
+}
+
+///|
+/// Opaque token identifying a peer-initiated REQUEST_UPDATE by its request,
+/// update Request ID, and request stream.
+#derive(Debug, Eq, Hash)
+pub struct InboundRequestUpdate {
+  request_id : RequestId
+  update_id : RequestId
+  stream : StreamId
+}
+
+///|
+/// Construct a token for a peer-initiated request update.
+pub fn InboundRequestUpdate::new(
+  request_id : RequestId,
+  update_id : RequestId,
+  stream : StreamId,
+) -> InboundRequestUpdate {
+  { request_id, update_id, stream, }
+}
+
+///|
+/// The Request ID of the updated request.
+pub fn InboundRequestUpdate::request_id(
+  self : InboundRequestUpdate,
+) -> RequestId {
+  self.request_id
+}
+
+///|
+/// The Request ID of the update itself.
+pub fn InboundRequestUpdate::update_id(
+  self : InboundRequestUpdate,
+) -> RequestId {
+  self.update_id
+}
+
+///|
+/// The request stream carrying the update.
+pub fn InboundRequestUpdate::stream(self : InboundRequestUpdate) -> StreamId {
+  self.stream
+}
+
+///|
 /// Return the alias value used by track data streams.
 pub fn TrackAlias::to_uint64(self : TrackAlias) -> UInt64 {
   self.0
@@ -71,12 +145,24 @@ pub(all) enum ClientSessionState {
 }
 
 ///|
+/// Why a transport operation failed or could not continue. `Backend` carries
+/// a real backend-specific numeric status, such as a MsQuic status code.
+#derive(Debug, Eq)
+pub(all) enum TransportFailure {
+  Closed
+  Unavailable
+  QueueOverflow
+  Internal
+  Backend(Int64)
+}
+
+///|
 /// How a client session ended.
 #derive(Debug, Eq)
 pub(all) enum ClientSessionEnd {
   Local(UInt64, Bytes)
   Peer(UInt64)
-  Transport(Int64)
+  Transport(TransportFailure)
 }
 
 ///|
@@ -92,8 +178,9 @@ pub(all) enum SendCompletion {
 /// completion point is backend-specific: Web Streams can report local write
 /// and FIN completion, while a QUIC backend may report a stronger signal.
 /// The common session contract does not promise peer receipt or QUIC ACK.
-/// `Clock` values are monotonic milliseconds supplied by the adapter.
-/// Supply a fresh Clock before submitting publisher data or finishing a group.
+/// `Clock` values are monotonic milliseconds. Raw Sans-I/O sessions without an
+/// installed clock source require a fresh Clock event before timed publisher
+/// operations; `SessionDriver` supplies it from its shared monotonic clock.
 /// `StreamDataCommitted` is a transport acknowledgement covering all stream
 /// data and FIN; local write completion alone must not produce this event.
 #derive(Debug, Eq)
@@ -109,168 +196,216 @@ pub(all) enum SessionEvent {
   SendCompleted(Int64, SendCompletion)
   StreamDataCommitted(Int64)
   DatagramSendComplete(UInt64)
-  DatagramSendFailed(UInt64, Int64)
+  DatagramSendFailed(UInt64, TransportFailure)
   Clock(UInt64)
   PeerClosed(UInt64)
   /// The adapter stopped reading this stream because a local limit was
   /// exceeded. Unlike `TransportFailed`, this does not end the session.
   StreamDropped(Int64, StreamDropReason)
-  TransportFailed(Int64)
+  TransportFailed(TransportFailure)
 }
 
 ///|
 /// A protocol event the session reports to the application.
+///
+/// Request lifecycle notices carry an explicit direction prefix: `Local`
+/// notices report outcomes or progress for a request this session started or
+/// sent, while `Peer` notices report requests or updates initiated by the peer.
+/// Peer request lifecycle notices carry opaque `InboundRequest` /
+/// `InboundRequestUpdate` tokens; pass them back to the matching accept/reject
+/// API instead of reconstructing raw IDs. `PeerFetchReset` is the exception:
+/// it reports a reset of an outgoing fetch data stream, so its `StreamId` is
+/// the data stream rather than the request stream and its `RequestId`
+/// identifies the owning fetch (including a fill fetch for a peer
+/// SUBSCRIBE). Data, object, stream, handshake, and control notices keep their
+/// direction-neutral names.
 #derive(Debug, Eq)
 pub(all) enum SessionNotice {
   HandshakeComplete(@protocol.Setup)
   ControlMessageReceived(@protocol.ControlMessage)
-  PublishAccepted(RequestId, @protocol.TrackName, TrackAlias)
-  PublishRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscribeEstablished(RequestId, TrackAlias)
-  SubscribeRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscriptionRequested(RequestId, StreamId, @protocol.TrackName)
-  FetchRequested(
-    RequestId,
-    StreamId,
+  LocalPublishAccepted(RequestId, @protocol.TrackName, TrackAlias)
+  LocalPublishRejected(RequestId, @protocol.RequestErrorMessage)
+  LocalSubscribeEstablished(RequestId, TrackAlias)
+  LocalSubscribeRejected(RequestId, @protocol.RequestErrorMessage)
+  PeerSubscriptionRequested(InboundRequest, @protocol.TrackName)
+  PeerFetchRequested(
+    InboundRequest,
     @protocol.TrackName,
     @protocol.FetchLocation,
     @protocol.FetchLocation,
     Array[@protocol.MessageParameter],
   )
-  FetchAccepted(RequestId, StreamId)
-  FetchResponseAccepted(RequestId, StreamId, @protocol.FetchOkMessage)
-  FetchRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
+  LocalFetchAccepted(RequestId, StreamId)
+  PeerFetchAccepted(InboundRequest)
+  LocalFetchResponseAccepted(RequestId, StreamId, @protocol.FetchOkMessage)
+  PeerFetchRejected(InboundRequest, @protocol.RequestErrorMessage)
   FetchObjectReceived(RequestId, @protocol.FetchObject)
   FetchRangeEnded(RequestId, @protocol.FetchRangeEnd)
-  FetchEndOfTrack(RequestId)
-  FetchFinished(RequestId)
-  FetchFailed(RequestId, @protocol.RequestErrorMessage)
-  FetchCancelled(RequestId, UInt64)
-  FetchReset(RequestId, StreamId, UInt64)
-  FetchUpdateRequested(
-    RequestId,
-    RequestId,
-    StreamId,
+  LocalFetchEndOfTrack(RequestId)
+  LocalFetchFinished(RequestId)
+  LocalFetchFailed(RequestId, @protocol.RequestErrorMessage)
+  LocalFetchCancelled(RequestId, UInt64)
+  LocalFetchReset(RequestId, StreamId, UInt64)
+  PeerFetchReset(RequestId, StreamId, UInt64)
+  PeerFetchCancelled(InboundRequest, UInt64)
+  PeerSubscriptionUpdateRequested(
+    InboundRequestUpdate,
+    Array[@protocol.MessageParameter],
     Array[@protocol.MessageParameter],
   )
-  FetchUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  FetchUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
-  NamespacePublicationRequested(
-    RequestId,
-    StreamId,
+  PeerSubscriptionUpdateAccepted(
+    InboundRequestUpdate,
+    Array[@protocol.MessageParameter],
+  )
+  PeerSubscriptionUpdateRejected(
+    InboundRequestUpdate,
+    @protocol.RequestErrorMessage,
+  )
+  PeerFetchUpdateRequested(
+    InboundRequestUpdate,
+    Array[@protocol.MessageParameter],
+  )
+  LocalFetchUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
+  LocalFetchUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
+  PeerFetchUpdateRejected(InboundRequestUpdate, @protocol.RequestErrorMessage)
+  PeerNamespacePublicationRequested(
+    InboundRequest,
     @protocol.TrackNamespace,
     Array[@protocol.MessageParameter],
   )
-  NamespacePublicationAccepted(RequestId, StreamId)
-  NamespacePublicationRejected(
+  LocalNamespacePublicationAccepted(RequestId, StreamId)
+  PeerNamespacePublicationAccepted(InboundRequest)
+  LocalNamespacePublicationRejected(
     RequestId,
     StreamId,
     @protocol.RequestErrorMessage,
   )
-  NamespaceUpdateRequested(
-    RequestId,
-    RequestId,
-    StreamId,
+  PeerNamespacePublicationRejected(
+    InboundRequest,
+    @protocol.RequestErrorMessage,
+  )
+  PeerNamespaceUpdateRequested(
+    InboundRequestUpdate,
     Array[@protocol.MessageParameter],
   )
-  NamespaceUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  NamespaceUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
-  NamespaceWithdrawn(RequestId, StreamId)
-  NamespaceAcceptanceRevoked(RequestId, StreamId)
-  NamespaceSubscriptionRequested(RequestId, StreamId, @protocol.TrackNamespace)
-  NamespaceSubscriptionEstablished(RequestId, StreamId)
-  NamespaceSubscriptionRejected(
+  LocalNamespaceUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
+  PeerNamespaceUpdateAccepted(InboundRequestUpdate, @protocol.RequestOkMessage)
+  LocalNamespaceUpdateRejected(
+    RequestId,
+    RequestId,
+    @protocol.RequestErrorMessage,
+  )
+  PeerNamespaceUpdateRejected(
+    InboundRequestUpdate,
+    @protocol.RequestErrorMessage,
+  )
+  LocalNamespaceWithdrawn(RequestId, StreamId)
+  LocalNamespaceAcceptanceRevoked(RequestId, StreamId)
+  PeerNamespaceWithdrawn(InboundRequest)
+  PeerNamespaceAcceptanceRevoked(InboundRequest)
+  PeerNamespaceSubscriptionRequested(InboundRequest, @protocol.TrackNamespace)
+  LocalNamespaceSubscriptionEstablished(RequestId, StreamId)
+  PeerNamespaceSubscriptionAccepted(InboundRequest)
+  LocalNamespaceSubscriptionRejected(
     RequestId,
     StreamId,
     @protocol.RequestErrorMessage,
   )
-  NamespaceDiscovered(RequestId, @protocol.TrackNamespace)
-  NamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
-  NamespaceSubscriptionEnded(RequestId, StreamId)
-  NamespaceSubscriptionUpdateRequested(
-    RequestId,
-    RequestId,
-    StreamId,
+  PeerNamespaceSubscriptionRejected(
+    InboundRequest,
+    @protocol.RequestErrorMessage,
+  )
+  LocalNamespaceDiscovered(RequestId, @protocol.TrackNamespace)
+  PeerNamespaceDiscovered(InboundRequest, @protocol.TrackNamespace)
+  LocalNamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
+  PeerNamespaceNoLongerAvailable(InboundRequest, @protocol.TrackNamespace)
+  LocalNamespaceSubscriptionEnded(RequestId, StreamId)
+  PeerNamespaceSubscriptionEnded(InboundRequest)
+  PeerNamespaceSubscriptionUpdateRequested(
+    InboundRequestUpdate,
     @protocol.TrackNamespace,
   )
-  NamespaceSubscriptionUpdateAccepted(
+  LocalNamespaceSubscriptionUpdateAccepted(
     RequestId,
     RequestId,
     @protocol.RequestOkMessage,
   )
-  NamespaceSubscriptionUpdateRejected(
+  PeerNamespaceSubscriptionUpdateAccepted(
+    InboundRequestUpdate,
+    @protocol.RequestOkMessage,
+  )
+  LocalNamespaceSubscriptionUpdateRejected(
     RequestId,
     RequestId,
     @protocol.RequestErrorMessage,
   )
-  TrackStatusRequested(
-    RequestId,
-    StreamId,
+  PeerNamespaceSubscriptionUpdateRejected(
+    InboundRequestUpdate,
+    @protocol.RequestErrorMessage,
+  )
+  PeerTrackStatusRequested(
+    InboundRequest,
     @protocol.TrackName,
     Array[@protocol.MessageParameter],
   )
-  TrackStatusAccepted(RequestId, StreamId)
-  TrackStatusRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  TrackStatusReceived(RequestId, @protocol.RequestOkMessage)
-  TrackStatusRequestRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscribeTracksRequested(
-    RequestId,
-    StreamId,
+  PeerTrackStatusAccepted(InboundRequest)
+  PeerTrackStatusRejected(InboundRequest, @protocol.RequestErrorMessage)
+  LocalTrackStatusReceived(RequestId, @protocol.RequestOkMessage)
+  LocalTrackStatusRejected(RequestId, @protocol.RequestErrorMessage)
+  PeerSubscribeTracksRequested(
+    InboundRequest,
     @protocol.TrackNamespace,
     Array[@protocol.MessageParameter],
   )
-  SubscribeTracksAccepted(RequestId, StreamId)
-  SubscribeTracksRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  SubscribeTracksEstablished(RequestId)
-  SubscribeTracksRequestRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscribeTracksUpdateRequested(
-    RequestId,
-    RequestId,
-    StreamId,
+  PeerSubscribeTracksAccepted(InboundRequest)
+  PeerSubscribeTracksRejected(InboundRequest, @protocol.RequestErrorMessage)
+  LocalSubscribeTracksEstablished(RequestId)
+  LocalSubscribeTracksRejected(RequestId, @protocol.RequestErrorMessage)
+  PeerSubscribeTracksUpdateRequested(
+    InboundRequestUpdate,
     @protocol.TrackNamespace,
   )
-  SubscribeTracksUpdateAccepted(
+  LocalSubscribeTracksUpdateAccepted(
     RequestId,
     RequestId,
     @protocol.RequestOkMessage,
   )
-  SubscribeTracksUpdateRejected(
+  PeerSubscribeTracksUpdateAccepted(
+    InboundRequestUpdate,
+    @protocol.RequestOkMessage,
+  )
+  LocalSubscribeTracksUpdateRejected(
     RequestId,
     RequestId,
     @protocol.RequestErrorMessage,
   )
-  PublishSkippedReceived(RequestId, @protocol.TrackName)
-  PublicationRequested(
-    RequestId,
-    StreamId,
+  PeerSubscribeTracksUpdateRejected(
+    InboundRequestUpdate,
+    @protocol.RequestErrorMessage,
+  )
+  LocalPublishSkippedReceived(RequestId, @protocol.TrackName)
+  PeerPublicationRequested(
+    InboundRequest,
     @protocol.TrackName,
     Array[@protocol.MessageParameter],
     Bytes,
   )
-  PublicationAccepted(RequestId, StreamId)
-  PublicationRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  SubscriptionAccepted(RequestId, StreamId, TrackAlias)
-  SubscriptionRejected(RequestId, StreamId)
-  SubscriptionUpdateRequested(
+  PeerPublicationAccepted(InboundRequest)
+  PeerPublicationRejected(InboundRequest, @protocol.RequestErrorMessage)
+  PeerSubscriptionAccepted(InboundRequest, TrackAlias)
+  PeerSubscriptionRejected(InboundRequest)
+  LocalSubscriptionUpdateAccepted(
     RequestId,
     RequestId,
-    StreamId,
-    Array[@protocol.MessageParameter],
-    Array[@protocol.MessageParameter],
+    @protocol.RequestOkMessage,
   )
-  SubscriptionUpdateApplied(
-    RequestId,
-    RequestId,
-    StreamId,
-    Array[@protocol.MessageParameter],
-  )
-  SubscriptionUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  SubscriptionUpdateRejected(
+  LocalSubscriptionUpdateRejected(
     RequestId,
     RequestId,
     @protocol.RequestErrorMessage,
   )
-  SubscriptionEnded(RequestId, StreamId, @protocol.TrackName)
+  LocalSubscriptionEnded(RequestId, StreamId, @protocol.TrackName)
+  PeerSubscriptionEnded(InboundRequest, @protocol.TrackName)
   ObjectReceived(
     RequestId,
     @protocol.TrackName,
@@ -289,7 +424,7 @@ pub(all) enum SessionNotice {
   PublishDone(RequestId, @protocol.PublishDoneMessage)
   StreamSendFinished(StreamId, SendCompletion)
   DatagramQueued(UInt64)
-  DatagramLocalWriteFailed(UInt64, Int64)
+  DatagramLocalWriteFailed(UInt64, TransportFailure)
   ControlGoAwayReceived(Bytes, UInt64)
   PublishStateNotifyReceived(RequestId, @protocol.PublishStateNotifyMessage)
   RequestGoAwayReceived(RequestId, StreamId, Bytes, UInt64)
@@ -309,7 +444,6 @@ pub(all) enum SessionAction {
   AbortSend(Int64, UInt64)
   StopReceiving(Int64, UInt64)
   CloseConnection(UInt64, Bytes)
-  EmitNotice(SessionNotice)
 }
 
 ///|
@@ -355,20 +489,12 @@ priv enum InboundStreamKind {
 }
 
 ///|
-priv enum RequestStreamRoute {
-  NamespaceSubscriptionResponse(UInt64)
-  NamespacePublicationResponse(UInt64)
-  FetchResponse(UInt64)
-  TrackStatusResponse(UInt64)
-  SubscribeTracksResponse(UInt64)
-  PublicationResponse(UInt64)
-  TrackResponse(UInt64)
-  UnknownRequestStream
-}
-
-///|
 /// Draft 22 Sans-I/O client session. It owns requests, subscriptions, Object
 /// streams, and track aliases; transport references remain opaque.
+///
+/// Public operations return only transport actions. Application notices are
+/// queued separately and must be drained with `take_notices` after operations
+/// that can emit them. `SessionDriver` drains the queue automatically.
 struct ClientSession {
   handshake : ClientHandshake
   mut started : Bool
@@ -388,6 +514,7 @@ struct ClientSession {
   mut control_goaway_deadline : UInt64?
   mut now_ms : UInt64
   mut clock_initialized : Bool
+  mut clock_source : (() -> UInt64)?
   local_max_filter_ranges : UInt64
   mut peer_max_filter_ranges : UInt64
   request_goaway_streams : Map[Int64, Bool]
@@ -400,23 +527,18 @@ struct ClientSession {
   inbound_unclassified_buffers : Map[Int64, Bytes]
   requests : Map[UInt64, ClientRequest]
   fetches : Map[UInt64, ClientFetch]
-  fetch_streams : Map[Int64, UInt64]
   inbound_fetch_streams : Map[Int64, InboundFetchDataStream]
   inbound_fetch_request_ids : Map[UInt64, Int64]
   outgoing_fetch_streams : Map[Int64, OutgoingFetchDataStream]
-  request_streams : Map[Int64, UInt64]
+  request_stream_routes : Map[Int64, RequestStreamOwner]
   inbound_buffers : Map[Int64, Bytes]
   inbound_subscriptions : Map[Int64, InboundSubscription]
   peer_request_ids : Map[UInt64, Int64]
   namespace_requests : Map[UInt64, NamespaceRequest]
-  namespace_request_streams : Map[Int64, UInt64]
   namespace_subscriptions : Map[UInt64, NamespaceSubscription]
-  namespace_subscription_streams : Map[Int64, UInt64]
   track_status_requests : Map[UInt64, TrackStatusRequest]
-  track_status_streams : Map[Int64, UInt64]
   inbound_track_status : Map[Int64, InboundTrackStatus]
   subscribe_tracks_requests : Map[UInt64, SubscribeTracksRequest]
-  subscribe_tracks_streams : Map[Int64, UInt64]
   inbound_subscribe_tracks : Map[Int64, InboundSubscribeTracks]
   inbound_namespace_subscriptions : Map[Int64, InboundNamespaceSubscription]
   application_namespaces : Array[@protocol.TrackNamespace]
@@ -431,6 +553,7 @@ struct ClientSession {
   max_object_buffer_bytes : UInt64
   mut stream_committed_supported : Bool
   mut abort_after_fin_supported : Bool
+  mut notices : Array[SessionNotice]
 }
 
 ///|
@@ -454,6 +577,7 @@ pub fn ClientSession::new(
         max_object_buffer_bytes,
         stream_committed_supported: false,
         abort_after_fin_supported: false,
+        notices: [],
         started: false,
         ready: false,
         state: Active,
@@ -471,6 +595,7 @@ pub fn ClientSession::new(
         control_goaway_deadline: None,
         now_ms: 0UL,
         clock_initialized: false,
+        clock_source: None,
         local_max_filter_ranges: setup_max_filter_ranges(setup),
         peer_max_filter_ranges: 0UL,
         request_goaway_streams: {},
@@ -483,23 +608,18 @@ pub fn ClientSession::new(
         inbound_unclassified_buffers: {},
         requests: {},
         fetches: {},
-        fetch_streams: {},
         inbound_fetch_streams: {},
         inbound_fetch_request_ids: {},
         outgoing_fetch_streams: {},
-        request_streams: {},
+        request_stream_routes: {},
         inbound_buffers: {},
         inbound_subscriptions: {},
         peer_request_ids: {},
         namespace_requests: {},
-        namespace_request_streams: {},
         namespace_subscriptions: {},
-        namespace_subscription_streams: {},
         track_status_requests: {},
-        track_status_streams: {},
         inbound_track_status: {},
         subscribe_tracks_requests: {},
-        subscribe_tracks_streams: {},
         inbound_subscribe_tracks: {},
         inbound_namespace_subscriptions: {},
         application_namespaces: [],
@@ -516,7 +636,8 @@ pub fn ClientSession::new(
 }
 
 ///|
-/// Ask the adapter to open the local unidirectional control stream.
+/// Ask the adapter to open the local unidirectional control stream. Notices
+/// emitted by session operations are drained separately with `take_notices`.
 pub fn ClientSession::start(
   self : ClientSession,
 ) -> Result[Array[SessionAction], ClientSessionError] {
@@ -531,7 +652,11 @@ pub fn ClientSession::start(
 }
 
 ///|
-/// Apply one transport event to the session and return the actions it produces.
+/// Apply one transport event to the session and return the transport actions
+/// it produces. Notices emitted while handling the event are queued; call
+/// `take_notices` to retrieve them (or use `SessionDriver`, which drains them
+/// automatically). Protocol violations are converted into terminal actions
+/// and notices rather than returned as errors.
 pub fn ClientSession::receive(
   self : ClientSession,
   event : SessionEvent,
@@ -539,25 +664,26 @@ pub fn ClientSession::receive(
   if self.state == Closed {
     return Ok([])
   }
+  let notice_start = self.notices.length()
   let result = match event {
-    InboundStreamStarted(stream, direction) => {
+    InboundStreamStarted(stream, direction) =>
       if self.inbound_stream_kinds.get(stream) is Some(_) ||
         self.inbound_unclassified_buffers.get(stream) is Some(_) ||
         self.inbound_buffers.get(stream) is Some(_) ||
         self.inbound_fetch_streams.get(stream) is Some(_) ||
         self.request_stream_exists(stream) ||
         self.incoming_object_streams.get(stream) is Some(_) {
-        return Err(DuplicateStream)
-      }
-      match direction {
-        Bidirectional => {
-          self.inbound_stream_kinds[stream] = Request
-          self.inbound_buffers[stream] = b""
+        Err(DuplicateStream)
+      } else {
+        match direction {
+          Bidirectional => {
+            self.inbound_stream_kinds[stream] = Request
+            self.inbound_buffers[stream] = b""
+          }
+          Unidirectional => self.inbound_unclassified_buffers[stream] = b""
         }
-        Unidirectional => self.inbound_unclassified_buffers[stream] = b""
+        Ok([])
       }
-      Ok([])
-    }
     StreamData(stream, bytes) => self.receive_stream_data(stream, bytes)
     DatagramReceived(bytes) => self.receive_object_datagram(bytes)
     DatagramSendCapabilityChanged(enabled~, max_length~) => {
@@ -581,9 +707,11 @@ pub fn ClientSession::receive(
                 fetch,
                 [AbortSend(stream, code)],
                 Some(
-                  EmitNotice(
-                    FetchReset(RequestId(request_id), StreamId(stream), code),
-                  ),
+                  // `stream` is the outgoing fetch data stream. It belongs to
+                  // an inbound peer FETCH or a peer SUBSCRIBE fill fetch, so
+                  // this notice intentionally carries the fetch RequestId and
+                  // data StreamId rather than an InboundRequest token.
+                  PeerFetchReset(RequestId(request_id), StreamId(stream), code),
                 ),
                 RemoveFetchData,
               ),
@@ -594,11 +722,9 @@ pub fn ClientSession::receive(
               Some(outgoing) => {
                 let subscription_stream = outgoing.subscription_stream
                 self.close_outgoing_object_stream(stream)
+                self.emit_notice(StreamSendFinished(StreamId(stream), Reset))
                 Ok(
-                  [
-                    AbortSend(stream, code),
-                    EmitNotice(StreamSendFinished(StreamId(stream), Reset)),
-                  ] +
+                  [AbortSend(stream, code)] +
                   self.finish_failed_subscription(subscription_stream),
                 )
               }
@@ -617,7 +743,8 @@ pub fn ClientSession::receive(
     }
     DatagramSendFailed(token, status) => {
       self.pending_datagram_sends.remove(token)
-      Ok([EmitNotice(DatagramLocalWriteFailed(token, status))])
+      self.emit_notice(DatagramLocalWriteFailed(token, status))
+      Ok([])
     }
     Clock(now_ms) => Ok(self.clock(now_ms))
     PeerClosed(code) => Ok(self.end_session(Peer(code), None, b""))
@@ -627,11 +754,13 @@ pub fn ClientSession::receive(
   }
   match result {
     Ok(actions) => Ok(self.finish_actions(actions))
-    Err(error) =>
+    Err(error) => {
+      self.rollback_notices(notice_start)
       match self.protocol_error_actions(event, error) {
         Some(actions) => Ok(self.finish_actions(actions))
         None => Err(error)
       }
+    }
   }
 }
 
@@ -646,17 +775,10 @@ fn ClientSession::protocol_error_actions(
   let code = match error {
     InvalidRequestId | DuplicateRequestId => close_invalid_request_id
     Handshake(handshake_error) => handshake_error.close_code()
-    UnexpectedMessage
-    | Track(_)
-    | UnknownStream
-    | UnknownRequest
-    | DuplicateStream
-    | SubscriptionNotAccepted
-    | BufferLimitExceeded => close_protocol_violation
-    _ => return None
+    _ => close_protocol_violation
   }
   match error {
-    InvalidRequestId | DuplicateRequestId =>
+    InvalidRequestId | DuplicateRequestId | AliasInUse =>
       return Some(self.end_session(Local(code, b""), Some(code), b""))
     _ => ()
   }
@@ -670,16 +792,18 @@ fn ClientSession::protocol_error_actions(
       if self.peer_control_stream == Some(stream) || kind is Some(Control) {
         return Some(self.end_session(Local(code, b""), Some(code), b""))
       }
-      if self.namespace_subscription_streams.get(stream) is Some(_) ||
-        self.inbound_namespace_subscriptions.get(stream) is Some(_) {
-        return Some(self.end_session(Local(code, b""), Some(code), b""))
-      }
-      if self.request_stream_requires_cancel(stream) {
-        if self.namespace_request_streams.get(stream) is Some(request_id) {
+      match self.request_stream_routes.get(stream) {
+        Some(NamespaceSubscriptionResponse(_)) =>
+          return Some(self.end_session(Local(code, b""), Some(code), b""))
+        Some(InboundNamespaceSubscription(_)) =>
+          return Some(self.end_session(Local(code, b""), Some(code), b""))
+        Some(NamespacePublicationResponse(request_id)) =>
           if self.namespace_requests.get(request_id).unwrap().locally_initiated {
             return Some(self.end_session(Local(code, b""), Some(code), b""))
           }
-        }
+        _ => ()
+      }
+      if self.request_stream_requires_cancel(stream) {
         return Some(self.end_request_stream(stream, Cancel(code)))
       }
       if kind is Some(Request) {
@@ -693,7 +817,7 @@ fn ClientSession::protocol_error_actions(
             let request = self.requests.get(request_id).unwrap()
             request.object_drain.note_stream_closed()
             if self.take_ready_publish_done(request_id) is Some(done) {
-              actions.push(EmitNotice(PublishDone(RequestId(request_id), done)))
+              self.emit_notice(PublishDone(RequestId(request_id), done))
             }
           }
           self.incoming_object_streams.remove(stream)
@@ -724,6 +848,35 @@ pub fn ClientSession::close(
 }
 
 ///|
+/// Drain notices emitted since the last call. Raw Sans-I/O users must call
+/// this after operations that can emit notices (including transport events,
+/// public request APIs, and close/session-end transitions); `SessionDriver`
+/// drains them automatically at its boundaries. Notices are not part of
+/// `SessionAction` batches and are never subject to driver admission or retry.
+pub fn ClientSession::take_notices(
+  self : ClientSession,
+) -> Array[SessionNotice] {
+  let notices = self.notices
+  self.notices = []
+  notices
+}
+
+///|
+fn ClientSession::emit_notice(
+  self : ClientSession,
+  notice : SessionNotice,
+) -> Unit {
+  self.notices.push(notice)
+}
+
+///|
+fn ClientSession::rollback_notices(self : ClientSession, start : Int32) -> Unit {
+  if self.notices.length() > start {
+    self.notices = self.notices[0:start].to_owned()
+  }
+}
+
+///|
 fn ClientSession::receive_control(
   self : ClientSession,
   stream : Int64,
@@ -737,7 +890,8 @@ fn ClientSession::receive_control(
         self.peer_control_stream = Some(stream)
         self.peer_max_filter_ranges = setup_max_filter_ranges(setup)
         self.ready = true
-        let mut actions = [EmitNotice(HandshakeComplete(setup))]
+        self.emit_notice(HandshakeComplete(setup))
+        let mut actions : Array[SessionAction] = []
         if !trailing.is_empty() {
           match self.decode_control_messages(trailing) {
             Ok(more) => actions = actions + more
@@ -784,10 +938,10 @@ fn ClientSession::decode_control_messages(
         self.control_buffer = self.control_buffer[consumed:].to_owned()
         match message {
           GoAway(goaway) => {
-            actions.push(EmitNotice(ControlMessageReceived(message)))
+            self.emit_notice(ControlMessageReceived(message))
             actions.append(self.receive_control_goaway(goaway))
           }
-          _ => actions.push(EmitNotice(ControlMessageReceived(message)))
+          _ => self.emit_notice(ControlMessageReceived(message))
         }
         if self.state == Closed {
           self.control_buffer = b""
@@ -816,6 +970,12 @@ pub extend SendCompletion with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
 pub extend SendCompletion with Eq::{equal, not_equal}
+
+///|
+pub extend TransportFailure with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub extend TransportFailure with Eq::{equal, not_equal}
 
 ///|
 pub extend StreamDropReason with @moonbitlang/core/debug.Debug::{to_repr}

@@ -69,17 +69,40 @@ test "incremental Object enforces exact payload length and blocks group FIN" {
 test "incremental Object starts timeout at first nonempty payload chunk" {
   let publisher = delivery_publisher()
   ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(publisher.take_notices())
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.take_notices())
   let (object, header) = group.begin_object(3UL).unwrap()
   assert_true(header[0] is SendChunk(50, _))
   assert_eq(object.write(b""), Ok([]))
   ignore(publisher.receive(Clock(120UL)).unwrap())
+  ignore(publisher.take_notices())
   let first = object.write(b"a").unwrap()
   assert_true(first[0] is SendObjectChunk(50, b"a", 130UL))
   ignore(publisher.receive(Clock(125UL)).unwrap())
+  ignore(publisher.take_notices())
   let next = object.write(b"bc").unwrap()
   assert_true(next[0] is SendObjectChunk(50, b"bc", 130UL))
+}
+
+///|
+test "incremental Object write uses installed clock source" {
+  let publisher = delivery_publisher_without_clock()
+  let now = Ref(100UL)
+  publisher.set_clock_source(fn() { now.val })
+  let (group, token) = writer_group_open(publisher, 0UL)
+  ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.take_notices())
+  let (object, header) = group.begin_object(2UL).unwrap()
+  assert_true(header[0] is SendChunk(50, _))
+  assert_eq(object.write(b""), Ok([]))
+  now.val = 120UL
+  let first = object.write(b"a").unwrap()
+  assert_true(first[0] is SendObjectChunk(50, b"a", 130UL))
+  now.val = 125UL
+  let next = object.write(b"b").unwrap()
+  assert_true(next[0] is SendObjectChunk(50, b"b", 130UL))
 }
 
 ///|
@@ -87,6 +110,7 @@ test "aborting group invalidates incremental Object writer" {
   let publisher = publisher_started()
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.take_notices())
   let (object, _) = group.begin_object(2UL).unwrap()
   ignore(object.write(b"a").unwrap())
   ignore(group.abort(2UL).unwrap())
@@ -128,19 +152,23 @@ test "incremental Object delivers two MiB using independent bounded chunks" {
   ignore(
     subscriber.receive(StreamData(50, incremental_send_bytes(header))).unwrap(),
   )
+  ignore(subscriber.take_notices())
   let (object, actions) = group.begin_object(2UL * 1024UL * 1024UL).unwrap()
   ignore(
     subscriber.receive(StreamData(50, incremental_send_bytes(actions))).unwrap(),
   )
+  ignore(subscriber.take_notices())
   let chunk = Bytes::make(64 * 1024, 42)
   let mut received_count = 0
   for _ in 0..<32 {
     let actions = object.write(chunk).unwrap()
     assert_eq(actions.length(), 1)
-    let notices = subscriber
+    ignore(
+      subscriber
       .receive(StreamData(50, incremental_send_bytes(actions)))
-      .unwrap()
-    for frame in collect_frames(notices) {
+      .unwrap(),
+    )
+    for frame in collect_frames(subscriber.take_notices()) {
       assert_eq(frame.payload.length(), 2 * 1024 * 1024)
       received_count = received_count + 1
     }
@@ -153,8 +181,11 @@ test "incremental Object delivers two MiB using independent bounded chunks" {
 test "Object receive buffer rejects configured limit" {
   let subscriber = client_session_ready(max_object_buffer_bytes=8UL)
   ignore(subscriber.subscribe_track(subscriber_track()).unwrap())
+  ignore(subscriber.take_notices())
   ignore(subscriber.receive(StreamOpened(Request(0UL), 30)).unwrap())
+  ignore(subscriber.take_notices())
   ignore(subscriber.receive(StreamData(30, b"\x04\x00\x02\x01\x00")).unwrap())
+  ignore(subscriber.take_notices())
   subscriber_start_stream(subscriber, 9)
   assert_eq(
     subscriber.receive(
@@ -178,6 +209,7 @@ test "incremental Object encodes the full UInt64 payload length with Draft22 vi6
     let publisher = publisher_started()
     let (group, token) = writer_group_open(publisher, 0UL)
     ignore(publisher.receive(StreamOpened(Object(token), 50L)).unwrap())
+    ignore(publisher.take_notices())
     let (object, actions) = group.begin_object(length).unwrap()
     // The first Object ID is zero; the declared length occupies nine bytes.
     assert_eq(actions, [SendChunk(50L, b"\x00" + encoded_length)])

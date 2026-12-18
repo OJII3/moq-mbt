@@ -9,7 +9,7 @@
 pub(all) enum TransportAcceptance {
   Accepted
   Retry
-  Fatal(Int64)
+  Fatal(@session.TransportFailure)
 }
 
 ///|
@@ -17,7 +17,7 @@ pub(all) enum TransportAcceptance {
 #derive(Debug, Eq)
 pub(all) enum TransportOpenOutcome {
   Opened(Int64)
-  OpenFailed(Int64)
+  OpenFailed(@session.TransportFailure)
 }
 
 ///|
@@ -31,7 +31,7 @@ pub(all) enum TransportWriteOutcome {
   Written
   WriteCanceled
   WriteReset(UInt64)
-  WriteFailed(Int64)
+  WriteFailed(@session.TransportFailure)
   Abandoned
 }
 
@@ -40,7 +40,7 @@ pub(all) enum TransportWriteOutcome {
 #derive(Debug, Eq)
 pub(all) enum SessionDriverFailureReason {
   SessionError(@session.ClientSessionError)
-  Transport(Int64)
+  Transport(@session.TransportFailure)
   PendingOverflow
 }
 
@@ -83,7 +83,11 @@ pub(all) struct SessionDriverConfig {
 }
 
 ///|
-/// The result of handing one action to the driver.
+/// The result of handing one action batch to the driver. `QueueFull` means
+/// the same batch can be retried after progress. `TooLarge` means the batch
+/// exceeds a configured per-dispatch limit: split a multi-action batch and
+/// dispatch the smaller batches in order. Only a single action larger than the
+/// byte limit is unrecoverable and must be aborted at the session level.
 #derive(Debug, Eq)
 pub(all) enum DriverDispatchResult {
   Accepted
@@ -105,6 +109,28 @@ priv struct PendingState {
 }
 
 ///|
+/// Monotonic clock shared by a driver and its session. The session reads the
+/// same boxed time source without capturing the driver itself.
+priv struct DriverClock {
+  mut now_ms : UInt64
+  mut source : (() -> UInt64)?
+  mut configured : Bool
+}
+
+///|
+fn DriverClock::new() -> DriverClock {
+  { now_ms: 0UL, source: None, configured: false, }
+}
+
+///|
+fn DriverClock::current(self : DriverClock) -> UInt64 {
+  match self.source {
+    Some(source) => source()
+    None => self.now_ms
+  }
+}
+
+///|
 /// Portable pump for `SessionAction` values.
 ///
 /// The driver tracks transport-accepted operations in flight, retries
@@ -119,8 +145,9 @@ struct SessionDriver[T] {
   session : @session.ClientSession
   config : SessionDriverConfig
   mut pending : Array[PendingAction]
-  mut now_ms : UInt64
-  mut clock : (() -> UInt64)?
+  clock : DriverClock
+  mut session_clock_source_installed : Bool
+  mut last_clock_ms : UInt64?
   mut events : Array[@session.SessionEvent]
   mut notices : Array[@session.SessionNotice]
   mut opened_streams : Array[(@session.ClientStreamPurpose, @session.StreamId)]
@@ -137,6 +164,9 @@ struct SessionDriver[T] {
   mut failed : Bool
   mut failure_reason : SessionDriverFailureReason?
   mut update_handler : (() -> Unit)?
+  mut observed_version : UInt64
+  mut notified_version : UInt64
+  mut notifying_update : Bool
 }
 
 ///|
@@ -151,8 +181,9 @@ pub fn[T] SessionDriver::new(
     session,
     config,
     pending: [],
-    now_ms: 0UL,
-    clock: None,
+    clock: DriverClock::new(),
+    session_clock_source_installed: false,
+    last_clock_ms: None,
     events: [],
     notices: [],
     opened_streams: [],
@@ -169,6 +200,9 @@ pub fn[T] SessionDriver::new(
     failed: false,
     failure_reason: None,
     update_handler: None,
+    observed_version: 0UL,
+    notified_version: 0UL,
+    notifying_update: false,
   }
 }
 
@@ -209,24 +243,41 @@ pub fn[T] SessionDriver::failure(
 /// the transport. `Accepted` means the batch was admitted, not that any bytes
 /// reached the peer. When a transport asks for `Retry`, retain the entire batch
 /// and dispatch it again after progress; never repeat the session operation
-/// that produced it. `TooLarge` cannot succeed even when the queue is empty.
+/// that produced it. `TooLarge` means the batch exceeds a configured limit and
+/// cannot be admitted as-is: split it and dispatch the smaller batches in
+/// order. Only a single action larger than the byte limit is unrecoverable.
 /// Control-only batches remain admissible when the data queue is full.
 pub fn[T : SessionTransport] SessionDriver::dispatch(
   self : SessionDriver[T],
   actions : Array[@session.SessionAction],
 ) -> DriverDispatchResult {
+  self.drain_session_notices()
   if self.failed {
+    self.notify_update()
+    return DriverFailed
+  }
+  let clock_actions = self.advance_session_clock()
+  if self.failed {
+    self.notify_update()
     return DriverFailed
   }
   let (count, bytes) = action_size(actions)
   if count > self.config.max_pending_actions ||
     bytes > self.config.max_pending_bytes {
+    if clock_actions {
+      self.pump()
+    }
+    self.notify_update()
     return TooLarge
   }
   let existing = self.pending.map(fn(item) { item.action })
   let (pending_count, pending_bytes) = action_size(existing)
   if count + pending_count > self.config.max_pending_actions ||
     bytes + pending_bytes > self.config.max_pending_bytes {
+    if clock_actions {
+      self.pump()
+    }
+    self.notify_update()
     return QueueFull
   }
   self.append_actions(actions)
@@ -266,30 +317,91 @@ fn[T] SessionDriver::append_actions(
 }
 
 ///|
-/// Update the monotonic time used to expire queued object writes.
+/// Update the monotonic time shared with the session and used to expire queued
+/// object writes. Call `tick` or `pump` to apply it to session deadlines.
 pub fn[T] SessionDriver::set_now_ms(
   self : SessionDriver[T],
   now_ms : UInt64,
 ) -> Unit {
-  self.now_ms = now_ms
+  self.clock.now_ms = now_ms
+  self.clock.configured = true
+  self.install_clock_source()
 }
 
 ///|
-/// Supply the monotonic clock. It is read immediately before queued writes,
-/// including writes resumed by completion callbacks.
+/// Supply the monotonic clock shared by the driver and its session. Timed
+/// session operations read it directly, and driver boundaries feed it as
+/// `Clock` events before delivering events, dispatching actions, and pumping.
 pub fn[T] SessionDriver::set_clock(
   self : SessionDriver[T],
   clock : () -> UInt64,
 ) -> Unit {
-  self.clock = Some(clock)
+  self.clock.source = Some(clock)
+  self.clock.configured = true
+  self.install_clock_source()
+}
+
+///|
+fn[T] SessionDriver::install_clock_source(self : SessionDriver[T]) -> Unit {
+  if !self.session_clock_source_installed {
+    self.session_clock_source_installed = true
+    let clock = self.clock
+    self.session.set_clock_source(fn() { clock.current() })
+  }
 }
 
 ///|
 fn[T] SessionDriver::current_time(self : SessionDriver[T]) -> UInt64 {
-  match self.clock {
-    Some(clock) => clock()
-    None => self.now_ms
+  self.clock.current()
+}
+
+///|
+/// Advance the session to the shared clock time at a driver boundary. Returns
+/// true when expiry produced actions.
+fn[T : SessionTransport] SessionDriver::advance_session_clock(
+  self : SessionDriver[T],
+) -> Bool {
+  if self.failed || !self.clock.configured {
+    return false
   }
+  let now_ms = self.clock.current()
+  match self.last_clock_ms {
+    Some(last) if now_ms <= last => return false
+    _ => ()
+  }
+  self.last_clock_ms = Some(now_ms)
+  match self.session.receive(Clock(now_ms)) {
+    Ok(actions) => {
+      self.drain_session_notices()
+      let had_actions = !actions.is_empty()
+      self.route_session_actions(actions)
+      had_actions
+    }
+    Err(error) => {
+      self.drain_session_notices()
+      self.fail_session(error)
+      true
+    }
+  }
+}
+
+///|
+/// Advance the shared monotonic clock, expire timed session state, and pump
+/// pending actions. Adapters use this for periodic deadline checks.
+pub fn[T : SessionTransport] SessionDriver::tick(
+  self : SessionDriver[T],
+) -> Unit {
+  self.drain_session_notices()
+  if self.failed {
+    self.notify_update()
+    return
+  }
+  if self.pumping {
+    self.repump = true
+    self.notify_update()
+    return
+  }
+  self.pump()
 }
 
 ///|
@@ -306,6 +418,9 @@ pub fn[T : SessionTransport] SessionDriver::receive(
 pub fn[T] SessionDriver::take_notices(
   self : SessionDriver[T],
 ) -> Array[@session.SessionNotice] {
+  for notice in self.session.take_notices() {
+    self.notices.push(notice)
+  }
   let notices = self.notices
   self.notices = []
   notices
@@ -342,9 +457,41 @@ pub fn[T] SessionDriver::pending_action_count(self : SessionDriver[T]) -> Int32 
 }
 
 ///|
+fn[T] SessionDriver::drain_session_notices(self : SessionDriver[T]) -> Unit {
+  let drained = self.session.take_notices()
+  if !drained.is_empty() {
+    for notice in drained {
+      self.notices.push(notice)
+    }
+    self.observed_version = self.observed_version + 1UL
+  }
+}
+
+///|
+fn[T] SessionDriver::mark_update(self : SessionDriver[T]) -> Unit {
+  self.observed_version = self.observed_version + 1UL
+}
+
+///|
 fn[T] SessionDriver::notify_update(self : SessionDriver[T]) -> Unit {
-  if self.update_handler is Some(handler) {
-    handler()
+  while true {
+    match self.update_handler {
+      None => {
+        self.notified_version = self.observed_version
+        return
+      }
+      Some(_) => ()
+    }
+    if self.notifying_update || self.notified_version == self.observed_version {
+      return
+    }
+    self.notified_version = self.observed_version
+    self.notifying_update = true
+    match self.update_handler {
+      Some(handler) => handler()
+      None => ()
+    }
+    self.notifying_update = false
   }
 }
 
@@ -353,7 +500,9 @@ fn[T : SessionTransport] SessionDriver::enqueue_event(
   self : SessionDriver[T],
   event : @session.SessionEvent,
 ) -> Unit {
+  self.drain_session_notices()
   if self.failed {
+    self.notify_update()
     return
   }
   self.events.push(event)
@@ -368,7 +517,9 @@ fn[T : SessionTransport] SessionDriver::enqueue_event(
 pub fn[T : SessionTransport] SessionDriver::pump(
   self : SessionDriver[T],
 ) -> Unit {
+  self.drain_session_notices()
   if self.failed || self.pumping {
+    self.notify_update()
     return
   }
   self.pumping = true
@@ -378,6 +529,7 @@ pub fn[T : SessionTransport] SessionDriver::pump(
   while true {
     self.repump = false
     self.chunk_blocked_streams.clear()
+    ignore(self.advance_session_clock())
     self.deliver_events()
     if !self.failed {
       self.attempt_pending()
@@ -387,6 +539,7 @@ pub fn[T : SessionTransport] SessionDriver::pump(
     }
   }
   self.pumping = false
+  self.drain_session_notices()
   self.notify_update()
 }
 
@@ -546,10 +699,6 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
         self.transport.close_connection(code, reason)
         self.repump = true
       }
-      EmitNotice(notice) => {
-        self.notices.push(notice)
-        self.repump = true
-      }
     }
   }
   if self.failed {
@@ -574,6 +723,42 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
 }
 
 ///|
+/// Route session actions through the normal pending limits and keep pumping.
+fn[T : SessionTransport] SessionDriver::route_session_actions(
+  self : SessionDriver[T],
+  actions : Array[@session.SessionAction],
+) -> Unit {
+  if actions.is_empty() {
+    return
+  }
+  let existing = self.pending.map(fn(item) { item.action })
+  let (count, bytes) = action_size(existing + actions)
+  if count > self.config.max_pending_actions ||
+    bytes > self.config.max_pending_bytes {
+    self.failure_reason = Some(PendingOverflow)
+    self.transport.close_connection(1UL, b"driver pending queue overflow")
+    self.abort()
+  } else {
+    self.append_actions(actions)
+  }
+  self.repump = true
+}
+
+///|
+fn[T : SessionTransport] SessionDriver::fail_session(
+  self : SessionDriver[T],
+  error : @session.ClientSessionError,
+) -> Unit {
+  let code = match error.close_code() {
+    Some(code) => code
+    None => close_driver_session_error
+  }
+  self.failure_reason = Some(SessionError(error))
+  self.transport.close_connection(code, b"session error")
+  self.abort()
+}
+
+///|
 fn[T : SessionTransport] SessionDriver::deliver_events(
   self : SessionDriver[T],
 ) -> Unit {
@@ -585,25 +770,13 @@ fn[T : SessionTransport] SessionDriver::deliver_events(
       TransportFailed(status) => self.fail(status)
       _ =>
         match self.session.receive(event) {
-          Ok(actions) =>
-            if !actions.is_empty() {
-              let existing = self.pending.map(fn(item) { item.action })
-              let (count, bytes) = action_size(existing + actions)
-              if count > self.config.max_pending_actions ||
-                bytes > self.config.max_pending_bytes {
-                self.failure_reason = Some(PendingOverflow)
-                self.transport.close_connection(
-                  1UL, b"driver pending queue overflow",
-                )
-                self.abort()
-              } else {
-                self.append_actions(actions)
-              }
-              self.repump = true
-            }
+          Ok(actions) => {
+            self.drain_session_notices()
+            self.route_session_actions(actions)
+          }
           Err(error) => {
-            self.failure_reason = Some(SessionError(error))
-            self.abort()
+            self.drain_session_notices()
+            self.fail_session(error)
           }
         }
     }
@@ -636,6 +809,7 @@ fn[T : SessionTransport] SessionDriver::note_open(
     Opened(stream) => {
       self.opened_streams.push((purpose, StreamId(stream)))
       self.events.push(StreamOpened(purpose, stream))
+      self.mark_update()
     }
     OpenFailed(status) => self.events.push(TransportFailed(status))
   }
@@ -703,9 +877,11 @@ fn[T : SessionTransport] SessionDriver::note_datagram(
   }
   match outcome {
     Written => self.events.push(DatagramSendComplete(token))
-    WriteCanceled => self.events.push(DatagramSendFailed(token, 0))
+    WriteCanceled => self.events.push(DatagramSendFailed(token, Closed))
     WriteReset(code) =>
-      self.events.push(DatagramSendFailed(token, code.reinterpret_as_int64()))
+      self.events.push(
+        DatagramSendFailed(token, Backend(code.reinterpret_as_int64())),
+      )
     WriteFailed(status) => self.events.push(DatagramSendFailed(token, status))
     Abandoned => self.events.push(DatagramSendComplete(token))
   }
@@ -735,17 +911,24 @@ fn[T] SessionDriver::at_datagram_limit(self : SessionDriver[T]) -> Bool {
 ///|
 /// Stop without a transport event. Used when the session rejects an event.
 fn[T] SessionDriver::abort(self : SessionDriver[T]) -> Unit {
+  self.drain_session_notices()
   self.failed = true
   self.pending = []
   self.events = []
+  self.mark_update()
 }
+
+///|
+/// MoQT Internal Error close code used when a session rejects an event with
+/// an error that carries no more specific close code.
+let close_driver_session_error : UInt64 = 1UL
 
 ///|
 /// Report an unrecoverable transport failure to the session and execute only
 /// the terminal actions, since no further I/O can be accepted.
 fn[T : SessionTransport] SessionDriver::fail(
   self : SessionDriver[T],
-  status : Int64,
+  status : @session.TransportFailure,
 ) -> Unit {
   if self.failed {
     return
@@ -754,17 +937,19 @@ fn[T : SessionTransport] SessionDriver::fail(
   self.failed = true
   self.pending = []
   self.events = []
+  self.mark_update()
   match self.session.receive(TransportFailed(status)) {
-    Ok(actions) =>
+    Ok(actions) => {
+      self.drain_session_notices()
       for action in actions {
         match action {
-          EmitNotice(notice) => self.notices.push(notice)
           CloseConnection(code, reason) =>
             self.transport.close_connection(code, reason)
           _ => ()
         }
       }
-    Err(_) => ()
+    }
+    Err(_) => self.drain_session_notices()
   }
 }
 

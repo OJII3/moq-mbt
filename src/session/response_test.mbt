@@ -14,9 +14,13 @@ test "ClientSession buffers interleaved fragmented PUBLISH and SUBSCRIBE respons
     ignore(
       session.publish_track(client_track(b"video"), TrackAlias(1)).unwrap(),
     )
+    ignore(session.take_notices())
     ignore(session.subscribe_track(client_track(b"audio")).unwrap())
+    ignore(session.take_notices())
     ignore(session.receive(StreamOpened(Request(0), 20)).unwrap())
+    ignore(session.take_notices())
     ignore(session.receive(StreamOpened(Request(2), 30)).unwrap())
+    ignore(session.take_notices())
     assert_eq(
       session.receive(StreamData(20, publish_ok[:split].to_owned())),
       Ok([]),
@@ -27,20 +31,21 @@ test "ClientSession buffers interleaved fragmented PUBLISH and SUBSCRIBE respons
     )
     assert_eq(
       session.receive(StreamData(30, subscribe_ok[split:].to_owned())),
-      Ok([EmitNotice(SubscribeEstablished(2, 2))]),
+      Ok([]),
     )
+    assert_eq(session.take_notices(), [LocalSubscribeEstablished(2, 2)])
+
     assert_eq(
       session.receive(StreamData(20, publish_ok[split:].to_owned())),
-      Ok([
-        EmitNotice(
-          PublishAccepted(
-            0,
-            { namespace_fields: [b"demo"], name: b"video", },
-            1UL,
-          ),
-        ),
-      ]),
+      Ok([]),
     )
+    assert_eq(session.take_notices(), [
+      LocalPublishAccepted(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        1UL,
+      ),
+    ])
   }
 }
 
@@ -65,33 +70,27 @@ test "ClientSession rejects a second initial response after either request is ac
     let session = publisher_announced()
     assert_eq(
       session.receive(StreamData(20, response)),
-      Ok([
-        AbortSend(20, 3),
-        StopReceiving(20, 3),
-        EmitNotice(
-          SubscriptionEnded(0, 20, {
-            namespace_fields: [b"demo"],
-            name: b"video",
-          }),
-        ),
-      ]),
+      Ok([AbortSend(20, 3), StopReceiving(20, 3)]),
     )
+    assert_eq(session.take_notices(), [
+      LocalSubscriptionEnded(0, 20, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ])
   }
   for response in [subscribe_ok, rejected] {
     let session = subscriber_started()
     assert_eq(
       session.receive(StreamData(30, response)),
-      Ok([
-        AbortSend(30, 3),
-        StopReceiving(30, 3),
-        EmitNotice(
-          SubscriptionEnded(0, 30, {
-            namespace_fields: [b"demo"],
-            name: b"video",
-          }),
-        ),
-      ]),
+      Ok([AbortSend(30, 3), StopReceiving(30, 3)]),
     )
+    assert_eq(session.take_notices(), [
+      LocalSubscriptionEnded(0, 30, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ])
   }
 }
 
@@ -99,9 +98,13 @@ test "ClientSession rejects a second initial response after either request is ac
 test "ClientSession routes fragmented request rejections by request kind" {
   let session = client_session_ready()
   ignore(session.publish_track(client_track(b"video"), TrackAlias(1)).unwrap())
+  ignore(session.take_notices())
   ignore(session.subscribe_track(client_track(b"audio")).unwrap())
+  ignore(session.take_notices())
   ignore(session.receive(StreamOpened(Request(0), 20)).unwrap())
+  ignore(session.take_notices())
   ignore(session.receive(StreamOpened(Request(2), 30)).unwrap())
+  ignore(session.take_notices())
   let error = @protocol.RequestErrorMessage::{
     code: 1,
     retry_interval: 0,
@@ -114,10 +117,13 @@ test "ClientSession routes fragmented request rejections by request kind" {
   assert_eq(session.receive(StreamData(30, wire[:last].to_owned())), Ok([]))
   assert_eq(
     session.receive(StreamData(20, wire[last:].to_owned())),
-    Ok([SendFin(20, b""), EmitNotice(PublishRejected(0, error))]),
+    Ok([SendFin(20, b"")]),
   )
+  assert_eq(session.take_notices(), [LocalPublishRejected(0, error)])
+
   assert_eq(
     session.receive(StreamData(30, wire[last:].to_owned())),
-    Ok([SendFin(30, b""), EmitNotice(SubscribeRejected(2, error))]),
+    Ok([SendFin(30, b"")]),
   )
+  assert_eq(session.take_notices(), [LocalSubscribeRejected(2, error)])
 }
