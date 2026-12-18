@@ -41,7 +41,9 @@ driver は開設や書き込みの完了、失敗をセッションイベント�
 
 `ClientSession` をプロトコル操作の公開 API とし、Request ID、Track Alias、リクエストの応答・終了状態、購読、および Object stream の状態を所有させる。リクエストストリームの受信バッファと応答デコードは PUBLISH / SUBSCRIBE で同じ経路を使い、受理状態や Alias の正本を一つにする。Alias からリクエストへの検索表は、この状態を参照するための索引として扱う。
 
-要求の受理段階（pending / accepted / terminal）は `ClientRequest` が所有し、`RequestLifetime` の送受信方向の終了とは別の状態として扱う。terminal でも `PUBLISH_DONE` 後の Object drain が残るため、stream 数・稼働数・保留中の完了通知と drain 完了条件は `ObjectDrain` に集約する。Datagram の配送可否も同じ `ClientRequest` の状態判断を参照する。
+双方向の request stream からプロトコル上の所有者への索引は `ClientSession` の単一の route map に集約する。route は local の PUBLISH / SUBSCRIBE response、peer PUBLISH、peer SUBSCRIBE、FETCH、namespace publication / subscription、TRACK_STATUS、SUBSCRIBE_TRACKS の各 family を区別し、payload 状態の正本は family ごとの map / struct に残す。ストリームの開設、受信した最初のメッセージの分類、存在確認、FIN / reset / cancel / end、protocol error 時の処理、Request ID の逆引き、drain の稼働判定は、いずれもこの route を通じて family へ委譲する。request stream の route は session の存続中 tombstone として残し、終了後に遅れて届いた event を別の family や新しい peer request として誤配送しない。
+
+要求の受理段階（pending / accepted / terminal）は共有の `RequestPhase` として扱い、`RequestLifetime` の送受信方向の終了とは別の状態にする。track の PUBLISH / SUBSCRIBE、FETCH、namespace publication / subscription、TRACK_STATUS 要求、SUBSCRIBE_TRACKS はこの phase を使い、peer 側の受信 TRACK_STATUS だけは応答を返したかどうかを表す family 固有の `answered` を持つ。terminal でも `PUBLISH_DONE` 後の Object drain が残るため、stream 数・稼働数・保留中の完了通知と drain 完了条件は `ObjectDrain` に集約する。Datagram の配送可否も同じ `ClientRequest` の状態判断を参照する。
 
 Subgroup の reader / writer と送信完了待ちの状態は private なストリーム状態として管理し、処理を責務ごとのファイルへ分割する。Publisher / Subscriber の利便 API が必要になった場合は、`ClientSession` の操作と通知を使う上位のラッパーとして構築する。
 
@@ -71,7 +73,7 @@ local PUBLISH、local SUBSCRIBE、peer SUBSCRIBE は同じ `RequestLifetime` で
 
 ローカル SUBSCRIBE で今後の更新が不要になった場合は、`finish_subscription_updates` で更新の送信方向だけを閉じる。以後の更新送信は拒否するが、相手の応答と Object の受信は継続する。
 
-request stream の ID 索引は session の存続中 tombstone として保持する。終了後に遅れて届いた event を新しい peer request として誤配送しないため、解放は session が破棄される時とする。Object stream tombstone はその stream の FIN または RESET で解放する。通常の SUBSCRIBE Alias は、`PUBLISH_DONE` の stream 数と観測済み stream 数が一致し、active Object stream がなくなった時に解放する。cancel で `PUBLISH_DONE` を待てなくなった Alias は session 終了まで保持し、遅れて到着する Object stream を同じ request に結び付けて破棄できるようにする。
+request stream の route 索引は session の存続中 tombstone として保持する。終了後に遅れて届いた event を新しい peer request として誤配送しないため、解放は session が破棄される時とする。Object stream tombstone はその stream の FIN または RESET で解放する。通常の SUBSCRIBE Alias は、`PUBLISH_DONE` の stream 数と観測済み stream 数が一致し、active Object stream がなくなった時に解放する。cancel で `PUBLISH_DONE` を待てなくなった Alias は session 終了まで保持し、遅れて到着する Object stream を同じ request に結び付けて破棄できるようにする。
 
 ## Draft 22 のスコープと制約
 

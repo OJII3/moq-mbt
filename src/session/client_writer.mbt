@@ -210,9 +210,14 @@ fn ClientSession::publisher_request_for_subscription(
   self : ClientSession,
   subscription_stream : Int64,
 ) -> UInt64? {
-  match self.inbound_subscriptions.get(subscription_stream) {
-    Some(inbound) => Some(inbound.publisher_request_id)
-    None => self.request_streams.get(subscription_stream)
+  match self.request_stream_routes.get(subscription_stream) {
+    Some(InboundSubscription(_)) =>
+      Some(
+        self.inbound_subscriptions.get(subscription_stream).unwrap().publisher_request_id,
+      )
+    Some(TrackResponse(request_id)) => Some(request_id)
+    Some(PublicationResponse(request_id)) => Some(request_id)
+    _ => None
   }
 }
 

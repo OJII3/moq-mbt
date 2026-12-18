@@ -417,26 +417,34 @@ pub fn ClientSession::open_object_stream(
     Err(error) => return Err(error)
   }
   let publisher_request_id = match
-    self.inbound_subscriptions.get(subscription_stream) {
-    Some(inbound) => {
-      if inbound.state != Active {
+    self.request_stream_routes.get(subscription_stream) {
+    Some(InboundSubscription(_)) => {
+      let inbound = self.inbound_subscriptions.get(subscription_stream).unwrap()
+      if !inbound.state.is_accepted() {
         return Err(SubscriptionNotAccepted)
       }
       inbound.publisher_request_id
     }
-    None =>
-      match self.request_streams.get(subscription_stream) {
-        Some(request_id) => {
-          let request = self.requests.get(request_id).unwrap()
-          if request.kind != Publishing ||
-            !request.is_accepted() ||
-            request.is_terminal() {
-            return Err(SubscriptionNotAccepted)
-          }
-          request_id
-        }
-        None => return Err(UnknownStream)
+    Some(TrackResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      if request.kind != Publishing ||
+        !request.is_accepted() ||
+        request.is_terminal() {
+        return Err(SubscriptionNotAccepted)
       }
+      request_id
+    }
+    Some(PublicationResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      if request.kind != Publishing ||
+        !request.is_accepted() ||
+        request.is_terminal() {
+        return Err(SubscriptionNotAccepted)
+      }
+      request_id
+    }
+    Some(_) => return Err(UnknownStream)
+    None => return Err(UnknownStream)
   }
   let publisher_request = self.requests.get(publisher_request_id).unwrap()
   if !self.subscription_is_active(subscription_stream) {
@@ -518,11 +526,9 @@ pub fn ClientSession::send_object(
     Ok(value) => value
     Err(error) => return Err(Track(error))
   }
-  let publisher_request_id = match
-    self.inbound_subscriptions.get(outgoing.subscription_stream) {
-    Some(inbound) => inbound.publisher_request_id
-    None => self.request_streams.get(outgoing.subscription_stream).unwrap()
-  }
+  let publisher_request_id = self
+    .publisher_request_for_subscription(outgoing.subscription_stream)
+    .unwrap()
   self.note_published_location(
     publisher_request_id,
     outgoing.header.group_id,
@@ -559,22 +565,34 @@ pub fn ClientSession::send_object_datagram(
     return Err(SubscriptionNotAccepted)
   }
   let publisher_request_id = match
-    self.inbound_subscriptions.get(subscription_stream) {
-    Some(inbound) if inbound.state == Active => inbound.publisher_request_id
-    Some(_) => return Err(SubscriptionNotAccepted)
-    None =>
-      match self.request_streams.get(subscription_stream) {
-        Some(request_id) => {
-          let request = self.requests.get(request_id).unwrap()
-          if request.kind != Publishing ||
-            !request.is_accepted() ||
-            request.is_terminal() {
-            return Err(SubscriptionNotAccepted)
-          }
-          request_id
-        }
-        None => return Err(UnknownStream)
+    self.request_stream_routes.get(subscription_stream) {
+    Some(InboundSubscription(_)) => {
+      let inbound = self.inbound_subscriptions.get(subscription_stream).unwrap()
+      if !inbound.state.is_accepted() {
+        return Err(SubscriptionNotAccepted)
       }
+      inbound.publisher_request_id
+    }
+    Some(TrackResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      if request.kind != Publishing ||
+        !request.is_accepted() ||
+        request.is_terminal() {
+        return Err(SubscriptionNotAccepted)
+      }
+      request_id
+    }
+    Some(PublicationResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      if request.kind != Publishing ||
+        !request.is_accepted() ||
+        request.is_terminal() {
+        return Err(SubscriptionNotAccepted)
+      }
+      request_id
+    }
+    Some(_) => return Err(UnknownStream)
+    None => return Err(UnknownStream)
   }
   let publisher = self.requests.get(publisher_request_id).unwrap()
   if datagram.track_alias != publisher.track_alias.unwrap() {
@@ -675,9 +693,11 @@ pub fn ClientSession::send_object_datagram_for_track(
   for (subscription_stream, subscription) in self.published_subscriptions {
     // The local PUBLISH request also has a published_subscriptions entry; it
     // is the publisher's own state, not a peer subscription.
-    guard self.inbound_subscriptions.get(subscription_stream) is Some(inbound) else {
+    guard self.request_stream_routes.get(subscription_stream)
+      is Some(InboundSubscription(_)) else {
       continue
     }
+    let inbound = self.inbound_subscriptions.get(subscription_stream).unwrap()
     if inbound.publisher_request_id != publisher_request_id ||
       !self.subscription_is_active(subscription_stream) ||
       !subscription_forward(subscription.parameters) ||
@@ -754,9 +774,11 @@ fn ClientSession::note_published_location(
       )
   }
   for (stream, subscription) in self.published_subscriptions {
-    let matches_publisher = match self.inbound_subscriptions.get(stream) {
-      Some(inbound) => inbound.publisher_request_id == publisher_request_id
-      None => subscription.request_id == publisher_request_id
+    let matches_publisher = match self.request_stream_routes.get(stream) {
+      Some(InboundSubscription(_)) =>
+        self.inbound_subscriptions.get(stream).unwrap().publisher_request_id ==
+        publisher_request_id
+      _ => subscription.request_id == publisher_request_id
     }
     if matches_publisher &&
       subscription.joining_location is None &&
@@ -820,26 +842,34 @@ pub fn ClientSession::publish_done(
     Err(error) => return Err(error)
   }
   let (request_id, local_publish) = match
-    self.inbound_subscriptions.get(subscription_stream) {
-    Some(inbound) => {
-      if inbound.state != Active {
+    self.request_stream_routes.get(subscription_stream) {
+    Some(InboundSubscription(_)) => {
+      let inbound = self.inbound_subscriptions.get(subscription_stream).unwrap()
+      if !inbound.state.is_accepted() {
         return Err(SubscriptionNotAccepted)
       }
       (inbound.request_id, false)
     }
-    None =>
-      match self.request_streams.get(subscription_stream) {
-        Some(request_id) => {
-          let request = self.requests.get(request_id).unwrap()
-          if request.kind != Publishing ||
-            !request.is_accepted() ||
-            request.is_terminal() {
-            return Err(SubscriptionNotAccepted)
-          }
-          (request_id, true)
-        }
-        None => return Err(UnknownStream)
+    Some(TrackResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      if request.kind != Publishing ||
+        !request.is_accepted() ||
+        request.is_terminal() {
+        return Err(SubscriptionNotAccepted)
       }
+      (request_id, true)
+    }
+    Some(PublicationResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      if request.kind != Publishing ||
+        !request.is_accepted() ||
+        request.is_terminal() {
+        return Err(SubscriptionNotAccepted)
+      }
+      (request_id, true)
+    }
+    Some(_) => return Err(UnknownStream)
+    None => return Err(UnknownStream)
   }
   guard self.published_subscriptions.get(subscription_stream)
     is Some(subscription) else {
@@ -849,7 +879,7 @@ pub fn ClientSession::publish_done(
     return Err(RequestUpdatePending)
   }
   let fill_open = match self.fetches.get(subscription.request_id) {
-    Some(fetch) if fetch.fill => fetch.state != FetchTerminal
+    Some(fetch) if fetch.fill => !fetch.state.is_terminal()
     _ => false
   }
   if subscription.open_stream_count != 0UL ||
@@ -871,7 +901,7 @@ pub fn ClientSession::publish_done(
     request.mark_terminal()
   } else {
     let inbound = self.inbound_subscriptions.get(subscription_stream).unwrap()
-    inbound.state = Ended
+    inbound.state = Terminal
   }
   self.note_request_local_fin(subscription_stream)
   Ok(

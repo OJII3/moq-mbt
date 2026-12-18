@@ -64,22 +64,33 @@ fn ClientSession::receive_peer_subscription_update(
   if self.peer_request_ids.get(message.request_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
-  let request_id = match self.inbound_subscriptions.get(stream) {
-    Some(inbound) if inbound.state == Active => inbound.request_id
-    Some(_) => return Err(SubscriptionNotAccepted)
-    None =>
-      match self.request_streams.get(stream) {
-        Some(request_id) => {
-          let request = self.requests.get(request_id).unwrap()
-          if request.kind != Publishing ||
-            !request.is_accepted() ||
-            request.is_terminal() {
-            return Err(SubscriptionNotAccepted)
-          }
-          request_id
-        }
-        None => return Err(UnknownStream)
+  let request_id = match self.request_stream_routes.get(stream) {
+    Some(InboundSubscription(_)) => {
+      let inbound = self.inbound_subscriptions.get(stream).unwrap()
+      if !inbound.state.is_accepted() {
+        return Err(SubscriptionNotAccepted)
       }
+      inbound.request_id
+    }
+    Some(TrackResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      if request.kind != Publishing ||
+        !request.is_accepted() ||
+        request.is_terminal() {
+        return Err(SubscriptionNotAccepted)
+      }
+      request_id
+    }
+    Some(PublicationResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      if request.kind != Publishing ||
+        !request.is_accepted() ||
+        request.is_terminal() {
+        return Err(SubscriptionNotAccepted)
+      }
+      request_id
+    }
+    _ => return Err(UnknownStream)
   }
   guard self.published_subscriptions.get(stream) is Some(subscription) else {
     return Err(SubscriptionNotAccepted)
@@ -101,9 +112,10 @@ fn ClientSession::receive_peer_subscription_update(
     })
     rejected_updates.push(message.request_id)
     subscription.pending_updates = []
-    match self.inbound_subscriptions.get(stream) {
-      Some(inbound) => inbound.state = Ended
-      None =>
+    match self.request_stream_routes.get(stream) {
+      Some(InboundSubscription(_)) =>
+        self.inbound_subscriptions.get(stream).unwrap().state = Terminal
+      _ =>
         if self.requests.get(request_id) is Some(request) {
           request.mark_terminal()
         }
@@ -254,10 +266,9 @@ pub fn ClientSession::accept_subscription_update(
   let pending = subscription.pending_updates[0]
   let location_filter_was_updated = pending.location_filter_updated
   let range_filter_was_updated = pending.range_filter_updated
-  let publisher_request_id = match self.inbound_subscriptions.get(stream) {
-    Some(inbound) => inbound.publisher_request_id
-    None => self.request_streams.get(stream).unwrap()
-  }
+  let publisher_request_id = self
+    .publisher_request_for_subscription(stream)
+    .unwrap()
   let response_largest = match
     subscription_largest_location(response.parameters) {
     Some(value) => Some(value)
@@ -390,9 +401,10 @@ pub fn ClientSession::reject_subscription_update(
     Err(error) => return Err(Encoding(error))
   }
   subscription.pending_updates = []
-  match self.inbound_subscriptions.get(stream) {
-    Some(inbound) => inbound.state = Ended
-    None =>
+  match self.request_stream_routes.get(stream) {
+    Some(InboundSubscription(_)) =>
+      self.inbound_subscriptions.get(stream).unwrap().state = Terminal
+    _ =>
       if self.requests.get(subscription.request_id) is Some(request) {
         request.mark_terminal()
       }

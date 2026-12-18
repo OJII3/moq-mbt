@@ -24,17 +24,21 @@ pub fn ClientSession::subscription_track(
   subscription_stream : StreamId,
 ) -> @protocol.TrackName? {
   let subscription_stream = subscription_stream.to_int64()
-  match self.inbound_subscriptions.get(subscription_stream) {
-    Some(inbound) =>
-      match self.requests.get(inbound.publisher_request_id) {
+  match self.request_stream_routes.get(subscription_stream) {
+    Some(InboundSubscription(_)) => {
+      let publisher_request_id = self.inbound_subscriptions
+        .get(subscription_stream)
+        .unwrap().publisher_request_id
+      match self.requests.get(publisher_request_id) {
         Some(request) => Some(request.track)
         None => None
       }
-    None =>
-      match self.request_streams.get(subscription_stream) {
-        Some(request_id) => self.track_for_request(RequestId(request_id))
-        None => None
-      }
+    }
+    Some(TrackResponse(request_id)) =>
+      self.track_for_request(RequestId(request_id))
+    Some(PublicationResponse(request_id)) =>
+      self.track_for_request(RequestId(request_id))
+    _ => None
   }
 }
 

@@ -4,9 +4,13 @@ fn ClientSession::receive_peer_request(
   stream : Int64,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], ClientSessionError] {
-  match self.inbound_subscriptions.get(stream) {
-    Some(inbound) if inbound.lifetime.cancelled ||
-      inbound.lifetime.peer_send_closed => return Ok([])
+  match self.request_stream_routes.get(stream) {
+    Some(InboundSubscription(_)) => {
+      let inbound = self.inbound_subscriptions.get(stream).unwrap()
+      if inbound.lifetime.cancelled || inbound.lifetime.peer_send_closed {
+        return Ok([])
+      }
+    }
     _ => ()
   }
   if self.ignore_late_namespace_peer_request(stream) {
@@ -27,7 +31,7 @@ fn ClientSession::receive_peer_request(
       Invalid(_) => return Err(UnexpectedMessage)
       Complete(message, consumed) => {
         remaining = remaining[consumed:].to_owned()
-        match (self.inbound_subscriptions.get(stream), message) {
+        match (self.request_stream_routes.get(stream), message) {
           (None, Fetch(request)) => {
             if (request.request_id & 1UL) != 1UL {
               return Err(InvalidRequestId)
@@ -134,7 +138,10 @@ fn ClientSession::receive_peer_request(
                 ),
               )
             } else {
-              self.fetch_streams[stream] = request.request_id
+              self.set_request_stream_owner(
+                stream,
+                FetchResponse(request.request_id),
+              )
               self.fetches[request.request_id] = new_client_fetch(
                 request.request_id,
                 request.track,
@@ -229,6 +236,10 @@ fn ClientSession::receive_peer_request(
                 parameters: request.parameters,
                 lifetime: @lifecycle.RequestLifetime::new(),
               }
+              self.set_request_stream_owner(
+                stream,
+                InboundSubscription(request.request_id),
+              )
               actions.push(
                 EmitNotice(
                   SubscriptionRequested(
@@ -255,52 +266,35 @@ fn ClientSession::receive_peer_request(
               Ok(values) => actions.append(values)
               Err(error) => return Err(error)
             }
-          (Some(inbound), GoAway(goaway)) => {
+          (Some(InboundSubscription(_)), GoAway(goaway)) => {
             actions.append(self.receive_request_goaway(stream, goaway))
             if self.state == Closed {
               return Ok(actions)
             }
-            ignore(inbound)
           }
-          (None, GoAway(goaway)) if self.namespace_request_streams.get(stream)
-            is Some(_) =>
+          (Some(NamespacePublicationResponse(_)), GoAway(goaway))
+          | (Some(PeerNamespacePublication(_)), GoAway(goaway))
+          | (Some(InboundNamespaceSubscription(_)), GoAway(goaway))
+          | (Some(InboundTrackStatus(_)), GoAway(goaway))
+          | (Some(InboundSubscribeTracks(_)), GoAway(goaway)) =>
             actions.append(self.receive_request_goaway(stream, goaway))
-          (None, GoAway(goaway)) if self.inbound_namespace_subscriptions.get(
-              stream,
-            )
-            is Some(_) =>
-            actions.append(self.receive_request_goaway(stream, goaway))
-          (None, GoAway(goaway)) if self.inbound_track_status.get(stream)
-            is Some(_) =>
-            actions.append(self.receive_request_goaway(stream, goaway))
-          (None, GoAway(goaway)) if self.inbound_subscribe_tracks.get(stream)
-            is Some(_) =>
-            actions.append(self.receive_request_goaway(stream, goaway))
-          (Some(_), RequestUpdate(update)) =>
+          (Some(InboundSubscription(_)), RequestUpdate(update)) =>
             match self.receive_peer_subscription_update(stream, update) {
               Ok(values) => actions.append(values)
               Err(error) => return Err(error)
             }
-          (None, RequestUpdate(update)) if self.namespace_request_streams.get(
-              stream,
-            )
-            is Some(_) =>
+          (Some(NamespacePublicationResponse(_)), RequestUpdate(update))
+          | (Some(PeerNamespacePublication(_)), RequestUpdate(update)) =>
             match self.receive_peer_namespace_update(stream, update) {
               Ok(values) => actions.append(values)
               Err(error) => return Err(error)
             }
-          (None, RequestUpdate(update)) if self.inbound_subscribe_tracks.get(
-              stream,
-            )
-            is Some(_) =>
+          (Some(InboundSubscribeTracks(_)), RequestUpdate(update)) =>
             match self.receive_peer_subscribe_tracks_update(stream, update) {
               Ok(values) => actions.append(values)
               Err(error) => return Err(error)
             }
-          (None, RequestUpdate(update)) if self.inbound_namespace_subscriptions.get(
-              stream,
-            )
-            is Some(_) =>
+          (Some(InboundNamespaceSubscription(_)), RequestUpdate(update)) =>
             match
               self.receive_peer_namespace_subscription_update(stream, update) {
               Ok(values) => actions.append(values)
@@ -338,7 +332,7 @@ fn ClientSession::find_namespace_publisher(
 ) -> UInt64? {
   for (request_id, request) in self.namespace_requests {
     if request.locally_initiated &&
-      request.state == NamespaceAccepted &&
+      request.state.is_accepted() &&
       !request.lifetime.cancelled &&
       !request.lifetime.peer_send_closed &&
       track.namespace_fields.has_prefix(request.track_namespace.fields) {
@@ -389,7 +383,7 @@ fn ClientSession::register_namespace_publisher_track(
     track_alias: Some(track_alias),
     stream: None,
     response_buffer: b"",
-    state: RequestAccepted,
+    state: Accepted,
     dynamic_groups: false,
     lifetime: @lifecycle.RequestLifetime::new(),
     object_drain: {
@@ -417,10 +411,11 @@ pub fn ClientSession::accept_subscription(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.inbound_subscriptions.get(stream) is Some(inbound) else {
+  guard self.request_stream_routes.get(stream) is Some(InboundSubscription(_)) else {
     return Err(UnknownStream)
   }
-  if inbound.state != Pending {
+  let inbound = self.inbound_subscriptions.get(stream).unwrap()
+  if !inbound.state.is_pending() {
     return Err(UnexpectedMessage)
   }
   let request = self.requests.get(inbound.publisher_request_id).unwrap()
@@ -438,7 +433,7 @@ pub fn ClientSession::accept_subscription(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  inbound.state = Active
+  inbound.state = Accepted
   self.published_subscriptions[stream] = {
     opened_stream_count: 0UL,
     open_stream_count: 0UL,
@@ -514,17 +509,18 @@ pub fn ClientSession::reject_subscription(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.inbound_subscriptions.get(stream) is Some(inbound) else {
+  guard self.request_stream_routes.get(stream) is Some(InboundSubscription(_)) else {
     return Err(UnknownStream)
   }
-  if inbound.state != Pending {
+  let inbound = self.inbound_subscriptions.get(stream).unwrap()
+  if !inbound.state.is_pending() {
     return Err(UnexpectedMessage)
   }
   let response = match @protocol.encode_request_error(error) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  inbound.state = Ended
+  inbound.state = Terminal
   self.note_request_local_fin(stream)
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)
   Ok(
@@ -544,10 +540,11 @@ fn ClientSession::end_inbound_subscription(
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   self.request_goaway_deadlines.remove(stream)
-  guard self.inbound_subscriptions.get(stream) is Some(inbound) else {
+  guard self.request_stream_routes.get(stream) is Some(InboundSubscription(_)) else {
     return []
   }
-  if inbound.state == Ended &&
+  let inbound = self.inbound_subscriptions.get(stream).unwrap()
+  if inbound.state.is_terminal() &&
     !self.has_pending_publish_done(stream) &&
     !inbound.lifetime.cancelled {
     return []
@@ -559,7 +556,7 @@ fn ClientSession::end_inbound_subscription(
     return []
   }
   let error_code = inbound.lifetime.cancel_error_code.unwrap()
-  inbound.state = Ended
+  inbound.state = Terminal
   self.inbound_buffers.remove(stream)
   let actions : Array[SessionAction] = self.remove_fill_fetch(
     inbound.request_id,
@@ -598,7 +595,8 @@ fn ClientSession::finish_idle_namespace_publisher(
     return
   }
   for (_, inbound) in self.inbound_subscriptions {
-    if inbound.publisher_request_id == request_id && inbound.state != Ended {
+    if inbound.publisher_request_id == request_id &&
+      !inbound.state.is_terminal() {
       return
     }
   }

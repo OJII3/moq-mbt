@@ -6,14 +6,6 @@ priv enum ClientRequestKind {
 }
 
 ///|
-#derive(Eq)
-priv enum ClientRequestState {
-  RequestPending
-  RequestAccepted
-  RequestTerminal
-}
-
-///|
 priv struct ClientRequest {
   kind : ClientRequestKind
   track : @protocol.TrackName
@@ -21,7 +13,7 @@ priv struct ClientRequest {
   mut track_alias : UInt64?
   mut stream : Int64?
   mut response_buffer : Bytes
-  mut state : ClientRequestState
+  mut state : RequestPhase
   mut dynamic_groups : Bool
   mut lifetime : @lifecycle.RequestLifetime
   object_drain : ObjectDrain
@@ -42,17 +34,17 @@ priv struct ObjectDrain {
 
 ///|
 fn ClientRequest::is_accepted(self : ClientRequest) -> Bool {
-  self.state == RequestAccepted
+  self.state.is_accepted()
 }
 
 ///|
 fn ClientRequest::is_terminal(self : ClientRequest) -> Bool {
-  self.state == RequestTerminal
+  self.state.is_terminal()
 }
 
 ///|
 fn ClientRequest::is_active(self : ClientRequest) -> Bool {
-  self.state == RequestAccepted
+  self.state.is_accepted()
 }
 
 ///|
@@ -62,12 +54,12 @@ fn ClientRequest::is_fully_terminal(self : ClientRequest) -> Bool {
 
 ///|
 fn ClientRequest::mark_accepted(self : ClientRequest) -> Unit {
-  self.state = RequestAccepted
+  self.state = Accepted
 }
 
 ///|
 fn ClientRequest::mark_terminal(self : ClientRequest) -> Unit {
-  self.state = RequestTerminal
+  self.state = Terminal
 }
 
 ///|
@@ -166,17 +158,9 @@ priv struct PendingSubscriptionUpdate {
 priv struct InboundSubscription {
   request_id : UInt64
   publisher_request_id : UInt64
-  mut state : SubscriptionState
+  mut state : RequestPhase
   parameters : Array[@protocol.MessageParameter]
   mut lifetime : @lifecycle.RequestLifetime
-}
-
-///|
-#derive(Eq)
-priv enum SubscriptionState {
-  Pending
-  Active
-  Ended
 }
 
 ///|
@@ -191,16 +175,14 @@ fn ClientSession::subscription_is_active(
   self : ClientSession,
   stream : Int64,
 ) -> Bool {
-  let active = match self.inbound_subscriptions.get(stream) {
-    Some(inbound) => inbound.state == Active
-    None =>
-      match self.request_streams.get(stream) {
-        Some(request_id) => {
-          let request = self.requests.get(request_id).unwrap()
-          request.kind == Publishing && request.is_active()
-        }
-        None => false
-      }
+  let active = match self.request_stream_routes.get(stream) {
+    Some(InboundSubscription(_)) =>
+      self.inbound_subscriptions.get(stream).unwrap().state.is_accepted()
+    Some(TrackResponse(request_id)) => {
+      let request = self.requests.get(request_id).unwrap()
+      request.kind == Publishing && request.is_active()
+    }
+    _ => false
   }
   if !active {
     return false
@@ -217,58 +199,27 @@ fn ClientSession::receive_request(
   stream : Int64,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], ClientSessionError] {
-  match self.request_stream_route(stream) {
-    NamespaceSubscriptionResponse(request_id) =>
+  match self.request_stream_routes.get(stream) {
+    Some(NamespaceSubscriptionResponse(request_id)) =>
       self.receive_namespace_subscription_response(request_id, stream, bytes)
-    NamespacePublicationResponse(request_id) =>
+    Some(NamespacePublicationResponse(request_id)) =>
       self.receive_namespace_response(request_id, stream, bytes)
-    FetchResponse(request_id) =>
+    Some(FetchResponse(request_id)) =>
       self.receive_fetch_response(request_id, stream, bytes)
-    TrackStatusResponse(request_id) =>
+    Some(TrackStatusResponse(request_id)) =>
       self.receive_track_status_response(request_id, stream, bytes)
-    SubscribeTracksResponse(request_id) =>
+    Some(SubscribeTracksResponse(request_id)) =>
       self.receive_subscribe_tracks_response(request_id, stream, bytes)
-    PublicationResponse(request_id) =>
+    Some(PublicationResponse(request_id)) =>
       self.receive_publication_message(request_id, stream, bytes)
-    TrackResponse(request_id) =>
+    Some(TrackResponse(request_id)) =>
       self.receive_response(request_id, stream, bytes)
-    UnknownRequestStream => self.receive_peer_request(stream, bytes)
-  }
-}
-
-///|
-/// Resolve the protocol owner of a bidirectional request stream from the
-/// session's request indexes. Keep the precedence in one place because some
-/// Namespace requests also have entries in the general request index.
-fn ClientSession::request_stream_route(
-  self : ClientSession,
-  stream : Int64,
-) -> RequestStreamRoute {
-  if self.namespace_subscription_streams.get(stream) is Some(request_id) {
-    return NamespaceSubscriptionResponse(request_id)
-  }
-  if self.namespace_request_streams.get(stream) is Some(request_id) {
-    if self.namespace_requests.get(request_id).unwrap().locally_initiated {
-      return NamespacePublicationResponse(request_id)
-    }
-  }
-  if self.fetch_streams.get(stream) is Some(request_id) {
-    return FetchResponse(request_id)
-  }
-  if self.track_status_streams.get(stream) is Some(request_id) {
-    return TrackStatusResponse(request_id)
-  }
-  if self.subscribe_tracks_streams.get(stream) is Some(request_id) {
-    return SubscribeTracksResponse(request_id)
-  }
-  match self.request_streams.get(stream) {
-    Some(request_id) =>
-      match self.requests.get(request_id) {
-        Some(request) if !request.locally_initiated &&
-          request.kind == Subscribing => PublicationResponse(request_id)
-        _ => TrackResponse(request_id)
-      }
-    None => UnknownRequestStream
+    Some(PeerNamespacePublication(_))
+    | Some(InboundSubscription(_))
+    | Some(InboundNamespaceSubscription(_))
+    | Some(InboundTrackStatus(_))
+    | Some(InboundSubscribeTracks(_))
+    | None => self.receive_peer_request(stream, bytes)
   }
 }
 
@@ -578,69 +529,6 @@ fn ClientSession::receive_publish_done(
 }
 
 ///|
-/// Close the local direction of a completed request stream exactly once.
-fn ClientSession::request_local_fin_actions(
-  self : ClientSession,
-  stream : Int64,
-) -> Array[SessionAction] {
-  if self.namespace_request_streams.get(stream) is Some(_) {
-    let request = self.namespace_requests
-      .get(self.namespace_request_streams.get(stream).unwrap())
-      .unwrap()
-    if request.lifetime.local_send_closed {
-      return []
-    }
-    self.note_request_local_fin(stream)
-    return [SendFin(stream, b"")]
-  }
-  if self.fetch_streams.get(stream) is Some(request_id) {
-    let fetch = self.fetches.get(request_id).unwrap()
-    if fetch.lifetime.local_send_closed {
-      return []
-    }
-    self.note_request_local_fin(stream)
-    return [SendFin(stream, b"")]
-  }
-  if self.track_status_streams.get(stream) is Some(request_id) {
-    let request = self.track_status_requests.get(request_id).unwrap()
-    if request.lifetime.local_send_closed {
-      return []
-    }
-    self.note_request_local_fin(stream)
-    return [SendFin(stream, b"")]
-  }
-  if self.inbound_track_status.get(stream) is Some(inbound) {
-    if inbound.lifetime.local_send_closed {
-      return []
-    }
-    self.note_request_local_fin(stream)
-    return [SendFin(stream, b"")]
-  }
-  if self.subscribe_tracks_streams.get(stream) is Some(request_id) {
-    let request = self.subscribe_tracks_requests.get(request_id).unwrap()
-    if request.lifetime.local_send_closed {
-      return []
-    }
-    self.note_request_local_fin(stream)
-    return [SendFin(stream, b"")]
-  }
-  if self.inbound_subscribe_tracks.get(stream) is Some(inbound) {
-    if inbound.lifetime.local_send_closed {
-      return []
-    }
-    self.note_request_local_fin(stream)
-    return [SendFin(stream, b"")]
-  }
-  guard self.request_streams.get(stream) is Some(request_id) else { return [] }
-  let request = self.requests.get(request_id).unwrap()
-  if request.lifetime.local_send_closed {
-    return []
-  }
-  self.note_request_local_fin(stream)
-  [SendFin(stream, b"")]
-}
-
-///|
 /// Scan Draft 22 Track Properties, ignoring unknown properties safely.
 fn track_supports_dynamic_groups(properties : Bytes) -> Bool? {
   match @protocol.find_track_property_varint(properties, 0x30UL) {
@@ -667,41 +555,6 @@ fn ClientSession::take_ready_publish_done(
       Some(message)
     }
     None => None
-  }
-}
-
-///|
-fn ClientSession::note_request_local_fin(
-  self : ClientSession,
-  stream : Int64,
-) -> Unit {
-  match self.inbound_subscriptions.get(stream) {
-    Some(inbound) => inbound.lifetime = inbound.lifetime.advance(LocalFin, true)
-    None if self.namespace_request_streams.get(stream) is Some(request_id) => {
-      let request = self.namespace_requests.get(request_id).unwrap()
-      request.lifetime = request.lifetime.advance(LocalFin, true)
-    }
-    None if self.fetch_streams.get(stream) is Some(request_id) => {
-      let fetch = self.fetches.get(request_id).unwrap()
-      fetch.lifetime = fetch.lifetime.advance(LocalFin, true)
-    }
-    None if self.track_status_streams.get(stream) is Some(request_id) => {
-      let request = self.track_status_requests.get(request_id).unwrap()
-      request.lifetime = request.lifetime.advance(LocalFin, true)
-    }
-    None if self.inbound_track_status.get(stream) is Some(inbound) =>
-      inbound.lifetime = inbound.lifetime.advance(LocalFin, true)
-    None if self.subscribe_tracks_streams.get(stream) is Some(request_id) => {
-      let request = self.subscribe_tracks_requests.get(request_id).unwrap()
-      request.lifetime = request.lifetime.advance(LocalFin, true)
-    }
-    None if self.inbound_subscribe_tracks.get(stream) is Some(inbound) =>
-      inbound.lifetime = inbound.lifetime.advance(LocalFin, true)
-    None =>
-      if self.request_streams.get(stream) is Some(request_id) {
-        let request = self.requests.get(request_id).unwrap()
-        request.lifetime = request.lifetime.advance(LocalFin, true)
-      }
   }
 }
 
@@ -746,7 +599,7 @@ pub fn ClientSession::publish_track(
     track_alias: Some(track_alias),
     stream: None,
     response_buffer: b"",
-    state: RequestPending,
+    state: Pending,
     dynamic_groups,
     lifetime: @lifecycle.RequestLifetime::new(),
     object_drain: {
@@ -811,7 +664,7 @@ fn ClientSession::start_subscription_request(
     track_alias: None,
     stream: None,
     response_buffer: b"",
-    state: RequestPending,
+    state: Pending,
     dynamic_groups: false,
     lifetime: @lifecycle.RequestLifetime::new(),
     object_drain: {
@@ -930,16 +783,14 @@ pub fn ClientSession::cancel_request(
       }
     }
     None if self.namespace_requests.get(request_id) is Some(request) => {
-      if request.lifetime.cancelled || request.state == NamespaceTerminal {
+      if request.lifetime.cancelled || request.state.is_terminal() {
         return Ok([])
       }
       match request.stream {
         Some(stream) =>
-          Ok(
-            self.finish_actions(self.end_namespace_request(stream, Cancel(1UL))),
-          )
+          Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
         None => {
-          request.state = NamespaceTerminal
+          request.state = Terminal
           request.lifetime = request.lifetime.advance(Cancel(1UL), false)
           Ok(self.finish_actions([]))
         }
@@ -952,7 +803,7 @@ pub fn ClientSession::cancel_request(
         Some(stream) =>
           Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
         None => {
-          request.state = TrackStatusTerminal
+          request.state = Terminal
           request.lifetime = request.lifetime.advance(Cancel(1UL), false)
           Ok(self.finish_actions([]))
         }
@@ -962,7 +813,7 @@ pub fn ClientSession::cancel_request(
         Some(stream) =>
           Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
         None => {
-          request.state = SubscribeTracksTerminal
+          request.state = Terminal
           request.lifetime = request.lifetime.advance(Cancel(1UL), false)
           Ok(self.finish_actions([]))
         }
@@ -970,11 +821,10 @@ pub fn ClientSession::cancel_request(
     None =>
       match self.peer_request_ids.get(request_id) {
         Some(stream) => {
-          let actions = if self.inbound_namespace_subscriptions.get(stream)
-            is Some(_) {
-            self.end_inbound_namespace_subscription(stream, Cancel(1UL))
-          } else {
-            self.end_request_stream(stream, Cancel(1UL))
+          let actions = match self.request_stream_routes.get(stream) {
+            Some(InboundNamespaceSubscription(_)) =>
+              self.end_inbound_namespace_subscription(stream, Cancel(1UL))
+            _ => self.end_request_stream(stream, Cancel(1UL))
           }
           Ok(self.finish_actions(actions))
         }
@@ -989,58 +839,66 @@ fn ClientSession::end_request_stream(
   stream : Int64,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  if self.track_status_streams.get(stream) is Some(_) ||
-    self.inbound_track_status.get(stream) is Some(_) {
-    return self.end_track_status_request(stream, event)
-  }
-  if self.subscribe_tracks_streams.get(stream) is Some(_) ||
-    self.inbound_subscribe_tracks.get(stream) is Some(_) {
-    return self.end_subscribe_tracks_request(stream, event)
-  }
   self.request_goaway_deadlines.remove(stream)
-  match self.fetch_streams.get(stream) {
-    Some(request_id) => {
-      let fetch = self.fetches.get(request_id).unwrap()
-      let update = fetch.lifetime.transition(event, true)
-      fetch.lifetime = update.state
-      let effects = update.actions
-      if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
-        return []
-      }
-      let code = fetch.lifetime.cancel_error_code.unwrap()
-      let actions : Array[SessionAction] = []
-      if effects.abort_send {
-        actions.push(AbortSend(stream, code))
-      }
-      if effects.stop_receiving {
-        actions.push(StopReceiving(stream, code))
-      }
-      return self.terminate_fetch(
-        fetch,
-        actions,
-        Some(EmitNotice(FetchCancelled(RequestId(request_id), code))),
-        if fetch.locally_initiated {
-          StopFetchData(code)
-        } else {
-          AbortFetchData(code)
-        },
-      )
-    }
-    None => ()
+  match self.request_stream_routes.get(stream) {
+    Some(TrackStatusResponse(_)) | Some(InboundTrackStatus(_)) =>
+      self.end_track_status_request(stream, event)
+    Some(SubscribeTracksResponse(_)) | Some(InboundSubscribeTracks(_)) =>
+      self.end_subscribe_tracks_request(stream, event)
+    Some(FetchResponse(request_id)) =>
+      self.end_fetch_request_stream(stream, request_id, event)
+    Some(InboundSubscription(_)) => self.end_inbound_subscription(stream, event)
+    Some(InboundNamespaceSubscription(_)) =>
+      self.end_inbound_namespace_subscription(stream, event)
+    Some(NamespaceSubscriptionResponse(_)) =>
+      self.end_namespace_subscription(stream, event)
+    Some(NamespacePublicationResponse(_)) =>
+      self.end_namespace_request(stream, event)
+    Some(PeerNamespacePublication(_)) =>
+      self.end_namespace_request(stream, event)
+    Some(TrackResponse(request_id)) =>
+      self.end_track_request_stream(stream, request_id, event)
+    Some(PublicationResponse(request_id)) =>
+      self.end_track_request_stream(stream, request_id, event)
+    None => []
   }
-  if self.inbound_subscriptions.get(stream) is Some(_) {
-    return self.end_inbound_subscription(stream, event)
+}
+
+///|
+fn ClientSession::end_fetch_request_stream(
+  self : ClientSession,
+  stream : Int64,
+  request_id : UInt64,
+  event : @lifecycle.RequestLifetimeEvent,
+) -> Array[SessionAction] {
+  let fetch = self.fetches.get(request_id).unwrap()
+  let update = fetch.lifetime.transition(event, true)
+  fetch.lifetime = update.state
+  let effects = update.actions
+  if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
+    return []
   }
-  if self.inbound_namespace_subscriptions.get(stream) is Some(_) {
-    return self.end_inbound_namespace_subscription(stream, event)
-  }
-  if self.namespace_subscription_streams.get(stream) is Some(_) {
-    return self.end_namespace_subscription(stream, event)
-  }
-  if self.namespace_request_streams.get(stream) is Some(_) {
-    return self.end_namespace_request(stream, event)
-  }
-  guard self.request_streams.get(stream) is Some(request_id) else { return [] }
+  let code = fetch.lifetime.cancel_error_code.unwrap()
+  let actions = lifetime_transition_actions(stream, update)
+  self.terminate_fetch(
+    fetch,
+    actions,
+    Some(EmitNotice(FetchCancelled(RequestId(request_id), code))),
+    if fetch.locally_initiated {
+      StopFetchData(code)
+    } else {
+      AbortFetchData(code)
+    },
+  )
+}
+
+///|
+fn ClientSession::end_track_request_stream(
+  self : ClientSession,
+  stream : Int64,
+  request_id : UInt64,
+  event : @lifecycle.RequestLifetimeEvent,
+) -> Array[SessionAction] {
   let request = self.requests.get(request_id).unwrap()
   let publisher_pending_publish_done = self.has_pending_publish_done(stream)
   if request.is_fully_terminal() &&
@@ -1064,13 +922,7 @@ fn ClientSession::end_request_stream(
   request.pending_local_update = None
   request.object_drain.cancel()
 
-  let actions : Array[SessionAction] = []
-  if effects.abort_send {
-    actions.push(AbortSend(stream, error_code))
-  }
-  if effects.stop_receiving {
-    actions.push(StopReceiving(stream, error_code))
-  }
+  let actions = lifetime_transition_actions(stream, update)
   actions.append(self.cancel_outgoing_object_streams(stream, error_code))
   if request.kind == Subscribing {
     actions.append(self.cancel_incoming_object_streams(request_id, error_code))
@@ -1082,7 +934,7 @@ fn ClientSession::end_request_stream(
         let (child_stream, inbound) = entry
         if inbound.publisher_request_id == request_id &&
           (
-            inbound.state != Ended ||
+            !inbound.state.is_terminal() ||
             self.has_pending_publish_done(child_stream)
           ) {
           Some(child_stream)

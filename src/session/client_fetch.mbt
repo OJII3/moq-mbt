@@ -1,12 +1,4 @@
 ///|
-#derive(Eq)
-priv enum ClientFetchState {
-  FetchPending
-  FetchAccepted
-  FetchTerminal
-}
-
-///|
 priv struct ClientFetch {
   request_id : UInt64
   track : @protocol.TrackName
@@ -16,7 +8,7 @@ priv struct ClientFetch {
   mut fill : Bool
   mut stream : Int64?
   mut response_buffer : Bytes
-  mut state : ClientFetchState
+  mut state : RequestPhase
   mut lifetime : @lifecycle.RequestLifetime
   mut parameters : Array[@protocol.MessageParameter]
   mut end_location : @protocol.FetchLocation?
@@ -56,7 +48,7 @@ fn new_client_fetch(
     fill: false,
     stream,
     response_buffer: b"",
-    state: FetchPending,
+    state: Pending,
     lifetime: @lifecycle.RequestLifetime::new(),
     parameters,
     end_location: None,
@@ -78,7 +70,7 @@ fn ClientSession::terminate_fetch(
   notification : SessionAction?,
   data_disposition : FetchDataDisposition,
 ) -> Array[SessionAction] {
-  fetch.state = FetchTerminal
+  fetch.state = Terminal
   let should_notify = !fetch.terminal_notified
   fetch.terminal_notified = true
   match fetch.data_stream {
@@ -348,8 +340,7 @@ pub fn ClientSession::accept_fetch(
 ) -> Result[Array[SessionAction], ClientSessionError] {
   let request_id = request_id.to_uint64()
   let fetch = match self.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state == FetchPending =>
-      value
+    Some(value) if !value.locally_initiated && value.state.is_pending() => value
     _ => return Err(UnknownRequest)
   }
   let effective_end = exclusive_end_from_inclusive(response.end_location)
@@ -366,7 +357,7 @@ pub fn ClientSession::accept_fetch(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  fetch.state = FetchAccepted
+  fetch.state = Accepted
   fetch.end_location = Some(effective_end)
   fetch.end_of_track = response.end_of_track == 1
   let track_properties = match self.find_publisher(fetch.track) {
@@ -396,8 +387,7 @@ pub fn ClientSession::reject_fetch(
 ) -> Result[Array[SessionAction], ClientSessionError] {
   let request_id = request_id.to_uint64()
   let fetch = match self.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state == FetchPending =>
-      value
+    Some(value) if !value.locally_initiated && value.state.is_pending() => value
     _ => return Err(UnknownRequest)
   }
   let bytes = match @protocol.encode_request_error(error) {
@@ -435,7 +425,7 @@ pub fn ClientSession::send_fetch_object(
 ) -> Result[Array[SessionAction], ClientSessionError] {
   let request_id = request_id.to_uint64()
   let fetch = match self.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state == FetchAccepted =>
+    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
@@ -477,7 +467,7 @@ pub fn ClientSession::send_fetch_range_end(
 ) -> Result[Array[SessionAction], ClientSessionError] {
   let request_id = request_id.to_uint64()
   let fetch = match self.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state == FetchAccepted =>
+    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
@@ -510,7 +500,7 @@ pub fn ClientSession::finish_fetch(
 ) -> Result[Array[SessionAction], ClientSessionError] {
   let request_id = request_id.to_uint64()
   let fetch = match self.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state == FetchAccepted =>
+    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
@@ -536,7 +526,7 @@ pub fn ClientSession::cancel_fetch(
     Some(value) if value.locally_initiated => value
     _ => return Err(UnknownRequest)
   }
-  if fetch.state == FetchTerminal || fetch.lifetime.cancelled {
+  if fetch.state.is_terminal() || fetch.lifetime.cancelled {
     return Ok([])
   }
   let update = fetch.lifetime.transition(Cancel(1UL), fetch.stream is Some(_))
@@ -579,8 +569,7 @@ pub fn ClientSession::update_fetch(
     Err(error) => return Err(error)
   }
   let fetch = match self.fetches.get(request_id) {
-    Some(value) if value.locally_initiated && value.state == FetchAccepted =>
-      value
+    Some(value) if value.locally_initiated && value.state.is_accepted() => value
     _ => return Err(UnknownRequest)
   }
   let stream = fetch.stream.unwrap()
@@ -607,7 +596,7 @@ fn ClientSession::complete_inbound_fetch_if_ready(
   self : ClientSession,
   fetch : ClientFetch,
 ) -> Array[SessionAction] {
-  if fetch.state == FetchAccepted &&
+  if fetch.state.is_accepted() &&
     fetch.data_finished &&
     !fetch.terminal_notified {
     return self.terminate_fetch(
@@ -630,7 +619,7 @@ fn ClientSession::start_inbound_fetch_data(
     Some(value) if value.locally_initiated => value
     _ => return Err(UnknownRequest)
   }
-  if fetch.lifetime.cancelled || fetch.state == FetchTerminal {
+  if fetch.lifetime.cancelled || fetch.state.is_terminal() {
     self.inbound_stream_kinds[stream] = Discarded
     return Ok([])
   }
@@ -665,7 +654,7 @@ fn ClientSession::start_outbound_fetch_data(
   request_id : UInt64,
 ) -> Result[Array[SessionAction], ClientSessionError] {
   let fetch = match self.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state == FetchAccepted =>
+    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
@@ -694,7 +683,7 @@ fn ClientSession::finish_inbound_fetch_data(
     return Err(UnknownStream)
   }
   let fetch = self.fetches.get(inbound.request_id).unwrap()
-  if fetch.lifetime.cancelled || fetch.state == FetchTerminal {
+  if fetch.lifetime.cancelled || fetch.state.is_terminal() {
     self.clear_fetch_data_stream(fetch, stream, false)
     return Ok([])
   }
@@ -745,7 +734,7 @@ fn ClientSession::receive_fetch_data(
     return Err(UnknownStream)
   }
   let fetch = self.fetches.get(data.request_id).unwrap()
-  if fetch.lifetime.cancelled || fetch.state == FetchTerminal {
+  if fetch.lifetime.cancelled || fetch.state.is_terminal() {
     return Ok([])
   }
   if bytes.length() > 1024 * 1024 - data.buffer.length() {
@@ -856,7 +845,7 @@ fn ClientSession::receive_fetch_response(
   if fetch.stream != Some(stream) {
     return Err(UnexpectedMessage)
   }
-  if fetch.lifetime.cancelled || fetch.state == FetchTerminal {
+  if fetch.lifetime.cancelled || fetch.state.is_terminal() {
     return Ok([])
   }
   if bytes.length() > 65546 - fetch.response_buffer.length() {
@@ -874,7 +863,7 @@ fn ClientSession::receive_fetch_response(
       let trailing = fetch.response_buffer[consumed:].to_owned()
       fetch.response_buffer = b""
       let actions : Array[SessionAction] = match message {
-        FetchOk(response) if fetch.state == FetchPending => {
+        FetchOk(response) if fetch.state.is_pending() => {
           let end_location = exclusive_end_from_inclusive(response.end_location)
           if end_location.group < fetch.start.group ||
             (
@@ -889,7 +878,7 @@ fn ClientSession::receive_fetch_response(
           }
           fetch.end_location = Some(end_location)
           fetch.end_of_track = response.end_of_track == 1
-          fetch.state = FetchAccepted
+          fetch.state = Accepted
           let values : Array[SessionAction] = [
             EmitNotice(FetchAccepted(RequestId(request_id), StreamId(stream))),
             EmitNotice(
@@ -905,7 +894,7 @@ fn ClientSession::receive_fetch_response(
           }
           values + self.complete_inbound_fetch_if_ready(fetch)
         }
-        RequestError(error) if fetch.state == FetchPending =>
+        RequestError(error) if fetch.state.is_pending() =>
           self.terminate_fetch(
             fetch,
             [],
@@ -913,7 +902,7 @@ fn ClientSession::receive_fetch_response(
             StopFetchData(error.code),
           )
         RequestUpdate(update) if !fetch.locally_initiated &&
-          fetch.state == FetchAccepted &&
+          fetch.state.is_accepted() &&
           !fetch.lifetime.peer_send_closed => {
           if (update.request_id & 1UL) != 1UL {
             return Err(InvalidRequestId)
@@ -1014,7 +1003,7 @@ pub fn ClientSession::accept_fetch_update(
   let request_id = request_id.to_uint64()
   let update_id = update_id.to_uint64()
   let fetch = match self.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state == FetchAccepted =>
+    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
@@ -1051,7 +1040,7 @@ pub fn ClientSession::reject_fetch_update(
   let request_id = request_id.to_uint64()
   let update_id = update_id.to_uint64()
   let fetch = match self.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state == FetchAccepted =>
+    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
@@ -1221,7 +1210,7 @@ fn ClientSession::register_fill_fetch(
     None,
     parameters,
   )
-  fetch.state = FetchAccepted
+  fetch.state = Accepted
   fetch.fill = true
   fetch.resolved_range_filters = resolve_range_filters(parameters, b"")
   self.fetches[request_id] = fetch
@@ -1238,7 +1227,7 @@ fn ClientSession::update_local_fill_range(
   let fill = match self.fetches.get(request_id) {
     Some(value) if value.locally_initiated &&
       value.track == track &&
-      value.state == FetchAccepted &&
+      value.state.is_accepted() &&
       value.data_stream is None => value
     _ => return false
   }

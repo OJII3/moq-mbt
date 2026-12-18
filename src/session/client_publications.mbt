@@ -11,9 +11,9 @@ pub fn ClientSession::accept_publication(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let request_id = match self.request_streams.get(stream) {
-    Some(value) => value
-    None => return Err(UnknownStream)
+  let request_id = match self.request_stream_routes.get(stream) {
+    Some(PublicationResponse(request_id)) => request_id
+    _ => return Err(UnknownStream)
   }
   guard self.requests.get(request_id) is Some(request) else {
     return Err(UnknownStream)
@@ -21,7 +21,7 @@ pub fn ClientSession::accept_publication(
   if request.locally_initiated || request.kind != Subscribing {
     return Err(UnknownStream)
   }
-  if request.state != RequestPending {
+  if !request.state.is_pending() {
     return Err(UnexpectedMessage)
   }
   let bytes = match @protocol.encode_request_ok_for(response, Publish) {
@@ -49,16 +49,16 @@ pub fn ClientSession::reject_publication(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let request_id = match self.request_streams.get(stream) {
-    Some(value) => value
-    None => return Err(UnknownStream)
+  let request_id = match self.request_stream_routes.get(stream) {
+    Some(PublicationResponse(request_id)) => request_id
+    _ => return Err(UnknownStream)
   }
   guard self.requests.get(request_id) is Some(request) else {
     return Err(UnknownStream)
   }
   if request.locally_initiated ||
     request.kind != Subscribing ||
-    request.state != RequestPending {
+    !request.state.is_pending() {
     return Err(UnexpectedMessage)
   }
   let bytes = match @protocol.encode_request_error(error) {
@@ -120,7 +120,7 @@ fn ClientSession::receive_peer_publication(
     track_alias: Some(message.track_alias),
     stream: Some(stream),
     response_buffer: b"",
-    state: RequestPending,
+    state: Pending,
     dynamic_groups,
     lifetime: @lifecycle.RequestLifetime::new(),
     object_drain: {
@@ -142,7 +142,7 @@ fn ClientSession::receive_peer_publication(
     update_failed: false,
     namespace_publisher: false,
   }
-  self.request_streams[stream] = message.request_id
+  self.set_request_stream_owner(stream, PublicationResponse(message.request_id))
   Ok([
     EmitNotice(
       PublicationRequested(
@@ -167,8 +167,7 @@ fn ClientSession::receive_publication_message(
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
   }
-  if request.state == RequestTerminal &&
-    request.object_drain.pending_done is None {
+  if request.state.is_terminal() && request.object_drain.pending_done is None {
     return Err(UnexpectedMessage)
   }
   if bytes.length() > 65546 - request.response_buffer.length() {

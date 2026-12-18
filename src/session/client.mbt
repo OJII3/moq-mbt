@@ -368,18 +368,6 @@ priv enum InboundStreamKind {
 }
 
 ///|
-priv enum RequestStreamRoute {
-  NamespaceSubscriptionResponse(UInt64)
-  NamespacePublicationResponse(UInt64)
-  FetchResponse(UInt64)
-  TrackStatusResponse(UInt64)
-  SubscribeTracksResponse(UInt64)
-  PublicationResponse(UInt64)
-  TrackResponse(UInt64)
-  UnknownRequestStream
-}
-
-///|
 /// Draft 22 Sans-I/O client session. It owns requests, subscriptions, Object
 /// streams, and track aliases; transport references remain opaque.
 struct ClientSession {
@@ -414,23 +402,18 @@ struct ClientSession {
   inbound_unclassified_buffers : Map[Int64, Bytes]
   requests : Map[UInt64, ClientRequest]
   fetches : Map[UInt64, ClientFetch]
-  fetch_streams : Map[Int64, UInt64]
   inbound_fetch_streams : Map[Int64, InboundFetchDataStream]
   inbound_fetch_request_ids : Map[UInt64, Int64]
   outgoing_fetch_streams : Map[Int64, OutgoingFetchDataStream]
-  request_streams : Map[Int64, UInt64]
+  request_stream_routes : Map[Int64, RequestStreamOwner]
   inbound_buffers : Map[Int64, Bytes]
   inbound_subscriptions : Map[Int64, InboundSubscription]
   peer_request_ids : Map[UInt64, Int64]
   namespace_requests : Map[UInt64, NamespaceRequest]
-  namespace_request_streams : Map[Int64, UInt64]
   namespace_subscriptions : Map[UInt64, NamespaceSubscription]
-  namespace_subscription_streams : Map[Int64, UInt64]
   track_status_requests : Map[UInt64, TrackStatusRequest]
-  track_status_streams : Map[Int64, UInt64]
   inbound_track_status : Map[Int64, InboundTrackStatus]
   subscribe_tracks_requests : Map[UInt64, SubscribeTracksRequest]
-  subscribe_tracks_streams : Map[Int64, UInt64]
   inbound_subscribe_tracks : Map[Int64, InboundSubscribeTracks]
   inbound_namespace_subscriptions : Map[Int64, InboundNamespaceSubscription]
   application_namespaces : Array[@protocol.TrackNamespace]
@@ -498,23 +481,18 @@ pub fn ClientSession::new(
         inbound_unclassified_buffers: {},
         requests: {},
         fetches: {},
-        fetch_streams: {},
         inbound_fetch_streams: {},
         inbound_fetch_request_ids: {},
         outgoing_fetch_streams: {},
-        request_streams: {},
+        request_stream_routes: {},
         inbound_buffers: {},
         inbound_subscriptions: {},
         peer_request_ids: {},
         namespace_requests: {},
-        namespace_request_streams: {},
         namespace_subscriptions: {},
-        namespace_subscription_streams: {},
         track_status_requests: {},
-        track_status_streams: {},
         inbound_track_status: {},
         subscribe_tracks_requests: {},
-        subscribe_tracks_streams: {},
         inbound_subscribe_tracks: {},
         inbound_namespace_subscriptions: {},
         application_namespaces: [],
@@ -678,16 +656,18 @@ fn ClientSession::protocol_error_actions(
       if self.peer_control_stream == Some(stream) || kind is Some(Control) {
         return Some(self.end_session(Local(code, b""), Some(code), b""))
       }
-      if self.namespace_subscription_streams.get(stream) is Some(_) ||
-        self.inbound_namespace_subscriptions.get(stream) is Some(_) {
-        return Some(self.end_session(Local(code, b""), Some(code), b""))
-      }
-      if self.request_stream_requires_cancel(stream) {
-        if self.namespace_request_streams.get(stream) is Some(request_id) {
+      match self.request_stream_routes.get(stream) {
+        Some(NamespaceSubscriptionResponse(_)) =>
+          return Some(self.end_session(Local(code, b""), Some(code), b""))
+        Some(InboundNamespaceSubscription(_)) =>
+          return Some(self.end_session(Local(code, b""), Some(code), b""))
+        Some(NamespacePublicationResponse(request_id)) =>
           if self.namespace_requests.get(request_id).unwrap().locally_initiated {
             return Some(self.end_session(Local(code, b""), Some(code), b""))
           }
-        }
+        _ => ()
+      }
+      if self.request_stream_requires_cancel(stream) {
         return Some(self.end_request_stream(stream, Cancel(code)))
       }
       if kind is Some(Request) {
