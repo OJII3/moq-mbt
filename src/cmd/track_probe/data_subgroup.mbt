@@ -84,9 +84,9 @@ fn DataSubgroupObservation::observe_notices(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      SubscribeEstablished(id, _) if id.to_uint64() == subscription =>
+      LocalSubscribeEstablished(id, _) if id.to_uint64() == subscription =>
         self.established = true
-      SubscribeRejected(_, error) =>
+      LocalSubscribeRejected(_, error) =>
         fail("SUBSCRIBE rejected: \{error.to_repr()}")
       ObjectReceived(_, _, header, frames) => self.observe(header, frames)
       PublishDone(_, done) => self.done = Some(done)
@@ -148,10 +148,10 @@ fn DataSubgroupObservation::observe(
 /// Accept the upstream SUBSCRIBE so the relay can establish the downstream one.
 fn interop_accept_data_subscription(
   peer : LifecyclePeer,
-  subscription_stream : @session.StreamId,
+  request : @session.InboundRequest,
 ) -> Unit raise {
   let (notices, _) = drive_session_result(
-    peer.session.accept_subscription(subscription_stream),
+    peer.session.accept_subscription(request),
     peer.driver,
   )
   for notice in notices {
@@ -263,14 +263,14 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
     if subscription_stream is None {
       for notice in lifecycle_poll(publisher, 10) {
         match notice {
-          SubscriptionRequested(_, stream, subscribed_track) => {
+          PeerSubscriptionRequested(request, subscribed_track) => {
             guard subscribed_track == track else {
               fail(
                 "upstream SUBSCRIBE used \{subscribed_track.to_display_string()}; expected the 19-field namespace",
               )
             }
-            interop_accept_data_subscription(publisher, stream)
-            subscription_stream = Some(stream)
+            interop_accept_data_subscription(publisher, request)
+            subscription_stream = Some(request.stream())
           }
           SessionEnded(end) =>
             fail("relay ended the publisher session: \{end.to_repr()}")

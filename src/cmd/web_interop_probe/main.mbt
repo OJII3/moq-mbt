@@ -176,7 +176,7 @@ async fn run_subscriber(
           }
         }
       }
-      Some(SubscribeEstablished(id, track_alias_value)) if id == request_id => {
+      Some(LocalSubscribeEstablished(id, track_alias_value)) if id == request_id => {
         track_alias = Some(track_alias_value.to_uint64())
         subscribed = true
         ffi_set_status("subscribed")
@@ -308,7 +308,7 @@ async fn run_subscriber(
         ffi_set_status("passed")
         close_connection(client)
       }
-      Some(SubscribeRejected(id, error)) if id == request_id => {
+      Some(LocalSubscribeRejected(id, error)) if id == request_id => {
         ffi_set_status("failed: SUBSCRIBE rejected \{error.code}")
         return
       }
@@ -500,20 +500,17 @@ async fn run_publisher(
           }
         }
       }
-      Some(PublishAccepted(id, _, _)) if id == publish_id => {
+      Some(LocalPublishAccepted(id, _, _)) if id == publish_id => {
         ffi_set_status("published")
         ffi_wait_to_start().wait()
         start_requested = true
       }
-      Some(SubscriptionUpdateRequested(_, update_id, stream, _, parameters)) => {
+      Some(PeerSubscriptionUpdateRequested(update, parameters, _)) => {
         let response = @protocol.RequestOkMessage::{
           parameters: [],
           properties: [],
         }
-        match
-          client
-          .session()
-          .accept_subscription_update(stream, update_id, response) {
+        match client.session().accept_subscription_update(update, response) {
           Ok(actions) => if !dispatch_actions(client, actions) { return }
           Err(error) => {
             ffi_set_status("failed: \{error.to_repr()}")
@@ -524,7 +521,7 @@ async fn run_publisher(
           forward_enabled = true
         }
       }
-      Some(PublishRejected(id, error)) if id == publish_id => {
+      Some(LocalPublishRejected(id, error)) if id == publish_id => {
         ffi_set_status("failed: PUBLISH rejected \{error.code}")
         return
       }

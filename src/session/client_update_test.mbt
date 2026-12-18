@@ -69,7 +69,7 @@ test "subscriber keeps its request stream open and matches one update response" 
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    SubscriptionUpdateAccepted(0, 2, update_ok()),
+    LocalSubscriptionUpdateAccepted(0, 2, update_ok()),
   ])
 
   assert_eq(
@@ -140,7 +140,7 @@ test "datagrams and subgroup objects use the accepted subscription FORWARD state
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    SubscriptionUpdateAccepted(0, 2, update_ok()),
+    LocalSubscriptionUpdateAccepted(0, 2, update_ok()),
   ])
 
   assert_eq(subscriber.receive(DatagramReceived(datagram_bytes)), Ok([]))
@@ -222,12 +222,19 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateRequested(1, 3, 40, forward_off, forward_off),
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(1, 3, 40),
+      forward_off,
+      forward_off,
+    ),
   ])
 
   ignore(
     publisher
-    .accept_subscription_update(StreamId(40), RequestId(3), update_ok())
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      update_ok(),
+    )
     .unwrap(),
   )
   ignore(publisher.take_notices())
@@ -241,12 +248,19 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateRequested(1, 5, 40, forward_on, forward_on),
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(1, 5, 40),
+      forward_on,
+      forward_on,
+    ),
   ])
 
   ignore(
     publisher
-    .accept_subscription_update(StreamId(40), RequestId(5), update_ok())
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 5UL, 40),
+      update_ok(),
+    )
     .unwrap(),
   )
   ignore(publisher.take_notices())
@@ -295,7 +309,10 @@ test "unknown, malformed, and post-cancel datagrams do not reach the application
     Ok([AbortSend(30, 1), StopReceiving(30, 1)]),
   )
   assert_eq(canceled.take_notices(), [
-    SubscriptionEnded(0, 30, { namespace_fields: [b"demo"], name: b"video", }),
+    LocalSubscriptionEnded(0, 30, {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
   ])
 
   assert_eq(
@@ -337,11 +354,16 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
   let update_b = request_update_bytes(5, priority)
   assert_eq(publisher.receive(StreamData(40, update_a + update_b)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateRequested(1, 3, 40, forward_off, forward_off),
-    SubscriptionUpdateRequested(1, 5, 40, priority, [
-      forward_parameter(0),
-      subscriber_priority_parameter(7),
-    ]),
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(1, 3, 40),
+      forward_off,
+      forward_off,
+    ),
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(1, 5, 40),
+      priority,
+      [forward_parameter(0), subscriber_priority_parameter(7)],
+    ),
   ])
 
   assert_eq(
@@ -350,16 +372,14 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
   )
   assert_eq(
     publisher.accept_subscription_update(
-      StreamId(40),
-      RequestId(5),
+      @session.InboundRequestUpdate::new(1UL, 5UL, 40),
       update_ok(),
     ),
     Err(RequestUpdatePending),
   )
   assert_eq(
     publisher.accept_subscription_update(
-      StreamId(40),
-      RequestId(3),
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
       update_ok(),
     ),
     Ok([
@@ -371,7 +391,10 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateApplied(1, 3, 40, forward_off),
+    PeerSubscriptionUpdateAccepted(
+      @session.InboundRequestUpdate::new(1, 3, 40),
+      forward_off,
+    ),
   ])
 
   assert_eq(publisher.receive(SendCompleted(50, Reset)), Ok([]))
@@ -383,8 +406,7 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
   )
   assert_eq(
     publisher.accept_subscription_update(
-      StreamId(40),
-      RequestId(5),
+      @session.InboundRequestUpdate::new(1UL, 5UL, 40),
       update_ok(),
     ),
     Ok([
@@ -395,10 +417,10 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateApplied(1, 5, 40, [
-      forward_parameter(0),
-      subscriber_priority_parameter(7),
-    ]),
+    PeerSubscriptionUpdateAccepted(
+      @session.InboundRequestUpdate::new(1, 5, 40),
+      [forward_parameter(0), subscriber_priority_parameter(7)],
+    ),
   ])
 
   let forward_on = [forward_parameter(1)]
@@ -407,16 +429,16 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateRequested(1, 7, 40, forward_on, [
-      forward_on[0],
-      subscriber_priority_parameter(7),
-    ]),
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(1, 7, 40),
+      forward_on,
+      [forward_on[0], subscriber_priority_parameter(7)],
+    ),
   ])
 
   assert_eq(
     publisher.accept_subscription_update(
-      StreamId(40),
-      RequestId(7),
+      @session.InboundRequestUpdate::new(1UL, 7UL, 40),
       update_ok(),
     ),
     Ok([
@@ -427,10 +449,10 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateApplied(1, 7, 40, [
-      forward_parameter(1),
-      subscriber_priority_parameter(7),
-    ]),
+    PeerSubscriptionUpdateAccepted(
+      @session.InboundRequestUpdate::new(1, 7, 40),
+      [forward_parameter(1), subscriber_priority_parameter(7)],
+    ),
   ])
 
   assert_eq(
@@ -445,9 +467,11 @@ test "duplicate peer update request ID closes the session once" {
   let update = request_update_bytes(3, [forward_parameter(0)])
   assert_eq(publisher.receive(StreamData(40, update)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateRequested(1, 3, 40, [forward_parameter(0)], [
-      forward_parameter(0),
-    ]),
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(1, 3, 40),
+      [forward_parameter(0)],
+      [forward_parameter(0)],
+    ),
   ])
 
   assert_eq(
@@ -472,9 +496,11 @@ test "subscriber parses every split of a peer update on the established stream" 
       .unwrap()
     assert_eq(first + second, [])
     assert_eq(publisher.take_notices(), [
-      SubscriptionUpdateRequested(1, 3, 40, [forward_parameter(0)], [
-        forward_parameter(0),
-      ]),
+      PeerSubscriptionUpdateRequested(
+        @session.InboundRequestUpdate::new(1, 3, 40),
+        [forward_parameter(0)],
+        [forward_parameter(0)],
+      ),
     ])
   }
 }
@@ -505,7 +531,10 @@ test "rejected update terminates its subscription after active object streams st
     redirect: b"",
   }
   assert_eq(
-    publisher.reject_subscription_update(StreamId(40), RequestId(3), error),
+    publisher.reject_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      error,
+    ),
     Ok([
       SendChunk(40, @protocol.encode_request_error(error).unwrap()),
       AbortSend(50, 0),
@@ -554,7 +583,10 @@ test "cancellation supersedes a pending UPDATE_FAILED PUBLISH_DONE without abort
     redirect: b"",
   }
   assert_eq(
-    publisher.reject_subscription_update(StreamId(40), RequestId(3), error),
+    publisher.reject_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      error,
+    ),
     Ok([
       SendChunk(40, @protocol.encode_request_error(error).unwrap()),
       AbortSend(50, 0),
@@ -565,7 +597,10 @@ test "cancellation supersedes a pending UPDATE_FAILED PUBLISH_DONE without abort
     Ok([AbortSend(40, 1UL), StopReceiving(40, 1UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionEnded(1UL, 40, { namespace_fields: [b"demo"], name: b"video", }),
+    PeerSubscriptionEnded(@session.InboundRequest::new(1UL, 40), {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
   ])
 
   assert_eq(publisher.receive(SendCompleted(50, Reset)), Ok([]))
@@ -589,7 +624,11 @@ test "cancellation can supersede a pending UPDATE_FAILED PUBLISH_DONE on local P
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateRequested(0, 3, 20, [], []),
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(0, 3, 20),
+      [],
+      [],
+    ),
   ])
 
   let error = @protocol.RequestErrorMessage::{
@@ -599,7 +638,10 @@ test "cancellation can supersede a pending UPDATE_FAILED PUBLISH_DONE on local P
     redirect: b"",
   }
   assert_eq(
-    publisher.reject_subscription_update(StreamId(20), RequestId(3), error),
+    publisher.reject_subscription_update(
+      @session.InboundRequestUpdate::new(0UL, 3UL, 20),
+      error,
+    ),
     Ok([
       SendChunk(20, @protocol.encode_request_error(error).unwrap()),
       AbortSend(50, 0),
@@ -610,7 +652,10 @@ test "cancellation can supersede a pending UPDATE_FAILED PUBLISH_DONE on local P
     Ok([AbortSend(20, 1UL), StopReceiving(20, 1UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionEnded(0UL, 20, { namespace_fields: [b"demo"], name: b"video", }),
+    LocalSubscriptionEnded(0UL, 20, {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
   ])
 
   assert_eq(publisher.cancel_request(0UL), Ok([]))
@@ -639,7 +684,7 @@ test "failed local update requires UPDATE_FAILED PUBLISH_DONE" {
     @protocol.encode_publish_done(done).unwrap()
   assert_eq(subscriber.receive(StreamData(30, wire)), Ok([SendFin(30, b"")]))
   assert_eq(subscriber.take_notices(), [
-    SubscriptionUpdateRejected(0, update_id, error),
+    LocalSubscriptionUpdateRejected(0, update_id, error),
     PublishDone(0, done),
   ])
 
@@ -670,7 +715,10 @@ test "UPDATE_FAILED PUBLISH_DONE counts an Object stream opened after rejection"
     redirect: b"",
   }
   assert_eq(
-    publisher.reject_subscription_update(StreamId(40), RequestId(3), error),
+    publisher.reject_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      error,
+    ),
     Ok([SendChunk(40, @protocol.encode_request_error(error).unwrap())]),
   )
   let done = @protocol.PublishDoneMessage::{
@@ -707,7 +755,10 @@ test "Object stream opened after forwarding is paused counts toward later PUBLIS
   ignore(publisher.take_notices())
   ignore(
     publisher
-    .accept_subscription_update(StreamId(40), RequestId(3), update_ok())
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      update_ok(),
+    )
     .unwrap(),
   )
   ignore(publisher.take_notices())
@@ -736,13 +787,16 @@ test "request FIN closes the update direction without ending the local PUBLISH s
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateRequested(0, 1, 20, forward_off, forward_off),
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(0, 1, 20),
+      forward_off,
+      forward_off,
+    ),
   ])
 
   assert_eq(
     publisher.accept_subscription_update(
-      StreamId(20),
-      RequestId(1),
+      @session.InboundRequestUpdate::new(0UL, 1UL, 20),
       update_ok(),
     ),
     Ok([
@@ -753,7 +807,10 @@ test "request FIN closes the update direction without ending the local PUBLISH s
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateApplied(0, 1, 20, forward_off),
+    PeerSubscriptionUpdateAccepted(
+      @session.InboundRequestUpdate::new(0, 1, 20),
+      forward_off,
+    ),
   ])
 
   let inbound = publisher_started()
@@ -793,7 +850,7 @@ test "datagrams route across aliases without ordered object ID state" {
     ),
     Ok([]),
   )
-  assert_eq(subscriber.take_notices(), [SubscribeEstablished(2, 2)])
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(2, 2)])
 
   let late_a = update_datagram(1, 9, b"a9")
   let early_b = update_datagram(2, 0, b"b0")

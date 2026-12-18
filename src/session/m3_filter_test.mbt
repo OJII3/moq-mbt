@@ -22,7 +22,14 @@ test "M3 accepted absolute range constrains publisher Object sends" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription_update(40, 3UL, update_ok()).unwrap())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1, 3UL, 40),
+      update_ok(),
+    )
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   ignore(publisher_open(publisher, 40, 50, publisher_header(10UL, false)))
   assert_eq(
@@ -45,7 +52,14 @@ test "M3 accepted absolute range constrains publisher Object Datagrams" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription_update(40, 3UL, update_ok()).unwrap())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1, 3UL, 40),
+      update_ok(),
+    )
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_eq(
     publisher.send_object_datagram(
@@ -114,7 +128,14 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription_update(40, 3UL, update_ok()).unwrap())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1, 3UL, 40),
+      update_ok(),
+    )
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_eq(
     publisher.send_object_datagram(
@@ -139,7 +160,14 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription_update(40, 5UL, update_ok()).unwrap())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1, 5UL, 40),
+      update_ok(),
+    )
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_true(
     publisher.send_object_datagram(
@@ -154,7 +182,14 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription_update(40, 7UL, update_ok()).unwrap())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1, 7UL, 40),
+      update_ok(),
+    )
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_eq(
     publisher.send_object_datagram(

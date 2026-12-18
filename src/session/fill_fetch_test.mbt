@@ -36,7 +36,9 @@ test "SUBSCRIBE with FILL_PARAMETERS accepts a fill fetch stream" {
     ),
     Ok([]),
   )
-  assert_eq(client.take_notices(), [SubscribeEstablished(subscription_id, 1UL)])
+  assert_eq(client.take_notices(), [
+    LocalSubscribeEstablished(subscription_id, 1UL),
+  ])
 
   let object = @protocol.FetchObject::{
     group_id: 0UL,
@@ -60,7 +62,7 @@ test "SUBSCRIBE with FILL_PARAMETERS accepts a fill fetch stream" {
   ])
 
   assert_eq(client.receive(InboundStreamFinished(30)), Ok([]))
-  assert_eq(client.take_notices(), [FetchFinished(subscription_id)])
+  assert_eq(client.take_notices(), [LocalFetchFinished(subscription_id)])
 }
 
 ///|
@@ -88,7 +90,10 @@ test "publisher opens a fill fetch stream for a subscription with FILL_PARAMETER
   ignore(publisher.take_notices())
   assert_eq(publisher.receive(StreamData(42, subscribe)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    SubscriptionRequested(3UL, 42, publisher_track()),
+    PeerSubscriptionRequested(
+      @session.InboundRequest::new(3UL, 42),
+      publisher_track(),
+    ),
   ])
 
   let response = @protocol.encode_subscribe_ok({
@@ -97,10 +102,12 @@ test "publisher opens a fill fetch stream for a subscription with FILL_PARAMETER
     properties: b"",
   }).unwrap()
   assert_eq(
-    publisher.accept_subscription(StreamId(42)),
+    publisher.accept_subscription(@session.InboundRequest::new(3UL, 42)),
     Ok([SendChunk(42, response), OpenStream(Unidirectional, FetchData(3UL))]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionAccepted(3UL, 42, 1UL)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionAccepted(@session.InboundRequest::new(3UL, 42), 1UL),
+  ])
 
   assert_eq(
     publisher.receive(StreamOpened(FetchData(3UL), 60)),

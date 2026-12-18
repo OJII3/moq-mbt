@@ -1,35 +1,39 @@
 ///|
-/// Sends REQUEST_OK for a publisher-initiated PUBLISH and starts delivering
-/// the subscription's Objects.
+/// Sends REQUEST_OK for a peer-initiated PUBLISH and starts delivering the
+/// subscription's Objects.
 pub fn ClientSession::accept_publication(
   self : ClientSession,
-  stream : StreamId,
+  request : InboundRequest,
   response~ : @protocol.RequestOkMessage = { parameters: [], properties: b"", },
 ) -> Result[Array[SessionAction], ClientSessionError] {
-  let stream = stream.to_int64()
+  let stream = request.stream.to_int64()
+  let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let request_id = match self.request_stream_routes.get(stream) {
+  let route_id = match self.request_stream_routes.get(stream) {
     Some(PublicationResponse(request_id)) => request_id
     _ => return Err(UnknownStream)
   }
-  guard self.requests.get(request_id) is Some(request) else {
+  if route_id != request_id {
+    return Err(UnknownRequest)
+  }
+  guard self.requests.get(request_id) is Some(stored) else {
     return Err(UnknownStream)
   }
-  if request.locally_initiated || request.kind != Subscribing {
+  if stored.locally_initiated || stored.kind != Subscribing {
     return Err(UnknownStream)
   }
-  if !request.state.is_pending() {
+  if !stored.state.is_pending() {
     return Err(UnexpectedMessage)
   }
   let bytes = match @protocol.encode_request_ok_for(response, Publish) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  request.mark_accepted()
-  self.emit_notice(PublicationAccepted(RequestId(request_id), StreamId(stream)))
+  stored.mark_accepted()
+  self.emit_notice(PeerPublicationAccepted(request))
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
@@ -37,36 +41,38 @@ pub fn ClientSession::accept_publication(
 /// Sends REQUEST_ERROR with `error` and FINs the request stream.
 pub fn ClientSession::reject_publication(
   self : ClientSession,
-  stream : StreamId,
+  request : InboundRequest,
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], ClientSessionError] {
-  let stream = stream.to_int64()
+  let stream = request.stream.to_int64()
+  let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let request_id = match self.request_stream_routes.get(stream) {
+  let route_id = match self.request_stream_routes.get(stream) {
     Some(PublicationResponse(request_id)) => request_id
     _ => return Err(UnknownStream)
   }
-  guard self.requests.get(request_id) is Some(request) else {
+  if route_id != request_id {
+    return Err(UnknownRequest)
+  }
+  guard self.requests.get(request_id) is Some(stored) else {
     return Err(UnknownStream)
   }
-  if request.locally_initiated ||
-    request.kind != Subscribing ||
-    !request.state.is_pending() {
+  if stored.locally_initiated ||
+    stored.kind != Subscribing ||
+    !stored.state.is_pending() {
     return Err(UnexpectedMessage)
   }
   let bytes = match @protocol.encode_request_error(error) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  request.mark_terminal()
-  request.lifetime = request.lifetime.advance(Cancel(0x20UL), false)
+  stored.mark_terminal()
+  stored.lifetime = stored.lifetime.advance(Cancel(0x20UL), false)
   self.note_request_local_fin(stream)
-  self.emit_notice(
-    PublicationRejected(RequestId(request_id), StreamId(stream), error),
-  )
+  self.emit_notice(PeerPublicationRejected(request, error))
   Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
@@ -136,9 +142,8 @@ fn ClientSession::receive_peer_publication(
   }
   self.set_request_stream_owner(stream, PublicationResponse(message.request_id))
   self.emit_notice(
-    PublicationRequested(
-      RequestId(message.request_id),
-      StreamId(stream),
+    PeerPublicationRequested(
+      InboundRequest::new(RequestId(message.request_id), StreamId(stream)),
       message.track,
       message.parameters,
       message.properties,
@@ -231,7 +236,7 @@ fn ClientSession::receive_publication_message(
           }
           request.pending_local_update = None
           self.emit_notice(
-            SubscriptionUpdateAccepted(
+            LocalSubscriptionUpdateAccepted(
               RequestId(request_id),
               RequestId(pending.request_id),
               response,
@@ -243,7 +248,7 @@ fn ClientSession::receive_publication_message(
           request.pending_local_update = None
           request.update_failed = true
           self.emit_notice(
-            SubscriptionUpdateRejected(
+            LocalSubscriptionUpdateRejected(
               RequestId(request_id),
               RequestId(pending.request_id),
               error,

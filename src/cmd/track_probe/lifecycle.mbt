@@ -119,8 +119,9 @@ fn LifecycleState::observe_publisher(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      PublishRejected(_, _) => fail("PUBLISH rejected")
-      SubscriptionUpdateRequested(request_id, update_id, stream, _, _) => {
+      LocalPublishRejected(_, _) => fail("PUBLISH rejected")
+      PeerSubscriptionUpdateRequested(update, _, _) => {
+        let request_id = update.request_id()
         guard request_id.to_uint64() == self.publish_a ||
           request_id.to_uint64() == self.publish_b else {
           fail("subscription update targeted an unknown lifecycle track")
@@ -130,12 +131,12 @@ fn LifecycleState::observe_publisher(
           properties: [],
         }
         let (update_notices, _) = drive_session_result(
-          peer.session.accept_subscription_update(stream, update_id, response),
+          peer.session.accept_subscription_update(update, response),
           peer.driver,
         )
         for update_notice in update_notices {
           match update_notice {
-            SubscriptionUpdateApplied(_, _, _, _) =>
+            PeerSubscriptionUpdateAccepted(_, _) =>
               println("PUBLISH subscription update accepted")
             _ => ()
           }
@@ -181,25 +182,23 @@ fn wait_lifecycle_publishes(
   while !(accepted_a && accepted_b) && @env.now() < deadline {
     for notice in lifecycle_poll(publisher, 20) {
       match notice {
-        PublishAccepted(request_id, _, _) if request_id.to_uint64() == publish_a =>
-          accepted_a = true
-        PublishAccepted(request_id, _, _) if request_id.to_uint64() == publish_b =>
-          accepted_b = true
-        SubscriptionUpdateRequested(_, update_id, stream, _, _) => {
+        LocalPublishAccepted(request_id, _, _) if request_id.to_uint64() ==
+          publish_a => accepted_a = true
+        LocalPublishAccepted(request_id, _, _) if request_id.to_uint64() ==
+          publish_b => accepted_b = true
+        PeerSubscriptionUpdateRequested(update, _, _) => {
           let response = @protocol.RequestOkMessage::{
             parameters: [],
             properties: b"",
           }
           ignore(
             drive_session_result(
-              publisher.session.accept_subscription_update(
-                stream, update_id, response,
-              ),
+              publisher.session.accept_subscription_update(update, response),
               publisher.driver,
             ),
           )
         }
-        PublishRejected(_, _) => fail("PUBLISH rejected")
+        LocalPublishRejected(_, _) => fail("PUBLISH rejected")
         SessionEnded(_) => fail("publisher session ended")
         _ => ()
       }
@@ -217,20 +216,20 @@ fn LifecycleState::observe_subscriber(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      SubscribeEstablished(request_id, track_alias_value) if request_id.to_uint64() ==
+      LocalSubscribeEstablished(request_id, track_alias_value) if request_id.to_uint64() ==
         self.subscribe_a => {
         self.alias_a = Some(track_alias_value.to_uint64())
         self.subscribed_a = true
         eprintln("SUBSCRIBE track A accepted (alias \{track_alias_value})")
       }
-      SubscribeEstablished(request_id, track_alias_value) if request_id.to_uint64() ==
+      LocalSubscribeEstablished(request_id, track_alias_value) if request_id.to_uint64() ==
         self.subscribe_b => {
         self.alias_b = Some(track_alias_value.to_uint64())
         self.subscribed_b = true
         eprintln("SUBSCRIBE track B accepted (alias \{track_alias_value})")
       }
-      SubscribeRejected(_, _) => fail("SUBSCRIBE rejected")
-      SubscriptionUpdateAccepted(request_id, update_id, _) if request_id.to_uint64() ==
+      LocalSubscribeRejected(_, _) => fail("SUBSCRIBE rejected")
+      LocalSubscriptionUpdateAccepted(request_id, update_id, _) if request_id.to_uint64() ==
         self.subscribe_a =>
         if self.update_off == Some(update_id.to_uint64()) {
           self.update_off_accepted = true
@@ -241,7 +240,8 @@ fn LifecycleState::observe_subscriber(
         } else {
           fail("unexpected track A update response")
         }
-      SubscriptionUpdateRejected(_, _, _) => fail("REQUEST_UPDATE rejected")
+      LocalSubscriptionUpdateRejected(_, _, _) =>
+        fail("REQUEST_UPDATE rejected")
       ObjectReceived(request_id, _, header, frames) => {
         let is_a = request_id.to_uint64() == self.subscribe_a
         let track_alias_value = if is_a {
@@ -292,7 +292,7 @@ fn LifecycleState::observe_subscriber(
           (id, 1UL) if id == self.subscribe_b => self.finished_b1 = true
           _ => fail("received an unexpected lifecycle Group end")
         }
-      SubscriptionEnded(request_id, _, _) if request_id.to_uint64() ==
+      LocalSubscriptionEnded(request_id, _, _) if request_id.to_uint64() ==
         self.subscribe_a => {
         self.cancelled_a = true
         println("Track A subscription cancelled")

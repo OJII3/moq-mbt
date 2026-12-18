@@ -28,7 +28,9 @@ test "namespace subscription enumerates previously published application namespa
   ignore(publisher.take_notices())
 
   assert_eq(
-    publisher.accept_namespace_subscription(StreamId(40), []).unwrap(),
+    publisher
+    .accept_namespace_subscription(@session.InboundRequest::new(1UL, 40), [])
+    .unwrap(),
     [
       SendChunk(
         40,
@@ -46,7 +48,7 @@ test "namespace subscription enumerates previously published application namespa
     ],
   )
   assert_eq(publisher.take_notices(), [
-    NamespaceSubscriptionEstablished(1UL, 40),
-    NamespaceDiscovered(1UL, ns),
+    PeerNamespaceSubscriptionAccepted(@session.InboundRequest::new(1UL, 40)),
+    PeerNamespaceDiscovered(1UL, ns),
   ])
 }

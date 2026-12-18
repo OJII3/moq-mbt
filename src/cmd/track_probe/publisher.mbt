@@ -197,11 +197,12 @@ fn serve_publisher_fetch(
   session : @session.ClientSession,
   driver : @transport.QuicSessionDriver,
   state : PublisherProbeState,
-  request_id : @session.RequestId,
+  request : @session.InboundRequest,
   track : @protocol.TrackName,
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
 ) -> Unit raise {
+  let request_id = request.request_id()
   guard track == state.track else {
     fail("relay FETCH requested an unexpected track")
   }
@@ -234,7 +235,7 @@ fn serve_publisher_fetch(
   }
   ignore(
     drive_session_result(
-      session.accept_fetch(request_id, {
+      session.accept_fetch(request, {
         end_of_track: 0,
         end_location: response_end,
         parameters: [],
@@ -288,13 +289,16 @@ fn handle_publisher_notices(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      PublishAccepted(_, _, _) => {
+      LocalPublishAccepted(_, _, _) => {
         eprintln("PUBLISH request accepted")
         state.publish_accepted = true
         state.publish_after = @env.now() + 1000UL
       }
-      PublishRejected(_, error) => fail("PUBLISH rejected (\{error.code})")
-      SubscriptionUpdateRequested(request_id, update_id, stream, _, parameters) => {
+      LocalPublishRejected(_, error) => fail("PUBLISH rejected (\{error.code})")
+      PeerSubscriptionUpdateRequested(update, parameters, _) => {
+        let request_id = update.request_id()
+        let update_id = update.update_id()
+        let stream = update.stream()
         eprintln(
           "PUBLISH update requested (request \{request_id}, update \{update_id}, stream \{stream})",
         )
@@ -314,22 +318,22 @@ fn handle_publisher_notices(
           properties: [],
         }
         let (update_notices, _) = drive_session_result(
-          session.accept_subscription_update(stream, update_id, response),
+          session.accept_subscription_update(update, response),
           driver,
         )
         for update_notice in update_notices {
           match update_notice {
-            SubscriptionUpdateApplied(_, applied_id, _, _) =>
+            PeerSubscriptionUpdateAccepted(accepted_update, _) =>
               eprintln(
-                "PUBLISH subscription update accepted (request \{applied_id})",
+                "PUBLISH subscription update accepted (request \{accepted_update.update_id()})",
               )
             _ => ()
           }
         }
       }
-      FetchRequested(request_id, _, track, start, end, _) =>
+      PeerFetchRequested(request, track, start, end, _) =>
         serve_publisher_fetch(
-          session, driver, state, request_id, track, start, end,
+          session, driver, state, request, track, start, end,
         )
       ControlGoAwayReceived(uri, timeout_ms) =>
         eprintln(

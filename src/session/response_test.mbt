@@ -33,14 +33,18 @@ test "ClientSession buffers interleaved fragmented PUBLISH and SUBSCRIBE respons
       session.receive(StreamData(30, subscribe_ok[split:].to_owned())),
       Ok([]),
     )
-    assert_eq(session.take_notices(), [SubscribeEstablished(2, 2)])
+    assert_eq(session.take_notices(), [LocalSubscribeEstablished(2, 2)])
 
     assert_eq(
       session.receive(StreamData(20, publish_ok[split:].to_owned())),
       Ok([]),
     )
     assert_eq(session.take_notices(), [
-      PublishAccepted(0, { namespace_fields: [b"demo"], name: b"video", }, 1UL),
+      LocalPublishAccepted(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        1UL,
+      ),
     ])
   }
 }
@@ -69,7 +73,10 @@ test "ClientSession rejects a second initial response after either request is ac
       Ok([AbortSend(20, 3), StopReceiving(20, 3)]),
     )
     assert_eq(session.take_notices(), [
-      SubscriptionEnded(0, 20, { namespace_fields: [b"demo"], name: b"video", }),
+      LocalSubscriptionEnded(0, 20, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
     ])
   }
   for response in [subscribe_ok, rejected] {
@@ -79,7 +86,10 @@ test "ClientSession rejects a second initial response after either request is ac
       Ok([AbortSend(30, 3), StopReceiving(30, 3)]),
     )
     assert_eq(session.take_notices(), [
-      SubscriptionEnded(0, 30, { namespace_fields: [b"demo"], name: b"video", }),
+      LocalSubscriptionEnded(0, 30, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
     ])
   }
 }
@@ -109,11 +119,11 @@ test "ClientSession routes fragmented request rejections by request kind" {
     session.receive(StreamData(20, wire[last:].to_owned())),
     Ok([SendFin(20, b"")]),
   )
-  assert_eq(session.take_notices(), [PublishRejected(0, error)])
+  assert_eq(session.take_notices(), [LocalPublishRejected(0, error)])
 
   assert_eq(
     session.receive(StreamData(30, wire[last:].to_owned())),
     Ok([SendFin(30, b"")]),
   )
-  assert_eq(session.take_notices(), [SubscribeRejected(2, error)])
+  assert_eq(session.take_notices(), [LocalSubscribeRejected(2, error)])
 }

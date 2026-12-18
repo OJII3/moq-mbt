@@ -30,14 +30,14 @@ test "local PUBLISH_NAMESPACE accepts and withdraws independently of tracks" {
   ).unwrap()
   assert_eq(publisher.receive(StreamData(30, accepted)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    NamespacePublicationAccepted(request_id, 30),
+    LocalNamespacePublicationAccepted(request_id, 30),
   ])
 
   assert_eq(
     publisher.cancel_request(request_id),
     Ok([AbortSend(30, 1UL), StopReceiving(30, 1UL)]),
   )
-  assert_eq(publisher.take_notices(), [NamespaceWithdrawn(request_id, 30)])
+  assert_eq(publisher.take_notices(), [LocalNamespaceWithdrawn(request_id, 30)])
 
   assert_eq(publisher.receive(StreamData(30, accepted)), Ok([]))
 }
@@ -58,11 +58,17 @@ test "peer PUBLISH_NAMESPACE requires explicit application acceptance and can be
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    NamespacePublicationRequested(1UL, 40, namespace_request(), []),
+    PeerNamespacePublicationRequested(
+      @session.InboundRequest::new(1UL, 40),
+      namespace_request(),
+      [],
+    ),
   ])
 
   assert_eq(
-    subscriber.accept_namespace_publication(StreamId(40)),
+    subscriber.accept_namespace_publication(
+      @session.InboundRequest::new(1UL, 40),
+    ),
     Ok([
       SendChunk(
         40,
@@ -73,13 +79,17 @@ test "peer PUBLISH_NAMESPACE requires explicit application acceptance and can be
       ),
     ]),
   )
-  assert_eq(subscriber.take_notices(), [NamespacePublicationAccepted(1UL, 40)])
+  assert_eq(subscriber.take_notices(), [
+    PeerNamespacePublicationAccepted(@session.InboundRequest::new(1UL, 40)),
+  ])
 
   assert_eq(
     subscriber.cancel_request(1UL),
     Ok([AbortSend(40, 1UL), StopReceiving(40, 1UL)]),
   )
-  assert_eq(subscriber.take_notices(), [NamespaceAcceptanceRevoked(1UL, 40)])
+  assert_eq(subscriber.take_notices(), [
+    PeerNamespaceAcceptanceRevoked(@session.InboundRequest::new(1UL, 40)),
+  ])
 }
 
 ///|
@@ -105,11 +115,17 @@ test "peer PUBLISH_NAMESPACE can be rejected with REQUEST_ERROR and FIN" {
     redirect: b"",
   }
   assert_eq(
-    subscriber.reject_namespace_publication(StreamId(40), error),
+    subscriber.reject_namespace_publication(
+      @session.InboundRequest::new(1UL, 40),
+      error,
+    ),
     Ok([SendFin(40, @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(subscriber.take_notices(), [
-    NamespacePublicationRejected(1UL, 40, error),
+    PeerNamespacePublicationRejected(
+      @session.InboundRequest::new(1UL, 40),
+      error,
+    ),
   ])
 }
 
@@ -141,7 +157,10 @@ test "namespace request updates are surfaced before and after acceptance" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    NamespaceUpdateRequested(1UL, 3UL, 40, first_update.parameters),
+    PeerNamespaceUpdateRequested(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      first_update.parameters,
+    ),
   ])
 
   let queued_update = @protocol.RequestUpdateMessage::{
@@ -155,7 +174,10 @@ test "namespace request updates are surfaced before and after acceptance" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    NamespaceUpdateRequested(1UL, 5UL, 40, queued_update.parameters),
+    PeerNamespaceUpdateRequested(
+      @session.InboundRequestUpdate::new(1UL, 5UL, 40),
+      queued_update.parameters,
+    ),
   ])
 
   let update_ok = @protocol.RequestOkMessage::{
@@ -163,11 +185,16 @@ test "namespace request updates are surfaced before and after acceptance" {
     properties: b"",
   }
   assert_eq(
-    subscriber.accept_namespace_update(40, 3UL, update_ok),
+    subscriber.accept_namespace_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      update_ok,
+    ),
     Err(UnexpectedMessage),
   )
   assert_eq(
-    subscriber.accept_namespace_publication(StreamId(40)),
+    subscriber.accept_namespace_publication(
+      @session.InboundRequest::new(1UL, 40),
+    ),
     Ok([
       SendChunk(
         40,
@@ -175,23 +202,15 @@ test "namespace request updates are surfaced before and after acceptance" {
       ),
     ]),
   )
-  assert_eq(subscriber.take_notices(), [NamespacePublicationAccepted(1UL, 40)])
-
-  assert_eq(
-    subscriber.accept_namespace_update(40, 3UL, update_ok),
-    Ok([
-      SendChunk(
-        40,
-        @protocol.encode_request_ok_for(update_ok, RequestUpdate).unwrap(),
-      ),
-    ]),
-  )
   assert_eq(subscriber.take_notices(), [
-    NamespaceUpdateAccepted(1UL, 3UL, update_ok),
+    PeerNamespacePublicationAccepted(@session.InboundRequest::new(1UL, 40)),
   ])
 
   assert_eq(
-    subscriber.accept_namespace_update(40, 5UL, update_ok),
+    subscriber.accept_namespace_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      update_ok,
+    ),
     Ok([
       SendChunk(
         40,
@@ -200,7 +219,29 @@ test "namespace request updates are surfaced before and after acceptance" {
     ]),
   )
   assert_eq(subscriber.take_notices(), [
-    NamespaceUpdateAccepted(1UL, 5UL, update_ok),
+    PeerNamespaceUpdateAccepted(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      update_ok,
+    ),
+  ])
+
+  assert_eq(
+    subscriber.accept_namespace_update(
+      @session.InboundRequestUpdate::new(1UL, 5UL, 40),
+      update_ok,
+    ),
+    Ok([
+      SendChunk(
+        40,
+        @protocol.encode_request_ok_for(update_ok, RequestUpdate).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    PeerNamespaceUpdateAccepted(
+      @session.InboundRequestUpdate::new(1UL, 5UL, 40),
+      update_ok,
+    ),
   ])
 
   let second_update = @protocol.RequestUpdateMessage::{
@@ -216,7 +257,10 @@ test "namespace request updates are surfaced before and after acceptance" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    NamespaceUpdateRequested(1UL, 7UL, 40, second_update.parameters),
+    PeerNamespaceUpdateRequested(
+      @session.InboundRequestUpdate::new(1UL, 7UL, 40),
+      second_update.parameters,
+    ),
   ])
 
   let error = @protocol.RequestErrorMessage::{
@@ -226,19 +270,28 @@ test "namespace request updates are surfaced before and after acceptance" {
     redirect: b"",
   }
   assert_eq(
-    subscriber.accept_namespace_update(40, 7UL, update_ok),
+    subscriber.accept_namespace_update(
+      @session.InboundRequestUpdate::new(1UL, 7UL, 40),
+      update_ok,
+    ),
     Err(UnexpectedMessage),
   )
   assert_eq(
-    subscriber.reject_namespace_update(40, 7UL, error),
+    subscriber.reject_namespace_update(
+      @session.InboundRequestUpdate::new(1UL, 7UL, 40),
+      error,
+    ),
     Ok([
       SendFin(40, @protocol.encode_request_error(error).unwrap()),
       StopReceiving(40, 1UL),
     ]),
   )
   assert_eq(subscriber.take_notices(), [
-    NamespaceUpdateRejected(1UL, 7UL, error),
-    NamespaceAcceptanceRevoked(1UL, 40),
+    PeerNamespaceUpdateRejected(
+      @session.InboundRequestUpdate::new(1UL, 7UL, 40),
+      error,
+    ),
+    PeerNamespaceAcceptanceRevoked(@session.InboundRequest::new(1UL, 40)),
   ])
 }
 
@@ -292,7 +345,7 @@ test "outgoing namespace update is matched to its REQUEST_OK response" {
   ).unwrap()
   assert_eq(publisher.receive(StreamData(30, update_ok)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    NamespaceUpdateAccepted(request_id, update_id, {
+    LocalNamespaceUpdateAccepted(request_id, update_id, {
       parameters: [],
       properties: b"",
     }),
@@ -335,7 +388,7 @@ test "duplicate initial PUBLISH_NAMESPACE response is a protocol violation" {
   ).unwrap()
   assert_eq(publisher.receive(StreamData(30, accepted)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    NamespacePublicationAccepted(request_id, 30),
+    LocalNamespacePublicationAccepted(request_id, 30),
   ])
 
   assert_eq(
@@ -361,7 +414,7 @@ test "PUBLISH_NAMESPACE reset and cancellation crossed events notify only once" 
   ignore(publisher.take_notices())
   assert_eq(publisher.receive(StreamReset(30, 7UL)), Ok([AbortSend(30, 7UL)]))
   assert_eq(publisher.take_notices(), [
-    NamespaceAcceptanceRevoked(request_id, 30),
+    LocalNamespaceAcceptanceRevoked(request_id, 30),
   ])
 
   assert_eq(publisher.cancel_request(request_id), Ok([]))
@@ -411,7 +464,7 @@ test "withdrawing a namespace leaves established track subscriptions active" {
     ),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription(StreamId(40)))
+  ignore(publisher.accept_subscription(@session.InboundRequest::new(1, 40)))
   ignore(publisher.take_notices())
 
   let (namespace_id, _) = publisher
@@ -469,7 +522,7 @@ test "request GOAWAY timeout terminates a namespace request through its lifetime
     publisher.receive(Clock(5UL)),
     Ok([AbortSend(30, 4UL), StopReceiving(30, 4UL)]),
   )
-  assert_eq(publisher.take_notices(), [NamespaceWithdrawn(request_id, 30)])
+  assert_eq(publisher.take_notices(), [LocalNamespaceWithdrawn(request_id, 30)])
 }
 
 ///|
@@ -499,7 +552,9 @@ test "PUBLISH_NAMESPACE must be the only initial request on its bidi" {
     ),
     Ok([AbortSend(40, 3UL), StopReceiving(40, 3UL)]),
   )
-  assert_eq(subscriber.take_notices(), [NamespaceAcceptanceRevoked(1UL, 40)])
+  assert_eq(subscriber.take_notices(), [
+    PeerNamespaceAcceptanceRevoked(@session.InboundRequest::new(1UL, 40)),
+  ])
 }
 
 ///|
@@ -565,7 +620,11 @@ test "GOAWAY rejects a namespace REQUEST_UPDATE and closes its bidi" {
     ),
   )
   ignore(subscriber.take_notices())
-  ignore(subscriber.accept_namespace_publication(StreamId(40)))
+  ignore(
+    subscriber.accept_namespace_publication(
+      @session.InboundRequest::new(1UL, 40),
+    ),
+  )
   ignore(subscriber.take_notices())
   ignore(subscriber.send_goaway(0UL))
   ignore(subscriber.take_notices())
@@ -589,8 +648,11 @@ test "GOAWAY rejects a namespace REQUEST_UPDATE and closes its bidi" {
     ]),
   )
   assert_eq(subscriber.take_notices(), [
-    NamespaceUpdateRejected(1UL, 3UL, error),
-    NamespaceAcceptanceRevoked(1UL, 40),
+    PeerNamespaceUpdateRejected(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+      error,
+    ),
+    PeerNamespaceAcceptanceRevoked(@session.InboundRequest::new(1UL, 40)),
   ])
 }
 

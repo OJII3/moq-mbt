@@ -41,7 +41,7 @@ fn subscriber_pending() -> @session.ClientSession raise {
 fn subscriber_started() -> @session.ClientSession raise {
   let subscriber = subscriber_pending()
   assert_eq(subscriber.receive(StreamData(30, b"\x04\x00\x02\x01\x00")), Ok([]))
-  assert_eq(subscriber.take_notices(), [SubscribeEstablished(0, 1)])
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0, 1)])
 
   subscriber
 }
@@ -301,7 +301,7 @@ test "subscriber accepts concatenated SUBSCRIBE_OK and PUBLISH_DONE while object
     ),
     Ok([SendFin(30, b"")]),
   )
-  assert_eq(subscriber.take_notices(), [SubscribeEstablished(0, 1)])
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0, 1)])
 
   let header = subscriber_header(1, true)
   let frames = [subscriber_frame(0, b"last")]

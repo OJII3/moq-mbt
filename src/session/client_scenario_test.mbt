@@ -48,7 +48,7 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    SubscriptionUpdateAccepted(0, 2, update_ok()),
+    LocalSubscriptionUpdateAccepted(0, 2, update_ok()),
   ])
 
   assert_eq(
@@ -67,7 +67,10 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     Ok([AbortSend(30, 1UL), StopReceiving(30, 1UL)]),
   )
   assert_eq(subscriber.take_notices(), [
-    SubscriptionEnded(0, 30, { namespace_fields: [b"demo"], name: b"video", }),
+    LocalSubscriptionEnded(0, 30, {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
   ])
 
   assert_eq(

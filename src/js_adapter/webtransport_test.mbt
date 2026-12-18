@@ -694,7 +694,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   let mut saw_sub1_ended = false
   while !saw_sub1_ended {
     match driver.next_notice().wait() {
-      Some(SubscriptionEnded(id, _, ended_track)) => {
+      Some(LocalSubscriptionEnded(id, _, ended_track)) => {
         assert_eq(id, sub1_id)
         assert_eq(ended_track, track1)
         saw_sub1_ended = true
@@ -722,7 +722,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   let mut saw_sub2_ended = false
   while !saw_sub2_ended {
     match driver.next_notice().wait() {
-      Some(SubscriptionEnded(id, _, ended_track)) => {
+      Some(LocalSubscriptionEnded(id, _, ended_track)) => {
         assert_eq(id, sub2_id)
         assert_eq(ended_track, track2)
         saw_sub2_ended = true
@@ -750,7 +750,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   let mut saw_sub3_ended = false
   while !saw_sub3_ended {
     match driver.next_notice().wait() {
-      Some(SubscriptionEnded(id, _, ended_track)) => {
+      Some(LocalSubscriptionEnded(id, _, ended_track)) => {
         assert_eq(id, sub3_id)
         assert_eq(ended_track, track3)
         saw_sub3_ended = true

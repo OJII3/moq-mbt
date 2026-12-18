@@ -19,7 +19,7 @@ priv struct InboundTrackStatus {
 
 ///|
 /// Ask a publisher for the current status of a track. The response is delivered
-/// as `TrackStatusReceived` or `TrackStatusRequestRejected`.
+/// as `LocalTrackStatusReceived` or `LocalTrackStatusRejected`.
 pub fn ClientSession::track_status(
   self : ClientSession,
   track : @protocol.TrackName,
@@ -116,14 +116,16 @@ fn ClientSession::receive_track_status_response(
         RequestOk(response) => {
           request.state = Terminal
           let actions = self.request_local_fin_actions(stream)
-          self.emit_notice(TrackStatusReceived(RequestId(request_id), response))
+          self.emit_notice(
+            LocalTrackStatusReceived(RequestId(request_id), response),
+          )
           actions
         }
         RequestError(error) => {
           request.state = Terminal
           let actions = self.request_local_fin_actions(stream)
           self.emit_notice(
-            TrackStatusRequestRejected(RequestId(request_id), error),
+            LocalTrackStatusRejected(RequestId(request_id), error),
           )
           actions
         }
@@ -145,16 +147,21 @@ fn ClientSession::receive_track_status_response(
 /// Sends TRACK_STATUS_OK and FINs the request stream.
 pub fn ClientSession::accept_track_status(
   self : ClientSession,
-  stream : StreamId,
+  request : InboundRequest,
   response : @protocol.RequestOkMessage,
 ) -> Result[Array[SessionAction], ClientSessionError] {
-  let stream = stream.to_int64()
+  let stream = request.stream.to_int64()
+  let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.request_stream_routes.get(stream) is Some(InboundTrackStatus(_)) else {
-    return Err(UnknownStream)
+  let route_id = match self.request_stream_routes.get(stream) {
+    Some(InboundTrackStatus(request_id)) => request_id
+    _ => return Err(UnknownStream)
+  }
+  if route_id != request_id {
+    return Err(UnknownRequest)
   }
   let inbound = self.inbound_track_status.get(stream).unwrap()
   if inbound.answered {
@@ -166,9 +173,7 @@ pub fn ClientSession::accept_track_status(
   }
   inbound.answered = true
   self.note_request_local_fin(stream)
-  self.emit_notice(
-    TrackStatusAccepted(RequestId(inbound.request_id), StreamId(stream)),
-  )
+  self.emit_notice(PeerTrackStatusAccepted(request))
   Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
@@ -176,16 +181,21 @@ pub fn ClientSession::accept_track_status(
 /// Sends TRACK_STATUS_ERROR and FINs the request stream.
 pub fn ClientSession::reject_track_status(
   self : ClientSession,
-  stream : StreamId,
+  request : InboundRequest,
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], ClientSessionError] {
-  let stream = stream.to_int64()
+  let stream = request.stream.to_int64()
+  let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.request_stream_routes.get(stream) is Some(InboundTrackStatus(_)) else {
-    return Err(UnknownStream)
+  let route_id = match self.request_stream_routes.get(stream) {
+    Some(InboundTrackStatus(request_id)) => request_id
+    _ => return Err(UnknownStream)
+  }
+  if route_id != request_id {
+    return Err(UnknownRequest)
   }
   let inbound = self.inbound_track_status.get(stream).unwrap()
   if inbound.answered {
@@ -197,9 +207,7 @@ pub fn ClientSession::reject_track_status(
   }
   inbound.answered = true
   self.note_request_local_fin(stream)
-  self.emit_notice(
-    TrackStatusRejected(RequestId(inbound.request_id), StreamId(stream), error),
-  )
+  self.emit_notice(PeerTrackStatusRejected(request, error))
   Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
@@ -239,9 +247,8 @@ fn ClientSession::receive_peer_track_status(
   self.inbound_track_status[stream] = inbound
   self.set_request_stream_owner(stream, InboundTrackStatus(inbound.request_id))
   self.emit_notice(
-    TrackStatusRequested(
-      RequestId(inbound.request_id),
-      StreamId(stream),
+    PeerTrackStatusRequested(
+      InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
       inbound.track,
       inbound.parameters,
     ),

@@ -67,7 +67,7 @@ fn filtered_publisher(
     ),
     Ok([]),
   )
-  assert_eq(publisher.take_notices(), [PublishAccepted(0, track, 1)])
+  assert_eq(publisher.take_notices(), [LocalPublishAccepted(0, track, 1)])
 
   ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
   ignore(publisher.take_notices())
@@ -80,9 +80,13 @@ fn filtered_publisher(
     ),
     Ok([]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionRequested(1, 40, track)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionRequested(@session.InboundRequest::new(1, 40), track),
+  ])
 
-  ignore(publisher.accept_subscription(StreamId(40)).unwrap())
+  ignore(
+    publisher.accept_subscription(@session.InboundRequest::new(1, 40)).unwrap(),
+  )
   ignore(publisher.take_notices())
   publisher
 }
@@ -226,10 +230,18 @@ test "publisher offers track properties to SUBSCRIBE_TRACKS filters" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscribeTracksRequested(1, 40, { fields: [b"demo"], }, [filter]),
+    PeerSubscribeTracksRequested(
+      @session.InboundRequest::new(1, 40),
+      { fields: [b"demo"], },
+      [filter],
+    ),
   ])
 
-  ignore(publisher.accept_subscribe_tracks(StreamId(40)).unwrap())
+  ignore(
+    publisher
+    .accept_subscribe_tracks(@session.InboundRequest::new(1, 40))
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   let pass = @protocol.encode_vi64(0x0eUL) + @protocol.encode_vi64(150UL)
   assert_eq(
@@ -295,7 +307,9 @@ test "publisher rejects invalid Range Filters with INVALID_FILTER" {
       }
     _ => fail("expected REQUEST_ERROR and FIN")
   }
-  assert_eq(publisher.take_notices(), [SubscriptionRejected(1, 40)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionRejected(@session.InboundRequest::new(1, 40)),
+  ])
   let too_many = [
     range_filter(0x26, 1, None, [
       filter_range(1, Some(2)),
@@ -318,7 +332,9 @@ test "publisher rejects invalid Range Filters with INVALID_FILTER" {
     )
     .unwrap()
   assert_eq(rejected.length(), 1)
-  assert_eq(publisher.take_notices(), [SubscriptionRejected(3, 42)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionRejected(@session.InboundRequest::new(3, 42)),
+  ])
 }
 
 ///|
@@ -406,9 +422,8 @@ test "publisher filters FETCH Objects by Range Filters" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    FetchRequested(
-      1,
-      60,
+    PeerFetchRequested(
+      @session.InboundRequest::new(1, 60),
       track,
       { group: 0, object: 0, },
       { group: 0xffffffffffffffffUL, object: 0, },
@@ -418,7 +433,7 @@ test "publisher filters FETCH Objects by Range Filters" {
 
   ignore(
     publisher
-    .accept_fetch(RequestId(1), {
+    .accept_fetch(@session.InboundRequest::new(1, 60), {
       end_of_track: 0,
       end_location: { group: 0, object: 10, },
       parameters: [],
@@ -470,13 +485,20 @@ test "publisher replaces Range Filters on REQUEST_UPDATE" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionUpdateRequested(1, 3, 40, update.parameters, update.parameters),
+    PeerSubscriptionUpdateRequested(
+      @session.InboundRequestUpdate::new(1, 3, 40),
+      update.parameters,
+      update.parameters,
+    ),
   ])
 
   let ok = @protocol.RequestOkMessage::{ parameters: [], properties: b"", }
   ignore(
     publisher
-    .accept_subscription_update(StreamId(40), RequestId(3), ok)
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1, 3, 40),
+      ok,
+    )
     .unwrap(),
   )
   ignore(publisher.take_notices())

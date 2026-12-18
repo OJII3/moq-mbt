@@ -15,7 +15,7 @@ test "unified stream index rejects a local stream reused by another request fami
     Err(DuplicateStream),
   )
   assert_eq(session.receive(StreamReset(30, 7UL)), Ok([AbortSend(30, 7UL)]))
-  assert_eq(session.take_notices(), [FetchCancelled(fetch_id, 7UL)])
+  assert_eq(session.take_notices(), [LocalFetchCancelled(fetch_id, 7UL)])
 }
 
 ///|

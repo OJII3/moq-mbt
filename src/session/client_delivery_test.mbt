@@ -27,7 +27,11 @@ fn delivery_publisher_with_clock(
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription(StreamId(40)).unwrap())
+  ignore(
+    publisher
+    .accept_subscription(@session.InboundRequest::new(1UL, 40))
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   publisher
 }
@@ -253,7 +257,9 @@ fn delivery_properties_publisher(
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  let accepted = publisher.accept_subscription(40L).unwrap()
+  let accepted = publisher
+    .accept_subscription(@session.InboundRequest::new(1UL, 40L))
+    .unwrap()
   assert_eq(
     accepted[0],
     SendChunk(
@@ -313,7 +319,14 @@ test "accepted REQUEST_UPDATE recomputes subscriber timeout under publisher cap"
   }).unwrap()
   ignore(publisher.receive(StreamData(40L, update)).unwrap())
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription_update(40L, 3UL, update_ok()).unwrap())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40L),
+      update_ok(),
+    )
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), 50L)).unwrap())
@@ -377,7 +390,14 @@ test "finishing open group rejects timeout enabled after stream creation" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription_update(40L, 3UL, update_ok()).unwrap())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40L),
+      update_ok(),
+    )
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_eq(group.finish(), Err(DeliveryTimeoutUnsupported))
   // Failure must not mark the writer finished or emit FIN.
@@ -392,7 +412,14 @@ test "finishing open group rejects timeout enabled after stream creation" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription_update(40L, 5UL, update_ok()).unwrap())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 5UL, 40L),
+      update_ok(),
+    )
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_eq(group.finish(), Ok([SendFin(50L, b"")]))
 }
@@ -418,7 +445,14 @@ test "finishing pending group rejects timeout enabled after open request" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.accept_subscription_update(40L, 3UL, update_ok()).unwrap())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      @session.InboundRequestUpdate::new(1UL, 3UL, 40L),
+      update_ok(),
+    )
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_eq(group.finish(), Err(DeliveryTimeoutUnsupported))
   let actions = publisher.receive(StreamOpened(Object(token), 50L)).unwrap()

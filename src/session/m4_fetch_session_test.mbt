@@ -86,7 +86,13 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
     parameters: [],
     track_properties: b"",
   }
-  assert_true(server.accept_fetch(request_id, peer_response) is Ok(_))
+  assert_true(
+    server.accept_fetch(
+      @session.InboundRequest::new(request_id, 20),
+      peer_response,
+    )
+    is Ok(_),
+  )
   assert_true(server.receive(StreamOpened(FetchData(request_id), 32)) is Ok(_))
   assert_true(server.send_fetch_object(request_id, object) is Ok(_))
   assert_true(

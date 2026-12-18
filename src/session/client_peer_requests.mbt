@@ -40,6 +40,10 @@ fn ClientSession::receive_peer_request(
               return Err(DuplicateRequestId)
             }
             self.peer_request_ids[request.request_id] = stream
+            let inbound_request = InboundRequest::new(
+              RequestId(request.request_id),
+              StreamId(stream),
+            )
             if !valid_fetch_group_order(request.parameters) {
               let error = @protocol.RequestErrorMessage::{
                 code: 0x11UL,
@@ -52,13 +56,7 @@ fn ClientSession::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              self.emit_notice(
-                FetchRejected(
-                  RequestId(request.request_id),
-                  StreamId(stream),
-                  error,
-                ),
-              )
+              self.emit_notice(PeerFetchRejected(inbound_request, error))
               continue
             }
             let (start, end) = fetch_range_from_location_filter(
@@ -81,13 +79,7 @@ fn ClientSession::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              self.emit_notice(
-                FetchRejected(
-                  RequestId(request.request_id),
-                  StreamId(stream),
-                  error,
-                ),
-              )
+              self.emit_notice(PeerFetchRejected(inbound_request, error))
             } else if self.control_goaway_sent {
               let error = @protocol.RequestErrorMessage::{
                 code: request_error_going_away,
@@ -100,13 +92,7 @@ fn ClientSession::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              self.emit_notice(
-                FetchRejected(
-                  RequestId(request.request_id),
-                  StreamId(stream),
-                  error,
-                ),
-              )
+              self.emit_notice(PeerFetchRejected(inbound_request, error))
             } else if range_filters_invalid(
                 request.parameters,
                 self.local_max_filter_ranges,
@@ -122,13 +108,7 @@ fn ClientSession::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              self.emit_notice(
-                FetchRejected(
-                  RequestId(request.request_id),
-                  StreamId(stream),
-                  error,
-                ),
-              )
+              self.emit_notice(PeerFetchRejected(inbound_request, error))
             } else {
               self.set_request_stream_owner(
                 stream,
@@ -144,9 +124,8 @@ fn ClientSession::receive_peer_request(
                 request.parameters,
               )
               self.emit_notice(
-                FetchRequested(
-                  RequestId(request.request_id),
-                  StreamId(stream),
+                PeerFetchRequested(
+                  inbound_request,
                   request.track,
                   start,
                   end,
@@ -173,6 +152,10 @@ fn ClientSession::receive_peer_request(
               return Err(DuplicateRequestId)
             }
             self.peer_request_ids[request.request_id] = stream
+            let inbound_subscription = InboundRequest::new(
+              RequestId(request.request_id),
+              StreamId(stream),
+            )
             if self.control_goaway_sent {
               let error = match
                 @protocol.encode_request_error({
@@ -200,12 +183,7 @@ fn ClientSession::receive_peer_request(
                 Err(error) => return Err(Encoding(error))
               }
               actions.push(SendFin(stream, encoded))
-              self.emit_notice(
-                SubscriptionRejected(
-                  RequestId(request.request_id),
-                  StreamId(stream),
-                ),
-              )
+              self.emit_notice(PeerSubscriptionRejected(inbound_subscription))
             } else {
               let publisher_request_id = match
                 self.find_publisher(request.track) {
@@ -229,11 +207,7 @@ fn ClientSession::receive_peer_request(
                 InboundSubscription(request.request_id),
               )
               self.emit_notice(
-                SubscriptionRequested(
-                  RequestId(request.request_id),
-                  StreamId(stream),
-                  request.track,
-                ),
+                PeerSubscriptionRequested(inbound_subscription, request.track),
               )
             }
           }
@@ -390,31 +364,38 @@ fn ClientSession::register_namespace_publisher_track(
 /// Accept a peer SUBSCRIBE that targets one of this session's published tracks.
 pub fn ClientSession::accept_subscription(
   self : ClientSession,
-  stream : StreamId,
+  request : InboundRequest,
 ) -> Result[Array[SessionAction], ClientSessionError] {
-  let stream = stream.to_int64()
+  let stream = request.stream.to_int64()
+  let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.request_stream_routes.get(stream) is Some(InboundSubscription(_)) else {
-    return Err(UnknownStream)
+  let route_id = match self.request_stream_routes.get(stream) {
+    Some(InboundSubscription(request_id)) => request_id
+    _ => return Err(UnknownStream)
+  }
+  if route_id != request_id {
+    return Err(UnknownRequest)
   }
   let inbound = self.inbound_subscriptions.get(stream).unwrap()
   if !inbound.state.is_pending() {
     return Err(UnexpectedMessage)
   }
-  let request = self.requests.get(inbound.publisher_request_id).unwrap()
+  let publisher_request = self.requests
+    .get(inbound.publisher_request_id)
+    .unwrap()
   let response = match
     @protocol.encode_subscribe_ok({
-      track_alias: request.track_alias.unwrap(),
+      track_alias: publisher_request.track_alias.unwrap(),
       parameters: match
         self.largest_published_locations.get(inbound.publisher_request_id) {
         Some((group_id, object_id)) =>
           [{ kind: 0x09UL, value: Location(group_id, object_id), }]
         None => []
       },
-      properties: request.properties,
+      properties: publisher_request.properties,
     }) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
@@ -432,7 +413,7 @@ pub fn ClientSession::accept_subscription(
     ),
     resolved_range_filters: resolve_range_filters(
       inbound.parameters,
-      request.properties,
+      publisher_request.properties,
     ),
     request_id: inbound.request_id,
     joining_location: if subscription_forward(inbound.parameters) {
@@ -446,10 +427,9 @@ pub fn ClientSession::accept_subscription(
     },
   }
   self.emit_notice(
-    SubscriptionAccepted(
-      RequestId(inbound.request_id),
-      StreamId(stream),
-      TrackAlias(request.track_alias.unwrap()),
+    PeerSubscriptionAccepted(
+      request,
+      TrackAlias(publisher_request.track_alias.unwrap()),
     ),
   )
   let actions : Array[SessionAction] = [SendChunk(stream, response)]
@@ -463,7 +443,7 @@ pub fn ClientSession::accept_subscription(
       Some((start, end)) => {
         self.register_fill_fetch(
           inbound.request_id,
-          request.track,
+          publisher_request.track,
           start,
           end,
           false,
@@ -485,16 +465,21 @@ pub fn ClientSession::accept_subscription(
 /// Reject a peer SUBSCRIBE with REQUEST_ERROR.
 pub fn ClientSession::reject_subscription(
   self : ClientSession,
-  stream : StreamId,
+  request : InboundRequest,
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], ClientSessionError] {
-  let stream = stream.to_int64()
+  let stream = request.stream.to_int64()
+  let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.request_stream_routes.get(stream) is Some(InboundSubscription(_)) else {
-    return Err(UnknownStream)
+  let route_id = match self.request_stream_routes.get(stream) {
+    Some(InboundSubscription(request_id)) => request_id
+    _ => return Err(UnknownStream)
+  }
+  if route_id != request_id {
+    return Err(UnknownRequest)
   }
   let inbound = self.inbound_subscriptions.get(stream).unwrap()
   if !inbound.state.is_pending() {
@@ -507,9 +492,7 @@ pub fn ClientSession::reject_subscription(
   inbound.state = Terminal
   self.note_request_local_fin(stream)
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)
-  self.emit_notice(
-    SubscriptionRejected(RequestId(inbound.request_id), StreamId(stream)),
-  )
+  self.emit_notice(PeerSubscriptionRejected(request))
   Ok(self.finish_actions([SendFin(stream, response)]))
 }
 
@@ -552,7 +535,10 @@ fn ClientSession::end_inbound_subscription(
   if effects.notify_end {
     let track = self.requests.get(inbound.publisher_request_id).unwrap().track
     self.emit_notice(
-      SubscriptionEnded(RequestId(inbound.request_id), StreamId(stream), track),
+      PeerSubscriptionEnded(
+        InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+        track,
+      ),
     )
   }
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)

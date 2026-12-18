@@ -47,7 +47,7 @@ driver は開設や書き込みの完了、失敗をセッションイベント�
 
 Subgroup の reader / writer と送信完了待ちの状態は private なストリーム状態として管理し、処理を責務ごとのファイルへ分割する。Publisher / Subscriber の利便 API が必要になった場合は、`ClientSession` の操作と通知を使う上位のラッパーとして構築する。
 
-track 名の逆引きは session が所有する。`track_for_request`、`subscription_track`、`track_alias_for_request` を公開し、`PublishAccepted`、`SubscriptionEnded`、`ObjectReceived`、`ObjectDatagramReceived` の notice には track を載せ、`PublishAccepted` は alias も返す。アプリケーションは track 名だけを目的とした対応表を持たない。
+track 名の逆引きは session が所有する。`track_for_request`、`subscription_track`、`track_alias_for_request` を公開し、`LocalPublishAccepted`、`LocalSubscriptionEnded` / `PeerSubscriptionEnded`、`ObjectReceived`、`ObjectDatagramReceived` の notice には track を載せ、`LocalPublishAccepted` は alias も返す。アプリケーションは track 名だけを目的とした対応表を持たない。
 
 Object の送信も session 側の状態を使う。`send_object_datagram_for_track` は publisher 側の track から forwarding 中の subscription を列挙し、subscription ごとの Track Alias に詰め替えて datagram を返す。`ObjectGroupWriter` は `open_object_group` が返す token ベースの thin な handle で、Object ID の採番、`rotate`、FIN 待ち、abort を session の状態だけで説明する。128 objects ごとの rotation のような方針はアプリケーション側に残す。
 
@@ -65,9 +65,15 @@ Object Datagram の送信は token で追跡する。`send_object_datagram` は 
 
 `ClientSessionError::message()` と `Show` はユーザー表示用の説明を返す。`close_code()` は接続終了コードを持つHandshakeErrorの場合に限って値を返す。その他のsession errorはローカルAPIの誤用やstream単位の失敗でも発生するため、共通の接続終了コードへ変換しない。
 
+## リクエスト lifecycle の notice と受信 token
+
+`SessionNotice` のうちリクエスト lifecycle を表す通知は、方向を接頭辞で明示する。セッションが開始・送信したリクエストの受理・拒否・更新・終了は `Local`、peer が開始したリクエストとその更新の要求・受理・拒否・終了は `Peer` とする。たとえば local PUBLISH / SUBSCRIBE の結果は `LocalPublishAccepted` / `LocalSubscribeEstablished`、peer 側の要求は `PeerPublicationRequested` / `PeerSubscriptionRequested`、更新の要求は `PeerSubscriptionUpdateRequested`、local 側の更新結果は `LocalSubscriptionUpdateAccepted` / `LocalSubscriptionUpdateRejected` になる。handshake、control、data、object、stream、session の通知は方向に依存しない名前を保つ。
+
+peer が開始した request と update の通知は、raw な Request ID / Stream ID の組ではなく不透明な `InboundRequest` / `InboundRequestUpdate` token を運ぶ。token は `new(...)` と `request_id()`、`update_id()`、`stream()` getter だけを公開し、フィールドは package 内に閉じる。アプリケーションは `Peer*Requested` や `Peer*UpdateRequested` で受け取った token をそのまま対応する `accept_*` / `reject_*`、`accept_*_update` / `reject_*_update` に渡す。session は渡された token の Request ID、update ID、Stream ID を既存の route と family の保留状態に照合し、別 family、古い、または別 stream の token を状態を変えずにエラーで拒否する。local / outbound の操作は引き続き `RequestId` や `StreamId` を直接受け取る。
+
 ## Request stream lifetime
 
-local PUBLISH、local SUBSCRIBE、peer SUBSCRIBE は同じ `RequestLifetime` で local send と peer send の終了を記録する。FIN は peer send 方向だけを閉じ、request の取消や Object stream の終了にはしない。RESET、STOP_SENDING、明示取消は共通遷移を通し、まだ開いている方向への transport action と `SubscriptionEnded` を一度だけ返す。`PUBLISH_DONE` の受信と Subgroup/Object stream の drain は request cancellation とは別に管理する。
+local PUBLISH、local SUBSCRIBE、peer SUBSCRIBE は同じ `RequestLifetime` で local send と peer send の終了を記録する。FIN は peer send 方向だけを閉じ、request の取消や Object stream の終了にはしない。RESET、STOP_SENDING、明示取消は共通遷移を通し、まだ開いている方向への transport action と `LocalSubscriptionEnded` / `PeerSubscriptionEnded` を一度だけ返す。`PUBLISH_DONE` の受信と Subgroup/Object stream の drain は request cancellation とは別に管理する。
 
 `PUBLISH_DONE` と初回要求への `REQUEST_ERROR` を受信したら、local send 方向に一度だけ FIN を送る。`PUBLISH_DONE` 後も、通知された stream 数に達するまで遅着 Object を受信する。送信側は開設待ちの Object stream の callback も待ち、開設後に reset した空の stream も `PUBLISH_DONE` の stream 数に含める。
 

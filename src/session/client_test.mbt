@@ -126,11 +126,15 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
     properties: b"",
   }).unwrap()
   assert_eq(publisher.receive(StreamData(22, publish_ok)), Ok([]))
-  assert_eq(publisher.take_notices(), [PublishAccepted(2, track_b, 2UL)])
+  assert_eq(publisher.take_notices(), [LocalPublishAccepted(2, track_b, 2UL)])
 
   assert_eq(publisher.receive(StreamData(20, publish_ok)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    PublishAccepted(0, { namespace_fields: [b"demo"], name: b"video", }, 1UL),
+    LocalPublishAccepted(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      1UL,
+    ),
   ])
 
   let (subscribe_a, open_subscribe_a) = subscriber
@@ -181,14 +185,18 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
   }).unwrap()
   assert_eq(publisher.receive(InboundStreamStarted(40, Bidirectional)), Ok([]))
   assert_eq(publisher.receive(StreamData(40, subscribe_a_from_relay)), Ok([]))
-  assert_eq(publisher.take_notices(), [SubscriptionRequested(1, 40, track_a)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionRequested(@session.InboundRequest::new(1, 40), track_a),
+  ])
 
   assert_eq(publisher.receive(InboundStreamStarted(42, Bidirectional)), Ok([]))
   assert_eq(publisher.receive(StreamData(42, subscribe_b_from_relay)), Ok([]))
-  assert_eq(publisher.take_notices(), [SubscriptionRequested(3, 42, track_b)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionRequested(@session.InboundRequest::new(3, 42), track_b),
+  ])
 
   assert_eq(
-    publisher.accept_subscription(StreamId(40)),
+    publisher.accept_subscription(@session.InboundRequest::new(1, 40)),
     Ok([
       SendChunk(
         40,
@@ -200,10 +208,12 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
       ),
     ]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionAccepted(1, 40, 1)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionAccepted(@session.InboundRequest::new(1, 40), 1),
+  ])
 
   assert_eq(
-    publisher.accept_subscription(StreamId(42)),
+    publisher.accept_subscription(@session.InboundRequest::new(3, 42)),
     Ok([
       SendChunk(
         42,
@@ -215,7 +225,9 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
       ),
     ]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionAccepted(3, 42, 2)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionAccepted(@session.InboundRequest::new(3, 42), 2),
+  ])
 
   assert_eq(
     subscriber.receive(
@@ -230,7 +242,7 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
     ),
     Ok([]),
   )
-  assert_eq(subscriber.take_notices(), [SubscribeEstablished(2, 20)])
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(2, 20)])
 
   assert_eq(
     subscriber.receive(
@@ -245,7 +257,7 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
     ),
     Ok([]),
   )
-  assert_eq(subscriber.take_notices(), [SubscribeEstablished(0, 10)])
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0, 10)])
 
   let header_a = client_subgroup_header(1, 5)
   let header_b = client_subgroup_header(2, 7)
@@ -462,7 +474,9 @@ test "peer request ID parity and duplicate violations close the session" {
     parameters: [],
   }).unwrap()
   assert_eq(duplicate.receive(StreamData(40, first)), Ok([]))
-  assert_eq(duplicate.take_notices(), [SubscriptionRequested(1, 40, track)])
+  assert_eq(duplicate.take_notices(), [
+    PeerSubscriptionRequested(@session.InboundRequest::new(1, 40), track),
+  ])
 
   assert_eq(duplicate.receive(InboundStreamStarted(41, Bidirectional)), Ok([]))
   assert_eq(
@@ -507,11 +521,14 @@ test "peer request ID parity accepts distinct odd IDs" {
       Ok([]),
     )
     assert_eq(publisher.take_notices(), [
-      SubscriptionRequested(request_id, stream, track),
+      PeerSubscriptionRequested(
+        @session.InboundRequest::new(request_id, stream),
+        track,
+      ),
     ])
   }
   assert_eq(
-    publisher.accept_subscription(StreamId(40)),
+    publisher.accept_subscription(@session.InboundRequest::new(1, 40)),
     Ok([
       SendChunk(
         40,
@@ -523,10 +540,12 @@ test "peer request ID parity accepts distinct odd IDs" {
       ),
     ]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionAccepted(1, 40, 1)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionAccepted(@session.InboundRequest::new(1, 40), 1),
+  ])
 
   assert_eq(
-    publisher.accept_subscription(StreamId(41)),
+    publisher.accept_subscription(@session.InboundRequest::new(3, 41)),
     Ok([
       SendChunk(
         41,
@@ -538,7 +557,9 @@ test "peer request ID parity accepts distinct odd IDs" {
       ),
     ]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionAccepted(3, 41, 1)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionAccepted(@session.InboundRequest::new(3, 41), 1),
+  ])
 }
 
 ///|
@@ -572,7 +593,11 @@ test "ClientSession sends Objects and PUBLISH_DONE on a local PUBLISH stream" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PublishAccepted(0, { namespace_fields: [b"demo"], name: b"video", }, 1UL),
+    LocalPublishAccepted(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      1UL,
+    ),
   ])
 
   let header = client_subgroup_header(1, 7)
@@ -651,7 +676,11 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PublishAccepted(0, { namespace_fields: [b"demo"], name: b"video", }, 1UL),
+    LocalPublishAccepted(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      1UL,
+    ),
   ])
 
   assert_eq(publisher.receive(InboundStreamStarted(40, Bidirectional)), Ok([]))
@@ -664,10 +693,12 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
     ),
     Ok([]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionRequested(1, 40, track)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionRequested(@session.InboundRequest::new(1, 40), track),
+  ])
 
   assert_eq(
-    publisher.accept_subscription(StreamId(40)),
+    publisher.accept_subscription(@session.InboundRequest::new(1, 40)),
     Ok([
       SendChunk(
         40,
@@ -679,7 +710,9 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
       ),
     ]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionAccepted(1, 40, 1)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionAccepted(@session.InboundRequest::new(1, 40), 1),
+  ])
 
   let header = client_subgroup_header(1, 7)
   assert_eq(
@@ -695,7 +728,10 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
     Ok([AbortSend(40, 9UL), AbortSend(50, 9UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionEnded(1, 40, { namespace_fields: [b"demo"], name: b"video", }),
+    PeerSubscriptionEnded(@session.InboundRequest::new(1, 40), {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
   ])
 
   assert_eq(
@@ -717,10 +753,12 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
     ),
     Ok([]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionRequested(3, 42, track)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionRequested(@session.InboundRequest::new(3, 42), track),
+  ])
 
   assert_eq(
-    publisher.accept_subscription(StreamId(42)),
+    publisher.accept_subscription(@session.InboundRequest::new(3, 42)),
     Ok([
       SendChunk(
         42,
@@ -732,7 +770,9 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
       ),
     ]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionAccepted(3, 42, 1)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionAccepted(@session.InboundRequest::new(3, 42), 1),
+  ])
 
   assert_eq(
     publisher.open_object_stream(StreamId(42), header),
@@ -743,7 +783,10 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
     Ok([StopReceiving(42, 5UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionEnded(3, 42, { namespace_fields: [b"demo"], name: b"video", }),
+    PeerSubscriptionEnded(@session.InboundRequest::new(3, 42), {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
   ])
 
   assert_eq(
@@ -780,7 +823,7 @@ test "ClientSession stops incoming object streams when a subscription request en
     ),
     Ok([]),
   )
-  assert_eq(subscriber.take_notices(), [SubscribeEstablished(0, 10)])
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0, 10)])
 
   assert_eq(
     subscriber.receive(InboundStreamStarted(60, Unidirectional)),
@@ -804,7 +847,10 @@ test "ClientSession stops incoming object streams when a subscription request en
     Ok([AbortSend(30, 1UL), StopReceiving(60, 1UL)]),
   )
   assert_eq(subscriber.take_notices(), [
-    SubscriptionEnded(0, 30, { namespace_fields: [b"demo"], name: b"video", }),
+    LocalSubscriptionEnded(0, 30, {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
   ])
 
   assert_eq(
@@ -853,7 +899,7 @@ test "ClientSession releases a completed subscription alias" {
     ),
     Ok([]),
   )
-  assert_eq(subscriber.take_notices(), [SubscribeEstablished(0, 10)])
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0, 10)])
 
   assert_eq(
     subscriber.receive(
@@ -897,7 +943,7 @@ test "ClientSession releases a completed subscription alias" {
     ),
     Ok([]),
   )
-  assert_eq(subscriber.take_notices(), [SubscribeEstablished(2, 10)])
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(2, 10)])
 }
 
 ///|
@@ -930,7 +976,11 @@ test "ClientSession ends local PUBLISH subscriptions on STOP_SENDING" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PublishAccepted(0, { namespace_fields: [b"demo"], name: b"video", }, 1UL),
+    LocalPublishAccepted(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      1UL,
+    ),
   ])
 
   let header = client_subgroup_header(1, 7)
@@ -947,7 +997,10 @@ test "ClientSession ends local PUBLISH subscriptions on STOP_SENDING" {
     Ok([StopReceiving(20, 4UL), AbortSend(50, 4UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionEnded(0, 20, { namespace_fields: [b"demo"], name: b"video", }),
+    LocalSubscriptionEnded(0, 20, {
+      namespace_fields: [b"demo"],
+      name: b"video",
+    }),
   ])
 
   assert_eq(

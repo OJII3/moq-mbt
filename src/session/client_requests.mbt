@@ -295,7 +295,7 @@ fn ClientSession::receive_response(
             },
           }
           self.emit_notice(
-            PublishAccepted(
+            LocalPublishAccepted(
               RequestId(request_id),
               request.track,
               TrackAlias(request.track_alias.unwrap()),
@@ -342,7 +342,7 @@ fn ClientSession::receive_response(
           )
           request.mark_accepted()
           self.emit_notice(
-            SubscribeEstablished(
+            LocalSubscribeEstablished(
               RequestId(request_id),
               TrackAlias(response.track_alias),
             ),
@@ -352,13 +352,13 @@ fn ClientSession::receive_response(
         (Publishing, RequestError(error)) if !request.is_accepted() => {
           request.mark_terminal()
           let fin_actions = self.request_local_fin_actions(stream)
-          self.emit_notice(PublishRejected(RequestId(request_id), error))
+          self.emit_notice(LocalPublishRejected(RequestId(request_id), error))
           fin_actions
         }
         (Subscribing, RequestError(error)) if !request.is_accepted() => {
           request.mark_terminal()
           let fin_actions = self.request_local_fin_actions(stream)
-          self.emit_notice(SubscribeRejected(RequestId(request_id), error))
+          self.emit_notice(LocalSubscribeRejected(RequestId(request_id), error))
           fin_actions
         }
         (Publishing, RequestUpdate(update)) if request.is_accepted() =>
@@ -421,7 +421,7 @@ fn ClientSession::receive_response(
           }
           request.pending_local_update = None
           self.emit_notice(
-            SubscriptionUpdateAccepted(
+            LocalSubscriptionUpdateAccepted(
               RequestId(request_id),
               RequestId(pending.request_id),
               response,
@@ -434,7 +434,7 @@ fn ClientSession::receive_response(
           request.pending_local_update = None
           request.update_failed = true
           self.emit_notice(
-            SubscriptionUpdateRejected(
+            LocalSubscriptionUpdateRejected(
               RequestId(request_id),
               RequestId(pending.request_id),
               error,
@@ -875,10 +875,15 @@ fn ClientSession::end_fetch_request_stream(
   }
   let code = fetch.lifetime.cancel_error_code.unwrap()
   let actions = lifetime_transition_actions(stream, update)
+  let notice = if fetch.locally_initiated {
+    LocalFetchCancelled(RequestId(request_id), code)
+  } else {
+    PeerFetchCancelled(RequestId(request_id), code)
+  }
   self.terminate_fetch(
     fetch,
     actions,
-    Some(FetchCancelled(RequestId(request_id), code)),
+    Some(notice),
     if fetch.locally_initiated {
       StopFetchData(code)
     } else {
@@ -949,9 +954,22 @@ fn ClientSession::end_track_request_stream(
     }
   }
   if effects.notify_end {
-    self.emit_notice(
-      SubscriptionEnded(RequestId(request_id), StreamId(stream), request.track),
-    )
+    if request.locally_initiated {
+      self.emit_notice(
+        LocalSubscriptionEnded(
+          RequestId(request_id),
+          StreamId(stream),
+          request.track,
+        ),
+      )
+    } else {
+      self.emit_notice(
+        PeerSubscriptionEnded(
+          InboundRequest::new(RequestId(request_id), StreamId(stream)),
+          request.track,
+        ),
+      )
+    }
   }
   actions
 }

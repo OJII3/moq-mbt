@@ -27,6 +27,80 @@ pub fn StreamId::to_int64(self : StreamId) -> Int64 {
 pub(all) struct TrackAlias(UInt64)
 
 ///|
+/// Opaque token identifying a peer-initiated request by its Request ID and
+/// request stream. Pass the token from a `Peer...Requested` notice back to the
+/// matching accept or reject method; its fields stay private so callers use
+/// `request_id()` and `stream()` to inspect them.
+#derive(Debug, Eq, Hash)
+pub struct InboundRequest {
+  request_id : RequestId
+  stream : StreamId
+}
+
+///|
+/// Construct a token for a peer-initiated request.
+pub fn InboundRequest::new(
+  request_id : RequestId,
+  stream : StreamId,
+) -> InboundRequest {
+  { request_id, stream, }
+}
+
+///|
+/// The Request ID carried by the peer request.
+pub fn InboundRequest::request_id(self : InboundRequest) -> RequestId {
+  self.request_id
+}
+
+///|
+/// The request stream carrying the peer request.
+pub fn InboundRequest::stream(self : InboundRequest) -> StreamId {
+  self.stream
+}
+
+///|
+/// Opaque token identifying a peer-initiated REQUEST_UPDATE by its request,
+/// update Request ID, and request stream.
+#derive(Debug, Eq, Hash)
+pub struct InboundRequestUpdate {
+  request_id : RequestId
+  update_id : RequestId
+  stream : StreamId
+}
+
+///|
+/// Construct a token for a peer-initiated request update.
+pub fn InboundRequestUpdate::new(
+  request_id : RequestId,
+  update_id : RequestId,
+  stream : StreamId,
+) -> InboundRequestUpdate {
+  { request_id, update_id, stream, }
+}
+
+///|
+/// The Request ID of the updated request.
+pub fn InboundRequestUpdate::request_id(
+  self : InboundRequestUpdate,
+) -> RequestId {
+  self.request_id
+}
+
+///|
+/// The Request ID of the update itself.
+pub fn InboundRequestUpdate::update_id(
+  self : InboundRequestUpdate,
+) -> RequestId {
+  self.update_id
+}
+
+///|
+/// The request stream carrying the update.
+pub fn InboundRequestUpdate::stream(self : InboundRequestUpdate) -> StreamId {
+  self.stream
+}
+
+///|
 /// Return the alias value used by track data streams.
 pub fn TrackAlias::to_uint64(self : TrackAlias) -> UInt64 {
   self.0
@@ -133,157 +207,201 @@ pub(all) enum SessionEvent {
 
 ///|
 /// A protocol event the session reports to the application.
+///
+/// Request lifecycle notices carry an explicit direction prefix: `Local`
+/// notices report outcomes or progress for a request this session started or
+/// sent, while `Peer` notices report requests or updates initiated by the peer.
+/// Peer request notices carry opaque `InboundRequest` / `InboundRequestUpdate`
+/// tokens; pass them back to the matching accept/reject API instead of
+/// reconstructing raw IDs. Data, object, stream, handshake, and control notices
+/// keep their direction-neutral names.
 #derive(Debug, Eq)
 pub(all) enum SessionNotice {
   HandshakeComplete(@protocol.Setup)
   ControlMessageReceived(@protocol.ControlMessage)
-  PublishAccepted(RequestId, @protocol.TrackName, TrackAlias)
-  PublishRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscribeEstablished(RequestId, TrackAlias)
-  SubscribeRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscriptionRequested(RequestId, StreamId, @protocol.TrackName)
-  FetchRequested(
-    RequestId,
-    StreamId,
+  LocalPublishAccepted(RequestId, @protocol.TrackName, TrackAlias)
+  LocalPublishRejected(RequestId, @protocol.RequestErrorMessage)
+  LocalSubscribeEstablished(RequestId, TrackAlias)
+  LocalSubscribeRejected(RequestId, @protocol.RequestErrorMessage)
+  PeerSubscriptionRequested(InboundRequest, @protocol.TrackName)
+  PeerFetchRequested(
+    InboundRequest,
     @protocol.TrackName,
     @protocol.FetchLocation,
     @protocol.FetchLocation,
     Array[@protocol.MessageParameter],
   )
-  FetchAccepted(RequestId, StreamId)
-  FetchResponseAccepted(RequestId, StreamId, @protocol.FetchOkMessage)
-  FetchRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
+  LocalFetchAccepted(RequestId, StreamId)
+  PeerFetchAccepted(InboundRequest)
+  LocalFetchResponseAccepted(RequestId, StreamId, @protocol.FetchOkMessage)
+  PeerFetchRejected(InboundRequest, @protocol.RequestErrorMessage)
   FetchObjectReceived(RequestId, @protocol.FetchObject)
   FetchRangeEnded(RequestId, @protocol.FetchRangeEnd)
-  FetchEndOfTrack(RequestId)
-  FetchFinished(RequestId)
-  FetchFailed(RequestId, @protocol.RequestErrorMessage)
-  FetchCancelled(RequestId, UInt64)
-  FetchReset(RequestId, StreamId, UInt64)
-  FetchUpdateRequested(
-    RequestId,
-    RequestId,
-    StreamId,
+  LocalFetchEndOfTrack(RequestId)
+  LocalFetchFinished(RequestId)
+  LocalFetchFailed(RequestId, @protocol.RequestErrorMessage)
+  LocalFetchCancelled(RequestId, UInt64)
+  LocalFetchReset(RequestId, StreamId, UInt64)
+  PeerFetchReset(RequestId, StreamId, UInt64)
+  PeerFetchCancelled(RequestId, UInt64)
+  PeerSubscriptionUpdateRequested(
+    InboundRequestUpdate,
+    Array[@protocol.MessageParameter],
     Array[@protocol.MessageParameter],
   )
-  FetchUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  FetchUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
-  NamespacePublicationRequested(
-    RequestId,
-    StreamId,
+  PeerSubscriptionUpdateAccepted(
+    InboundRequestUpdate,
+    Array[@protocol.MessageParameter],
+  )
+  PeerSubscriptionUpdateRejected(
+    InboundRequestUpdate,
+    @protocol.RequestErrorMessage,
+  )
+  PeerFetchUpdateRequested(
+    InboundRequestUpdate,
+    Array[@protocol.MessageParameter],
+  )
+  LocalFetchUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
+  LocalFetchUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
+  PeerFetchUpdateRejected(InboundRequestUpdate, @protocol.RequestErrorMessage)
+  PeerNamespacePublicationRequested(
+    InboundRequest,
     @protocol.TrackNamespace,
     Array[@protocol.MessageParameter],
   )
-  NamespacePublicationAccepted(RequestId, StreamId)
-  NamespacePublicationRejected(
+  LocalNamespacePublicationAccepted(RequestId, StreamId)
+  PeerNamespacePublicationAccepted(InboundRequest)
+  LocalNamespacePublicationRejected(
     RequestId,
     StreamId,
     @protocol.RequestErrorMessage,
   )
-  NamespaceUpdateRequested(
-    RequestId,
-    RequestId,
-    StreamId,
+  PeerNamespacePublicationRejected(
+    InboundRequest,
+    @protocol.RequestErrorMessage,
+  )
+  PeerNamespaceUpdateRequested(
+    InboundRequestUpdate,
     Array[@protocol.MessageParameter],
   )
-  NamespaceUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  NamespaceUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
-  NamespaceWithdrawn(RequestId, StreamId)
-  NamespaceAcceptanceRevoked(RequestId, StreamId)
-  NamespaceSubscriptionRequested(RequestId, StreamId, @protocol.TrackNamespace)
-  NamespaceSubscriptionEstablished(RequestId, StreamId)
-  NamespaceSubscriptionRejected(
+  LocalNamespaceUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
+  PeerNamespaceUpdateAccepted(InboundRequestUpdate, @protocol.RequestOkMessage)
+  LocalNamespaceUpdateRejected(
+    RequestId,
+    RequestId,
+    @protocol.RequestErrorMessage,
+  )
+  PeerNamespaceUpdateRejected(
+    InboundRequestUpdate,
+    @protocol.RequestErrorMessage,
+  )
+  LocalNamespaceWithdrawn(RequestId, StreamId)
+  LocalNamespaceAcceptanceRevoked(RequestId, StreamId)
+  PeerNamespaceWithdrawn(InboundRequest)
+  PeerNamespaceAcceptanceRevoked(InboundRequest)
+  PeerNamespaceSubscriptionRequested(InboundRequest, @protocol.TrackNamespace)
+  LocalNamespaceSubscriptionEstablished(RequestId, StreamId)
+  PeerNamespaceSubscriptionAccepted(InboundRequest)
+  LocalNamespaceSubscriptionRejected(
     RequestId,
     StreamId,
     @protocol.RequestErrorMessage,
   )
-  NamespaceDiscovered(RequestId, @protocol.TrackNamespace)
-  NamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
-  NamespaceSubscriptionEnded(RequestId, StreamId)
-  NamespaceSubscriptionUpdateRequested(
-    RequestId,
-    RequestId,
-    StreamId,
+  PeerNamespaceSubscriptionRejected(
+    InboundRequest,
+    @protocol.RequestErrorMessage,
+  )
+  LocalNamespaceDiscovered(RequestId, @protocol.TrackNamespace)
+  PeerNamespaceDiscovered(RequestId, @protocol.TrackNamespace)
+  LocalNamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
+  PeerNamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
+  LocalNamespaceSubscriptionEnded(RequestId, StreamId)
+  PeerNamespaceSubscriptionEnded(InboundRequest)
+  PeerNamespaceSubscriptionUpdateRequested(
+    InboundRequestUpdate,
     @protocol.TrackNamespace,
   )
-  NamespaceSubscriptionUpdateAccepted(
+  LocalNamespaceSubscriptionUpdateAccepted(
     RequestId,
     RequestId,
     @protocol.RequestOkMessage,
   )
-  NamespaceSubscriptionUpdateRejected(
+  PeerNamespaceSubscriptionUpdateAccepted(
+    InboundRequestUpdate,
+    @protocol.RequestOkMessage,
+  )
+  LocalNamespaceSubscriptionUpdateRejected(
     RequestId,
     RequestId,
     @protocol.RequestErrorMessage,
   )
-  TrackStatusRequested(
-    RequestId,
-    StreamId,
+  PeerNamespaceSubscriptionUpdateRejected(
+    InboundRequestUpdate,
+    @protocol.RequestErrorMessage,
+  )
+  PeerTrackStatusRequested(
+    InboundRequest,
     @protocol.TrackName,
     Array[@protocol.MessageParameter],
   )
-  TrackStatusAccepted(RequestId, StreamId)
-  TrackStatusRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  TrackStatusReceived(RequestId, @protocol.RequestOkMessage)
-  TrackStatusRequestRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscribeTracksRequested(
-    RequestId,
-    StreamId,
+  PeerTrackStatusAccepted(InboundRequest)
+  PeerTrackStatusRejected(InboundRequest, @protocol.RequestErrorMessage)
+  LocalTrackStatusReceived(RequestId, @protocol.RequestOkMessage)
+  LocalTrackStatusRejected(RequestId, @protocol.RequestErrorMessage)
+  PeerSubscribeTracksRequested(
+    InboundRequest,
     @protocol.TrackNamespace,
     Array[@protocol.MessageParameter],
   )
-  SubscribeTracksAccepted(RequestId, StreamId)
-  SubscribeTracksRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  SubscribeTracksEstablished(RequestId)
-  SubscribeTracksRequestRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscribeTracksUpdateRequested(
-    RequestId,
-    RequestId,
-    StreamId,
+  PeerSubscribeTracksAccepted(InboundRequest)
+  PeerSubscribeTracksRejected(InboundRequest, @protocol.RequestErrorMessage)
+  LocalSubscribeTracksEstablished(RequestId)
+  LocalSubscribeTracksRejected(RequestId, @protocol.RequestErrorMessage)
+  PeerSubscribeTracksUpdateRequested(
+    InboundRequestUpdate,
     @protocol.TrackNamespace,
   )
-  SubscribeTracksUpdateAccepted(
+  LocalSubscribeTracksUpdateAccepted(
     RequestId,
     RequestId,
     @protocol.RequestOkMessage,
   )
-  SubscribeTracksUpdateRejected(
+  PeerSubscribeTracksUpdateAccepted(
+    InboundRequestUpdate,
+    @protocol.RequestOkMessage,
+  )
+  LocalSubscribeTracksUpdateRejected(
     RequestId,
     RequestId,
     @protocol.RequestErrorMessage,
   )
-  PublishSkippedReceived(RequestId, @protocol.TrackName)
-  PublicationRequested(
-    RequestId,
-    StreamId,
+  PeerSubscribeTracksUpdateRejected(
+    InboundRequestUpdate,
+    @protocol.RequestErrorMessage,
+  )
+  LocalPublishSkippedReceived(RequestId, @protocol.TrackName)
+  PeerPublicationRequested(
+    InboundRequest,
     @protocol.TrackName,
     Array[@protocol.MessageParameter],
     Bytes,
   )
-  PublicationAccepted(RequestId, StreamId)
-  PublicationRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  SubscriptionAccepted(RequestId, StreamId, TrackAlias)
-  SubscriptionRejected(RequestId, StreamId)
-  SubscriptionUpdateRequested(
+  PeerPublicationAccepted(InboundRequest)
+  PeerPublicationRejected(InboundRequest, @protocol.RequestErrorMessage)
+  PeerSubscriptionAccepted(InboundRequest, TrackAlias)
+  PeerSubscriptionRejected(InboundRequest)
+  LocalSubscriptionUpdateAccepted(
     RequestId,
     RequestId,
-    StreamId,
-    Array[@protocol.MessageParameter],
-    Array[@protocol.MessageParameter],
+    @protocol.RequestOkMessage,
   )
-  SubscriptionUpdateApplied(
-    RequestId,
-    RequestId,
-    StreamId,
-    Array[@protocol.MessageParameter],
-  )
-  SubscriptionUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  SubscriptionUpdateRejected(
+  LocalSubscriptionUpdateRejected(
     RequestId,
     RequestId,
     @protocol.RequestErrorMessage,
   )
-  SubscriptionEnded(RequestId, StreamId, @protocol.TrackName)
+  LocalSubscriptionEnded(RequestId, StreamId, @protocol.TrackName)
+  PeerSubscriptionEnded(InboundRequest, @protocol.TrackName)
   ObjectReceived(
     RequestId,
     @protocol.TrackName,
@@ -584,7 +702,9 @@ pub fn ClientSession::receive(
               self.terminate_fetch(
                 fetch,
                 [AbortSend(stream, code)],
-                Some(FetchReset(RequestId(request_id), StreamId(stream), code)),
+                Some(
+                  PeerFetchReset(RequestId(request_id), StreamId(stream), code),
+                ),
                 RemoveFetchData,
               ),
             )

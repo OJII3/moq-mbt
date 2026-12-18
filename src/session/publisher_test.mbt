@@ -36,7 +36,11 @@ fn publisher_announced() -> @session.ClientSession raise {
   ignore(publisher.take_notices())
   assert_eq(publisher.receive(StreamData(20, b"\x07\x00\x01\x00")), Ok([]))
   assert_eq(publisher.take_notices(), [
-    PublishAccepted(0, { namespace_fields: [b"demo"], name: b"video", }, 1UL),
+    LocalPublishAccepted(
+      0,
+      { namespace_fields: [b"demo"], name: b"video", },
+      1UL,
+    ),
   ])
 
   publisher
@@ -74,13 +78,17 @@ test "inbound SUBSCRIBE under an accepted PUBLISH_NAMESPACE is published" {
     ),
     Ok([]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionRequested(1, 40, track)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionRequested(@session.InboundRequest::new(1, 40), track),
+  ])
 
   assert_eq(
-    publisher.accept_subscription(StreamId(40)),
+    publisher.accept_subscription(@session.InboundRequest::new(1, 40)),
     Ok([SendChunk(40, b"\x04\x00\x02\x01\x00")]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionAccepted(1, 40, 1)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionAccepted(@session.InboundRequest::new(1, 40), 1),
+  ])
 
   let header = @protocol.SubgroupHeader::{
     track_alias: 1,
@@ -113,14 +121,19 @@ fn publisher_started() -> @session.ClientSession raise {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    SubscriptionRequested(1, 40, publisher_track()),
+    PeerSubscriptionRequested(
+      @session.InboundRequest::new(1, 40),
+      publisher_track(),
+    ),
   ])
 
   assert_eq(
-    publisher.accept_subscription(StreamId(40)),
+    publisher.accept_subscription(@session.InboundRequest::new(1, 40)),
     Ok([SendChunk(40, b"\x04\x00\x02\x01\x00")]),
   )
-  assert_eq(publisher.take_notices(), [SubscriptionAccepted(1, 40, 1)])
+  assert_eq(publisher.take_notices(), [
+    PeerSubscriptionAccepted(@session.InboundRequest::new(1, 40), 1),
+  ])
 
   publisher
 }
@@ -209,7 +222,10 @@ test "publisher encodes one header and increasing object deltas" {
       Ok([]),
     )
     assert_eq(publisher.take_notices(), [
-      SubscriptionRequested(1, 40, publisher_track()),
+      PeerSubscriptionRequested(
+        @session.InboundRequest::new(1, 40),
+        publisher_track(),
+      ),
     ])
   }
   let publisher = publisher_started()

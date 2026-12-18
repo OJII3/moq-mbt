@@ -21,12 +21,13 @@ fn handle_subscriber_notices(
   let mut finished = false
   for notice in notices {
     match notice {
-      SubscribeEstablished(_, track_alias) => {
+      LocalSubscribeEstablished(_, track_alias) => {
         state.track_alias = Some(track_alias.to_uint64())
         eprintln("SUBSCRIBE_OK received")
         println("Subscription accepted (track alias \{track_alias})")
       }
-      SubscribeRejected(_, error) => fail("SUBSCRIBE rejected (\{error.code})")
+      LocalSubscribeRejected(_, error) =>
+        fail("SUBSCRIBE rejected (\{error.code})")
       ControlGoAwayReceived(uri, timeout_ms) =>
         eprintln(
           "session GOAWAY received (URI \{uri.length()} bytes, timeout \{timeout_ms} ms)",

@@ -19,18 +19,18 @@ pub fn ClientHandshake::receive(Self, Int64, Bytes) -> Result[HandshakeProgress,
 pub fn ClientHandshake::version(Self) -> Version
 
 type ClientSession
-pub fn ClientSession::accept_fetch(Self, RequestId, @protocol.FetchOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_fetch_update(Self, RequestId, RequestId) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_namespace_publication(Self, StreamId) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_namespace_subscription(Self, StreamId, Array[@protocol.TrackNamespace]) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_namespace_subscription_update(Self, StreamId, RequestId, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_namespace_update(Self, StreamId, RequestId, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_publication(Self, StreamId, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_subscribe_tracks(Self, StreamId, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_subscribe_tracks_update(Self, StreamId, RequestId, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_subscription(Self, StreamId) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_subscription_update(Self, StreamId, RequestId, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_track_status(Self, StreamId, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_fetch(Self, InboundRequest, @protocol.FetchOkMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_fetch_update(Self, InboundRequestUpdate) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_namespace_publication(Self, InboundRequest) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_namespace_subscription(Self, InboundRequest, Array[@protocol.TrackNamespace]) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_namespace_subscription_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_namespace_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_publication(Self, InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_subscribe_tracks(Self, InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_subscribe_tracks_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_subscription(Self, InboundRequest) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_subscription_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::accept_track_status(Self, InboundRequest, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::cancel_fetch(Self, RequestId) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::cancel_request(Self, RequestId) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::close(Self, UInt64, Bytes) -> Array[SessionAction]
@@ -50,18 +50,18 @@ pub fn ClientSession::publish_namespace(Self, @protocol.TrackNamespace, Array[@p
 pub fn ClientSession::publish_skipped(Self, RequestId, @protocol.TrackName) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::publish_track(Self, @protocol.TrackName, TrackAlias, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
 pub fn ClientSession::receive(Self, SessionEvent) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_fetch(Self, RequestId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_fetch_update(Self, RequestId, RequestId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_namespace_publication(Self, StreamId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_namespace_subscription(Self, StreamId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_namespace_subscription_update(Self, StreamId, RequestId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_namespace_update(Self, StreamId, RequestId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_publication(Self, StreamId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_subscribe_tracks(Self, StreamId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_subscribe_tracks_update(Self, StreamId, RequestId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_subscription(Self, StreamId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_subscription_update(Self, StreamId, RequestId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_track_status(Self, StreamId, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_fetch(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_fetch_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_namespace_publication(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_namespace_subscription(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_namespace_subscription_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_namespace_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_publication(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_subscribe_tracks(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_subscribe_tracks_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_subscription(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_subscription_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ClientSession::reject_track_status(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::send_fetch_object(Self, RequestId, @protocol.FetchObject) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::send_fetch_range_end(Self, RequestId, @protocol.FetchRangeEnd) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ClientSession::send_goaway(Self, UInt64) -> Result[Array[SessionAction], ClientSessionError]
@@ -198,6 +198,26 @@ pub fn HandshakeProgress::equal(Self, Self) -> Bool
 pub fn HandshakeProgress::not_equal(Self, Self) -> Bool
 pub fn HandshakeProgress::to_repr(Self) -> @debug.Repr
 
+#derive(Eq, Hash, @debug.Debug)
+pub struct InboundRequest {
+  request_id : RequestId
+  stream : StreamId
+}
+pub fn InboundRequest::new(RequestId, StreamId) -> Self
+pub fn InboundRequest::request_id(Self) -> RequestId
+pub fn InboundRequest::stream(Self) -> StreamId
+
+#derive(Eq, Hash, @debug.Debug)
+pub struct InboundRequestUpdate {
+  request_id : RequestId
+  update_id : RequestId
+  stream : StreamId
+}
+pub fn InboundRequestUpdate::new(RequestId, RequestId, StreamId) -> Self
+pub fn InboundRequestUpdate::request_id(Self) -> RequestId
+pub fn InboundRequestUpdate::stream(Self) -> StreamId
+pub fn InboundRequestUpdate::update_id(Self) -> RequestId
+
 type ObjectGroupWriter
 pub fn ObjectGroupWriter::abort(Self, UInt64) -> Result[Array[SessionAction], ClientSessionError]
 pub fn ObjectGroupWriter::begin_object(Self, UInt64, properties? : Bytes) -> Result[(ObjectWriter, Array[SessionAction]), ClientSessionError]
@@ -275,66 +295,87 @@ pub fn SessionEvent::to_repr(Self) -> @debug.Repr
 pub(all) enum SessionNotice {
   HandshakeComplete(@protocol.Setup)
   ControlMessageReceived(@protocol.ControlMessage)
-  PublishAccepted(RequestId, @protocol.TrackName, TrackAlias)
-  PublishRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscribeEstablished(RequestId, TrackAlias)
-  SubscribeRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscriptionRequested(RequestId, StreamId, @protocol.TrackName)
-  FetchRequested(RequestId, StreamId, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter])
-  FetchAccepted(RequestId, StreamId)
-  FetchResponseAccepted(RequestId, StreamId, @protocol.FetchOkMessage)
-  FetchRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
+  LocalPublishAccepted(RequestId, @protocol.TrackName, TrackAlias)
+  LocalPublishRejected(RequestId, @protocol.RequestErrorMessage)
+  LocalSubscribeEstablished(RequestId, TrackAlias)
+  LocalSubscribeRejected(RequestId, @protocol.RequestErrorMessage)
+  PeerSubscriptionRequested(InboundRequest, @protocol.TrackName)
+  PeerFetchRequested(InboundRequest, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter])
+  LocalFetchAccepted(RequestId, StreamId)
+  PeerFetchAccepted(InboundRequest)
+  LocalFetchResponseAccepted(RequestId, StreamId, @protocol.FetchOkMessage)
+  PeerFetchRejected(InboundRequest, @protocol.RequestErrorMessage)
   FetchObjectReceived(RequestId, @protocol.FetchObject)
   FetchRangeEnded(RequestId, @protocol.FetchRangeEnd)
-  FetchEndOfTrack(RequestId)
-  FetchFinished(RequestId)
-  FetchFailed(RequestId, @protocol.RequestErrorMessage)
-  FetchCancelled(RequestId, UInt64)
-  FetchReset(RequestId, StreamId, UInt64)
-  FetchUpdateRequested(RequestId, RequestId, StreamId, Array[@protocol.MessageParameter])
-  FetchUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  FetchUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
-  NamespacePublicationRequested(RequestId, StreamId, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
-  NamespacePublicationAccepted(RequestId, StreamId)
-  NamespacePublicationRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  NamespaceUpdateRequested(RequestId, RequestId, StreamId, Array[@protocol.MessageParameter])
-  NamespaceUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  NamespaceUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
-  NamespaceWithdrawn(RequestId, StreamId)
-  NamespaceAcceptanceRevoked(RequestId, StreamId)
-  NamespaceSubscriptionRequested(RequestId, StreamId, @protocol.TrackNamespace)
-  NamespaceSubscriptionEstablished(RequestId, StreamId)
-  NamespaceSubscriptionRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  NamespaceDiscovered(RequestId, @protocol.TrackNamespace)
-  NamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
-  NamespaceSubscriptionEnded(RequestId, StreamId)
-  NamespaceSubscriptionUpdateRequested(RequestId, RequestId, StreamId, @protocol.TrackNamespace)
-  NamespaceSubscriptionUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  NamespaceSubscriptionUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
-  TrackStatusRequested(RequestId, StreamId, @protocol.TrackName, Array[@protocol.MessageParameter])
-  TrackStatusAccepted(RequestId, StreamId)
-  TrackStatusRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  TrackStatusReceived(RequestId, @protocol.RequestOkMessage)
-  TrackStatusRequestRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscribeTracksRequested(RequestId, StreamId, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
-  SubscribeTracksAccepted(RequestId, StreamId)
-  SubscribeTracksRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  SubscribeTracksEstablished(RequestId)
-  SubscribeTracksRequestRejected(RequestId, @protocol.RequestErrorMessage)
-  SubscribeTracksUpdateRequested(RequestId, RequestId, StreamId, @protocol.TrackNamespace)
-  SubscribeTracksUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  SubscribeTracksUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
-  PublishSkippedReceived(RequestId, @protocol.TrackName)
-  PublicationRequested(RequestId, StreamId, @protocol.TrackName, Array[@protocol.MessageParameter], Bytes)
-  PublicationAccepted(RequestId, StreamId)
-  PublicationRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
-  SubscriptionAccepted(RequestId, StreamId, TrackAlias)
-  SubscriptionRejected(RequestId, StreamId)
-  SubscriptionUpdateRequested(RequestId, RequestId, StreamId, Array[@protocol.MessageParameter], Array[@protocol.MessageParameter])
-  SubscriptionUpdateApplied(RequestId, RequestId, StreamId, Array[@protocol.MessageParameter])
-  SubscriptionUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  SubscriptionUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
-  SubscriptionEnded(RequestId, StreamId, @protocol.TrackName)
+  LocalFetchEndOfTrack(RequestId)
+  LocalFetchFinished(RequestId)
+  LocalFetchFailed(RequestId, @protocol.RequestErrorMessage)
+  LocalFetchCancelled(RequestId, UInt64)
+  LocalFetchReset(RequestId, StreamId, UInt64)
+  PeerFetchReset(RequestId, StreamId, UInt64)
+  PeerFetchCancelled(RequestId, UInt64)
+  PeerSubscriptionUpdateRequested(InboundRequestUpdate, Array[@protocol.MessageParameter], Array[@protocol.MessageParameter])
+  PeerSubscriptionUpdateAccepted(InboundRequestUpdate, Array[@protocol.MessageParameter])
+  PeerSubscriptionUpdateRejected(InboundRequestUpdate, @protocol.RequestErrorMessage)
+  PeerFetchUpdateRequested(InboundRequestUpdate, Array[@protocol.MessageParameter])
+  LocalFetchUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
+  LocalFetchUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
+  PeerFetchUpdateRejected(InboundRequestUpdate, @protocol.RequestErrorMessage)
+  PeerNamespacePublicationRequested(InboundRequest, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
+  LocalNamespacePublicationAccepted(RequestId, StreamId)
+  PeerNamespacePublicationAccepted(InboundRequest)
+  LocalNamespacePublicationRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
+  PeerNamespacePublicationRejected(InboundRequest, @protocol.RequestErrorMessage)
+  PeerNamespaceUpdateRequested(InboundRequestUpdate, Array[@protocol.MessageParameter])
+  LocalNamespaceUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
+  PeerNamespaceUpdateAccepted(InboundRequestUpdate, @protocol.RequestOkMessage)
+  LocalNamespaceUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
+  PeerNamespaceUpdateRejected(InboundRequestUpdate, @protocol.RequestErrorMessage)
+  LocalNamespaceWithdrawn(RequestId, StreamId)
+  LocalNamespaceAcceptanceRevoked(RequestId, StreamId)
+  PeerNamespaceWithdrawn(InboundRequest)
+  PeerNamespaceAcceptanceRevoked(InboundRequest)
+  PeerNamespaceSubscriptionRequested(InboundRequest, @protocol.TrackNamespace)
+  LocalNamespaceSubscriptionEstablished(RequestId, StreamId)
+  PeerNamespaceSubscriptionAccepted(InboundRequest)
+  LocalNamespaceSubscriptionRejected(RequestId, StreamId, @protocol.RequestErrorMessage)
+  PeerNamespaceSubscriptionRejected(InboundRequest, @protocol.RequestErrorMessage)
+  LocalNamespaceDiscovered(RequestId, @protocol.TrackNamespace)
+  PeerNamespaceDiscovered(RequestId, @protocol.TrackNamespace)
+  LocalNamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
+  PeerNamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
+  LocalNamespaceSubscriptionEnded(RequestId, StreamId)
+  PeerNamespaceSubscriptionEnded(InboundRequest)
+  PeerNamespaceSubscriptionUpdateRequested(InboundRequestUpdate, @protocol.TrackNamespace)
+  LocalNamespaceSubscriptionUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
+  PeerNamespaceSubscriptionUpdateAccepted(InboundRequestUpdate, @protocol.RequestOkMessage)
+  LocalNamespaceSubscriptionUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
+  PeerNamespaceSubscriptionUpdateRejected(InboundRequestUpdate, @protocol.RequestErrorMessage)
+  PeerTrackStatusRequested(InboundRequest, @protocol.TrackName, Array[@protocol.MessageParameter])
+  PeerTrackStatusAccepted(InboundRequest)
+  PeerTrackStatusRejected(InboundRequest, @protocol.RequestErrorMessage)
+  LocalTrackStatusReceived(RequestId, @protocol.RequestOkMessage)
+  LocalTrackStatusRejected(RequestId, @protocol.RequestErrorMessage)
+  PeerSubscribeTracksRequested(InboundRequest, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
+  PeerSubscribeTracksAccepted(InboundRequest)
+  PeerSubscribeTracksRejected(InboundRequest, @protocol.RequestErrorMessage)
+  LocalSubscribeTracksEstablished(RequestId)
+  LocalSubscribeTracksRejected(RequestId, @protocol.RequestErrorMessage)
+  PeerSubscribeTracksUpdateRequested(InboundRequestUpdate, @protocol.TrackNamespace)
+  LocalSubscribeTracksUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
+  PeerSubscribeTracksUpdateAccepted(InboundRequestUpdate, @protocol.RequestOkMessage)
+  LocalSubscribeTracksUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
+  PeerSubscribeTracksUpdateRejected(InboundRequestUpdate, @protocol.RequestErrorMessage)
+  LocalPublishSkippedReceived(RequestId, @protocol.TrackName)
+  PeerPublicationRequested(InboundRequest, @protocol.TrackName, Array[@protocol.MessageParameter], Bytes)
+  PeerPublicationAccepted(InboundRequest)
+  PeerPublicationRejected(InboundRequest, @protocol.RequestErrorMessage)
+  PeerSubscriptionAccepted(InboundRequest, TrackAlias)
+  PeerSubscriptionRejected(InboundRequest)
+  LocalSubscriptionUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
+  LocalSubscriptionUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
+  LocalSubscriptionEnded(RequestId, StreamId, @protocol.TrackName)
+  PeerSubscriptionEnded(InboundRequest, @protocol.TrackName)
   ObjectReceived(RequestId, @protocol.TrackName, @protocol.SubgroupHeader, Array[@protocol.SubgroupFrame])
   ObjectDatagramReceived(RequestId, @protocol.TrackName, @protocol.ObjectDatagram)
   ObjectStreamReset(RequestId, StreamId)

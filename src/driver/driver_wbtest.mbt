@@ -597,7 +597,9 @@ fn driver_timed_publisher() -> @session.ClientSession {
       ),
     ),
   )
-  ignore(session.accept_subscription(StreamId(40)).unwrap())
+  ignore(
+    session.accept_subscription(@session.InboundRequest::new(1UL, 40)).unwrap(),
+  )
   ignore(session.take_notices())
   session
 }
@@ -696,10 +698,15 @@ test "driver delivers notices from rejected action batches without duplication" 
     Ok([]),
   )
   ignore(session.take_notices())
-  let actions = session.accept_subscription(StreamId(42)).unwrap()
+  let actions = session
+    .accept_subscription(@session.InboundRequest::new(3UL, 42))
+    .unwrap()
   assert_eq(driver.dispatch(actions), QueueFull)
   assert_eq(driver.take_notices(), [
-    SubscriptionAccepted(RequestId(3UL), StreamId(42), TrackAlias(1UL)),
+    PeerSubscriptionAccepted(
+      @session.InboundRequest::new(RequestId(3UL), StreamId(42)),
+      TrackAlias(1UL),
+    ),
   ])
   assert_eq(driver.pending_action_count(), 1)
   transport.send_acceptance = Accepted

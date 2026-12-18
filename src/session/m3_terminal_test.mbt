@@ -96,7 +96,7 @@ test "initial REQUEST_ERROR closes the request direction once" {
     ),
     Ok([SendFin(30, b"")]),
   )
-  assert_eq(subscriber.take_notices(), [SubscribeRejected(0UL, error)])
+  assert_eq(subscriber.take_notices(), [LocalSubscribeRejected(0UL, error)])
 
   assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
   assert_eq(subscriber.cancel_request(0UL), Ok([]))
@@ -155,7 +155,7 @@ test "SUBSCRIBE update FIN still accepts SUBSCRIBE_OK, late Objects, and PUBLISH
     properties: b"",
   }).unwrap()
   assert_eq(subscriber.receive(StreamData(30, subscribe_ok)), Ok([]))
-  assert_eq(subscriber.take_notices(), [SubscribeEstablished(0UL, 1UL)])
+  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0UL, 1UL)])
 
   assert_eq(
     subscriber.update_subscription(0UL, []),
