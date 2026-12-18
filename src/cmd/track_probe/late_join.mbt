@@ -14,14 +14,10 @@ pub fn run_late_join(
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, session) = setup_client(host, port, path, insecure)
+  let (client, driver) = setup_client(host, port, path, insecure)
   defer client.close()
-  let peer = LifecyclePeer::{
-    client,
-    session,
-    driver: SessionActionDriver::new(),
-    closed_streams: {},
-  }
+  let session = driver.session()
+  let peer = LifecyclePeer::{ client, session, driver, closed_streams: {}, }
   let (fetch_id, fetch_actions) = session
     .fetch_track(
       track,
@@ -30,7 +26,7 @@ pub fn run_late_join(
       [],
     )
     .unwrap()
-  ignore(drive_session_actions(client, session, fetch_actions, peer.driver))
+  ignore(drive_session_actions(fetch_actions, peer.driver))
   println("Late-join FETCH request sent")
 
   let mut fetch_accepted = false
@@ -78,12 +74,7 @@ pub fn run_late_join(
   let (subscribe_id, subscribe_actions) = session
     .subscribe_track(track)
     .unwrap()
-  let (notices, _) = drive_session_actions(
-    client,
-    session,
-    subscribe_actions,
-    peer.driver,
-  )
+  let (notices, _) = drive_session_actions(subscribe_actions, peer.driver)
   let mut subscribed = false
   let mut live_alias : UInt64? = None
   let mut live_objects = 0UL

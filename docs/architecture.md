@@ -11,16 +11,19 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 | `protocol` | Draft 22 のメッセージ、wire format、エンコードとデコード |
 | `session` | MoQ セッションの状態、制御メッセージ、受信イベントと送信アクション |
 | `driver` | 送信アクションをトランスポートへ流す portable な pump と queue 管理 |
-| `transport` | セッションと QUIC / WebTransport の接続、ストリームと接続のライフサイクル処理 |
+| `transport` | Native の MsQuic `Client`、`SessionTransport` アダプター、QUIC セッション用 facade |
+| `js_adapter` | Browser の WebTransport アダプターと `BrowserClient` facade |
 | `test_support` | 公開 `SessionTransport` / `SessionDriver` を使う scripted transport |
 
-依存の向きは `session` から `protocol`、`driver` から `session`、各トランスポートアダプターから `session` と `driver` とする。セッションは MsQuic や WebTransport の API に依存しない。
+依存の向きは `session` から `protocol`、`driver` から `session`、各トランスポートアダプターから `session` と `driver` とする。セッションは MsQuic や WebTransport の API に依存しない。Native の `transport` と Browser の `js_adapter` はどちらも共有の `SessionDriver` と `SessionTransport` 契約を使い、固有の I/O と facade だけを提供する。
 
 ## セッションとトランスポートの境界
 
 セッションはネットワーク I/O やスレッドを持たない Sans-I/O の状態機械とする。受信バイト列や datagram、ストリームの終了・リセット、明示的な時刻更新を入力として受け取り、送信アクションを返す。生の `ClientSession` は呼び出し元が渡す `Clock` イベントで時刻を管理でき、単調時計の読み取り関数を差し込むこともできる。ドライバー経由では `SessionDriver` が単一の時計を所有する。
 
 アダプターはセッションの送信アクションを QUIC / WebTransport の操作に変換し、トランスポートの受信イベントをセッションへ渡す。ストリーム参照はセッション内では不透明な値として扱い、実際のストリーム ID との対応はアダプターが管理する。
+
+Native 側は `transport` の `QuicSessionTransport` が `Client` に対する `SessionTransport` の primitive 操作を実装し、send と datagram の完了を `TransportWriteOutcome` の callback へ対応付ける。失敗は `TransportFailure`（MsQuic の status は `Backend`、利用不能は `Unavailable` など）として返す。`QuicSessionDriver` は `SessionDriver` を生成し、stream delivery capability を `committed=true, abort_after_fin=true` に設定し、単一の単調時計（既定は `@env.now()`、呼び出し元が `clock` で差し替え可能）を driver 経由で session と共有する。また `@transport.Event` を session event や transport completion へ変換する `handle_transport_event` を提供する。Browser 側の `WebTransportSessionDriver` と `BrowserClient` も同じ `SessionDriver` と `SessionTransport` 契約を使い、アプリケーションや probe は facade の `session`、`dispatch`、`pump`/`tick`、`take_notices`、`take_opened_streams`、`failure` だけを扱う。
 
 アダプターがローカル上限（受信イベント数、受信バイト数、active stream 数）に達した場合、Native adapter は該当 stream の受信 callback を停止し、アプリケーションが event を取り出した後に再開する。停止したまま継続できない stream は `SessionEvent::StreamDropped` でそのストリームだけを通知する。session は該当ストリームの受信状態と Object drain を解放し、`SessionNotice::StreamDropped` で理由をアプリケーションへ返す。`TransportFailed` は接続全体の I/O が継続できない場合に限る。control stream の停止だけはプロトコルを継続できないため session の終了にする。
 

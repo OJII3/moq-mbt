@@ -175,14 +175,14 @@ fn interop_peer(
   endpoint : InteropEndpoint,
   insecure : Bool,
 ) -> LifecyclePeer raise {
-  let (client, session) = setup_client(
+  let (client, driver) = setup_client(
     endpoint.host,
     endpoint.port,
     endpoint.path,
     insecure,
     timeout_ms=2000UL,
   )
-  { client, session, driver: SessionActionDriver::new(), closed_streams: {}, }
+  { client, session: driver.session(), driver, closed_streams: {}, }
 }
 
 ///|

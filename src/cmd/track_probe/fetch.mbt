@@ -31,14 +31,10 @@ pub fn run_fetch(
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, session) = setup_client(host, port, path, insecure)
+  let (client, driver) = setup_client(host, port, path, insecure)
   defer client.close()
-  let peer = LifecyclePeer::{
-    client,
-    session,
-    driver: SessionActionDriver::new(),
-    closed_streams: {},
-  }
+  let session = driver.session()
+  let peer = LifecyclePeer::{ client, session, driver, closed_streams: {}, }
   let (request_id, actions) = session
     .fetch_track(
       track,
@@ -47,7 +43,7 @@ pub fn run_fetch(
       [],
     )
     .unwrap()
-  ignore(drive_session_actions(client, session, actions, peer.driver))
+  ignore(drive_session_actions(actions, peer.driver))
   println("FETCH request sent")
 
   let mut expected_count = 0UL

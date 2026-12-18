@@ -46,8 +46,6 @@ fn namespace_service_publisher(
     match notice {
       SubscriptionRequested(_, stream, _) => {
         let (more, _) = drive_session_result(
-          peer.client,
-          peer.session,
           peer.session.accept_subscription(stream),
           peer.driver,
         )
@@ -61,8 +59,6 @@ fn namespace_service_publisher(
           properties: [],
         }
         let (more, _) = drive_session_result(
-          peer.client,
-          peer.session,
           peer.session.accept_subscription_update(stream, update_id, response),
           peer.driver,
         )
@@ -267,24 +263,26 @@ pub fn run_namespace(
   path : String,
   insecure : Bool,
 ) -> Unit raise {
-  let (subscriber_client, subscriber_session) = setup_client(
+  let (subscriber_client, subscriber_driver) = setup_client(
     host, port, path, insecure,
   )
   defer subscriber_client.close()
+  let subscriber_session = subscriber_driver.session()
   let subscriber = LifecyclePeer::{
     client: subscriber_client,
     session: subscriber_session,
-    driver: SessionActionDriver::new(),
+    driver: subscriber_driver,
     closed_streams: {},
   }
-  let (publisher_client, publisher_session) = setup_client(
+  let (publisher_client, publisher_driver) = setup_client(
     host, port, path, insecure,
   )
   defer publisher_client.close()
+  let publisher_session = publisher_driver.session()
   let publisher = LifecyclePeer::{
     client: publisher_client,
     session: publisher_session,
-    driver: SessionActionDriver::new(),
+    driver: publisher_driver,
     closed_streams: {},
   }
   let prefix = @protocol.TrackNamespace::{
@@ -299,8 +297,6 @@ pub fn run_namespace(
     .unwrap()
   let independent_publish = independent_publish.to_uint64()
   let (publish_notices, publish_opened) = drive_session_actions(
-    publisher_client,
-    publisher_session,
     publish_actions,
     publisher.driver,
   )
@@ -311,19 +307,12 @@ pub fn run_namespace(
     .subscribe_namespace(prefix)
     .unwrap()
   let subscription = subscription.to_uint64()
-  let (notices, opened) = drive_session_actions(
-    subscriber_client,
-    subscriber_session,
-    actions,
-    subscriber.driver,
-  )
+  let (notices, opened) = drive_session_actions(actions, subscriber.driver)
   let (independent_subscribe, subscribe_actions) = subscriber_session
     .subscribe_track(independent_track)
     .unwrap()
   let independent_subscribe = independent_subscribe.to_uint64()
   let (subscribe_notices, _) = drive_session_actions(
-    subscriber_client,
-    subscriber_session,
     subscribe_actions,
     subscriber.driver,
   )
@@ -370,20 +359,13 @@ pub fn run_namespace(
     .unwrap()
   let publication = publication.to_uint64()
   state.publication = Some(publication)
-  let (notices, opened) = drive_session_actions(
-    publisher_client,
-    publisher_session,
-    actions,
-    publisher.driver,
-  )
+  let (notices, opened) = drive_session_actions(actions, publisher.driver)
   state.publication_stream = Some(lifecycle_request_stream(opened, publication))
   state.observe(notices, true)
   wait_namespace_stage(publisher, subscriber, state, Discovered)
 
   state.cancelling_publication = true
   let (notices, _) = drive_session_result(
-    publisher_client,
-    publisher_session,
     publisher_session.cancel_request(RequestId(publication)),
     publisher.driver,
   )
@@ -396,8 +378,6 @@ pub fn run_namespace(
 
   state.cancelling_subscription = true
   let (notices, _) = drive_session_result(
-    subscriber_client,
-    subscriber_session,
     subscriber_session.cancel_request(subscription),
     subscriber.driver,
   )
@@ -420,8 +400,6 @@ pub fn run_namespace(
   // the namespace publication. Send one more group on the same publisher and
   // verify that the subscription still receives it after the namespace ended.
   let (_, object_streams) = drive_session_result(
-    publisher.client,
-    publisher.session,
     publisher.session.open_object_stream(publish_stream, {
       track_alias: 7UL,
       group_id: 0UL,
@@ -443,8 +421,6 @@ pub fn run_namespace(
   let object_stream = object_stream.unwrap()
   ignore(
     drive_session_result(
-      publisher.client,
-      publisher.session,
       publisher.session.send_object(object_stream, {
         object_id: 0UL,
         status: Normal,
@@ -456,8 +432,6 @@ pub fn run_namespace(
   )
   ignore(
     drive_session_result(
-      publisher.client,
-      publisher.session,
       publisher.session.finish_object_stream(object_stream),
       publisher.driver,
     ),

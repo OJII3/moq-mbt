@@ -30,7 +30,8 @@ Media over QUIC (MoQ) Transport implementation in [MoonBit](https://www.moonbitl
 | :--- | :--- | :--- |
 | `OJII3/moq-mbt/protocol` | Framing, message serialization, and deserialization | Native, JS |
 | `OJII3/moq-mbt/session` | Session state machine and request lifecycles | Native, JS |
-| `OJII3/moq-mbt/transport` | Native QUIC client using `libmsquic` | Native |
+| `OJII3/moq-mbt/driver` | Portable session action pump and driver shared by native and browser adapters | Native, JS |
+| `OJII3/moq-mbt/transport` | Native QUIC client, `SessionTransport` adapter, and QUIC session driver facade | Native |
 | `OJII3/moq-mbt/test_support` | Scripted transport for tests using `SessionDriver` | Native, JS |
 | `OJII3/moq-mbt/js_adapter` | WebTransport client adapter and browser session facade | JS (Browser) |
 
@@ -180,6 +181,10 @@ Add `OJII3/moq-mbt` to `moon.mod`:
   }
 }
 ```
+
+### Native Session Driver API
+
+In MoonBit code built for the native target, connect a `@transport.Client` and create a Draft 22 `@session.ClientSession` with the native PATH and AUTHORITY SETUP options, then wrap both in `@transport.QuicSessionDriver::new(client, session)` (optionally passing `clock=...`). The facade installs the shared monotonic clock, sets the stream delivery capability, and constructs the same `SessionDriver` used by `BrowserClient`. Feed raw `@transport.Event` values to `handle_transport_event`, pass session actions to `dispatch`, and drain `take_notices` and `take_opened_streams`; use `pump` or `tick` for pending actions and deadlines, and `failure` for terminal driver failures. `QuicSessionTransport` exposes the native `SessionTransport` implementation for callers that construct their own `SessionDriver`.
 
 ### Browser Client API
 
