@@ -269,6 +269,14 @@ int32_t moq_client_orig_dest_cid(client *c, moonbit_bytes_t out, int32_t capacit
     return (int32_t)len;
 }
 
+int32_t moq_client_negotiated_alpn(client *c, moonbit_bytes_t out, int32_t capacity) {
+    if (!c || !c->connection || capacity <= 0) return -1;
+    uint32_t len = (uint32_t)capacity;
+    if (QUIC_FAILED(c->api->GetParam(c->connection, QUIC_PARAM_TLS_NEGOTIATED_ALPN, &len, out)))
+        return -1;
+    return (int32_t)len;
+}
+
 void moq_client_shutdown(client *c, int64_t code) {
     if (c && c->connection)
         c->api->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, (uint64_t)code & QUIC_UINT62_MAX);

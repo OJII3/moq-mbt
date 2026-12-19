@@ -160,6 +160,20 @@ pub fn Client::initial_destination_connection_id(
 }
 
 ///|
+/// The ALPN selected by TLS for this connection.
+/// Returns `None` when the transport has no value yet or MsQuic does not expose it.
+pub fn Client::negotiated_alpn(self : Client) -> Bytes? raise TransportError {
+  let raw = self.handle()
+  let out = Bytes::make(255, 0)
+  let length = native_negotiated_alpn(raw, out, out.length())
+  if length <= 0 {
+    None
+  } else {
+    Some(out[:length].to_owned())
+  }
+}
+
+///|
 /// Open a unidirectional stream. The returned value is the QUIC stream ID.
 pub fn Client::open_uni(self : Client) -> Int64 raise TransportError {
   let raw = self.handle()

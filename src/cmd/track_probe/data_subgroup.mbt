@@ -86,10 +86,18 @@ fn DataSubgroupObservation::observe_notices(
     match notice {
       LocalSubscribeEstablished(id, _) if id.to_uint64() == subscription =>
         self.established = true
-      LocalSubscribeRejected(_, error) =>
+      LocalSubscribeRejected(id, error) if id.to_uint64() == subscription =>
         fail("SUBSCRIBE rejected: \{error.to_repr()}")
-      ObjectReceived(_, _, header, frames) => self.observe(header, frames)
-      PublishDone(_, done) => self.done = Some(done)
+      ObjectReceived(id, _, header, frames) if id.to_uint64() == subscription =>
+        self.observe(header, frames)
+      ObjectDatagramReceived(id, _, _) if id.to_uint64() == subscription =>
+        fail("received an unexpected object datagram")
+      PublishDone(id, done) if id.to_uint64() == subscription => {
+        guard done.code == 2UL else {
+          fail("PUBLISH_DONE used code \{done.code}; expected TRACK_ENDED (2)")
+        }
+        self.done = Some(done)
+      }
       SessionEnded(end) =>
         fail("relay ended the subscriber session: \{end.to_repr()}")
       _ => ()
@@ -194,7 +202,6 @@ fn interop_publish_data_subgroup(
   while finished < 3 && @env.now() < deadline {
     finished += interop_finished_streams(lifecycle_poll(peer, 10))
   }
-  eprintln("publisher finished \{finished} subgroup streams")
   guard finished == 3 else {
     fail("timed out waiting for the subgroup streams to finish")
   }
@@ -221,7 +228,7 @@ fn interop_publish_data_subgroup(
 
 ///|
 fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
-  let deadline = @env.now() + 10000UL
+  let setup_deadline = @env.now() + 5000UL
   let run_id = interop_run_id()
   let routing_prefix = @protocol.TrackNamespace::{
     fields: [b"moq-test", b"data-subgroup-basic", @utf8.encode(run_id)],
@@ -259,7 +266,8 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
 
   let mut subscription_stream : @session.StreamId? = None
   let mut published = false
-  while @env.now() < deadline && observation.done is None {
+  let mut delivery_deadline = setup_deadline
+  while !published && @env.now() < setup_deadline {
     if subscription_stream is None {
       for notice in lifecycle_poll(publisher, 10) {
         match notice {
@@ -279,9 +287,10 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
       }
     }
     observation.observe_notices(lifecycle_poll(subscriber, 10), subscription)
-    if !published && observation.established {
+    if observation.established {
       match subscription_stream {
         Some(stream) => {
+          delivery_deadline = @env.now() + 10000UL
           interop_publish_data_subgroup(publisher, stream)
           published = true
         }
@@ -292,18 +301,24 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
   guard observation.established else {
     fail("timed out waiting for SUBSCRIBE_OK")
   }
-  let done = match observation.done {
-    Some(done) => done
+  guard published else { fail("timed out waiting for the upstream SUBSCRIBE") }
+  // Downstream PUBLISH_DONE may precede late-arriving data, so keep polling
+  // until both PUBLISH_DONE and the complete 15-object set are observed.
+  while @env.now() < delivery_deadline &&
+        (observation.done is None || observation.count < 15) {
+    observation.observe_notices(lifecycle_poll(subscriber, 10), subscription)
+  }
+  match observation.done {
+    Some(_) => ()
     None =>
       fail(
         "timed out waiting for PUBLISH_DONE after \{observation.count} objects",
       )
   }
-  guard done.code == 2UL else {
-    fail("PUBLISH_DONE used code \{done.code}; expected TRACK_ENDED (2)")
-  }
   guard observation.count == 15 else {
-    fail("subscriber received \{observation.count} objects; expected 15")
+    fail(
+      "timed out waiting for the object set after PUBLISH_DONE: subscriber received \{observation.count} objects; expected 15",
+    )
   }
   for group_id in 0..<3 {
     for object_id in 0..<5 {

@@ -93,7 +93,7 @@ fn setup_client(
     options: [
       { kind: 1, value: Data(@utf8.encode(path)), },
       { kind: 5, value: Data(@utf8.encode(authority)), },
-      { kind: 7, value: Data(b"moq-mbt/0.1.0"), },
+      { kind: 7, value: Data(@utf8.encode("moq-mbt/\{moq_mbt_version}")), },
     ],
   }).unwrap()
   let client = @transport.Client::connect(host, port, insecure~)

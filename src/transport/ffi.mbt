@@ -42,6 +42,14 @@ extern "C" fn native_orig_dest_cid(
 ) -> Int32 = "moq_client_orig_dest_cid"
 
 ///|
+#borrow(out)
+extern "C" fn native_negotiated_alpn(
+  client : RawClient,
+  out : Bytes,
+  capacity : Int32,
+) -> Int32 = "moq_client_negotiated_alpn"
+
+///|
 extern "C" fn native_stream_close(
   client : RawClient,
   stream : RawStream,
