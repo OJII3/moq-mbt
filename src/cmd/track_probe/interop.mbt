@@ -1,4 +1,7 @@
 ///|
+let moq_mbt_version : String = "0.6.0"
+
+///|
 let interop_test_cases : Array[String] = [
   "setup-only", "announce-only", "publish-namespace-done", "subscribe-namespace-lifecycle",
   "publish-namespace-multi-publisher-retention", "subscribe-error", "rendezvous-timeout",
@@ -17,23 +20,33 @@ priv struct InteropOptions {
   relay_url : String?
   test_case : String?
   insecure : Bool
+  verbose : Bool
   list : Bool
   help : Bool
+}
+
+///|
+priv struct InteropSession {
+  role : String
+  initial_dcid : String?
+  alpn : String?
 }
 
 ///|
 priv struct InteropContext {
   endpoint : InteropEndpoint
   insecure : Bool
-  sessions : Array[(String, String?)]
+  verbose : Bool
+  sessions : Array[InteropSession]
 }
 
 ///|
 fn InteropContext::new(
   endpoint : InteropEndpoint,
   insecure : Bool,
+  verbose : Bool,
 ) -> InteropContext {
-  { endpoint, insecure, sessions: [], }
+  { endpoint, insecure, verbose, sessions: [], }
 }
 
 ///|
@@ -41,6 +54,11 @@ fn InteropContext::connect(
   self : InteropContext,
   role : String,
 ) -> LifecyclePeer raise {
+  if self.verbose {
+    eprintln(
+      "connecting \{role} to \{self.endpoint.host}:\{self.endpoint.port}",
+    )
+  }
   let peer = interop_peer(self.endpoint, self.insecure)
   let dcid : String? = try {
     match peer.client.initial_destination_connection_id() {
@@ -50,7 +68,22 @@ fn InteropContext::connect(
   } catch {
     _ => None
   }
-  self.sessions.push((role, dcid))
+  let alpn : String? = try {
+    match peer.client.negotiated_alpn() {
+      Some(bytes) => interop_optional_value(@utf8.decode_lossy(bytes))
+      None => None
+    }
+  } catch {
+    _ => None
+  }
+  if self.verbose {
+    let alpn_text = match alpn {
+      Some(value) => value
+      None => "unavailable"
+    }
+    eprintln("\{role}: connected (ALPN \{alpn_text})")
+  }
+  self.sessions.push({ role, initial_dcid: dcid, alpn, })
   peer
 }
 
@@ -64,6 +97,34 @@ fn encode_hex(bytes : Bytes) -> String {
     encoded.push(digits[value & 0xf])
   }
   @utf8.decode_lossy(Bytes::from_array(encoded))
+}
+
+///|
+fn interop_optional_value(value : String) -> String? {
+  if value.is_empty() {
+    None
+  } else {
+    Some(value)
+  }
+}
+
+///|
+fn interop_env_nonempty(name : String) -> String? {
+  match @env.get_env_var(name) {
+    Some(value) => interop_optional_value(value)
+    None => None
+  }
+}
+
+///|
+fn interop_env_truthy(name : String) -> Bool {
+  match interop_env_nonempty(name) {
+    Some(value) => {
+      let lower = value.to_lower()
+      lower == "1" || lower == "true" || lower == "yes"
+    }
+    None => false
+  }
 }
 
 ///|
@@ -96,9 +157,10 @@ fn interop_client_mode(args : Array[String]) -> Bool {
 
 ///|
 fn parse_interop_options(args : Array[String]) -> InteropOptions raise {
-  let mut relay_url = @env.get_env_var("RELAY_URL")
-  let mut test_case = @env.get_env_var("TESTCASE")
-  let mut insecure = @env.get_env_var("TLS_DISABLE_VERIFY") == Some("1")
+  let mut relay_url = interop_env_nonempty("RELAY_URL")
+  let mut test_case = interop_env_nonempty("TESTCASE")
+  let mut insecure = interop_env_truthy("TLS_DISABLE_VERIFY")
+  let mut verbose = interop_env_truthy("VERBOSE")
   let mut list = false
   let mut help = false
   let mut index = 1
@@ -107,25 +169,27 @@ fn parse_interop_options(args : Array[String]) -> InteropOptions raise {
     match arg {
       "--list" | "-l" => list = true
       "--tls-disable-verify" => insecure = true
-      "--verbose" | "-v" => ()
+      "--verbose" | "-v" => verbose = true
       "--help" | "-h" => help = true
       "-r" | "--relay" => {
         index += 1
         guard index < args.length() else { fail("missing value for \{arg}") }
-        relay_url = Some(args[index])
+        relay_url = interop_optional_value(args[index])
       }
       "-t" | "--test" => {
         index += 1
         guard index < args.length() else { fail("missing value for \{arg}") }
-        test_case = Some(args[index])
+        test_case = interop_optional_value(args[index])
       }
-      _ if arg.has_prefix("--relay=") => relay_url = Some(arg[8:].to_owned())
-      _ if arg.has_prefix("--test=") => test_case = Some(arg[7:].to_owned())
+      _ if arg.has_prefix("--relay=") =>
+        relay_url = interop_optional_value(arg[8:].to_owned())
+      _ if arg.has_prefix("--test=") =>
+        test_case = interop_optional_value(arg[7:].to_owned())
       _ => fail("unknown option: \{arg}")
     }
     index += 1
   }
-  { relay_url, test_case, insecure, list, help, }
+  { relay_url, test_case, insecure, verbose, list, help, }
 }
 
 ///|
@@ -235,13 +299,23 @@ fn interop_yaml_quote(value : String) -> String {
 }
 
 ///|
+fn interop_test_spec_revision(test_case : String) -> Int32? {
+  match test_case {
+    "subscribe-namespace-lifecycle"
+    | "publish-namespace-multi-publisher-retention" => Some(1)
+    "data-subgroup-basic" => Some(2)
+    _ => None
+  }
+}
+
+///|
 fn print_interop_tap_point(
   index : Int32,
   test_case : String,
   passed : Bool,
   skipped : Bool,
   duration_ms : UInt64,
-  sessions : Array[(String, String?)],
+  sessions : Array[InteropSession],
   message : String,
 ) -> Unit {
   let status = if passed { "ok" } else { "not ok" }
@@ -252,13 +326,22 @@ fn print_interop_tap_point(
   println("\{status} \{index} - \{test_case}")
   println("  ---")
   println("  duration_ms: \{duration_ms}")
+  println("  implementation_version: \{interop_yaml_quote(moq_mbt_version)}")
+  match interop_test_spec_revision(test_case) {
+    Some(revision) => println("  test_spec_revision: \{revision}")
+    None => ()
+  }
   if !sessions.is_empty() {
     println("  sessions:")
-    for (role, dcid) in sessions {
-      println("    \{role}:")
+    for session in sessions {
+      println("    \{session.role}:")
       println("      moqt_version: \"moqt-22\"")
       println("      transport: \"quic\"")
-      match dcid {
+      match session.alpn {
+        Some(value) => println("      alpn: \{interop_yaml_quote(value)}")
+        None => ()
+      }
+      match session.initial_dcid {
         Some(value) =>
           println("      quic_initial_destination_connection_id: \"\{value}\"")
         None => ()
@@ -282,7 +365,7 @@ fn run_interop_client(args : Array[String]) -> Unit {
   }
   if options.help {
     println(
-      "usage: track_probe [--relay URL] [--test NAME] [--tls-disable-verify] [--list]",
+      "usage: track_probe [--relay URL] [--test NAME] [--tls-disable-verify] [--verbose] [--list]",
     )
     return
   }
@@ -296,14 +379,14 @@ fn run_interop_client(args : Array[String]) -> Unit {
     Some(url) => url
     None => {
       eprintln("RELAY_URL or --relay is required")
-      exit(2)
+      exit(1)
       return
     }
   }
   let endpoint = parse_interop_endpoint(relay_url) catch {
     error => {
       eprintln(error.to_string())
-      exit(2)
+      exit(1)
       return
     }
   }
@@ -312,8 +395,9 @@ fn run_interop_client(args : Array[String]) -> Unit {
     None => interop_test_cases
   }
   println("TAP version 14")
-  println("# moq-mbt Draft 22 native client")
+  println("# moq-mbt \{moq_mbt_version} Draft 22 native client")
   println("# Relay: \{relay_url}")
+  println("# Offered: moqt-22")
   println("1..\{test_cases.length()}")
   let mut failures = 0
   let mut unsupported = false
@@ -322,7 +406,11 @@ fn run_interop_client(args : Array[String]) -> Unit {
       print_interop_tap_point(index + 1, test_case, true, true, 0UL, [], "")
       unsupported = true
     } else {
-      let context = InteropContext::new(endpoint, options.insecure)
+      let context = InteropContext::new(
+        endpoint,
+        options.insecure,
+        options.verbose,
+      )
       let started = @env.now()
       let mut message = ""
       let passed = try {

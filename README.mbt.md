@@ -115,10 +115,25 @@ RELAY_URL=moqt://127.0.0.1:4443/interop \
   moon run src/cmd/track_probe -- --test setup-only
 ```
 
-The Runner may pass the same settings as `--relay`, `--test`, and
-`--tls-disable-verify`. Results are written to stdout in TAP version 14 format,
-with YAML diagnostics for duration, session roles, negotiated version,
-transport, the QUIC Initial Destination Connection ID, and failure messages.
+The Runner may pass the same settings as `--relay`, `--test`,
+`--tls-disable-verify`, and `-v`/`--verbose`, or through `RELAY_URL`,
+`TESTCASE`, `TLS_DISABLE_VERIFY`, and `VERBOSE`. `TLS_DISABLE_VERIFY` and
+`VERBOSE` accept `1`, `true`, or `yes` case-insensitively; verbose progress is
+written to stderr so stdout stays valid TAP. Empty `TESTCASE` and `RELAY_URL`
+values are treated as unset, so `TESTCASE=` runs the full suite. A missing or
+invalid relay URL fails with exit code 1, and selecting an unsupported test
+emits a TAP `SKIP` and exits with code 127.
+
+Results are written to stdout in TAP version 14 format. The header identifies
+`moq-mbt` `0.6.0` and the offered `moqt-22` ALPN. Each non-skipped test point
+includes YAML diagnostics with `duration_ms`, `implementation_version`,
+`test_spec_revision` where the test has a revisioned prose specification
+(`subscribe-namespace-lifecycle` and
+`publish-namespace-multi-publisher-retention` are revision 1;
+`data-subgroup-basic` is revision 2), `sessions`, and a failure `message`.
+Each session reports the logical role, `moqt_version`, `transport`, the
+negotiated `alpn` when available, and the QUIC Initial Destination Connection
+ID as lowercase hex when available.
 
 Build the Runner-compatible Docker image from the repository root:
 

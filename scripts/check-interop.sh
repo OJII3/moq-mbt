@@ -243,12 +243,41 @@ runner_tests=(
   data-subgroup-basic
 )
 for test_case in "${runner_tests[@]}"; do
+  runner_log="$task_tmp/runner-$test_case.log"
+  runner_err="$task_tmp/runner-$test_case.err"
   if ! RELAY_URL="moqt://127.0.0.1:$port/interop" TLS_DISABLE_VERIFY=1 \
-    "$runner_client" --test "$test_case" \
-    >"$task_tmp/runner-$test_case.log" 2>&1; then
-    cat "$task_tmp/runner-$test_case.log" >&2
+    "$runner_client" --test "$test_case" >"$runner_log" 2>"$runner_err"; then
+    cat "$runner_log" "$runner_err" >&2
     cat "$task_tmp/relay.log" >&2
     echo "moq-interop-runner client test failed: $test_case" >&2
+    exit 1
+  fi
+  if [[ "$(head -n 1 "$runner_log")" != "TAP version 14" ]] ||
+    ! grep -Fxq "ok 1 - $test_case" "$runner_log" ||
+    ! grep -Eq '^  duration_ms: [0-9]+$' "$runner_log" ||
+    ! grep -Fxq '  implementation_version: "0.6.0"' "$runner_log" ||
+    ! grep -Fxq '      moqt_version: "moqt-22"' "$runner_log" ||
+    ! grep -Fxq '      transport: "quic"' "$runner_log" ||
+    ! grep -Fxq '      alpn: "moqt-22"' "$runner_log"; then
+    cat "$runner_log" "$runner_err" >&2
+    cat "$task_tmp/relay.log" >&2
+    echo "moq-interop-runner TAP metadata check failed: $test_case" >&2
+    exit 1
+  fi
+  runner_revision=
+  case "$test_case" in
+    subscribe-namespace-lifecycle | publish-namespace-multi-publisher-retention)
+      runner_revision=1
+      ;;
+    data-subgroup-basic)
+      runner_revision=2
+      ;;
+  esac
+  if [[ -n "$runner_revision" ]] &&
+    ! grep -Fxq "  test_spec_revision: $runner_revision" "$runner_log"; then
+    cat "$runner_log" "$runner_err" >&2
+    cat "$task_tmp/relay.log" >&2
+    echo "moq-interop-runner TAP revision check failed: $test_case" >&2
     exit 1
   fi
 done

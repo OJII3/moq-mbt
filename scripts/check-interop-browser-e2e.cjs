@@ -82,7 +82,9 @@ async function runNative(role, mode, options = {}) {
   child.stderr.setEncoding("utf8").on("data", data => onOutput(data, process.stderr));
   const done = new Promise((resolve, reject) => {
     child.once("error", reject);
-    child.once("exit", (code, signal) => {
+    // Wait for stdio to drain before inspecting output; stdout can flush after
+    // the exit event when the native child finishes quickly.
+    child.once("close", (code, signal) => {
       if (!output.includes(readyMarker)) {
         rejectReady(new Error(`Native ${role} exited before readiness:\n${output}`));
       }

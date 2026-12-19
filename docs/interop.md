@@ -33,11 +33,13 @@ Playwright Chromium と WebTransport 実装も Nix flake で固定する。workf
 
 ## moq-interop-runner クライアント
 
-`track_probe` は [moq-interop-runner](https://github.com/englishm/moq-interop-runner) の test client interface を兼ねる。`--list` で対応する identifier を出力し、各 test case の結果を TAP version 14 と YAML diagnostics で書き出す。diagnostics には duration_ms、session role ごとの negotiated version と transport、QUIC Initial Destination Connection ID、失敗理由を含める。Initial Destination Connection ID は MsQuic の `QUIC_PARAM_CONN_ORIG_DEST_CID` から取得する。
+`track_probe` は [moq-interop-runner](https://github.com/englishm/moq-interop-runner) の test client interface を兼ねる。`--list` で対応する identifier を出力し、各 test case の結果を TAP version 14 と YAML diagnostics で書き出す。TAP header は実装名と version `0.6.0`、Relay URL、提示する ALPN `moqt-22` を示す。diagnostics には `duration_ms`、`implementation_version`、prose specification を持つ test の `test_spec_revision`、session role ごとの negotiated version、transport、交渉された `alpn`、QUIC Initial Destination Connection ID、失敗理由を含める。`test_spec_revision` は `subscribe-namespace-lifecycle` と `publish-namespace-multi-publisher-retention` が 1、`data-subgroup-basic` が 2 で、それ以外の old `TEST-CASES.md` の test では省略する。Initial Destination Connection ID は MsQuic の `QUIC_PARAM_CONN_ORIG_DEST_CID`、negotiated ALPN は `QUIC_PARAM_TLS_NEGOTIATED_ALPN` から取得し、取得できない場合は field を省略する。
 
-対応する scenario は `setup-only`、`announce-only`、`publish-namespace-done`、`subscribe-namespace-lifecycle`、`publish-namespace-multi-publisher-retention`、`subscribe-error`、`rendezvous-timeout`、`announce-subscribe`、`subscribe-before-announce`、`data-subgroup-basic` の10個である。`data-subgroup-basic` は publisher が routing prefix だけを PUBLISH_NAMESPACE し、subscriber が 16 field の MoQT Test tuple を namespace に持つ SUBSCRIBE を送り、publisher が tuple から導いた 15 objects を subgroup stream で返す。media fixture の生成と decode は client の `--list` に含めない。
+CLI は `--relay`、`--test`、`--tls-disable-verify`、`-v`/`--verbose` と、環境変数 `RELAY_URL`、`TESTCASE`、`TLS_DISABLE_VERIFY`、`VERBOSE` を受け付ける。`TLS_DISABLE_VERIFY` と `VERBOSE` は `1`、`true`、`yes` を大文字小文字を区別せず受け付ける。verbose の進捗は stderr にだけ書き、stdout の TAP を汚さない。空の `TESTCASE` と `RELAY_URL` は未設定として扱うため、runner が `TESTCASE=` を渡す full-suite run でも全 test を実行する。relay URL の欠落や不正、scheme の不一致は exit code 1、未対応 test の指定は TAP の `SKIP` を出して exit code 127 で終わる。
 
-`scripts/check-interop.sh` は固定 relay に対して、この10個をすべて実行する。
+対応する scenario は `setup-only`、`announce-only`、`publish-namespace-done`、`subscribe-namespace-lifecycle`、`publish-namespace-multi-publisher-retention`、`subscribe-error`、`rendezvous-timeout`、`announce-subscribe`、`subscribe-before-announce`、`data-subgroup-basic` の10個である。`data-subgroup-basic` は revision 2 に合わせ、publisher が routing prefix だけを PUBLISH_NAMESPACE し、subscriber が 16 field の MoQT Test tuple を namespace に持つ SUBSCRIBE を送り、publisher が tuple から導いた 15 objects を subgroup stream で返す。subscriber は downstream の `PUBLISH_DONE` が遅着 object より先に届く場合に備え、`PUBLISH_DONE(TRACK_ENDED)` と 15 objects の両方を確認するまで polling を続け、request ID で notice を照合する。media fixture の生成と decode は client の `--list` に含めない。
+
+`scripts/check-interop.sh` は固定 relay に対して、この10個をすべて実行し、各 log の TAP header、test point、metadata、revisioned test の `test_spec_revision` を確認する。
 
 ## ローカルで再現する
 

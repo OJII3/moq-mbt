@@ -32,6 +32,7 @@ pub fn Client::connect(String, Int32, insecure? : Bool) -> Self raise TransportE
 pub fn Client::datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
 pub fn Client::has_stream_capacity(Self) -> Bool raise TransportError
 pub fn Client::initial_destination_connection_id(Self) -> Bytes? raise TransportError
+pub fn Client::negotiated_alpn(Self) -> Bytes? raise TransportError
 pub fn Client::next_event(Self, Int32) -> Event raise TransportError
 pub fn Client::open_bidi(Self) -> Int64 raise TransportError
 pub fn Client::open_uni(Self) -> Int64 raise TransportError
