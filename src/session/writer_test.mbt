@@ -2,7 +2,7 @@
 fn writer_group_open(
   publisher : @session.Session,
   group_id : UInt64,
-) -> (@session.ObjectGroupWriter, UInt64) raise {
+) -> (@session.ObjectGroupWriter, @session.ObjectStreamToken) raise {
   let (group, actions) = publisher
     .open_object_group(StreamId(40), group_id)
     .unwrap()
@@ -23,7 +23,7 @@ fn writer_object_ids(
   let ids : Array[UInt64] = []
   for action in actions {
     match action {
-      SendChunk(_, bytes) if !bytes.is_empty() =>
+      SendChunk(StreamId(_), bytes) if !bytes.is_empty() =>
         match decoder {
           None =>
             match @protocol.decode_subgroup_header(bytes) {
@@ -70,19 +70,21 @@ test "object group writer rejects Objects before the stream opens" {
   assert_eq(group.send(b"one"), Err(ObjectStreamNotReady))
   assert_eq(group.send(b"two"), Err(ObjectStreamNotReady))
   assert_eq(group.finish(), Ok([]))
-  let actions = publisher.receive(StreamOpened(Object(token), 50)).unwrap()
+  let actions = publisher
+    .receive(StreamOpened(Object(token), StreamId(50)))
+    .unwrap()
   assert_eq(actions.length(), 2)
-  assert_true(actions[1] is SendFin(50, b""))
+  assert_true(actions[1] is SendFin(StreamId(50), b""))
 }
 
 ///|
 test "object group writer sends immediately after the stream opens" {
   let publisher = publisher_started()
   let (group, token) = writer_group_open(publisher, 4UL)
-  ignore(publisher.receive(StreamOpened(Object(token), 50)))
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))))
   ignore(publisher.take_notices())
   match group.send(b"payload") {
-    Ok([SendChunk(50, bytes)]) => {
+    Ok([SendChunk(StreamId(50), bytes)]) => {
       assert_true(!bytes.is_empty())
       assert_true(group.send(b"next") is Ok(_))
     }
@@ -109,17 +111,20 @@ test "object group writer rejects an out-of-order object id" {
 test "object group writer rotates to the next group" {
   let publisher = publisher_started()
   let (group, token) = writer_group_open(publisher, 7UL)
-  ignore(publisher.receive(StreamOpened(Object(token), 50)))
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))))
   ignore(publisher.take_notices())
   ignore(group.send(b"first"))
   let rotate = group.rotate().unwrap()
   let next_token = match rotate {
-    [SendFin(50, _), OpenStream(Unidirectional, Object(token))] => token
+    [SendFin(StreamId(50), _), OpenStream(Unidirectional, Object(token))] =>
+      token
     _ => fail("expected FIN and the next OpenStream")
   }
   assert_eq(group.token(), next_token)
   assert_eq(group.send(b"second"), Err(ObjectStreamNotReady))
-  let opened = publisher.receive(StreamOpened(Object(next_token), 52)).unwrap()
+  let opened = publisher
+    .receive(StreamOpened(Object(next_token), StreamId(52)))
+    .unwrap()
   let actions = opened + group.send(b"second").unwrap()
   let (group_id, ids) = writer_object_ids(actions)
   assert_eq(group_id, 8UL)
@@ -133,8 +138,8 @@ test "object group writer aborts a pending stream on open" {
   assert_eq(group.send(b"queued"), Err(ObjectStreamNotReady))
   assert_eq(group.abort(5UL), Ok([]))
   assert_eq(
-    publisher.receive(StreamOpened(Object(token), 50)),
-    Ok([AbortSend(50, 5UL)]),
+    publisher.receive(StreamOpened(Object(token), StreamId(50))),
+    Ok([AbortSend(StreamId(50), 5UL)]),
   )
 }
 
@@ -142,10 +147,10 @@ test "object group writer aborts a pending stream on open" {
 test "object group writer aborts an open stream without FIN" {
   let publisher = publisher_started()
   let (group, token) = writer_group_open(publisher, 0UL)
-  ignore(publisher.receive(StreamOpened(Object(token), 50)))
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))))
   ignore(publisher.take_notices())
   ignore(group.send(b"payload"))
-  assert_eq(group.abort(6UL), Ok([AbortSend(50, 6UL)]))
+  assert_eq(group.abort(6UL), Ok([AbortSend(StreamId(50), 6UL)]))
   assert_eq(publisher.take_notices(), [StreamSendFinished(50, Reset)])
 
   assert_eq(group.send(b"late"), Err(UnexpectedMessage))
@@ -166,14 +171,14 @@ test "send_object_datagram_for_track fans out to every subscription" {
   assert_eq(tokens.length(), 2)
   let sent = actions.filter(fn(action) {
     match action {
-      SendDatagram(_, _) => true
+      SendDatagram(DatagramToken(_), _) => true
       _ => false
     }
   })
   assert_eq(sent.length(), 2)
   for action in sent {
     match action {
-      SendDatagram(_, bytes) =>
+      SendDatagram(DatagramToken(_), bytes) =>
         match @protocol.decode_datagram(bytes) {
           Complete(Object(datagram), _) => {
             assert_eq(datagram.track_alias, 1UL)

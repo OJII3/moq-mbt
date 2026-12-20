@@ -118,11 +118,15 @@ allows it to finish despite a concurrent abort; the browser API cannot promise
 a RESET at that point. Policies requiring abort throughout the period before
 QUIC commitment therefore require a backend with that capability.
 
-Object Datagrams are tracked by token. `send_object_datagram` returns a token
-and emits `DatagramQueued(token)` once the session has queued it for transport.
-A local write failure produces `DatagramLocalWriteFailed(token, failure)`,
-where `failure` is a session `TransportFailure`; the browser API exposes no
-network acknowledgement, so a queued datagram is not proof of peer delivery.
+Object Datagrams are tracked by `@session.DatagramToken`. `send_object_datagram`
+returns a token and emits `DatagramQueued(token)` once the session has queued it
+for transport. A local write failure produces
+`DatagramLocalWriteFailed(token, failure)`, where `failure` is a session
+`TransportFailure`; the browser API exposes no network acknowledgement, so a
+queued datagram is not proof of peer delivery. The adapter's
+`WebTransportConnection` stream APIs keep the browser-facing opaque `Int64`
+references; `WebTransportTransport` converts them to and from
+`@session.StreamId` only at the `SessionTransport` boundary.
 
 ## Browser client facade
 

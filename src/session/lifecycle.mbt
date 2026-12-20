@@ -62,7 +62,7 @@ fn Session::finish_actions(
 }
 
 ///|
-fn Session::note_send_complete(self : Session, stream : Int64) -> Unit {
+fn Session::note_send_complete(self : Session, stream : StreamId) -> Unit {
   match self.pending_sends.get(stream) {
     Some(count) if count > 1UL => self.pending_sends[stream] = count - 1UL
     Some(_) => self.pending_sends.remove(stream)
@@ -281,7 +281,7 @@ fn Session::receive_control_goaway(
 ///|
 fn Session::receive_request_goaway(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   message : @protocol.GoAwayMessage,
 ) -> Array[SessionAction] {
   if self.request_goaway_streams.get(stream) is Some(_) {
@@ -298,12 +298,7 @@ fn Session::receive_request_goaway(
   }
   let request_id = self.request_stream_id(stream)
   self.emit_notice(
-    RequestGoAwayReceived(
-      RequestId(request_id),
-      StreamId(stream),
-      message.uri,
-      message.timeout_ms,
-    ),
+    RequestGoAwayReceived(request_id, stream, message.uri, message.timeout_ms),
   )
   []
 }

@@ -838,7 +838,7 @@ async fn webtransport_session_driver_drops_only_overflowed_stream() -> Unit {
   let mut dropped = false
   while !dropped {
     match driver.next_notice().wait() {
-      Some(StreamDropped(_, ActiveStreamLimit)) => dropped = true
+      Some(StreamDropped(StreamId(_), ActiveStreamLimit)) => dropped = true
       Some(StreamSendFinished(_, _)) => ()
       Some(_) => fail("incoming stream overflow produced an unexpected notice")
       None => fail("incoming stream overflow ended the session")

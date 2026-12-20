@@ -48,10 +48,12 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
       { kind: 0x22UL, value: Byte(2), },
     ],
   }
-  ignore(server.receive(InboundStreamStarted(20, Bidirectional)))
+  ignore(server.receive(InboundStreamStarted(StreamId(20), Bidirectional)))
   ignore(server.take_notices())
   assert_true(
-    server.receive(StreamData(20, @protocol.encode_fetch(fetch).unwrap()))
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    )
     is Ok(_),
   )
 
@@ -59,7 +61,7 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
   let (local_id, _) = client
     .fetch_track(track, start, end, [{ kind: 0x22UL, value: Byte(2), }])
     .unwrap()
-  ignore(client.receive(StreamOpened(Request(local_id), 22)))
+  ignore(client.receive(StreamOpened(Request(local_id), StreamId(22))))
   ignore(client.take_notices())
   let response = @protocol.FetchOkMessage::{
     end_of_track: 0,
@@ -68,7 +70,9 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
     track_properties: b"",
   }
   ignore(
-    client.receive(StreamData(22, @protocol.encode_fetch_ok(response).unwrap())),
+    client.receive(
+      StreamData(StreamId(22), @protocol.encode_fetch_ok(response).unwrap()),
+    ),
   )
   ignore(client.take_notices())
   let object = @protocol.FetchObject::{
@@ -93,7 +97,9 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
     )
     is Ok(_),
   )
-  assert_true(server.receive(StreamOpened(FetchData(request_id), 32)) is Ok(_))
+  assert_true(
+    server.receive(StreamOpened(FetchData(request_id), StreamId(32))) is Ok(_),
+  )
   assert_true(server.send_fetch_object(request_id, object) is Ok(_))
   assert_true(
     server.send_fetch_object(request_id, { ..object, group_id: 1UL, }) is Ok(_),
@@ -103,9 +109,9 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
   let data = @protocol.encode_fetch_header({ request_id: local_id.to_uint64(), }) +
     encoder.encode(FetchDataObject(object)).unwrap() +
     encoder.encode(FetchDataObject({ ..object, group_id: 1UL, })).unwrap()
-  ignore(client.receive(InboundStreamStarted(30, Unidirectional)))
+  ignore(client.receive(InboundStreamStarted(StreamId(30), Unidirectional)))
   ignore(client.take_notices())
-  assert_eq(client.receive(StreamData(30, data)), Ok([]))
+  assert_eq(client.receive(StreamData(StreamId(30), data)), Ok([]))
   assert_eq(client.take_notices(), [
     FetchObjectReceived(local_id, object),
     FetchObjectReceived(local_id, { ..object, group_id: 1UL, }),
@@ -124,19 +130,19 @@ test "FETCH data stream FIN prevents another stream for the same request" {
       [],
     )
     .unwrap()
-  ignore(client.receive(StreamOpened(Request(request_id), 20)))
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(20))))
   ignore(client.take_notices())
-  ignore(client.receive(InboundStreamStarted(30, Unidirectional)))
+  ignore(client.receive(InboundStreamStarted(StreamId(30), Unidirectional)))
   ignore(client.take_notices())
   let header = @protocol.encode_fetch_header({
     request_id: request_id.to_uint64(),
   })
-  assert_eq(client.receive(StreamData(30, header)), Ok([]))
-  assert_eq(client.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(client.receive(StreamData(StreamId(30), header)), Ok([]))
+  assert_eq(client.receive(InboundStreamFinished(StreamId(30))), Ok([]))
 
-  ignore(client.receive(InboundStreamStarted(32, Unidirectional)))
+  ignore(client.receive(InboundStreamStarted(StreamId(32), Unidirectional)))
   ignore(client.take_notices())
-  ignore(client.receive(StreamData(32, header)))
+  ignore(client.receive(StreamData(StreamId(32), header)))
   ignore(client.take_notices())
   assert_eq(client.state(), Closed)
 }

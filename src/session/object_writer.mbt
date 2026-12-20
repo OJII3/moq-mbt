@@ -10,7 +10,7 @@ priv struct PartialObject {
 /// not retain payload bytes in the session. Finish validates the declared length.
 struct ObjectWriter {
   session : Session
-  stream : Int64
+  stream : StreamId
   object_id : UInt64
   mut finished : Bool
 }

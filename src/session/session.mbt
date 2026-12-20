@@ -27,6 +27,30 @@ pub fn StreamId::to_int64(self : StreamId) -> Int64 {
 pub(all) struct TrackAlias(UInt64)
 
 ///|
+/// Session-local token for an outgoing Object stream that is pending open or
+/// already opened. It is distinct from the transport `StreamId`.
+#derive(Debug, Eq, Hash)
+pub(all) struct ObjectStreamToken(UInt64)
+
+///|
+/// Return the numeric object-stream token.
+pub fn ObjectStreamToken::to_uint64(self : ObjectStreamToken) -> UInt64 {
+  self.0
+}
+
+///|
+/// Token returned by an Object Datagram send. Notices and completion events
+/// referring to that send carry the same token.
+#derive(Debug, Eq, Hash)
+pub(all) struct DatagramToken(UInt64)
+
+///|
+/// Return the numeric datagram token.
+pub fn DatagramToken::to_uint64(self : DatagramToken) -> UInt64 {
+  self.0
+}
+
+///|
 /// Opaque token identifying a peer-initiated request by its Request ID and
 /// request stream. Pass the token from a `Peer...Requested` notice back to the
 /// matching accept or reject method; its fields stay private so callers use
@@ -121,7 +145,7 @@ pub(all) enum StreamPurpose {
   Control
   /// A request stream. `Object` carries the session-local object-stream token.
   Request(RequestId)
-  Object(UInt64)
+  Object(ObjectStreamToken)
   FetchData(RequestId)
 }
 
@@ -185,23 +209,23 @@ pub(all) enum SendCompletion {
 /// data and FIN; local write completion alone must not produce this event.
 #derive(Debug, Eq)
 pub(all) enum SessionEvent {
-  InboundStreamStarted(Int64, StreamDirection)
-  StreamData(Int64, Bytes)
+  InboundStreamStarted(StreamId, StreamDirection)
+  StreamData(StreamId, Bytes)
   DatagramReceived(Bytes)
   DatagramSendCapabilityChanged(enabled~ : Bool, max_length~ : Int32)
-  StreamOpened(StreamPurpose, Int64)
-  InboundStreamFinished(Int64)
-  StreamReset(Int64, UInt64)
-  SendStopped(Int64, UInt64)
-  SendCompleted(Int64, SendCompletion)
-  StreamDataCommitted(Int64)
-  DatagramSendComplete(UInt64)
-  DatagramSendFailed(UInt64, TransportFailure)
+  StreamOpened(StreamPurpose, StreamId)
+  InboundStreamFinished(StreamId)
+  StreamReset(StreamId, UInt64)
+  SendStopped(StreamId, UInt64)
+  SendCompleted(StreamId, SendCompletion)
+  StreamDataCommitted(StreamId)
+  DatagramSendComplete(DatagramToken)
+  DatagramSendFailed(DatagramToken, TransportFailure)
   Clock(UInt64)
   PeerClosed(UInt64)
   /// The adapter stopped reading this stream because a local limit was
   /// exceeded. Unlike `TransportFailed`, this does not end the session.
-  StreamDropped(Int64, StreamDropReason)
+  StreamDropped(StreamId, StreamDropReason)
   TransportFailed(TransportFailure)
 }
 
@@ -423,8 +447,8 @@ pub(all) enum SessionNotice {
   GroupFinished(RequestId, UInt64)
   PublishDone(RequestId, @protocol.PublishDoneMessage)
   StreamSendFinished(StreamId, SendCompletion)
-  DatagramQueued(UInt64)
-  DatagramLocalWriteFailed(UInt64, TransportFailure)
+  DatagramQueued(DatagramToken)
+  DatagramLocalWriteFailed(DatagramToken, TransportFailure)
   ControlGoAwayReceived(Bytes, UInt64)
   PublishStateNotifyReceived(RequestId, @protocol.PublishStateNotifyMessage)
   RequestGoAwayReceived(RequestId, StreamId, Bytes, UInt64)
@@ -436,13 +460,13 @@ pub(all) enum SessionNotice {
 #derive(Debug, Eq)
 pub(all) enum SessionAction {
   OpenStream(StreamDirection, StreamPurpose)
-  SendChunk(Int64, Bytes)
-  SendObjectChunk(Int64, Bytes, UInt64)
-  SendFin(Int64, Bytes)
-  SendDatagram(UInt64, Bytes)
-  SendObjectDatagram(UInt64, Bytes, UInt64)
-  AbortSend(Int64, UInt64)
-  StopReceiving(Int64, UInt64)
+  SendChunk(StreamId, Bytes)
+  SendObjectChunk(StreamId, Bytes, UInt64)
+  SendFin(StreamId, Bytes)
+  SendDatagram(DatagramToken, Bytes)
+  SendObjectDatagram(DatagramToken, Bytes, UInt64)
+  AbortSend(StreamId, UInt64)
+  StopReceiving(StreamId, UInt64)
   CloseConnection(UInt64, Bytes)
 }
 
@@ -501,12 +525,12 @@ struct Session {
   mut ready : Bool
   mut state : SessionState
   mut desired_subscriptions : Array[DesiredSubscription]
-  mut outbound_control_stream : Int64?
+  mut outbound_control_stream : StreamId?
   mut next_request_id : UInt64
   mut next_object_token : UInt64
   mut next_datagram_token : UInt64
   mut next_track_alias : UInt64
-  mut peer_control_stream : Int64?
+  mut peer_control_stream : StreamId?
   mut control_buffer : Bytes
   mut control_goaway_sent : Bool
   mut control_goaway_received : Bool
@@ -517,39 +541,39 @@ struct Session {
   mut clock_source : (() -> UInt64)?
   local_max_filter_ranges : UInt64
   mut peer_max_filter_ranges : UInt64
-  request_goaway_streams : Map[Int64, Bool]
-  request_goaway_deadlines : Map[Int64, UInt64]
-  pending_sends : Map[Int64, UInt64]
-  pending_datagram_sends : Map[UInt64, Bool]
+  request_goaway_streams : Map[StreamId, Bool]
+  request_goaway_deadlines : Map[StreamId, UInt64]
+  pending_sends : Map[StreamId, UInt64]
+  pending_datagram_sends : Map[DatagramToken, Bool]
   mut datagram_send_enabled : Bool
   mut max_datagram_length : Int32
-  inbound_stream_kinds : Map[Int64, InboundStreamKind]
-  inbound_unclassified_buffers : Map[Int64, Bytes]
-  requests : Map[UInt64, ClientRequest]
-  fetches : Map[UInt64, ClientFetch]
-  inbound_fetch_streams : Map[Int64, InboundFetchDataStream]
-  inbound_fetch_request_ids : Map[UInt64, Int64]
-  outgoing_fetch_streams : Map[Int64, OutgoingFetchDataStream]
-  request_stream_routes : Map[Int64, RequestStreamOwner]
-  inbound_buffers : Map[Int64, Bytes]
-  inbound_subscriptions : Map[Int64, InboundSubscription]
-  peer_request_ids : Map[UInt64, Int64]
-  namespace_requests : Map[UInt64, NamespaceRequest]
-  namespace_subscriptions : Map[UInt64, NamespaceSubscription]
-  track_status_requests : Map[UInt64, TrackStatusRequest]
-  inbound_track_status : Map[Int64, InboundTrackStatus]
-  subscribe_tracks_requests : Map[UInt64, SubscribeTracksRequest]
-  inbound_subscribe_tracks : Map[Int64, InboundSubscribeTracks]
-  inbound_namespace_subscriptions : Map[Int64, InboundNamespaceSubscription]
+  inbound_stream_kinds : Map[StreamId, InboundStreamKind]
+  inbound_unclassified_buffers : Map[StreamId, Bytes]
+  requests : Map[RequestId, ClientRequest]
+  fetches : Map[RequestId, ClientFetch]
+  inbound_fetch_streams : Map[StreamId, InboundFetchDataStream]
+  inbound_fetch_request_ids : Map[RequestId, StreamId]
+  outgoing_fetch_streams : Map[StreamId, OutgoingFetchDataStream]
+  request_stream_routes : Map[StreamId, RequestStreamOwner]
+  inbound_buffers : Map[StreamId, Bytes]
+  inbound_subscriptions : Map[StreamId, InboundSubscription]
+  peer_request_ids : Map[RequestId, StreamId]
+  namespace_requests : Map[RequestId, NamespaceRequest]
+  namespace_subscriptions : Map[RequestId, NamespaceSubscription]
+  track_status_requests : Map[RequestId, TrackStatusRequest]
+  inbound_track_status : Map[StreamId, InboundTrackStatus]
+  subscribe_tracks_requests : Map[RequestId, SubscribeTracksRequest]
+  inbound_subscribe_tracks : Map[StreamId, InboundSubscribeTracks]
+  inbound_namespace_subscriptions : Map[StreamId, InboundNamespaceSubscription]
   application_namespaces : Array[@protocol.TrackNamespace]
-  largest_published_locations : Map[UInt64, (UInt64, UInt64)]
-  aliases : Map[UInt64, UInt64]
-  incoming_object_streams : Map[Int64, IncomingObjectStream]
-  published_subscriptions : Map[Int64, PublishedSubscription]
-  ignored_object_streams : Map[Int64, IgnoredObjectStream]
-  pending_object_streams : Map[UInt64, PendingObjectStream]
-  outgoing_object_streams : Map[Int64, OutgoingObjectStream]
-  group_streams : Map[UInt64, Int64]
+  largest_published_locations : Map[RequestId, (UInt64, UInt64)]
+  aliases : Map[TrackAlias, RequestId]
+  incoming_object_streams : Map[StreamId, IncomingObjectStream]
+  published_subscriptions : Map[StreamId, PublishedSubscription]
+  ignored_object_streams : Map[StreamId, IgnoredObjectStream]
+  pending_object_streams : Map[ObjectStreamToken, PendingObjectStream]
+  outgoing_object_streams : Map[StreamId, OutgoingObjectStream]
+  group_streams : Map[ObjectStreamToken, StreamId]
   max_object_buffer_bytes : UInt64
   mut stream_committed_supported : Bool
   mut abort_after_fin_supported : Bool
@@ -711,7 +735,7 @@ pub fn Session::receive(
                   // an inbound peer FETCH or a peer SUBSCRIBE fill fetch, so
                   // this notice intentionally carries the fetch RequestId and
                   // data StreamId rather than an InboundRequest token.
-                  PeerFetchReset(RequestId(request_id), StreamId(stream), code),
+                  PeerFetchReset(request_id, stream, code),
                 ),
                 RemoveFetchData,
               ),
@@ -722,7 +746,7 @@ pub fn Session::receive(
               Some(outgoing) => {
                 let subscription_stream = outgoing.subscription_stream
                 self.close_outgoing_object_stream(stream)
-                self.emit_notice(StreamSendFinished(StreamId(stream), Reset))
+                self.emit_notice(StreamSendFinished(stream, Reset))
                 Ok(
                   [AbortSend(stream, code)] +
                   self.finish_failed_subscription(subscription_stream),
@@ -816,7 +840,7 @@ fn Session::protocol_error_actions(
           if state.request_id is Some(request_id) {
             self.note_request_object_stream_closed(request_id)
             if self.take_ready_publish_done(request_id) is Some(done) {
-              self.emit_notice(PublishDone(RequestId(request_id), done))
+              self.emit_notice(PublishDone(request_id, done))
             }
           }
           self.incoming_object_streams.remove(stream)
@@ -873,7 +897,7 @@ fn Session::rollback_notices(self : Session, start : Int32) -> Unit {
 ///|
 fn Session::receive_control(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
   if !self.ready {
@@ -1027,6 +1051,40 @@ pub extend TrackAlias with Eq::{equal, not_equal}
 
 ///|
 pub extend TrackAlias with Hash::{hash, hash_combine}
+
+///|
+pub extend ObjectStreamToken with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub extend ObjectStreamToken with Eq::{equal, not_equal}
+
+///|
+pub extend ObjectStreamToken with Hash::{hash, hash_combine}
+
+///|
+pub extend DatagramToken with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub extend DatagramToken with Eq::{equal, not_equal}
+
+///|
+pub extend DatagramToken with Hash::{hash, hash_combine}
+
+///|
+pub impl Show for ObjectStreamToken with fn output(self, logger) {
+  logger.write_string(self.to_uint64().to_string())
+}
+
+///|
+pub impl Show for DatagramToken with fn output(self, logger) {
+  logger.write_string(self.to_uint64().to_string())
+}
+
+///|
+pub extend ObjectStreamToken with Show::{to_string, output}
+
+///|
+pub extend DatagramToken with Show::{to_string, output}
 
 ///|
 pub impl Show for RequestId with fn output(self, logger) {

@@ -51,7 +51,7 @@ test "subscriber keeps its request stream open and matches one update response" 
     .unwrap()
   assert_eq(update_id, RequestId(2UL))
   assert_eq(actions, [
-    SendChunk(30, request_update_bytes(update_id, parameters)),
+    SendChunk(StreamId(30), request_update_bytes(update_id, parameters)),
   ])
   assert_eq(
     subscriber.update_subscription(RequestId(0), [
@@ -62,7 +62,7 @@ test "subscriber keeps its request stream open and matches one update response" 
   assert_eq(
     subscriber.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
       ),
     ),
@@ -105,11 +105,14 @@ test "datagrams and subgroup objects use the accepted subscription FORWARD state
     first_object: true,
     has_properties: false,
   }
-  assert_eq(subscriber.receive(InboundStreamStarted(9, Unidirectional)), Ok([]))
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(StreamId(9), Unidirectional)),
+    Ok([]),
+  )
   assert_eq(
     subscriber.receive(
       StreamData(
-        9,
+        StreamId(9),
         @protocol.encode_subgroup_stream(subgroup, [
           { object_id: 1, status: Normal, properties: b"", payload: b"stream", },
         ]).unwrap(),
@@ -133,7 +136,7 @@ test "datagrams and subgroup objects use the accepted subscription FORWARD state
   assert_eq(
     subscriber.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
       ),
     ),
@@ -145,13 +148,13 @@ test "datagrams and subgroup objects use the accepted subscription FORWARD state
 
   assert_eq(subscriber.receive(DatagramReceived(datagram_bytes)), Ok([]))
   assert_eq(
-    subscriber.receive(InboundStreamStarted(13, Unidirectional)),
+    subscriber.receive(InboundStreamStarted(StreamId(13), Unidirectional)),
     Ok([]),
   )
   assert_eq(
     subscriber.receive(
       StreamData(
-        13,
+        StreamId(13),
         @protocol.encode_subgroup_stream(subgroup, [
           {
             object_id: 2,
@@ -173,7 +176,7 @@ test "datagrams and subgroup objects use the accepted subscription FORWARD state
     subscriber
     .receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
       ),
     )
@@ -199,11 +202,16 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
     Ok(
       (
         0UL,
-        [SendDatagram(0UL, @protocol.encode_object_datagram(datagram).unwrap())],
+        [
+          SendDatagram(
+            DatagramToken(0UL),
+            @protocol.encode_object_datagram(datagram).unwrap(),
+          ),
+        ],
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(0UL)])
+  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0UL))])
 
   let forward_off = [forward_parameter(0)]
   assert_eq(
@@ -211,14 +219,21 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
     Ok(
       (
         1UL,
-        [SendDatagram(1UL, @protocol.encode_object_datagram(datagram).unwrap())],
+        [
+          SendDatagram(
+            DatagramToken(1UL),
+            @protocol.encode_object_datagram(datagram).unwrap(),
+          ),
+        ],
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(1UL)])
+  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(1UL))])
 
   assert_eq(
-    publisher.receive(StreamData(40, request_update_bytes(3, forward_off))),
+    publisher.receive(
+      StreamData(StreamId(40), request_update_bytes(3, forward_off)),
+    ),
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
@@ -244,7 +259,9 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
   )
   let forward_on = [forward_parameter(1)]
   assert_eq(
-    publisher.receive(StreamData(40, request_update_bytes(5, forward_on))),
+    publisher.receive(
+      StreamData(StreamId(40), request_update_bytes(5, forward_on)),
+    ),
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
@@ -269,11 +286,16 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
     Ok(
       (
         2UL,
-        [SendDatagram(2UL, @protocol.encode_object_datagram(datagram).unwrap())],
+        [
+          SendDatagram(
+            DatagramToken(2UL),
+            @protocol.encode_object_datagram(datagram).unwrap(),
+          ),
+        ],
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(2UL)])
+  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(2UL))])
 
   assert_eq(
     publisher.send_object_datagram(
@@ -306,7 +328,7 @@ test "unknown, malformed, and post-cancel datagrams do not reach the application
   let canceled = subscriber_started()
   assert_eq(
     canceled.cancel_request(RequestId(0)),
-    Ok([AbortSend(30, 1), StopReceiving(30, 1)]),
+    Ok([AbortSend(StreamId(30), 1), StopReceiving(StreamId(30), 1)]),
   )
   assert_eq(canceled.take_notices(), [
     LocalSubscriptionEnded(0, 30, {
@@ -346,13 +368,16 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     [OpenStream(Unidirectional, Object(token))] => token
     _ => fail("expected object stream")
   }
-  ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   let forward_off = [forward_parameter(0)]
   let priority = [subscriber_priority_parameter(7)]
   let update_a = request_update_bytes(3, forward_off)
   let update_b = request_update_bytes(5, priority)
-  assert_eq(publisher.receive(StreamData(40, update_a + update_b)), Ok([]))
+  assert_eq(
+    publisher.receive(StreamData(StreamId(40), update_a + update_b)),
+    Ok([]),
+  )
   assert_eq(publisher.take_notices(), [
     PeerSubscriptionUpdateRequested(
       @session.InboundRequestUpdate::new(1, 3, 40),
@@ -384,10 +409,10 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     ),
     Ok([
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
       ),
-      AbortSend(50, 0),
+      AbortSend(StreamId(50), 0),
     ]),
   )
   assert_eq(publisher.take_notices(), [
@@ -397,7 +422,7 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     ),
   ])
 
-  assert_eq(publisher.receive(SendCompleted(50, Reset)), Ok([]))
+  assert_eq(publisher.receive(SendCompleted(StreamId(50), Reset)), Ok([]))
   assert_eq(publisher.take_notices(), [StreamSendFinished(50, Reset)])
 
   assert_eq(
@@ -411,7 +436,7 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     ),
     Ok([
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
       ),
     ]),
@@ -425,7 +450,9 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
 
   let forward_on = [forward_parameter(1)]
   assert_eq(
-    publisher.receive(StreamData(40, request_update_bytes(7, forward_on))),
+    publisher.receive(
+      StreamData(StreamId(40), request_update_bytes(7, forward_on)),
+    ),
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
@@ -443,7 +470,7 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     ),
     Ok([
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
       ),
     ]),
@@ -457,7 +484,7 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
 
   assert_eq(
     publisher.open_object_stream(StreamId(40), publisher_header(1, false)),
-    Ok([OpenStream(Unidirectional, Object(1))]),
+    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(1)))]),
   )
 }
 
@@ -465,7 +492,7 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
 test "duplicate peer update request ID closes the session once" {
   let publisher = publisher_started()
   let update = request_update_bytes(3, [forward_parameter(0)])
-  assert_eq(publisher.receive(StreamData(40, update)), Ok([]))
+  assert_eq(publisher.receive(StreamData(StreamId(40), update)), Ok([]))
   assert_eq(publisher.take_notices(), [
     PeerSubscriptionUpdateRequested(
       @session.InboundRequestUpdate::new(1, 3, 40),
@@ -475,12 +502,12 @@ test "duplicate peer update request ID closes the session once" {
   ])
 
   assert_eq(
-    publisher.receive(StreamData(40, update)),
+    publisher.receive(StreamData(StreamId(40), update)),
     Ok([CloseConnection(4, b"")]),
   )
   assert_eq(publisher.take_notices(), [SessionEnded(Local(4, b""))])
 
-  assert_eq(publisher.receive(StreamData(40, update)), Ok([]))
+  assert_eq(publisher.receive(StreamData(StreamId(40), update)), Ok([]))
 }
 
 ///|
@@ -489,10 +516,10 @@ test "subscriber parses every split of a peer update on the established stream" 
   for split = 0; split < wire.length(); split = split + 1 {
     let publisher = publisher_started()
     let first = publisher
-      .receive(StreamData(40, wire[:split].to_owned()))
+      .receive(StreamData(StreamId(40), wire[:split].to_owned()))
       .unwrap()
     let second = publisher
-      .receive(StreamData(40, wire[split:].to_owned()))
+      .receive(StreamData(StreamId(40), wire[split:].to_owned()))
       .unwrap()
     assert_eq(first + second, [])
     assert_eq(publisher.take_notices(), [
@@ -515,12 +542,12 @@ test "rejected update terminates its subscription after active object streams st
     [OpenStream(Unidirectional, Object(token))] => token
     _ => fail("expected object stream")
   }
-  ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   let parameters : Array[@protocol.MessageParameter] = []
   ignore(
     publisher
-    .receive(StreamData(40, request_update_bytes(3, parameters)))
+    .receive(StreamData(StreamId(40), request_update_bytes(3, parameters)))
     .unwrap(),
   )
   ignore(publisher.take_notices())
@@ -536,8 +563,8 @@ test "rejected update terminates its subscription after active object streams st
       error,
     ),
     Ok([
-      SendChunk(40, @protocol.encode_request_error(error).unwrap()),
-      AbortSend(50, 0),
+      SendChunk(StreamId(40), @protocol.encode_request_error(error).unwrap()),
+      AbortSend(StreamId(50), 0),
     ]),
   )
   let done = @protocol.PublishDoneMessage::{
@@ -546,8 +573,8 @@ test "rejected update terminates its subscription after active object streams st
     reason: b"",
   }
   assert_eq(
-    publisher.receive(SendCompleted(50, Reset)),
-    Ok([SendFin(40, @protocol.encode_publish_done(done).unwrap())]),
+    publisher.receive(SendCompleted(StreamId(50), Reset)),
+    Ok([SendFin(StreamId(40), @protocol.encode_publish_done(done).unwrap())]),
   )
   assert_eq(publisher.take_notices(), [
     StreamSendFinished(50, Reset),
@@ -555,7 +582,7 @@ test "rejected update terminates its subscription after active object streams st
   ])
 
   assert_eq(
-    publisher.receive(StreamData(40, request_update_bytes(5, []))),
+    publisher.receive(StreamData(StreamId(40), request_update_bytes(5, []))),
     Ok([]),
   )
 }
@@ -570,10 +597,12 @@ test "cancellation supersedes a pending UPDATE_FAILED PUBLISH_DONE without abort
     [OpenStream(Unidirectional, Object(token))] => token
     _ => fail("expected object stream")
   }
-  ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   ignore(
-    publisher.receive(StreamData(40, request_update_bytes(3, []))).unwrap(),
+    publisher
+    .receive(StreamData(StreamId(40), request_update_bytes(3, [])))
+    .unwrap(),
   )
   ignore(publisher.take_notices())
   let error = @protocol.RequestErrorMessage::{
@@ -588,13 +617,13 @@ test "cancellation supersedes a pending UPDATE_FAILED PUBLISH_DONE without abort
       error,
     ),
     Ok([
-      SendChunk(40, @protocol.encode_request_error(error).unwrap()),
-      AbortSend(50, 0),
+      SendChunk(StreamId(40), @protocol.encode_request_error(error).unwrap()),
+      AbortSend(StreamId(50), 0),
     ]),
   )
   assert_eq(
     publisher.cancel_request(1UL),
-    Ok([AbortSend(40, 1UL), StopReceiving(40, 1UL)]),
+    Ok([AbortSend(StreamId(40), 1UL), StopReceiving(StreamId(40), 1UL)]),
   )
   assert_eq(publisher.take_notices(), [
     PeerSubscriptionEnded(@session.InboundRequest::new(1UL, 40), {
@@ -603,7 +632,7 @@ test "cancellation supersedes a pending UPDATE_FAILED PUBLISH_DONE without abort
     }),
   ])
 
-  assert_eq(publisher.receive(SendCompleted(50, Reset)), Ok([]))
+  assert_eq(publisher.receive(SendCompleted(StreamId(50), Reset)), Ok([]))
   assert_eq(publisher.take_notices(), [StreamSendFinished(50, Reset)])
 }
 
@@ -617,10 +646,10 @@ test "cancellation can supersede a pending UPDATE_FAILED PUBLISH_DONE on local P
     [OpenStream(Unidirectional, Object(token))] => token
     _ => fail("expected object stream")
   }
-  ignore(publisher.receive(StreamOpened(Object(token), 50)).unwrap())
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   assert_eq(
-    publisher.receive(StreamData(20, request_update_bytes(3, []))),
+    publisher.receive(StreamData(StreamId(20), request_update_bytes(3, []))),
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
@@ -643,13 +672,13 @@ test "cancellation can supersede a pending UPDATE_FAILED PUBLISH_DONE on local P
       error,
     ),
     Ok([
-      SendChunk(20, @protocol.encode_request_error(error).unwrap()),
-      AbortSend(50, 0),
+      SendChunk(StreamId(20), @protocol.encode_request_error(error).unwrap()),
+      AbortSend(StreamId(50), 0),
     ]),
   )
   assert_eq(
     publisher.cancel_request(0UL),
-    Ok([AbortSend(20, 1UL), StopReceiving(20, 1UL)]),
+    Ok([AbortSend(StreamId(20), 1UL), StopReceiving(StreamId(20), 1UL)]),
   )
   assert_eq(publisher.take_notices(), [
     LocalSubscriptionEnded(0UL, 20, {
@@ -659,7 +688,7 @@ test "cancellation can supersede a pending UPDATE_FAILED PUBLISH_DONE on local P
   ])
 
   assert_eq(publisher.cancel_request(0UL), Ok([]))
-  assert_eq(publisher.receive(SendCompleted(50, Reset)), Ok([]))
+  assert_eq(publisher.receive(SendCompleted(StreamId(50), Reset)), Ok([]))
   assert_eq(publisher.take_notices(), [StreamSendFinished(50, Reset)])
 }
 
@@ -682,7 +711,10 @@ test "failed local update requires UPDATE_FAILED PUBLISH_DONE" {
   }
   let wire = @protocol.encode_request_error(error).unwrap() +
     @protocol.encode_publish_done(done).unwrap()
-  assert_eq(subscriber.receive(StreamData(30, wire)), Ok([SendFin(30, b"")]))
+  assert_eq(
+    subscriber.receive(StreamData(StreamId(30), wire)),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
   assert_eq(subscriber.take_notices(), [
     LocalSubscriptionUpdateRejected(0, update_id, error),
     PublishDone(0, done),
@@ -705,7 +737,9 @@ test "UPDATE_FAILED PUBLISH_DONE counts an Object stream opened after rejection"
     _ => fail("expected pending Object stream")
   }
   ignore(
-    publisher.receive(StreamData(40, request_update_bytes(3, []))).unwrap(),
+    publisher
+    .receive(StreamData(StreamId(40), request_update_bytes(3, [])))
+    .unwrap(),
   )
   ignore(publisher.take_notices())
   let error = @protocol.RequestErrorMessage::{
@@ -719,7 +753,7 @@ test "UPDATE_FAILED PUBLISH_DONE counts an Object stream opened after rejection"
       @session.InboundRequestUpdate::new(1UL, 3UL, 40),
       error,
     ),
-    Ok([SendChunk(40, @protocol.encode_request_error(error).unwrap())]),
+    Ok([SendChunk(StreamId(40), @protocol.encode_request_error(error).unwrap())]),
   )
   let done = @protocol.PublishDoneMessage::{
     code: 8,
@@ -727,10 +761,10 @@ test "UPDATE_FAILED PUBLISH_DONE counts an Object stream opened after rejection"
     reason: b"",
   }
   assert_eq(
-    publisher.receive(StreamOpened(Object(token), 50)),
+    publisher.receive(StreamOpened(Object(token), StreamId(50))),
     Ok([
-      AbortSend(50, 0UL),
-      SendFin(40, @protocol.encode_publish_done(done).unwrap()),
+      AbortSend(StreamId(50), 0UL),
+      SendFin(StreamId(40), @protocol.encode_publish_done(done).unwrap()),
     ]),
   )
   assert_eq(publisher.take_notices(), [PublishDone(1UL, done)])
@@ -750,7 +784,9 @@ test "Object stream opened after forwarding is paused counts toward later PUBLIS
     { kind: 0x10UL, value: Byte(0), },
   ]
   ignore(
-    publisher.receive(StreamData(40, request_update_bytes(3, pause))).unwrap(),
+    publisher
+    .receive(StreamData(StreamId(40), request_update_bytes(3, pause)))
+    .unwrap(),
   )
   ignore(publisher.take_notices())
   ignore(
@@ -763,8 +799,8 @@ test "Object stream opened after forwarding is paused counts toward later PUBLIS
   )
   ignore(publisher.take_notices())
   assert_eq(
-    publisher.receive(StreamOpened(Object(token), 50)),
-    Ok([AbortSend(50, 0UL)]),
+    publisher.receive(StreamOpened(Object(token), StreamId(50))),
+    Ok([AbortSend(StreamId(50), 0UL)]),
   )
   let done = @protocol.PublishDoneMessage::{
     code: 3,
@@ -773,7 +809,7 @@ test "Object stream opened after forwarding is paused counts toward later PUBLIS
   }
   assert_eq(
     publisher.publish_done(StreamId(40), done.code, done.reason),
-    Ok([SendFin(40, @protocol.encode_publish_done(done).unwrap())]),
+    Ok([SendFin(StreamId(40), @protocol.encode_publish_done(done).unwrap())]),
   )
   assert_eq(publisher.take_notices(), [PublishDone(1UL, done)])
 }
@@ -783,7 +819,9 @@ test "request FIN closes the update direction without ending the local PUBLISH s
   let publisher = publisher_announced()
   let forward_off = [forward_parameter(0)]
   assert_eq(
-    publisher.receive(StreamData(20, request_update_bytes(1, forward_off))),
+    publisher.receive(
+      StreamData(StreamId(20), request_update_bytes(1, forward_off)),
+    ),
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
@@ -801,7 +839,7 @@ test "request FIN closes the update direction without ending the local PUBLISH s
     ),
     Ok([
       SendChunk(
-        20,
+        StreamId(20),
         @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
       ),
     ]),
@@ -814,13 +852,15 @@ test "request FIN closes the update direction without ending the local PUBLISH s
   ])
 
   let inbound = publisher_started()
-  assert_eq(inbound.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(inbound.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(
     inbound.open_object_stream(StreamId(40), publisher_header(1, false)),
-    Ok([OpenStream(Unidirectional, Object(0))]),
+    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(0)))]),
   )
   assert_eq(
-    inbound.receive(StreamData(40, request_update_bytes(3, forward_off))),
+    inbound.receive(
+      StreamData(StreamId(40), request_update_bytes(3, forward_off)),
+    ),
     Ok([]),
   )
 }
@@ -835,12 +875,12 @@ test "datagrams route across aliases without ordered object ID state" {
   let (request_b, actions) = subscriber.subscribe_track(track_b).unwrap()
   assert_eq(request_b, RequestId(2UL))
   assert_eq(actions, [OpenStream(Bidirectional, Request(2))])
-  ignore(subscriber.receive(StreamOpened(Request(2), 31)).unwrap())
+  ignore(subscriber.receive(StreamOpened(Request(2), StreamId(31))).unwrap())
   ignore(subscriber.take_notices())
   assert_eq(
     subscriber.receive(
       StreamData(
-        31,
+        StreamId(31),
         @protocol.encode_subscribe_ok({
           track_alias: 2,
           parameters: [],
@@ -994,9 +1034,12 @@ test "datagrams do not count toward PUBLISH_DONE and can arrive while streams dr
   }
   assert_eq(
     datagram_only.receive(
-      StreamData(30, @protocol.encode_publish_done(empty_done).unwrap()),
+      StreamData(
+        StreamId(30),
+        @protocol.encode_publish_done(empty_done).unwrap(),
+      ),
     ),
-    Ok([SendFin(30, b"")]),
+    Ok([SendFin(StreamId(30), b"")]),
   )
   assert_eq(datagram_only.take_notices(), [PublishDone(0, empty_done)])
 
@@ -1017,11 +1060,14 @@ test "datagrams do not count toward PUBLISH_DONE and can arrive while streams dr
     first_object: true,
     has_properties: false,
   }
-  assert_eq(mixed.receive(InboundStreamStarted(41, Unidirectional)), Ok([]))
+  assert_eq(
+    mixed.receive(InboundStreamStarted(StreamId(41), Unidirectional)),
+    Ok([]),
+  )
   assert_eq(
     mixed.receive(
       StreamData(
-        41,
+        StreamId(41),
         @protocol.encode_subgroup_stream(header, [
           { object_id: 0, status: Normal, properties: b"", payload: b"stream", },
         ]).unwrap(),
@@ -1045,9 +1091,12 @@ test "datagrams do not count toward PUBLISH_DONE and can arrive while streams dr
   }
   assert_eq(
     mixed.receive(
-      StreamData(30, @protocol.encode_publish_done(mixed_done).unwrap()),
+      StreamData(
+        StreamId(30),
+        @protocol.encode_publish_done(mixed_done).unwrap(),
+      ),
     ),
-    Ok([SendFin(30, b"")]),
+    Ok([SendFin(StreamId(30), b"")]),
   )
   assert_eq(
     mixed.receive(
@@ -1063,7 +1112,7 @@ test "datagrams do not count toward PUBLISH_DONE and can arrive while streams dr
     ),
   ])
 
-  assert_eq(mixed.receive(InboundStreamFinished(41)), Ok([]))
+  assert_eq(mixed.receive(InboundStreamFinished(StreamId(41))), Ok([]))
   assert_eq(mixed.take_notices(), [PublishDone(0, mixed_done)])
 }
 
@@ -1090,9 +1139,9 @@ test "object datagram sending reports local capability and maximum length" {
   )
   assert_eq(
     publisher.send_object_datagram(StreamId(40), datagram),
-    Ok((0UL, [SendDatagram(0UL, encoded)])),
+    Ok((0UL, [SendDatagram(DatagramToken(0UL), encoded)])),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(0UL)])
+  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0UL))])
 
   assert_eq(
     publisher.receive(
@@ -1125,8 +1174,8 @@ test "datagram send failure reports its token without closing the session" {
     .send_object_datagram(StreamId(40), datagram)
     .unwrap()
   assert_eq(token, 0UL)
-  assert_eq(actions, [SendDatagram(0UL, encoded)])
-  assert_eq(publisher.take_notices(), [DatagramQueued(0UL)])
+  assert_eq(actions, [SendDatagram(DatagramToken(0UL), encoded)])
+  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0UL))])
   assert_eq(publisher.receive(DatagramSendFailed(token, Unavailable)), Ok([]))
   assert_eq(publisher.take_notices(), [
     DatagramLocalWriteFailed(token, Unavailable),
@@ -1148,11 +1197,16 @@ test "datagram-only publisher completion reports zero opened Object streams" {
     Ok(
       (
         0UL,
-        [SendDatagram(0UL, @protocol.encode_object_datagram(datagram).unwrap())],
+        [
+          SendDatagram(
+            DatagramToken(0UL),
+            @protocol.encode_object_datagram(datagram).unwrap(),
+          ),
+        ],
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(0UL)])
+  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0UL))])
 
   let done = @protocol.PublishDoneMessage::{
     code: 3,
@@ -1161,7 +1215,7 @@ test "datagram-only publisher completion reports zero opened Object streams" {
   }
   assert_eq(
     publisher.publish_done(StreamId(40), done.code, done.reason),
-    Ok([SendFin(40, @protocol.encode_publish_done(done).unwrap())]),
+    Ok([SendFin(StreamId(40), @protocol.encode_publish_done(done).unwrap())]),
   )
   assert_eq(publisher.take_notices(), [PublishDone(1, done)])
 }
@@ -1171,12 +1225,12 @@ test "PUBLISH_STATE_NOTIFY updates subscription parameters without a response" {
   let subscriber = client_session_ready()
   let track = client_track(b"video")
   let (request_id, _) = subscriber.subscribe_track(track).unwrap()
-  ignore(subscriber.receive(StreamOpened(Request(request_id), 20)))
+  ignore(subscriber.receive(StreamOpened(Request(request_id), StreamId(20))))
   ignore(subscriber.take_notices())
   ignore(
     subscriber.receive(
       StreamData(
-        20,
+        StreamId(20),
         @protocol.encode_subscribe_ok({
           track_alias: 1UL,
           parameters: [],
@@ -1191,7 +1245,10 @@ test "PUBLISH_STATE_NOTIFY updates subscription parameters without a response" {
   }
   assert_eq(
     subscriber.receive(
-      StreamData(20, @protocol.encode_publish_state_notify(notify).unwrap()),
+      StreamData(
+        StreamId(20),
+        @protocol.encode_publish_state_notify(notify).unwrap(),
+      ),
     ),
     Ok([]),
   )

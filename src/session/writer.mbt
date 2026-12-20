@@ -4,9 +4,9 @@
 /// group token and the next Object ID.
 struct ObjectGroupWriter {
   session : Session
-  subscription_stream : Int64
+  subscription_stream : StreamId
   mut group_id : UInt64
-  mut token : UInt64
+  mut token : ObjectStreamToken
   mut next_object_id : UInt64
   mut finished : Bool
   has_properties : Bool
@@ -18,7 +18,7 @@ struct ObjectGroupWriter {
 /// `StreamOpened(Object(token), stream)` reports the transport stream that
 /// accepts the group's Objects. `rotate` replaces the token with the next
 /// group's token.
-pub fn ObjectGroupWriter::token(self : ObjectGroupWriter) -> UInt64 {
+pub fn ObjectGroupWriter::token(self : ObjectGroupWriter) -> ObjectStreamToken {
   self.token
 }
 
@@ -34,7 +34,6 @@ pub fn Session::open_object_group(
   end_of_group~ : Bool = false,
   has_properties~ : Bool = false,
 ) -> Result[(ObjectGroupWriter, Array[SessionAction]), SessionError] {
-  let subscription_stream = subscription_stream.to_int64()
   guard self.publisher_request_for_subscription(subscription_stream)
     is Some(publisher_request_id) else {
     return Err(UnknownStream)
@@ -44,7 +43,7 @@ pub fn Session::open_object_group(
     return Err(UnknownRequest)
   }
   let header = @protocol.SubgroupHeader::{
-    track_alias,
+    track_alias: track_alias.to_uint64(),
     group_id,
     subgroup_id_mode: Zero,
     publisher_priority: None,
@@ -52,8 +51,7 @@ pub fn Session::open_object_group(
     first_object: true,
     has_properties,
   }
-  let actions = match
-    self.open_object_stream(StreamId(subscription_stream), header) {
+  let actions = match self.open_object_stream(subscription_stream, header) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
@@ -212,8 +210,8 @@ pub fn ObjectGroupWriter::abort(
 ///|
 fn Session::publisher_request_for_subscription(
   self : Session,
-  subscription_stream : Int64,
-) -> UInt64? {
+  subscription_stream : StreamId,
+) -> RequestId? {
   match self.request_stream_routes.get(subscription_stream) {
     Some(InboundSubscription(_)) =>
       Some(
@@ -228,7 +226,7 @@ fn Session::publisher_request_for_subscription(
 ///|
 fn Session::finish_pending_group(
   self : Session,
-  token : UInt64,
+  token : ObjectStreamToken,
 ) -> Result[Array[SessionAction], SessionError] {
   match self.pending_object_streams.get(token) {
     Some(pending) => {
@@ -251,7 +249,7 @@ fn Session::finish_pending_group(
 ///|
 fn Session::cancel_pending_group(
   self : Session,
-  token : UInt64,
+  token : ObjectStreamToken,
   code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
   match self.pending_object_streams.get(token) {
@@ -266,7 +264,7 @@ fn Session::cancel_pending_group(
 ///|
 fn Session::abort_outgoing_object_stream(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
   guard self.outgoing_object_streams.get(stream) is Some(outgoing) else {

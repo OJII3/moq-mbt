@@ -10,7 +10,7 @@ fn delivery_deadline(start : UInt64, duration : UInt64) -> UInt64 {
 ///|
 fn Session::delivery_timeout(
   self : Session,
-  subscription_stream : Int64,
+  subscription_stream : StreamId,
   kind : UInt64,
 ) -> UInt64 {
   match self.published_subscriptions.get(subscription_stream) {
@@ -46,7 +46,7 @@ fn Session::delivery_timeout(
 ///|
 fn Session::subgroup_deadline(
   self : Session,
-  subscription_stream : Int64,
+  subscription_stream : StreamId,
   finished_ms : UInt64,
 ) -> UInt64? {
   let duration = self.delivery_timeout(subscription_stream, 0x06UL)
@@ -60,8 +60,8 @@ fn Session::subgroup_deadline(
 ///|
 fn Session::object_chunk_action(
   self : Session,
-  stream : Int64,
-  subscription_stream : Int64,
+  stream : StreamId,
+  subscription_stream : StreamId,
   bytes : Bytes,
   first_byte_ms : UInt64,
 ) -> SessionAction {
@@ -76,8 +76,8 @@ fn Session::object_chunk_action(
 ///|
 fn Session::object_datagram_action(
   self : Session,
-  token : UInt64,
-  subscription_stream : Int64,
+  token : DatagramToken,
+  subscription_stream : StreamId,
   bytes : Bytes,
   first_byte_ms : UInt64,
 ) -> SessionAction {
@@ -139,13 +139,13 @@ fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
 ///|
 fn Session::object_stream_committed(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
   match self.outgoing_object_streams.get(stream) {
     Some(outgoing) if outgoing.finishing => {
       let subscription_stream = outgoing.subscription_stream
       self.close_outgoing_object_stream(stream)
-      self.emit_notice(ObjectStreamSendFinished(StreamId(stream)))
+      self.emit_notice(ObjectStreamSendFinished(stream))
       Ok(self.finish_failed_subscription(subscription_stream))
     }
     _ => Ok([])
@@ -168,7 +168,7 @@ pub fn Session::set_stream_delivery_capability(
 ///|
 fn Session::ensure_delivery_clock(
   self : Session,
-  subscription_stream : Int64,
+  subscription_stream : StreamId,
 ) -> Result[Unit, SessionError] {
   if self.clock_source is None &&
     !self.clock_initialized &&

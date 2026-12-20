@@ -8,12 +8,18 @@ test "SETUP exchange handles every split and preserves later control bytes" {
     let handshake = @session.ClientHandshake::new(Draft22, { options: [], }).unwrap()
     assert_eq(handshake.version(), Draft22)
     assert_eq(handshake.outbound_setup(), b"\xaf\x00\x00\x00")
-    assert_eq(handshake.receive(42, frame[:split].to_owned()), Ok(Pending))
     assert_eq(
-      handshake.receive(42, frame[split:].to_owned() + b"\x10\x00\x00"),
+      handshake.receive(StreamId(42), frame[:split].to_owned()),
+      Ok(Pending),
+    )
+    assert_eq(
+      handshake.receive(
+        StreamId(42),
+        frame[split:].to_owned() + b"\x10\x00\x00",
+      ),
       Ok(Ready(setup, b"\x10\x00\x00")),
     )
-    assert_eq(handshake.receive(42, b""), Err(AlreadyCompleted))
+    assert_eq(handshake.receive(StreamId(42), b""), Err(AlreadyCompleted))
   }
 }
 
@@ -21,7 +27,7 @@ test "SETUP exchange handles every split and preserves later control bytes" {
 test "SETUP accepts a non-minimal type encoding" {
   let handshake = @session.ClientHandshake::new(Draft22, { options: [], }).unwrap()
   assert_eq(
-    handshake.receive(1, b"\xc0\x2f\x00\x00\x00"),
+    handshake.receive(StreamId(1), b"\xc0\x2f\x00\x00\x00"),
     Ok(Ready({ options: [], }, b"")),
   )
 }
@@ -29,8 +35,11 @@ test "SETUP accepts a non-minimal type encoding" {
 ///|
 test "peer control stream identity is stable" {
   let handshake = @session.ClientHandshake::new(Draft22, { options: [], }).unwrap()
-  assert_eq(handshake.receive(1, b"\xaf"), Ok(Pending))
-  assert_eq(handshake.receive(2, b"\x00\x00\x00"), Err(DuplicateControlStream))
+  assert_eq(handshake.receive(StreamId(1), b"\xaf"), Ok(Pending))
+  assert_eq(
+    handshake.receive(StreamId(2), b"\x00\x00\x00"),
+    Err(DuplicateControlStream),
+  )
   assert_eq(handshake.control_closed().close_code(), 3)
 }
 
@@ -45,7 +54,7 @@ test "server cannot send client-only URI options" {
     let frame = @protocol.encode_setup({
       options: [{ kind, value: Data(b"unexpected"), }],
     }).unwrap()
-    assert_eq(handshake.receive(1, frame), Err(error))
+    assert_eq(handshake.receive(StreamId(1), frame), Err(error))
   }
   assert_eq(@session.HandshakeError::InvalidServerPath.close_code(), 0x8)
   assert_eq(@session.HandshakeError::InvalidServerAuthority.close_code(), 0x19)
@@ -55,7 +64,7 @@ test "server cannot send client-only URI options" {
 test "malformed SETUP and premature control close are reported" {
   let handshake = @session.ClientHandshake::new(Draft22, { options: [], }).unwrap()
   assert_eq(
-    handshake.receive(1, b"\xaf\x00\x00\x01\x01"),
+    handshake.receive(StreamId(1), b"\xaf\x00\x00\x01\x01"),
     Err(InvalidSetup(MalformedOptions)),
   )
   assert_eq(handshake.control_closed(), ControlStreamClosed)
@@ -79,9 +88,15 @@ test "maximum SETUP frame preserves bytes beyond the receive buffer limit" {
     frame[2:].to_owned()
   assert_eq(nonminimal.length(), 65546)
   let handshake = @session.ClientHandshake::new(Draft22, { options: [], }).unwrap()
-  assert_eq(handshake.receive(1, nonminimal[:100].to_owned()), Ok(Pending))
   assert_eq(
-    handshake.receive(1, nonminimal[100:].to_owned() + b"next message"),
+    handshake.receive(StreamId(1), nonminimal[:100].to_owned()),
+    Ok(Pending),
+  )
+  assert_eq(
+    handshake.receive(
+      StreamId(1),
+      nonminimal[100:].to_owned() + b"next message",
+    ),
     Ok(Ready(setup, b"next message")),
   )
 }

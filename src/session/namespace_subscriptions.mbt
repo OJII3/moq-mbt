@@ -1,7 +1,7 @@
 ///|
 priv struct NamespaceSubscription {
   mut prefix : @protocol.TrackNamespace
-  mut stream : Int64?
+  mut stream : StreamId?
   mut response_buffer : Bytes
   mut state : RequestPhase
   mut active_namespaces : Array[@protocol.TrackNamespace]
@@ -11,7 +11,7 @@ priv struct NamespaceSubscription {
 
 ///|
 priv struct InboundNamespaceSubscription {
-  request_id : UInt64
+  request_id : RequestId
   mut prefix : @protocol.TrackNamespace
   mut active_namespaces : Array[@protocol.TrackNamespace]
   mut pending_updates : Array[PendingNamespaceSubscriptionUpdate]
@@ -21,7 +21,7 @@ priv struct InboundNamespaceSubscription {
 
 ///|
 priv struct PendingNamespaceSubscriptionUpdate {
-  request_id : UInt64
+  request_id : RequestId
   prefix : @protocol.TrackNamespace
 }
 
@@ -72,7 +72,7 @@ fn namespace_parameter_prefix(
 ///|
 fn Session::receive_peer_namespace_subscription_update(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   update : @protocol.RequestUpdateMessage,
 ) -> Result[Array[SessionAction], SessionError] {
   guard self.request_stream_routes.get(stream)
@@ -83,7 +83,8 @@ fn Session::receive_peer_namespace_subscription_update(
   if (update.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
-  if self.peer_request_ids.get(update.request_id) is Some(_) {
+  let update_id = RequestId(update.request_id)
+  if self.peer_request_ids.get(update_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
   if !inbound.state.is_accepted() {
@@ -93,13 +94,9 @@ fn Session::receive_peer_namespace_subscription_update(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  self.peer_request_ids[update.request_id] = stream
-  inbound.pending_updates.push({ request_id: update.request_id, prefix, })
-  let token = InboundRequestUpdate::new(
-    RequestId(inbound.request_id),
-    RequestId(update.request_id),
-    StreamId(stream),
-  )
+  self.peer_request_ids[update_id] = stream
+  inbound.pending_updates.push({ request_id: update_id, prefix, })
+  let token = InboundRequestUpdate::new(inbound.request_id, update_id, stream)
   if self.control_goaway_sent {
     let error = @protocol.RequestErrorMessage::{
       code: request_error_going_away,
@@ -116,7 +113,7 @@ fn Session::receive_peer_namespace_subscription_update(
 ///|
 fn Session::receive_peer_namespace_subscription(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   message : @protocol.NamespaceRequestMessage,
 ) -> Result[Array[SessionAction], SessionError] {
   if self.request_stream_exists(stream) {
@@ -125,14 +122,12 @@ fn Session::receive_peer_namespace_subscription(
   if (message.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
-  if self.peer_request_ids.get(message.request_id) is Some(_) {
+  let request_id = RequestId(message.request_id)
+  if self.peer_request_ids.get(request_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
-  self.peer_request_ids[message.request_id] = stream
-  let token = InboundRequest::new(
-    RequestId(message.request_id),
-    StreamId(stream),
-  )
+  self.peer_request_ids[request_id] = stream
+  let token = InboundRequest::new(request_id, stream)
   let mut overlaps = false
   for (_, existing) in self.inbound_namespace_subscriptions {
     if existing.state.is_accepted() &&
@@ -161,7 +156,7 @@ fn Session::receive_peer_namespace_subscription(
     return Ok([SendFin(stream, bytes)])
   }
   self.inbound_namespace_subscriptions[stream] = {
-    request_id: message.request_id,
+    request_id,
     prefix: message.track_namespace,
     active_namespaces: [],
     pending_updates: [],
@@ -170,7 +165,7 @@ fn Session::receive_peer_namespace_subscription(
   }
   self.set_request_stream_owner(
     stream,
-    InboundNamespaceSubscription(message.request_id),
+    InboundNamespaceSubscription(request_id),
   )
   self.emit_notice(
     PeerNamespaceSubscriptionRequested(token, message.track_namespace),
@@ -203,10 +198,8 @@ pub fn Session::subscribe_namespace(
   }
   Ok(
     (
-      RequestId(request_id),
-      self.finish_actions([
-        OpenStream(Bidirectional, Request(RequestId(request_id))),
-      ]),
+      request_id,
+      self.finish_actions([OpenStream(Bidirectional, Request(request_id))]),
     ),
   )
 }
@@ -218,7 +211,6 @@ pub fn Session::update_namespace_subscription(
   request_id : RequestId,
   prefix : @protocol.TrackNamespace,
 ) -> Result[(RequestId, Array[SessionAction]), SessionError] {
-  let request_id = request_id.to_uint64()
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -252,12 +244,15 @@ pub fn Session::update_namespace_subscription(
   ]
   let update_id = self.allocate_request_id()
   let bytes = match
-    @protocol.encode_request_update({ request_id: update_id, parameters, }) {
+    @protocol.encode_request_update({
+      request_id: update_id.to_uint64(),
+      parameters,
+    }) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
   request.pending_update = Some({ request_id: update_id, prefix, })
-  Ok((RequestId(update_id), self.finish_actions([SendChunk(stream, bytes)])))
+  Ok((update_id, self.finish_actions([SendChunk(stream, bytes)])))
 }
 
 ///|
@@ -268,8 +263,8 @@ pub fn Session::accept_namespace_subscription(
   request : InboundRequest,
   application_namespaces : Array[@protocol.TrackNamespace],
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = request.stream.to_int64()
-  let request_id = request.request_id.to_uint64()
+  let stream = request.stream
+  let request_id = request.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -352,9 +347,9 @@ pub fn Session::accept_namespace_subscription_update(
   update : InboundRequestUpdate,
   response_message : @protocol.RequestOkMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = update.stream.to_int64()
-  let update_id = update.update_id.to_uint64()
-  let request_id = update.request_id.to_uint64()
+  let stream = update.stream
+  let update_id = update.update_id
+  let request_id = update.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -399,7 +394,7 @@ pub fn Session::accept_namespace_subscription_update(
   for ns in inbound.active_namespaces {
     self.emit_notice(
       PeerNamespaceNoLongerAvailable(
-        InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+        InboundRequest::new(inbound.request_id, stream),
         ns,
       ),
     )
@@ -438,9 +433,9 @@ pub fn Session::reject_namespace_subscription_update(
   update : InboundRequestUpdate,
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = update.stream.to_int64()
-  let update_id = update.update_id.to_uint64()
-  let request_id = update.request_id.to_uint64()
+  let stream = update.stream
+  let update_id = update.update_id
+  let request_id = update.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(value) => return Err(value)
@@ -473,7 +468,7 @@ pub fn Session::reject_namespace_subscription_update(
   for ns in inbound.active_namespaces {
     self.emit_notice(
       PeerNamespaceNoLongerAvailable(
-        InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+        InboundRequest::new(inbound.request_id, stream),
         ns,
       ),
     )
@@ -482,18 +477,14 @@ pub fn Session::reject_namespace_subscription_update(
   for rejected_id in rejected {
     self.emit_notice(
       PeerNamespaceSubscriptionUpdateRejected(
-        InboundRequestUpdate::new(
-          RequestId(inbound.request_id),
-          RequestId(rejected_id),
-          StreamId(stream),
-        ),
+        InboundRequestUpdate::new(inbound.request_id, rejected_id, stream),
         error,
       ),
     )
   }
   self.emit_notice(
     PeerNamespaceSubscriptionEnded(
-      InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+      InboundRequest::new(inbound.request_id, stream),
     ),
   )
   Ok(self.finish_actions(actions))
@@ -506,8 +497,8 @@ pub fn Session::reject_namespace_subscription(
   request : InboundRequest,
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = request.stream.to_int64()
-  let request_id = request.request_id.to_uint64()
+  let stream = request.stream
+  let request_id = request.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -590,7 +581,7 @@ fn remove_namespace(
 ///|
 fn Session::send_namespace_available(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   ns : @protocol.TrackNamespace,
 ) -> Result[Array[SessionAction], SessionError] {
   let request_id = self.inbound_namespace_subscriptions.get(stream).unwrap().request_id
@@ -610,10 +601,7 @@ fn Session::send_namespace_available(
   }
   inbound.active_namespaces.push(ns)
   self.emit_notice(
-    PeerNamespaceDiscovered(
-      InboundRequest::new(RequestId(request_id), StreamId(stream)),
-      ns,
-    ),
+    PeerNamespaceDiscovered(InboundRequest::new(request_id, stream), ns),
   )
   Ok([SendChunk(stream, bytes)])
 }
@@ -621,7 +609,7 @@ fn Session::send_namespace_available(
 ///|
 fn Session::send_namespace_done(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   ns : @protocol.TrackNamespace,
 ) -> Result[Array[SessionAction], SessionError] {
   let inbound = self.inbound_namespace_subscriptions.get(stream).unwrap()
@@ -639,7 +627,7 @@ fn Session::send_namespace_done(
   ignore(inbound.active_namespaces.remove(index))
   self.emit_notice(
     PeerNamespaceNoLongerAvailable(
-      InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+      InboundRequest::new(inbound.request_id, stream),
       ns,
     ),
   )
@@ -687,8 +675,8 @@ fn Session::broadcast_namespace_done(
 ///|
 fn Session::receive_namespace_subscription_response(
   self : Session,
-  request_id : UInt64,
-  stream : Int64,
+  request_id : RequestId,
+  stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
   let request = self.namespace_subscriptions.get(request_id).unwrap()
@@ -718,10 +706,7 @@ fn Session::receive_namespace_subscription_response(
         (Pending, RequestOk(_)) => {
           request.state = Accepted
           self.emit_notice(
-            LocalNamespaceSubscriptionEstablished(
-              RequestId(request_id),
-              StreamId(stream),
-            ),
+            LocalNamespaceSubscriptionEstablished(request_id, stream),
           )
           []
         }
@@ -729,11 +714,7 @@ fn Session::receive_namespace_subscription_response(
           request.state = Terminal
           request.lifetime = request.lifetime.with_local_send_closed()
           self.emit_notice(
-            LocalNamespaceSubscriptionRejected(
-              RequestId(request_id),
-              StreamId(stream),
-              error,
-            ),
+            LocalNamespaceSubscriptionRejected(request_id, stream, error),
           )
           [SendFin(stream, b"")]
         }
@@ -743,15 +724,13 @@ fn Session::receive_namespace_subscription_response(
           request.prefix = pending.prefix
           self.emit_notice(
             LocalNamespaceSubscriptionUpdateAccepted(
-              RequestId(request_id),
-              RequestId(pending.request_id),
+              request_id,
+              pending.request_id,
               response,
             ),
           )
           for ns in request.active_namespaces {
-            self.emit_notice(
-              LocalNamespaceNoLongerAvailable(RequestId(request_id), ns),
-            )
+            self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
           }
           request.active_namespaces = []
           []
@@ -762,8 +741,8 @@ fn Session::receive_namespace_subscription_response(
           let actions = self.end_namespace_subscription(stream, Cancel(1UL))
           self.emit_notice(
             LocalNamespaceSubscriptionUpdateRejected(
-              RequestId(request_id),
-              RequestId(pending.request_id),
+              request_id,
+              pending.request_id,
               error,
             ),
           )
@@ -781,9 +760,7 @@ fn Session::receive_namespace_subscription_response(
             []
           } else {
             request.active_namespaces.push(ns)
-            self.emit_notice(
-              LocalNamespaceDiscovered(RequestId(request_id), ns),
-            )
+            self.emit_notice(LocalNamespaceDiscovered(request_id, ns))
             []
           }
         }
@@ -797,9 +774,7 @@ fn Session::receive_namespace_subscription_response(
             return Err(UnexpectedMessage)
           }
           ignore(request.active_namespaces.remove(index))
-          self.emit_notice(
-            LocalNamespaceNoLongerAvailable(RequestId(request_id), ns),
-          )
+          self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
           []
         }
         (Accepted, GoAway(goaway)) =>
@@ -827,7 +802,7 @@ fn Session::receive_namespace_subscription_response(
 ///|
 fn Session::end_namespace_subscription(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   let request_id = match self.request_stream_routes.get(stream) {
@@ -868,14 +843,10 @@ fn Session::end_namespace_subscription(
   }
   if effects.notify_end || fin_end {
     for ns in request.active_namespaces {
-      self.emit_notice(
-        LocalNamespaceNoLongerAvailable(RequestId(request_id), ns),
-      )
+      self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
     }
     request.active_namespaces = []
-    self.emit_notice(
-      LocalNamespaceSubscriptionEnded(RequestId(request_id), StreamId(stream)),
-    )
+    self.emit_notice(LocalNamespaceSubscriptionEnded(request_id, stream))
   }
   actions
 }
@@ -885,7 +856,7 @@ fn Session::end_namespace_subscription(
 /// uses FIN as cancellation, unlike SUBSCRIBE_TRACKS where FIN only ends updates.
 fn Session::cancel_namespace_subscription(
   self : Session,
-  request_id : UInt64,
+  request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
   let request = self.namespace_subscriptions.get(request_id).unwrap()
   if request.lifetime.cancelled {
@@ -901,14 +872,10 @@ fn Session::cancel_namespace_subscription(
       actions.push(SendFin(stream, b""))
       actions.push(StopReceiving(stream, 1UL))
       for ns in request.active_namespaces {
-        self.emit_notice(
-          LocalNamespaceNoLongerAvailable(RequestId(request_id), ns),
-        )
+        self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
       }
       request.active_namespaces = []
-      self.emit_notice(
-        LocalNamespaceSubscriptionEnded(RequestId(request_id), StreamId(stream)),
-      )
+      self.emit_notice(LocalNamespaceSubscriptionEnded(request_id, stream))
     }
     None => ()
   }
@@ -918,7 +885,7 @@ fn Session::cancel_namespace_subscription(
 ///|
 fn Session::end_inbound_namespace_subscription(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   guard self.request_stream_routes.get(stream)
@@ -960,7 +927,7 @@ fn Session::end_inbound_namespace_subscription(
     for ns in inbound.active_namespaces {
       self.emit_notice(
         PeerNamespaceNoLongerAvailable(
-          InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+          InboundRequest::new(inbound.request_id, stream),
           ns,
         ),
       )
@@ -968,7 +935,7 @@ fn Session::end_inbound_namespace_subscription(
     inbound.active_namespaces = []
     self.emit_notice(
       PeerNamespaceSubscriptionEnded(
-        InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+        InboundRequest::new(inbound.request_id, stream),
       ),
     )
   }
@@ -978,8 +945,8 @@ fn Session::end_inbound_namespace_subscription(
 ///|
 fn Session::finish_local_namespace_subscription_stream(
   self : Session,
-  stream : Int64,
-  request_id : UInt64,
+  stream : StreamId,
+  request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
   let request = self.namespace_subscriptions.get(request_id).unwrap()
   if request.state.is_terminal() {

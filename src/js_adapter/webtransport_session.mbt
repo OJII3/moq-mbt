@@ -20,7 +20,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn open_stream(
   ignore(
     opening.then(fn(result) {
       match result {
-        Ok(stream) => on_done(Opened(stream))
+        Ok(stream) => on_done(Opened(StreamId(stream)))
         Err(_) => on_done(OpenFailed(Unavailable))
       }
       @js.Promise::resolve(())
@@ -37,7 +37,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn send(
   fin,
   on_done,
 ) {
-  let writing = self.connection.write_stream(stream, bytes, fin~)
+  let writing = self.connection.write_stream(stream.to_int64(), bytes, fin~)
   ignore(
     writing.then(fn(result) {
       match result {
@@ -86,7 +86,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn abort_send(
 ) -> Unit {
   ignore(
     self.connection
-    .abort_stream_write(stream, code.reinterpret_as_int64())
+    .abort_stream_write(stream.to_int64(), code.reinterpret_as_int64())
     .then(fn(_) { @js.Promise::resolve(()) }),
   )
 }
@@ -99,7 +99,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn stop_receiving(
 ) -> Unit {
   ignore(
     self.connection
-    .cancel_stream_read(stream, code.reinterpret_as_int64())
+    .cancel_stream_read(stream.to_int64(), code.reinterpret_as_int64())
     .then(fn(_) { @js.Promise::resolve(()) }),
   )
 }
@@ -403,36 +403,37 @@ fn WebTransportSessionDriver::read_stream_events(
         StreamStarted(stream, direction) =>
           self.receive_event(
             InboundStreamStarted(
-              stream,
+              StreamId(stream),
               match direction {
                 Unidirectional => Unidirectional
                 Bidirectional => Bidirectional
               },
             ),
           )
-        Data(stream, bytes) => self.receive_event(StreamData(stream, bytes))
+        Data(stream, bytes) =>
+          self.receive_event(StreamData(StreamId(stream), bytes))
         StreamFinished(stream) =>
-          self.receive_event(InboundStreamFinished(stream))
+          self.receive_event(InboundStreamFinished(StreamId(stream)))
         StreamDataCommitted(stream) => {
-          self.driver.receive(StreamDataCommitted(stream))
+          self.driver.receive(StreamDataCommitted(StreamId(stream)))
           self.flush()
         }
         StreamReset(stream, failure) => {
           let code = failure.stream_error_code
             .map(fn(c) { c.reinterpret_as_uint64() })
             .unwrap_or(0UL)
-          self.receive_event(StreamReset(stream, code))
+          self.receive_event(StreamReset(StreamId(stream), code))
         }
         SendStopped(stream, failure) => {
           let code = failure.stream_error_code
             .map(fn(c) { c.reinterpret_as_uint64() })
             .unwrap_or(0UL)
-          self.receive_event(SendStopped(stream, code))
+          self.receive_event(SendStopped(StreamId(stream), code))
         }
         StreamOverflow(stream, reason) =>
           self.receive_event(
             StreamDropped(
-              stream,
+              StreamId(stream),
               match reason {
                 EventQueueCount => EventQueueCount
                 EventQueueBytes => EventQueueBytes

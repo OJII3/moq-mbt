@@ -963,7 +963,7 @@ fn InteropFixtureSender::observe_publisher_notices(
         self.done_observed = true
       }
       PeerSubscriptionEnded(_, _) => self.stopped = true
-      DatagramLocalWriteFailed(_, failure) =>
+      DatagramLocalWriteFailed(DatagramToken(_), failure) =>
         fail("Object Datagram send failed: \{failure.to_repr()}")
       SessionEnded(end) =>
         if !self.stopped && !self.done_sent {

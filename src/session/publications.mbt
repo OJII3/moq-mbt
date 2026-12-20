@@ -6,8 +6,8 @@ pub fn Session::accept_publication(
   request : InboundRequest,
   response~ : @protocol.RequestOkMessage = { parameters: [], properties: b"", },
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = request.stream.to_int64()
-  let request_id = request.request_id.to_uint64()
+  let stream = request.stream
+  let request_id = request.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -44,8 +44,8 @@ pub fn Session::reject_publication(
   request : InboundRequest,
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = request.stream.to_int64()
-  let request_id = request.request_id.to_uint64()
+  let stream = request.stream
+  let request_id = request.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -79,16 +79,17 @@ pub fn Session::reject_publication(
 ///|
 fn Session::receive_peer_publication(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   message : @protocol.PublishMessage,
 ) -> Result[Array[SessionAction], SessionError] {
   if (message.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
-  if self.peer_request_ids.get(message.request_id) is Some(_) {
+  let request_id = RequestId(message.request_id)
+  if self.peer_request_ids.get(request_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
-  self.peer_request_ids[message.request_id] = stream
+  self.peer_request_ids[request_id] = stream
   if self.control_goaway_sent {
     let error = match
       @protocol.encode_request_error({
@@ -102,20 +103,21 @@ fn Session::receive_peer_publication(
     }
     return Ok([SendFin(stream, error)])
   }
-  if self.aliases.get(message.track_alias) is Some(_) {
+  let track_alias = TrackAlias(message.track_alias)
+  if self.aliases.get(track_alias) is Some(_) {
     return Err(AliasInUse)
   }
   let dynamic_groups = match track_supports_dynamic_groups(message.properties) {
     Some(value) => value
     None => return Err(UnexpectedMessage)
   }
-  self.aliases[message.track_alias] = message.request_id
-  self.requests[message.request_id] = {
+  self.aliases[track_alias] = request_id
+  self.requests[request_id] = {
     kind: Subscribing,
     properties: message.properties,
     track: message.track,
     locally_initiated: false,
-    track_alias: Some(message.track_alias),
+    track_alias: Some(track_alias),
     stream: Some(stream),
     response_buffer: b"",
     state: Pending,
@@ -140,10 +142,10 @@ fn Session::receive_peer_publication(
     update_failed: false,
     namespace_publisher: false,
   }
-  self.set_request_stream_owner(stream, PublicationResponse(message.request_id))
+  self.set_request_stream_owner(stream, PublicationResponse(request_id))
   self.emit_notice(
     PeerPublicationRequested(
-      InboundRequest::new(RequestId(message.request_id), StreamId(stream)),
+      InboundRequest::new(request_id, stream),
       message.track,
       message.parameters,
       message.properties,
@@ -155,8 +157,8 @@ fn Session::receive_peer_publication(
 ///|
 fn Session::receive_publication_message(
   self : Session,
-  request_id : UInt64,
-  stream : Int64,
+  request_id : RequestId,
+  stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
   let request = self.requests.get(request_id).unwrap()
@@ -188,9 +190,7 @@ fn Session::receive_publication_message(
             request.parameters,
             notify.parameters,
           )
-          self.emit_notice(
-            PublishStateNotifyReceived(RequestId(request_id), notify),
-          )
+          self.emit_notice(PublishStateNotifyReceived(request_id, notify))
           []
         }
         PublishDone(done) if request.is_accepted() =>
@@ -238,8 +238,8 @@ fn Session::receive_publication_message(
           request.pending_local_update = None
           self.emit_notice(
             LocalSubscriptionUpdateAccepted(
-              RequestId(request_id),
-              RequestId(pending.request_id),
+              request_id,
+              pending.request_id,
               response,
             ),
           )
@@ -250,8 +250,8 @@ fn Session::receive_publication_message(
           request.update_failed = true
           self.emit_notice(
             LocalSubscriptionUpdateRejected(
-              RequestId(request_id),
-              RequestId(pending.request_id),
+              request_id,
+              pending.request_id,
               error,
             ),
           )

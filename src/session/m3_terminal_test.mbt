@@ -6,21 +6,26 @@ test "SUBSCRIBE PUBLISH_DONE closes its request direction once while objects dra
     stream_count: 1UL,
     reason: b"",
   }).unwrap()
-  assert_eq(subscriber.receive(StreamData(30, done)), Ok([SendFin(30, b"")]))
-  assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
   assert_eq(
-    subscriber.receive(InboundStreamStarted(40, Unidirectional)),
+    subscriber.receive(StreamData(StreamId(30), done)),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(StreamId(40), Unidirectional)),
     Ok([]),
   )
   let header = subscriber_header(0UL, true)
   assert_eq(
-    subscriber.receive(StreamData(40, @protocol.encode_subgroup_header(header))),
+    subscriber.receive(
+      StreamData(StreamId(40), @protocol.encode_subgroup_header(header)),
+    ),
     Ok([]),
   )
   assert_eq(
     subscriber.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_subgroup_frame(
           header,
           None,
@@ -39,7 +44,7 @@ test "SUBSCRIBE PUBLISH_DONE closes its request direction once while objects dra
     ),
   ])
 
-  assert_eq(subscriber.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(subscriber.take_notices(), [
     GroupFinished(0UL, 0UL),
     PublishDone(0UL, { code: 0UL, stream_count: 1UL, reason: b"", }),
@@ -56,29 +61,32 @@ test "PUBLISH_DONE received before malformed Object FIN reports once after strea
   }
   assert_eq(
     subscriber.receive(
-      StreamData(30, @protocol.encode_publish_done(done).unwrap()),
+      StreamData(StreamId(30), @protocol.encode_publish_done(done).unwrap()),
     ),
-    Ok([SendFin(30, b"")]),
+    Ok([SendFin(StreamId(30), b"")]),
   )
-  assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
   assert_eq(
-    subscriber.receive(InboundStreamStarted(40, Unidirectional)),
+    subscriber.receive(InboundStreamStarted(StreamId(40), Unidirectional)),
     Ok([]),
   )
   let header = subscriber_header(1UL, false)
   assert_eq(
     subscriber.receive(
-      StreamData(40, @protocol.encode_subgroup_header(header) + b"\x00\x02x"),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subgroup_header(header) + b"\x00\x02x",
+      ),
     ),
     Ok([]),
   )
   assert_eq(
-    subscriber.receive(InboundStreamFinished(40)),
-    Ok([StopReceiving(40, 3UL)]),
+    subscriber.receive(InboundStreamFinished(StreamId(40))),
+    Ok([StopReceiving(StreamId(40), 3UL)]),
   )
   assert_eq(subscriber.take_notices(), [PublishDone(0UL, done)])
 
-  assert_eq(subscriber.receive(StreamReset(40, 1UL)), Ok([]))
+  assert_eq(subscriber.receive(StreamReset(StreamId(40), 1UL)), Ok([]))
 }
 
 ///|
@@ -92,13 +100,13 @@ test "initial REQUEST_ERROR closes the request direction once" {
   }
   assert_eq(
     subscriber.receive(
-      StreamData(30, @protocol.encode_request_error(error).unwrap()),
+      StreamData(StreamId(30), @protocol.encode_request_error(error).unwrap()),
     ),
-    Ok([SendFin(30, b"")]),
+    Ok([SendFin(StreamId(30), b"")]),
   )
   assert_eq(subscriber.take_notices(), [LocalSubscribeRejected(0UL, error)])
 
-  assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
   assert_eq(subscriber.cancel_request(0UL), Ok([]))
 }
 
@@ -120,10 +128,10 @@ test "NEW_GROUP_REQUEST requires DYNAMIC_GROUPS in SUBSCRIBE_OK properties" {
       parameters: [],
       properties,
     }).unwrap()
-    ignore(subscriber.receive(StreamData(30, response)).unwrap())
+    ignore(subscriber.receive(StreamData(StreamId(30), response)).unwrap())
     ignore(subscriber.take_notices())
     match subscriber.update_subscription(0UL, new_group) {
-      Ok((_, [SendChunk(30, _)])) if supported => ()
+      Ok((_, [SendChunk(StreamId(30), _)])) if supported => ()
       Err(Encoding(InvalidParameterValue(0x32UL))) if !supported => ()
       _ => fail("NEW_GROUP_REQUEST did not follow DYNAMIC_GROUPS support")
     }
@@ -137,7 +145,7 @@ test "NEW_GROUP_REQUEST requires DYNAMIC_GROUPS in SUBSCRIBE_OK properties" {
       properties,
     }).unwrap()
     assert_eq(
-      subscriber.receive(StreamData(30, response)),
+      subscriber.receive(StreamData(StreamId(30), response)),
       Ok([CloseConnection(3UL, b"")]),
     )
     assert_eq(subscriber.take_notices(), [SessionEnded(Local(3UL, b""))])
@@ -147,14 +155,17 @@ test "NEW_GROUP_REQUEST requires DYNAMIC_GROUPS in SUBSCRIBE_OK properties" {
 ///|
 test "SUBSCRIBE update FIN still accepts SUBSCRIBE_OK, late Objects, and PUBLISH_DONE" {
   let subscriber = subscriber_pending()
-  assert_eq(subscriber.finish_subscription_updates(0UL), Ok([SendFin(30, b"")]))
+  assert_eq(
+    subscriber.finish_subscription_updates(0UL),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
   assert_eq(subscriber.finish_subscription_updates(0UL), Ok([]))
   let subscribe_ok = @protocol.encode_subscribe_ok({
     track_alias: 1UL,
     parameters: [],
     properties: b"",
   }).unwrap()
-  assert_eq(subscriber.receive(StreamData(30, subscribe_ok)), Ok([]))
+  assert_eq(subscriber.receive(StreamData(StreamId(30), subscribe_ok)), Ok([]))
   assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0UL, 1UL)])
 
   assert_eq(
@@ -168,25 +179,27 @@ test "SUBSCRIBE update FIN still accepts SUBSCRIBE_OK, late Objects, and PUBLISH
   }
   assert_eq(
     subscriber.receive(
-      StreamData(30, @protocol.encode_publish_done(done).unwrap()),
+      StreamData(StreamId(30), @protocol.encode_publish_done(done).unwrap()),
     ),
     Ok([]),
   )
-  assert_eq(subscriber.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
   let header = subscriber_header(0UL, true)
   assert_eq(
-    subscriber.receive(InboundStreamStarted(40, Unidirectional)),
+    subscriber.receive(InboundStreamStarted(StreamId(40), Unidirectional)),
     Ok([]),
   )
   assert_eq(
-    subscriber.receive(StreamData(40, @protocol.encode_subgroup_header(header))),
+    subscriber.receive(
+      StreamData(StreamId(40), @protocol.encode_subgroup_header(header)),
+    ),
     Ok([]),
   )
   let frame = subscriber_frame(0UL, b"late")
   assert_eq(
     subscriber.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_subgroup_frame(header, None, frame).unwrap(),
       ),
     ),
@@ -201,7 +214,7 @@ test "SUBSCRIBE update FIN still accepts SUBSCRIBE_OK, late Objects, and PUBLISH
     ),
   ])
 
-  assert_eq(subscriber.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(subscriber.take_notices(), [
     GroupFinished(0UL, 0UL),
     PublishDone(0UL, done),

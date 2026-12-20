@@ -18,7 +18,7 @@ fn has_close_connection(actions : Array[@session.SessionAction]) -> Bool {
 fn has_rejection_send(actions : Array[@session.SessionAction]) -> Bool {
   for action in actions {
     match action {
-      SendFin(42, _) => return true
+      SendFin(StreamId(42), _) => return true
       _ => ()
     }
   }
@@ -32,7 +32,7 @@ fn has_fin_send(
 ) -> Bool {
   for action in actions {
     match action {
-      SendFin(actual, _) if actual == stream => return true
+      SendFin(StreamId(actual), _) if actual == stream => return true
       _ => ()
     }
   }
@@ -63,10 +63,10 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
   assert_eq(request_id, RequestId(0UL))
   assert_eq(opened, [OpenStream(Bidirectional, Request(request_id))])
   assert_eq(
-    client.receive(StreamOpened(Request(request_id), 30)),
+    client.receive(StreamOpened(Request(request_id), StreamId(30))),
     Ok([
       SendChunk(
-        30,
+        StreamId(30),
         @protocol.encode_subscribe_namespace({
           request_id: request_id.to_uint64(),
           track_namespace: prefix,
@@ -79,7 +79,7 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
-  assert_eq(client.receive(StreamData(30, ok)), Ok([]))
+  assert_eq(client.receive(StreamData(StreamId(30), ok)), Ok([]))
   assert_eq(client.take_notices(), [
     LocalNamespaceSubscriptionEstablished(request_id, 30),
   ])
@@ -87,7 +87,7 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
   assert_eq(
     client.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_namespace({
           track_namespace: test_namespace([b"room"]),
         }).unwrap(),
@@ -100,7 +100,7 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
   assert_eq(
     client.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_namespace({
           track_namespace: test_namespace([b"room"]),
         }).unwrap(),
@@ -111,7 +111,7 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
   assert_eq(
     client.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_namespace({ track_namespace: test_namespace([]), }).unwrap(),
       ),
     ),
@@ -124,7 +124,7 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
   assert_eq(
     client.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_namespace_done({ track_namespace: test_namespace([]), }).unwrap(),
       ),
     ),
@@ -137,7 +137,7 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
   assert_eq(
     client.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_namespace_done({
           track_namespace: test_namespace([b"room"]),
         }).unwrap(),
@@ -156,18 +156,18 @@ test "namespace subscription rejects DONE before NAMESPACE and closes on FIN wit
   let prefix = test_namespace([b"a"])
   let full = test_namespace([b"a", b"b"])
   let (request_id, _) = client.subscribe_namespace(prefix).unwrap()
-  ignore(client.receive(StreamOpened(Request(request_id), 30)))
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(30))))
   ignore(client.take_notices())
   let ok = @protocol.encode_request_ok_for(
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
-  ignore(client.receive(StreamData(30, ok)))
+  ignore(client.receive(StreamData(StreamId(30), ok)))
   ignore(client.take_notices())
   let done_first = client
     .receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_namespace_done({
           track_namespace: test_namespace([b"b"]),
         }).unwrap(),
@@ -178,32 +178,35 @@ test "namespace subscription rejects DONE before NAMESPACE and closes on FIN wit
 
   let second = client_session_ready()
   let (second_id, _) = second.subscribe_namespace(prefix).unwrap()
-  ignore(second.receive(StreamOpened(Request(second_id), 31)))
+  ignore(second.receive(StreamOpened(Request(second_id), StreamId(31))))
   ignore(second.take_notices())
-  ignore(second.receive(StreamData(31, ok)))
+  ignore(second.receive(StreamData(StreamId(31), ok)))
   ignore(second.take_notices())
   ignore(
     second.receive(
       StreamData(
-        31,
+        StreamId(31),
         @protocol.encode_namespace({ track_namespace: test_namespace([b"b"]), }).unwrap(),
       ),
     ),
   )
   ignore(second.take_notices())
-  assert_eq(second.receive(InboundStreamFinished(31)), Ok([SendFin(31, b"")]))
+  assert_eq(
+    second.receive(InboundStreamFinished(StreamId(31))),
+    Ok([SendFin(StreamId(31), b"")]),
+  )
   assert_eq(second.take_notices(), [
     LocalNamespaceNoLongerAvailable(second_id, full),
     LocalNamespaceSubscriptionEnded(second_id, 31),
   ])
 
   let peer_cancel = client_session_ready()
-  ignore(peer_cancel.receive(InboundStreamStarted(33, Bidirectional)))
+  ignore(peer_cancel.receive(InboundStreamStarted(StreamId(33), Bidirectional)))
   ignore(peer_cancel.take_notices())
   ignore(
     peer_cancel.receive(
       StreamData(
-        33,
+        StreamId(33),
         @protocol.encode_subscribe_namespace({
           request_id: 1UL,
           track_namespace: prefix,
@@ -220,8 +223,8 @@ test "namespace subscription rejects DONE before NAMESPACE and closes on FIN wit
   )
   ignore(peer_cancel.take_notices())
   assert_eq(
-    peer_cancel.receive(InboundStreamFinished(33)),
-    Ok([SendFin(33, b"")]),
+    peer_cancel.receive(InboundStreamFinished(StreamId(33))),
+    Ok([SendFin(StreamId(33), b"")]),
   )
   assert_eq(peer_cancel.take_notices(), [
     PeerNamespaceSubscriptionEnded(@session.InboundRequest::new(1UL, 33)),
@@ -229,14 +232,14 @@ test "namespace subscription rejects DONE before NAMESPACE and closes on FIN wit
 
   let canceled = client_session_ready()
   let (cancel_id, _) = canceled.subscribe_namespace(prefix).unwrap()
-  ignore(canceled.receive(StreamOpened(Request(cancel_id), 32)))
+  ignore(canceled.receive(StreamOpened(Request(cancel_id), StreamId(32))))
   ignore(canceled.take_notices())
-  ignore(canceled.receive(StreamData(32, ok)))
+  ignore(canceled.receive(StreamData(StreamId(32), ok)))
   ignore(canceled.take_notices())
   ignore(
     canceled.receive(
       StreamData(
-        32,
+        StreamId(32),
         @protocol.encode_namespace({ track_namespace: test_namespace([b"b"]), }).unwrap(),
       ),
     ),
@@ -244,7 +247,7 @@ test "namespace subscription rejects DONE before NAMESPACE and closes on FIN wit
   ignore(canceled.take_notices())
   assert_eq(
     canceled.cancel_request(cancel_id),
-    Ok([SendFin(32, b""), StopReceiving(32, 1UL)]),
+    Ok([SendFin(StreamId(32), b""), StopReceiving(StreamId(32), 1UL)]),
   )
   assert_eq(canceled.take_notices(), [
     LocalNamespaceNoLongerAvailable(cancel_id, full),
@@ -259,7 +262,7 @@ test "peer namespace subscriptions enumerate app names and reject tuple prefix o
   let publisher = client_session_ready()
   let prefix = test_namespace([b"root"])
   let child = test_namespace([b"root", b"child"])
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(publisher.take_notices())
   let request = @protocol.NamespaceRequestMessage::{
     request_id: 1UL,
@@ -268,7 +271,10 @@ test "peer namespace subscriptions enumerate app names and reject tuple prefix o
   }
   assert_eq(
     publisher.receive(
-      StreamData(40, @protocol.encode_subscribe_namespace(request).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subscribe_namespace(request).unwrap(),
+      ),
     ),
     Ok([]),
   )
@@ -286,14 +292,14 @@ test "peer namespace subscriptions enumerate app names and reject tuple prefix o
     .unwrap()
   assert_eq(actions, [
     SendChunk(
-      40,
+      StreamId(40),
       @protocol.encode_request_ok_for(
         { parameters: [], properties: b"", },
         Namespace,
       ).unwrap(),
     ),
     SendChunk(
-      40,
+      StreamId(40),
       @protocol.encode_namespace({
         track_namespace: test_namespace([b"child"]),
       }).unwrap(),
@@ -304,7 +310,7 @@ test "peer namespace subscriptions enumerate app names and reject tuple prefix o
     PeerNamespaceDiscovered(@session.InboundRequest::new(1UL, 40), child),
   ])
 
-  ignore(publisher.receive(InboundStreamStarted(42, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(42), Bidirectional)))
   ignore(publisher.take_notices())
   let overlapping = @protocol.NamespaceRequestMessage::{
     request_id: 3UL,
@@ -313,7 +319,10 @@ test "peer namespace subscriptions enumerate app names and reject tuple prefix o
   }
   let reject = publisher
     .receive(
-      StreamData(42, @protocol.encode_subscribe_namespace(overlapping).unwrap()),
+      StreamData(
+        StreamId(42),
+        @protocol.encode_subscribe_namespace(overlapping).unwrap(),
+      ),
     )
     .unwrap()
   assert_true(has_rejection_send(reject))
@@ -328,13 +337,13 @@ test "namespace prefix update switches suffix interpretation at REQUEST_OK in on
   let old_name = test_namespace([b"old", b"before"])
   let new_name = test_namespace([b"new", b"after"])
   let (request_id, _) = client.subscribe_namespace(old_prefix).unwrap()
-  ignore(client.receive(StreamOpened(Request(request_id), 70)))
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(70))))
   ignore(client.take_notices())
   let established = @protocol.encode_request_ok_for(
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
-  ignore(client.receive(StreamData(70, established)))
+  ignore(client.receive(StreamData(StreamId(70), established)))
   ignore(client.take_notices())
   let (update_id, update_actions) = client
     .update_namespace_subscription(request_id, new_prefix)
@@ -352,7 +361,9 @@ test "namespace prefix update switches suffix interpretation at REQUEST_OK in on
     track_namespace: test_namespace([b"after"]),
   }).unwrap()
   assert_eq(
-    client.receive(StreamData(70, old_namespace + update_ok + new_namespace)),
+    client.receive(
+      StreamData(StreamId(70), old_namespace + update_ok + new_namespace),
+    ),
     Ok([]),
   )
   assert_eq(client.take_notices(), [
@@ -372,12 +383,12 @@ test "namespace prefix update response split across chunks uses new prefix after
   let old_prefix = test_namespace([b"before"])
   let new_prefix = test_namespace([b"after"])
   let (request_id, _) = client.subscribe_namespace(old_prefix).unwrap()
-  ignore(client.receive(StreamOpened(Request(request_id), 71)))
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(71))))
   ignore(client.take_notices())
   ignore(
     client.receive(
       StreamData(
-        71,
+        StreamId(71),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           Namespace,
@@ -396,13 +407,13 @@ test "namespace prefix update response split across chunks uses new prefix after
   assert_true(update_ok.length() > 1)
   let split = update_ok.length() / 2
   assert_eq(
-    client.receive(StreamData(71, update_ok[:split].to_owned())),
+    client.receive(StreamData(StreamId(71), update_ok[:split].to_owned())),
     Ok([]),
   )
   assert_eq(
     client.receive(
       StreamData(
-        71,
+        StreamId(71),
         update_ok[split:].to_owned() +
         @protocol.encode_namespace({
           track_namespace: test_namespace([b"child"]),
@@ -428,12 +439,12 @@ test "peer namespace prefix update is accepted and re-enumerates under new prefi
   let current = test_namespace([b"new", b"room"])
   ignore(publisher.publish_application_namespace(current).unwrap())
   ignore(publisher.take_notices())
-  ignore(publisher.receive(InboundStreamStarted(72, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(72), Bidirectional)))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
-        72,
+        StreamId(72),
         @protocol.encode_subscribe_namespace({
           request_id: 1UL,
           track_namespace: old_prefix,
@@ -454,7 +465,7 @@ test "peer namespace prefix update is accepted and re-enumerates under new prefi
     request_id: update_id,
     parameters: [{ kind: 0x34UL, value: NamespacePrefix(new_prefix), }],
   }).unwrap()
-  assert_eq(publisher.receive(StreamData(72, update)), Ok([]))
+  assert_eq(publisher.receive(StreamData(StreamId(72), update)), Ok([]))
   assert_eq(publisher.take_notices(), [
     PeerNamespaceSubscriptionUpdateRequested(
       @session.InboundRequestUpdate::new(1UL, update_id, 72),
@@ -469,14 +480,14 @@ test "peer namespace prefix update is accepted and re-enumerates under new prefi
     ),
     Ok([
       SendChunk(
-        72,
+        StreamId(72),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           RequestUpdate,
         ).unwrap(),
       ),
       SendChunk(
-        72,
+        StreamId(72),
         @protocol.encode_namespace({
           track_namespace: test_namespace([b"room"]),
         }).unwrap(),
@@ -501,17 +512,17 @@ test "namespace prefix updates reject overlap and rejection leaves other subscri
   let (second_id, _) = client
     .subscribe_namespace(test_namespace([b"root", b"child"]))
     .unwrap()
-  ignore(client.receive(StreamOpened(Request(first_id), 73)))
+  ignore(client.receive(StreamOpened(Request(first_id), StreamId(73))))
   ignore(client.take_notices())
-  ignore(client.receive(StreamOpened(Request(second_id), 74)))
+  ignore(client.receive(StreamOpened(Request(second_id), StreamId(74))))
   ignore(client.take_notices())
   let established = @protocol.encode_request_ok_for(
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
-  ignore(client.receive(StreamData(73, established)))
+  ignore(client.receive(StreamData(StreamId(73), established)))
   ignore(client.take_notices())
-  ignore(client.receive(StreamData(74, established)))
+  ignore(client.receive(StreamData(StreamId(74), established)))
   ignore(client.take_notices())
   assert_eq(
     client.update_namespace_subscription(first_id, test_namespace([b"root"])),
@@ -528,14 +539,14 @@ test "namespace prefix updates reject overlap and rejection leaves other subscri
   let publisher = client_session_ready()
   let old_prefix = test_namespace([b"old"])
   let active_name = test_namespace([b"old", b"room"])
-  ignore(publisher.receive(InboundStreamStarted(75, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(75), Bidirectional)))
   ignore(publisher.take_notices())
-  ignore(publisher.receive(InboundStreamStarted(76, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(76), Bidirectional)))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
-        75,
+        StreamId(75),
         @protocol.encode_subscribe_namespace({
           request_id: 1UL,
           track_namespace: old_prefix,
@@ -548,7 +559,7 @@ test "namespace prefix updates reject overlap and rejection leaves other subscri
   ignore(
     publisher.receive(
       StreamData(
-        76,
+        StreamId(76),
         @protocol.encode_subscribe_namespace({
           request_id: 3UL,
           track_namespace: test_namespace([b"independent"]),
@@ -576,7 +587,7 @@ test "namespace prefix updates reject overlap and rejection leaves other subscri
   ignore(
     publisher.receive(
       StreamData(
-        75,
+        StreamId(75),
         @protocol.encode_request_update({
           request_id: update_id,
           parameters: [
@@ -601,10 +612,10 @@ test "namespace prefix updates reject overlap and rejection leaves other subscri
     .unwrap()
   assert_true(
     rejected.contains(
-      SendFin(75, @protocol.encode_request_error(error).unwrap()),
+      SendFin(StreamId(75), @protocol.encode_request_error(error).unwrap()),
     ),
   )
-  assert_true(rejected.contains(StopReceiving(75, 1UL)))
+  assert_true(rejected.contains(StopReceiving(StreamId(75), 1UL)))
   let notices = publisher.take_notices()
   assert_true(
     notices.contains(
@@ -633,7 +644,7 @@ test "namespace prefix updates reject overlap and rejection leaves other subscri
     .unwrap()
     .contains(
       SendChunk(
-        76,
+        StreamId(76),
         @protocol.encode_namespace({
           track_namespace: test_namespace([b"next"]),
         }).unwrap(),
@@ -652,14 +663,14 @@ test "canceling namespace discovery leaves an independent track subscription act
     name: b"live",
   }
   let (track_id, _) = client.subscribe_track(track).unwrap()
-  ignore(client.receive(StreamOpened(Request(namespace_id), 30)))
+  ignore(client.receive(StreamOpened(Request(namespace_id), StreamId(30))))
   ignore(client.take_notices())
-  ignore(client.receive(StreamOpened(Request(track_id), 32)))
+  ignore(client.receive(StreamOpened(Request(track_id), StreamId(32))))
   ignore(client.take_notices())
   ignore(
     client.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           Namespace,
@@ -671,7 +682,7 @@ test "canceling namespace discovery leaves an independent track subscription act
   ignore(
     client.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_namespace({ track_namespace: test_namespace([]), }).unwrap(),
       ),
     ),
@@ -680,7 +691,7 @@ test "canceling namespace discovery leaves an independent track subscription act
   ignore(
     client.receive(
       StreamData(
-        32,
+        StreamId(32),
         @protocol.encode_subscribe_ok({
           track_alias: 10UL,
           parameters: [],
@@ -698,16 +709,18 @@ test "canceling namespace discovery leaves an independent track subscription act
   )
   let header = client_subgroup_header(10UL, 0UL)
   let frame = client_object(0UL, b"still-live")
-  ignore(client.receive(InboundStreamStarted(60, Unidirectional)))
+  ignore(client.receive(InboundStreamStarted(StreamId(60), Unidirectional)))
   ignore(client.take_notices())
   ignore(
-    client.receive(StreamData(60, @protocol.encode_subgroup_header(header))),
+    client.receive(
+      StreamData(StreamId(60), @protocol.encode_subgroup_header(header)),
+    ),
   )
   ignore(client.take_notices())
   assert_eq(
     client.receive(
       StreamData(
-        60,
+        StreamId(60),
         @protocol.encode_subgroup_frame(header, None, frame).unwrap(),
       ),
     ),
@@ -724,12 +737,12 @@ test "canceling a namespace subscription during prefix update ignores a late res
   let (request_id, _) = client
     .subscribe_namespace(test_namespace([b"old"]))
     .unwrap()
-  ignore(client.receive(StreamOpened(Request(request_id), 77)))
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(77))))
   ignore(client.take_notices())
   ignore(
     client.receive(
       StreamData(
-        77,
+        StreamId(77),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           Namespace,
@@ -748,7 +761,7 @@ test "canceling a namespace subscription during prefix update ignores a late res
   assert_eq(
     client.receive(
       StreamData(
-        77,
+        StreamId(77),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           RequestUpdate,
@@ -765,12 +778,12 @@ test "rejected namespace prefix update terminates only its request" {
   let old_prefix = test_namespace([b"old"])
   let active_name = test_namespace([b"old", b"room"])
   let (request_id, _) = client.subscribe_namespace(old_prefix).unwrap()
-  ignore(client.receive(StreamOpened(Request(request_id), 78)))
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(78))))
   ignore(client.take_notices())
   ignore(
     client.receive(
       StreamData(
-        78,
+        StreamId(78),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           Namespace,
@@ -782,7 +795,7 @@ test "rejected namespace prefix update terminates only its request" {
   ignore(
     client.receive(
       StreamData(
-        78,
+        StreamId(78),
         @protocol.encode_namespace({
           track_namespace: test_namespace([b"room"]),
         }).unwrap(),
@@ -800,7 +813,9 @@ test "rejected namespace prefix update terminates only its request" {
     redirect: b"",
   }
   let actions = client
-    .receive(StreamData(78, @protocol.encode_request_error(error).unwrap()))
+    .receive(
+      StreamData(StreamId(78), @protocol.encode_request_error(error).unwrap()),
+    )
     .unwrap()
   let notices = client.take_notices()
   assert_true(
@@ -812,8 +827,8 @@ test "rejected namespace prefix update terminates only its request" {
       LocalNamespaceSubscriptionUpdateRejected(request_id, update_id, error),
     ),
   )
-  assert_true(actions.contains(AbortSend(78, 1UL)))
-  assert_true(actions.contains(StopReceiving(78, 1UL)))
+  assert_true(actions.contains(AbortSend(StreamId(78), 1UL)))
+  assert_true(actions.contains(StopReceiving(StreamId(78), 1UL)))
   assert_eq(
     client.update_namespace_subscription(request_id, test_namespace([b"later"])),
     Err(SubscriptionNotAccepted),
@@ -825,12 +840,12 @@ test "namespace prefix matching treats sibling tuple branches as disjoint" {
   let publisher = client_session_ready()
   let left = test_namespace([b"root", b"left"])
   let right = test_namespace([b"root", b"right"])
-  ignore(publisher.receive(InboundStreamStarted(50, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(50), Bidirectional)))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
-        50,
+        StreamId(50),
         @protocol.encode_subscribe_namespace({
           request_id: 1UL,
           track_namespace: left,
@@ -846,12 +861,12 @@ test "namespace prefix matching treats sibling tuple branches as disjoint" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.receive(InboundStreamStarted(52, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(52), Bidirectional)))
   ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
-        52,
+        StreamId(52),
         @protocol.encode_subscribe_namespace({
           request_id: 3UL,
           track_namespace: right,
@@ -868,12 +883,12 @@ test "namespace prefix matching treats sibling tuple branches as disjoint" {
     ),
   ])
 
-  ignore(publisher.receive(InboundStreamStarted(54, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(54), Bidirectional)))
   ignore(publisher.take_notices())
   let same_prefix = publisher
     .receive(
       StreamData(
-        54,
+        StreamId(54),
         @protocol.encode_subscribe_namespace({
           request_id: 5UL,
           track_namespace: left,
@@ -883,12 +898,12 @@ test "namespace prefix matching treats sibling tuple branches as disjoint" {
     )
     .unwrap()
   assert_true(has_fin_send(same_prefix, 54))
-  ignore(publisher.receive(InboundStreamStarted(56, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(56), Bidirectional)))
   ignore(publisher.take_notices())
   let ancestor = publisher
     .receive(
       StreamData(
-        56,
+        StreamId(56),
         @protocol.encode_subscribe_namespace({
           request_id: 7UL,
           track_namespace: test_namespace([b"root"]),
@@ -905,21 +920,21 @@ test "accepted local namespace publications are enumerated and withdrawn to peer
   let publisher = client_session_ready()
   let full = test_namespace([b"catalog", b"series"])
   let (publish_id, _) = publisher.publish_namespace(full, []).unwrap()
-  ignore(publisher.receive(StreamOpened(Request(publish_id), 30)))
+  ignore(publisher.receive(StreamOpened(Request(publish_id), StreamId(30))))
   ignore(publisher.take_notices())
   let ok = @protocol.encode_request_ok_for(
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
-  ignore(publisher.receive(StreamData(30, ok)))
+  ignore(publisher.receive(StreamData(StreamId(30), ok)))
   ignore(publisher.take_notices())
 
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_subscribe_namespace({
           request_id: 1UL,
           track_namespace: test_namespace([b"catalog"]),
@@ -934,9 +949,9 @@ test "accepted local namespace publications are enumerated and withdrawn to peer
     .accept_namespace_subscription(@session.InboundRequest::new(1UL, 40), [])
     .unwrap(),
     [
-      SendChunk(40, ok),
+      SendChunk(StreamId(40), ok),
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_namespace({
           track_namespace: test_namespace([b"series"]),
         }).unwrap(),
@@ -952,13 +967,13 @@ test "accepted local namespace publications are enumerated and withdrawn to peer
     publisher.cancel_request(publish_id),
     Ok([
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_namespace_done({
           track_namespace: test_namespace([b"series"]),
         }).unwrap(),
       ),
-      AbortSend(30, 1UL),
-      StopReceiving(30, 1UL),
+      AbortSend(StreamId(30), 1UL),
+      StopReceiving(StreamId(30), 1UL),
     ]),
   )
   assert_eq(publisher.take_notices(), [
@@ -970,12 +985,12 @@ test "accepted local namespace publications are enumerated and withdrawn to peer
 ///|
 test "empty namespace prefix overlaps every active namespace subscription" {
   let publisher = client_session_ready()
-  ignore(publisher.receive(InboundStreamStarted(60, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(60), Bidirectional)))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
-        60,
+        StreamId(60),
         @protocol.encode_subscribe_namespace({
           request_id: 1UL,
           track_namespace: test_namespace([]),
@@ -991,12 +1006,12 @@ test "empty namespace prefix overlaps every active namespace subscription" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.receive(InboundStreamStarted(62, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(62), Bidirectional)))
   ignore(publisher.take_notices())
   let overlap = publisher
     .receive(
       StreamData(
-        62,
+        StreamId(62),
         @protocol.encode_subscribe_namespace({
           request_id: 3UL,
           track_namespace: test_namespace([b"any"]),

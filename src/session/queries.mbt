@@ -5,7 +5,6 @@ pub fn Session::track_for_request(
   self : Session,
   request_id : RequestId,
 ) -> @protocol.TrackName? {
-  let request_id = request_id.to_uint64()
   match self.requests.get(request_id) {
     Some(request) => Some(request.track)
     None =>
@@ -23,7 +22,6 @@ pub fn Session::subscription_track(
   self : Session,
   subscription_stream : StreamId,
 ) -> @protocol.TrackName? {
-  let subscription_stream = subscription_stream.to_int64()
   match self.request_stream_routes.get(subscription_stream) {
     Some(InboundSubscription(_)) => {
       let publisher_request_id = self.inbound_subscriptions
@@ -34,10 +32,8 @@ pub fn Session::subscription_track(
         None => None
       }
     }
-    Some(TrackResponse(request_id)) =>
-      self.track_for_request(RequestId(request_id))
-    Some(PublicationResponse(request_id)) =>
-      self.track_for_request(RequestId(request_id))
+    Some(TrackResponse(request_id)) => self.track_for_request(request_id)
+    Some(PublicationResponse(request_id)) => self.track_for_request(request_id)
     _ => None
   }
 }
@@ -48,12 +44,8 @@ pub fn Session::track_alias_for_request(
   self : Session,
   request_id : RequestId,
 ) -> TrackAlias? {
-  match self.requests.get(request_id.to_uint64()) {
-    Some(request) =>
-      match request.track_alias {
-        Some(value) => Some(TrackAlias(value))
-        None => None
-      }
+  match self.requests.get(request_id) {
+    Some(request) => request.track_alias
     None => None
   }
 }

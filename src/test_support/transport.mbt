@@ -4,10 +4,10 @@
 #derive(Debug, Eq)
 pub(all) enum TransportCall {
   OpenStream(@session.StreamDirection, @session.StreamPurpose)
-  Send(Int64, Bytes, Bool)
+  Send(@session.StreamId, Bytes, Bool)
   SendDatagram(Bytes)
-  AbortSend(Int64, UInt64)
-  StopReceiving(Int64, UInt64)
+  AbortSend(@session.StreamId, UInt64)
+  StopReceiving(@session.StreamId, UInt64)
   CloseConnection(UInt64, Bytes)
 }
 
@@ -24,7 +24,9 @@ struct ScriptedTransport {
   datagram_script : Array[@driver.TransportAcceptance]
   mut calls : Array[TransportCall]
   open_callbacks : Array[(@driver.TransportOpenOutcome) -> Unit]
-  send_callbacks : Array[(Int64, (@driver.TransportWriteOutcome) -> Unit)]
+  send_callbacks : Array[
+    (@session.StreamId, (@driver.TransportWriteOutcome) -> Unit),
+  ]
   datagram_callbacks : Array[(@driver.TransportWriteOutcome) -> Unit]
 }
 
@@ -100,7 +102,7 @@ pub fn ScriptedTransport::complete_open(
 /// to differ between streams. Returns false if that stream has no pending send.
 pub fn ScriptedTransport::complete_send(
   self : ScriptedTransport,
-  stream : Int64,
+  stream : @session.StreamId,
   outcome : @driver.TransportWriteOutcome,
 ) -> Bool {
   for index = 0; index < self.send_callbacks.length(); index = index + 1 {

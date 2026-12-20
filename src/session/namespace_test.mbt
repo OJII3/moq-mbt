@@ -12,10 +12,10 @@ test "local PUBLISH_NAMESPACE accepts and withdraws independently of tracks" {
   assert_eq(request_id, RequestId(0UL))
   assert_eq(actions, [OpenStream(Bidirectional, Request(0UL))])
   assert_eq(
-    publisher.receive(StreamOpened(Request(request_id), 30)),
+    publisher.receive(StreamOpened(Request(request_id), StreamId(30))),
     Ok([
       SendChunk(
-        30,
+        StreamId(30),
         @protocol.encode_publish_namespace({
           request_id: request_id.to_uint64(),
           track_namespace: namespace_request(),
@@ -28,18 +28,18 @@ test "local PUBLISH_NAMESPACE accepts and withdraws independently of tracks" {
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
-  assert_eq(publisher.receive(StreamData(30, accepted)), Ok([]))
+  assert_eq(publisher.receive(StreamData(StreamId(30), accepted)), Ok([]))
   assert_eq(publisher.take_notices(), [
     LocalNamespacePublicationAccepted(request_id, 30),
   ])
 
   assert_eq(
     publisher.cancel_request(request_id),
-    Ok([AbortSend(30, 1UL), StopReceiving(30, 1UL)]),
+    Ok([AbortSend(StreamId(30), 1UL), StopReceiving(StreamId(30), 1UL)]),
   )
   assert_eq(publisher.take_notices(), [LocalNamespaceWithdrawn(request_id, 30)])
 
-  assert_eq(publisher.receive(StreamData(30, accepted)), Ok([]))
+  assert_eq(publisher.receive(StreamData(StreamId(30), accepted)), Ok([]))
 }
 
 ///|
@@ -50,10 +50,16 @@ test "peer PUBLISH_NAMESPACE requires explicit application acceptance and can be
     track_namespace: namespace_request(),
     parameters: [],
   }
-  assert_eq(subscriber.receive(InboundStreamStarted(40, Bidirectional)), Ok([]))
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(StreamId(40), Bidirectional)),
+    Ok([]),
+  )
   assert_eq(
     subscriber.receive(
-      StreamData(40, @protocol.encode_publish_namespace(request).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_publish_namespace(request).unwrap(),
+      ),
     ),
     Ok([]),
   )
@@ -71,7 +77,7 @@ test "peer PUBLISH_NAMESPACE requires explicit application acceptance and can be
     ),
     Ok([
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           Namespace,
@@ -85,7 +91,7 @@ test "peer PUBLISH_NAMESPACE requires explicit application acceptance and can be
 
   assert_eq(
     subscriber.cancel_request(1UL),
-    Ok([AbortSend(40, 1UL), StopReceiving(40, 1UL)]),
+    Ok([AbortSend(StreamId(40), 1UL), StopReceiving(StreamId(40), 1UL)]),
   )
   assert_eq(subscriber.take_notices(), [
     PeerNamespaceAcceptanceRevoked(@session.InboundRequest::new(1UL, 40)),
@@ -100,11 +106,14 @@ test "peer PUBLISH_NAMESPACE can be rejected with REQUEST_ERROR and FIN" {
     track_namespace: namespace_request(),
     parameters: [],
   }
-  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(subscriber.take_notices())
   ignore(
     subscriber.receive(
-      StreamData(40, @protocol.encode_publish_namespace(request).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_publish_namespace(request).unwrap(),
+      ),
     ),
   )
   ignore(subscriber.take_notices())
@@ -119,7 +128,7 @@ test "peer PUBLISH_NAMESPACE can be rejected with REQUEST_ERROR and FIN" {
       @session.InboundRequest::new(1UL, 40),
       error,
     ),
-    Ok([SendFin(40, @protocol.encode_request_error(error).unwrap())]),
+    Ok([SendFin(StreamId(40), @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(subscriber.take_notices(), [
     PeerNamespacePublicationRejected(
@@ -137,11 +146,14 @@ test "namespace request updates are surfaced before and after acceptance" {
     track_namespace: namespace_request(),
     parameters: [],
   }
-  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(subscriber.take_notices())
   ignore(
     subscriber.receive(
-      StreamData(40, @protocol.encode_publish_namespace(request).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_publish_namespace(request).unwrap(),
+      ),
     ),
   )
   ignore(subscriber.take_notices())
@@ -152,7 +164,10 @@ test "namespace request updates are surfaced before and after acceptance" {
   }
   assert_eq(
     subscriber.receive(
-      StreamData(40, @protocol.encode_request_update(first_update).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_request_update(first_update).unwrap(),
+      ),
     ),
     Ok([]),
   )
@@ -169,7 +184,10 @@ test "namespace request updates are surfaced before and after acceptance" {
   }
   assert_eq(
     subscriber.receive(
-      StreamData(40, @protocol.encode_request_update(queued_update).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_request_update(queued_update).unwrap(),
+      ),
     ),
     Ok([]),
   )
@@ -197,7 +215,7 @@ test "namespace request updates are surfaced before and after acceptance" {
     ),
     Ok([
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_request_ok_for(update_ok, Namespace).unwrap(),
       ),
     ]),
@@ -213,7 +231,7 @@ test "namespace request updates are surfaced before and after acceptance" {
     ),
     Ok([
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_request_ok_for(update_ok, RequestUpdate).unwrap(),
       ),
     ]),
@@ -232,7 +250,7 @@ test "namespace request updates are surfaced before and after acceptance" {
     ),
     Ok([
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_request_ok_for(update_ok, RequestUpdate).unwrap(),
       ),
     ]),
@@ -252,7 +270,10 @@ test "namespace request updates are surfaced before and after acceptance" {
   }
   assert_eq(
     subscriber.receive(
-      StreamData(40, @protocol.encode_request_update(second_update).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_request_update(second_update).unwrap(),
+      ),
     ),
     Ok([]),
   )
@@ -282,8 +303,8 @@ test "namespace request updates are surfaced before and after acceptance" {
       error,
     ),
     Ok([
-      SendFin(40, @protocol.encode_request_error(error).unwrap()),
-      StopReceiving(40, 1UL),
+      SendFin(StreamId(40), @protocol.encode_request_error(error).unwrap()),
+      StopReceiving(StreamId(40), 1UL),
     ]),
   )
   assert_eq(subscriber.take_notices(), [
@@ -303,10 +324,10 @@ test "cancel while opening a namespace request ignores the delayed open without 
     .unwrap()
   assert_eq(publisher.cancel_request(request_id), Ok([]))
   assert_eq(
-    publisher.receive(StreamOpened(Request(request_id), 30)),
-    Ok([AbortSend(30, 1UL), StopReceiving(30, 1UL)]),
+    publisher.receive(StreamOpened(Request(request_id), StreamId(30))),
+    Ok([AbortSend(StreamId(30), 1UL), StopReceiving(StreamId(30), 1UL)]),
   )
-  assert_eq(publisher.receive(StreamData(30, b"late")), Ok([]))
+  assert_eq(publisher.receive(StreamData(StreamId(30), b"late")), Ok([]))
 }
 
 ///|
@@ -315,13 +336,13 @@ test "outgoing namespace update is matched to its REQUEST_OK response" {
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()
-  ignore(publisher.receive(StreamOpened(Request(request_id), 30)))
+  ignore(publisher.receive(StreamOpened(Request(request_id), StreamId(30))))
   ignore(publisher.take_notices())
   let namespace_ok = @protocol.encode_request_ok_for(
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
-  ignore(publisher.receive(StreamData(30, namespace_ok)))
+  ignore(publisher.receive(StreamData(StreamId(30), namespace_ok)))
   ignore(publisher.take_notices())
   let token : Array[@protocol.MessageParameter] = [
     { kind: 0x03UL, value: Data(b"token-b"), },
@@ -332,7 +353,7 @@ test "outgoing namespace update is matched to its REQUEST_OK response" {
   assert_eq(update_id, RequestId(2UL))
   assert_eq(actions, [
     SendChunk(
-      30,
+      StreamId(30),
       @protocol.encode_request_update_for(
         { request_id: update_id.to_uint64(), parameters: token, },
         RequestStreamFor(Namespace),
@@ -343,7 +364,7 @@ test "outgoing namespace update is matched to its REQUEST_OK response" {
     { parameters: [], properties: b"", },
     RequestUpdate,
   ).unwrap()
-  assert_eq(publisher.receive(StreamData(30, update_ok)), Ok([]))
+  assert_eq(publisher.receive(StreamData(StreamId(30), update_ok)), Ok([]))
   assert_eq(publisher.take_notices(), [
     LocalNamespaceUpdateAccepted(request_id, update_id, {
       parameters: [],
@@ -358,7 +379,7 @@ test "invalid first response to PUBLISH_NAMESPACE closes the session" {
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()
-  ignore(publisher.receive(StreamOpened(Request(request_id), 30)))
+  ignore(publisher.receive(StreamOpened(Request(request_id), StreamId(30))))
   ignore(publisher.take_notices())
   let invalid = @protocol.encode_publish_done({
     code: 0UL,
@@ -366,7 +387,7 @@ test "invalid first response to PUBLISH_NAMESPACE closes the session" {
     reason: b"",
   }).unwrap()
   assert_eq(
-    publisher.receive(StreamData(30, invalid)),
+    publisher.receive(StreamData(StreamId(30), invalid)),
     Ok([CloseConnection(3UL, b"")]),
   )
   assert_eq(publisher.take_notices(), [SessionEnded(Local(3UL, b""))])
@@ -380,19 +401,19 @@ test "duplicate initial PUBLISH_NAMESPACE response is a protocol violation" {
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()
-  ignore(publisher.receive(StreamOpened(Request(request_id), 30)))
+  ignore(publisher.receive(StreamOpened(Request(request_id), StreamId(30))))
   ignore(publisher.take_notices())
   let accepted = @protocol.encode_request_ok_for(
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
-  assert_eq(publisher.receive(StreamData(30, accepted)), Ok([]))
+  assert_eq(publisher.receive(StreamData(StreamId(30), accepted)), Ok([]))
   assert_eq(publisher.take_notices(), [
     LocalNamespacePublicationAccepted(request_id, 30),
   ])
 
   assert_eq(
-    publisher.receive(StreamData(30, accepted)),
+    publisher.receive(StreamData(StreamId(30), accepted)),
     Ok([CloseConnection(3UL, b"")]),
   )
   assert_eq(publisher.take_notices(), [SessionEnded(Local(3UL, b""))])
@@ -404,23 +425,26 @@ test "PUBLISH_NAMESPACE reset and cancellation crossed events notify only once" 
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()
-  ignore(publisher.receive(StreamOpened(Request(request_id), 30)))
+  ignore(publisher.receive(StreamOpened(Request(request_id), StreamId(30))))
   ignore(publisher.take_notices())
   let accepted = @protocol.encode_request_ok_for(
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
-  ignore(publisher.receive(StreamData(30, accepted)))
+  ignore(publisher.receive(StreamData(StreamId(30), accepted)))
   ignore(publisher.take_notices())
-  assert_eq(publisher.receive(StreamReset(30, 7UL)), Ok([AbortSend(30, 7UL)]))
+  assert_eq(
+    publisher.receive(StreamReset(StreamId(30), 7UL)),
+    Ok([AbortSend(StreamId(30), 7UL)]),
+  )
   assert_eq(publisher.take_notices(), [
     LocalNamespaceAcceptanceRevoked(request_id, 30),
   ])
 
   assert_eq(publisher.cancel_request(request_id), Ok([]))
-  assert_eq(publisher.receive(SendStopped(30, 7UL)), Ok([]))
-  assert_eq(publisher.receive(StreamReset(30, 7UL)), Ok([]))
-  assert_eq(publisher.receive(StreamData(30, b"late")), Ok([]))
+  assert_eq(publisher.receive(SendStopped(StreamId(30), 7UL)), Ok([]))
+  assert_eq(publisher.receive(StreamReset(StreamId(30), 7UL)), Ok([]))
+  assert_eq(publisher.receive(StreamData(StreamId(30), b"late")), Ok([]))
 }
 
 ///|
@@ -429,10 +453,10 @@ test "FIN before the initial namespace response is a protocol violation" {
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()
-  ignore(publisher.receive(StreamOpened(Request(request_id), 30)))
+  ignore(publisher.receive(StreamOpened(Request(request_id), StreamId(30))))
   ignore(publisher.take_notices())
   assert_eq(
-    publisher.receive(InboundStreamFinished(30)),
+    publisher.receive(InboundStreamFinished(StreamId(30))),
     Ok([CloseConnection(3UL, b"")]),
   )
   assert_eq(publisher.take_notices(), [SessionEnded(Local(3UL, b""))])
@@ -443,24 +467,27 @@ test "withdrawing a namespace leaves established track subscriptions active" {
   let publisher = client_session_ready()
   let track = client_track(b"video")
   let (publish_id, _) = publisher.publish_track(track, 9UL).unwrap()
-  ignore(publisher.receive(StreamOpened(Request(publish_id), 20)))
+  ignore(publisher.receive(StreamOpened(Request(publish_id), StreamId(20))))
   ignore(publisher.take_notices())
   let publish_ok = @protocol.encode_request_ok_for(
     { parameters: [], properties: b"", },
     Publish,
   ).unwrap()
-  ignore(publisher.receive(StreamData(20, publish_ok)))
+  ignore(publisher.receive(StreamData(StreamId(20), publish_ok)))
   ignore(publisher.take_notices())
   let peer_subscribe = @protocol.SubscribeMessage::{
     request_id: 1UL,
     track,
     parameters: [],
   }
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
-      StreamData(40, @protocol.encode_subscribe(peer_subscribe).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subscribe(peer_subscribe).unwrap(),
+      ),
     ),
   )
   ignore(publisher.take_notices())
@@ -470,12 +497,12 @@ test "withdrawing a namespace leaves established track subscriptions active" {
   let (namespace_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()
-  ignore(publisher.receive(StreamOpened(Request(namespace_id), 30)))
+  ignore(publisher.receive(StreamOpened(Request(namespace_id), StreamId(30))))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           Namespace,
@@ -498,12 +525,12 @@ test "request GOAWAY timeout terminates a namespace request through its lifetime
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()
-  ignore(publisher.receive(StreamOpened(Request(request_id), 30)))
+  ignore(publisher.receive(StreamOpened(Request(request_id), StreamId(30))))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           Namespace,
@@ -513,14 +540,14 @@ test "request GOAWAY timeout terminates a namespace request through its lifetime
   )
   ignore(publisher.take_notices())
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
-  assert_eq(publisher.receive(StreamData(30, goaway)), Ok([]))
+  assert_eq(publisher.receive(StreamData(StreamId(30), goaway)), Ok([]))
   assert_eq(publisher.take_notices(), [
     RequestGoAwayReceived(request_id, 30, b"", 5UL),
   ])
 
   assert_eq(
     publisher.receive(Clock(5UL)),
-    Ok([AbortSend(30, 4UL), StopReceiving(30, 4UL)]),
+    Ok([AbortSend(StreamId(30), 4UL), StopReceiving(StreamId(30), 4UL)]),
   )
   assert_eq(publisher.take_notices(), [LocalNamespaceWithdrawn(request_id, 30)])
 }
@@ -528,7 +555,7 @@ test "request GOAWAY timeout terminates a namespace request through its lifetime
 ///|
 test "PUBLISH_NAMESPACE must be the only initial request on its bidi" {
   let subscriber = client_session_ready()
-  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(subscriber.take_notices())
   let first = @protocol.NamespaceRequestMessage::{
     request_id: 1UL,
@@ -542,15 +569,21 @@ test "PUBLISH_NAMESPACE must be the only initial request on its bidi" {
   }
   ignore(
     subscriber.receive(
-      StreamData(40, @protocol.encode_publish_namespace(first).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_publish_namespace(first).unwrap(),
+      ),
     ),
   )
   ignore(subscriber.take_notices())
   assert_eq(
     subscriber.receive(
-      StreamData(40, @protocol.encode_publish_namespace(second).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_publish_namespace(second).unwrap(),
+      ),
     ),
-    Ok([AbortSend(40, 3UL), StopReceiving(40, 3UL)]),
+    Ok([AbortSend(StreamId(40), 3UL), StopReceiving(StreamId(40), 3UL)]),
   )
   assert_eq(subscriber.take_notices(), [
     PeerNamespaceAcceptanceRevoked(@session.InboundRequest::new(1UL, 40)),
@@ -566,12 +599,12 @@ test "GOAWAY leaves an opening namespace request alone" {
   let (accepted_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()
-  ignore(publisher.receive(StreamOpened(Request(accepted_id), 32)))
+  ignore(publisher.receive(StreamOpened(Request(accepted_id), StreamId(32))))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
-        32,
+        StreamId(32),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           Namespace,
@@ -581,7 +614,9 @@ test "GOAWAY leaves an opening namespace request alone" {
   )
   ignore(publisher.take_notices())
   assert_eq(
-    publisher.receive(StreamData(11, client_goaway_control(0UL, 0UL, b""))),
+    publisher.receive(
+      StreamData(StreamId(11), client_goaway_control(0UL, 0UL, b"")),
+    ),
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
@@ -590,10 +625,10 @@ test "GOAWAY leaves an opening namespace request alone" {
   ])
 
   assert_eq(
-    publisher.receive(StreamOpened(Request(request_id), 30)),
+    publisher.receive(StreamOpened(Request(request_id), StreamId(30))),
     Ok([
       SendChunk(
-        30,
+        StreamId(30),
         @protocol.encode_publish_namespace({
           request_id: request_id.to_uint64(),
           track_namespace: { fields: [b"example", b"room"], },
@@ -612,11 +647,14 @@ test "GOAWAY rejects a namespace REQUEST_UPDATE and closes its bidi" {
     track_namespace: namespace_request(),
     parameters: [],
   }
-  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(subscriber.take_notices())
   ignore(
     subscriber.receive(
-      StreamData(40, @protocol.encode_publish_namespace(request).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_publish_namespace(request).unwrap(),
+      ),
     ),
   )
   ignore(subscriber.take_notices())
@@ -640,11 +678,11 @@ test "GOAWAY rejects a namespace REQUEST_UPDATE and closes its bidi" {
   }
   assert_eq(
     subscriber.receive(
-      StreamData(40, @protocol.encode_request_update(update).unwrap()),
+      StreamData(StreamId(40), @protocol.encode_request_update(update).unwrap()),
     ),
     Ok([
-      SendFin(40, @protocol.encode_request_error(error).unwrap()),
-      StopReceiving(40, 4UL),
+      SendFin(StreamId(40), @protocol.encode_request_error(error).unwrap()),
+      StopReceiving(StreamId(40), 4UL),
     ]),
   )
   assert_eq(subscriber.take_notices(), [
@@ -662,11 +700,11 @@ test "GOAWAY cannot be the initial PUBLISH_NAMESPACE response" {
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()
-  ignore(publisher.receive(StreamOpened(Request(request_id), 30)))
+  ignore(publisher.receive(StreamOpened(Request(request_id), StreamId(30))))
   ignore(publisher.take_notices())
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
   assert_eq(
-    publisher.receive(StreamData(30, goaway)),
+    publisher.receive(StreamData(StreamId(30), goaway)),
     Ok([CloseConnection(3UL, b"")]),
   )
   assert_eq(publisher.take_notices(), [SessionEnded(Local(3UL, b""))])
@@ -678,12 +716,12 @@ test "FIN during a namespace REQUEST_UPDATE response is a protocol violation" {
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()
-  ignore(publisher.receive(StreamOpened(Request(request_id), 30)))
+  ignore(publisher.receive(StreamOpened(Request(request_id), StreamId(30))))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           Namespace,
@@ -698,9 +736,12 @@ test "FIN during a namespace REQUEST_UPDATE response is a protocol violation" {
     { parameters: [], properties: b"", },
     RequestUpdate,
   ).unwrap()
-  assert_eq(publisher.receive(StreamData(30, response[:1].to_owned())), Ok([]))
   assert_eq(
-    publisher.receive(InboundStreamFinished(30)),
+    publisher.receive(StreamData(StreamId(30), response[:1].to_owned())),
+    Ok([]),
+  )
+  assert_eq(
+    publisher.receive(InboundStreamFinished(StreamId(30))),
     Ok([CloseConnection(3UL, b"")]),
   )
   assert_eq(publisher.take_notices(), [SessionEnded(Local(3UL, b""))])

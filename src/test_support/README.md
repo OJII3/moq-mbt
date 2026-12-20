@@ -21,10 +21,10 @@ driver.dispatch(session.start().unwrap())
 assert_eq(transport.take_calls(), [
   @test_support.OpenStream(@session.Unidirectional, @session.Control),
 ])
-assert_true(transport.complete_open(@driver.Opened(10L)))
+assert_true(transport.complete_open(@driver.Opened(@session.StreamId(10L))))
 let setup_writes = transport.take_calls()
 assert_true(setup_writes.length() > 0)
-assert_true(transport.complete_send(10L, @driver.Written))
+assert_true(transport.complete_send(@session.StreamId(10L), @driver.Written))
 
 // Inject peer input, clock ticks, capability changes, or errors through the
 // driver's existing public event API; inspect its notices and failure state.

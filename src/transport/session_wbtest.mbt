@@ -100,9 +100,9 @@ test "session transport pairs stream completions in order" {
     fn(outcome) { outcomes.push(outcome) },
     fn(outcome) { outcomes.push(outcome) },
   ]
-  transport.complete_send(4L, false)
-  transport.complete_send(4L, true)
-  transport.complete_send(4L, false)
+  transport.complete_send(StreamId(4L), false)
+  transport.complete_send(StreamId(4L), true)
+  transport.complete_send(StreamId(4L), false)
   assert_eq(outcomes, [Written, WriteCanceled])
   assert_true(transport.send_waiters.get(4L) is None)
 

@@ -13,29 +13,29 @@ import {
 
 // Types and methods
 type ScriptedTransport
-pub fn ScriptedTransport::abort_send(Self, Int64, UInt64) -> Unit
+pub fn ScriptedTransport::abort_send(Self, @session.StreamId, UInt64) -> Unit
 pub fn ScriptedTransport::close_connection(Self, UInt64, Bytes) -> Unit
 pub fn ScriptedTransport::complete_datagram(Self, @driver.TransportWriteOutcome) -> Bool
 pub fn ScriptedTransport::complete_open(Self, @driver.TransportOpenOutcome) -> Bool
-pub fn ScriptedTransport::complete_send(Self, Int64, @driver.TransportWriteOutcome) -> Bool
+pub fn ScriptedTransport::complete_send(Self, @session.StreamId, @driver.TransportWriteOutcome) -> Bool
 pub fn ScriptedTransport::new() -> Self
 pub fn ScriptedTransport::open_stream(Self, @session.StreamDirection, @session.StreamPurpose, (@driver.TransportOpenOutcome) -> Unit) -> @driver.TransportAcceptance
 pub fn ScriptedTransport::script_datagram(Self, @driver.TransportAcceptance) -> Unit
 pub fn ScriptedTransport::script_open(Self, @driver.TransportAcceptance) -> Unit
 pub fn ScriptedTransport::script_send(Self, @driver.TransportAcceptance) -> Unit
-pub fn ScriptedTransport::send(Self, Int64, Bytes, Bool, (@driver.TransportWriteOutcome) -> Unit) -> @driver.TransportAcceptance
+pub fn ScriptedTransport::send(Self, @session.StreamId, Bytes, Bool, (@driver.TransportWriteOutcome) -> Unit) -> @driver.TransportAcceptance
 pub fn ScriptedTransport::send_datagram(Self, Bytes, (@driver.TransportWriteOutcome) -> Unit) -> @driver.TransportAcceptance
-pub fn ScriptedTransport::stop_receiving(Self, Int64, UInt64) -> Unit
+pub fn ScriptedTransport::stop_receiving(Self, @session.StreamId, UInt64) -> Unit
 pub fn ScriptedTransport::take_calls(Self) -> Array[TransportCall]
 pub impl @driver.SessionTransport for ScriptedTransport
 
 #derive(Eq, @debug.Debug)
 pub(all) enum TransportCall {
   OpenStream(@session.StreamDirection, @session.StreamPurpose)
-  Send(Int64, Bytes, Bool)
+  Send(@session.StreamId, Bytes, Bool)
   SendDatagram(Bytes)
-  AbortSend(Int64, UInt64)
-  StopReceiving(Int64, UInt64)
+  AbortSend(@session.StreamId, UInt64)
+  StopReceiving(@session.StreamId, UInt64)
   CloseConnection(UInt64, Bytes)
 }
 pub fn TransportCall::equal(Self, Self) -> Bool

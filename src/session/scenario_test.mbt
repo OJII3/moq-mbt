@@ -7,12 +7,15 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     .unwrap()
   assert_eq(update_id, RequestId(2UL))
   assert_eq(actions, [
-    SendChunk(30, request_update_bytes(update_id, forward_off)),
+    SendChunk(StreamId(30), request_update_bytes(update_id, forward_off)),
   ])
 
   assert_eq(
     subscriber.receive(
-      StreamData(11, client_goaway_control(2UL, 100UL, b"moqt://next")),
+      StreamData(
+        StreamId(11),
+        client_goaway_control(2UL, 100UL, b"moqt://next"),
+      ),
     ),
     Ok([]),
   )
@@ -41,7 +44,7 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
   assert_eq(
     subscriber.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_request_ok_for(update_ok(), RequestUpdate).unwrap(),
       ),
     ),
@@ -60,11 +63,11 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
 
   assert_eq(
     subscriber.send_goaway(0UL),
-    Ok([SendChunk(10, client_goaway_control(1UL, 0UL, b""))]),
+    Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 0UL, b""))]),
   )
   assert_eq(
     subscriber.cancel_request(0UL),
-    Ok([AbortSend(30, 1UL), StopReceiving(30, 1UL)]),
+    Ok([AbortSend(StreamId(30), 1UL), StopReceiving(StreamId(30), 1UL)]),
   )
   assert_eq(subscriber.take_notices(), [
     LocalSubscriptionEnded(0, 30, {
@@ -80,21 +83,21 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     Ok([]),
   )
   assert_eq(
-    subscriber.receive(InboundStreamStarted(40, Unidirectional)),
+    subscriber.receive(InboundStreamStarted(StreamId(40), Unidirectional)),
     Ok([]),
   )
   assert_eq(
     subscriber.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_subgroup_stream(subscriber_header(1, true), [
           subscriber_frame(0, b"late"),
         ]).unwrap(),
       ),
     ),
-    Ok([StopReceiving(40, 1UL)]),
+    Ok([StopReceiving(StreamId(40), 1UL)]),
   )
-  assert_eq(subscriber.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(subscriber.cancel_request(0UL), Ok([]))
 }
 
@@ -107,13 +110,18 @@ test "Datagram send completion is separate from peer Object delivery" {
     Ok(
       (
         0UL,
-        [SendDatagram(0UL, @protocol.encode_object_datagram(object).unwrap())],
+        [
+          SendDatagram(
+            DatagramToken(0UL),
+            @protocol.encode_object_datagram(object).unwrap(),
+          ),
+        ],
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(0UL)])
+  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0UL))])
 
-  assert_eq(publisher.receive(DatagramSendComplete(0UL)), Ok([]))
+  assert_eq(publisher.receive(DatagramSendComplete(DatagramToken(0UL))), Ok([]))
 
   let peer = subscriber_started()
   assert_eq(

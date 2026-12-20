@@ -3,22 +3,22 @@
 /// single stream→request index; each variant points at the family payload map
 /// that owns the request state.
 priv enum RequestStreamOwner {
-  TrackResponse(UInt64)
-  PublicationResponse(UInt64)
-  InboundSubscription(UInt64)
-  FetchResponse(UInt64)
-  NamespacePublicationResponse(UInt64)
-  PeerNamespacePublication(UInt64)
-  NamespaceSubscriptionResponse(UInt64)
-  InboundNamespaceSubscription(UInt64)
-  TrackStatusResponse(UInt64)
-  InboundTrackStatus(UInt64)
-  SubscribeTracksResponse(UInt64)
-  InboundSubscribeTracks(UInt64)
+  TrackResponse(RequestId)
+  PublicationResponse(RequestId)
+  InboundSubscription(RequestId)
+  FetchResponse(RequestId)
+  NamespacePublicationResponse(RequestId)
+  PeerNamespacePublication(RequestId)
+  NamespaceSubscriptionResponse(RequestId)
+  InboundNamespaceSubscription(RequestId)
+  TrackStatusResponse(RequestId)
+  InboundTrackStatus(RequestId)
+  SubscribeTracksResponse(RequestId)
+  InboundSubscribeTracks(RequestId)
 }
 
 ///|
-fn RequestStreamOwner::request_id(self : RequestStreamOwner) -> UInt64 {
+fn RequestStreamOwner::request_id(self : RequestStreamOwner) -> RequestId {
   match self {
     TrackResponse(request_id) => request_id
     PublicationResponse(request_id) => request_id
@@ -59,21 +59,21 @@ fn RequestStreamOwner::requires_cancel(self : RequestStreamOwner) -> Bool {
 ///|
 fn Session::set_request_stream_owner(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   owner : RequestStreamOwner,
 ) -> Unit {
   self.request_stream_routes[stream] = owner
 }
 
 ///|
-fn Session::request_stream_exists(self : Session, stream : Int64) -> Bool {
+fn Session::request_stream_exists(self : Session, stream : StreamId) -> Bool {
   self.request_stream_routes.get(stream) is Some(_)
 }
 
 ///|
 fn Session::request_stream_requires_cancel(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
 ) -> Bool {
   match self.request_stream_routes.get(stream) {
     Some(owner) => owner.requires_cancel()
@@ -137,17 +137,17 @@ fn Session::has_active_request_family_work(self : Session) -> Bool {
 }
 
 ///|
-fn Session::request_stream_id(self : Session, stream : Int64) -> UInt64 {
+fn Session::request_stream_id(self : Session, stream : StreamId) -> RequestId {
   match self.request_stream_routes.get(stream) {
     Some(owner) => owner.request_id()
-    None => 0UL
+    None => RequestId(0UL)
   }
 }
 
 ///|
 fn Session::finish_request_stream(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError]? {
   match self.request_stream_routes.get(stream) {
     Some(TrackStatusResponse(request_id)) =>
@@ -183,7 +183,7 @@ fn Session::finish_request_stream(
 ///|
 fn Session::reset_request_stream(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   error_code : UInt64,
 ) -> Result[Array[SessionAction], SessionError]? {
   match self.request_stream_routes.get(stream) {
@@ -207,8 +207,8 @@ fn Session::reset_request_stream(
 ///|
 fn Session::finish_track_request_stream(
   self : Session,
-  stream : Int64,
-  request_id : UInt64,
+  stream : StreamId,
+  request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
   let request = self.requests.get(request_id).unwrap()
   request.lifetime = request.lifetime.advance(PeerFin, true)
@@ -220,7 +220,7 @@ fn Session::finish_track_request_stream(
 ///|
 fn Session::finish_inbound_subscription_stream(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
   let inbound = self.inbound_subscriptions.get(stream).unwrap()
   inbound.lifetime = inbound.lifetime.advance(PeerFin, true)
@@ -229,7 +229,7 @@ fn Session::finish_inbound_subscription_stream(
 }
 
 ///|
-fn Session::note_request_local_fin(self : Session, stream : Int64) -> Unit {
+fn Session::note_request_local_fin(self : Session, stream : StreamId) -> Unit {
   match self.request_stream_routes.get(stream) {
     Some(TrackResponse(request_id)) =>
       self.note_track_request_local_fin(request_id)
@@ -278,7 +278,7 @@ fn Session::note_request_local_fin(self : Session, stream : Int64) -> Unit {
 ///|
 fn Session::note_track_request_local_fin(
   self : Session,
-  request_id : UInt64,
+  request_id : RequestId,
 ) -> Unit {
   let request = self.requests.get(request_id).unwrap()
   request.lifetime = request.lifetime.advance(LocalFin, true)
@@ -287,7 +287,7 @@ fn Session::note_track_request_local_fin(
 ///|
 fn Session::note_namespace_request_local_fin(
   self : Session,
-  request_id : UInt64,
+  request_id : RequestId,
 ) -> Unit {
   let request = self.namespace_requests.get(request_id).unwrap()
   request.lifetime = request.lifetime.advance(LocalFin, true)
@@ -296,7 +296,7 @@ fn Session::note_namespace_request_local_fin(
 ///|
 fn Session::request_route_local_send_closed(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   owner : RequestStreamOwner,
 ) -> Bool {
   match owner {
@@ -330,7 +330,7 @@ fn Session::request_route_local_send_closed(
 ///|
 fn Session::request_route_cancelled(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   owner : RequestStreamOwner,
 ) -> Bool {
   match owner {
@@ -365,7 +365,7 @@ fn Session::request_route_cancelled(
 /// Close the local direction of a completed request stream exactly once.
 fn Session::request_local_fin_actions(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
 ) -> Array[SessionAction] {
   guard self.request_stream_routes.get(stream) is Some(owner) else { return [] }
   if self.request_route_local_send_closed(stream, owner) {
@@ -379,7 +379,7 @@ fn Session::request_local_fin_actions(
 /// Build the transport actions for one lifetime transition. All families use
 /// the same ABORT/STOP mapping after updating their own lifetime field.
 fn lifetime_transition_actions(
-  stream : Int64,
+  stream : StreamId,
   update : @lifecycle.RequestLifetimeUpdate,
 ) -> Array[SessionAction] {
   let actions : Array[SessionAction] = []

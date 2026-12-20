@@ -55,13 +55,14 @@ fn subscription_forward(parameters : Array[@protocol.MessageParameter]) -> Bool 
 ///|
 fn Session::receive_peer_subscription_update(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   message : @protocol.RequestUpdateMessage,
 ) -> Result[Array[SessionAction], SessionError] {
   if (message.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
-  if self.peer_request_ids.get(message.request_id) is Some(_) {
+  let update_id = RequestId(message.request_id)
+  if self.peer_request_ids.get(update_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
   let request_id = match self.request_stream_routes.get(stream) {
@@ -95,7 +96,7 @@ fn Session::receive_peer_subscription_update(
   guard self.published_subscriptions.get(stream) is Some(subscription) else {
     return Err(SubscriptionNotAccepted)
   }
-  self.peer_request_ids[message.request_id] = stream
+  self.peer_request_ids[update_id] = stream
   if self.control_goaway_sent {
     let error = @protocol.RequestErrorMessage::{
       code: request_error_going_away,
@@ -110,7 +111,7 @@ fn Session::receive_peer_subscription_update(
     let rejected_updates = subscription.pending_updates.map(fn(pending) {
       pending.request_id
     })
-    rejected_updates.push(message.request_id)
+    rejected_updates.push(update_id)
     subscription.pending_updates = []
     match self.request_stream_routes.get(stream) {
       Some(InboundSubscription(_)) =>
@@ -130,11 +131,7 @@ fn Session::receive_peer_subscription_update(
       actions.push(SendChunk(stream, bytes))
       self.emit_notice(
         PeerSubscriptionUpdateRejected(
-          InboundRequestUpdate::new(
-            RequestId(request_id),
-            RequestId(update_id),
-            StreamId(stream),
-          ),
+          InboundRequestUpdate::new(request_id, update_id, stream),
           error,
         ),
       )
@@ -153,7 +150,7 @@ fn Session::receive_peer_subscription_update(
     merge_subscription_parameters(previous, message.parameters),
   )
   let pending = PendingSubscriptionUpdate::{
-    request_id: message.request_id,
+    request_id: update_id,
     effective_parameters,
     location_filter_updated: subscription_filter_parameter(message.parameters)
     is Some(_),
@@ -165,22 +162,14 @@ fn Session::receive_peer_subscription_update(
   if range_filters_invalid(effective_parameters, self.local_max_filter_ranges) {
     subscription.pending_updates.push(pending)
     return self.reject_subscription_update(
-      InboundRequestUpdate::new(
-        RequestId(request_id),
-        RequestId(message.request_id),
-        StreamId(stream),
-      ),
+      InboundRequestUpdate::new(request_id, update_id, stream),
       { code: 0x36UL, retry_interval: 0UL, reason: b"", redirect: b"", },
     )
   }
   subscription.pending_updates.push(pending)
   self.emit_notice(
     PeerSubscriptionUpdateRequested(
-      InboundRequestUpdate::new(
-        RequestId(request_id),
-        RequestId(message.request_id),
-        StreamId(stream),
-      ),
+      InboundRequestUpdate::new(request_id, update_id, stream),
       message.parameters,
       effective_parameters,
     ),
@@ -196,7 +185,6 @@ pub fn Session::update_subscription(
   request_id : RequestId,
   parameters : Array[@protocol.MessageParameter],
 ) -> Result[(RequestId, Array[SessionAction]), SessionError] {
-  let request_id = request_id.to_uint64()
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -224,7 +212,10 @@ pub fn Session::update_subscription(
   }
   let update_id = self.allocate_request_id()
   let bytes = match
-    @protocol.encode_request_update({ request_id: update_id, parameters, }) {
+    @protocol.encode_request_update({
+      request_id: update_id.to_uint64(),
+      parameters,
+    }) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
@@ -242,7 +233,7 @@ pub fn Session::update_subscription(
     range_filter_updated: subscription_has_range_filter_update(parameters),
     fill: fill_parameter_list(parameters),
   })
-  Ok((RequestId(update_id), self.finish_actions([SendChunk(stream, bytes)])))
+  Ok((update_id, self.finish_actions([SendChunk(stream, bytes)])))
 }
 
 ///|
@@ -252,9 +243,9 @@ pub fn Session::accept_subscription_update(
   update : InboundRequestUpdate,
   response : @protocol.RequestOkMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = update.stream.to_int64()
-  let update_id = update.update_id.to_uint64()
-  let request_id = update.request_id.to_uint64()
+  let stream = update.stream
+  let update_id = update.update_id
+  let request_id = update.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -358,20 +349,14 @@ pub fn Session::accept_subscription_update(
         )
         subscription.opened_stream_count = subscription.opened_stream_count +
           1UL
-        actions.push(
-          OpenStream(Unidirectional, FetchData(RequestId(update_id))),
-        )
+        actions.push(OpenStream(Unidirectional, FetchData(update_id)))
       }
       None => ()
     }
   }
   self.emit_notice(
     PeerSubscriptionUpdateAccepted(
-      InboundRequestUpdate::new(
-        RequestId(request_id),
-        RequestId(update_id),
-        StreamId(stream),
-      ),
+      InboundRequestUpdate::new(request_id, update_id, stream),
       subscription.parameters,
     ),
   )
@@ -385,9 +370,9 @@ pub fn Session::reject_subscription_update(
   update : InboundRequestUpdate,
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = update.stream.to_int64()
-  let update_id = update.update_id.to_uint64()
-  let request_id = update.request_id.to_uint64()
+  let stream = update.stream
+  let update_id = update.update_id
+  let request_id = update.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -434,9 +419,9 @@ pub fn Session::reject_subscription_update(
 ///|
 fn Session::abort_subscription_object_streams(
   self : Session,
-  subscription_stream : Int64,
+  subscription_stream : StreamId,
   error_code : UInt64,
-) -> (Array[Int64], Array[SessionAction]) {
+) -> (Array[StreamId], Array[SessionAction]) {
   self.pending_object_streams.each(fn(_, pending) {
     if pending.subscription_stream == subscription_stream {
       pending.cancelled_error_code = Some(error_code)
@@ -468,7 +453,7 @@ fn Session::abort_subscription_object_streams(
 ///|
 fn Session::stop_subscription_object_sends(
   self : Session,
-  subscription_stream : Int64,
+  subscription_stream : StreamId,
   error_code : UInt64,
 ) -> Array[SessionAction] {
   let (_, actions) = self.abort_subscription_object_streams(
@@ -480,7 +465,7 @@ fn Session::stop_subscription_object_sends(
 ///|
 fn Session::finish_failed_subscription(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
 ) -> Array[SessionAction] {
   guard self.published_subscriptions.get(stream) is Some(subscription) else {
     return []
@@ -504,6 +489,6 @@ fn Session::finish_failed_subscription(
     Err(_) => return []
   }
   self.note_request_local_fin(stream)
-  self.emit_notice(PublishDone(RequestId(subscription.request_id), done))
+  self.emit_notice(PublishDone(subscription.request_id, done))
   [SendFin(stream, bytes)]
 }

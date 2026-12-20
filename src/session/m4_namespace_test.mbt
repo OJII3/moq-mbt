@@ -11,12 +11,12 @@ test "namespace subscription enumerates previously published application namespa
   ignore(publisher.publish_application_namespace(outside).unwrap())
   ignore(publisher.take_notices())
 
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(publisher.take_notices())
   ignore(
     publisher.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_subscribe_namespace({
           request_id: 1UL,
           track_namespace: prefix,
@@ -33,14 +33,14 @@ test "namespace subscription enumerates previously published application namespa
     .unwrap(),
     [
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_request_ok_for(
           { parameters: [], properties: b"", },
           Namespace,
         ).unwrap(),
       ),
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_namespace({
           track_namespace: test_namespace([b"child"]),
         }).unwrap(),

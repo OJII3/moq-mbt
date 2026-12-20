@@ -15,8 +15,20 @@ type ClientHandshake
 pub fn ClientHandshake::control_closed(Self) -> HandshakeError
 pub fn ClientHandshake::new(Version, @protocol.Setup) -> Result[Self, @protocol.CodecError]
 pub fn ClientHandshake::outbound_setup(Self) -> Bytes
-pub fn ClientHandshake::receive(Self, Int64, Bytes) -> Result[HandshakeProgress, HandshakeError]
+pub fn ClientHandshake::receive(Self, StreamId, Bytes) -> Result[HandshakeProgress, HandshakeError]
 pub fn ClientHandshake::version(Self) -> Version
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct DatagramToken(UInt64)
+pub fn DatagramToken::equal(Self, Self) -> Bool
+pub fn DatagramToken::hash(Self) -> Int32
+pub fn DatagramToken::hash_combine(Self, Hasher) -> Unit
+pub fn DatagramToken::not_equal(Self, Self) -> Bool
+pub fn DatagramToken::output(Self, &Logger) -> Unit
+pub fn DatagramToken::to_repr(Self) -> @debug.Repr
+pub fn DatagramToken::to_string(Self) -> String
+pub fn DatagramToken::to_uint64(Self) -> UInt64
+pub impl Show for DatagramToken
 
 #derive(Eq, @debug.Debug)
 pub(all) struct DesiredSubscription {
@@ -77,7 +89,19 @@ pub fn ObjectGroupWriter::finish(Self) -> Result[Array[SessionAction], SessionEr
 pub fn ObjectGroupWriter::rotate(Self) -> Result[Array[SessionAction], SessionError]
 pub fn ObjectGroupWriter::send(Self, Bytes) -> Result[Array[SessionAction], SessionError]
 pub fn ObjectGroupWriter::send_frame(Self, @protocol.SubgroupFrame) -> Result[Array[SessionAction], SessionError]
-pub fn ObjectGroupWriter::token(Self) -> UInt64
+pub fn ObjectGroupWriter::token(Self) -> ObjectStreamToken
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct ObjectStreamToken(UInt64)
+pub fn ObjectStreamToken::equal(Self, Self) -> Bool
+pub fn ObjectStreamToken::hash(Self) -> Int32
+pub fn ObjectStreamToken::hash_combine(Self, Hasher) -> Unit
+pub fn ObjectStreamToken::not_equal(Self, Self) -> Bool
+pub fn ObjectStreamToken::output(Self, &Logger) -> Unit
+pub fn ObjectStreamToken::to_repr(Self) -> @debug.Repr
+pub fn ObjectStreamToken::to_string(Self) -> String
+pub fn ObjectStreamToken::to_uint64(Self) -> UInt64
+pub impl Show for ObjectStreamToken
 
 type ObjectWriter
 pub fn ObjectWriter::finish(Self) -> Result[Array[SessionAction], SessionError]
@@ -152,8 +176,8 @@ pub fn Session::send_fetch_object(Self, RequestId, @protocol.FetchObject) -> Res
 pub fn Session::send_fetch_range_end(Self, RequestId, @protocol.FetchRangeEnd) -> Result[Array[SessionAction], SessionError]
 pub fn Session::send_goaway(Self, UInt64) -> Result[Array[SessionAction], SessionError]
 pub fn Session::send_object(Self, StreamId, @protocol.SubgroupFrame) -> Result[Array[SessionAction], SessionError]
-pub fn Session::send_object_datagram(Self, StreamId, @protocol.ObjectDatagram) -> Result[(UInt64, Array[SessionAction]), SessionError]
-pub fn Session::send_object_datagram_for_track(Self, @protocol.TrackName, @protocol.ObjectDatagram) -> Result[(Array[UInt64], Array[SessionAction]), SessionError]
+pub fn Session::send_object_datagram(Self, StreamId, @protocol.ObjectDatagram) -> Result[(DatagramToken, Array[SessionAction]), SessionError]
+pub fn Session::send_object_datagram_for_track(Self, @protocol.TrackName, @protocol.ObjectDatagram) -> Result[(Array[DatagramToken], Array[SessionAction]), SessionError]
 pub fn Session::set_clock_source(Self, () -> UInt64) -> Unit
 pub fn Session::set_stream_delivery_capability(Self, committed~ : Bool, abort_after_fin~ : Bool) -> Unit
 pub fn Session::start(Self) -> Result[Array[SessionAction], SessionError]
@@ -177,13 +201,13 @@ pub fn Session::withdraw_application_namespace(Self, @protocol.TrackNamespace) -
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionAction {
   OpenStream(StreamDirection, StreamPurpose)
-  SendChunk(Int64, Bytes)
-  SendObjectChunk(Int64, Bytes, UInt64)
-  SendFin(Int64, Bytes)
-  SendDatagram(UInt64, Bytes)
-  SendObjectDatagram(UInt64, Bytes, UInt64)
-  AbortSend(Int64, UInt64)
-  StopReceiving(Int64, UInt64)
+  SendChunk(StreamId, Bytes)
+  SendObjectChunk(StreamId, Bytes, UInt64)
+  SendFin(StreamId, Bytes)
+  SendDatagram(DatagramToken, Bytes)
+  SendObjectDatagram(DatagramToken, Bytes, UInt64)
+  AbortSend(StreamId, UInt64)
+  StopReceiving(StreamId, UInt64)
   CloseConnection(UInt64, Bytes)
 }
 pub fn SessionAction::equal(Self, Self) -> Bool
@@ -240,21 +264,21 @@ pub impl Show for SessionError
 
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionEvent {
-  InboundStreamStarted(Int64, StreamDirection)
-  StreamData(Int64, Bytes)
+  InboundStreamStarted(StreamId, StreamDirection)
+  StreamData(StreamId, Bytes)
   DatagramReceived(Bytes)
   DatagramSendCapabilityChanged(enabled~ : Bool, max_length~ : Int32)
-  StreamOpened(StreamPurpose, Int64)
-  InboundStreamFinished(Int64)
-  StreamReset(Int64, UInt64)
-  SendStopped(Int64, UInt64)
-  SendCompleted(Int64, SendCompletion)
-  StreamDataCommitted(Int64)
-  DatagramSendComplete(UInt64)
-  DatagramSendFailed(UInt64, TransportFailure)
+  StreamOpened(StreamPurpose, StreamId)
+  InboundStreamFinished(StreamId)
+  StreamReset(StreamId, UInt64)
+  SendStopped(StreamId, UInt64)
+  SendCompleted(StreamId, SendCompletion)
+  StreamDataCommitted(StreamId)
+  DatagramSendComplete(DatagramToken)
+  DatagramSendFailed(DatagramToken, TransportFailure)
   Clock(UInt64)
   PeerClosed(UInt64)
-  StreamDropped(Int64, StreamDropReason)
+  StreamDropped(StreamId, StreamDropReason)
   TransportFailed(TransportFailure)
 }
 pub fn SessionEvent::equal(Self, Self) -> Bool
@@ -354,8 +378,8 @@ pub(all) enum SessionNotice {
   GroupFinished(RequestId, UInt64)
   PublishDone(RequestId, @protocol.PublishDoneMessage)
   StreamSendFinished(StreamId, SendCompletion)
-  DatagramQueued(UInt64)
-  DatagramLocalWriteFailed(UInt64, TransportFailure)
+  DatagramQueued(DatagramToken)
+  DatagramLocalWriteFailed(DatagramToken, TransportFailure)
   ControlGoAwayReceived(Bytes, UInt64)
   PublishStateNotifyReceived(RequestId, @protocol.PublishStateNotifyMessage)
   RequestGoAwayReceived(RequestId, StreamId, Bytes, UInt64)
@@ -410,7 +434,7 @@ pub impl Show for StreamId
 pub(all) enum StreamPurpose {
   Control
   Request(RequestId)
-  Object(UInt64)
+  Object(ObjectStreamToken)
   FetchData(RequestId)
 }
 pub fn StreamPurpose::equal(Self, Self) -> Bool

@@ -8,7 +8,7 @@ test "local TRACK_STATUS sends the request and reports LARGEST_OBJECT" {
   assert_eq(request_id, RequestId(0))
   assert_eq(actions, [OpenStream(Bidirectional, Request(0))])
   let wire = client_send_bytes(
-    client.receive(StreamOpened(Request(0), 30)).unwrap(),
+    client.receive(StreamOpened(Request(0), StreamId(30))).unwrap(),
   )
   match @protocol.decode_control_with_context(wire, RequestStream) {
     Complete(TrackStatus(request), _) => {
@@ -24,26 +24,30 @@ test "local TRACK_STATUS sends the request and reports LARGEST_OBJECT" {
   }
   let response_wire = @protocol.encode_request_ok_for(response, TrackStatus).unwrap()
   assert_eq(
-    client.receive(StreamData(30, response_wire)),
-    Ok([SendFin(30, b"")]),
+    client.receive(StreamData(StreamId(30), response_wire)),
+    Ok([SendFin(StreamId(30), b"")]),
   )
   assert_eq(client.take_notices(), [
     LocalTrackStatusReceived(RequestId(0), response),
   ])
 
-  assert_eq(client.receive(InboundStreamFinished(30)), Ok([]))
+  assert_eq(client.receive(InboundStreamFinished(StreamId(30))), Ok([]))
 }
 
 ///|
 test "publisher answers TRACK_STATUS without creating subscription state" {
   let publisher = client_session_with_filter_budget()
   let track = client_track(b"video")
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_track_status({
           request_id: 1,
           track,
@@ -66,13 +70,13 @@ test "publisher answers TRACK_STATUS without creating subscription state" {
   let encoded = @protocol.encode_request_ok_for(response, TrackStatus).unwrap()
   assert_eq(
     publisher.accept_track_status(@session.InboundRequest::new(1, 40), response),
-    Ok([SendFin(40, encoded)]),
+    Ok([SendFin(StreamId(40), encoded)]),
   )
   assert_eq(publisher.take_notices(), [
     PeerTrackStatusAccepted(@session.InboundRequest::new(1, 40)),
   ])
 
-  assert_eq(publisher.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(publisher.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(
     publisher.accept_track_status(@session.InboundRequest::new(1, 40), response),
     Err(UnexpectedMessage),
@@ -90,7 +94,7 @@ test "local SUBSCRIBE_TRACKS reports establishment and PUBLISH_SKIPPED" {
   assert_eq(request_id, RequestId(0))
   assert_eq(actions, [OpenStream(Bidirectional, Request(0))])
   let wire = client_send_bytes(
-    client.receive(StreamOpened(Request(0), 30)).unwrap(),
+    client.receive(StreamOpened(Request(0), StreamId(30))).unwrap(),
   )
   match @protocol.decode_control_with_context(wire, RequestStream) {
     Complete(SubscribeTracks(request), _) => {
@@ -107,7 +111,7 @@ test "local SUBSCRIBE_TRACKS reports establishment and PUBLISH_SKIPPED" {
   assert_eq(
     client.receive(
       StreamData(
-        30,
+        StreamId(30),
         @protocol.encode_request_ok_for(ok, SubscribeTracks).unwrap(),
       ),
     ),
@@ -123,7 +127,10 @@ test "local SUBSCRIBE_TRACKS reports establishment and PUBLISH_SKIPPED" {
   }
   assert_eq(
     client.receive(
-      StreamData(30, @protocol.encode_publish_skipped(skipped).unwrap()),
+      StreamData(
+        StreamId(30),
+        @protocol.encode_publish_skipped(skipped).unwrap(),
+      ),
     ),
     Ok([]),
   )
@@ -140,12 +147,16 @@ test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
   let publisher = client_session_with_filter_budget()
   let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
   let filter = range_filter(0x29, 4, Some(0x0e), [filter_range(100, Some(200))])
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_subscribe_tracks({
           request_id: 1,
           track_namespace: prefix,
@@ -171,7 +182,7 @@ test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
       @session.InboundRequest::new(1, 40),
       response=ok,
     ),
-    Ok([SendChunk(40, encoded)]),
+    Ok([SendChunk(StreamId(40), encoded)]),
   )
   assert_eq(publisher.take_notices(), [
     PeerSubscribeTracksAccepted(@session.InboundRequest::new(1, 40)),
@@ -185,7 +196,7 @@ test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
     publisher.publish_skipped(RequestId(1), tracked),
     Ok([
       SendChunk(
-        40,
+        StreamId(40),
         @protocol.encode_publish_skipped({
           track_namespace_suffix: { fields: [b"news"], },
           track_name: b"cam",
@@ -203,13 +214,17 @@ test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
 test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
   let publisher = client_session_with_filter_budget()
   let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   ignore(
     publisher
     .receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_subscribe_tracks({
           request_id: 1,
           track_namespace: prefix,
@@ -226,12 +241,16 @@ test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  ignore(publisher.receive(InboundStreamStarted(42, Bidirectional)).unwrap())
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(42), Bidirectional))
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   let actions = publisher
     .receive(
       StreamData(
-        42,
+        StreamId(42),
         @protocol.encode_subscribe_tracks({
           request_id: 3,
           track_namespace: { fields: [b"demo", b"nested"], },
@@ -242,7 +261,7 @@ test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
     .unwrap()
   assert_eq(actions.length(), 1)
   match actions[0] {
-    SendFin(42, bytes) =>
+    SendFin(StreamId(42), bytes) =>
       match @protocol.decode_control(bytes) {
         Complete(RequestError(error), _) => assert_eq(error.code, 0x30UL)
         _ => fail("expected PREFIX_OVERLAP")
@@ -270,11 +289,15 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
     parameters: [],
     properties: b"",
   }
-  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    subscriber
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
   ignore(subscriber.take_notices())
   assert_eq(
     subscriber.receive(
-      StreamData(40, @protocol.encode_publish(publish).unwrap()),
+      StreamData(StreamId(40), @protocol.encode_publish(publish).unwrap()),
     ),
     Ok([]),
   )
@@ -293,7 +316,12 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
       @session.InboundRequest::new(1, 40),
       response=ok,
     ),
-    Ok([SendChunk(40, @protocol.encode_request_ok_for(ok, Publish).unwrap())]),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_request_ok_for(ok, Publish).unwrap(),
+      ),
+    ]),
   )
   assert_eq(subscriber.take_notices(), [
     PeerPublicationAccepted(@session.InboundRequest::new(1, 40)),
@@ -301,11 +329,18 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
 
   let header = client_subgroup_header(1, 0)
   let frames = [client_object(0, b"hello")]
-  ignore(subscriber.receive(InboundStreamStarted(50, Unidirectional)).unwrap())
+  ignore(
+    subscriber
+    .receive(InboundStreamStarted(StreamId(50), Unidirectional))
+    .unwrap(),
+  )
   ignore(subscriber.take_notices())
   assert_eq(
     subscriber.receive(
-      StreamData(50, @protocol.encode_subgroup_stream(header, frames).unwrap()),
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_stream(header, frames).unwrap(),
+      ),
     ),
     Ok([]),
   )
@@ -320,30 +355,34 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
   }
   assert_eq(
     subscriber.receive(
-      StreamData(40, @protocol.encode_publish_done(done).unwrap()),
+      StreamData(StreamId(40), @protocol.encode_publish_done(done).unwrap()),
     ),
-    Ok([SendFin(40, b"")]),
+    Ok([SendFin(StreamId(40), b"")]),
   )
-  assert_eq(subscriber.receive(InboundStreamFinished(50)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(50))), Ok([]))
   assert_eq(subscriber.take_notices(), [
     GroupFinished(1, 0),
     PublishDone(1, done),
   ])
 
-  assert_eq(subscriber.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
 }
 
 ///|
 test "subscriber rejects an unwanted PUBLISH and ignores late objects" {
   let subscriber = client_session_with_filter_budget()
   let track = client_track(b"video")
-  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    subscriber
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
   ignore(subscriber.take_notices())
   ignore(
     subscriber
     .receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_publish({
           request_id: 1,
           track,
@@ -364,38 +403,46 @@ test "subscriber rejects an unwanted PUBLISH and ignores late objects" {
   }
   assert_eq(
     subscriber.reject_publication(@session.InboundRequest::new(1, 40), error),
-    Ok([SendFin(40, @protocol.encode_request_error(error).unwrap())]),
+    Ok([SendFin(StreamId(40), @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(subscriber.take_notices(), [
     PeerPublicationRejected(@session.InboundRequest::new(1, 40), error),
   ])
 
   let header = client_subgroup_header(1, 0)
-  ignore(subscriber.receive(InboundStreamStarted(50, Unidirectional)).unwrap())
+  ignore(
+    subscriber
+    .receive(InboundStreamStarted(StreamId(50), Unidirectional))
+    .unwrap(),
+  )
   ignore(subscriber.take_notices())
   assert_eq(
     subscriber.receive(
       StreamData(
-        50,
+        StreamId(50),
         @protocol.encode_subgroup_stream(header, [client_object(0, b"x")]).unwrap(),
       ),
     ),
-    Ok([StopReceiving(50, 1)]),
+    Ok([StopReceiving(StreamId(50), 1)]),
   )
-  assert_eq(subscriber.receive(InboundStreamFinished(50)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(50))), Ok([]))
 }
 
 ///|
 test "subscriber updates a peer PUBLISH with REQUEST_UPDATE" {
   let subscriber = client_session_with_filter_budget()
   let track = client_track(b"video")
-  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    subscriber
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
   ignore(subscriber.take_notices())
   ignore(
     subscriber
     .receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_publish({
           request_id: 1,
           track,
@@ -419,7 +466,7 @@ test "subscriber updates a peer PUBLISH with REQUEST_UPDATE" {
     .unwrap()
   assert_eq(update_id, RequestId(0))
   match actions {
-    [SendChunk(40, bytes)] =>
+    [SendChunk(StreamId(40), bytes)] =>
       match @protocol.decode_control(bytes) {
         Complete(RequestUpdate(update), _) => {
           assert_eq(update.request_id, 0UL)
@@ -438,7 +485,7 @@ test "subscriber updates a peer PUBLISH with REQUEST_UPDATE" {
   assert_eq(
     subscriber.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_request_ok_for(ok, RequestUpdate).unwrap(),
       ),
     ),
@@ -453,13 +500,17 @@ test "subscriber updates a peer PUBLISH with REQUEST_UPDATE" {
 test "publisher rejects TRACK_STATUS without changing track state" {
   let publisher = client_session_with_filter_budget()
   let track = client_track(b"video")
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   ignore(
     publisher
     .receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_track_status({ request_id: 1, track, parameters: [], }).unwrap(),
       ),
     )
@@ -474,26 +525,30 @@ test "publisher rejects TRACK_STATUS without changing track state" {
   }
   assert_eq(
     publisher.reject_track_status(@session.InboundRequest::new(1, 40), error),
-    Ok([SendFin(40, @protocol.encode_request_error(error).unwrap())]),
+    Ok([SendFin(StreamId(40), @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(publisher.take_notices(), [
     PeerTrackStatusRejected(@session.InboundRequest::new(1, 40), error),
   ])
 
-  assert_eq(publisher.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(publisher.receive(InboundStreamFinished(StreamId(40))), Ok([]))
 }
 
 ///|
 test "subscriber merges PUBLISH_STATE_NOTIFY on a peer PUBLISH" {
   let subscriber = client_session_with_filter_budget()
   let track = client_track(b"video")
-  ignore(subscriber.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    subscriber
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
   ignore(subscriber.take_notices())
   ignore(
     subscriber
     .receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_publish({
           request_id: 1,
           track,
@@ -518,7 +573,10 @@ test "subscriber merges PUBLISH_STATE_NOTIFY on a peer PUBLISH" {
   }
   assert_eq(
     subscriber.receive(
-      StreamData(40, @protocol.encode_publish_state_notify(notify).unwrap()),
+      StreamData(
+        StreamId(40),
+        @protocol.encode_publish_state_notify(notify).unwrap(),
+      ),
     ),
     Ok([]),
   )
@@ -535,12 +593,12 @@ test "subscriber merges PUBLISH_STATE_NOTIFY on a peer PUBLISH" {
 test "cancelled inbound TRACK_STATUS rejects late answers and releases drain" {
   let publisher = client_session_ready()
   let track = publisher_track()
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_track_status({ request_id: 1, track, parameters: [], }).unwrap(),
       ),
     ),
@@ -551,7 +609,7 @@ test "cancelled inbound TRACK_STATUS rejects late answers and releases drain" {
     publisher.send_goaway(0UL),
     Ok([
       SendChunk(
-        10,
+        StreamId(10),
         @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap(),
       ),
     ]),
@@ -559,7 +617,7 @@ test "cancelled inbound TRACK_STATUS rejects late answers and releases drain" {
   assert_eq(publisher.state(), Draining)
   assert_eq(
     publisher.cancel_request(RequestId(1UL)),
-    Ok([AbortSend(40, 1UL), StopReceiving(40, 1UL)]),
+    Ok([AbortSend(StreamId(40), 1UL), StopReceiving(StreamId(40), 1UL)]),
   )
   let response = @protocol.RequestOkMessage::{
     parameters: [],
@@ -581,7 +639,7 @@ test "cancelled inbound TRACK_STATUS rejects late answers and releases drain" {
   )
   assert_eq(publisher.take_notices(), [])
   assert_eq(
-    publisher.receive(SendCompleted(10, Sent)),
+    publisher.receive(SendCompleted(StreamId(10), Sent)),
     Ok([CloseConnection(0UL, b"")]),
   )
   assert_eq(publisher.take_notices(), [
@@ -605,19 +663,22 @@ test "reset and stopped inbound TRACK_STATUS reject late answers" {
     reason: b"",
     redirect: b"",
   }
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_track_status({ request_id: 1, track, parameters: [], }).unwrap(),
       ),
     ),
     Ok([]),
   )
   ignore(publisher.take_notices())
-  assert_eq(publisher.receive(StreamReset(40, 7UL)), Ok([AbortSend(40, 7UL)]))
+  assert_eq(
+    publisher.receive(StreamReset(StreamId(40), 7UL)),
+    Ok([AbortSend(StreamId(40), 7UL)]),
+  )
   assert_eq(
     publisher.accept_track_status(@session.InboundRequest::new(1, 40), response),
     Err(UnexpectedMessage),
@@ -626,17 +687,17 @@ test "reset and stopped inbound TRACK_STATUS reject late answers" {
     publisher.reject_track_status(@session.InboundRequest::new(1, 40), error),
     Err(UnexpectedMessage),
   )
-  assert_eq(publisher.receive(StreamReset(40, 7UL)), Ok([]))
-  assert_eq(publisher.receive(InboundStreamFinished(40)), Ok([]))
-  assert_eq(publisher.receive(SendCompleted(40, Sent)), Ok([]))
+  assert_eq(publisher.receive(StreamReset(StreamId(40), 7UL)), Ok([]))
+  assert_eq(publisher.receive(InboundStreamFinished(StreamId(40))), Ok([]))
+  assert_eq(publisher.receive(SendCompleted(StreamId(40), Sent)), Ok([]))
   assert_eq(publisher.take_notices(), [])
 
-  ignore(publisher.receive(InboundStreamStarted(42, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(42), Bidirectional)))
   ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
-        42,
+        StreamId(42),
         @protocol.encode_track_status({ request_id: 3, track, parameters: [], }).unwrap(),
       ),
     ),
@@ -644,8 +705,8 @@ test "reset and stopped inbound TRACK_STATUS reject late answers" {
   )
   ignore(publisher.take_notices())
   assert_eq(
-    publisher.receive(SendStopped(42, 9UL)),
-    Ok([StopReceiving(42, 9UL)]),
+    publisher.receive(SendStopped(StreamId(42), 9UL)),
+    Ok([StopReceiving(StreamId(42), 9UL)]),
   )
   assert_eq(
     publisher.accept_track_status(@session.InboundRequest::new(3, 42), response),
@@ -655,8 +716,8 @@ test "reset and stopped inbound TRACK_STATUS reject late answers" {
     publisher.reject_track_status(@session.InboundRequest::new(3, 42), error),
     Err(UnexpectedMessage),
   )
-  assert_eq(publisher.receive(SendStopped(42, 9UL)), Ok([]))
-  assert_eq(publisher.receive(InboundStreamFinished(42)), Ok([]))
+  assert_eq(publisher.receive(SendStopped(StreamId(42), 9UL)), Ok([]))
+  assert_eq(publisher.receive(InboundStreamFinished(StreamId(42))), Ok([]))
   assert_eq(publisher.take_notices(), [])
 }
 
@@ -664,19 +725,19 @@ test "reset and stopped inbound TRACK_STATUS reject late answers" {
 test "peer FIN alone still lets a publisher answer inbound TRACK_STATUS" {
   let publisher = client_session_ready()
   let track = publisher_track()
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_track_status({ request_id: 1, track, parameters: [], }).unwrap(),
       ),
     ),
     Ok([]),
   )
   ignore(publisher.take_notices())
-  assert_eq(publisher.receive(InboundStreamFinished(40)), Ok([]))
+  assert_eq(publisher.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   let response = @protocol.RequestOkMessage::{
     parameters: [],
     properties: b"",
@@ -685,7 +746,7 @@ test "peer FIN alone still lets a publisher answer inbound TRACK_STATUS" {
     publisher.accept_track_status(@session.InboundRequest::new(1, 40), response),
     Ok([
       SendFin(
-        40,
+        StreamId(40),
         @protocol.encode_request_ok_for(response, TrackStatus).unwrap(),
       ),
     ]),

@@ -1,6 +1,6 @@
 ///|
 priv struct PendingObjectStream {
-  subscription_stream : Int64
+  subscription_stream : StreamId
   header : @protocol.SubgroupHeader
   mut cancelled_error_code : UInt64?
   mut finish_requested : Bool
@@ -16,7 +16,7 @@ priv struct PublishedSubscription {
   mut pending_failure : @protocol.PublishDoneMessage?
   mut resolved_filter : ResolvedSubscriptionFilter?
   mut resolved_range_filters : ResolvedRangeFilters?
-  request_id : UInt64
+  request_id : RequestId
   mut joining_location : @protocol.FetchLocation?
 }
 
@@ -31,9 +31,9 @@ priv struct ResolvedSubscriptionFilter {
 
 ///|
 priv struct OutgoingObjectStream {
-  subscription_stream : Int64
+  subscription_stream : StreamId
   header : @protocol.SubgroupHeader
-  token : UInt64
+  token : ObjectStreamToken
   mut previous_object_id : UInt64?
   mut resolved_subgroup_id : UInt64?
   mut finishing : Bool
@@ -46,7 +46,7 @@ priv struct OutgoingObjectStream {
 ///|
 /// request_id, header, and decoder are set together once the header is routed.
 priv struct IncomingObjectStream {
-  mut request_id : UInt64?
+  mut request_id : RequestId?
   mut buffer : Bytes
   mut header : @protocol.SubgroupHeader?
   mut decoder : @protocol.SubgroupDecoder?
@@ -54,7 +54,7 @@ priv struct IncomingObjectStream {
 
 ///|
 priv struct IgnoredObjectStream {
-  request_id : UInt64
+  request_id : RequestId
   counted_active : Bool
 }
 
@@ -84,7 +84,7 @@ fn encode_outgoing_object(
 ///|
 fn Session::has_pending_object_streams(
   self : Session,
-  subscription_stream : Int64,
+  subscription_stream : StreamId,
 ) -> Bool {
   for (_, pending) in self.pending_object_streams {
     if pending.subscription_stream == subscription_stream {
@@ -289,7 +289,7 @@ fn subscription_has_relative_filter(
 ///|
 fn Session::close_outgoing_object_stream(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
 ) -> Unit {
   match self.outgoing_object_streams.get(stream) {
     Some(outgoing) => {
@@ -307,7 +307,7 @@ fn Session::close_outgoing_object_stream(
 ///|
 fn Session::receive_subgroup(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
   if self.ignored_object_streams.get(stream) is Some(_) {
@@ -328,7 +328,8 @@ fn Session::receive_subgroup(
         Incomplete => return Ok([])
         Invalid(_) => return Err(UnexpectedMessage)
         Complete(header, consumed) => {
-          guard self.aliases.get(header.track_alias) is Some(request_id) else {
+          guard self.aliases.get(TrackAlias(header.track_alias))
+            is Some(request_id) else {
             return Err(UnknownRequest)
           }
           let request = self.requests.get(request_id).unwrap()
@@ -376,7 +377,7 @@ fn Session::receive_subgroup(
     let request = self.requests.get(request_id).unwrap()
     if request.can_receive_object_data() {
       self.emit_notice(
-        ObjectReceived(RequestId(request_id), request.track, header, frames),
+        ObjectReceived(request_id, request.track, header, frames),
       )
     }
     Ok([])
@@ -403,16 +404,14 @@ fn Session::receive_object_datagram(
       }
     _ => return Err(UnexpectedMessage)
   }
-  guard self.aliases.get(datagram.track_alias) is Some(request_id) else {
+  guard self.aliases.get(TrackAlias(datagram.track_alias)) is Some(request_id) else {
     return Ok([])
   }
   let request = self.requests.get(request_id).unwrap()
   if !request.can_receive_object_data() {
     return Ok([])
   }
-  self.emit_notice(
-    ObjectDatagramReceived(RequestId(request_id), request.track, datagram),
-  )
+  self.emit_notice(ObjectDatagramReceived(request_id, request.track, datagram))
   Ok([])
 }
 
@@ -424,7 +423,6 @@ pub fn Session::open_object_stream(
   subscription_stream : StreamId,
   header : @protocol.SubgroupHeader,
 ) -> Result[Array[SessionAction], SessionError] {
-  let subscription_stream = subscription_stream.to_int64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -463,7 +461,7 @@ pub fn Session::open_object_stream(
   if !self.subscription_is_active(subscription_stream) {
     return Err(SubscriptionNotAccepted)
   }
-  if header.track_alias != publisher_request.track_alias.unwrap() {
+  if TrackAlias(header.track_alias) != publisher_request.track_alias.unwrap() {
     return Err(Track(AliasMismatch))
   }
   if !self.stream_committed_supported {
@@ -473,8 +471,8 @@ pub fn Session::open_object_stream(
     (!self.stream_committed_supported || !self.abort_after_fin_supported) {
     return Err(DeliveryTimeoutUnsupported)
   }
-  let token = self.next_object_token
-  self.next_object_token = token + 1UL
+  let token = ObjectStreamToken(self.next_object_token)
+  self.next_object_token = token.to_uint64() + 1UL
   self.pending_object_streams[token] = {
     subscription_stream,
     header,
@@ -494,7 +492,6 @@ pub fn Session::send_object(
   stream : StreamId,
   frame : @protocol.SubgroupFrame,
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = stream.to_int64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -568,8 +565,7 @@ pub fn Session::send_object_datagram(
   self : Session,
   subscription_stream : StreamId,
   datagram : @protocol.ObjectDatagram,
-) -> Result[(UInt64, Array[SessionAction]), SessionError] {
-  let subscription_stream = subscription_stream.to_int64()
+) -> Result[(DatagramToken, Array[SessionAction]), SessionError] {
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -608,7 +604,7 @@ pub fn Session::send_object_datagram(
     None => return Err(UnknownStream)
   }
   let publisher = self.requests.get(publisher_request_id).unwrap()
-  if datagram.track_alias != publisher.track_alias.unwrap() {
+  if TrackAlias(datagram.track_alias) != publisher.track_alias.unwrap() {
     return Err(Track(AliasMismatch))
   }
   let subscription = self.published_subscriptions
@@ -645,8 +641,8 @@ pub fn Session::send_object_datagram(
     datagram.group_id,
     datagram.object_id,
   )
-  let token = self.next_datagram_token
-  self.next_datagram_token = token + 1UL
+  let token = DatagramToken(self.next_datagram_token)
+  self.next_datagram_token = token.to_uint64() + 1UL
   self.emit_notice(DatagramQueued(token))
   Ok(
     (
@@ -668,12 +664,12 @@ pub fn Session::send_object_datagram_for_track(
   self : Session,
   track : @protocol.TrackName,
   datagram : @protocol.ObjectDatagram,
-) -> Result[(Array[UInt64], Array[SessionAction]), SessionError] {
+) -> Result[(Array[DatagramToken], Array[SessionAction]), SessionError] {
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let mut publisher_request_id : UInt64? = None
+  let mut publisher_request_id : RequestId? = None
   for (request_id, request) in self.requests {
     if request.kind == Publishing &&
       request.is_accepted() &&
@@ -693,14 +689,17 @@ pub fn Session::send_object_datagram_for_track(
     return Err(DatagramSendUnavailable)
   }
   let probe = match
-    @protocol.encode_object_datagram({ ..datagram, track_alias: base_alias, }) {
+    @protocol.encode_object_datagram({
+      ..datagram,
+      track_alias: base_alias.to_uint64(),
+    }) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
   if probe.length() > self.max_datagram_length {
     return Err(DatagramTooLarge(probe.length(), self.max_datagram_length))
   }
-  let tokens : Array[UInt64] = []
+  let tokens : Array[DatagramToken] = []
   let actions : Array[SessionAction] = []
   let queued_notices : Array[SessionNotice] = []
   let now_ms = self.current_time()
@@ -734,15 +733,18 @@ pub fn Session::send_object_datagram_for_track(
       .subscription_publisher_alias(subscription_stream)
       .unwrap_or(base_alias)
     let bytes = match
-      @protocol.encode_object_datagram({ ..datagram, track_alias, }) {
+      @protocol.encode_object_datagram({
+        ..datagram,
+        track_alias: track_alias.to_uint64(),
+      }) {
       Ok(value) => value
       Err(error) => return Err(Encoding(error))
     }
     if bytes.length() > self.max_datagram_length {
       return Err(DatagramTooLarge(bytes.length(), self.max_datagram_length))
     }
-    let token = self.next_datagram_token
-    self.next_datagram_token = token + 1UL
+    let token = DatagramToken(self.next_datagram_token)
+    self.next_datagram_token = token.to_uint64() + 1UL
     tokens.push(token)
     actions.push(
       self.object_datagram_action(token, subscription_stream, bytes, now_ms),
@@ -763,8 +765,8 @@ pub fn Session::send_object_datagram_for_track(
 ///|
 fn Session::subscription_publisher_alias(
   self : Session,
-  subscription_stream : Int64,
-) -> UInt64? {
+  subscription_stream : StreamId,
+) -> TrackAlias? {
   guard self.publisher_request_for_subscription(subscription_stream)
     is Some(publisher_request_id) else {
     return None
@@ -778,7 +780,7 @@ fn Session::subscription_publisher_alias(
 ///|
 fn Session::note_published_location(
   self : Session,
-  publisher_request_id : UInt64,
+  publisher_request_id : RequestId,
   group_id : UInt64,
   object_id : UInt64,
 ) -> Unit {
@@ -816,7 +818,6 @@ pub fn Session::finish_object_stream(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = stream.to_int64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -853,7 +854,6 @@ pub fn Session::publish_done(
   code : UInt64,
   reason : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  let subscription_stream = subscription_stream.to_int64()
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -925,7 +925,7 @@ pub fn Session::publish_done(
     inbound.state = Terminal
   }
   self.note_request_local_fin(subscription_stream)
-  self.emit_notice(PublishDone(RequestId(request_id), message))
+  self.emit_notice(PublishDone(request_id, message))
   let fill_actions = self.remove_fill_fetches(subscription.request_id, 0UL)
   Ok(self.finish_actions(fill_actions + [SendFin(subscription_stream, bytes)]))
 }

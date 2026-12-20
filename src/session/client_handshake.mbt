@@ -44,7 +44,7 @@ pub(all) enum HandshakeProgress {
 struct ClientHandshake {
   version : Version
   outbound : Bytes
-  mut peer_stream : Int64?
+  mut peer_stream : StreamId?
   mut buffer : Bytes
   mut completed : Bool
 }
@@ -87,7 +87,7 @@ pub fn ClientHandshake::outbound_setup(self : ClientHandshake) -> Bytes {
 /// control-message handler, which is outside this initial handshake scope.
 pub fn ClientHandshake::receive(
   self : ClientHandshake,
-  stream : Int64,
+  stream : StreamId,
   bytes : Bytes,
 ) -> Result[HandshakeProgress, HandshakeError] {
   match self.peer_stream {

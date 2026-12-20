@@ -2,7 +2,7 @@
 priv struct TrackStatusRequest {
   track : @protocol.TrackName
   parameters : Array[@protocol.MessageParameter]
-  mut stream : Int64?
+  mut stream : StreamId?
   mut response_buffer : Bytes
   mut state : RequestPhase
   mut lifetime : @lifecycle.RequestLifetime
@@ -10,7 +10,7 @@ priv struct TrackStatusRequest {
 
 ///|
 priv struct InboundTrackStatus {
-  request_id : UInt64
+  request_id : RequestId
   track : @protocol.TrackName
   parameters : Array[@protocol.MessageParameter]
   mut state : RequestPhase
@@ -43,10 +43,8 @@ pub fn Session::track_status(
   }
   Ok(
     (
-      RequestId(request_id),
-      self.finish_actions([
-        OpenStream(Bidirectional, Request(RequestId(request_id))),
-      ]),
+      request_id,
+      self.finish_actions([OpenStream(Bidirectional, Request(request_id))]),
     ),
   )
 }
@@ -54,8 +52,8 @@ pub fn Session::track_status(
 ///|
 fn Session::open_track_status_stream(
   self : Session,
-  request_id : UInt64,
-  stream : Int64,
+  request_id : RequestId,
+  stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError]? {
   guard self.track_status_requests.get(request_id) is Some(request) else {
     return None
@@ -74,7 +72,7 @@ fn Session::open_track_status_stream(
   }
   let bytes = match
     @protocol.encode_track_status({
-      request_id,
+      request_id: request_id.to_uint64(),
       track: request.track,
       parameters: request.parameters,
     }) {
@@ -87,8 +85,8 @@ fn Session::open_track_status_stream(
 ///|
 fn Session::receive_track_status_response(
   self : Session,
-  request_id : UInt64,
-  stream : Int64,
+  request_id : RequestId,
+  stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
   let request = self.track_status_requests.get(request_id).unwrap()
@@ -116,17 +114,13 @@ fn Session::receive_track_status_response(
         RequestOk(response) => {
           request.state = Terminal
           let actions = self.request_local_fin_actions(stream)
-          self.emit_notice(
-            LocalTrackStatusReceived(RequestId(request_id), response),
-          )
+          self.emit_notice(LocalTrackStatusReceived(request_id, response))
           actions
         }
         RequestError(error) => {
           request.state = Terminal
           let actions = self.request_local_fin_actions(stream)
-          self.emit_notice(
-            LocalTrackStatusRejected(RequestId(request_id), error),
-          )
+          self.emit_notice(LocalTrackStatusRejected(request_id, error))
           actions
         }
         _ => return Err(UnexpectedMessage)
@@ -153,8 +147,8 @@ pub fn Session::accept_track_status(
   request : InboundRequest,
   response : @protocol.RequestOkMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = request.stream.to_int64()
-  let request_id = request.request_id.to_uint64()
+  let stream = request.stream
+  let request_id = request.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -187,8 +181,8 @@ pub fn Session::reject_track_status(
   request : InboundRequest,
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  let stream = request.stream.to_int64()
-  let request_id = request.request_id.to_uint64()
+  let stream = request.stream
+  let request_id = request.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -217,16 +211,17 @@ pub fn Session::reject_track_status(
 ///|
 fn Session::receive_peer_track_status(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   message : @protocol.SubscribeMessage,
 ) -> Result[Array[SessionAction], SessionError] {
   if (message.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
-  if self.peer_request_ids.get(message.request_id) is Some(_) {
+  let request_id = RequestId(message.request_id)
+  if self.peer_request_ids.get(request_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
-  self.peer_request_ids[message.request_id] = stream
+  self.peer_request_ids[request_id] = stream
   if self.control_goaway_sent {
     let error = match
       @protocol.encode_request_error({
@@ -241,7 +236,7 @@ fn Session::receive_peer_track_status(
     return Ok([SendFin(stream, error)])
   }
   let inbound = InboundTrackStatus::{
-    request_id: message.request_id,
+    request_id,
     track: message.track,
     parameters: message.parameters,
     state: Pending,
@@ -251,7 +246,7 @@ fn Session::receive_peer_track_status(
   self.set_request_stream_owner(stream, InboundTrackStatus(inbound.request_id))
   self.emit_notice(
     PeerTrackStatusRequested(
-      InboundRequest::new(RequestId(inbound.request_id), StreamId(stream)),
+      InboundRequest::new(inbound.request_id, stream),
       inbound.track,
       inbound.parameters,
     ),
@@ -262,7 +257,7 @@ fn Session::receive_peer_track_status(
 ///|
 fn Session::end_track_status_request(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   self.request_goaway_deadlines.remove(stream)
@@ -291,8 +286,8 @@ fn Session::end_track_status_request(
 ///|
 fn Session::finish_track_status_local_stream(
   self : Session,
-  stream : Int64,
-  request_id : UInt64,
+  stream : StreamId,
+  request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
   let request = self.track_status_requests.get(request_id).unwrap()
   if request.state.is_pending() ||
@@ -309,7 +304,7 @@ fn Session::finish_track_status_local_stream(
 ///|
 fn Session::finish_inbound_track_status_stream(
   self : Session,
-  stream : Int64,
+  stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
   let inbound = self.inbound_track_status.get(stream).unwrap()
   inbound.lifetime = inbound.lifetime.advance(PeerFin, true)
