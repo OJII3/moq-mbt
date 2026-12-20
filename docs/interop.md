@@ -43,6 +43,20 @@ CLI は `--relay`、`--test`、`--tls-disable-verify`、`-v`/`--verbose` と、�
 
 `scripts/check-interop.sh` は固定 relay に対して、この37個をすべて実行し、各 log の TAP header、test point、metadata、revisioned test の `test_spec_revision` を確認する。
 
+Runner 互換の Docker image は repository root から build する。
+
+~~~sh
+docker build -f docker/interop-client.Dockerfile -t moq-mbt-interop-client:latest .
+docker run --rm moq-mbt-interop-client:latest --list
+docker run --rm \
+  -e RELAY_URL=moqt://relay:4443/interop \
+  -e TESTCASE=setup-only \
+  -e TLS_DISABLE_VERIFY=1 \
+  moq-mbt-interop-client:latest
+~~~
+
+image は `ghcr.io/ojii3/moq-mbt-interop-client` として `main` への push で `:latest`、release tag では対応する MOQT draft を接頭辞にした tag（例: `draft22-v0.6.0`）で公開される。relay の hostname は container の Docker network から到達できる必要がある。
+
 ## ローカルで再現する
 
 ~~~sh
@@ -77,6 +91,27 @@ nix develop -c moon run --release --target native src/cmd/track_probe -- \
 ~~~
 
 `check-interop.sh` は一時証明書を生成し、relay を `MOQ_INTEROP_PORT`（既定値 `4443`）の UDP port に loopback で公開する。自己署名証明書が既定の Native 証明書検証で拒否されることを確認した後、loopback probe に限って `--insecure` を使う。終了時に publisher、relay container、一時ファイルを削除する。publisher は Forward State が 1 になるまで Object stream を開かないため、subscriber を先に起動するか、`--wait-for-start` で開始を待つ。
+
+### track_probe のコマンド
+
+`HOST PORT PATH` の後ろに operation ごとの引数を続ける。publish / subscribe は `NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP` を取り、`--datagrams` で Object Datagram、`--object-bytes=BYTES` で incremental writer による指定長 payload を送る。publish はさらに `--hold-open`、`--wait-for-start`、`--wait-for-fetch`、`--fetch-after-groups=N` を受け付ける。
+
+~~~sh
+moon run src/cmd/track_probe -- publish 127.0.0.1 4443 /interop my-namespace track0 2 5 --insecure
+moon run src/cmd/track_probe -- subscribe 127.0.0.1 4443 /interop my-namespace track0 2 5 --insecure
+
+# 2 MiB Object を incremental writer で送受信する
+moon run src/cmd/track_probe -- publish 127.0.0.1 4443 /interop my-namespace large 1 1 --object-bytes=2097152 --insecure
+moon run src/cmd/track_probe -- subscribe 127.0.0.1 4443 /interop my-namespace large 1 1 --object-bytes=2097152 --insecure
+
+moon run src/cmd/track_probe -- lifecycle 127.0.0.1 4443 /interop --insecure
+moon run src/cmd/track_probe -- namespace 127.0.0.1 4443 /interop --insecure
+moon run src/cmd/track_probe -- fetch 127.0.0.1 4443 /interop my-namespace track0 0 0 1 2 2 --insecure
+moon run src/cmd/track_probe -- late-join 127.0.0.1 4443 /interop my-namespace track0 --insecure
+moon run src/cmd/track_probe -- datagram-smoke 127.0.0.1 4443 /interop --insecure
+~~~
+
+`fetch` は `START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP` を取る。end object の `0` は end group の末尾を意味する。`late-join` は group 0 を FETCH してから group 1 の live track に参加する。対応する publisher は `--wait-for-fetch --fetch-after-groups=1` を使う。
 
 ### ネイティブ client のメモリリーク検査
 
