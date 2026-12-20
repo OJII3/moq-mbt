@@ -2,7 +2,7 @@
 priv struct ResolvedRangeFilterClause {
   kind : UInt64
   property_type : UInt64?
-  ranges : Array[@protocol.PropertyRange]
+  ranges : FixedArray[@moq_core.FilterSpan]
 }
 
 ///|
@@ -31,24 +31,72 @@ fn default_publisher_priority(track_properties : Bytes) -> Byte {
 
 ///|
 fn range_filter_parameter(kind : UInt64) -> Bool {
-  kind >= 0x25UL && kind <= 0x29UL
+  @moq_core.range_filter_kind_valid(kind)
 }
 
 ///|
-fn value_in_ranges(
-  value : UInt64,
+fn filter_spans_from_protocol(
   ranges : Array[@protocol.PropertyRange],
-) -> Bool {
-  for range in ranges {
-    if value < range.start {
-      continue
-    }
-    match range.end {
-      Some(end) => if value <= end { return true }
-      None => return true
-    }
+) -> FixedArray[@moq_core.FilterSpan] {
+  let result = FixedArray::make(ranges.length(), @moq_core.FilterSpan::{
+    start: 0UL,
+    end: None,
+  })
+  for i = 0; i < ranges.length(); i = i + 1 {
+    let range = ranges[i]
+    result[i] = { start: range.start, end: range.end, }
   }
-  false
+  result
+}
+
+///|
+fn fixed_filter_spans(
+  spans : Array[@moq_core.FilterSpan],
+) -> FixedArray[@moq_core.FilterSpan] {
+  let result = FixedArray::make(spans.length(), @moq_core.FilterSpan::{
+    start: 0UL,
+    end: None,
+  })
+  for i = 0; i < spans.length(); i = i + 1 {
+    result[i] = spans[i]
+  }
+  result
+}
+
+///|
+fn fixed_clause_specs(
+  clauses : Array[@moq_core.FilterClauseSpec],
+) -> FixedArray[@moq_core.FilterClauseSpec] {
+  let result = FixedArray::make(clauses.length(), @moq_core.FilterClauseSpec::{
+    kind: 0UL,
+    is_range_filter: false,
+    set_id: None,
+    property_type: None,
+    range_start: 0,
+    range_count: 0,
+  })
+  for i = 0; i < clauses.length(); i = i + 1 {
+    result[i] = clauses[i]
+  }
+  result
+}
+
+///|
+fn fixed_varint_values(values : Array[UInt64]) -> FixedArray[UInt64] {
+  let result = FixedArray::make(values.length(), 0UL)
+  for i = 0; i < values.length(); i = i + 1 {
+    result[i] = values[i]
+  }
+  result
+}
+
+///|
+fn filter_range_budget(max_ranges : UInt64) -> Int32 {
+  if max_ranges > 2147483647UL {
+    2147483647
+  } else {
+    max_ranges.to_int()
+  }
 }
 
 ///|
@@ -82,7 +130,7 @@ fn resolve_range_filters(
     let clause = ResolvedRangeFilterClause::{
       kind: parameter.kind,
       property_type: filter.property_type,
-      ranges: filter.ranges,
+      ranges: filter_spans_from_protocol(filter.ranges),
     }
     if parameter.kind == 0x29UL {
       append_filter_clause(track_sets, set_id, clause)
@@ -104,18 +152,14 @@ fn resolve_range_filters(
 fn property_values_match(
   properties : Bytes,
   property_type : UInt64,
-  ranges : Array[@protocol.PropertyRange],
+  ranges : FixedArray[@moq_core.FilterSpan],
 ) -> Bool {
-  match @protocol.property_varint_values(properties, property_type) {
-    Some(values) =>
-      for value in values {
-        if value_in_ranges(value, ranges) {
-          return true
-        }
-      }
-    None => ()
+  let values = match
+    @protocol.property_varint_values(properties, property_type) {
+    Some(values) => Some(fixed_varint_values(values))
+    None => None
   }
-  false
+  @moq_core.property_values_match_spans(values, ranges)
 }
 
 ///|
@@ -129,21 +173,24 @@ fn ResolvedRangeFilters::allows_object(
   if self.object_sets.is_empty() {
     return true
   }
-  let priority = match publisher_priority {
-    Some(value) => value
-    None => self.default_publisher_priority
-  }
-  for set in self.object_sets {
-    let mut allowed = true
-    for clause in set.clauses {
+  let priority = @moq_core.selected_publisher_priority(
+    match publisher_priority {
+      Some(value) => Some(value.to_uint64())
+      None => None
+    },
+    self.default_publisher_priority.to_uint64(),
+  )
+  let set_matches = FixedArray::make(self.object_sets.length(), false)
+  for i = 0; i < self.object_sets.length(); i = i + 1 {
+    let clauses = self.object_sets[i].clauses
+    let clause_matches = FixedArray::make(clauses.length(), false)
+    for j = 0; j < clauses.length(); j = j + 1 {
+      let clause = clauses[j]
       let matches = match clause.kind {
         0x25UL =>
-          match subgroup_id {
-            Some(value) => value_in_ranges(value, clause.ranges)
-            None => false
-          }
-        0x26UL => value_in_ranges(object_id, clause.ranges)
-        0x27UL => value_in_ranges(priority.to_uint64(), clause.ranges)
+          @moq_core.optional_value_in_filter_spans(subgroup_id, clause.ranges)
+        0x26UL => @moq_core.value_in_filter_spans(object_id, clause.ranges)
+        0x27UL => @moq_core.value_in_filter_spans(priority, clause.ranges)
         0x28UL =>
           match clause.property_type {
             Some(property_type) =>
@@ -152,15 +199,11 @@ fn ResolvedRangeFilters::allows_object(
           }
         _ => true
       }
-      if !matches {
-        allowed = false
-      }
+      clause_matches[j] = matches
     }
-    if allowed {
-      return true
-    }
+    set_matches[i] = @moq_core.clauses_match(clause_matches)
   }
-  false
+  @moq_core.any_set_matches(set_matches)
 }
 
 ///|
@@ -171,34 +214,22 @@ fn ResolvedRangeFilters::allows_track(
   if self.track_sets.is_empty() {
     return true
   }
-  for set in self.track_sets {
-    let mut allowed = true
-    for clause in set.clauses {
+  let set_matches = FixedArray::make(self.track_sets.length(), false)
+  for i = 0; i < self.track_sets.length(); i = i + 1 {
+    let clauses = self.track_sets[i].clauses
+    let clause_matches = FixedArray::make(clauses.length(), false)
+    for j = 0; j < clauses.length(); j = j + 1 {
+      let clause = clauses[j]
       let matches = match clause.property_type {
         Some(property_type) =>
           property_values_match(track_properties, property_type, clause.ranges)
         None => false
       }
-      if !matches {
-        allowed = false
-      }
+      clause_matches[j] = matches
     }
-    if allowed {
-      return true
-    }
+    set_matches[i] = @moq_core.clauses_match(clause_matches)
   }
-  false
-}
-
-///|
-fn priority_range_invalid(start : UInt64, end : UInt64?) -> Bool {
-  if start > 255UL {
-    return true
-  }
-  match end {
-    Some(value) => value > 255UL
-    None => false
-  }
+  @moq_core.any_set_matches(set_matches)
 }
 
 ///|
@@ -218,55 +249,46 @@ fn range_filters_invalid(
   parameters : Array[@protocol.MessageParameter],
   max_ranges : UInt64,
 ) -> Bool {
-  let seen : Array[(UInt64, Byte, UInt64?)] = []
-  let mut total = 0UL
+  let clauses : Array[@moq_core.FilterClauseSpec] = []
+  let flat_spans : Array[@moq_core.FilterSpan] = []
   for parameter in parameters {
     if !range_filter_parameter(parameter.kind) {
       continue
     }
-    let filter = match parameter.value {
-      RangeFilter(value) => value
-      _ => return true
-    }
-    let set_id = match filter.set_id {
-      Some(value) => value
-      None => {
-        if !filter.ranges.is_empty() {
-          return true
+    match parameter.value {
+      RangeFilter(filter) => {
+        let start = flat_spans.length()
+        for range in filter.ranges {
+          flat_spans.push({ start: range.start, end: range.end, })
         }
-        continue
+        clauses.push({
+          kind: parameter.kind,
+          is_range_filter: true,
+          set_id: match filter.set_id {
+            Some(value) => Some(value.to_uint64())
+            None => None
+          },
+          property_type: filter.property_type,
+          range_start: start,
+          range_count: flat_spans.length() - start,
+        })
       }
-    }
-    let property_type = match parameter.kind {
-      0x28UL | 0x29UL =>
-        match filter.property_type {
-          Some(value) if (value & 1UL) == 0UL => Some(value)
-          _ => return true
-        }
       _ =>
-        match filter.property_type {
-          Some(_) => return true
-          None => None
-        }
-    }
-    let key = (parameter.kind, set_id, property_type)
-    if seen.contains(key) {
-      return true
-    }
-    seen.push(key)
-    for range in filter.ranges {
-      match range.end {
-        Some(end) => if end < range.start { return true }
-        None => ()
-      }
-      if parameter.kind == 0x27UL &&
-        priority_range_invalid(range.start, range.end) {
-        return true
-      }
-      total = total + 1UL
+        clauses.push({
+          kind: parameter.kind,
+          is_range_filter: false,
+          set_id: None,
+          property_type: None,
+          range_start: flat_spans.length(),
+          range_count: 0,
+        })
     }
   }
-  total > max_ranges
+  @moq_core.range_filters_invalid_spec(
+    fixed_clause_specs(clauses),
+    fixed_filter_spans(flat_spans),
+    filter_range_budget(max_ranges),
+  )
 }
 
 ///|

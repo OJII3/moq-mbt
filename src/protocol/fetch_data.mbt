@@ -188,6 +188,9 @@ pub fn FetchDataDecoder::decode_next(
   let properties = if !is_range_end && (flags & 0x20UL) != 0UL {
     match read_bytes_at(input, next, input.length()) {
       Some((value, end)) => {
+        if !valid_object_properties(value) {
+          return Invalid(InvalidFetchObject)
+        }
         next = end
         value
       }
@@ -363,6 +366,13 @@ pub fn FetchDataEncoder::encode(
     FetchDataObject(object) =>
       64 + object.properties.length() + object.payload.length()
     FetchDataRangeEnd(_) => 64
+  }
+  match frame {
+    FetchDataObject(object) =>
+      if !valid_object_properties(object.properties) {
+        return Err(InvalidFetchObject)
+      }
+    FetchDataRangeEnd(_) => ()
   }
   let bytes : Array[Byte] = Array(capacity~)
   let mut flags = 0UL

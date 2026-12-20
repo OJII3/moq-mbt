@@ -1,6 +1,15 @@
 #proof_import("moonbit_builtin_prelude.UInt64")
 fn track_alias_value(value : UInt64) -> Int = "model"
 
+predicate track_alias_start_ok(
+  start : UInt64,
+  used : FixedArray[UInt64],
+) {
+  0UL < start &&
+  track_alias_value(start) + used.length() + 1 <=
+  track_alias_value(0xffffffffffffffffUL)
+}
+
 predicate track_alias_scan_inv(
   start : UInt64,
   used : FixedArray[UInt64],
@@ -8,7 +17,7 @@ predicate track_alias_scan_inv(
   chosen : UInt64,
 ) {
   0 <= step &&
-  step <= used.length() + 1 &&
+  step <= used.length() &&
   track_alias_value(start) <= track_alias_value(chosen) &&
   track_alias_value(chosen) <= track_alias_value(start) + step
 }
@@ -29,7 +38,12 @@ predicate track_alias_scan_post(
   result : TrackAliasAllocation,
 ) {
   track_alias_value(result.track_alias()) <=
-  track_alias_value(start) + used.length() + 1
+  track_alias_value(start) + used.length()
+}
+
+predicate track_alias_next_in_range(result : TrackAliasAllocation) {
+  track_alias_value(result.next()) <=
+  track_alias_value(0xffffffffffffffffUL)
 }
 
 predicate track_alias_allocation_post(
@@ -37,7 +51,8 @@ predicate track_alias_allocation_post(
   result : TrackAliasAllocation,
 ) {
   start <= result.track_alias() &&
-  result.next() == result.track_alias() + 1UL
+  result.next() == result.track_alias() + 1UL &&
+  track_alias_next_in_range(result)
 }
 
 predicate track_alias_empty_post(

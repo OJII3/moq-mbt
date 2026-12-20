@@ -630,10 +630,24 @@ test "REQUEST_OK is validated according to response context" {
   )
   assert_eq(
     @protocol.encode_request_ok_for(
-      { parameters: [], properties: b"track properties", },
+      { parameters: [], properties: b"\x02\x2a", },
       TrackStatus,
     ),
-    Ok(b"\x07\x00\x11\x00track properties"),
+    Ok(b"\x07\x00\x03\x00\x02\x2a"),
+  )
+  assert_eq(
+    @protocol.encode_request_ok_for(
+      { parameters: [], properties: b"\x02", },
+      TrackStatus,
+    ),
+    Err(InvalidTrackProperties),
+  )
+  assert_eq(
+    @protocol.decode_control_with_context(
+      b"\x07\x00\x02\x00\x02",
+      RequestStreamFor(TrackStatus),
+    ),
+    Invalid(MalformedControlMessage),
   )
   assert_eq(
     @protocol.encode_request_ok_for(
@@ -724,5 +738,232 @@ test "Draft 22 FILL_PARAMETERS and Range Filters match reference bytes" {
   assert_eq(
     @protocol.decode_control(removing_wire),
     Complete(RequestUpdate(removing), removing_wire.length()),
+  )
+}
+
+///|
+test "PUBLISH validates Track Properties KVP syntax" {
+  let track = @protocol.TrackName::{ namespace_fields: [b"demo"], name: b"v", }
+  let publish = @protocol.PublishMessage::{
+    request_id: 1,
+    track,
+    track_alias: 2,
+    parameters: [],
+    properties: b"\x02\x2a",
+  }
+  let wire = @protocol.encode_publish(publish).unwrap()
+  assert_eq(
+    @protocol.decode_control(wire),
+    Complete(Publish(publish), wire.length()),
+  )
+  assert_eq(
+    @protocol.encode_publish({ ..publish, properties: b"\x02", }),
+    Err(InvalidTrackProperties),
+  )
+  let bad_publish = wire[0:wire.length() - 1].to_owned() + b"\xff" // truncated property value
+  assert_eq(
+    @protocol.decode_control(bad_publish),
+    Invalid(MalformedControlMessage),
+  )
+  let ok = @protocol.SubscribeOkMessage::{
+    track_alias: 2,
+    parameters: [],
+    properties: b"\x02\x2a",
+  }
+  let ok_wire = @protocol.encode_subscribe_ok(ok).unwrap()
+  assert_eq(
+    @protocol.decode_control(ok_wire),
+    Complete(SubscribeOk(ok), ok_wire.length()),
+  )
+  assert_eq(
+    @protocol.encode_subscribe_ok({ ..ok, properties: b"\x02", }),
+    Err(InvalidTrackProperties),
+  )
+  assert_eq(
+    @protocol.decode_control(
+      ok_wire[0:ok_wire.length() - 1].to_owned() + b"\xff",
+    ),
+    Invalid(MalformedControlMessage),
+  )
+}
+
+///|
+test "REQUEST_ERROR and PUBLISH_DONE enforce reason and Redirect rules" {
+  let long_reason = Bytes::make(1025, 0x61)
+  assert_eq(
+    @protocol.encode_request_error({
+      code: 3,
+      retry_interval: 0,
+      reason: long_reason,
+      redirect: b"",
+    }),
+    Err(MalformedControlMessage),
+  )
+  assert_eq(
+    @protocol.encode_request_error({
+      code: 3,
+      retry_interval: 0,
+      reason: b"",
+      redirect: b"x",
+    }),
+    Err(MalformedControlMessage),
+  )
+  assert_eq(
+    @protocol.encode_publish_done({
+      code: 0,
+      stream_count: 0,
+      reason: long_reason,
+    }),
+    Err(MalformedControlMessage),
+  )
+  let max_payload = b"\x00\x00" +
+    @protocol.encode_vi64(1024UL) +
+    Bytes::make(1024, 0x61)
+  let max_frame = b"\x0b" +
+    Bytes::from_array([
+      (max_payload.length() >> 8).to_byte(),
+      max_payload.length().to_byte(),
+    ]) +
+    max_payload
+  assert_eq(
+    @protocol.decode_control(max_frame),
+    Complete(
+      PublishDone({ code: 0, stream_count: 0, reason: Bytes::make(1024, 0x61), }),
+      max_frame.length(),
+    ),
+  )
+  let too_long_payload = b"\x00\x00" +
+    @protocol.encode_vi64(1025UL) +
+    Bytes::make(1025, 0x61)
+  let too_long_frame = b"\x0b" +
+    Bytes::from_array([
+      (too_long_payload.length() >> 8).to_byte(),
+      too_long_payload.length().to_byte(),
+    ]) +
+    too_long_payload
+  assert_eq(
+    @protocol.decode_control(too_long_frame),
+    Invalid(MalformedControlMessage),
+  )
+}
+
+///|
+test "ControlStream rejects request-stream messages and AnyStream validates REQUEST_OK" {
+  let track = @protocol.TrackName::{ namespace_fields: [b"demo"], name: b"v", }
+  let subscribe = @protocol.encode_subscribe({
+    request_id: 1,
+    track,
+    parameters: [],
+  }).unwrap()
+  let publish = @protocol.encode_publish({
+    request_id: 1,
+    track,
+    track_alias: 2,
+    parameters: [],
+    properties: b"",
+  }).unwrap()
+  let subscribe_ok = @protocol.encode_subscribe_ok({
+    track_alias: 2,
+    parameters: [],
+    properties: b"",
+  }).unwrap()
+  let publish_done = @protocol.encode_publish_done({
+    code: 0,
+    stream_count: 1,
+    reason: b"",
+  }).unwrap()
+  for wire in [subscribe, publish, subscribe_ok, publish_done] {
+    assert_eq(
+      @protocol.decode_control_with_context(wire, ControlStream),
+      Invalid(MalformedControlMessage),
+    )
+  }
+  let bad_request_ok = @protocol.encode_vi64(7UL) + b"\x00\x03\x01\x02\x01"
+  assert_eq(
+    @protocol.decode_control(bad_request_ok),
+    Invalid(MalformedControlMessage),
+  )
+  let request_ok_with_properties = @protocol.RequestOkMessage::{
+    parameters: [{ kind: 0x09UL, value: Location(1UL, 0UL), }],
+    properties: b"\x02",
+  }
+  let bad_request_ok_any_stream = @protocol.encode_vi64(7UL) +
+    b"\x00\x05\x01\x08\x01\x02\x2a"
+  assert_eq(
+    @protocol.decode_control(bad_request_ok_any_stream),
+    Invalid(MalformedControlMessage),
+  )
+  let bad_request_ok_properties = @protocol.encode_vi64(7UL) +
+    b"\x00\x02\x00\x02"
+  assert_eq(
+    @protocol.decode_control(bad_request_ok_properties),
+    Invalid(MalformedControlMessage),
+  )
+  assert_eq(
+    @protocol.encode_request_ok_for(request_ok_with_properties, TrackStatus),
+    Err(InvalidTrackProperties),
+  )
+  let valid_request_ok = @protocol.encode_vi64(7UL) + b"\x00\x03\x01\x08\x01"
+  assert_eq(
+    @protocol.decode_control(valid_request_ok),
+    Complete(
+      RequestOk({
+        parameters: [{ kind: 0x08, value: VarInt(1), }],
+        properties: b"",
+      }),
+      valid_request_ok.length(),
+    ),
+  )
+}
+
+///|
+test "PARAMETER 0x35 and RangeFilter removal forms are validated on encode" {
+  let track = @protocol.TrackName::{ namespace_fields: [], name: b"v", }
+  let bad_parameter = @protocol.encode_subscribe({
+    request_id: 1,
+    track,
+    parameters: [{ kind: 0x35, value: Byte(2), }],
+  })
+  assert_eq(bad_parameter, Err(InvalidParameterValue(0x35)))
+  let values : Array[Byte] = [0, 1]
+  for value in values {
+    let ok = @protocol.encode_subscribe({
+      request_id: 1,
+      track,
+      parameters: [{ kind: 0x35, value: Byte(value), }],
+    })
+    assert_true(ok is Ok(_))
+  }
+  assert_eq(
+    @protocol.encode_request_update({
+      request_id: 1,
+      parameters: [
+        {
+          kind: 0x26,
+          value: RangeFilter({
+            set_id: None,
+            property_type: None,
+            ranges: [{ start: 1, end: Some(2), }],
+          }),
+        },
+      ],
+    }),
+    Err(InvalidParameterValue(0x26)),
+  )
+  assert_eq(
+    @protocol.encode_request_update({
+      request_id: 1,
+      parameters: [
+        {
+          kind: 0x28,
+          value: RangeFilter({
+            set_id: None,
+            property_type: Some(1),
+            ranges: [],
+          }),
+        },
+      ],
+    }),
+    Err(InvalidParameterValue(0x28)),
   )
 }

@@ -82,8 +82,16 @@ fn ClientRequest::can_receive_object_data(self : ClientRequest) -> Bool {
 }
 
 ///|
+fn ObjectDrain::counters(self : ObjectDrain) -> @lifecycle.ObjectDrainCounters {
+  @lifecycle.ObjectDrainCounters::from_counts(
+    self.observed_streams,
+    self.active_streams,
+  )
+}
+
+///|
 fn ObjectDrain::has_work(self : ObjectDrain) -> Bool {
-  self.active_streams > 0UL || self.pending_done is Some(_)
+  self.counters().has_work(self.pending_done is Some(_))
 }
 
 ///|
@@ -93,8 +101,9 @@ fn ObjectDrain::has_pending_done(self : ObjectDrain) -> Bool {
 
 ///|
 fn ObjectDrain::note_stream_open(self : ObjectDrain) -> Unit {
-  self.observed_streams = self.observed_streams + 1UL
-  self.active_streams = self.active_streams + 1UL
+  let next = self.counters().note_open()
+  self.observed_streams = next.observed_streams
+  self.active_streams = next.active_streams
 }
 
 ///|
@@ -112,13 +121,14 @@ fn ObjectDrain::cancel(self : ObjectDrain) -> Unit {
 
 ///|
 fn ObjectDrain::note_stream_closed(self : ObjectDrain) -> Unit {
-  self.active_streams = self.active_streams - 1UL
+  let next = self.counters().note_close()
+  self.active_streams = next.active_streams
 }
 
 ///|
 fn ObjectDrain::can_observe_stream(self : ObjectDrain) -> Bool {
   match self.pending_done {
-    Some(done) => self.observed_streams < done.stream_count
+    Some(done) => self.counters().can_observe_stream(done.stream_count)
     None => true
   }
 }
@@ -128,7 +138,7 @@ fn ObjectDrain::can_begin(
   self : ObjectDrain,
   done : @protocol.PublishDoneMessage,
 ) -> Bool {
-  done.stream_count >= self.observed_streams
+  self.counters().can_begin(done.stream_count)
 }
 
 ///|
@@ -136,8 +146,7 @@ fn ObjectDrain::take_ready_done(
   self : ObjectDrain,
 ) -> @protocol.PublishDoneMessage? {
   match self.pending_done {
-    Some(done) if self.observed_streams == done.stream_count &&
-      self.active_streams == 0UL => {
+    Some(done) if self.counters().ready(done.stream_count) => {
       self.pending_done = None
       Some(done)
     }

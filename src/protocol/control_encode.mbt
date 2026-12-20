@@ -63,6 +63,9 @@ pub fn encode_publish(message : PublishMessage) -> Result[Bytes, CodecError] {
     Ok(bytes) => bytes
     Err(error) => return Err(error)
   }
+  if !valid_object_properties(message.properties) {
+    return Err(InvalidTrackProperties)
+  }
   let parameters = match encode_parameters(message.parameters) {
     Ok(bytes) => bytes
     Err(error) => return Err(error)
@@ -85,6 +88,9 @@ pub fn encode_subscribe_ok(
   match validate_parameters_scope(message.parameters, SubscribeOk) {
     Ok(_) => ()
     Err(error) => return Err(error)
+  }
+  if !valid_object_properties(message.properties) {
+    return Err(InvalidTrackProperties)
   }
   let parameters = match encode_parameters(message.parameters) {
     Ok(bytes) => bytes
@@ -138,6 +144,9 @@ pub fn encode_request_update_for(
   message : RequestUpdateMessage,
   context : ControlStreamContext,
 ) -> Result[Bytes, CodecError] {
+  if context == ControlStream {
+    return Err(MalformedControlMessage)
+  }
   let scope : ParameterScope = if context == FetchRequestStream {
     FetchUpdate
   } else {
@@ -339,6 +348,12 @@ pub fn encode_publish_state_notify(
 pub fn encode_request_error(
   message : RequestErrorMessage,
 ) -> Result[Bytes, CodecError] {
+  if message.reason.length() > 1024 {
+    return Err(MalformedControlMessage)
+  }
+  if message.code != 0x34 && !message.redirect.is_empty() {
+    return Err(MalformedControlMessage)
+  }
   let payload = encode_vi64(message.code) +
     encode_vi64(message.retry_interval) +
     encode_vi64(message.reason.length().to_uint64()) +
@@ -352,6 +367,9 @@ pub fn encode_request_error(
 pub fn encode_publish_done(
   message : PublishDoneMessage,
 ) -> Result[Bytes, CodecError] {
+  if message.reason.length() > 1024 {
+    return Err(MalformedControlMessage)
+  }
   let payload = encode_vi64(message.code) +
     encode_vi64(message.stream_count) +
     encode_vi64(message.reason.length().to_uint64()) +

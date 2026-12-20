@@ -20,8 +20,17 @@ predicate encoded_width_post(value : UInt64, width : Int) {
 }
 
 predicate decoded_width_post(first : Int, width : Int) {
+  0 <= first &&
+  first <= 255 &&
   1 <= width &&
   width <= 9 &&
   (first < 128 → width == 1) &&
+  (128 <= first && first < 192 → width == 2) &&
+  (192 <= first && first < 224 → width == 3) &&
+  (224 <= first && first < 240 → width == 4) &&
+  (240 <= first && first < 248 → width == 5) &&
+  (248 <= first && first < 252 → width == 6) &&
+  (252 <= first && first < 254 → width == 7) &&
+  (first == 254 → width == 8) &&
   (first == 255 → width == 9)
 }

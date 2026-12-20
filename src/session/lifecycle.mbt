@@ -26,6 +26,10 @@ fn Session::ensure_open(self : Session) -> Result[Unit, SessionError] {
 fn Session::ensure_new_request_allowed(
   self : Session,
 ) -> Result[Unit, SessionError] {
+  // Draft 22 §9.2 only forbids initiating new requests after receiving a
+  // GOAWAY. Sending a GOAWAY does not prevent the sender from initiating new
+  // requests, though the sender SHOULD avoid doing so unless required by
+  // migration.
   if self.state == Closed {
     Err(SessionClosed)
   } else if self.control.peer_goaway_boundary is Some(_) {
@@ -133,9 +137,7 @@ fn Session::end_session(
 
 ///|
 fn Session::update_time(self : Session, now_ms : UInt64) -> Unit {
-  if !self.clock_initialized || now_ms > self.now_ms {
-    self.now_ms = now_ms
-  }
+  self.now_ms = @moq_core.monotonic_clock_next(self.now_ms, now_ms)
   self.clock_initialized = true
 }
 
@@ -171,6 +173,9 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
       actions.push(action)
     }
   }
+  // Draft 22 §9.2/§9.3: a control GOAWAY timeout closes the session with
+  // GOAWAY_TIMEOUT only while open requests remain. Outstanding sends alone
+  // are allowed to drain to a normal NO_ERROR close via maybe_finish_drain.
   match self.control.control_goaway_deadline {
     Some(deadline) if self.now_ms >= deadline && self.has_active_requests() =>
       return actions +

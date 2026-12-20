@@ -20,7 +20,7 @@ test "local TRACK_STATUS sends the request and reports LARGEST_OBJECT" {
   }
   let response = @protocol.RequestOkMessage::{
     parameters: [{ kind: 0x09, value: Location(10, 2), }],
-    properties: b"\x0e\x80",
+    properties: b"\x02\x2a",
   }
   let response_wire = @protocol.encode_request_ok_for(response, TrackStatus).unwrap()
   assert_eq(
@@ -65,7 +65,7 @@ test "publisher answers TRACK_STATUS without creating subscription state" {
 
   let response = @protocol.RequestOkMessage::{
     parameters: [{ kind: 0x09, value: Location(4, 5), }],
-    properties: b"\x0e\x80",
+    properties: b"\x02\x2a",
   }
   let encoded = @protocol.encode_request_ok_for(response, TrackStatus).unwrap()
   assert_eq(

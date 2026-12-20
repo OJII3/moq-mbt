@@ -1,0 +1,53 @@
+/// Delivery timeout and monotonic clock rules.
+
+predicate deadline_reached_pred(now_ms : UInt64, deadline : UInt64) {
+  deadline <= now_ms
+}
+
+predicate min_nonzero_timeout_post(
+  first : UInt64,
+  second : UInt64,
+  result : UInt64,
+) {
+  if first == 0UL {
+    result == second
+  } else {
+    if second == 0UL {
+      result == first
+    } else {
+      if first < second {
+        result == first
+      } else {
+        result == second
+      }
+    }
+  }
+}
+
+predicate deadline_after_optional_none_post(duration : UInt64) {
+  duration == 0UL
+}
+
+predicate deadline_after_optional_some_post(
+  start : UInt64,
+  duration : UInt64,
+  deadline : UInt64,
+) {
+  duration != 0UL && deadline_after_post(start, duration, deadline)
+}
+
+predicate monotonic_clock_next_post(
+  current : UInt64,
+  observed : UInt64,
+  result : UInt64,
+) {
+  (
+    if observed > current {
+      result == observed
+    } else {
+      result == current
+    }
+  ) &&
+  current <= result &&
+  observed <= result
+}

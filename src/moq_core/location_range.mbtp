@@ -1,0 +1,237 @@
+/// Draft 22 Location Filter / FETCH range arithmetic model.
+
+predicate next_object_point_some_post(p : FetchPoint, r : FetchPoint) {
+  if p.object() < 0xffffffffffffffffUL {
+    r.group() == p.group() && r.object() == p.object() + 1UL
+  } else {
+    p.group() < 0xffffffffffffffffUL &&
+    r.group() == p.group() + 1UL &&
+    r.object() == 0UL
+  }
+}
+
+predicate next_object_point_none_post(p : FetchPoint) {
+  0xffffffffffffffffUL <= p.object() &&
+  0xffffffffffffffffUL <= p.group()
+}
+
+predicate next_object_start_none_post(r : NextObjectStart) {
+  r.group() == 0UL && r.object() == 0UL && !r.impossible()
+}
+
+predicate next_object_start_some_post(p : FetchPoint, r : NextObjectStart) {
+  if p.object() < 0xffffffffffffffffUL {
+    !r.impossible() &&
+    r.group() == p.group() &&
+    r.object() == p.object() + 1UL
+  } else {
+    if p.group() < 0xffffffffffffffffUL {
+      !r.impossible() &&
+      r.group() == p.group() + 1UL &&
+      r.object() == 0UL
+    } else {
+      r.impossible()
+    }
+  }
+}
+
+/// Maps an inclusive end location to the internal end coordinate:
+/// object `MAX` becomes the end of that group (object 0 of the same group),
+/// never the next group, so the UInt64 group maximum is open-ended.
+predicate exclusive_end_point_post(inclusive : FetchPoint, result : FetchPoint) {
+  if inclusive.object() == 0xffffffffffffffffUL {
+    result.group() == inclusive.group() && result.object() == 0UL
+  } else {
+    result.group() == inclusive.group() &&
+    result.object() == inclusive.object() + 1UL
+  }
+}
+
+predicate fetch_range_invalid_values(
+  start_group : UInt64,
+  start_object : UInt64,
+  end_group : UInt64,
+  end_object : UInt64,
+) {
+  if end_group < start_group {
+    true
+  } else {
+    end_group == start_group &&
+    end_object != 0UL &&
+    start_object >= end_object
+  }
+}
+
+predicate fetch_range_invalid_pred(start : FetchPoint, end_point : FetchPoint) {
+  fetch_range_invalid_values(
+    start.group(),
+    start.object(),
+    end_point.group(),
+    end_point.object(),
+  )
+}
+
+/// Internal fetch end coordinates treat object 0 as the end of that group.
+predicate fetch_location_before_pred(location : FetchPoint, end_point : FetchPoint) {
+  if location.group() < end_point.group() {
+    true
+  } else {
+    location.group() == end_point.group() &&
+    (end_point.object() == 0UL || location.object() < end_point.object())
+  }
+}
+
+predicate fetch_location_after_start_pred(location : FetchPoint, start : FetchPoint) {
+  if location.group() > start.group() {
+    true
+  } else {
+    location.group() == start.group() && location.object() >= start.object()
+  }
+}
+
+predicate fetch_location_in_range_pred(
+  start : FetchPoint,
+  end_point : FetchPoint,
+  location : FetchPoint,
+) {
+  fetch_location_after_start_pred(location, start) &&
+  fetch_location_before_pred(location, end_point)
+}
+
+predicate fetch_location_not_after_pred(
+  end_point : FetchPoint,
+  requested_end : FetchPoint,
+) {
+  if end_point.group() < requested_end.group() {
+    true
+  } else {
+    end_point.group() == requested_end.group() &&
+    (
+      requested_end.object() == 0UL ||
+      (end_point.object() != 0UL && end_point.object() <= requested_end.object())
+    )
+  }
+}
+
+predicate absolute_group_range_invalid_post(
+  start_group : UInt64,
+  end_group : UInt64,
+  result : Bool,
+) {
+  result == (end_group < start_group)
+}
+
+predicate absolute_range_invalid_post(
+  start_group : UInt64,
+  start_object : UInt64,
+  end_group : UInt64,
+  end_object : UInt64,
+  result : Bool,
+) {
+  if end_group < start_group {
+    result
+  } else {
+    if end_group == start_group {
+      result == (end_object < start_object)
+    } else {
+      !result
+    }
+  }
+}
+
+predicate subscription_window_start_ok_pred(
+  start_group : UInt64,
+  start_object : UInt64,
+  group_id : UInt64,
+  object_id : UInt64,
+) {
+  if group_id > start_group {
+    true
+  } else {
+    group_id == start_group && object_id >= start_object
+  }
+}
+
+predicate subscription_window_allows_unbounded_pred(
+  start_group : UInt64,
+  start_object : UInt64,
+  impossible : Bool,
+  group_id : UInt64,
+  object_id : UInt64,
+) {
+  !impossible &&
+  subscription_window_start_ok_pred(start_group, start_object, group_id, object_id)
+}
+
+predicate subscription_window_allows_group_end_pred(
+  start_group : UInt64,
+  start_object : UInt64,
+  end_group : UInt64,
+  impossible : Bool,
+  group_id : UInt64,
+  object_id : UInt64,
+) {
+  !impossible &&
+  subscription_window_start_ok_pred(start_group, start_object, group_id, object_id) &&
+  group_id <= end_group
+}
+
+predicate subscription_window_allows_range_end_pred(
+  start_group : UInt64,
+  start_object : UInt64,
+  end_group : UInt64,
+  end_object : UInt64,
+  impossible : Bool,
+  group_id : UInt64,
+  object_id : UInt64,
+) {
+  !impossible &&
+  subscription_window_start_ok_pred(start_group, start_object, group_id, object_id) &&
+  (
+    if group_id < end_group {
+      true
+    } else {
+      group_id == end_group && object_id <= end_object
+    }
+  )
+}
+
+predicate fill_range_some_post(
+  start : FetchPoint,
+  inclusive_end : FetchPoint,
+  window : FetchRangeWindow,
+) {
+  window.start().group() == start.group() &&
+  window.start().object() == start.object() &&
+  (
+    if inclusive_end.object() == 0xffffffffffffffffUL {
+      window.end().group() == inclusive_end.group() &&
+      window.end().object() == 0UL
+    } else {
+      window.end().group() == inclusive_end.group() &&
+      window.end().object() == inclusive_end.object() + 1UL
+    }
+  ) &&
+  !fetch_range_invalid_pred(start, window.end())
+}
+
+predicate fill_range_none_post(
+  start : FetchPoint,
+  inclusive_end : FetchPoint,
+) {
+  if inclusive_end.object() == 0xffffffffffffffffUL {
+    fetch_range_invalid_values(
+      start.group(),
+      start.object(),
+      inclusive_end.group(),
+      0UL,
+    )
+  } else {
+    fetch_range_invalid_values(
+      start.group(),
+      start.object(),
+      inclusive_end.group(),
+      inclusive_end.object() + 1UL,
+    )
+  }
+}

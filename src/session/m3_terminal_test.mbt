@@ -137,19 +137,26 @@ test "NEW_GROUP_REQUEST requires DYNAMIC_GROUPS in SUBSCRIBE_OK properties" {
     }
   }
 
-  for properties in [b"\x30\x02", b"\x30"] {
-    let subscriber = subscriber_pending()
-    let response = @protocol.encode_subscribe_ok({
-      track_alias: 1UL,
-      parameters: [],
-      properties,
-    }).unwrap()
-    assert_eq(
-      subscriber.receive(StreamData(StreamId(30), response)),
-      Ok([CloseConnection(3UL, b"")]),
-    )
-    assert_eq(subscriber.take_notices(), [SessionEnded(Local(3UL, b""))])
-  }
+  let subscriber = subscriber_pending()
+  let response = @protocol.encode_subscribe_ok({
+    track_alias: 1UL,
+    parameters: [],
+    properties: b"\x30\x02",
+  }).unwrap()
+  assert_eq(
+    subscriber.receive(StreamData(StreamId(30), response)),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [SessionEnded(Local(3UL, b""))])
+  let malformed_subscriber = subscriber_pending()
+  let malformed = b"\x04\x00\x03\x01\x00\x30"
+  assert_eq(
+    malformed_subscriber.receive(StreamData(StreamId(30), malformed)),
+    Ok([AbortSend(StreamId(30), 3UL), StopReceiving(StreamId(30), 3UL)]),
+  )
+  assert_eq(malformed_subscriber.take_notices(), [
+    LocalSubscriptionEnded(0UL, StreamId(30), subscriber_track()),
+  ])
 }
 
 ///|

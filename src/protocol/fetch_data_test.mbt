@@ -18,7 +18,7 @@ test "FETCH objects round-trip and retain fetch-specific delta state" {
     object_id: 7,
     publisher_priority: 0x20,
     datagram_forwarding: false,
-    properties: b"\xaa",
+    properties: b"\x02\x2a",
     payload: b"first",
   }
   let second = @protocol.FetchObject::{
@@ -287,5 +287,27 @@ test "FETCH timed-out range marker uses Draft 22 flags" {
   assert_eq(
     decoder.decode_next(wire),
     Complete(FetchDataRangeEnd(marker), wire.length()),
+  )
+}
+
+///|
+test "FETCH object properties must be valid KVP lists" {
+  let object = @protocol.FetchObject::{
+    group_id: 1,
+    subgroup_id: Some(0),
+    object_id: 2,
+    publisher_priority: 3,
+    datagram_forwarding: false,
+    properties: b"\x02",
+    payload: b"x",
+  }
+  assert_eq(
+    @protocol.FetchDataEncoder::new(Ascending).encode(FetchDataObject(object)),
+    Err(InvalidFetchObject),
+  )
+  let wire = b"\x3c\x01\x02\x03\x01\x02\x01x"
+  assert_eq(
+    @protocol.FetchDataDecoder::new(Ascending).decode_next(wire),
+    Invalid(InvalidFetchObject),
   )
 }

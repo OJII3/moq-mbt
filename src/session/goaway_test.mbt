@@ -578,6 +578,41 @@ test "zero GOAWAY timeout does not expire a request and drain waits for sends" {
 }
 
 ///|
+test "sent control GOAWAY still allows initiating requests per Draft 22" {
+  let subscriber = client_session_ready()
+  assert_eq(
+    subscriber.send_goaway(0UL),
+    Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 0UL, b""))]),
+  )
+  assert_eq(subscriber.state(), Draining)
+  let (request_id, actions) = subscriber
+    .subscribe_track(client_track(b"video"))
+    .unwrap()
+  assert_eq(request_id, RequestId(0UL))
+  assert_eq(actions, [OpenStream(Bidirectional, Request(0))])
+}
+
+///|
+test "sent control GOAWAY timeout does not fire while only pending sends remain" {
+  let subscriber = client_session_ready()
+  assert_eq(
+    subscriber.send_goaway(10UL),
+    Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 10UL, b""))]),
+  )
+  assert_eq(subscriber.receive(Clock(10UL)), Ok([]))
+  assert_eq(subscriber.state(), Draining)
+  assert_eq(
+    subscriber.receive(SendCompleted(StreamId(10), Sent)),
+    Ok([CloseConnection(0UL, b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    StreamSendFinished(10, Sent),
+    SessionEnded(Local(0UL, b"")),
+  ])
+  assert_eq(subscriber.state(), Closed)
+}
+
+///|
 test "sent control GOAWAY times out while requests remain" {
   let publisher = client_session_ready()
   let (_, _) = publisher

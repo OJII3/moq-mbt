@@ -13,26 +13,43 @@ fn SendQueueBudget::new(
   max_count : Int32,
   max_bytes : Int32,
 ) -> SendQueueBudget {
-  { max_count, max_bytes, pending_count: 0, pending_bytes: 0, }
+  let state = @moq_core.PendingBudget::new(max_count, max_bytes)
+  {
+    max_count,
+    max_bytes,
+    pending_count: state.pending_count(),
+    pending_bytes: state.pending_bytes(),
+  }
+}
+
+///|
+fn SendQueueBudget::state(self : SendQueueBudget) -> @moq_core.PendingBudget {
+  @moq_core.PendingBudget::from_counts(
+    self.max_count,
+    self.max_bytes,
+    self.pending_count,
+    self.pending_bytes,
+  )
 }
 
 ///|
 fn SendQueueBudget::has_capacity(self : SendQueueBudget, size : Int32) -> Bool {
-  self.pending_count < self.max_count &&
-  size <= self.max_bytes - self.pending_bytes
+  self.state().has_capacity(size)
 }
 
 ///|
 /// Call after has_capacity and transport validation, without yielding between
 /// checking and acquiring. This keeps each transport's error precedence intact.
 fn SendQueueBudget::acquire(self : SendQueueBudget, size : Int32) -> Unit {
-  self.pending_count += 1
-  self.pending_bytes += size
+  let next = self.state().acquire(size)
+  self.pending_count = next.pending_count()
+  self.pending_bytes = next.pending_bytes()
 }
 
 ///|
 /// Release once when the corresponding write settles, including failures.
 fn SendQueueBudget::release(self : SendQueueBudget, size : Int32) -> Unit {
-  self.pending_count -= 1
-  self.pending_bytes -= size
+  let next = self.state().release(size)
+  self.pending_count = next.pending_count()
+  self.pending_bytes = next.pending_bytes()
 }

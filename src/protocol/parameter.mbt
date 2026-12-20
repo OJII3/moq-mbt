@@ -373,6 +373,9 @@ fn append_range_filter(
 ) -> Result[Unit, CodecError] {
   match filter.set_id {
     None => {
+      if !filter.ranges.is_empty() || filter.property_type is Some(_) {
+        return Err(InvalidParameterValue(kind))
+      }
       append_vi64s(encoded, 0UL)
       return Ok(())
     }
@@ -505,7 +508,13 @@ fn encode_parameters(
         }
         encoded.push(value)
       }
-      (0x20 | 0x35, Byte(value)) => encoded.push(value)
+      (0x20, Byte(value)) => encoded.push(value)
+      (0x35, Byte(value)) => {
+        if value > 1 {
+          return Err(InvalidParameterValue(parameter.kind))
+        }
+        encoded.push(value)
+      }
       (0x22, Byte(value)) => {
         if value < 1 || value > 2 {
           return Err(InvalidParameterValue(parameter.kind))

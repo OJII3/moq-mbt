@@ -252,8 +252,14 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
     return DriverFailed
   }
   let (count, bytes) = action_size(actions)
-  if count > self.config.max_pending_actions ||
-    bytes > self.config.max_pending_bytes {
+  let max_actions = self.config.max_pending_actions.to_int64()
+  let max_bytes = self.config.max_pending_bytes
+  let within_batch = if max_actions < 0L || max_bytes < 0L {
+    false
+  } else {
+    @moq_core.pending_batch_fits_limits(count, bytes, max_actions, max_bytes)
+  }
+  if !within_batch {
     if clock_actions {
       self.pump()
     }
@@ -262,8 +268,9 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
   }
   let existing = self.pending.map(fn(item) { item.action })
   let (pending_count, pending_bytes) = action_size(existing)
-  if count + pending_count > self.config.max_pending_actions ||
-    bytes + pending_bytes > self.config.max_pending_bytes {
+  if !@moq_core.pending_totals_fit_limits(
+      count, bytes, pending_count, pending_bytes, max_actions, max_bytes,
+    ) {
     if clock_actions {
       self.pump()
     }
@@ -276,8 +283,8 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
 }
 
 ///|
-fn action_size(actions : Array[@session.SessionAction]) -> (Int32, Int64) {
-  let mut count = 0
+fn action_size(actions : Array[@session.SessionAction]) -> (Int64, Int64) {
+  let mut count = 0L
   let mut bytes = 0L
   for action in actions {
     match action {
@@ -286,10 +293,10 @@ fn action_size(actions : Array[@session.SessionAction]) -> (Int32, Int64) {
       | SendObjectChunk(_, data, _)
       | SendDatagram(_, data)
       | SendObjectDatagram(_, data, _) => {
-        count = count + 1
+        count = count + 1L
         bytes = bytes + data.length().to_int64()
       }
-      OpenStream(_, _) => count = count + 1
+      OpenStream(_, _) => count = count + 1L
       _ => ()
     }
   }
@@ -344,12 +351,16 @@ fn[T : SessionTransport] SessionDriver::advance_session_clock(
     return false
   }
   let now_ms = self.clock.current()
+  let monotonic_now = match self.last_clock_ms {
+    Some(last) => @moq_core.monotonic_clock_next(last, now_ms)
+    None => now_ms
+  }
   match self.last_clock_ms {
-    Some(last) if now_ms <= last => return false
+    Some(last) if monotonic_now == last => return false
     _ => ()
   }
-  self.last_clock_ms = Some(now_ms)
-  match self.session.receive(Clock(now_ms)) {
+  self.last_clock_ms = Some(monotonic_now)
+  match self.session.receive(Clock(monotonic_now)) {
     Ok(actions) => {
       self.drain_session_notices()
       let had_actions = !actions.is_empty()
@@ -578,7 +589,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
         if aborted_streams.contains(stream) {
           self.repump = true
         } else if action is SendObjectChunk(_, _, deadline) &&
-          self.current_time() > deadline {
+          @moq_core.deadline_reached(self.current_time(), deadline) {
           aborted_streams.push(stream)
           self.events.push(ActionDeadlineExpired(StreamSend(stream)))
           self.repump = true
@@ -596,9 +607,10 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
             SendFin(_, _) => true
             _ => false
           }
-          let end = Int32::min(
-            item.offset + Int32::max(1, self.config.max_send_chunk_bytes),
+          let end = @moq_core.next_chunk_end(
+            item.offset,
             bytes.length(),
+            self.config.max_send_chunk_bytes,
           )
           let last = end == bytes.length()
           let chunk = bytes[item.offset:end].to_owned()
@@ -642,7 +654,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
         }
       SendDatagram(token, bytes) | SendObjectDatagram(token, bytes, _) =>
         if action is SendObjectDatagram(_, _, deadline) &&
-          self.current_time() > deadline {
+          @moq_core.deadline_reached(self.current_time(), deadline) {
           self.events.push(ActionDeadlineExpired(DatagramSend(token)))
           self.repump = true
         } else if self.blocked_datagrams || self.at_datagram_limit() {
@@ -711,9 +723,18 @@ fn[T : SessionTransport] SessionDriver::route_session_actions(
     return
   }
   let existing = self.pending.map(fn(item) { item.action })
-  let (count, bytes) = action_size(existing + actions)
-  if count > self.config.max_pending_actions ||
-    bytes > self.config.max_pending_bytes {
+  let (pending_count, pending_bytes) = action_size(existing)
+  let (count, bytes) = action_size(actions)
+  let max_actions = self.config.max_pending_actions.to_int64()
+  let max_bytes = self.config.max_pending_bytes
+  let fits = if max_actions < 0L || max_bytes < 0L {
+    false
+  } else {
+    @moq_core.pending_totals_fit_limits(
+      count, bytes, pending_count, pending_bytes, max_actions, max_bytes,
+    )
+  }
+  if !fits {
     self.failure_reason = Some(PendingOverflow)
     self.transport.close_connection(1UL, b"driver pending queue overflow")
     self.abort()

@@ -103,22 +103,16 @@ fn subscription_allows_location(
 ) -> Bool {
   match filter {
     None => true
-    Some(window) => {
-      if window.impossible ||
-        group_id < window.start_group ||
-        (group_id == window.start_group && object_id < window.start_object) {
-        return false
-      }
-      match window.end_group {
-        Some(end_group) if group_id > end_group => false
-        Some(end_group) if group_id == end_group =>
-          match window.end_object {
-            Some(end_object) => object_id <= end_object
-            None => true
-          }
-        _ => true
-      }
-    }
+    Some(window) =>
+      @moq_core.subscription_window_allows(
+        window.start_group,
+        window.start_object,
+        window.end_group,
+        window.end_object,
+        window.impossible,
+        group_id,
+        object_id,
+      )
   }
 }
 
@@ -171,6 +165,8 @@ fn resolve_subscription_filter(
       match parameter.value {
         LocationFilter(Unfiltered) => return None
         LocationFilter(RelativeStart(groups_back)) => {
+          // Subscriptions with RelativeStart are open-ended; end_group and
+          // end_object stay None. Fill fetches differ and stop at Largest.
           let start_group = match largest {
             None => 0UL
             Some((group_id, _)) =>
@@ -185,20 +181,19 @@ fn resolve_subscription_filter(
           })
         }
         LocationFilter(NextObject) => {
-          let (start_group, start_object, impossible) = match largest {
-            None => (0UL, 0UL, false)
-            Some((group_id, object_id)) if object_id < 0xffffffffffffffffUL =>
-              (group_id, object_id + 1UL, false)
-            Some((group_id, _)) if group_id < 0xffffffffffffffffUL =>
-              (group_id + 1UL, 0UL, false)
-            Some(_) => (0UL, 0UL, true)
-          }
+          let start = @moq_core.next_object_start(
+            match largest {
+              None => None
+              Some((group_id, object_id)) =>
+                Some({ group: group_id, object: object_id, })
+            },
+          )
           return Some({
-            start_group,
-            start_object,
+            start_group: start.group,
+            start_object: start.object,
             end_group: None,
             end_object: None,
-            impossible,
+            impossible: start.impossible,
           })
         }
         LocationFilter(AbsoluteStart(group_id, object_id)) =>
@@ -215,7 +210,9 @@ fn resolve_subscription_filter(
             start_object: object_id,
             end_group: Some(end_group),
             end_object: None,
-            impossible: end_group < group_id,
+            impossible: @moq_core.absolute_group_range_invalid(
+              group_id, end_group,
+            ),
           })
         LocationFilter(
           AbsoluteRange(group_id, object_id, end_group, end_object),
@@ -225,8 +222,9 @@ fn resolve_subscription_filter(
             start_object: object_id,
             end_group: Some(end_group),
             end_object: Some(end_object),
-            impossible: end_group < group_id ||
-            (end_group == group_id && end_object < object_id),
+            impossible: @moq_core.absolute_range_invalid(
+              group_id, object_id, end_group, end_object,
+            ),
           })
         _ => return None
       }

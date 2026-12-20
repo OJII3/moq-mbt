@@ -131,6 +131,37 @@ fn Session::receive_peer_subscribe_tracks(
 }
 
 ///|
+fn Session::reject_inbound_subscribe_tracks_updates(
+  self : Session,
+  inbound : InboundSubscribeTracks,
+  stream : StreamId,
+  extra_update_id : RequestId?,
+  error : @protocol.RequestErrorMessage,
+) -> Result[Array[SessionAction], SessionError] {
+  let bytes = match @protocol.encode_request_error(error) {
+    Ok(value) => value
+    Err(error) => return Err(Encoding(error))
+  }
+  let rejected = inbound.pending_updates.map(fn(pending) { pending.0 })
+  match extra_update_id {
+    Some(update_id) => rejected.push(update_id)
+    None => ()
+  }
+  inbound.pending_updates = []
+  inbound.state = Terminal
+  self.note_request_local_fin(stream)
+  for rejected_id in rejected {
+    self.emit_notice(
+      PeerSubscribeTracksUpdateRejected(
+        InboundRequestUpdate::new(inbound.request_id, rejected_id, stream),
+        error,
+      ),
+    )
+  }
+  Ok(self.finish_actions([SendFin(stream, bytes)]))
+}
+
+///|
 fn Session::receive_peer_subscribe_tracks_update(
   self : Session,
   stream : StreamId,
@@ -167,18 +198,24 @@ fn Session::receive_peer_subscribe_tracks_update(
         reason: b"",
         redirect: b"",
       }
-      let bytes = match @protocol.encode_request_error(error) {
-        Ok(value) => value
-        Err(error) => return Err(Encoding(error))
-      }
-      inbound.state = Terminal
-      self.note_request_local_fin(stream)
-      self.emit_notice(PeerSubscribeTracksUpdateRejected(token, error))
-      return Ok([SendFin(stream, bytes)])
+      return self.reject_inbound_subscribe_tracks_updates(
+        inbound,
+        stream,
+        Some(update_id),
+        error,
+      )
     }
   }
   self.request_routing.peer_request_ids[update_id] = stream
   inbound.pending_updates.push((update_id, prefix))
+  if self.control.control_goaway_sent {
+    return self.reject_inbound_subscribe_tracks_updates(inbound, stream, None, {
+      code: request_error_going_away,
+      retry_interval: 0UL,
+      reason: b"",
+      redirect: b"",
+    })
+  }
   self.emit_notice(PeerSubscribeTracksUpdateRequested(token, prefix))
   Ok([])
 }
@@ -285,11 +322,15 @@ fn Session::receive_subscribe_tracks_response(
   request.response_buffer.append(bytes)
   let actions : Array[SessionAction] = []
   while true {
-    match
-      decode_next_control_frame(
-        request.response_buffer,
-        RequestStreamFor(SubscribeTracks),
-      ) {
+    let context = if request.state.is_accepted() &&
+      request.pending_update is Some(_) {
+      @protocol.RequestStreamFor(RequestUpdate)
+    } else if request.state.is_accepted() {
+      RequestStream
+    } else {
+      RequestStreamFor(SubscribeTracks)
+    }
+    match decode_next_control_frame(request.response_buffer, context) {
       Incomplete => return Ok(actions)
       Invalid(_) => return Err(UnexpectedMessage)
       Complete(message, _) => {
@@ -387,8 +428,12 @@ pub fn Session::update_subscribe_tracks(
   }
   if !request.state.is_accepted() ||
     request.lifetime.local_send_closed ||
-    request.pending_update is Some(_) {
+    request.lifetime.cancelled ||
+    request.lifetime.peer_send_closed {
     return Err(SubscriptionNotAccepted)
+  }
+  if request.pending_update is Some(_) {
+    return Err(RequestUpdatePending)
   }
   guard request.stream is Some(stream) else {
     return Err(SubscriptionNotAccepted)
@@ -522,6 +567,18 @@ pub fn Session::accept_subscribe_tracks_update(
     return Err(RequestUpdatePending)
   }
   let (_, prefix) = inbound.pending_updates[0]
+  for (other_stream, other) in self.subscription_tracks.inbound_subscribe_tracks {
+    if other_stream != stream &&
+      other.state.is_accepted() &&
+      namespace_prefixes_overlap(other.prefix, prefix) {
+      return self.reject_subscribe_tracks_update(update, {
+        code: 0x30UL,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      })
+    }
+  }
   let bytes = match @protocol.encode_request_ok_for(response, RequestUpdate) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
@@ -561,15 +618,7 @@ pub fn Session::reject_subscribe_tracks_update(
     inbound.pending_updates[0].0 != update_id {
     return Err(RequestUpdatePending)
   }
-  let bytes = match @protocol.encode_request_error(error) {
-    Ok(value) => value
-    Err(error) => return Err(Encoding(error))
-  }
-  inbound.pending_updates = []
-  inbound.state = Terminal
-  self.note_request_local_fin(stream)
-  self.emit_notice(PeerSubscribeTracksUpdateRejected(update, error))
-  Ok(self.finish_actions([SendFin(stream, bytes)]))
+  self.reject_inbound_subscribe_tracks_updates(inbound, stream, None, error)
 }
 
 ///|
@@ -664,9 +713,14 @@ fn Session::finish_subscribe_tracks_local_stream(
   ignore(
     self.advance_request_stream_route_lifetime(stream, PeerFin, true).unwrap(),
   )
+  // A peer FIN ends the response direction, so any pending update cannot be
+  // answered and the request is complete. The requester closes its remaining
+  // direction with FIN per Draft 22 §6.4.2.2.
+  request.state = Terminal
   request.response_buffer.clear()
+  request.pending_update = None
   self.request_routing.inbound_buffers.remove(stream)
-  Ok([])
+  Ok(self.request_local_fin_actions(stream))
 }
 
 ///|
@@ -674,6 +728,8 @@ fn Session::finish_inbound_subscribe_tracks_stream(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
+  // Peer FIN only ends the subscriber's update direction. Pending update
+  // responses can still be sent on the local direction.
   ignore(
     self.advance_request_stream_route_lifetime(stream, PeerFin, true).unwrap(),
   )

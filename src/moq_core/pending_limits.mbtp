@@ -1,0 +1,56 @@
+/// Pending dispatch limits and stream chunk arithmetic.
+
+predicate pending_batch_fits_limits_pred(
+  count : Int64,
+  bytes : Int64,
+  max_count : Int64,
+  max_bytes : Int64,
+) {
+  count <= max_count && bytes <= max_bytes
+}
+
+predicate pending_totals_fit_limits_pred(
+  count : Int64,
+  bytes : Int64,
+  pending_count : Int64,
+  pending_bytes : Int64,
+  max_count : Int64,
+  max_bytes : Int64,
+) {
+  count <= max_count &&
+  bytes <= max_bytes &&
+  pending_count <= max_count - count &&
+  pending_bytes <= max_bytes - bytes
+}
+
+predicate next_chunk_end_post(
+  offset : Int32,
+  length : Int32,
+  max_chunk : Int32,
+  result : Int32,
+) {
+  offset <= result &&
+  result <= length &&
+  (offset < length → offset < result) &&
+  (
+    if max_chunk > 1 {
+      (
+        if length - offset <= max_chunk {
+          result == length
+        } else {
+          result == offset + max_chunk
+        }
+      ) &&
+      result - offset <= max_chunk
+    } else {
+      (
+        if length - offset <= 1 {
+          result == length
+        } else {
+          result == offset + 1
+        }
+      ) &&
+      result - offset <= 1
+    }
+  )
+}

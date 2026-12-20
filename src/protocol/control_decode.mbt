@@ -58,6 +58,9 @@ pub fn decode_control_with_context(
   let invalid = Invalid(MalformedControlMessage)
   match kind {
     3 => {
+      if context == ControlStream {
+        return invalid
+      }
       guard read_varint_at(input, start, end) is Some((request_id, offset)) else {
         return invalid
       }
@@ -77,6 +80,9 @@ pub fn decode_control_with_context(
       Complete(Subscribe({ request_id, track, parameters, }), end)
     }
     0x1d => {
+      if context == ControlStream {
+        return invalid
+      }
       guard read_varint_at(input, start, end) is Some((request_id, offset)) else {
         return invalid
       }
@@ -93,18 +99,19 @@ pub fn decode_control_with_context(
         Ok(_) => ()
         Err(_) => return invalid
       }
+      let properties = input[offset:end].to_owned()
+      if !valid_object_properties(properties) {
+        return invalid
+      }
       Complete(
-        Publish({
-          request_id,
-          track,
-          track_alias,
-          parameters,
-          properties: input[offset:end].to_owned(),
-        }),
+        Publish({ request_id, track, track_alias, parameters, properties, }),
         end,
       )
     }
     4 => {
+      if context == ControlStream {
+        return invalid
+      }
       guard read_varint_at(input, start, end) is Some((track_alias, offset)) else {
         return invalid
       }
@@ -115,14 +122,11 @@ pub fn decode_control_with_context(
         Ok(_) => ()
         Err(_) => return invalid
       }
-      Complete(
-        SubscribeOk({
-          track_alias,
-          parameters,
-          properties: input[offset:end].to_owned(),
-        }),
-        end,
-      )
+      let properties = input[offset:end].to_owned()
+      if !valid_object_properties(properties) {
+        return invalid
+      }
+      Complete(SubscribeOk({ track_alias, parameters, properties, }), end)
     }
     7 => {
       guard read_parameters_at(input, start, end) is Some((parameters, offset)) else {
@@ -144,7 +148,11 @@ pub fn decode_control_with_context(
             Ok(_) => ()
             Err(_) => return invalid
           }
-        None => ()
+        None =>
+          match validate_request_ok_any_stream(message) {
+            Ok(_) => ()
+            Err(_) => return invalid
+          }
       }
       Complete(RequestOk(message), end)
     }
@@ -294,6 +302,9 @@ pub fn decode_control_with_context(
       )
     }
     0x0b => {
+      if context == ControlStream {
+        return invalid
+      }
       guard read_varint_at(input, start, end) is Some((code, offset)) else {
         return invalid
       }

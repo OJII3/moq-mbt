@@ -141,6 +141,16 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
   assert_true(session.inbound_stream_kinds.get(pruned) is None)
   assert_eq(session.request_routing.request_stream_routes.length(), 1)
   assert_eq(session.request_routing.closed_request_stream_routes, [newest])
+  assert_true(
+    session.request_routing.peer_request_ids.get(RequestId(1UL)) is None,
+  )
+  assert_true(
+    session.request_routing.peer_request_ids.get(RequestId(3UL)) is None,
+  )
+  assert_eq(
+    session.request_routing.peer_request_ids.get(RequestId(5UL)),
+    Some(newest),
+  )
 
   let late_new_request = @protocol.encode_subscribe({
     request_id: 7UL,
@@ -210,6 +220,99 @@ test "many evictions keep discarded markers bounded and newest tombstones absorb
     assert_eq(session.receive(StreamData(streams[index], b"late")), Ok([]))
   }
   assert_eq(session.take_notices(), [])
+}
+
+///|
+test "evicting a peer request stream clears request GOAWAY indexes" {
+  let session = tombstone_session_ready(1UL)
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
+  for (stream_id, request_id) in [(50L, 1UL), (52L, 3UL)] {
+    let stream = StreamId(stream_id)
+    ignore(session.receive(InboundStreamStarted(stream, Bidirectional)))
+    ignore(session.take_notices())
+    ignore(
+      session
+      .receive(
+        StreamData(
+          stream,
+          @protocol.encode_publish_namespace({
+            request_id,
+            track_namespace: prefix,
+            parameters: [],
+          }).unwrap(),
+        ),
+      )
+      .unwrap(),
+    )
+    ignore(session.take_notices())
+    assert_eq(session.receive(StreamData(stream, goaway)), Ok([]))
+    ignore(session.take_notices())
+    assert_true(
+      session.request_routing.request_goaway_streams.get(stream) is Some(_),
+    )
+    assert_true(
+      session.request_routing.request_goaway_deadlines.get(stream) is Some(_),
+    )
+    ignore(session.cancel_request(RequestId(request_id)).unwrap())
+    ignore(session.take_notices())
+  }
+  let evicted = StreamId(50)
+  let newest = StreamId(52)
+  assert_true(
+    session.request_routing.request_stream_routes.get(evicted) is None,
+  )
+  assert_true(
+    session.request_routing.request_goaway_streams.get(evicted) is None,
+  )
+  assert_true(
+    session.request_routing.request_goaway_deadlines.get(evicted) is None,
+  )
+  assert_true(
+    session.request_routing.peer_request_ids.get(RequestId(1UL)) is None,
+  )
+  assert_eq(
+    session.request_routing.peer_request_ids.get(RequestId(3UL)),
+    Some(newest),
+  )
+  assert_true(
+    session.request_routing.request_goaway_streams.get(newest) is Some(_),
+  )
+}
+
+///|
+test "evicted peer request IDs can no longer be cancelled" {
+  let session = tombstone_session_ready(1UL)
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  for (stream_id, request_id) in [(60L, 1UL), (62L, 3UL)] {
+    let stream = StreamId(stream_id)
+    ignore(session.receive(InboundStreamStarted(stream, Bidirectional)))
+    ignore(session.take_notices())
+    ignore(
+      session
+      .receive(
+        StreamData(
+          stream,
+          @protocol.encode_track_status({ request_id, track, parameters: [], }).unwrap(),
+        ),
+      )
+      .unwrap(),
+    )
+    ignore(session.take_notices())
+    ignore(session.cancel_request(RequestId(request_id)).unwrap())
+    ignore(session.take_notices())
+  }
+  assert_true(
+    session.request_routing.peer_request_ids.get(RequestId(1UL)) is None,
+  )
+  assert_eq(
+    session.request_routing.peer_request_ids.get(RequestId(3UL)),
+    Some(StreamId(62)),
+  )
+  assert_eq(session.cancel_request(RequestId(1UL)), Err(UnknownRequest))
 }
 
 ///|

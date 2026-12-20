@@ -830,3 +830,48 @@ test "terminal standalone peer FETCH aborts a late data stream open" {
   )
   assert_eq(cancelled.state(), Active)
 }
+
+///|
+test "FETCH inclusive end at max object does not include the next group" {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 2UL, object: 0UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  ignore(server.receive(InboundStreamStarted(StreamId(20), Bidirectional)))
+  ignore(server.take_notices())
+  assert_eq(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+    Ok([]),
+  )
+  ignore(server.take_notices())
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 0,
+    end_location: { group: 1UL, object: 0xffffffffffffffffUL, },
+    parameters: [],
+    track_properties: b"",
+  }
+  assert_true(
+    server.accept_fetch(@session.InboundRequest::new(1UL, 20), response)
+    is Ok(_),
+  )
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(FetchData(1UL), StreamId(30))).unwrap())
+  ignore(server.take_notices())
+  let object = @protocol.FetchObject::{
+    group_id: 1UL,
+    subgroup_id: Some(0UL),
+    object_id: 0UL,
+    publisher_priority: 0,
+    datagram_forwarding: false,
+    properties: b"",
+    payload: b"in",
+  }
+  assert_true(server.send_fetch_object(1UL, object) is Ok(_))
+  assert_eq(
+    server.send_fetch_object(1UL, { ..object, group_id: 2UL, }),
+    Err(InvalidFetchRange),
+  )
+}
