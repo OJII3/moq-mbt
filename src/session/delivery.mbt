@@ -1,4 +1,8 @@
 ///|
+/// Send-stop error code applied when a Delivery Timeout expires.
+let delivery_timeout_error_code : UInt64 = 2UL
+
+///|
 fn delivery_deadline(start : UInt64, duration : UInt64) -> UInt64 {
   if duration > 0xffffffffffffffffUL - start {
     0xffffffffffffffffUL
@@ -120,7 +124,7 @@ fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
           if self.subgroup_deadline(pending.subscription_stream, time)
             is Some(deadline) &&
             self.now_ms >= deadline {
-            pending.cancelled_error_code = Some(2UL)
+            pending.cancelled_error_code = Some(delivery_timeout_error_code)
           }
         None => ()
       }
@@ -128,7 +132,8 @@ fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
   }
   let actions : Array[SessionAction] = []
   for stream in expired {
-    match self.abort_outgoing_object_stream(stream, 2UL) {
+    match
+      self.abort_outgoing_object_stream(stream, delivery_timeout_error_code) {
       Ok(extra) => actions.append(extra)
       Err(_) => ()
     }

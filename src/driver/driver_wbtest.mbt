@@ -550,11 +550,71 @@ test "driver expires queued object writes using the latest clock value" {
     Accepted,
   )
   assert_eq(transport.sends.length(), 1)
-  transport.send_acceptance = Accepted
+  driver.set_clock(fn() { 20UL })
+  driver.attempt_pending()
+  assert_eq(driver.events, [])
+  assert_eq(driver.pending_action_count(), 1)
   driver.set_clock(fn() { 21UL })
-  driver.pump()
+  driver.attempt_pending()
+  assert_eq(driver.events, [ActionDeadlineExpired(StreamSend(StreamId(4L)))])
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.pending_action_count(), 0)
+}
+
+///|
+test "driver reports queued object datagram expiry as a neutral deadline event" {
+  let transport = FakeTransport::new()
+  transport.datagram_acceptance = Retry
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(1, 1, 1),
+  )
+  driver.set_now_ms(10UL)
+  assert_eq(
+    driver.dispatch([SendObjectDatagram(DatagramToken(7UL), b"body", 20UL)]),
+    Accepted,
+  )
+  assert_eq(transport.datagrams.length(), 1)
+  assert_eq(driver.pending_action_count(), 1)
+  driver.set_now_ms(20UL)
+  driver.attempt_pending()
+  assert_eq(driver.events, [])
+  assert_eq(driver.pending_action_count(), 1)
+  driver.set_now_ms(21UL)
+  driver.attempt_pending()
+  assert_eq(driver.events, [
+    ActionDeadlineExpired(DatagramSend(DatagramToken(7UL))),
+  ])
+  assert_eq(transport.datagrams.length(), 1)
+  assert_eq(driver.pending_action_count(), 0)
+}
+
+///|
+test "driver keeps untimed and unexpired queued actions when the clock advances" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  transport.datagram_acceptance = Retry
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 8, 8),
+  )
+  driver.set_now_ms(100UL)
+  assert_eq(
+    driver.dispatch([
+      SendChunk(StreamId(4L), b"untimed"),
+      SendDatagram(DatagramToken(0UL), b"plain"),
+      SendObjectChunk(StreamId(5L), b"later", 500UL),
+    ]),
+    Accepted,
+  )
+  assert_eq(driver.pending_action_count(), 3)
+  driver.set_now_ms(400UL)
+  driver.pump()
+  assert_eq(driver.pending_action_count(), 3)
+  assert_eq(driver.events, [])
+  assert_eq(transport.aborts, [])
 }
 
 ///|
@@ -733,6 +793,75 @@ test "driver set_now_ms expires queued object writes on tick" {
   driver.tick()
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.pending_action_count(), 0)
+}
+
+///|
+test "driver delivers queued object chunk expiry to the timed session" {
+  let transport = FakeTransport::new()
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let now = Ref(100UL)
+  driver.set_clock(fn() { now.val })
+  let (group, open_actions) = session
+    .open_object_group(StreamId(40), 0UL)
+    .unwrap()
+  let token = match open_actions {
+    [OpenStream(Unidirectional, Object(token))] => token
+    _ => fail("expected one object stream open")
+  }
+  assert_eq(driver.dispatch(open_actions), Accepted)
+  driver.receive(StreamOpened(Object(token), StreamId(50L)))
+  transport.send_acceptance = Retry
+  let actions = group.send(b"payload").unwrap()
+  assert_true(actions[0] is SendObjectChunk(StreamId(50L), _, 110UL))
+  assert_eq(driver.dispatch(actions), Accepted)
+  assert_eq(driver.pending_action_count(), 1)
+  now.val = 110UL
+  driver.tick()
+  assert_eq(driver.pending_action_count(), 1)
+  assert_true(transport.aborts.is_empty())
+  now.val = 111UL
+  driver.tick()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(transport.aborts, [(50L, 2UL)])
+  assert_eq(driver.take_notices(), [StreamSendFinished(StreamId(50L), Reset)])
+}
+
+///|
+test "driver delivers queued datagram expiry to the timed session" {
+  let transport = FakeTransport::new()
+  transport.datagram_acceptance = Retry
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let now = Ref(100UL)
+  driver.set_clock(fn() { now.val })
+  let (token, actions) = session
+    .send_object_datagram(StreamId(40L), {
+      track_alias: 1UL,
+      group_id: 0UL,
+      object_id: 0UL,
+      publisher_priority: None,
+      end_of_group: false,
+      properties: b"",
+      status: Normal,
+      payload: b"payload",
+    })
+    .unwrap()
+  match actions {
+    [SendObjectDatagram(sent_token, _, 110UL)] => assert_eq(sent_token, token)
+    _ => fail("expected one timed datagram")
+  }
+  assert_eq(driver.dispatch(actions), Accepted)
+  assert_eq(driver.take_notices(), [DatagramQueued(token)])
+  assert_eq(driver.pending_action_count(), 1)
+  now.val = 110UL
+  driver.tick()
+  assert_eq(driver.pending_action_count(), 1)
+  assert_eq(driver.take_notices(), [])
+  now.val = 111UL
+  driver.tick()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(driver.take_notices(), [])
 }
 
 ///|

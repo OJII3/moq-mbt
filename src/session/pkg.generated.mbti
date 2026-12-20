@@ -290,6 +290,7 @@ pub(all) enum SessionEvent {
   StreamDataCommitted(StreamId)
   DatagramSendComplete(DatagramToken)
   DatagramSendFailed(DatagramToken, TransportFailure)
+  ActionDeadlineExpired(TimedActionId)
   Clock(UInt64)
   PeerClosed(UInt64)
   StreamDropped(StreamId, StreamDropReason)
@@ -454,6 +455,15 @@ pub(all) enum StreamPurpose {
 pub fn StreamPurpose::equal(Self, Self) -> Bool
 pub fn StreamPurpose::not_equal(Self, Self) -> Bool
 pub fn StreamPurpose::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TimedActionId {
+  StreamSend(StreamId)
+  DatagramSend(DatagramToken)
+}
+pub fn TimedActionId::equal(Self, Self) -> Bool
+pub fn TimedActionId::not_equal(Self, Self) -> Bool
+pub fn TimedActionId::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, Hash, @debug.Debug)
 pub(all) struct TrackAlias(UInt64)

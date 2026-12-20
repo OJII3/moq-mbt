@@ -166,6 +166,43 @@ test "datagram uses smaller nonzero timeout and clock never rewinds" {
 }
 
 ///|
+test "deadline expiry event aborts a queued object chunk like a local send stop" {
+  let publisher = delivery_publisher()
+  ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(publisher.take_notices())
+  let (group, token) = writer_group_open(publisher, 0UL)
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
+  ignore(publisher.take_notices())
+  let actions = group.send(b"payload").unwrap()
+  assert_true(actions[0] is SendObjectChunk(StreamId(50), _, 110UL))
+  let expired = publisher
+    .receive(ActionDeadlineExpired(StreamSend(StreamId(50))))
+    .unwrap()
+  assert_eq(expired, [AbortSend(StreamId(50), 2UL)])
+  assert_eq(publisher.take_notices(), [StreamSendFinished(StreamId(50), Reset)])
+}
+
+///|
+test "deadline expiry event clears a pending object datagram without a notice" {
+  let publisher = delivery_publisher()
+  ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(publisher.take_notices())
+  let (token, actions) = publisher
+    .send_object_datagram(StreamId(40), update_datagram(1UL, 0UL, b"payload"))
+    .unwrap()
+  match actions {
+    [SendObjectDatagram(sent_token, _, 110UL)] => assert_eq(sent_token, token)
+    _ => fail("expected one timed datagram")
+  }
+  assert_eq(publisher.take_notices(), [DatagramQueued(token)])
+  assert_eq(
+    publisher.receive(ActionDeadlineExpired(DatagramSend(token))),
+    Ok([]),
+  )
+  assert_eq(publisher.take_notices(), [])
+}
+
+///|
 test "default transport capability refuses outgoing subgroups" {
   let publisher = delivery_publisher()
   publisher.set_stream_delivery_capability(

@@ -198,6 +198,16 @@ pub(all) enum SendCompletion {
 }
 
 ///|
+/// Identity of a timed queued action whose deadline passed while it was waiting
+/// for transport acceptance. The driver reports this neutral identity without
+/// deciding protocol-level cancellation or cleanup behavior.
+#derive(Debug, Eq)
+pub(all) enum TimedActionId {
+  StreamSend(StreamId)
+  DatagramSend(DatagramToken)
+}
+
+///|
 /// `SendCompleted` means the backend's send operation has completed. The
 /// completion point is backend-specific: Web Streams can report local write
 /// and FIN completion, while a QUIC backend may report a stronger signal.
@@ -221,6 +231,7 @@ pub(all) enum SessionEvent {
   StreamDataCommitted(StreamId)
   DatagramSendComplete(DatagramToken)
   DatagramSendFailed(DatagramToken, TransportFailure)
+  ActionDeadlineExpired(TimedActionId)
   Clock(UInt64)
   PeerClosed(UInt64)
   /// The adapter stopped reading this stream because a local limit was
@@ -720,44 +731,7 @@ pub fn Session::receive(
     StreamOpened(purpose, stream) => self.stream_opened(purpose, stream)
     InboundStreamFinished(stream) => self.stream_finished(stream)
     StreamReset(stream, code) => self.stream_reset(stream, code)
-    SendStopped(stream, code) =>
-      if self.outbound_control_stream == Some(stream) {
-        Err(Handshake(self.handshake.control_closed()))
-      } else {
-        match self.outgoing_fetch_streams.get(stream) {
-          Some(outgoing) => {
-            let request_id = outgoing.request_id
-            let fetch = self.fetches.get(request_id).unwrap()
-            Ok(
-              self.terminate_fetch(
-                fetch,
-                [AbortSend(stream, code)],
-                Some(
-                  // `stream` is the outgoing fetch data stream. It belongs to
-                  // an inbound peer FETCH or a peer SUBSCRIBE fill fetch, so
-                  // this notice intentionally carries the fetch RequestId and
-                  // data StreamId rather than an InboundRequest token.
-                  PeerFetchReset(request_id, stream, code),
-                ),
-                RemoveFetchData,
-              ),
-            )
-          }
-          None =>
-            match self.outgoing_object_streams.get(stream) {
-              Some(outgoing) => {
-                let subscription_stream = outgoing.subscription_stream
-                self.close_outgoing_object_stream(stream)
-                self.emit_notice(StreamSendFinished(stream, Reset))
-                Ok(
-                  [AbortSend(stream, code)] +
-                  self.finish_failed_subscription(subscription_stream),
-                )
-              }
-              None => Ok(self.end_request_stream(stream, PeerStop(code)))
-            }
-        }
-      }
+    SendStopped(stream, code) => self.receive_send_stopped(stream, code)
     SendCompleted(stream, completion) => {
       self.note_send_complete(stream)
       self.send_complete(stream, completion)
@@ -770,6 +744,12 @@ pub fn Session::receive(
     DatagramSendFailed(token, status) => {
       self.pending_datagram_sends.remove(token)
       self.emit_notice(DatagramLocalWriteFailed(token, status))
+      Ok([])
+    }
+    ActionDeadlineExpired(StreamSend(stream)) =>
+      self.receive_send_stopped(stream, delivery_timeout_error_code)
+    ActionDeadlineExpired(DatagramSend(token)) => {
+      self.pending_datagram_sends.remove(token)
       Ok([])
     }
     Clock(now_ms) => Ok(self.clock(now_ms))
@@ -786,6 +766,54 @@ pub fn Session::receive(
         Some(actions) => Ok(self.finish_actions(actions))
         None => Err(error)
       }
+    }
+  }
+}
+
+///|
+/// Apply a local stream send stop. A peer STOP_SENDING and a delivery-timeout
+/// expiry share this stream-scoped transition; the session owns the timeout
+/// error code and resulting actions and notices.
+fn Session::receive_send_stopped(
+  self : Session,
+  stream : StreamId,
+  code : UInt64,
+) -> Result[Array[SessionAction], SessionError] {
+  if self.outbound_control_stream == Some(stream) {
+    Err(Handshake(self.handshake.control_closed()))
+  } else {
+    match self.outgoing_fetch_streams.get(stream) {
+      Some(outgoing) => {
+        let request_id = outgoing.request_id
+        let fetch = self.fetches.get(request_id).unwrap()
+        Ok(
+          self.terminate_fetch(
+            fetch,
+            [AbortSend(stream, code)],
+            Some(
+              // `stream` is the outgoing fetch data stream. It belongs to an
+              // inbound peer FETCH or a peer SUBSCRIBE fill fetch, so this
+              // notice intentionally carries the fetch RequestId and data
+              // StreamId rather than an InboundRequest token.
+              PeerFetchReset(request_id, stream, code),
+            ),
+            RemoveFetchData,
+          ),
+        )
+      }
+      None =>
+        match self.outgoing_object_streams.get(stream) {
+          Some(outgoing) => {
+            let subscription_stream = outgoing.subscription_stream
+            self.close_outgoing_object_stream(stream)
+            self.emit_notice(StreamSendFinished(stream, Reset))
+            Ok(
+              [AbortSend(stream, code)] +
+              self.finish_failed_subscription(subscription_stream),
+            )
+          }
+          None => Ok(self.end_request_stream(stream, PeerStop(code)))
+        }
     }
   }
 }
@@ -813,6 +841,7 @@ fn Session::protocol_error_actions(
     | InboundStreamFinished(stream)
     | StreamReset(stream, _)
     | SendStopped(stream, _)
+    | ActionDeadlineExpired(StreamSend(stream))
     | StreamDropped(stream, _) => {
       let kind = self.inbound_stream_kinds.get(stream)
       if self.peer_control_stream == Some(stream) || kind is Some(Control) {
@@ -996,6 +1025,12 @@ pub extend SendCompletion with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
 pub extend SendCompletion with Eq::{equal, not_equal}
+
+///|
+pub extend TimedActionId with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub extend TimedActionId with Eq::{equal, not_equal}
 
 ///|
 pub extend TransportFailure with @moonbitlang/core/debug.Debug::{to_repr}

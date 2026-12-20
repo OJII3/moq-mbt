@@ -599,7 +599,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
         } else if action is SendObjectChunk(_, _, deadline) &&
           self.current_time() > deadline {
           aborted_streams.push(stream)
-          self.events.push(SendStopped(stream, 2UL))
+          self.events.push(ActionDeadlineExpired(StreamSend(stream)))
           self.repump = true
         } else if self.blocked_streams.contains(stream) ||
           self.chunk_blocked_streams.contains(stream) ||
@@ -662,7 +662,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
       SendDatagram(token, bytes) | SendObjectDatagram(token, bytes, _) =>
         if action is SendObjectDatagram(_, _, deadline) &&
           self.current_time() > deadline {
-          self.events.push(DatagramSendComplete(token))
+          self.events.push(ActionDeadlineExpired(DatagramSend(token)))
           self.repump = true
         } else if self.blocked_datagrams || self.at_datagram_limit() {
           remaining.push(item)
