@@ -13,14 +13,14 @@ test "streaming object header matches complete frame encoding" {
     let frame = @protocol.SubgroupFrame::{
       object_id: 3,
       status: Normal,
-      properties: b"p",
+      properties: b"\x02\x2a",
       payload,
     }
     let prefix = @protocol.encode_subgroup_object_header(
       header,
       Some(1UL),
       3UL,
-      b"p",
+      b"\x02\x2a",
       payload.length().to_uint64(),
     ).unwrap()
     assert_eq(
@@ -176,12 +176,12 @@ test "subgroup frame encoder accepts the previous object ID" {
   let frame = @protocol.SubgroupFrame::{
     object_id: 7,
     status: Normal,
-    properties: b"\xaa",
+    properties: b"\x02\x2a",
     payload: b"abc",
   }
   assert_eq(
     @protocol.encode_subgroup_frame(header, Some(2), frame),
-    Ok(b"\x04\x01\xaa\x03abc"),
+    Ok(b"\x04\x02\x02\x2a\x03abc"),
   )
   assert_eq(
     @protocol.encode_subgroup_stream(header, [
@@ -190,7 +190,7 @@ test "subgroup frame encoder accepts the previous object ID" {
     ]),
     Ok(
       @protocol.encode_subgroup_header(header) +
-      b"\x02\x00\x00\x00\x04\x01\xaa\x03abc",
+      b"\x02\x00\x00\x00\x04\x02\x02\x2a\x03abc",
     ),
   )
   assert_eq(
@@ -211,7 +211,7 @@ test "subgroup stream round-trips multiple objects, deltas, properties, and stat
     has_properties: true,
   }
   let frames : Array[@protocol.SubgroupFrame] = [
-    { object_id: 2, status: Normal, properties: b"\x01\xaa", payload: b"one", },
+    { object_id: 2, status: Normal, properties: b"\x02\x2a", payload: b"one", },
     { object_id: 3, status: Normal, properties: b"", payload: b"", },
     { object_id: 7, status: EndOfGroup, properties: b"", payload: b"", },
     { object_id: 8, status: EndOfTrack, properties: b"", payload: b"", },
@@ -283,7 +283,7 @@ test "subgroup stream decoder handles every byte split" {
   let frame = @protocol.SubgroupFrame::{
     object_id: 2,
     status: Normal,
-    properties: b"\x01\xaa",
+    properties: b"\x02\x2a",
     payload: b"payload",
   }
   let wire = @protocol.encode_subgroup_stream(header, [frame]).unwrap()

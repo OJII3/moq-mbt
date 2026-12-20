@@ -11,6 +11,19 @@ pub fn peek_request_id(UInt64) -> UInt64
 // Errors
 
 // Types and methods
+pub struct ObjectDrainCounters {
+  observed_streams : UInt64
+  active_streams : UInt64
+}
+pub fn ObjectDrainCounters::can_begin(Self, UInt64) -> Bool
+pub fn ObjectDrainCounters::can_observe_stream(Self, UInt64) -> Bool
+pub fn ObjectDrainCounters::from_counts(UInt64, UInt64) -> Self
+pub fn ObjectDrainCounters::has_work(Self, Bool) -> Bool
+pub fn ObjectDrainCounters::new() -> Self
+pub fn ObjectDrainCounters::note_close(Self) -> Self
+pub fn ObjectDrainCounters::note_open(Self) -> Self
+pub fn ObjectDrainCounters::ready(Self, UInt64) -> Bool
+
 pub(all) enum ObjectWriteError {
   PayloadLengthMismatch
 }

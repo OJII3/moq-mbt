@@ -69,11 +69,9 @@ fn Session::receive_peer_request(
             let (start, end) = fetch_range_from_location_filter(
               fetch_location_filter(request.parameters),
             )
-            if start.group > end.group ||
-              (
-                start.group == end.group &&
-                end.object != 0UL &&
-                start.object >= end.object
+            if @moq_core.fetch_range_invalid(
+                fetch_core_point(start),
+                fetch_core_point(end),
               ) {
               let error = @protocol.RequestErrorMessage::{
                 code: 0x11UL,

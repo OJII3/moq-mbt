@@ -1,0 +1,320 @@
+/// Draft 22 §9.20 Range Filter validation and matching model.
+
+predicate range_filter_kind_valid_pred(kind : UInt64) {
+  0x25UL <= kind && kind <= 0x29UL
+}
+
+predicate filter_property_type_even_pred(value : UInt64) {
+  value % 2UL == 0UL
+}
+
+predicate filter_span_end_before_start_pred(span : FilterSpan) {
+  match span.end() {
+    Some(value) => value < span.start()
+    None => false
+  }
+}
+
+predicate filter_priority_span_invalid_pred(span : FilterSpan) {
+  if 255UL < span.start() {
+    true
+  } else {
+    match span.end() {
+      Some(value) => 255UL < value
+      None => false
+    }
+  }
+}
+
+predicate filter_clause_bounds_ok(
+  spans : FixedArray[FilterSpan],
+  c : FilterClauseSpec,
+) {
+  0 <= c.range_start() &&
+  0 <= c.range_count() &&
+  c.range_start() + c.range_count() <= spans.length()
+}
+
+predicate filter_spec_bounds_ok(
+  spans : FixedArray[FilterSpan],
+  clauses : FixedArray[FilterClauseSpec],
+) {
+  ∀ i : Int,
+    0 <= i && i < clauses.length() → filter_clause_bounds_ok(spans, clauses[i])
+}
+
+/// The normalized clauses partition the flat `spans` array contiguously, so
+/// the total Range count over all clauses is exactly `spans.length()`.
+predicate filter_spec_flat_ok(
+  spans : FixedArray[FilterSpan],
+  clauses : FixedArray[FilterClauseSpec],
+) {
+  filter_spec_bounds_ok(spans, clauses) &&
+  (clauses.length() == 0 → spans.length() == 0) &&
+  (∀ i : Int,
+    0 <= i && i < clauses.length() →
+      (i == 0 → clauses[i].range_start() == 0) &&
+      (i == clauses.length() - 1 →
+        clauses[i].range_start() + clauses[i].range_count() ==
+          spans.length()) &&
+      (i + 1 < clauses.length() →
+        clauses[i].range_start() + clauses[i].range_count() ==
+          clauses[i + 1].range_start()))
+}
+
+predicate filter_span_invalid_pred(span : FilterSpan, kind : UInt64) {
+  if filter_span_end_before_start_pred(span) {
+    true
+  } else {
+    kind == 0x27UL && filter_priority_span_invalid_pred(span)
+  }
+}
+
+predicate filter_clause_spans_invalid_pred(
+  spans : FixedArray[FilterSpan],
+  c : FilterClauseSpec,
+) {
+  ∃ k : Int,
+    0 <= k &&
+    k < c.range_count() &&
+    filter_span_invalid_pred(spans[c.range_start() + k], c.kind())
+}
+
+predicate filter_clause_spans_prefix_valid_pred(
+  spans : FixedArray[FilterSpan],
+  c : FilterClauseSpec,
+  n : Int,
+) {
+  ∀ k : Int,
+    0 <= k && k < n →
+      !filter_span_invalid_pred(spans[c.range_start() + k], c.kind())
+}
+
+predicate filter_clause_property_type_invalid_pred(c : FilterClauseSpec) {
+  if c.kind() == 0x28UL || c.kind() == 0x29UL {
+    match c.property_type() {
+      Some(value) => !filter_property_type_even_pred(value)
+      None => true
+    }
+  } else {
+    match c.property_type() {
+      None => false
+      Some(_) => true
+    }
+  }
+}
+
+/// (a) kind is in 0x25..0x29 and carries a RangeFilter, (b) the removal form
+/// has empty property_type and ranges, (c) 0x28/0x29 require an even
+/// property_type and other kinds forbid it, (e) ranges have end >= start,
+/// (f) 0x27 priority ranges stay within 0..255.
+predicate filter_clause_local_invalid_pred(
+  spans : FixedArray[FilterSpan],
+  c : FilterClauseSpec,
+) {
+  if !c.is_range_filter() {
+    true
+  } else {
+    if !range_filter_kind_valid_pred(c.kind()) {
+      true
+    } else {
+      match c.set_id() {
+        None =>
+          match c.property_type() {
+            None => c.range_count() > 0
+            Some(_) => true
+          }
+        Some(_) =>
+          if filter_clause_property_type_invalid_pred(c) {
+            true
+          } else {
+            filter_clause_spans_invalid_pred(spans, c)
+          }
+      }
+    }
+  }
+}
+
+predicate filter_clause_same_key_pred(a : FilterClauseSpec, b : FilterClauseSpec) {
+  match a.set_id() {
+    None => false
+    Some(sa) =>
+      match b.set_id() {
+        None => false
+        Some(sb) =>
+          a.kind() == b.kind() &&
+          sa == sb &&
+          (
+            match a.property_type() {
+              None =>
+                match b.property_type() {
+                  None => true
+                  Some(_) => false
+                }
+              Some(x) =>
+                match b.property_type() {
+                  Some(y) => x == y
+                  None => false
+                }
+            }
+          )
+      }
+  }
+}
+
+predicate filter_clauses_any_invalid_pred(
+  spans : FixedArray[FilterSpan],
+  clauses : FixedArray[FilterClauseSpec],
+) {
+  ∃ i : Int,
+    0 <= i &&
+    i < clauses.length() &&
+    filter_clause_local_invalid_pred(spans, clauses[i])
+}
+
+predicate filter_clauses_prefix_local_valid_pred(
+  spans : FixedArray[FilterSpan],
+  clauses : FixedArray[FilterClauseSpec],
+  n : Int,
+) {
+  ∀ i : Int,
+    0 <= i && i < n → !filter_clause_local_invalid_pred(spans, clauses[i])
+}
+
+/// (d) duplicate (kind, set_id, property_type) keys are rejected.
+predicate filter_clauses_have_duplicate_pred(
+  clauses : FixedArray[FilterClauseSpec],
+) {
+  ∃ i : Int,
+    0 <= i &&
+    i < clauses.length() &&
+    (∃ j : Int,
+      0 <= j &&
+      j < i &&
+      filter_clause_same_key_pred(clauses[i], clauses[j]))
+}
+
+predicate filter_clauses_prefix_no_duplicate_pred(
+  clauses : FixedArray[FilterClauseSpec],
+  n : Int,
+) {
+  ∀ i : Int,
+    0 <= i && i < n → filter_clause_row_no_duplicate_pred(clauses, i, i)
+}
+
+predicate filter_clause_row_no_duplicate_pred(
+  clauses : FixedArray[FilterClauseSpec],
+  i : Int,
+  n : Int,
+) {
+  ∀ j : Int,
+    0 <= j && j < n → !filter_clause_same_key_pred(clauses[i], clauses[j])
+}
+
+/// (g) total ranges over all clauses exceeds max_ranges.
+predicate filter_clauses_exceed_max_ranges_pred(
+  spans : FixedArray[FilterSpan],
+  max_ranges : Int,
+) {
+  max_ranges < spans.length()
+}
+
+predicate range_filters_invalid_spec_post(
+  clauses : FixedArray[FilterClauseSpec],
+  spans : FixedArray[FilterSpan],
+  max_ranges : Int,
+  result : Bool,
+) {
+  if filter_clauses_any_invalid_pred(spans, clauses) {
+    result
+  } else {
+    if filter_clauses_have_duplicate_pred(clauses) {
+      result
+    } else {
+      result == filter_clauses_exceed_max_ranges_pred(spans, max_ranges)
+    }
+  }
+}
+
+predicate selected_publisher_priority_some_post(
+  priority : UInt64,
+  result : UInt64,
+) {
+  result == priority
+}
+
+predicate selected_publisher_priority_none_post(
+  default_priority : UInt64,
+  result : UInt64,
+) {
+  result == default_priority
+}
+
+predicate filter_span_match_pred(value : UInt64, span : FilterSpan) {
+  span.start() <= value &&
+  (match span.end() {
+    Some(limit) => value <= limit
+    None => true
+  })
+}
+
+predicate value_in_filter_spans_pred(
+  value : UInt64,
+  spans : FixedArray[FilterSpan],
+) {
+  ∃ i : Int,
+    0 <= i &&
+    i < spans.length() &&
+    filter_span_match_pred(value, spans[i])
+}
+
+predicate value_not_in_filter_spans_prefix_pred(
+  value : UInt64,
+  spans : FixedArray[FilterSpan],
+  n : Int,
+) {
+  ∀ i : Int,
+    0 <= i && i < n → !filter_span_match_pred(value, spans[i])
+}
+
+predicate optional_value_in_filter_spans_pred(
+  value : UInt64,
+  spans : FixedArray[FilterSpan],
+) {
+  value_in_filter_spans_pred(value, spans)
+}
+
+predicate property_values_match_spans_pred(
+  values : FixedArray[UInt64],
+  spans : FixedArray[FilterSpan],
+) {
+  ∃ i : Int,
+    0 <= i &&
+    i < values.length() &&
+    value_in_filter_spans_pred(values[i], spans)
+}
+
+predicate property_values_prefix_no_match_pred(
+  values : FixedArray[UInt64],
+  spans : FixedArray[FilterSpan],
+  n : Int,
+) {
+  ∀ i : Int,
+    0 <= i && i < n → !value_in_filter_spans_pred(values[i], spans)
+}
+
+predicate clauses_match_pred(matches : FixedArray[Bool]) {
+  ∀ i : Int, 0 <= i && i < matches.length() → matches[i]
+}
+
+predicate clauses_match_prefix_pred(matches : FixedArray[Bool], n : Int) {
+  ∀ i : Int, 0 <= i && i < n → matches[i]
+}
+
+predicate any_set_matches_pred(matches : FixedArray[Bool]) {
+  ∃ i : Int, 0 <= i && i < matches.length() && matches[i]
+}
+
+predicate no_set_match_prefix_pred(matches : FixedArray[Bool], n : Int) {
+  ∀ i : Int, 0 <= i && i < n → !matches[i]
+}

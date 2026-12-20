@@ -1,0 +1,72 @@
+///|
+test "session object drain count invariant across open close and cancel" {
+  let drain = ObjectDrain::{
+    observed_streams: 0UL,
+    active_streams: 0UL,
+    pending_done: None,
+  }
+  let done = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 2UL,
+    reason: b"",
+  }
+
+  drain.note_stream_open()
+  drain.note_stream_open()
+  assert_eq(drain.observed_streams, 2UL)
+  assert_eq(drain.active_streams, 2UL)
+  assert_true(drain.active_streams <= drain.observed_streams)
+  assert_true(drain.has_work())
+  assert_false(drain.has_pending_done())
+
+  drain.begin(done)
+  assert_false(drain.can_observe_stream())
+  assert_true(drain.can_begin(done))
+  assert_true(drain.take_ready_done() is None)
+
+  drain.note_stream_closed()
+  assert_eq(drain.observed_streams, 2UL)
+  assert_eq(drain.active_streams, 1UL)
+  assert_true(drain.active_streams <= drain.observed_streams)
+  assert_true(drain.take_ready_done() is None)
+
+  drain.cancel()
+  assert_false(drain.has_pending_done())
+  assert_true(drain.has_work())
+  assert_eq(drain.observed_streams, 2UL)
+  assert_eq(drain.active_streams, 1UL)
+
+  drain.begin(done)
+  drain.note_stream_closed()
+  assert_eq(drain.observed_streams, 2UL)
+  assert_eq(drain.active_streams, 0UL)
+  assert_true(drain.active_streams <= drain.observed_streams)
+  assert_eq(drain.take_ready_done(), Some(done))
+  assert_false(drain.has_pending_done())
+  assert_false(drain.has_work())
+}
+
+///|
+test "session object drain begins only when done covers observed streams" {
+  let drain = ObjectDrain::{
+    observed_streams: 1UL,
+    active_streams: 1UL,
+    pending_done: None,
+  }
+  let too_small = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 0UL,
+    reason: b"",
+  }
+  let exact = @protocol.PublishDoneMessage::{
+    code: 0UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_false(drain.can_begin(too_small))
+  assert_true(drain.can_begin(exact))
+  drain.begin(exact)
+  assert_false(drain.can_observe_stream())
+  drain.note_stream_closed()
+  assert_eq(drain.take_ready_done(), Some(exact))
+}

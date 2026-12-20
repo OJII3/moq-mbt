@@ -68,6 +68,19 @@ test "track alias scans long consecutive runs" {
 }
 
 ///|
+test "track alias stays in UInt64 range at the upper boundary" {
+  let max = 0xffffffffffffffffUL
+  let empty : FixedArray[UInt64] = []
+  let empty_allocation = @lifecycle.allocate_track_alias(max - 1UL, empty)
+  assert_eq(empty_allocation.track_alias, max - 1UL)
+  assert_eq(empty_allocation.next, max)
+  let used : FixedArray[UInt64] = FixedArray::from_array([max - 2UL])
+  let last_allocation = @lifecycle.allocate_track_alias(max - 2UL, used)
+  assert_eq(last_allocation.track_alias, max - 1UL)
+  assert_eq(last_allocation.next, max)
+}
+
+///|
 test "track alias returned by allocation is absent from the used aliases" {
   let used : FixedArray[UInt64] = FixedArray::from_array([1UL, 3UL, 5UL])
   let allocation = @lifecycle.allocate_track_alias(1UL, used)

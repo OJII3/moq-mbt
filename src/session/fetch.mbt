@@ -113,15 +113,30 @@ fn Session::terminate_fetch(
 }
 
 ///|
+fn fetch_core_point(location : @protocol.FetchLocation) -> @moq_core.FetchPoint {
+  { group: location.group, object: location.object, }
+}
+
+///|
+fn fetch_location(group : UInt64, object : UInt64) -> @protocol.FetchLocation {
+  { group, object, }
+}
+
+///|
+fn fetch_location_from_core(
+  point : @moq_core.FetchPoint,
+) -> @protocol.FetchLocation {
+  fetch_location(point.group, point.object)
+}
+
+///|
 fn location_filter_from_fetch_range(
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
 ) -> Result[@protocol.LocationFilter, SessionError] {
-  if end.group < start.group ||
-    (
-      end.group == start.group &&
-      end.object != 0UL &&
-      start.object >= end.object
+  if @moq_core.fetch_range_invalid(
+      fetch_core_point(start),
+      fetch_core_point(end),
     ) {
     return Err(InvalidFetchRange)
   }
@@ -139,30 +154,27 @@ fn location_filter_from_fetch_range(
       Ok(AbsoluteGroupRange(start.group, start.object, end.group))
     }
   } else {
-    Ok(AbsoluteRange(start.group, start.object, end.group, end.object - 1UL))
+    Ok(
+      AbsoluteRange(
+        start.group,
+        start.object,
+        end.group,
+        @moq_core.previous_object(end.object),
+      ),
+    )
   }
-}
-
-///|
-fn fetch_location(group : UInt64, object : UInt64) -> @protocol.FetchLocation {
-  { group, object, }
 }
 
 ///|
 /// Convert an inclusive FETCH_OK End Location to the d18-style [start, end)
-/// representation this session keeps internally.
+/// representation this session keeps internally. An inclusive object MAX ends
+/// at the end of that same group, never in the next group.
 fn exclusive_end_from_inclusive(
   location : @protocol.FetchLocation,
 ) -> @protocol.FetchLocation {
-  if location.object == 0xffffffffffffffffUL {
-    if location.group == 0xffffffffffffffffUL {
-      fetch_location(0xffffffffffffffffUL, 0UL)
-    } else {
-      fetch_location(location.group + 1UL, 0UL)
-    }
-  } else {
-    fetch_location(location.group, location.object + 1UL)
-  }
+  fetch_location_from_core(
+    @moq_core.exclusive_end_point(fetch_core_point(location)),
+  )
 }
 
 ///|
@@ -180,15 +192,12 @@ fn fetch_range_from_location_filter(
     AbsoluteRange(group, object, end_group, end_object) =>
       (
         fetch_location(group, object),
-        if end_object == 0xffffffffffffffffUL {
-          if end_group == 0xffffffffffffffffUL {
-            open_end
-          } else {
-            fetch_location(end_group + 1UL, 0UL)
-          }
-        } else {
-          fetch_location(end_group, end_object + 1UL)
-        },
+        fetch_location_from_core(
+          @moq_core.exclusive_end_point({
+            group: end_group,
+            object: end_object,
+          }),
+        ),
       )
   }
 }
@@ -295,11 +304,9 @@ pub fn Session::fetch_track(
   if !self.ready {
     return Err(HandshakeNotComplete)
   }
-  if start.group > end.group ||
-    (
-      start.group == end.group &&
-      end.object != 0UL &&
-      start.object >= end.object
+  if @moq_core.fetch_range_invalid(
+      fetch_core_point(start),
+      fetch_core_point(end),
     ) {
     return Err(InvalidFetchRange)
   }
@@ -907,24 +914,10 @@ fn fetch_location_in_range(
   fetch : ClientFetch,
   location : @protocol.FetchLocation,
 ) -> Bool {
-  let after_start = location.group > fetch.start.group ||
-    (
-      location.group == fetch.start.group &&
-      location.object >= fetch.start.object
-    )
-  after_start &&
-  fetch_location_before(location, fetch.end_location.unwrap_or(fetch.end))
-}
-
-///|
-fn fetch_location_before(
-  location : @protocol.FetchLocation,
-  end : @protocol.FetchLocation,
-) -> Bool {
-  location.group < end.group ||
-  (
-    location.group == end.group &&
-    (end.object == 0UL || location.object < end.object)
+  @moq_core.fetch_location_in_range(
+    fetch_core_point(fetch.start),
+    fetch_core_point(fetch.end_location.unwrap_or(fetch.end)),
+    fetch_core_point(location),
   )
 }
 
@@ -933,17 +926,11 @@ fn fetch_location_not_after(
   end : @protocol.FetchLocation,
   requested_end : @protocol.FetchLocation,
 ) -> Bool {
-  end.group < requested_end.group ||
-  (
-    end.group == requested_end.group &&
-    (
-      requested_end.object == 0UL ||
-      (end.object != 0UL && end.object <= requested_end.object)
-    )
+  @moq_core.fetch_location_not_after(
+    fetch_core_point(end),
+    fetch_core_point(requested_end),
   )
 }
-
-///|
 
 ///|
 fn Session::receive_fetch_response(
@@ -1255,58 +1242,56 @@ fn fill_location_filter(
 
 ///|
 /// Resolve a fill filter to the d18-style [start, end) range its fetch stream
-/// carries. None when nothing has been published or the range is empty.
+/// carries. An open filter ends at Largest Object; NextObject fill ranges are
+/// empty because they start past Largest Object. None when nothing has been
+/// published or the range is empty.
 fn resolve_fill_range(
   filter : @protocol.LocationFilter,
   largest : (UInt64, UInt64)?,
 ) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
-  guard largest is Some(largest) else { return None }
-  let (largest_group, largest_object) = largest
-  let largest_location = fetch_location(largest_group, largest_object)
-  let (start, inclusive_end) = match filter {
-    Unfiltered => (fetch_location(0UL, 0UL), largest_location)
+  guard largest is Some((largest_group, largest_object)) else { return None }
+  let largest_point = @moq_core.FetchPoint::{
+    group: largest_group,
+    object: largest_object,
+  }
+  let window = match filter {
+    Unfiltered =>
+      @moq_core.fill_range_from_inclusive_bounds(
+        { group: 0UL, object: 0UL, },
+        largest_point,
+      )
     RelativeStart(groups_back) => {
       let group = @moq_core.relative_start_group(largest_group, groups_back)
-      (fetch_location(group, 0UL), largest_location)
-    }
-    NextObject => {
-      let start = if largest_object < 0xffffffffffffffffUL {
-        fetch_location(largest_group, largest_object + 1UL)
-      } else if largest_group < 0xffffffffffffffffUL {
-        fetch_location(largest_group + 1UL, 0UL)
-      } else {
-        return None
-      }
-      (start, largest_location)
-    }
-    AbsoluteStart(group, object) =>
-      (fetch_location(group, object), largest_location)
-    AbsoluteGroupRange(group, object, end_group) =>
-      (
-        fetch_location(group, object),
-        fetch_location(end_group, 0xffffffffffffffffUL),
+      @moq_core.fill_range_from_inclusive_bounds(
+        { group, object: 0UL, },
+        largest_point,
       )
-    AbsoluteRange(group, object, end_group, end_object) =>
-      (fetch_location(group, object), fetch_location(end_group, end_object))
-  }
-  let end = if inclusive_end.object == 0xffffffffffffffffUL {
-    if inclusive_end.group == 0xffffffffffffffffUL {
-      fetch_location(0xffffffffffffffffUL, 0UL)
-    } else {
-      fetch_location(inclusive_end.group + 1UL, 0UL)
     }
-  } else {
-    fetch_location(inclusive_end.group, inclusive_end.object + 1UL)
+    NextObject => @moq_core.next_object_fill_range(Some(largest_point))
+    AbsoluteStart(group, object) =>
+      @moq_core.fill_range_from_inclusive_bounds(
+        { group, object, },
+        largest_point,
+      )
+    AbsoluteGroupRange(group, object, end_group) =>
+      @moq_core.fill_range_from_inclusive_bounds({ group, object, }, {
+        group: end_group,
+        object: 0xffffffffffffffffUL,
+      })
+    AbsoluteRange(group, object, end_group, end_object) =>
+      @moq_core.fill_range_from_inclusive_bounds({ group, object, }, {
+        group: end_group,
+        object: end_object,
+      })
   }
-  if start.group > end.group ||
-    (
-      start.group == end.group &&
-      end.object != 0UL &&
-      start.object >= end.object
-    ) {
-    return None
+  match window {
+    Some(resolved) => {
+      let start = fetch_location_from_core(resolved.start)
+      let end = fetch_location_from_core(resolved.end)
+      Some((start, end))
+    }
+    None => None
   }
-  Some((start, end))
 }
 
 ///|

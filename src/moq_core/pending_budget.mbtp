@@ -1,0 +1,54 @@
+/// Pending write budget invariants and transitions.
+
+predicate pending_budget_counts_inv(
+  max_count : Int32,
+  max_bytes : Int32,
+  pending_count : Int32,
+  pending_bytes : Int32,
+) {
+  0 <= pending_count &&
+  pending_count <= max_count &&
+  0 <= pending_bytes &&
+  pending_bytes <= max_bytes
+}
+
+predicate pending_budget_inv(b : PendingBudget) {
+  pending_budget_counts_inv(
+    b.max_count(),
+    b.max_bytes(),
+    b.pending_count(),
+    b.pending_bytes(),
+  )
+}
+
+predicate pending_budget_has_capacity_pred(
+  b : PendingBudget,
+  size : Int32,
+) {
+  b.pending_count() < b.max_count() &&
+  size <= b.max_bytes() - b.pending_bytes()
+}
+
+predicate pending_budget_acquire_post(
+  before : PendingBudget,
+  size : Int32,
+  after : PendingBudget,
+) {
+  pending_budget_inv(after) &&
+  after.max_count() == before.max_count() &&
+  after.max_bytes() == before.max_bytes() &&
+  after.pending_count() == before.pending_count() + 1 &&
+  after.pending_bytes() == before.pending_bytes() + size
+}
+
+predicate pending_budget_release_post(
+  before : PendingBudget,
+  size : Int32,
+  after : PendingBudget,
+) {
+  pending_budget_inv(after) &&
+  after.max_count() == before.max_count() &&
+  after.max_bytes() == before.max_bytes() &&
+  after.pending_count() == before.pending_count() - 1 &&
+  after.pending_bytes() == before.pending_bytes() - size
+}

@@ -99,3 +99,16 @@ test "SETUP encoder rejects invalid parity order duplicates and size" {
     Err(MessageTooLarge),
   )
 }
+
+///|
+test "SETUP payload length boundary is inclusive at 65535" {
+  let value = Bytes::make(65531, 0xaa)
+  let setup = @protocol.Setup::{ options: [{ kind: 9, value: Data(value), }], }
+  let wire = @protocol.encode_setup(setup).unwrap()
+  assert_eq(wire.length(), 2 + 2 + 65535)
+  assert_eq(@protocol.decode_setup(wire), Complete(setup, wire.length()))
+  let too_large = @protocol.Setup::{
+    options: [{ kind: 9, value: Data(Bytes::make(65532, 0xaa)), }],
+  }
+  assert_eq(@protocol.encode_setup(too_large), Err(MessageTooLarge))
+}

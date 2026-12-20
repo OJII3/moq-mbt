@@ -435,6 +435,53 @@ test "driver releases the in-flight slot of a synchronous send" {
 }
 
 ///|
+test "driver dispatch enforces the pending action count boundary" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  let driver = SessionDriver::new(transport, driver_session(), {
+    ..driver_config(8, 8, 8),
+    max_pending_actions: 2,
+    max_pending_bytes: 100L,
+  })
+  assert_eq(
+    driver.dispatch([SendChunk(StreamId(4L), b""), SendChunk(StreamId(5L), b"")]),
+    Accepted,
+  )
+  assert_eq(driver.pending_action_count(), 2)
+  assert_eq(driver.dispatch([SendChunk(StreamId(6L), b"")]), QueueFull)
+  assert_eq(
+    driver.dispatch([
+      SendChunk(StreamId(7L), b""),
+      SendChunk(StreamId(8L), b""),
+      SendChunk(StreamId(9L), b""),
+    ]),
+    TooLarge,
+  )
+  transport.send_acceptance = Accepted
+  driver.pump()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(driver.dispatch([SendChunk(StreamId(6L), b"")]), Accepted)
+}
+
+///|
+test "driver clamps non-positive chunk limits to one byte and sends empty fin" {
+  let transport = FakeTransport::new()
+  transport.sync_sends = true
+  let driver = SessionDriver::new(transport, driver_session(), {
+    ..driver_config(8, 8, 8),
+    max_send_chunk_bytes: 0,
+  })
+  assert_eq(driver.dispatch([SendFin(StreamId(4L), b"ab")]), Accepted)
+  assert_eq(transport.sends, [(4L, b"a", false), (4L, b"b", true)])
+  assert_eq(driver.dispatch([SendFin(StreamId(5L), b"")]), Accepted)
+  assert_eq(transport.sends, [
+    (4L, b"a", false),
+    (4L, b"b", true),
+    (5L, b"", true),
+  ])
+}
+
+///|
 test "driver rejects queue overflow atomically and permits abort" {
   let transport = FakeTransport::new()
   transport.send_acceptance = Retry
@@ -550,11 +597,11 @@ test "driver expires queued object writes using the latest clock value" {
     Accepted,
   )
   assert_eq(transport.sends.length(), 1)
-  driver.set_clock(fn() { 20UL })
+  driver.set_clock(fn() { 19UL })
   driver.attempt_pending()
   assert_eq(driver.events, [])
   assert_eq(driver.pending_action_count(), 1)
-  driver.set_clock(fn() { 21UL })
+  driver.set_clock(fn() { 20UL })
   driver.attempt_pending()
   assert_eq(driver.events, [ActionDeadlineExpired(StreamSend(StreamId(4L)))])
   assert_eq(transport.sends.length(), 1)
@@ -577,11 +624,11 @@ test "driver reports queued object datagram expiry as a neutral deadline event" 
   )
   assert_eq(transport.datagrams.length(), 1)
   assert_eq(driver.pending_action_count(), 1)
-  driver.set_now_ms(20UL)
+  driver.set_now_ms(19UL)
   driver.attempt_pending()
   assert_eq(driver.events, [])
   assert_eq(driver.pending_action_count(), 1)
-  driver.set_now_ms(21UL)
+  driver.set_now_ms(20UL)
   driver.attempt_pending()
   assert_eq(driver.events, [
     ActionDeadlineExpired(DatagramSend(DatagramToken(7UL))),
@@ -745,6 +792,29 @@ test "driver set_clock supplies session time through operations" {
 }
 
 ///|
+test "driver forwards only nondecreasing clock observations" {
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 8, 8),
+  )
+  let now = Ref(10UL)
+  driver.set_clock(fn() { now.val })
+  assert_false(driver.advance_session_clock())
+  assert_eq(driver.last_clock_ms, Some(10UL))
+  now.val = 9UL
+  assert_false(driver.advance_session_clock())
+  assert_eq(driver.last_clock_ms, Some(10UL))
+  now.val = 10UL
+  assert_false(driver.advance_session_clock())
+  assert_eq(driver.last_clock_ms, Some(10UL))
+  now.val = 11UL
+  assert_false(driver.advance_session_clock())
+  assert_eq(driver.last_clock_ms, Some(11UL))
+}
+
+///|
 test "driver set_now_ms anchors and expires session GOAWAY deadlines on tick" {
   let transport = FakeTransport::new()
   let session = driver_ready_session()
@@ -802,11 +872,11 @@ test "driver delivers queued object chunk expiry to the timed session" {
   transport.send_acceptance = Retry
   assert_eq(group.send(b"payload"), Ok(()))
   assert_eq(driver.pending_action_count(), 1)
-  now.val = 110UL
+  now.val = 109UL
   driver.tick()
   assert_eq(driver.pending_action_count(), 1)
   assert_true(transport.aborts.is_empty())
-  now.val = 111UL
+  now.val = 110UL
   driver.tick()
   assert_eq(driver.pending_action_count(), 0)
   assert_eq(transport.aborts, [(50L, 2UL)])
@@ -836,11 +906,11 @@ test "driver delivers queued datagram expiry to the timed session" {
     .unwrap()
   assert_eq(driver.take_notices(), [DatagramQueued(token)])
   assert_eq(driver.pending_action_count(), 1)
-  now.val = 110UL
+  now.val = 109UL
   driver.tick()
   assert_eq(driver.pending_action_count(), 1)
   assert_eq(driver.take_notices(), [])
-  now.val = 111UL
+  now.val = 110UL
   driver.tick()
   assert_eq(driver.pending_action_count(), 0)
   assert_eq(driver.take_notices(), [])

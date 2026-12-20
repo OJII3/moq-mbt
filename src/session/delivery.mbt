@@ -23,13 +23,7 @@ fn Session::delivery_timeout(
       for parameter in subscription.parameters {
         if parameter.kind == kind {
           if parameter.value is VarInt(value) {
-            if value == 0UL {
-              return publisher_timeout
-            }
-            if publisher_timeout == 0UL || value < publisher_timeout {
-              return value
-            }
-            return publisher_timeout
+            return @moq_core.min_nonzero_timeout(publisher_timeout, value)
           }
         }
       }
@@ -46,11 +40,7 @@ fn Session::subgroup_deadline(
   finished_ms : UInt64,
 ) -> UInt64? {
   let duration = self.delivery_timeout(subscription_stream, 0x06UL)
-  if duration == 0UL {
-    None
-  } else {
-    Some(@moq_core.deadline_after(finished_ms, duration))
-  }
+  @moq_core.deadline_after_optional(finished_ms, duration)
 }
 
 ///|
@@ -83,15 +73,7 @@ fn Session::object_datagram_action(
 ) -> SessionAction {
   let object_timeout = self.delivery_timeout(subscription_stream, 0x02UL)
   let subgroup_timeout = self.delivery_timeout(subscription_stream, 0x06UL)
-  let duration = if object_timeout == 0UL {
-    subgroup_timeout
-  } else if subgroup_timeout == 0UL {
-    object_timeout
-  } else if object_timeout < subgroup_timeout {
-    object_timeout
-  } else {
-    subgroup_timeout
-  }
+  let duration = @moq_core.min_nonzero_timeout(object_timeout, subgroup_timeout)
   if duration == 0UL {
     SendDatagram(token, bytes)
   } else {
@@ -110,7 +92,7 @@ fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
     .filter_map(fn(entry) {
       let (stream, outgoing) = entry
       if outgoing.delivery_deadline_ms is Some(deadline) &&
-        self.now_ms >= deadline {
+        @moq_core.deadline_reached(self.now_ms, deadline) {
         Some(stream)
       } else {
         None
@@ -123,7 +105,7 @@ fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
         Some(time) =>
           if self.subgroup_deadline(pending.subscription_stream, time)
             is Some(deadline) &&
-            self.now_ms >= deadline {
+            @moq_core.deadline_reached(self.now_ms, deadline) {
             pending.cancelled_error_code = Some(delivery_timeout_error_code)
           }
         None => ()

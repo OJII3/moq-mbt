@@ -1,0 +1,66 @@
+predicate object_drain_inv(c : ObjectDrainCounters) {
+  c.active_streams() <= c.observed_streams()
+}
+
+predicate object_drain_new_post(c : ObjectDrainCounters) {
+  object_drain_inv(c) &&
+  c.observed_streams() == 0UL &&
+  c.active_streams() == 0UL
+}
+
+predicate object_drain_from_counts_post(
+  observed_streams : UInt64,
+  active_streams : UInt64,
+  c : ObjectDrainCounters,
+) {
+  object_drain_inv(c) &&
+  c.observed_streams() == observed_streams &&
+  c.active_streams() == active_streams
+}
+
+predicate object_drain_open_post(
+  before : ObjectDrainCounters,
+  after : ObjectDrainCounters,
+) {
+  object_drain_inv(after) &&
+  after.observed_streams() == before.observed_streams() + 1UL &&
+  after.active_streams() == before.active_streams() + 1UL
+}
+
+predicate object_drain_close_post(
+  before : ObjectDrainCounters,
+  after : ObjectDrainCounters,
+) {
+  object_drain_inv(after) &&
+  after.observed_streams() == before.observed_streams() &&
+  after.active_streams() == before.active_streams() - 1UL
+}
+
+predicate object_drain_can_observe_stream_pred(
+  c : ObjectDrainCounters,
+  done_stream_count : UInt64,
+) {
+  c.observed_streams() < done_stream_count
+}
+
+predicate object_drain_can_begin_pred(
+  c : ObjectDrainCounters,
+  done_stream_count : UInt64,
+) {
+  done_stream_count >= c.observed_streams()
+}
+
+predicate object_drain_ready_pred(
+  c : ObjectDrainCounters,
+  done_stream_count : UInt64,
+) {
+  c.observed_streams() == done_stream_count &&
+  c.active_streams() == 0UL
+}
+
+predicate object_drain_has_work_pred(
+  c : ObjectDrainCounters,
+  has_pending_done : Bool,
+) {
+  c.active_streams() > 0UL || has_pending_done
+}
