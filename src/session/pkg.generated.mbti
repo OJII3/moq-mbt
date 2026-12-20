@@ -13,7 +13,7 @@ import {
 // Types and methods
 type ClientHandshake
 pub fn ClientHandshake::control_closed(Self) -> HandshakeError
-pub fn ClientHandshake::new(Version, @protocol.Setup) -> Result[Self, @protocol.CodecError]
+pub fn ClientHandshake::new(Version, @protocol.Setup, buffer_limit? : UInt64) -> Result[Self, @protocol.CodecError]
 pub fn ClientHandshake::outbound_setup(Self) -> Bytes
 pub fn ClientHandshake::receive(Self, StreamId, Bytes) -> Result[HandshakeProgress, HandshakeError]
 pub fn ClientHandshake::version(Self) -> Version
@@ -47,6 +47,7 @@ pub(all) enum HandshakeError {
   InvalidServerPath
   InvalidServerAuthority
   AlreadyCompleted
+  BufferLimitExceeded
 }
 pub fn HandshakeError::close_code(Self) -> UInt64
 pub fn HandshakeError::equal(Self, Self) -> Bool

@@ -32,6 +32,7 @@ fn ControlState::clear(self : ControlState) -> Unit {
 priv struct RequestRoutingState {
   request_stream_routes : Map[StreamId, RequestStreamOwner]
   closed_request_stream_routes : Array[StreamId]
+  discarded_request_stream_routes : Array[StreamId]
   inbound_buffers : Map[StreamId, ByteQueue]
   peer_request_ids : Map[RequestId, StreamId]
   request_goaway_streams : Map[StreamId, Bool]
@@ -43,6 +44,7 @@ fn RequestRoutingState::new() -> RequestRoutingState {
   {
     request_stream_routes: {},
     closed_request_stream_routes: [],
+    discarded_request_stream_routes: [],
     inbound_buffers: {},
     peer_request_ids: {},
     request_goaway_streams: {},
@@ -54,6 +56,7 @@ fn RequestRoutingState::new() -> RequestRoutingState {
 fn RequestRoutingState::clear(self : RequestRoutingState) -> Unit {
   self.request_stream_routes.clear()
   self.closed_request_stream_routes.clear()
+  self.discarded_request_stream_routes.clear()
   self.inbound_buffers.clear()
   self.peer_request_ids.clear()
   self.request_goaway_streams.clear()

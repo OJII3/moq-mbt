@@ -79,6 +79,31 @@ test "local SETUP is snapshotted before caller mutation" {
 }
 
 ///|
+test "handshake enforces its configured control stream buffer limit" {
+  let handshake = @session.ClientHandshake::new(
+    Draft22,
+    { options: [], },
+    buffer_limit=3UL,
+  ).unwrap()
+  assert_eq(handshake.receive(StreamId(1), b"\xaf\x00"), Ok(Pending))
+  assert_eq(
+    handshake.receive(StreamId(1), b"\x00\x00"),
+    Err(BufferLimitExceeded),
+  )
+  assert_eq(@session.HandshakeError::BufferLimitExceeded.close_code(), 3)
+
+  let zero = @session.ClientHandshake::new(
+    Draft22,
+    { options: [], },
+    buffer_limit=0UL,
+  ).unwrap()
+  assert_eq(
+    zero.receive(StreamId(1), b"\xaf\x00\x00\x00"),
+    Err(BufferLimitExceeded),
+  )
+}
+
+///|
 test "maximum SETUP frame preserves bytes beyond the receive buffer limit" {
   let setup = @protocol.Setup::{
     options: [{ kind: 9, value: Data(Bytes::make(65531, 0)), }],

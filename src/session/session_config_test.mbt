@@ -17,6 +17,97 @@ fn configured_test_session(
 }
 
 ///|
+fn setup_only_session(control_stream_buffer_limit : UInt64) -> @session.Session {
+  @session.Session::new(Draft22, { options: [], }, config={
+    control_stream_buffer_limit,
+    request_stream_buffer_limit: 65546UL,
+    fetch_data_buffer_limit: 1024UL * 1024UL,
+    unclassified_stream_buffer_limit: 1024UL * 1024UL,
+    max_object_buffer_bytes: 16UL * 1024UL * 1024UL,
+    max_closed_request_stream_routes: 1024UL,
+  }).unwrap()
+}
+
+///|
+test "SETUP handshake enforces a small control stream buffer limit at the boundary" {
+  let setup = @protocol.Setup::{
+    options: [{ kind: 7, value: Data(b"relay"), }],
+  }
+  let frame = @protocol.encode_setup(setup).unwrap()
+  let session = setup_only_session(8UL)
+  assert_true(frame.length() > 8)
+  assert_eq(
+    session.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(StreamData(StreamId(11), frame[:8].to_owned())),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(StreamData(StreamId(11), frame[8:9].to_owned())),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+}
+
+///|
+test "SETUP handshake rejects an oversized frame under a small control stream buffer limit" {
+  let setup = @protocol.Setup::{
+    options: [{ kind: 7, value: Data(b"relay"), }],
+  }
+  let frame = @protocol.encode_setup(setup).unwrap()
+  let session = setup_only_session(8UL)
+  assert_true(frame.length() > 8)
+  assert_eq(
+    session.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(StreamData(StreamId(11), frame)),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+}
+
+///|
+test "SETUP handshake enforces a zero control stream buffer limit" {
+  for bytes in [b"\xaf\x00", b"\xaf\x00\x00\x00"] {
+    let session = setup_only_session(0UL)
+    assert_eq(
+      session.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
+      Ok([]),
+    )
+    assert_eq(
+      session.receive(StreamData(StreamId(11), bytes)),
+      Ok([CloseConnection(3UL, b"")]),
+    )
+    assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+  }
+}
+
+///|
+test "SETUP handshake accepts a frame at the configured control stream buffer limit" {
+  let setup = @protocol.Setup::{
+    options: [{ kind: 7, value: Data(b"relay"), }],
+  }
+  let frame = @protocol.encode_setup(setup).unwrap()
+  let session = setup_only_session(frame.length().to_uint64())
+  assert_eq(
+    session.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
+    Ok([]),
+  )
+  for index = 0; index < frame.length(); index = index + 1 {
+    ignore(
+      session.receive(
+        StreamData(StreamId(11), frame[index:index + 1].to_owned()),
+      ),
+    )
+  }
+  assert_eq(session.take_notices(), [HandshakeComplete(setup)])
+}
+
+///|
 test "SessionConfig overrides the control stream receive buffer limit" {
   let session = configured_test_session(control_stream_buffer_limit=8UL)
   assert_eq(session.receive(StreamData(StreamId(11), b"\x10\x05abc")), Ok([]))

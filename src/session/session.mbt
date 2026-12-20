@@ -574,7 +574,12 @@ pub fn Session::new(
   desired_subscriptions~ : Array[DesiredSubscription] = [],
   config~ : SessionConfig = SessionConfig::default(),
 ) -> Result[Session, @protocol.CodecError] {
-  match ClientHandshake::new(version, setup) {
+  match
+    ClientHandshake::new(
+      version,
+      setup,
+      buffer_limit=config.control_stream_buffer_limit,
+    ) {
     Err(error) => Err(error)
     Ok(handshake) =>
       Ok({

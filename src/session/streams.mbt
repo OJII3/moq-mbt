@@ -308,6 +308,7 @@ fn Session::stream_finished(
     return Err(Handshake(self.handshake.control_closed()))
   }
   if self.inbound_stream_kinds.get(stream) is Some(Discarded) {
+    self.clear_discarded_stream_marker(stream)
     return Ok([])
   }
   match self.request_routing.request_stream_routes.get(stream) {
@@ -382,8 +383,7 @@ fn Session::stream_finished(
         self.inbound_unclassified_buffers.remove(stream)
         return Err(UnexpectedMessage)
       }
-      self.request_routing.inbound_buffers.remove(stream)
-      self.inbound_stream_kinds.remove(stream)
+      self.clear_discarded_stream_marker(stream)
       Ok([])
     }
   }
@@ -400,6 +400,7 @@ fn Session::stream_reset(
     return Err(Handshake(self.handshake.control_closed()))
   }
   if self.inbound_stream_kinds.get(stream) is Some(Discarded) {
+    self.clear_discarded_stream_marker(stream)
     return Ok([])
   }
   if self.fetch.inbound_fetch_streams.get(stream) is Some(_) {
@@ -439,10 +440,8 @@ fn Session::stream_reset(
       if self.reset_request_stream(stream, error_code) is Some(result) {
         return result
       }
-      self.request_routing.inbound_buffers.remove(stream)
+      self.clear_discarded_stream_marker(stream)
       self.object_streams.incoming_object_streams.remove(stream)
-      self.inbound_unclassified_buffers.remove(stream)
-      self.inbound_stream_kinds.remove(stream)
       Ok([])
     }
   }
@@ -498,9 +497,7 @@ fn Session::stream_dropped(
     self.emit_notice(notice)
     return Ok(actions)
   }
-  self.request_routing.inbound_buffers.remove(stream)
-  self.inbound_unclassified_buffers.remove(stream)
-  self.inbound_stream_kinds.remove(stream)
+  self.clear_discarded_stream_marker(stream)
   self.emit_notice(notice)
   Ok([])
 }

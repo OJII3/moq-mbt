@@ -344,6 +344,67 @@ test "FETCH priority updates are acknowledged, and rejected updates reset data" 
 }
 
 ///|
+test "FETCH response batch keeps rejected update actions and processes leftover frames after GOAWAY" {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 0UL, object: 4UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  ignore(server.receive(InboundStreamStarted(StreamId(20), Bidirectional)))
+  ignore(server.take_notices())
+  ignore(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+  )
+  ignore(server.take_notices())
+  ignore(
+    server
+    .accept_fetch(@session.InboundRequest::new(1UL, 20), {
+      end_of_track: 0,
+      end_location: { group: 0UL, object: 3UL, },
+      parameters: [],
+      track_properties: b"",
+    })
+    .unwrap(),
+  )
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(FetchData(1UL), StreamId(30))))
+  ignore(server.take_notices())
+  ignore(server.send_goaway(0UL).unwrap())
+  ignore(server.take_notices())
+
+  let first_update = @protocol.RequestUpdateMessage::{
+    request_id: 3UL,
+    parameters: [],
+  }
+  let second_update = @protocol.RequestUpdateMessage::{
+    request_id: 5UL,
+    parameters: [],
+  }
+  let batch = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap() +
+    @protocol.encode_request_update_for(first_update, FetchRequestStream).unwrap() +
+    @protocol.encode_request_update_for(second_update, FetchRequestStream).unwrap()
+  let error = @protocol.RequestErrorMessage::{
+    code: 6UL,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  let error_bytes = @protocol.encode_request_error(error).unwrap()
+  assert_eq(
+    server.receive(StreamData(StreamId(20), batch)),
+    Ok([
+      SendChunk(StreamId(20), error_bytes),
+      SendChunk(StreamId(20), error_bytes),
+    ]),
+  )
+  assert_eq(server.take_notices(), [
+    RequestGoAwayReceived(1UL, StreamId(20), b"", 0UL),
+  ])
+}
+
+///|
 test "cancel before stream-open ignores a late FETCH data header and bytes" {
   let client = client_session_ready()
   let track = client_track(b"archive")

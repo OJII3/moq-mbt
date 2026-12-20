@@ -10,6 +10,8 @@ pub fn SessionError::message(self : SessionError) -> String {
     Handshake(InvalidServerAuthority) =>
       "Server SETUP must not contain AUTHORITY"
     Handshake(AlreadyCompleted) => "The handshake has already completed"
+    Handshake(BufferLimitExceeded) =>
+      "Control stream receive buffer limit exceeded during SETUP"
     Track(InvalidControlMessage) => "Track control message is malformed"
     Track(TrackMismatch) => "Track does not match the request"
     Track(DuplicateSubscription) => "Subscription already exists"

@@ -15,6 +15,7 @@ pub(all) enum HandshakeError {
   InvalidServerPath
   InvalidServerAuthority
   AlreadyCompleted
+  BufferLimitExceeded
 }
 
 ///|
@@ -46,14 +47,18 @@ struct ClientHandshake {
   outbound : Bytes
   mut peer_stream : StreamId?
   buffer : ByteQueue
+  buffer_limit : UInt64
   mut completed : Bool
 }
 
 ///|
 /// Validate and snapshot local SETUP before opening the transport control stream.
+/// `buffer_limit` bounds bytes buffered while receiving the SETUP frame; the
+/// default preserves the maximum Draft 22 SETUP frame size.
 pub fn ClientHandshake::new(
   version : Version,
   setup : @protocol.Setup,
+  buffer_limit~ : UInt64 = 65546UL,
 ) -> Result[ClientHandshake, @protocol.CodecError] {
   match @protocol.encode_setup(setup) {
     Err(error) => Err(error)
@@ -63,6 +68,7 @@ pub fn ClientHandshake::new(
         outbound,
         peer_stream: None,
         buffer: ByteQueue::new(),
+        buffer_limit,
         completed: false,
       })
   }
@@ -82,6 +88,27 @@ pub fn ClientHandshake::outbound_setup(self : ClientHandshake) -> Bytes {
 }
 
 ///|
+/// Return the leading SETUP header prefix available from buffered bytes and
+/// the start of the next receive chunk.
+fn ClientHandshake::header_prefix(
+  self : ClientHandshake,
+  bytes : Bytes,
+) -> Bytes {
+  if self.buffer.length() >= 11 {
+    return self.buffer.peek_prefix(11)
+  }
+  let current = self.buffer.to_bytes()
+  let count = Int32::min(bytes.length(), 11 - current.length())
+  if count == 0 {
+    current
+  } else if count == bytes.length() {
+    current + bytes
+  } else {
+    current + bytes[:count].to_owned()
+  }
+}
+
+///|
 /// Feed ordered bytes from the peer's unidirectional control stream.
 /// Call only until Ready. The returned trailing bytes belong to the next
 /// control-message handler, which is outside this initial handshake scope.
@@ -98,46 +125,63 @@ pub fn ClientHandshake::receive(
   if self.completed {
     return Err(AlreadyCompleted)
   }
-  // A SETUP frame contains at most 9 type bytes, 2 length bytes and 65535
-  // payload bytes. Consume no more than that even for a large receive chunk.
-  let remaining = 65546 - self.buffer.length()
-  let count = Int32::min(bytes.length(), remaining)
-  if count > 0 {
-    if count == bytes.length() {
-      self.buffer.append(bytes)
-    } else {
-      self.buffer.append(bytes[:count].to_owned())
-    }
-  }
-  let header = self.buffer.peek_prefix(Int32::min(self.buffer.length(), 11))
+  let header = self.header_prefix(bytes)
   match @protocol.setup_frame_length(header) {
-    Incomplete => Ok(Pending)
+    Incomplete => {
+      if buffer_limit_exceeded(
+          self.buffer.length(),
+          bytes.length(),
+          self.buffer_limit,
+        ) {
+        return Err(BufferLimitExceeded)
+      }
+      if !bytes.is_empty() {
+        self.buffer.append(bytes)
+      }
+      Ok(Pending)
+    }
     Invalid(error) => Err(InvalidSetup(error))
-    Complete(frame_length, _) =>
-      if self.buffer.length() < frame_length {
-        Ok(Pending)
+    Complete(frame_length, _) => {
+      let already = self.buffer.length()
+      let needed = if frame_length > already {
+        frame_length - already
       } else {
-        let input = self.buffer.to_bytes()
-        match @protocol.decode_setup(input) {
-          Incomplete => Ok(Pending)
-          Invalid(error) => Err(InvalidSetup(error))
-          Complete(setup, consumed) => {
-            for option in setup.options {
-              if option.kind == 1 {
-                return Err(InvalidServerPath)
-              }
-              if option.kind == 5 {
-                return Err(InvalidServerAuthority)
-              }
-            }
-            let trailing = input[consumed:].to_owned() +
-              bytes[count:].to_owned()
-            self.buffer.clear()
-            self.completed = true
-            Ok(Ready(setup, trailing))
-          }
+        0
+      }
+      let take = Int32::min(bytes.length(), needed)
+      if buffer_limit_exceeded(already, take, self.buffer_limit) {
+        return Err(BufferLimitExceeded)
+      }
+      if take > 0 {
+        if take == bytes.length() {
+          self.buffer.append(bytes)
+        } else {
+          self.buffer.append(bytes[:take].to_owned())
         }
       }
+      if self.buffer.length() < frame_length {
+        return Ok(Pending)
+      }
+      let input = self.buffer.to_bytes()
+      match @protocol.decode_setup(input) {
+        Incomplete => Ok(Pending)
+        Invalid(error) => Err(InvalidSetup(error))
+        Complete(setup, consumed) => {
+          for option in setup.options {
+            if option.kind == 1 {
+              return Err(InvalidServerPath)
+            }
+            if option.kind == 5 {
+              return Err(InvalidServerAuthority)
+            }
+          }
+          let trailing = input[consumed:].to_owned() + bytes[take:].to_owned()
+          self.buffer.clear()
+          self.completed = true
+          Ok(Ready(setup, trailing))
+        }
+      }
+    }
   }
 }
 

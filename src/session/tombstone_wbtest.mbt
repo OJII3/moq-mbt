@@ -129,7 +129,8 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
     ignore(session.cancel_request(RequestId(request_id)).unwrap())
     ignore(session.take_notices())
   }
-  let evicted = StreamId(40)
+  let pruned = StreamId(40)
+  let evicted = StreamId(42)
   let newest = StreamId(44)
   assert_true(
     session.request_routing.request_stream_routes.get(evicted) is None,
@@ -137,6 +138,7 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
   assert_true(
     session.request_routing.request_stream_routes.get(newest) is Some(_),
   )
+  assert_true(session.inbound_stream_kinds.get(pruned) is None)
   assert_eq(session.request_routing.request_stream_routes.length(), 1)
   assert_eq(session.request_routing.closed_request_stream_routes, [newest])
 
@@ -165,6 +167,49 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
   assert_true(
     session.request_routing.peer_request_ids.get(RequestId(9UL)) is None,
   )
+}
+
+///|
+test "many evictions keep discarded markers bounded and newest tombstones absorb late events" {
+  let session = tombstone_session_ready(2UL)
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let streams : Array[StreamId] = []
+  for index = 0; index < 12; index = index + 1 {
+    let stream = StreamId(100L + index.to_int64() * 2L)
+    streams.push(stream)
+    let (request_id, _) = session.track_status(track).unwrap()
+    ignore(session.receive(StreamOpened(Request(request_id), stream)).unwrap())
+    ignore(session.take_notices())
+    ignore(session.cancel_request(request_id))
+    ignore(session.take_notices())
+  }
+  assert_eq(session.request_routing.closed_request_stream_routes.length(), 2)
+  assert_eq(session.request_routing.discarded_request_stream_routes.length(), 2)
+  assert_eq(session.request_routing.request_stream_routes.length(), 2)
+  let mut discarded_count = 0
+  for (_, kind) in session.inbound_stream_kinds {
+    if kind is Discarded {
+      discarded_count += 1
+    }
+  }
+  assert_eq(discarded_count, 2)
+  assert_true(session.inbound_stream_kinds.get(streams[0]) is None)
+  assert_true(session.inbound_stream_kinds.get(streams[3]) is None)
+  assert_true(
+    !session.request_routing.discarded_request_stream_routes.contains(
+      streams[0],
+    ),
+  )
+
+  // The newest evicted discarded markers and retained closed routes still
+  // absorb late data without turning it into a new peer request.
+  for index = 8; index < 12; index = index + 1 {
+    assert_eq(session.receive(StreamData(streams[index], b"late")), Ok([]))
+  }
+  assert_eq(session.take_notices(), [])
 }
 
 ///|

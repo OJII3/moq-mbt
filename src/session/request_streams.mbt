@@ -357,7 +357,8 @@ fn Session::refresh_request_stream_route(
 ///|
 /// Evict the oldest closed request-stream routes beyond the configured bound.
 /// The evicted stream keeps a lightweight discarded marker so late data is
-/// ignored rather than parsed as a new peer request.
+/// ignored rather than parsed as a new peer request. Discarded markers share
+/// the same FIFO bound so eviction history cannot grow without limit.
 fn Session::evict_closed_request_stream_routes(self : Session) -> Unit {
   let limit = self.config.max_closed_request_stream_routes
   if limit == 0UL {
@@ -369,6 +370,33 @@ fn Session::evict_closed_request_stream_routes(self : Session) -> Unit {
     self.request_routing.request_stream_routes.remove(oldest)
     self.request_routing.inbound_buffers.remove(oldest)
     self.inbound_stream_kinds[oldest] = Discarded
+    self.request_routing.discarded_request_stream_routes.push(oldest)
+  }
+  while self.request_routing.discarded_request_stream_routes
+        .length()
+        .to_uint64() >
+        limit {
+    let expired = self.request_routing.discarded_request_stream_routes.remove(0)
+    if self.inbound_stream_kinds.get(expired) is Some(Discarded) {
+      self.inbound_stream_kinds.remove(expired)
+    }
+  }
+}
+
+///|
+/// Clear a discarded stream marker, any buffered stream state, and its
+/// eviction FIFO entry when the stream reaches FIN or RESET.
+fn Session::clear_discarded_stream_marker(
+  self : Session,
+  stream : StreamId,
+) -> Unit {
+  self.inbound_stream_kinds.remove(stream)
+  self.request_routing.inbound_buffers.remove(stream)
+  self.inbound_unclassified_buffers.remove(stream)
+  match self.request_routing.discarded_request_stream_routes.search(stream) {
+    Some(index) =>
+      ignore(self.request_routing.discarded_request_stream_routes.remove(index))
+    None => ()
   }
 }
 

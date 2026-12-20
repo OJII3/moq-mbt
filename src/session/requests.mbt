@@ -397,51 +397,52 @@ fn Session::receive_response(
             )
             []
           }
-          (Subscribing, SubscribeOk(response)) if !request.is_accepted() => {
-            guard track_supports_dynamic_groups(response.properties)
-              is Some(dynamic_groups) else {
-              return Ok(
+          (Subscribing, SubscribeOk(response)) if !request.is_accepted() =>
+            match track_supports_dynamic_groups(response.properties) {
+              None =>
                 self.end_session(
                   Local(close_protocol_violation, b""),
                   Some(close_protocol_violation),
                   b"",
-                ),
-              )
+                )
+              Some(dynamic_groups) => {
+                if self.track_requests.aliases.get(
+                    TrackAlias(response.track_alias),
+                  )
+                  is Some(_) {
+                  return Err(AliasInUse)
+                }
+                self.track_requests.aliases[TrackAlias(response.track_alias)] = request_id
+                request.track_alias = Some(TrackAlias(response.track_alias))
+                request.dynamic_groups = dynamic_groups
+                let old_parameters = request.parameters
+                request.parameters = response.parameters
+                self.update_desired_subscription_parameters(
+                  request.track,
+                  old_parameters,
+                  request.parameters,
+                )
+                request.joining_location = match
+                  subscription_largest_location(response.parameters) {
+                  Some((group_id, object_id)) =>
+                    Some({ group: group_id, object: object_id, })
+                  None => None
+                }
+                let fill_actions = self.update_local_fill_range(
+                  request_id,
+                  request.track,
+                  response.parameters,
+                )
+                request.mark_accepted()
+                self.emit_notice(
+                  LocalSubscribeEstablished(
+                    request_id,
+                    TrackAlias(response.track_alias),
+                  ),
+                )
+                fill_actions
+              }
             }
-            if self.track_requests.aliases.get(TrackAlias(response.track_alias))
-              is Some(_) {
-              return Err(AliasInUse)
-            }
-            self.track_requests.aliases[TrackAlias(response.track_alias)] = request_id
-            request.track_alias = Some(TrackAlias(response.track_alias))
-            request.dynamic_groups = dynamic_groups
-            let old_parameters = request.parameters
-            request.parameters = response.parameters
-            self.update_desired_subscription_parameters(
-              request.track,
-              old_parameters,
-              request.parameters,
-            )
-            request.joining_location = match
-              subscription_largest_location(response.parameters) {
-              Some((group_id, object_id)) =>
-                Some({ group: group_id, object: object_id, })
-              None => None
-            }
-            let fill_actions = self.update_local_fill_range(
-              request_id,
-              request.track,
-              response.parameters,
-            )
-            request.mark_accepted()
-            self.emit_notice(
-              LocalSubscribeEstablished(
-                request_id,
-                TrackAlias(response.track_alias),
-              ),
-            )
-            fill_actions
-          }
           (Publishing, RequestError(error)) if !request.is_accepted() => {
             request.mark_terminal()
             let fin_actions = self.request_local_fin_actions(stream)

@@ -1039,15 +1039,18 @@ fn Session::receive_fetch_response(
               }
               fetch.pending_update_id = None
               fetch.pending_update_parameters = []
-              return Ok([SendChunk(stream, error_bytes)])
+              [SendChunk(stream, error_bytes)]
+            } else {
+              self.emit_notice(
+                PeerFetchUpdateRequested(
+                  InboundRequestUpdate::new(
+                    request_id, update_request_id, stream,
+                  ),
+                  update.parameters,
+                ),
+              )
+              []
             }
-            self.emit_notice(
-              PeerFetchUpdateRequested(
-                InboundRequestUpdate::new(request_id, update_request_id, stream),
-                update.parameters,
-              ),
-            )
-            []
           }
           RequestOk(response) if fetch.locally_initiated &&
             fetch.pending_update_id is Some(update_id) => {

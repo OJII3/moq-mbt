@@ -3,13 +3,17 @@
 ///
 /// Byte limits are maximum buffered bytes and use the same `UInt64` width.
 /// A zero byte limit gives the corresponding buffer zero capacity, so incoming
-/// buffered bytes fail with a buffer-limit protocol error. `max_closed_request_stream_routes`
-/// counts closed request-stream route tombstones; zero means unlimited
-/// retention and is the only unlimited value. Defaults match the historical
-/// hardcoded limits, with a bounded default for closed request routes.
+/// buffered bytes fail with a buffer-limit protocol error. The control stream
+/// buffer limit applies during the SETUP handshake as well as after SETUP.
+/// `max_closed_request_stream_routes` bounds both retained closed request-stream
+/// route tombstones and the lightweight discarded markers kept for evicted
+/// routes in separate FIFOs of that size; zero means unlimited retention and is
+/// the only unlimited value. Defaults match the historical hardcoded limits,
+/// with a bounded default for closed request routes.
 #derive(Debug, Eq)
 pub(all) struct SessionConfig {
-  /// Maximum buffered bytes on the peer control stream. Default 1 MiB.
+  /// Maximum buffered bytes on the peer control stream, including the SETUP
+  /// handshake. Default 1 MiB.
   control_stream_buffer_limit : UInt64
   /// Maximum buffered bytes for inbound request-stream protocol messages,
   /// including peer requests and local request responses across every request
@@ -24,10 +28,13 @@ pub(all) struct SessionConfig {
   /// Maximum buffered bytes for one incoming Subgroup/Object, including
   /// framing and partial payload. Default 16 MiB.
   max_object_buffer_bytes : UInt64
-  /// Maximum number of retained closed request-stream route tombstones.
-  /// Active routes are never evicted. When the bound is exceeded the oldest
-  /// fully closed route is evicted. Zero disables eviction and retains closed
-  /// routes for the session lifetime. Default 1024.
+  /// Maximum number of retained closed request-stream route tombstones, and
+  /// maximum number of lightweight discarded markers retained for evicted
+  /// closed routes. Active routes are never evicted. When the closed route
+  /// bound is exceeded the oldest fully closed route is evicted to a discarded
+  /// marker, and older discarded markers are dropped past the same bound.
+  /// Zero disables eviction and retains closed routes for the session lifetime.
+  /// Default 1024.
   max_closed_request_stream_routes : UInt64
 }
 
