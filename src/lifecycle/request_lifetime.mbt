@@ -127,7 +127,7 @@ pub fn RequestLifetime::transition(
 ) -> RequestLifetimeUpdate where {
   proof_require: lifetime_inv(self),
   proof_ensure: result => {
-    step_post(self, event, result.state(), result.actions())
+    step_post(self, event, stream_open, result.state(), result.actions())
   },
 } {
   let mut local_send_closed = self.local_send_closed
@@ -179,11 +179,14 @@ pub fn RequestLifetime::transition(
       }
     }
     PeerStop(error_code) => {
-      local_send_closed = true
       cancelled = true
       match cancel_error_code {
         None => cancel_error_code = Some(error_code)
         Some(_) => ()
+      }
+      if !local_send_closed {
+        local_send_closed = true
+        abort_send = true
       }
       if !peer_send_closed {
         peer_send_closed = true
@@ -213,7 +216,10 @@ pub fn RequestLifetime::advance(
   self : RequestLifetime,
   event : RequestLifetimeEvent,
   stream_open : Bool,
-) -> RequestLifetime {
+) -> RequestLifetime where {
+  proof_require: lifetime_inv(self),
+  proof_ensure: result => lifetime_inv(result),
+} {
   self.transition(event, stream_open).state
 }
 
@@ -221,7 +227,10 @@ pub fn RequestLifetime::advance(
 /// Record that the application has been told this request ended.
 pub fn RequestLifetime::with_end_notified(
   self : RequestLifetime,
-) -> RequestLifetime {
+) -> RequestLifetime where {
+  proof_require: lifetime_inv(self),
+  proof_ensure: result => end_notified_post(self, result),
+} {
   {
     local_send_closed: self.local_send_closed,
     peer_send_closed: self.peer_send_closed,
@@ -235,7 +244,10 @@ pub fn RequestLifetime::with_end_notified(
 /// Record that the local send direction is closed without a transport action.
 pub fn RequestLifetime::with_local_send_closed(
   self : RequestLifetime,
-) -> RequestLifetime {
+) -> RequestLifetime where {
+  proof_require: lifetime_inv(self),
+  proof_ensure: result => local_send_closed_post(self, result),
+} {
   {
     local_send_closed: true,
     peer_send_closed: self.peer_send_closed,
@@ -248,7 +260,12 @@ pub fn RequestLifetime::with_local_send_closed(
 ///|
 /// Move directly to the terminal state used when both directions are closed
 /// and the request has already been reported to the application.
-pub fn RequestLifetime::terminated(self : RequestLifetime) -> RequestLifetime {
+pub fn RequestLifetime::terminated(
+  self : RequestLifetime,
+) -> RequestLifetime where {
+  proof_require: lifetime_inv(self),
+  proof_ensure: result => terminal_post(result),
+} {
   {
     local_send_closed: true,
     peer_send_closed: true,

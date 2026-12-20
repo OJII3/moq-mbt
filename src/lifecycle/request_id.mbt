@@ -1,9 +1,10 @@
 ///|
-/// One client request ID allocation step.
+/// One Request ID allocation step.
 ///
-/// Client request IDs are even and each allocation advances the cursor by two,
-/// so callers replace their stored cursor with `next` after sending the
-/// request that uses `request_id`.
+/// Draft 22 §6.4.2.1 assigns even IDs starting at 0 to clients and odd IDs
+/// starting at 1 to servers. Each allocation advances by two while preserving
+/// the sender's parity, so callers replace their stored cursor with `next`
+/// after sending the request that uses `request_id`.
 pub struct RequestIdAllocation {
   request_id : UInt64
   next : UInt64
@@ -22,10 +23,10 @@ fn RequestIdAllocation::next(self : RequestIdAllocation) -> UInt64 {
 }
 
 ///|
-/// Reserve the current client request ID and advance the cursor by two.
+/// Reserve the current Request ID and advance the cursor by two.
 ///
-/// The cursor precondition keeps both the reserved ID and the returned cursor
-/// even, and keeps the returned cursor representable as a UInt64.
+/// The cursor precondition keeps `next + 2` representable as a UInt64, and the
+/// postcondition preserves the caller's even or odd Request ID parity.
 pub fn allocate_request_id(
   next : UInt64,
 ) -> RequestIdAllocation where {

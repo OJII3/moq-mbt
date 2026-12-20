@@ -50,3 +50,15 @@ test "peek does not advance the cursor" {
   assert_eq(allocation.request_id, 6UL)
   assert_eq(allocation.next, 8UL)
 }
+
+///|
+test "server request id allocation keeps odd parity" {
+  let first = @lifecycle.allocate_request_id(1UL)
+  let second = @lifecycle.allocate_request_id(first.next)
+  assert_eq(first.request_id, 1UL)
+  assert_eq(first.next, 3UL)
+  assert_eq(second.request_id, 3UL)
+  assert_eq(second.next, 5UL)
+  assert_eq(first.request_id % 2UL, 1UL)
+  assert_eq(second.request_id % 2UL, 1UL)
+}

@@ -1,0 +1,15 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/moq_core"
+
+// Values
+pub fn deadline_after(UInt64, UInt64) -> UInt64
+
+pub fn relative_start_group(UInt64, UInt64) -> UInt64
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

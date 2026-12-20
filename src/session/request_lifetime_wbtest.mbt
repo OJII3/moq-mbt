@@ -14,6 +14,7 @@ test "request lifetime applies crossed terminal events once" {
   let cancel = (true, true, true)
   let reset = (true, false, true)
   let stop = (false, true, true)
+  let peer_stop = (true, true, true)
   let notify_only = (false, false, true)
   let cases : Array[
     (Array[@lifecycle.RequestLifetimeEvent], Array[(Bool, Bool, Bool)]),
@@ -28,14 +29,16 @@ test "request lifetime applies crossed terminal events once" {
     ),
     (
       [PeerStop(3UL), PeerReset(3UL), PeerFin, Cancel(3UL)],
-      [stop, none, none, none],
+      [peer_stop, none, none, none],
     ),
     (
       [PeerFin, Cancel(4UL), PeerReset(4UL), PeerStop(4UL)],
       [none, reset, none, none],
     ),
     ([LocalFin, Cancel(5UL), PeerReset(5UL)], [none, stop, none]),
-    ([LocalFin, PeerFin, Cancel(6UL)], [none, none, notify_only]),
+    ([PeerFin, PeerStop(6UL)], [none, reset]),
+    ([LocalFin, PeerStop(7UL)], [none, stop]),
+    ([LocalFin, PeerFin, Cancel(8UL)], [none, none, notify_only]),
   ]
   for (events, expected) in cases {
     let mut lifetime = @lifecycle.RequestLifetime::new()

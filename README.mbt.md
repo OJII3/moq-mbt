@@ -28,6 +28,7 @@ Media over QUIC (MoQ) Transport implementation in [MoonBit](https://www.moonbitl
 
 | Package | Description | Target |
 | :--- | :--- | :--- |
+| `OJII3/moq-mbt/moq_core` | Pure sans-I/O protocol rules shared by the session | Native, JS |
 | `OJII3/moq-mbt/protocol` | Framing, message serialization, and deserialization | Native, JS |
 | `OJII3/moq-mbt/session` | Session state machine and request lifecycles | Native, JS |
 | `OJII3/moq-mbt/driver` | Portable session action pump and driver shared by native and browser adapters | Native, JS |

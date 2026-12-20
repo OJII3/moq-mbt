@@ -1,0 +1,10 @@
+predicate deadline_after_post(
+  start : UInt64,
+  duration : UInt64,
+  result : UInt64,
+) {
+  (duration > 0xffffffffffffffffUL - start →
+    result == 0xffffffffffffffffUL) &&
+  (duration <= 0xffffffffffffffffUL - start →
+    result == start + duration)
+}

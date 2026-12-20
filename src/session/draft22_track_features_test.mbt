@@ -706,7 +706,7 @@ test "reset and stopped inbound TRACK_STATUS reject late answers" {
   ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(SendStopped(StreamId(42), 9UL)),
-    Ok([StopReceiving(StreamId(42), 9UL)]),
+    Ok([AbortSend(StreamId(42), 9UL), StopReceiving(StreamId(42), 9UL)]),
   )
   assert_eq(
     publisher.accept_track_status(@session.InboundRequest::new(3, 42), response),

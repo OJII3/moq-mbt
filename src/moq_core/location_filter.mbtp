@@ -1,0 +1,18 @@
+/// Draft 22 §9.20.9: relative start is Largest.Object.Group + 1 - StartGroup,
+/// clamped to [0, 2^64 - 1].
+predicate relative_start_group_post(
+  largest_group : UInt64,
+  groups_back : UInt64,
+  result : UInt64,
+) {
+  (largest_group == 0xffffffffffffffffUL && groups_back == 0UL →
+    result == 0xffffffffffffffffUL) &&
+  (largest_group == 0xffffffffffffffffUL && groups_back > 0UL →
+    result == largest_group - (groups_back - 1UL)) &&
+  (largest_group < 0xffffffffffffffffUL &&
+    groups_back >= largest_group + 1UL →
+    result == 0UL) &&
+  (largest_group < 0xffffffffffffffffUL &&
+    groups_back < largest_group + 1UL →
+    result == largest_group + 1UL - groups_back)
+}

@@ -3,15 +3,6 @@
 let delivery_timeout_error_code : UInt64 = 2UL
 
 ///|
-fn delivery_deadline(start : UInt64, duration : UInt64) -> UInt64 {
-  if duration > 0xffffffffffffffffUL - start {
-    0xffffffffffffffffUL
-  } else {
-    start + duration
-  }
-}
-
-///|
 fn Session::delivery_timeout(
   self : Session,
   subscription_stream : StreamId,
@@ -58,7 +49,7 @@ fn Session::subgroup_deadline(
   if duration == 0UL {
     None
   } else {
-    Some(delivery_deadline(finished_ms, duration))
+    Some(@moq_core.deadline_after(finished_ms, duration))
   }
 }
 
@@ -74,7 +65,11 @@ fn Session::object_chunk_action(
   if duration == 0UL {
     SendChunk(stream, bytes)
   } else {
-    SendObjectChunk(stream, bytes, delivery_deadline(first_byte_ms, duration))
+    SendObjectChunk(
+      stream,
+      bytes,
+      @moq_core.deadline_after(first_byte_ms, duration),
+    )
   }
 }
 
@@ -100,7 +95,11 @@ fn Session::object_datagram_action(
   if duration == 0UL {
     SendDatagram(token, bytes)
   } else {
-    SendObjectDatagram(token, bytes, delivery_deadline(first_byte_ms, duration))
+    SendObjectDatagram(
+      token,
+      bytes,
+      @moq_core.deadline_after(first_byte_ms, duration),
+    )
   }
 }
 
