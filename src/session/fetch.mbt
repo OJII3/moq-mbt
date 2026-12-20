@@ -167,8 +167,7 @@ fn location_filter_from_fetch_range(
 
 ///|
 /// Convert an inclusive FETCH_OK End Location to the d18-style [start, end)
-/// representation this session keeps internally. An inclusive object MAX ends
-/// at the end of that same group, never in the next group.
+/// representation this session keeps internally.
 fn exclusive_end_from_inclusive(
   location : @protocol.FetchLocation,
 ) -> @protocol.FetchLocation {
@@ -1242,9 +1241,7 @@ fn fill_location_filter(
 
 ///|
 /// Resolve a fill filter to the d18-style [start, end) range its fetch stream
-/// carries. An open filter ends at Largest Object; NextObject fill ranges are
-/// empty because they start past Largest Object. None when nothing has been
-/// published or the range is empty.
+/// carries. None when nothing has been published or the range is empty.
 fn resolve_fill_range(
   filter : @protocol.LocationFilter,
   largest : (UInt64, UInt64)?,

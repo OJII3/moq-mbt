@@ -23,12 +23,7 @@ fn TrackAliasAllocation::next(self : TrackAliasAllocation) -> UInt64 {
 ///|
 /// Reserve the first track alias at or above `start` that is not in `used`.
 ///
-/// The proof contract requires `start + used.length() + 1` to fit in UInt64,
-/// and covers the returned range, the cursor progression, the empty `used`
-/// case, the loop-condition bound (`track_alias <= start + used.length()`),
-/// and that `next` never wraps. The stronger property that `track_alias`
-/// differs from every `used[i]` is covered by tests only: the verifier cannot
-/// yet discharge the pigeonhole argument that makes the final candidate free.
+/// The proof contract requires `start + used.length() + 1` to fit in UInt64.
 pub fn allocate_track_alias(
   start : UInt64,
   used : FixedArray[UInt64],

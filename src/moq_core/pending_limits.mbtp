@@ -1,5 +1,3 @@
-/// Pending dispatch limits and stream chunk arithmetic.
-
 predicate pending_batch_fits_limits_pred(
   count : Int64,
   bytes : Int64,

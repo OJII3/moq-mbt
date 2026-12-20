@@ -1,5 +1,5 @@
 ///|
-/// One Object/Group coordinate (or an internal exclusive range endpoint).
+/// One Object/Group coordinate.
 #derive(Eq, Debug)
 pub(all) struct FetchPoint {
   group : UInt64
@@ -65,8 +65,7 @@ fn FetchRangeWindow::end(self : FetchRangeWindow) -> FetchPoint {
 }
 
 ///|
-/// The next object coordinate after `p`, carrying `(max object)` to
-/// `(group + 1, 0)` without wrapping. `None` means `(max, max)` has no next.
+/// The next object coordinate after `p`; `None` when `p` is `(max, max)`.
 pub fn next_object_point(
   p : FetchPoint,
 ) -> FetchPoint? where {
@@ -87,8 +86,7 @@ pub fn next_object_point(
 }
 
 ///|
-/// Resolve a NextObject subscription start from Largest Object. The
-/// `(UInt64::max, UInt64::max)` case is impossible and never wraps.
+/// Resolve a NextObject subscription start from Largest Object.
 pub fn next_object_start(
   largest : FetchPoint?,
 ) -> NextObjectStart where {
@@ -136,8 +134,7 @@ pub fn previous_object(
 }
 
 ///|
-/// Invalid `[start, end)` internal fetch range: end group before start group,
-/// or same group with a bounded end not after start.
+/// Whether `[start, end)` is an invalid internal fetch range.
 pub fn fetch_range_invalid(
   start : FetchPoint,
   end_point : FetchPoint,
@@ -318,8 +315,8 @@ pub fn subscription_window_allows(
 }
 
 ///|
-/// Turn inclusive bounds into a half-open internal fetch window. Returns
-/// `None` when the converted window is empty or inverted.
+/// Turn inclusive bounds into a half-open internal fetch window; `None` when
+/// the converted window is empty or inverted.
 pub fn fill_range_from_inclusive_bounds(
   start : FetchPoint,
   inclusive_end : FetchPoint,

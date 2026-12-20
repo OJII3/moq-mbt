@@ -728,8 +728,8 @@ fn Session::finish_inbound_subscribe_tracks_stream(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
-  // Peer FIN only ends the subscriber's update direction. Pending update
-  // responses can still be sent on the local direction.
+  // Draft 22 §6.4.2.2: peer FIN only ends the subscriber's update direction.
+  // Pending update responses can still be sent on the local direction.
   ignore(
     self.advance_request_stream_route_lifetime(stream, PeerFin, true).unwrap(),
   )

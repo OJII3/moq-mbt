@@ -157,7 +157,6 @@ test "local SUBSCRIBE_TRACKS update switches to REQUEST_UPDATE context and prefi
     }),
   ])
 
-  // Peer FIN completes the request and closes the local update direction.
   assert_eq(
     client.receive(InboundStreamFinished(StreamId(30))),
     Ok([SendFin(StreamId(30), b"")]),

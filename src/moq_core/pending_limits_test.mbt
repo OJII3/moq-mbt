@@ -29,9 +29,7 @@ test "chunk end clamps to length and avoids Int32 overflow" {
   assert_eq(@moq_core.next_chunk_end(2, 10, 1), 3)
   assert_eq(@moq_core.next_chunk_end(2, 10, 0), 3)
   assert_eq(@moq_core.next_chunk_end(2, 10, -4), 3)
-  // An empty write produces an empty final chunk.
   assert_eq(@moq_core.next_chunk_end(0, 0, 3), 0)
-  // Clamping large limits must not wrap to a negative end.
   assert_eq(
     @moq_core.next_chunk_end(0x7ffffff0, 0x7fffffff, 0x7fffffff),
     0x7fffffff,

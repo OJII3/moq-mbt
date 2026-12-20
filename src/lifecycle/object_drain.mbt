@@ -1,9 +1,6 @@
 ///|
 /// Object stream accounting for one request that drains before PUBLISH_DONE
 /// is delivered.
-///
-/// The fields stay immutable so each transition returns the next accounting
-/// state. The pending PUBLISH_DONE slot itself is owned by the caller.
 pub struct ObjectDrainCounters {
   observed_streams : UInt64
   active_streams : UInt64
@@ -22,7 +19,7 @@ fn ObjectDrainCounters::active_streams(self : ObjectDrainCounters) -> UInt64 {
 }
 
 ///|
-/// Accounting for counters that already satisfy the invariant
+/// Accounting for counters that already satisfy
 /// `active_streams <= observed_streams`.
 pub fn ObjectDrainCounters::from_counts(
   observed_streams : UInt64,
@@ -46,9 +43,6 @@ pub fn ObjectDrainCounters::new() -> ObjectDrainCounters where {
 
 ///|
 /// Account for a newly observed Object stream.
-///
-/// The preconditions keep both counters in UInt64 range; the transition
-/// preserves `active_streams <= observed_streams`.
 pub fn ObjectDrainCounters::note_open(
   self : ObjectDrainCounters,
 ) -> ObjectDrainCounters where {
@@ -65,9 +59,6 @@ pub fn ObjectDrainCounters::note_open(
 
 ///|
 /// Account for a closed Object stream.
-///
-/// The precondition `active_streams > 0` prevents underflow and preserves
-/// `active_streams <= observed_streams`.
 pub fn ObjectDrainCounters::note_close(
   self : ObjectDrainCounters,
 ) -> ObjectDrainCounters where {
@@ -82,9 +73,7 @@ pub fn ObjectDrainCounters::note_close(
 }
 
 ///|
-/// Whether another Object stream may be observed before a pending
-/// PUBLISH_DONE that counts `done_stream_count` streams. Callers use `true`
-/// while no PUBLISH_DONE is pending.
+/// Callers use `true` while no PUBLISH_DONE is pending.
 pub fn ObjectDrainCounters::can_observe_stream(
   self : ObjectDrainCounters,
   done_stream_count : UInt64,
@@ -125,8 +114,7 @@ pub fn ObjectDrainCounters::ready(
 }
 
 ///|
-/// Whether the request still has drain work: an active Object stream or a
-/// pending PUBLISH_DONE awaiting completion.
+/// Whether the request still has drain work.
 pub fn ObjectDrainCounters::has_work(
   self : ObjectDrainCounters,
   has_pending_done : Bool,

@@ -78,7 +78,7 @@ pub fn PendingBudget::from_counts(
 
 ///|
 /// Whether one more pending write of `size` bytes fits both count and byte
-/// limits. A zero-byte write still needs a count slot.
+/// limits.
 pub fn PendingBudget::has_capacity(
   self : PendingBudget,
   size : Int32,
@@ -99,8 +99,7 @@ pub fn PendingBudget::has_capacity(
 }
 
 ///|
-/// Account for one admitted pending write. Call only when `has_capacity` is
-/// true so the resulting state remains within both limits.
+/// Account for one admitted pending write.
 pub fn PendingBudget::acquire(
   self : PendingBudget,
   size : Int32,
@@ -119,8 +118,7 @@ pub fn PendingBudget::acquire(
 }
 
 ///|
-/// Release one pending write after it settles. The count and bytes being
-/// released must be present in the current accounting.
+/// Release one pending write after it settles.
 pub fn PendingBudget::release(
   self : PendingBudget,
   size : Int32,

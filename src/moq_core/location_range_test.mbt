@@ -99,11 +99,9 @@ test "Absolute ranges and subscription windows use inclusive bounds" {
   assert_false(@moq_core.absolute_range_invalid(5UL, 2UL, 5UL, 2UL))
   assert_false(@moq_core.absolute_range_invalid(5UL, 2UL, 6UL, 0UL))
 
-  // RelativeStart has no end bound.
   assert_true(
     @moq_core.subscription_window_allows(5UL, 0UL, None, None, false, max, max),
   )
-  // AbsoluteGroupRange covers through the end group inclusively.
   assert_true(
     @moq_core.subscription_window_allows(
       1UL,
@@ -126,7 +124,6 @@ test "Absolute ranges and subscription windows use inclusive bounds" {
       0UL,
     ),
   )
-  // AbsoluteRange includes the exact end location.
   assert_true(
     @moq_core.subscription_window_allows(
       1UL,
