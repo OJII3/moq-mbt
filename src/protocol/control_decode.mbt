@@ -10,6 +10,33 @@ pub fn decode_control(input : Bytes) -> DecodeResult[ControlMessage] {
 }
 
 ///|
+/// Read the framing header shared by every control message: a vi64 message
+/// kind followed by a two-byte payload length. Returns the kind, payload start
+/// offset, and total frame length. Only the leading header bytes are required.
+fn control_frame_header(input : Bytes) -> (UInt64, Int32, Int32)? {
+  guard read_vi64(input, 0, input.length()) is Some((kind, header)) else {
+    return None
+  }
+  if input.length() - header < 2 {
+    return None
+  }
+  let length = (input[header].to_int() << 8) | input[header + 1].to_int()
+  let start = header + 2
+  Some((kind, start, start + length))
+}
+
+///|
+/// Return the total byte length of one control message frame from its leading
+/// vi64 kind and two-byte length header, without requiring the payload. Returns
+/// `Incomplete` until the framing header itself is available.
+pub fn control_frame_length(input : Bytes) -> DecodeResult[Int32] {
+  match control_frame_header(input) {
+    Some((_, _, end)) => Complete(end, end)
+    None => Incomplete
+  }
+}
+
+///|
 /// Decode one control message using its stream and response context. Use this
 /// entry point for GOAWAY and REQUEST_OK so their context-specific fields are
 /// checked instead of inferred from the payload.
@@ -22,15 +49,9 @@ pub fn decode_control_with_context(
   input : Bytes,
   context : ControlStreamContext,
 ) -> DecodeResult[ControlMessage] {
-  guard read_vi64(input, 0, input.length()) is Some((kind, header)) else {
+  guard control_frame_header(input) is Some((kind, start, end)) else {
     return Incomplete
   }
-  if input.length() - header < 2 {
-    return Incomplete
-  }
-  let length = (input[header].to_int() << 8) | input[header + 1].to_int()
-  let start = header + 2
-  let end = start + length
   if input.length() < end {
     return Incomplete
   }

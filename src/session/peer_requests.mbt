@@ -16,7 +16,10 @@ fn Session::receive_peer_request(
   if self.ignore_late_namespace_peer_request(stream) {
     return Ok([])
   }
-  let buffer = self.inbound_buffers.get(stream).unwrap_or(b"")
+  let buffer = match self.inbound_buffers.get(stream) {
+    Some(value) => value
+    None => ByteQueue::new()
+  }
   if buffer_limit_exceeded(
       buffer.length(),
       bytes.length(),
@@ -24,17 +27,16 @@ fn Session::receive_peer_request(
     ) {
     return Err(BufferLimitExceeded)
   }
-  let mut remaining = buffer + bytes
+  buffer.append(bytes)
   let actions : Array[SessionAction] = []
-  while !remaining.is_empty() {
-    match @protocol.decode_control_with_context(remaining, RequestStream) {
+  while !buffer.is_empty() {
+    match decode_next_control_frame(buffer, RequestStream) {
       Incomplete => {
-        self.inbound_buffers[stream] = remaining
+        self.inbound_buffers[stream] = buffer
         return Ok(actions)
       }
       Invalid(_) => return Err(UnexpectedMessage)
-      Complete(message, consumed) => {
-        remaining = remaining[consumed:].to_owned()
+      Complete(message, _) => {
         match (self.request_stream_routes.get(stream), message) {
           (None, Fetch(request)) => {
             if (request.request_id & 1UL) != 1UL {
@@ -336,7 +338,7 @@ fn Session::register_namespace_publisher_track(
     locally_initiated: true,
     track_alias: Some(track_alias),
     stream: None,
-    response_buffer: b"",
+    response_buffer: ByteQueue::new(),
     state: Accepted,
     dynamic_groups: false,
     lifetime: @lifecycle.RequestLifetime::new(),

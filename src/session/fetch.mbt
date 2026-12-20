@@ -8,7 +8,7 @@ priv struct ClientFetch {
   mut fill : Bool
   mut fill_owner : RequestId?
   mut stream : StreamId?
-  mut response_buffer : Bytes
+  response_buffer : ByteQueue
   mut state : RequestPhase
   mut lifetime : @lifecycle.RequestLifetime
   mut parameters : Array[@protocol.MessageParameter]
@@ -49,7 +49,7 @@ fn new_client_fetch(
     fill: false,
     fill_owner: None,
     stream,
-    response_buffer: b"",
+    response_buffer: ByteQueue::new(),
     state: Pending,
     lifetime: @lifecycle.RequestLifetime::new(),
     parameters,
@@ -266,7 +266,8 @@ fn Session::clear_fetch_data_stream(
 ///|
 priv struct InboundFetchDataStream {
   request_id : RequestId
-  mut buffer : Bytes
+  buffer : ByteQueue
+  mut pending_frame_length : Int32?
   decoder : @protocol.FetchDataDecoder?
 }
 
@@ -661,7 +662,8 @@ fn Session::start_inbound_fetch_data(
   self.inbound_fetch_request_ids[request_id] = stream
   self.inbound_fetch_streams[stream] = {
     request_id,
-    buffer: b"",
+    buffer: ByteQueue::new(),
+    pending_frame_length: None,
     decoder: Some(decoder),
   }
   Ok([])
@@ -771,15 +773,94 @@ fn Session::receive_fetch_data(
     ) {
     return Err(BufferLimitExceeded)
   }
-  data.buffer = data.buffer + bytes
+  data.buffer.append(bytes)
+  self.process_inbound_fetch_data(data)
+}
+
+///|
+fn Session::receive_fetch_data_buffer(
+  self : Session,
+  stream : StreamId,
+  incoming : ByteQueue,
+) -> Result[Array[SessionAction], SessionError] {
+  guard self.inbound_fetch_streams.get(stream) is Some(data) else {
+    return Err(UnknownStream)
+  }
+  let fetch = self.fetches.get(data.request_id).unwrap()
+  if fetch.lifetime.cancelled || fetch.state.is_terminal() {
+    incoming.clear()
+    return Ok([])
+  }
+  if buffer_limit_exceeded(
+      data.buffer.length(),
+      incoming.length(),
+      self.config.fetch_data_buffer_limit,
+    ) {
+    incoming.clear()
+    return Err(BufferLimitExceeded)
+  }
+  data.buffer.append_queue(incoming)
+  self.process_inbound_fetch_data(data)
+}
+
+///|
+fn Session::process_inbound_fetch_data(
+  self : Session,
+  data : InboundFetchDataStream,
+) -> Result[Array[SessionAction], SessionError] {
+  let fetch = self.fetches.get(data.request_id).unwrap()
   let actions : Array[SessionAction] = []
-  while !data.buffer.is_empty() {
-    let decoder = data.decoder.unwrap()
-    match decoder.decode_next(data.buffer) {
+  while true {
+    if data.buffer.is_empty() {
+      return Ok(actions)
+    }
+    let frame_length = match data.pending_frame_length {
+      Some(length) => {
+        if data.buffer.length() < length {
+          return Ok(actions)
+        }
+        length
+      }
+      None =>
+        match scan_fetch_data_frame(data.buffer) {
+          FrameScanReady(scan) =>
+            if data.buffer.length() >= scan.total_length {
+              scan.total_length
+            } else {
+              match
+                data.decoder
+                .unwrap()
+                .decode_next(data.buffer.peek_prefix(scan.header_length)) {
+                Invalid(_) => return Err(Track(InvalidControlMessage))
+                Complete(_, _) => return Err(Track(InvalidControlMessage))
+                Incomplete => {
+                  data.pending_frame_length = Some(scan.total_length)
+                  return Ok(actions)
+                }
+              }
+            }
+          FrameScanIncomplete(validation_length) => {
+            if validation_length > 0 {
+              match
+                data.decoder
+                .unwrap()
+                .decode_next(data.buffer.peek_prefix(validation_length)) {
+                Invalid(_) => return Err(Track(InvalidControlMessage))
+                Complete(_, _) => return Err(Track(InvalidControlMessage))
+                Incomplete => ()
+              }
+            }
+            return Ok(actions)
+          }
+        }
+    }
+    let frame_bytes = data.buffer.peek_prefix(frame_length)
+    match data.decoder.unwrap().decode_next(frame_bytes) {
       Incomplete => return Ok(actions)
       Invalid(_) => return Err(Track(InvalidControlMessage))
       Complete(frame, consumed) => {
-        data.buffer = data.buffer[consumed:].to_owned()
+        data.buffer.consume(consumed)
+        data.pending_frame_length = None
         match frame {
           FetchDataObject(object) => {
             if !fetch_object_in_range(fetch, object) {
@@ -801,7 +882,7 @@ fn Session::receive_fetch_data(
       }
     }
   }
-  Ok(actions)
+  return Ok(actions)
 }
 
 ///|
@@ -880,131 +961,142 @@ fn Session::receive_fetch_response(
     ) {
     return Err(BufferLimitExceeded)
   }
-  fetch.response_buffer = fetch.response_buffer + bytes
-  let decoded = @protocol.decode_control_with_context(
-    fetch.response_buffer,
-    FetchRequestStream,
-  )
-  match decoded {
-    Incomplete => Ok([])
-    Invalid(_) => Err(UnexpectedMessage)
-    Complete(message, consumed) => {
-      let trailing = fetch.response_buffer[consumed:].to_owned()
-      fetch.response_buffer = b""
-      let actions : Array[SessionAction] = match message {
-        FetchOk(response) if fetch.state.is_pending() => {
-          let end_location = exclusive_end_from_inclusive(response.end_location)
-          if end_location.group < fetch.start.group ||
-            (
-              end_location.group == fetch.start.group &&
-              end_location.object != 0UL &&
-              end_location.object < fetch.start.object
-            ) {
-            return Err(InvalidFetchRange)
-          }
-          if !fetch_location_not_after(end_location, fetch.end) {
-            return Err(InvalidFetchRange)
-          }
-          fetch.end_location = Some(end_location)
-          fetch.end_of_track = response.end_of_track == 1
-          fetch.state = Accepted
-          self.emit_notice(LocalFetchAccepted(request_id, stream))
-          self.emit_notice(
-            LocalFetchResponseAccepted(request_id, stream, response),
-          )
-          if fetch.end_of_track {
-            self.emit_notice(LocalFetchEndOfTrack(request_id))
-          }
-          self.complete_inbound_fetch_if_ready(fetch)
-        }
-        RequestError(error) if fetch.state.is_pending() =>
-          self.terminate_fetch(
-            fetch,
-            [],
-            Some(LocalFetchFailed(request_id, error)),
-            StopFetchData(error.code),
-          )
-        RequestUpdate(update) if !fetch.locally_initiated &&
-          fetch.state.is_accepted() &&
-          !fetch.lifetime.peer_send_closed => {
-          if (update.request_id & 1UL) != 1UL {
-            return Err(InvalidRequestId)
-          }
-          let update_request_id = RequestId(update.request_id)
-          if self.peer_request_ids.get(update_request_id) is Some(_) {
-            return Err(DuplicateRequestId)
-          }
-          self.peer_request_ids[update_request_id] = stream
-          if fetch.pending_update_id is Some(_) {
-            return Err(UnexpectedMessage)
-          }
-          fetch.pending_update_id = Some(update_request_id)
-          fetch.pending_update_parameters = update.parameters
-          if self.control_goaway_sent {
-            let error = @protocol.RequestErrorMessage::{
-              code: request_error_going_away,
-              retry_interval: 0UL,
-              reason: b"",
-              redirect: b"",
+  fetch.response_buffer.append(bytes)
+  let actions : Array[SessionAction] = []
+  while true {
+    match decode_next_control_frame(fetch.response_buffer, FetchRequestStream) {
+      Incomplete => return Ok(actions)
+      Invalid(_) => return Err(UnexpectedMessage)
+      Complete(message, _) => {
+        let remainder = fetch.response_buffer.take_remainder()
+        let frame_actions : Array[SessionAction] = match message {
+          FetchOk(response) if fetch.state.is_pending() => {
+            let end_location = exclusive_end_from_inclusive(
+              response.end_location,
+            )
+            if end_location.group < fetch.start.group ||
+              (
+                end_location.group == fetch.start.group &&
+                end_location.object != 0UL &&
+                end_location.object < fetch.start.object
+              ) {
+              return Err(InvalidFetchRange)
             }
-            let error_bytes = match @protocol.encode_request_error(error) {
-              Ok(value) => value
-              Err(codec_error) => return Err(Encoding(codec_error))
+            if !fetch_location_not_after(end_location, fetch.end) {
+              return Err(InvalidFetchRange)
+            }
+            fetch.end_location = Some(end_location)
+            fetch.end_of_track = response.end_of_track == 1
+            fetch.state = Accepted
+            self.emit_notice(LocalFetchAccepted(request_id, stream))
+            self.emit_notice(
+              LocalFetchResponseAccepted(request_id, stream, response),
+            )
+            if fetch.end_of_track {
+              self.emit_notice(LocalFetchEndOfTrack(request_id))
+            }
+            self.complete_inbound_fetch_if_ready(fetch)
+          }
+          RequestError(error) if fetch.state.is_pending() =>
+            self.terminate_fetch(
+              fetch,
+              [],
+              Some(LocalFetchFailed(request_id, error)),
+              StopFetchData(error.code),
+            )
+          RequestUpdate(update) if !fetch.locally_initiated &&
+            fetch.state.is_accepted() &&
+            !fetch.lifetime.peer_send_closed => {
+            if (update.request_id & 1UL) != 1UL {
+              return Err(InvalidRequestId)
+            }
+            let update_request_id = RequestId(update.request_id)
+            if self.peer_request_ids.get(update_request_id) is Some(_) {
+              return Err(DuplicateRequestId)
+            }
+            self.peer_request_ids[update_request_id] = stream
+            if fetch.pending_update_id is Some(_) {
+              return Err(UnexpectedMessage)
+            }
+            fetch.pending_update_id = Some(update_request_id)
+            fetch.pending_update_parameters = update.parameters
+            if self.control_goaway_sent {
+              let error = @protocol.RequestErrorMessage::{
+                code: request_error_going_away,
+                retry_interval: 0UL,
+                reason: b"",
+                redirect: b"",
+              }
+              let error_bytes = match @protocol.encode_request_error(error) {
+                Ok(value) => value
+                Err(codec_error) => return Err(Encoding(codec_error))
+              }
+              fetch.pending_update_id = None
+              fetch.pending_update_parameters = []
+              return Ok([SendChunk(stream, error_bytes)])
+            }
+            self.emit_notice(
+              PeerFetchUpdateRequested(
+                InboundRequestUpdate::new(request_id, update_request_id, stream),
+                update.parameters,
+              ),
+            )
+            []
+          }
+          RequestOk(response) if fetch.locally_initiated &&
+            fetch.pending_update_id is Some(update_id) => {
+            if (update_id.to_uint64() & 1UL) != 0UL {
+              return Err(UnexpectedMessage)
             }
             fetch.pending_update_id = None
+            fetch.parameters = merge_subscription_parameters(
+              fetch.parameters,
+              fetch.pending_update_parameters,
+            )
             fetch.pending_update_parameters = []
-            return Ok([SendChunk(stream, error_bytes)])
+            self.emit_notice(
+              LocalFetchUpdateAccepted(request_id, update_id, response),
+            )
+            []
           }
-          self.emit_notice(
-            PeerFetchUpdateRequested(
-              InboundRequestUpdate::new(request_id, update_request_id, stream),
-              update.parameters,
-            ),
-          )
-          []
-        }
-        RequestOk(response) if fetch.locally_initiated &&
-          fetch.pending_update_id is Some(update_id) => {
-          if (update_id.to_uint64() & 1UL) != 0UL {
-            return Err(UnexpectedMessage)
+          RequestError(error) if fetch.locally_initiated &&
+            fetch.pending_update_id is Some(_) => {
+            let update_id = fetch.pending_update_id.unwrap()
+            fetch.pending_update_id = None
+            fetch.pending_update_parameters = []
+            self.emit_notice(
+              LocalFetchUpdateRejected(request_id, update_id, error),
+            )
+            []
           }
-          fetch.pending_update_id = None
-          fetch.parameters = merge_subscription_parameters(
-            fetch.parameters,
-            fetch.pending_update_parameters,
-          )
-          fetch.pending_update_parameters = []
-          self.emit_notice(
-            LocalFetchUpdateAccepted(request_id, update_id, response),
-          )
-          []
+          GoAway(goaway) => self.receive_request_goaway(stream, goaway)
+          _ => return Err(UnexpectedMessage)
         }
-        RequestError(error) if fetch.locally_initiated &&
-          fetch.pending_update_id is Some(_) => {
-          let update_id = fetch.pending_update_id.unwrap()
-          fetch.pending_update_id = None
-          fetch.pending_update_parameters = []
-          self.emit_notice(
-            LocalFetchUpdateRejected(request_id, update_id, error),
-          )
-          []
+        actions.append(frame_actions)
+        if self.state == Closed {
+          return Ok(actions)
         }
-        GoAway(goaway) => self.receive_request_goaway(stream, goaway)
-        _ => return Err(UnexpectedMessage)
-      }
-      if self.state == Closed {
-        return Ok(actions)
-      }
-      if trailing.is_empty() {
-        Ok(actions)
-      } else {
-        match self.receive_fetch_response(request_id, stream, trailing) {
-          Ok(more) => Ok(actions + more)
-          Err(error) => Err(error)
+        if remainder.is_empty() {
+          return Ok(actions)
         }
+        if fetch.stream != Some(stream) {
+          return Err(UnexpectedMessage)
+        }
+        if fetch.lifetime.cancelled || fetch.state.is_terminal() {
+          return Ok(actions)
+        }
+        if buffer_limit_exceeded(
+            0,
+            remainder.length(),
+            self.config.request_stream_buffer_limit,
+          ) {
+          return Err(BufferLimitExceeded)
+        }
+        fetch.response_buffer.replace_with(remainder)
       }
     }
   }
+  return Ok(actions)
 }
 
 ///|

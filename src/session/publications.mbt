@@ -119,7 +119,7 @@ fn Session::receive_peer_publication(
     locally_initiated: false,
     track_alias: Some(track_alias),
     stream: Some(stream),
-    response_buffer: b"",
+    response_buffer: ByteQueue::new(),
     state: Pending,
     dynamic_groups,
     lifetime: @lifecycle.RequestLifetime::new(),
@@ -175,106 +175,119 @@ fn Session::receive_publication_message(
     ) {
     return Err(BufferLimitExceeded)
   }
-  request.response_buffer = request.response_buffer + bytes
-  let context = if request.pending_local_update is Some(_) {
-    @protocol.RequestStreamFor(RequestUpdate)
-  } else {
-    RequestStream
-  }
-  match
-    @protocol.decode_control_with_context(request.response_buffer, context) {
-    Incomplete => Ok([])
-    Invalid(_) => Err(UnexpectedMessage)
-    Complete(message, consumed) => {
-      let trailing = request.response_buffer[consumed:].to_owned()
-      request.response_buffer = b""
-      let actions = match message {
-        PublishStateNotify(notify) if request.is_accepted() => {
-          request.parameters = merge_subscription_parameters(
-            request.parameters,
-            notify.parameters,
-          )
-          self.emit_notice(PublishStateNotifyReceived(request_id, notify))
-          []
-        }
-        PublishDone(done) if request.is_accepted() =>
-          match self.receive_publish_done(request_id, done) {
-            Ok(values) => values
-            Err(error) => return Err(error)
+  request.response_buffer.append(bytes)
+  let actions : Array[SessionAction] = []
+  while true {
+    let context = if request.pending_local_update is Some(_) {
+      @protocol.RequestStreamFor(RequestUpdate)
+    } else {
+      RequestStream
+    }
+    match decode_next_control_frame(request.response_buffer, context) {
+      Incomplete => return Ok(actions)
+      Invalid(_) => return Err(UnexpectedMessage)
+      Complete(message, _) => {
+        let remainder = request.response_buffer.take_remainder()
+        let frame_actions = match message {
+          PublishStateNotify(notify) if request.is_accepted() => {
+            request.parameters = merge_subscription_parameters(
+              request.parameters,
+              notify.parameters,
+            )
+            self.emit_notice(PublishStateNotifyReceived(request_id, notify))
+            []
           }
-        RequestOk(response) if request.pending_local_update is Some(pending) => {
-          let was_forwarding = subscription_forward(request.parameters)
-          let forwarding = subscription_forward(pending.effective_parameters)
-          request.parameters = pending.effective_parameters
-          if !was_forwarding && forwarding {
-            request.joining_location = match
-              subscription_largest_location(response.parameters) {
-              Some((group_id, object_id)) =>
-                Some({ group: group_id, object: object_id, })
-              None => request.joining_location
+          PublishDone(done) if request.is_accepted() =>
+            match self.receive_publish_done(request_id, done) {
+              Ok(values) => values
+              Err(error) => return Err(error)
             }
+          RequestOk(response) if request.pending_local_update is Some(pending) => {
+            let was_forwarding = subscription_forward(request.parameters)
+            let forwarding = subscription_forward(pending.effective_parameters)
+            request.parameters = pending.effective_parameters
+            if !was_forwarding && forwarding {
+              request.joining_location = match
+                subscription_largest_location(response.parameters) {
+                Some((group_id, object_id)) =>
+                  Some({ group: group_id, object: object_id, })
+                None => request.joining_location
+              }
+            }
+            if pending.fill is Some(fill) {
+              let filter = fill_location_filter(fill, request.parameters)
+              let largest = match
+                subscription_largest_location(response.parameters) {
+                Some(value) => Some(value)
+                None =>
+                  match request.joining_location {
+                    Some(location) => Some((location.group, location.object))
+                    None => None
+                  }
+              }
+              match resolve_fill_range(filter, largest) {
+                Some((start, end)) =>
+                  self.register_fill_fetch(
+                    request_id,
+                    pending.request_id,
+                    request.track,
+                    start,
+                    end,
+                    true,
+                    fill,
+                  )
+                None => ()
+              }
+            }
+            request.pending_local_update = None
+            self.emit_notice(
+              LocalSubscriptionUpdateAccepted(
+                request_id,
+                pending.request_id,
+                response,
+              ),
+            )
+            []
           }
-          if pending.fill is Some(fill) {
-            let filter = fill_location_filter(fill, request.parameters)
-            let largest = match
-              subscription_largest_location(response.parameters) {
-              Some(value) => Some(value)
-              None =>
-                match request.joining_location {
-                  Some(location) => Some((location.group, location.object))
-                  None => None
-                }
-            }
-            match resolve_fill_range(filter, largest) {
-              Some((start, end)) =>
-                self.register_fill_fetch(
-                  request_id,
-                  pending.request_id,
-                  request.track,
-                  start,
-                  end,
-                  true,
-                  fill,
-                )
-              None => ()
-            }
+          RequestError(error) if request.pending_local_update is Some(pending) => {
+            request.pending_local_update = None
+            request.update_failed = true
+            self.emit_notice(
+              LocalSubscriptionUpdateRejected(
+                request_id,
+                pending.request_id,
+                error,
+              ),
+            )
+            []
           }
-          request.pending_local_update = None
-          self.emit_notice(
-            LocalSubscriptionUpdateAccepted(
-              request_id,
-              pending.request_id,
-              response,
-            ),
-          )
-          []
+          GoAway(goaway) => self.receive_request_goaway(stream, goaway)
+          _ => return Err(UnexpectedMessage)
         }
-        RequestError(error) if request.pending_local_update is Some(pending) => {
-          request.pending_local_update = None
-          request.update_failed = true
-          self.emit_notice(
-            LocalSubscriptionUpdateRejected(
-              request_id,
-              pending.request_id,
-              error,
-            ),
-          )
-          []
+        actions.append(frame_actions)
+        if self.state == Closed {
+          return Ok(actions)
         }
-        GoAway(goaway) => self.receive_request_goaway(stream, goaway)
-        _ => return Err(UnexpectedMessage)
-      }
-      if self.state == Closed {
-        return Ok(actions)
-      }
-      if trailing.is_empty() {
-        Ok(actions)
-      } else {
-        match self.receive_publication_message(request_id, stream, trailing) {
-          Ok(more) => Ok(actions + more)
-          Err(error) => Err(error)
+        if remainder.is_empty() {
+          return Ok(actions)
         }
+        if request.lifetime.cancelled || request.lifetime.peer_send_closed {
+          return Ok(actions)
+        }
+        if request.state.is_terminal() &&
+          request.object_drain.pending_done is None {
+          return Err(UnexpectedMessage)
+        }
+        if buffer_limit_exceeded(
+            0,
+            remainder.length(),
+            self.config.request_stream_buffer_limit,
+          ) {
+          return Err(BufferLimitExceeded)
+        }
+        request.response_buffer.replace_with(remainder)
       }
     }
   }
+  return Ok(actions)
 }

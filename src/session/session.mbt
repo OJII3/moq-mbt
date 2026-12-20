@@ -531,7 +531,7 @@ struct Session {
   mut next_datagram_token : UInt64
   mut next_track_alias : UInt64
   mut peer_control_stream : StreamId?
-  mut control_buffer : Bytes
+  control_buffer : ByteQueue
   mut control_goaway_sent : Bool
   mut control_goaway_received : Bool
   mut peer_goaway_boundary : UInt64?
@@ -548,14 +548,14 @@ struct Session {
   mut datagram_send_enabled : Bool
   mut max_datagram_length : Int32
   inbound_stream_kinds : Map[StreamId, InboundStreamKind]
-  inbound_unclassified_buffers : Map[StreamId, Bytes]
+  inbound_unclassified_buffers : Map[StreamId, ByteQueue]
   requests : Map[RequestId, ClientRequest]
   fetches : Map[RequestId, ClientFetch]
   inbound_fetch_streams : Map[StreamId, InboundFetchDataStream]
   inbound_fetch_request_ids : Map[RequestId, StreamId]
   outgoing_fetch_streams : Map[StreamId, OutgoingFetchDataStream]
   request_stream_routes : Map[StreamId, RequestStreamOwner]
-  inbound_buffers : Map[StreamId, Bytes]
+  inbound_buffers : Map[StreamId, ByteQueue]
   inbound_subscriptions : Map[StreamId, InboundSubscription]
   peer_request_ids : Map[RequestId, StreamId]
   namespace_requests : Map[RequestId, NamespaceRequest]
@@ -613,7 +613,7 @@ pub fn Session::new(
         next_datagram_token: 0UL,
         next_track_alias: 1UL,
         peer_control_stream: None,
-        control_buffer: b"",
+        control_buffer: ByteQueue::new(),
         control_goaway_sent: false,
         control_goaway_received: false,
         peer_goaway_boundary: None,
@@ -703,9 +703,10 @@ pub fn Session::receive(
         match direction {
           Bidirectional => {
             self.inbound_stream_kinds[stream] = Request
-            self.inbound_buffers[stream] = b""
+            self.inbound_buffers[stream] = ByteQueue::new()
           }
-          Unidirectional => self.inbound_unclassified_buffers[stream] = b""
+          Unidirectional =>
+            self.inbound_unclassified_buffers[stream] = ByteQueue::new()
         }
         Ok([])
       }
@@ -937,7 +938,7 @@ fn Session::receive_control(
       ) {
       return Err(BufferLimitExceeded)
     }
-    self.control_buffer = self.control_buffer + bytes
+    self.control_buffer.append(bytes)
     self.decode_control_messages(b"")
   }
 }
@@ -954,15 +955,13 @@ fn Session::decode_control_messages(
     ) {
     return Err(BufferLimitExceeded)
   }
-  self.control_buffer = self.control_buffer + first
+  self.control_buffer.append(first)
   let actions : Array[SessionAction] = []
   while !self.control_buffer.is_empty() {
-    match
-      @protocol.decode_control_with_context(self.control_buffer, ControlStream) {
+    match decode_next_control_frame(self.control_buffer, ControlStream) {
       Incomplete => return Ok(actions)
       Invalid(_) => return Err(UnexpectedMessage)
-      Complete(message, consumed) => {
-        self.control_buffer = self.control_buffer[consumed:].to_owned()
+      Complete(message, _) => {
         match message {
           GoAway(goaway) => {
             self.emit_notice(ControlMessageReceived(message))
@@ -971,7 +970,7 @@ fn Session::decode_control_messages(
           _ => self.emit_notice(ControlMessageReceived(message))
         }
         if self.state == Closed {
-          self.control_buffer = b""
+          self.control_buffer.clear()
           return Ok(actions)
         }
       }
@@ -1118,3 +1117,11 @@ pub extend StreamId with Show::{to_string, output}
 
 ///|
 pub extend TrackAlias with Show::{to_string, output}
+
+///|
+fn Session::has_inbound_buffer(self : Session, stream : StreamId) -> Bool {
+  match self.inbound_buffers.get(stream) {
+    Some(buffer) => !buffer.is_empty()
+    None => false
+  }
+}

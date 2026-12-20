@@ -2,7 +2,7 @@
 priv struct NamespaceSubscription {
   mut prefix : @protocol.TrackNamespace
   mut stream : StreamId?
-  mut response_buffer : Bytes
+  response_buffer : ByteQueue
   mut state : RequestPhase
   mut active_namespaces : Array[@protocol.TrackNamespace]
   mut pending_update : PendingNamespaceSubscriptionUpdate?
@@ -190,7 +190,7 @@ pub fn Session::subscribe_namespace(
   self.namespace_subscriptions[request_id] = {
     prefix,
     stream: None,
-    response_buffer: b"",
+    response_buffer: ByteQueue::new(),
     state: Pending,
     active_namespaces: [],
     pending_update: None,
@@ -691,117 +691,123 @@ fn Session::receive_namespace_subscription_response(
     ) {
     return Err(BufferLimitExceeded)
   }
-  request.response_buffer = request.response_buffer + bytes
-  let context = if request.state.is_accepted() &&
-    request.pending_update is Some(_) {
-    @protocol.RequestStreamFor(RequestUpdate)
-  } else if request.state.is_accepted() {
-    RequestStream
-  } else {
-    RequestStreamFor(Namespace)
-  }
-  match
-    @protocol.decode_control_with_context(request.response_buffer, context) {
-    Incomplete => Ok([])
-    Invalid(_) => Err(UnexpectedMessage)
-    Complete(message, consumed) => {
-      let trailing = request.response_buffer[consumed:].to_owned()
-      request.response_buffer = b""
-      let actions = match (request.state, message) {
-        (Pending, RequestOk(_)) => {
-          request.state = Accepted
-          self.emit_notice(
-            LocalNamespaceSubscriptionEstablished(request_id, stream),
-          )
-          []
-        }
-        (Pending, RequestError(error)) => {
-          request.state = Terminal
-          request.lifetime = request.lifetime.with_local_send_closed()
-          self.emit_notice(
-            LocalNamespaceSubscriptionRejected(request_id, stream, error),
-          )
-          [SendFin(stream, b"")]
-        }
-        (Accepted, RequestOk(response)) if request.pending_update
-          is Some(pending) => {
-          request.pending_update = None
-          request.prefix = pending.prefix
-          self.emit_notice(
-            LocalNamespaceSubscriptionUpdateAccepted(
-              request_id,
-              pending.request_id,
-              response,
-            ),
-          )
-          for ns in request.active_namespaces {
+  request.response_buffer.append(bytes)
+  let actions : Array[SessionAction] = []
+  while true {
+    let context = if request.state.is_accepted() &&
+      request.pending_update is Some(_) {
+      @protocol.RequestStreamFor(RequestUpdate)
+    } else if request.state.is_accepted() {
+      RequestStream
+    } else {
+      RequestStreamFor(Namespace)
+    }
+    match decode_next_control_frame(request.response_buffer, context) {
+      Incomplete => return Ok(actions)
+      Invalid(_) => return Err(UnexpectedMessage)
+      Complete(message, _) => {
+        let remainder = request.response_buffer.take_remainder()
+        let frame_actions = match (request.state, message) {
+          (Pending, RequestOk(_)) => {
+            request.state = Accepted
+            self.emit_notice(
+              LocalNamespaceSubscriptionEstablished(request_id, stream),
+            )
+            []
+          }
+          (Pending, RequestError(error)) => {
+            request.state = Terminal
+            request.lifetime = request.lifetime.with_local_send_closed()
+            self.emit_notice(
+              LocalNamespaceSubscriptionRejected(request_id, stream, error),
+            )
+            [SendFin(stream, b"")]
+          }
+          (Accepted, RequestOk(response)) if request.pending_update
+            is Some(pending) => {
+            request.pending_update = None
+            request.prefix = pending.prefix
+            self.emit_notice(
+              LocalNamespaceSubscriptionUpdateAccepted(
+                request_id,
+                pending.request_id,
+                response,
+              ),
+            )
+            for ns in request.active_namespaces {
+              self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
+            }
+            request.active_namespaces = []
+            []
+          }
+          (Accepted, RequestError(error)) if request.pending_update
+            is Some(pending) => {
+            request.pending_update = None
+            let actions = self.end_namespace_subscription(stream, Cancel(1UL))
+            self.emit_notice(
+              LocalNamespaceSubscriptionUpdateRejected(
+                request_id,
+                pending.request_id,
+                error,
+              ),
+            )
+            actions
+          }
+          (Accepted, Namespace(suffix)) => {
+            let ns = match
+              namespace_join(request.prefix, suffix.track_namespace) {
+              Ok(value) => value
+              Err(_) => return Err(UnexpectedMessage)
+            }
+            if request.active_namespaces.contains(ns) {
+              // A relay can fan out the same namespace from several publishers,
+              // so a repeated NAMESPACE is idempotent rather than a violation.
+              []
+            } else {
+              request.active_namespaces.push(ns)
+              self.emit_notice(LocalNamespaceDiscovered(request_id, ns))
+              []
+            }
+          }
+          (Accepted, NamespaceDone(suffix)) => {
+            let ns = match
+              namespace_join(request.prefix, suffix.track_namespace) {
+              Ok(value) => value
+              Err(_) => return Err(UnexpectedMessage)
+            }
+            guard request.active_namespaces.search(ns) is Some(index) else {
+              return Err(UnexpectedMessage)
+            }
+            ignore(request.active_namespaces.remove(index))
             self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
-          }
-          request.active_namespaces = []
-          []
-        }
-        (Accepted, RequestError(error)) if request.pending_update
-          is Some(pending) => {
-          request.pending_update = None
-          let actions = self.end_namespace_subscription(stream, Cancel(1UL))
-          self.emit_notice(
-            LocalNamespaceSubscriptionUpdateRejected(
-              request_id,
-              pending.request_id,
-              error,
-            ),
-          )
-          actions
-        }
-        (Accepted, Namespace(suffix)) => {
-          let ns = match
-            namespace_join(request.prefix, suffix.track_namespace) {
-            Ok(value) => value
-            Err(_) => return Err(UnexpectedMessage)
-          }
-          if request.active_namespaces.contains(ns) {
-            // A relay can fan out the same namespace from several publishers,
-            // so a repeated NAMESPACE is idempotent rather than a violation.
-            []
-          } else {
-            request.active_namespaces.push(ns)
-            self.emit_notice(LocalNamespaceDiscovered(request_id, ns))
             []
           }
+          (Accepted, GoAway(goaway)) =>
+            self.receive_request_goaway(stream, goaway)
+          _ => return Err(UnexpectedMessage)
         }
-        (Accepted, NamespaceDone(suffix)) => {
-          let ns = match
-            namespace_join(request.prefix, suffix.track_namespace) {
-            Ok(value) => value
-            Err(_) => return Err(UnexpectedMessage)
-          }
-          guard request.active_namespaces.search(ns) is Some(index) else {
-            return Err(UnexpectedMessage)
-          }
-          ignore(request.active_namespaces.remove(index))
-          self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
-          []
+        actions.append(frame_actions)
+        if self.state == Closed {
+          return Ok(actions)
         }
-        (Accepted, GoAway(goaway)) =>
-          self.receive_request_goaway(stream, goaway)
-        _ => return Err(UnexpectedMessage)
-      }
-      if self.state == Closed {
-        return Ok(actions)
-      }
-      if trailing.is_empty() {
-        Ok(actions)
-      } else {
-        match
-          self.receive_namespace_subscription_response(
-            request_id, stream, trailing,
+        if remainder.is_empty() {
+          return Ok(actions)
+        }
+        if request.lifetime.cancelled || request.lifetime.peer_send_closed {
+          return Ok(actions)
+        }
+        if buffer_limit_exceeded(
+            0,
+            remainder.length(),
+            self.config.request_stream_buffer_limit,
           ) {
-          Ok(more) => Ok(actions + more)
-          Err(error) => Err(error)
+          return Err(BufferLimitExceeded)
         }
+        request.response_buffer.replace_with(remainder)
       }
     }
   }
+  return Ok(actions)
 }
 
 ///|
@@ -832,7 +838,7 @@ fn Session::end_namespace_subscription(
     !fin_end {
     return []
   }
-  request.response_buffer = b""
+  request.response_buffer.clear()
   request.pending_update = None
   request.state = Terminal
   let actions : Array[SessionAction] = []
@@ -871,7 +877,7 @@ fn Session::cancel_namespace_subscription(
   }
   request.lifetime = request.lifetime.terminated()
   request.state = Terminal
-  request.response_buffer = b""
+  request.response_buffer.clear()
   request.pending_update = None
   let actions : Array[SessionAction] = []
   match request.stream {

@@ -5,64 +5,16 @@ fn Session::receive_stream_data(
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
   match self.inbound_unclassified_buffers.get(stream) {
-    Some(previous) => {
+    Some(buffer) => {
       if buffer_limit_exceeded(
-          previous.length(),
+          buffer.length(),
           bytes.length(),
           self.config.unclassified_stream_buffer_limit,
         ) {
         return Err(BufferLimitExceeded)
       }
-      let combined = previous + bytes
-      match @protocol.decode_vi64(combined) {
-        Incomplete => {
-          self.inbound_unclassified_buffers[stream] = combined
-          Ok([])
-        }
-        Invalid(_) => Err(UnexpectedMessage)
-        Complete(stream_type, _) => {
-          self.inbound_unclassified_buffers.remove(stream)
-          match stream_type {
-            0x2f00UL => {
-              self.inbound_stream_kinds[stream] = Control
-              self.receive_control(stream, combined)
-            }
-            0x05UL =>
-              match @protocol.decode_fetch_header(combined) {
-                Incomplete => {
-                  self.inbound_unclassified_buffers[stream] = combined
-                  Ok([])
-                }
-                Invalid(_) => Err(UnexpectedMessage)
-                Complete(header, consumed) => {
-                  self.inbound_stream_kinds[stream] = FetchData
-                  let rest = combined[consumed:].to_owned()
-                  match
-                    self.start_inbound_fetch_data(stream, header.request_id) {
-                    Ok(actions) if self.inbound_stream_kinds.get(stream)
-                      is Some(Discarded) => Ok(actions)
-                    Ok(actions) if rest.is_empty() => Ok(actions)
-                    Ok(actions) =>
-                      match self.receive_fetch_data(stream, rest) {
-                        Ok(more) => Ok(actions + more)
-                        Err(error) => Err(error)
-                      }
-                    Err(error) => Err(error)
-                  }
-                }
-              }
-            0x132b3e28UL => {
-              self.inbound_stream_kinds[stream] = Padding
-              Ok([])
-            }
-            _ if is_subgroup_stream_type(stream_type) => {
-              self.inbound_stream_kinds[stream] = Subgroup
-              self.receive_subgroup(stream, combined)
-            }
-            _ => Err(UnexpectedMessage)
-          }
-        }
-      }
+      buffer.append(bytes)
+      self.classify_unclassified_stream(stream, buffer)
     }
     None =>
       match self.inbound_stream_kinds.get(stream) {
@@ -83,6 +35,66 @@ fn Session::receive_stream_data(
             _ => Err(UnknownStream)
           }
       }
+  }
+}
+
+///|
+fn Session::classify_unclassified_stream(
+  self : Session,
+  stream : StreamId,
+  buffer : ByteQueue,
+) -> Result[Array[SessionAction], SessionError] {
+  let stream_type = match buffer.peek_vi64(0) {
+    Some((value, _)) => value
+    None => return Ok([])
+  }
+  match stream_type {
+    0x2f00UL => {
+      self.inbound_unclassified_buffers.remove(stream)
+      self.inbound_stream_kinds[stream] = Control
+      let combined = buffer.to_bytes()
+      self.receive_control(stream, combined)
+    }
+    0x05UL => {
+      self.inbound_unclassified_buffers.remove(stream)
+      let header_bytes = buffer.peek_prefix(Int32::min(buffer.length(), 18))
+      match @protocol.decode_fetch_header(header_bytes) {
+        Incomplete => {
+          self.inbound_unclassified_buffers[stream] = buffer
+          Ok([])
+        }
+        Invalid(_) => Err(UnexpectedMessage)
+        Complete(header, consumed) => {
+          self.inbound_stream_kinds[stream] = FetchData
+          buffer.consume(consumed)
+          match self.start_inbound_fetch_data(stream, header.request_id) {
+            Ok(actions) if self.inbound_stream_kinds.get(stream)
+              is Some(Discarded) => Ok(actions)
+            Ok(actions) if buffer.is_empty() => Ok(actions)
+            Ok(actions) =>
+              match self.receive_fetch_data_buffer(stream, buffer) {
+                Ok(more) => Ok(actions + more)
+                Err(error) => Err(error)
+              }
+            Err(error) => Err(error)
+          }
+        }
+      }
+    }
+    0x132b3e28UL => {
+      self.inbound_unclassified_buffers.remove(stream)
+      self.inbound_stream_kinds[stream] = Padding
+      Ok([])
+    }
+    _ if is_subgroup_stream_type(stream_type) => {
+      self.inbound_unclassified_buffers.remove(stream)
+      self.inbound_stream_kinds[stream] = Subgroup
+      self.receive_subgroup_buffer(stream, buffer)
+    }
+    _ => {
+      self.inbound_unclassified_buffers.remove(stream)
+      Err(UnexpectedMessage)
+    }
   }
 }
 
@@ -281,7 +293,7 @@ fn Session::stream_finished(
         return Err(UnexpectedMessage)
       }
       fetch.lifetime = fetch.lifetime.advance(PeerFin, true)
-      fetch.response_buffer = b""
+      fetch.response_buffer.clear()
       self.inbound_buffers.remove(stream)
       self.refresh_request_stream_route(stream)
       return Ok([])

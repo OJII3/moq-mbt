@@ -45,7 +45,7 @@ struct ClientHandshake {
   version : Version
   outbound : Bytes
   mut peer_stream : StreamId?
-  mut buffer : Bytes
+  buffer : ByteQueue
   mut completed : Bool
 }
 
@@ -62,7 +62,7 @@ pub fn ClientHandshake::new(
         version,
         outbound,
         peer_stream: None,
-        buffer: b"",
+        buffer: ByteQueue::new(),
         completed: false,
       })
   }
@@ -102,25 +102,42 @@ pub fn ClientHandshake::receive(
   // payload bytes. Consume no more than that even for a large receive chunk.
   let remaining = 65546 - self.buffer.length()
   let count = Int32::min(bytes.length(), remaining)
-  self.buffer = self.buffer + bytes[:count].to_owned()
-  match @protocol.decode_setup(self.buffer) {
+  if count > 0 {
+    if count == bytes.length() {
+      self.buffer.append(bytes)
+    } else {
+      self.buffer.append(bytes[:count].to_owned())
+    }
+  }
+  let header = self.buffer.peek_prefix(Int32::min(self.buffer.length(), 11))
+  match @protocol.setup_frame_length(header) {
     Incomplete => Ok(Pending)
     Invalid(error) => Err(InvalidSetup(error))
-    Complete(setup, consumed) => {
-      for option in setup.options {
-        if option.kind == 1 {
-          return Err(InvalidServerPath)
-        }
-        if option.kind == 5 {
-          return Err(InvalidServerAuthority)
+    Complete(frame_length, _) =>
+      if self.buffer.length() < frame_length {
+        Ok(Pending)
+      } else {
+        let input = self.buffer.to_bytes()
+        match @protocol.decode_setup(input) {
+          Incomplete => Ok(Pending)
+          Invalid(error) => Err(InvalidSetup(error))
+          Complete(setup, consumed) => {
+            for option in setup.options {
+              if option.kind == 1 {
+                return Err(InvalidServerPath)
+              }
+              if option.kind == 5 {
+                return Err(InvalidServerAuthority)
+              }
+            }
+            let trailing = input[consumed:].to_owned() +
+              bytes[count:].to_owned()
+            self.buffer.clear()
+            self.completed = true
+            Ok(Ready(setup, trailing))
+          }
         }
       }
-      let trailing = self.buffer[consumed:].to_owned() +
-        bytes[count:].to_owned()
-      self.buffer = b""
-      self.completed = true
-      Ok(Ready(setup, trailing))
-    }
   }
 }
 

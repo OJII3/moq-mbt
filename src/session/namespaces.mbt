@@ -5,7 +5,7 @@ priv struct NamespaceRequest {
   locally_initiated : Bool
   mut announced : Bool
   mut stream : StreamId?
-  mut response_buffer : Bytes
+  response_buffer : ByteQueue
   mut state : RequestPhase
   mut ignore_late_bytes : Bool
   mut lifetime : @lifecycle.RequestLifetime
@@ -62,7 +62,7 @@ fn Session::receive_peer_namespace_publication(
     locally_initiated: false,
     announced: true,
     stream: Some(stream),
-    response_buffer: b"",
+    response_buffer: ByteQueue::new(),
     state: Pending,
     ignore_late_bytes: false,
     lifetime: @lifecycle.RequestLifetime::new(),
@@ -205,7 +205,7 @@ pub fn Session::publish_namespace(
     locally_initiated: true,
     announced: false,
     stream: None,
-    response_buffer: b"",
+    response_buffer: ByteQueue::new(),
     state: Pending,
     ignore_late_bytes: false,
     lifetime: @lifecycle.RequestLifetime::new(),
@@ -451,82 +451,97 @@ fn Session::receive_namespace_response(
     ) {
     return Err(BufferLimitExceeded)
   }
-  request.response_buffer = request.response_buffer + bytes
-  let context = if request.state.is_pending() {
-    @protocol.RequestStreamFor(Namespace)
-  } else if request.pending_local_update_id is Some(_) {
-    RequestStreamFor(RequestUpdate)
-  } else {
-    RequestStream
-  }
-  match
-    @protocol.decode_control_with_context(request.response_buffer, context) {
-    Incomplete => Ok([])
-    Invalid(_) => Err(UnexpectedMessage)
-    Complete(message, consumed) => {
-      let trailing = request.response_buffer[consumed:].to_owned()
-      request.response_buffer = b""
-      let actions = match (request.state, message) {
-        (Pending, RequestOk(_)) => {
-          request.state = Accepted
-          self.emit_notice(
-            LocalNamespacePublicationAccepted(request_id, stream),
-          )
-          match self.broadcast_namespace_available(request.track_namespace) {
-            Ok(extra) => extra
-            Err(error) => return Err(error)
+  request.response_buffer.append(bytes)
+  let actions : Array[SessionAction] = []
+  while true {
+    let context = if request.state.is_pending() {
+      @protocol.RequestStreamFor(Namespace)
+    } else if request.pending_local_update_id is Some(_) {
+      RequestStreamFor(RequestUpdate)
+    } else {
+      RequestStream
+    }
+    match decode_next_control_frame(request.response_buffer, context) {
+      Incomplete => return Ok(actions)
+      Invalid(_) => return Err(UnexpectedMessage)
+      Complete(message, _) => {
+        let remainder = request.response_buffer.take_remainder()
+        let frame_actions = match (request.state, message) {
+          (Pending, RequestOk(_)) => {
+            request.state = Accepted
+            self.emit_notice(
+              LocalNamespacePublicationAccepted(request_id, stream),
+            )
+            match self.broadcast_namespace_available(request.track_namespace) {
+              Ok(extra) => extra
+              Err(error) => return Err(error)
+            }
           }
+          (Pending, RequestError(error)) => {
+            request.state = Terminal
+            request.pending_updates = []
+            let fin_actions = self.request_local_fin_actions(stream)
+            self.emit_notice(
+              LocalNamespacePublicationRejected(request_id, stream, error),
+            )
+            fin_actions
+          }
+          (Accepted, RequestOk(response)) if request.pending_local_update_id
+            is Some(update_id) => {
+            request.pending_local_update_id = None
+            request.parameters = merge_namespace_parameters(
+              request.parameters,
+              request.pending_local_update_parameters,
+            )
+            request.pending_local_update_parameters = []
+            self.emit_notice(
+              LocalNamespaceUpdateAccepted(request_id, update_id, response),
+            )
+            []
+          }
+          (Accepted, RequestError(error)) if request.pending_local_update_id
+            is Some(update_id) => {
+            request.pending_local_update_id = None
+            request.state = Terminal
+            request.ignore_late_bytes = true
+            let actions = self.end_request_stream(stream, Cancel(1UL))
+            self.emit_notice(
+              LocalNamespaceUpdateRejected(request_id, update_id, error),
+            )
+            actions
+          }
+          (Accepted, GoAway(goaway)) =>
+            self.receive_request_goaway(stream, goaway)
+          _ => return Err(UnexpectedMessage)
         }
-        (Pending, RequestError(error)) => {
-          request.state = Terminal
-          request.pending_updates = []
-          let fin_actions = self.request_local_fin_actions(stream)
-          self.emit_notice(
-            LocalNamespacePublicationRejected(request_id, stream, error),
-          )
-          fin_actions
+        actions.append(frame_actions)
+        if self.state == Closed {
+          return Ok(actions)
         }
-        (Accepted, RequestOk(response)) if request.pending_local_update_id
-          is Some(update_id) => {
-          request.pending_local_update_id = None
-          request.parameters = merge_namespace_parameters(
-            request.parameters,
-            request.pending_local_update_parameters,
-          )
-          request.pending_local_update_parameters = []
-          self.emit_notice(
-            LocalNamespaceUpdateAccepted(request_id, update_id, response),
-          )
-          []
+        if remainder.is_empty() {
+          return Ok(actions)
         }
-        (Accepted, RequestError(error)) if request.pending_local_update_id
-          is Some(update_id) => {
-          request.pending_local_update_id = None
-          request.state = Terminal
-          request.ignore_late_bytes = true
-          let actions = self.end_request_stream(stream, Cancel(1UL))
-          self.emit_notice(
-            LocalNamespaceUpdateRejected(request_id, update_id, error),
-          )
-          actions
+        if request.lifetime.cancelled || request.lifetime.peer_send_closed {
+          return Ok(actions)
         }
-        (Accepted, GoAway(goaway)) =>
-          self.receive_request_goaway(stream, goaway)
-        _ => return Err(UnexpectedMessage)
-      }
-      if self.state == Closed {
-        return Ok(actions)
-      }
-      if trailing.is_empty() {
-        Ok(actions)
-      } else {
-        match self.receive_namespace_response(request_id, stream, trailing) {
-          Ok(more) => Ok(actions + more)
-          Err(error) => Err(error)
+        if request.state.is_terminal() {
+          if request.ignore_late_bytes {
+            return Ok(actions)
+          }
+          return Err(UnexpectedMessage)
         }
+        if buffer_limit_exceeded(
+            0,
+            remainder.length(),
+            self.config.request_stream_buffer_limit,
+          ) {
+          return Err(BufferLimitExceeded)
+        }
+        request.response_buffer.replace_with(remainder)
       }
     }
   }
+  return Ok(actions)
 }
 
 ///|
@@ -628,7 +643,7 @@ fn Session::end_namespace_request(
   }
   request.state = Terminal
   request.ignore_late_bytes = true
-  request.response_buffer = b""
+  request.response_buffer.clear()
   request.pending_updates = []
   request.pending_local_update_id = None
   request.pending_local_update_parameters = []
@@ -678,11 +693,11 @@ fn Session::finish_namespace_request_stream(
   if (request.locally_initiated && request.state.is_pending()) ||
     !request.response_buffer.is_empty() ||
     (request.locally_initiated && request.pending_local_update_id is Some(_)) ||
-    !self.inbound_buffers.get(stream).unwrap_or(b"").is_empty() {
+    self.has_inbound_buffer(stream) {
     return Err(UnexpectedMessage)
   }
   request.lifetime = request.lifetime.advance(PeerFin, true)
-  request.response_buffer = b""
+  request.response_buffer.clear()
   self.inbound_buffers.remove(stream)
   Ok([])
 }

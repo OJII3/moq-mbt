@@ -12,7 +12,7 @@ priv struct ClientRequest {
   locally_initiated : Bool
   mut track_alias : TrackAlias?
   mut stream : StreamId?
-  mut response_buffer : Bytes
+  response_buffer : ByteQueue
   mut state : RequestPhase
   mut dynamic_groups : Bool
   mut lifetime : @lifecycle.RequestLifetime
@@ -247,221 +247,243 @@ fn Session::receive_response(
     ) {
     return Err(BufferLimitExceeded)
   }
-  request.response_buffer = request.response_buffer + bytes
-  let context = match (request.kind, request.is_accepted()) {
-    (Publishing, false) => @protocol.RequestStreamFor(Publish)
-    (Subscribing, true) if request.pending_local_update is Some(_) =>
-      RequestStreamFor(RequestUpdate)
-    _ => RequestStream
-  }
-  match
-    @protocol.decode_control_with_context(request.response_buffer, context) {
-    Incomplete => Ok([])
-    Invalid(_) => Err(UnexpectedMessage)
-    Complete(message, consumed) => {
-      let trailing = request.response_buffer[consumed:].to_owned()
-      request.response_buffer = b""
-      let actions = match (request.kind, message) {
-        (Publishing, RequestOk(response)) if !request.is_accepted() => {
-          request.mark_accepted()
-          request.parameters = without_fill_parameters(
-            merge_subscription_parameters(
-              request.parameters,
-              response.parameters,
-            ),
-          )
-          self.published_subscriptions[stream] = {
-            opened_stream_count: 0UL,
-            open_stream_count: 0UL,
-            parameters: request.parameters,
-            pending_updates: [],
-            pending_failure: None,
-            resolved_filter: resolve_subscription_filter(
-              request.parameters,
-              self.largest_published_locations.get(request_id),
-            ),
-            resolved_range_filters: resolve_range_filters(
-              request.parameters,
-              request.properties,
-            ),
-            request_id,
-            joining_location: if subscription_forward(request.parameters) {
-              match subscription_largest_location(request.parameters) {
-                Some((group_id, object_id)) =>
-                  Some({ group: group_id, object: object_id, })
-                None => None
-              }
-            } else {
-              None
-            },
-          }
-          self.emit_notice(
-            LocalPublishAccepted(
-              request_id,
-              request.track,
-              request.track_alias.unwrap(),
-            ),
-          )
-          []
-        }
-        (Subscribing, SubscribeOk(response)) if !request.is_accepted() => {
-          guard track_supports_dynamic_groups(response.properties)
-            is Some(dynamic_groups) else {
-            return Ok(
-              self.end_session(
-                Local(close_protocol_violation, b""),
-                Some(close_protocol_violation),
-                b"",
+  request.response_buffer.append(bytes)
+  let actions : Array[SessionAction] = []
+  while true {
+    let context = match (request.kind, request.is_accepted()) {
+      (Publishing, false) => @protocol.RequestStreamFor(Publish)
+      (Subscribing, true) if request.pending_local_update is Some(_) =>
+        RequestStreamFor(RequestUpdate)
+      _ => RequestStream
+    }
+    match decode_next_control_frame(request.response_buffer, context) {
+      Incomplete => return Ok(actions)
+      Invalid(_) => return Err(UnexpectedMessage)
+      Complete(message, _) => {
+        let remainder = request.response_buffer.take_remainder()
+        let frame_actions = match (request.kind, message) {
+          (Publishing, RequestOk(response)) if !request.is_accepted() => {
+            request.mark_accepted()
+            request.parameters = without_fill_parameters(
+              merge_subscription_parameters(
+                request.parameters,
+                response.parameters,
               ),
             )
-          }
-          if self.aliases.get(TrackAlias(response.track_alias)) is Some(_) {
-            return Err(AliasInUse)
-          }
-          self.aliases[TrackAlias(response.track_alias)] = request_id
-          request.track_alias = Some(TrackAlias(response.track_alias))
-          request.dynamic_groups = dynamic_groups
-          let old_parameters = request.parameters
-          request.parameters = response.parameters
-          self.update_desired_subscription_parameters(
-            request.track,
-            old_parameters,
-            request.parameters,
-          )
-          request.joining_location = match
-            subscription_largest_location(response.parameters) {
-            Some((group_id, object_id)) =>
-              Some({ group: group_id, object: object_id, })
-            None => None
-          }
-          let fill_actions = self.update_local_fill_range(
-            request_id,
-            request.track,
-            response.parameters,
-          )
-          request.mark_accepted()
-          self.emit_notice(
-            LocalSubscribeEstablished(
+            self.published_subscriptions[stream] = {
+              opened_stream_count: 0UL,
+              open_stream_count: 0UL,
+              parameters: request.parameters,
+              pending_updates: [],
+              pending_failure: None,
+              resolved_filter: resolve_subscription_filter(
+                request.parameters,
+                self.largest_published_locations.get(request_id),
+              ),
+              resolved_range_filters: resolve_range_filters(
+                request.parameters,
+                request.properties,
+              ),
               request_id,
-              TrackAlias(response.track_alias),
-            ),
-          )
-          fill_actions
-        }
-        (Publishing, RequestError(error)) if !request.is_accepted() => {
-          request.mark_terminal()
-          let fin_actions = self.request_local_fin_actions(stream)
-          self.emit_notice(LocalPublishRejected(request_id, error))
-          fin_actions
-        }
-        (Subscribing, RequestError(error)) if !request.is_accepted() => {
-          request.mark_terminal()
-          let fill_actions = self.remove_fill_fetches(request_id, error.code)
-          let fin_actions = self.request_local_fin_actions(stream)
-          self.emit_notice(LocalSubscribeRejected(request_id, error))
-          fill_actions + fin_actions
-        }
-        (Publishing, RequestUpdate(update)) if request.is_accepted() =>
-          match self.receive_peer_subscription_update(stream, update) {
-            Ok(values) => values
-            Err(error) => return Err(error)
+              joining_location: if subscription_forward(request.parameters) {
+                match subscription_largest_location(request.parameters) {
+                  Some((group_id, object_id)) =>
+                    Some({ group: group_id, object: object_id, })
+                  None => None
+                }
+              } else {
+                None
+              },
+            }
+            self.emit_notice(
+              LocalPublishAccepted(
+                request_id,
+                request.track,
+                request.track_alias.unwrap(),
+              ),
+            )
+            []
           }
-        (Subscribing, PublishStateNotify(notify)) if request.is_accepted() => {
-          request.parameters = merge_subscription_parameters(
-            request.parameters,
-            notify.parameters,
-          )
-          self.emit_notice(PublishStateNotifyReceived(request_id, notify))
-          []
-        }
-        (Subscribing, RequestOk(response)) if request.pending_local_update
-          is Some(pending) => {
-          let was_forwarding = subscription_forward(request.parameters)
-          let forwarding = subscription_forward(pending.effective_parameters)
-          let old_parameters = request.parameters
-          request.parameters = pending.effective_parameters
-          self.update_desired_subscription_parameters(
-            request.track,
-            old_parameters,
-            request.parameters,
-          )
-          if !was_forwarding && forwarding {
+          (Subscribing, SubscribeOk(response)) if !request.is_accepted() => {
+            guard track_supports_dynamic_groups(response.properties)
+              is Some(dynamic_groups) else {
+              return Ok(
+                self.end_session(
+                  Local(close_protocol_violation, b""),
+                  Some(close_protocol_violation),
+                  b"",
+                ),
+              )
+            }
+            if self.aliases.get(TrackAlias(response.track_alias)) is Some(_) {
+              return Err(AliasInUse)
+            }
+            self.aliases[TrackAlias(response.track_alias)] = request_id
+            request.track_alias = Some(TrackAlias(response.track_alias))
+            request.dynamic_groups = dynamic_groups
+            let old_parameters = request.parameters
+            request.parameters = response.parameters
+            self.update_desired_subscription_parameters(
+              request.track,
+              old_parameters,
+              request.parameters,
+            )
             request.joining_location = match
               subscription_largest_location(response.parameters) {
               Some((group_id, object_id)) =>
                 Some({ group: group_id, object: object_id, })
-              None => request.joining_location
+              None => None
             }
-          }
-          if pending.fill is Some(fill) {
-            let filter = fill_location_filter(fill, request.parameters)
-            let largest = match
-              subscription_largest_location(response.parameters) {
-              Some(value) => Some(value)
-              None =>
-                match request.joining_location {
-                  Some(location) => Some((location.group, location.object))
-                  None => None
-                }
-            }
-            match resolve_fill_range(filter, largest) {
-              Some((start, end)) =>
-                self.register_fill_fetch(
-                  request_id,
-                  pending.request_id,
-                  request.track,
-                  start,
-                  end,
-                  true,
-                  fill,
-                )
-              None => ()
-            }
-          }
-          request.pending_local_update = None
-          self.emit_notice(
-            LocalSubscriptionUpdateAccepted(
+            let fill_actions = self.update_local_fill_range(
               request_id,
-              pending.request_id,
-              response,
-            ),
-          )
-          []
-        }
-        (Subscribing, RequestError(error)) if request.pending_local_update
-          is Some(pending) => {
-          request.pending_local_update = None
-          request.update_failed = true
-          self.emit_notice(
-            LocalSubscriptionUpdateRejected(
-              request_id,
-              pending.request_id,
-              error,
-            ),
-          )
-          []
-        }
-        (Subscribing, PublishDone(message)) if request.is_accepted() =>
-          match self.receive_publish_done(request_id, message) {
-            Ok(values) => values
-            Err(error) => return Err(error)
+              request.track,
+              response.parameters,
+            )
+            request.mark_accepted()
+            self.emit_notice(
+              LocalSubscribeEstablished(
+                request_id,
+                TrackAlias(response.track_alias),
+              ),
+            )
+            fill_actions
           }
-        (_, GoAway(goaway)) => self.receive_request_goaway(stream, goaway)
-        _ => return Err(UnexpectedMessage)
-      }
-      if self.state == Closed {
-        return Ok(actions)
-      }
-      if trailing.is_empty() {
-        Ok(actions)
-      } else {
-        match self.receive_response(request_id, stream, trailing) {
-          Ok(more) => Ok(actions + more)
-          Err(error) => Err(error)
+          (Publishing, RequestError(error)) if !request.is_accepted() => {
+            request.mark_terminal()
+            let fin_actions = self.request_local_fin_actions(stream)
+            self.emit_notice(LocalPublishRejected(request_id, error))
+            fin_actions
+          }
+          (Subscribing, RequestError(error)) if !request.is_accepted() => {
+            request.mark_terminal()
+            let fill_actions = self.remove_fill_fetches(request_id, error.code)
+            let fin_actions = self.request_local_fin_actions(stream)
+            self.emit_notice(LocalSubscribeRejected(request_id, error))
+            fill_actions + fin_actions
+          }
+          (Publishing, RequestUpdate(update)) if request.is_accepted() =>
+            match self.receive_peer_subscription_update(stream, update) {
+              Ok(values) => values
+              Err(error) => return Err(error)
+            }
+          (Subscribing, PublishStateNotify(notify)) if request.is_accepted() => {
+            request.parameters = merge_subscription_parameters(
+              request.parameters,
+              notify.parameters,
+            )
+            self.emit_notice(PublishStateNotifyReceived(request_id, notify))
+            []
+          }
+          (Subscribing, RequestOk(response)) if request.pending_local_update
+            is Some(pending) => {
+            let was_forwarding = subscription_forward(request.parameters)
+            let forwarding = subscription_forward(pending.effective_parameters)
+            let old_parameters = request.parameters
+            request.parameters = pending.effective_parameters
+            self.update_desired_subscription_parameters(
+              request.track,
+              old_parameters,
+              request.parameters,
+            )
+            if !was_forwarding && forwarding {
+              request.joining_location = match
+                subscription_largest_location(response.parameters) {
+                Some((group_id, object_id)) =>
+                  Some({ group: group_id, object: object_id, })
+                None => request.joining_location
+              }
+            }
+            if pending.fill is Some(fill) {
+              let filter = fill_location_filter(fill, request.parameters)
+              let largest = match
+                subscription_largest_location(response.parameters) {
+                Some(value) => Some(value)
+                None =>
+                  match request.joining_location {
+                    Some(location) => Some((location.group, location.object))
+                    None => None
+                  }
+              }
+              match resolve_fill_range(filter, largest) {
+                Some((start, end)) =>
+                  self.register_fill_fetch(
+                    request_id,
+                    pending.request_id,
+                    request.track,
+                    start,
+                    end,
+                    true,
+                    fill,
+                  )
+                None => ()
+              }
+            }
+            request.pending_local_update = None
+            self.emit_notice(
+              LocalSubscriptionUpdateAccepted(
+                request_id,
+                pending.request_id,
+                response,
+              ),
+            )
+            []
+          }
+          (Subscribing, RequestError(error)) if request.pending_local_update
+            is Some(pending) => {
+            request.pending_local_update = None
+            request.update_failed = true
+            self.emit_notice(
+              LocalSubscriptionUpdateRejected(
+                request_id,
+                pending.request_id,
+                error,
+              ),
+            )
+            []
+          }
+          (Subscribing, PublishDone(message)) if request.is_accepted() =>
+            match self.receive_publish_done(request_id, message) {
+              Ok(values) => values
+              Err(error) => return Err(error)
+            }
+          (_, GoAway(goaway)) => self.receive_request_goaway(stream, goaway)
+          _ => return Err(UnexpectedMessage)
         }
+        actions.append(frame_actions)
+        if self.state == Closed {
+          return Ok(actions)
+        }
+        if remainder.is_empty() {
+          return Ok(actions)
+        }
+        if request.lifetime.cancelled {
+          if request.kind == Subscribing && request.track_alias is None {
+            self.remember_cancelled_subscribe_alias(
+              request_id,
+              request,
+              remainder.to_bytes(),
+            )
+          }
+          return Ok(actions)
+        }
+        if request.lifetime.peer_send_closed {
+          return Ok(actions)
+        }
+        if request.is_terminal() {
+          return Err(UnexpectedMessage)
+        }
+        if buffer_limit_exceeded(
+            0,
+            remainder.length(),
+            self.config.request_stream_buffer_limit,
+          ) {
+          return Err(BufferLimitExceeded)
+        }
+        request.response_buffer.replace_with(remainder)
       }
     }
   }
+  return Ok(actions)
 }
 
 ///|
@@ -476,25 +498,21 @@ fn Session::remember_cancelled_subscribe_alias(
       bytes.length(),
       self.config.request_stream_buffer_limit,
     ) {
-    request.response_buffer = b""
+    request.response_buffer.clear()
     return
   }
-  request.response_buffer = request.response_buffer + bytes
-  match
-    @protocol.decode_control_with_context(
-      request.response_buffer,
-      RequestStream,
-    ) {
+  request.response_buffer.append(bytes)
+  match decode_next_control_frame(request.response_buffer, RequestStream) {
     Incomplete => ()
-    Invalid(_) => request.response_buffer = b""
+    Invalid(_) => request.response_buffer.clear()
     Complete(SubscribeOk(response), _) => {
       if self.aliases.get(TrackAlias(response.track_alias)) is None {
         self.aliases[TrackAlias(response.track_alias)] = request_id
         request.track_alias = Some(TrackAlias(response.track_alias))
       }
-      request.response_buffer = b""
+      request.response_buffer.clear()
     }
-    Complete(_, _) => request.response_buffer = b""
+    Complete(_, _) => request.response_buffer.clear()
   }
 }
 
@@ -617,7 +635,7 @@ pub fn Session::publish_track(
     locally_initiated: true,
     track_alias: Some(track_alias),
     stream: None,
-    response_buffer: b"",
+    response_buffer: ByteQueue::new(),
     state: Pending,
     dynamic_groups,
     lifetime: @lifecycle.RequestLifetime::new(),
@@ -680,7 +698,7 @@ fn Session::start_subscription_request(
     locally_initiated: true,
     track_alias: None,
     stream: None,
-    response_buffer: b"",
+    response_buffer: ByteQueue::new(),
     state: Pending,
     dynamic_groups: false,
     lifetime: @lifecycle.RequestLifetime::new(),
@@ -789,7 +807,7 @@ pub fn Session::cancel_request(
         None => {
           request.mark_terminal()
           request.lifetime = request.lifetime.advance(Cancel(1UL), false)
-          request.response_buffer = b""
+          request.response_buffer.clear()
           request.pending_local_update = None
           Ok(self.finish_actions(fill_actions))
         }
@@ -939,7 +957,7 @@ fn Session::end_track_request_stream(
   if request.kind != Subscribing ||
     request.is_accepted() ||
     request.lifetime.peer_send_closed {
-    request.response_buffer = b""
+    request.response_buffer.clear()
   }
   request.pending_local_update = None
   request.object_drain.cancel()

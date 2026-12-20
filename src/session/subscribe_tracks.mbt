@@ -3,7 +3,7 @@ priv struct SubscribeTracksRequest {
   mut prefix : @protocol.TrackNamespace
   parameters : Array[@protocol.MessageParameter]
   mut stream : StreamId?
-  mut response_buffer : Bytes
+  response_buffer : ByteQueue
   mut state : RequestPhase
   mut pending_update : (RequestId, @protocol.TrackNamespace)?
   mut lifetime : @lifecycle.RequestLifetime
@@ -204,7 +204,7 @@ pub fn Session::subscribe_tracks(
     prefix,
     parameters,
     stream: None,
-    response_buffer: b"",
+    response_buffer: ByteQueue::new(),
     state: Pending,
     pending_update: None,
     lifetime: @lifecycle.RequestLifetime::new(),
@@ -273,78 +273,92 @@ fn Session::receive_subscribe_tracks_response(
     ) {
     return Err(BufferLimitExceeded)
   }
-  request.response_buffer = request.response_buffer + bytes
-  match
-    @protocol.decode_control_with_context(
-      request.response_buffer,
-      RequestStreamFor(SubscribeTracks),
-    ) {
-    Incomplete => Ok([])
-    Invalid(_) => Err(UnexpectedMessage)
-    Complete(message, consumed) => {
-      let trailing = request.response_buffer[consumed:].to_owned()
-      request.response_buffer = b""
-      let actions = match (request.state, message) {
-        (Pending, RequestOk(_)) => {
-          request.state = Accepted
-          self.emit_notice(LocalSubscribeTracksEstablished(request_id))
-          []
-        }
-        (Pending, RequestError(error)) => {
-          request.state = Terminal
-          let fin_actions = self.request_local_fin_actions(stream)
-          self.emit_notice(LocalSubscribeTracksRejected(request_id, error))
-          fin_actions
-        }
-        (Accepted, PublishSkipped(skipped)) =>
-          match
-            track_name_from_suffix(
-              request.prefix,
-              skipped.track_namespace_suffix,
-              skipped.track_name,
-            ) {
-            Some(track) => {
-              self.emit_notice(LocalPublishSkippedReceived(request_id, track))
-              []
-            }
-            None => return Err(UnexpectedMessage)
+  request.response_buffer.append(bytes)
+  let actions : Array[SessionAction] = []
+  while true {
+    match
+      decode_next_control_frame(
+        request.response_buffer,
+        RequestStreamFor(SubscribeTracks),
+      ) {
+      Incomplete => return Ok(actions)
+      Invalid(_) => return Err(UnexpectedMessage)
+      Complete(message, _) => {
+        let remainder = request.response_buffer.take_remainder()
+        let frame_actions = match (request.state, message) {
+          (Pending, RequestOk(_)) => {
+            request.state = Accepted
+            self.emit_notice(LocalSubscribeTracksEstablished(request_id))
+            []
           }
-        (Accepted, RequestOk(response)) if request.pending_update
-          is Some((update_id, prefix)) => {
-          request.pending_update = None
-          request.prefix = prefix
-          self.emit_notice(
-            LocalSubscribeTracksUpdateAccepted(request_id, update_id, response),
-          )
-          []
+          (Pending, RequestError(error)) => {
+            request.state = Terminal
+            let fin_actions = self.request_local_fin_actions(stream)
+            self.emit_notice(LocalSubscribeTracksRejected(request_id, error))
+            fin_actions
+          }
+          (Accepted, PublishSkipped(skipped)) =>
+            match
+              track_name_from_suffix(
+                request.prefix,
+                skipped.track_namespace_suffix,
+                skipped.track_name,
+              ) {
+              Some(track) => {
+                self.emit_notice(LocalPublishSkippedReceived(request_id, track))
+                []
+              }
+              None => return Err(UnexpectedMessage)
+            }
+          (Accepted, RequestOk(response)) if request.pending_update
+            is Some((update_id, prefix)) => {
+            request.pending_update = None
+            request.prefix = prefix
+            self.emit_notice(
+              LocalSubscribeTracksUpdateAccepted(
+                request_id, update_id, response,
+              ),
+            )
+            []
+          }
+          (Accepted, RequestError(error)) if request.pending_update
+            is Some((update_id, _)) => {
+            request.pending_update = None
+            request.state = Terminal
+            let fin_actions = self.request_local_fin_actions(stream)
+            self.emit_notice(
+              LocalSubscribeTracksUpdateRejected(request_id, update_id, error),
+            )
+            fin_actions
+          }
+          (_, GoAway(goaway)) => self.receive_request_goaway(stream, goaway)
+          _ => return Err(UnexpectedMessage)
         }
-        (Accepted, RequestError(error)) if request.pending_update
-          is Some((update_id, _)) => {
-          request.pending_update = None
-          request.state = Terminal
-          let fin_actions = self.request_local_fin_actions(stream)
-          self.emit_notice(
-            LocalSubscribeTracksUpdateRejected(request_id, update_id, error),
-          )
-          fin_actions
+        actions.append(frame_actions)
+        if self.state == Closed {
+          return Ok(actions)
         }
-        (_, GoAway(goaway)) => self.receive_request_goaway(stream, goaway)
-        _ => return Err(UnexpectedMessage)
-      }
-      if self.state == Closed {
-        return Ok(actions)
-      }
-      if trailing.is_empty() {
-        Ok(actions)
-      } else {
-        match
-          self.receive_subscribe_tracks_response(request_id, stream, trailing) {
-          Ok(more) => Ok(actions + more)
-          Err(error) => Err(error)
+        if remainder.is_empty() {
+          return Ok(actions)
         }
+        if request.lifetime.cancelled || request.lifetime.peer_send_closed {
+          return Ok(actions)
+        }
+        if request.state.is_terminal() {
+          return Err(UnexpectedMessage)
+        }
+        if buffer_limit_exceeded(
+            0,
+            remainder.length(),
+            self.config.request_stream_buffer_limit,
+          ) {
+          return Err(BufferLimitExceeded)
+        }
+        request.response_buffer.replace_with(remainder)
       }
     }
   }
+  return Ok(actions)
 }
 
 ///|
@@ -626,11 +640,11 @@ fn Session::finish_subscribe_tracks_local_stream(
   let request = self.subscribe_tracks_requests.get(request_id).unwrap()
   if request.state.is_pending() ||
     !request.response_buffer.is_empty() ||
-    !self.inbound_buffers.get(stream).unwrap_or(b"").is_empty() {
+    self.has_inbound_buffer(stream) {
     return Err(UnexpectedMessage)
   }
   request.lifetime = request.lifetime.advance(PeerFin, true)
-  request.response_buffer = b""
+  request.response_buffer.clear()
   self.inbound_buffers.remove(stream)
   Ok([])
 }
@@ -659,7 +673,7 @@ fn Session::end_subscribe_tracks_request(
       let update = request.lifetime.transition(event, true)
       request.lifetime = update.state
       request.state = Terminal
-      request.response_buffer = b""
+      request.response_buffer.clear()
       request.pending_update = None
       self.inbound_buffers.remove(stream)
       lifetime_transition_actions(stream, update)

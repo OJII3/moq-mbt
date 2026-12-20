@@ -47,7 +47,8 @@ priv struct OutgoingObjectStream {
 /// request_id, header, and decoder are set together once the header is routed.
 priv struct IncomingObjectStream {
   mut request_id : RequestId?
-  mut buffer : Bytes
+  buffer : ByteQueue
+  mut pending_frame_length : Int32?
   mut header : @protocol.SubgroupHeader?
   mut decoder : @protocol.SubgroupDecoder?
 }
@@ -314,17 +315,64 @@ fn Session::receive_subgroup(
     return Ok([])
   }
   let state = self.incoming_object_streams.get_or_init(stream, fn() {
-    { request_id: None, buffer: b"", header: None, decoder: None, }
+    {
+      request_id: None,
+      buffer: ByteQueue::new(),
+      pending_frame_length: None,
+      header: None,
+      decoder: None,
+    }
   })
   if state.buffer.length().to_uint64() > self.config.max_object_buffer_bytes ||
     bytes.length().to_uint64() >
     self.config.max_object_buffer_bytes - state.buffer.length().to_uint64() {
     return Err(BufferLimitExceeded)
   }
-  state.buffer = state.buffer + bytes
+  state.buffer.append(bytes)
+  self.process_incoming_object_stream(stream, state)
+}
+
+///|
+fn Session::receive_subgroup_buffer(
+  self : Session,
+  stream : StreamId,
+  incoming : ByteQueue,
+) -> Result[Array[SessionAction], SessionError] {
+  if self.ignored_object_streams.get(stream) is Some(_) {
+    incoming.clear()
+    return Ok([])
+  }
+  let state = self.incoming_object_streams.get_or_init(stream, fn() {
+    {
+      request_id: None,
+      buffer: ByteQueue::new(),
+      pending_frame_length: None,
+      header: None,
+      decoder: None,
+    }
+  })
+  if state.buffer.length().to_uint64() > self.config.max_object_buffer_bytes ||
+    incoming.length().to_uint64() >
+    self.config.max_object_buffer_bytes - state.buffer.length().to_uint64() {
+    incoming.clear()
+    return Err(BufferLimitExceeded)
+  }
+  state.buffer.append_queue(incoming)
+  self.process_incoming_object_stream(stream, state)
+}
+
+///|
+fn Session::process_incoming_object_stream(
+  self : Session,
+  stream : StreamId,
+  state : IncomingObjectStream,
+) -> Result[Array[SessionAction], SessionError] {
   match state.header {
-    None =>
-      match @protocol.decode_subgroup_header(state.buffer) {
+    None => {
+      let header_bytes = state.buffer.peek_prefix(
+        Int32::min(state.buffer.length(), 40),
+      )
+      match @protocol.decode_subgroup_header(header_bytes) {
         Incomplete => return Ok([])
         Invalid(_) => return Err(UnexpectedMessage)
         Complete(header, consumed) => {
@@ -349,28 +397,71 @@ fn Session::receive_subgroup(
           state.request_id = Some(request_id)
           state.header = Some(header)
           state.decoder = Some(@protocol.SubgroupDecoder::new(header))
-          state.buffer = state.buffer[consumed:].to_owned()
+          state.buffer.consume(consumed)
+          state.pending_frame_length = None
           self.note_request_object_stream_opened(request_id)
         }
       }
+    }
     Some(_) => ()
   }
   let request_id = state.request_id.unwrap()
   let header = state.header.unwrap()
   let decoder = state.decoder.unwrap()
   let frames : Array[@protocol.SubgroupFrame] = []
-  let mut remaining = state.buffer
-  while !remaining.is_empty() {
-    match decoder.decode_next(remaining) {
+  while true {
+    if state.buffer.is_empty() {
+      break
+    }
+    let frame_length : Int32 = match state.pending_frame_length {
+      Some(length) =>
+        if state.buffer.length() < length {
+          break
+        } else {
+          length
+        }
+      None =>
+        match scan_subgroup_frame(state.buffer, header.has_properties) {
+          FrameScanReady(scan) =>
+            if state.buffer.length() >= scan.total_length {
+              scan.total_length
+            } else {
+              match
+                decoder.decode_next(
+                  state.buffer.peek_prefix(scan.header_length),
+                ) {
+                Invalid(_) => return Err(Track(InvalidControlMessage))
+                Complete(_, _) => return Err(Track(InvalidControlMessage))
+                Incomplete => {
+                  state.pending_frame_length = Some(scan.total_length)
+                  break
+                }
+              }
+            }
+          FrameScanIncomplete(validation_length) => {
+            if validation_length > 0 {
+              match
+                decoder.decode_next(state.buffer.peek_prefix(validation_length)) {
+                Invalid(_) => return Err(Track(InvalidControlMessage))
+                Complete(_, _) => return Err(Track(InvalidControlMessage))
+                Incomplete => ()
+              }
+            }
+            break
+          }
+        }
+    }
+    let frame_bytes = state.buffer.peek_prefix(frame_length)
+    match decoder.decode_next(frame_bytes) {
       Incomplete => break
       Invalid(_) => return Err(Track(InvalidControlMessage))
       Complete(frame, consumed) => {
+        state.buffer.consume(consumed)
+        state.pending_frame_length = None
         frames.push(frame)
-        remaining = remaining[consumed:].to_owned()
       }
     }
   }
-  state.buffer = remaining
   if frames.is_empty() {
     Ok([])
   } else {

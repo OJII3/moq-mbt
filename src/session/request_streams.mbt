@@ -323,7 +323,7 @@ fn Session::finish_track_request_stream(
 ) -> Result[Array[SessionAction], SessionError] {
   let request = self.requests.get(request_id).unwrap()
   request.lifetime = request.lifetime.advance(PeerFin, true)
-  request.response_buffer = b""
+  request.response_buffer.clear()
   self.inbound_buffers.remove(stream)
   Ok([])
 }

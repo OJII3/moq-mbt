@@ -109,8 +109,8 @@ fn Session::end_session(
   }
   self.state = Closed
   self.control_goaway_deadline = None
-  self.control_buffer = b""
-  self.handshake.buffer = b""
+  self.control_buffer.clear()
+  self.handshake.buffer.clear()
   self.pending_sends.clear()
   self.pending_datagram_sends.clear()
   self.request_goaway_streams.clear()

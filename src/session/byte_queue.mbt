@@ -1,0 +1,337 @@
+///|
+/// FIFO of immutable byte chunks backed by a cursor into the head chunk.
+/// Appending a received chunk does not copy pending bytes, and consuming a
+/// prefix only advances the cursor. Callers materialize contiguous `Bytes`
+/// only when a decoder or handoff needs one.
+priv struct ByteQueue {
+  mut chunks : Array[Bytes]
+  mut head : Int32
+  mut head_offset : Int32
+  mut total_length : Int32
+}
+
+///|
+fn ByteQueue::new() -> ByteQueue {
+  { chunks: [], head: 0, head_offset: 0, total_length: 0, }
+}
+
+///|
+fn ByteQueue::length(self : ByteQueue) -> Int32 {
+  self.total_length
+}
+
+///|
+fn ByteQueue::is_empty(self : ByteQueue) -> Bool {
+  self.total_length == 0
+}
+
+///|
+fn ByteQueue::clear(self : ByteQueue) -> Unit {
+  self.chunks = []
+  self.head = 0
+  self.head_offset = 0
+  self.total_length = 0
+}
+
+///|
+fn ByteQueue::append(self : ByteQueue, bytes : Bytes) -> Unit {
+  if bytes.is_empty() {
+    return
+  }
+  self.chunks.push(bytes)
+  self.total_length += bytes.length()
+}
+
+///|
+fn ByteQueue::append_queue(self : ByteQueue, other : ByteQueue) -> Unit {
+  if other.is_empty() {
+    other.clear()
+    return
+  }
+  if self.is_empty() {
+    self.chunks = other.chunks
+    self.head = other.head
+    self.head_offset = other.head_offset
+    self.total_length = other.total_length
+    other.clear()
+    return
+  }
+  for i = other.head; i < other.chunks.length(); i = i + 1 {
+    let chunk = other.chunks[i]
+    let start = if i == other.head { other.head_offset } else { 0 }
+    if start == 0 {
+      self.append(chunk)
+    } else if start < chunk.length() {
+      self.append(chunk[start:].to_owned())
+    }
+  }
+  other.clear()
+}
+
+///|
+fn ByteQueue::consume(self : ByteQueue, count : Int32) -> Unit {
+  if count <= 0 {
+    return
+  }
+  let mut remaining = count
+  while remaining > 0 {
+    let chunk = self.chunks[self.head]
+    let available = chunk.length() - self.head_offset
+    if remaining < available {
+      self.head_offset += remaining
+      self.total_length -= remaining
+      return
+    }
+    remaining -= available
+    self.total_length -= available
+    self.head += 1
+    self.head_offset = 0
+  }
+  if self.total_length == 0 {
+    self.clear()
+  } else if self.head > 0 && self.head * 2 >= self.chunks.length() {
+    self.chunks = self.chunks[self.head:].to_owned()
+    self.head = 0
+  }
+}
+
+///|
+fn ByteQueue::peek_range(
+  self : ByteQueue,
+  offset : Int32,
+  count : Int32,
+) -> Bytes {
+  if count <= 0 {
+    return b""
+  }
+  let mut index = self.head
+  let mut chunk_offset = self.head_offset + offset
+  while index < self.chunks.length() {
+    let chunk = self.chunks[index]
+    if chunk_offset < chunk.length() {
+      break
+    }
+    chunk_offset -= chunk.length()
+    index += 1
+  }
+  if index < self.chunks.length() {
+    let chunk = self.chunks[index]
+    if chunk_offset + count <= chunk.length() {
+      if chunk_offset == 0 && count == chunk.length() {
+        return chunk
+      }
+      return chunk[chunk_offset:chunk_offset + count].to_owned()
+    }
+  }
+  let result = FixedArray::make(count, (0 : Byte))
+  let mut copied = 0
+  while copied < count {
+    let chunk = self.chunks[index]
+    let available = chunk.length() - chunk_offset
+    let take = Int32::min(available, count - copied)
+    result.blit_from_bytes(copied, chunk, chunk_offset, take)
+    copied += take
+    chunk_offset = 0
+    index += 1
+  }
+  Bytes::from_array(result)
+}
+
+///|
+fn ByteQueue::peek_prefix(self : ByteQueue, count : Int32) -> Bytes {
+  self.peek_range(0, count)
+}
+
+///|
+fn ByteQueue::to_bytes(self : ByteQueue) -> Bytes {
+  if self.total_length == 0 {
+    return b""
+  }
+  self.peek_prefix(self.total_length)
+}
+
+///|
+/// Remove all pending bytes into a detached queue without copying chunk data.
+/// The receiver is left empty.
+fn ByteQueue::take_remainder(self : ByteQueue) -> ByteQueue {
+  let remainder = ByteQueue::{
+    chunks: self.chunks,
+    head: self.head,
+    head_offset: self.head_offset,
+    total_length: self.total_length,
+  }
+  self.clear()
+  remainder
+}
+
+///|
+/// Replace this queue's contents with `other`'s pending chunks without copying
+/// chunk data. `other` is left empty.
+fn ByteQueue::replace_with(self : ByteQueue, other : ByteQueue) -> Unit {
+  self.chunks = other.chunks
+  self.head = other.head
+  self.head_offset = other.head_offset
+  self.total_length = other.total_length
+  other.clear()
+}
+
+///|
+fn ByteQueue::peek_vi64(self : ByteQueue, offset : Int32) -> (UInt64, Int32)? {
+  let remaining = self.total_length - offset
+  if remaining <= 0 {
+    return None
+  }
+  let available = Int32::min(remaining, 9)
+  match @protocol.decode_vi64(self.peek_range(offset, available)) {
+    Complete(value, consumed) => Some((value, consumed))
+    _ => None
+  }
+}
+
+///|
+/// Decode one complete framed control message from the queue. Incomplete
+/// frames are left untouched, and only a complete frame is materialized.
+fn decode_next_control_frame(
+  buffer : ByteQueue,
+  context : @protocol.ControlStreamContext,
+) -> @protocol.DecodeResult[@protocol.ControlMessage] {
+  let header = buffer.peek_prefix(Int32::min(buffer.length(), 11))
+  match @protocol.control_frame_length(header) {
+    Complete(frame_length, _) =>
+      if buffer.length() < frame_length {
+        Incomplete
+      } else {
+        let frame = buffer.peek_prefix(frame_length)
+        match @protocol.decode_control_with_context(frame, context) {
+          Complete(message, consumed) => {
+            buffer.consume(consumed)
+            Complete(message, consumed)
+          }
+          Invalid(error) => Invalid(error)
+          Incomplete => Incomplete
+        }
+      }
+    Incomplete => Incomplete
+    Invalid(error) => Invalid(error)
+  }
+}
+
+///|
+/// Framing information for one complete incremental frame. `header_length`
+/// stores the bytes needed to validate all header fields; `total_length` is the
+/// complete frame length.
+priv struct FrameScan {
+  header_length : Int32
+  total_length : Int32
+}
+
+///|
+priv enum FrameScanResult {
+  FrameScanIncomplete(Int32)
+  FrameScanReady(FrameScan)
+}
+
+///|
+fn scan_subgroup_frame(
+  buffer : ByteQueue,
+  has_properties : Bool,
+) -> FrameScanResult {
+  guard buffer.peek_vi64(0) is Some((_, delta_width)) else {
+    return FrameScanIncomplete(0)
+  }
+  let validation_prefix = delta_width
+  let mut offset = delta_width
+  if has_properties {
+    guard buffer.peek_vi64(offset) is Some((properties_length, width)) else {
+      return FrameScanIncomplete(validation_prefix)
+    }
+    offset += width
+    let available = buffer.length().to_uint64() - offset.to_uint64()
+    if properties_length > available {
+      return FrameScanIncomplete(validation_prefix)
+    }
+    offset += properties_length.to_int()
+  }
+  guard buffer.peek_vi64(offset) is Some((payload_length, width)) else {
+    return FrameScanIncomplete(validation_prefix)
+  }
+  let payload_start = offset + width
+  if payload_length == 0UL {
+    guard buffer.peek_vi64(payload_start) is Some((_, status_width)) else {
+      return FrameScanIncomplete(validation_prefix)
+    }
+    let total = payload_start + status_width
+    FrameScanReady({ header_length: total, total_length: total, })
+  } else {
+    let total = if payload_length > 2147483647UL - payload_start.to_uint64() {
+      2147483647
+    } else {
+      payload_start + payload_length.to_int()
+    }
+    FrameScanReady({ header_length: payload_start, total_length: total, })
+  }
+}
+
+///|
+fn scan_fetch_data_frame(buffer : ByteQueue) -> FrameScanResult {
+  guard buffer.peek_vi64(0) is Some((flags, after_flags)) else {
+    return FrameScanIncomplete(0)
+  }
+  let is_range_end = flags == 0x8cUL || flags == 0x10cUL || flags == 0x20cUL
+  if (flags > 0x7fUL && !is_range_end) ||
+    (is_range_end && ((flags & 0x08UL) == 0UL || (flags & 0x04UL) == 0UL)) {
+    return FrameScanIncomplete(after_flags)
+  }
+  let has_group_delta = (flags & 0x08UL) != 0UL
+  let has_object_delta = (flags & 0x04UL) != 0UL
+  let subgroup_mode = flags & 0x03UL
+  let mut offset = after_flags
+  if has_group_delta {
+    guard buffer.peek_vi64(offset) is Some((_, width)) else {
+      return FrameScanIncomplete(offset)
+    }
+    offset += width
+  }
+  if !is_range_end && (flags & 0x40UL) == 0UL && subgroup_mode == 3UL {
+    guard buffer.peek_vi64(offset) is Some((_, width)) else {
+      return FrameScanIncomplete(offset)
+    }
+    offset += width
+  }
+  if has_object_delta {
+    guard buffer.peek_vi64(offset) is Some((_, width)) else {
+      return FrameScanIncomplete(offset)
+    }
+    offset += width
+  }
+  if !is_range_end && (flags & 0x10UL) != 0UL {
+    if offset >= buffer.length() {
+      return FrameScanIncomplete(offset)
+    }
+    offset += 1
+  }
+  if !is_range_end && (flags & 0x20UL) != 0UL {
+    guard buffer.peek_vi64(offset) is Some((properties_length, width)) else {
+      return FrameScanIncomplete(offset)
+    }
+    let properties_start = offset + width
+    let available = buffer.length().to_uint64() - properties_start.to_uint64()
+    if properties_length > available {
+      return FrameScanIncomplete(properties_start)
+    }
+    offset = properties_start + properties_length.to_int()
+  }
+  if is_range_end {
+    return FrameScanReady({ header_length: offset, total_length: offset, })
+  }
+  guard buffer.peek_vi64(offset) is Some((payload_length, width)) else {
+    return FrameScanIncomplete(offset)
+  }
+  let payload_start = offset + width
+  let total = if payload_length > 2147483647UL - payload_start.to_uint64() {
+    2147483647
+  } else {
+    payload_start + payload_length.to_int()
+  }
+  FrameScanReady({ header_length: payload_start, total_length: total, })
+}

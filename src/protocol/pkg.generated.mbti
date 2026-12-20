@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn control_frame_length(Bytes) -> DecodeResult[Int32]
+
 pub fn decode_control(Bytes) -> DecodeResult[ControlMessage]
 
 pub fn decode_control_with_context(Bytes, ControlStreamContext) -> DecodeResult[ControlMessage]
@@ -93,6 +95,8 @@ pub let location_filter_parameter_kind : UInt64
 pub fn property_varint_values(Bytes, UInt64) -> Array[UInt64]?
 
 pub fn rendezvous_timeout_parameter(UInt64) -> MessageParameter
+
+pub fn setup_frame_length(Bytes) -> DecodeResult[Int32]
 
 // Errors
 
