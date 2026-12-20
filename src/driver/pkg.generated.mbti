@@ -33,7 +33,6 @@ pub fn[T : SessionTransport] SessionDriver::operations(Self[T]) -> SessionOperat
 pub fn[T] SessionDriver::pending_action_count(Self[T]) -> Int32
 pub fn[T : SessionTransport] SessionDriver::pump(Self[T]) -> Unit
 pub fn[T : SessionTransport] SessionDriver::receive(Self[T], @session.SessionEvent) -> Unit
-pub fn[T] SessionDriver::session(Self[T]) -> @session.Session
 pub fn[T] SessionDriver::set_clock(Self[T], () -> UInt64) -> Unit
 pub fn[T] SessionDriver::set_now_ms(Self[T], UInt64) -> Unit
 pub fn[T] SessionDriver::set_update_handler(Self[T], () -> Unit) -> Unit

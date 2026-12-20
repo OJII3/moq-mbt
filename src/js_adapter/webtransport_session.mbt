@@ -232,20 +232,17 @@ pub fn WebTransportSessionDriver::start(
         match result {
           Ok(_) => {
             self.refresh_datagram_capability()
-            match self.driver.session().start() {
-              Ok(actions) =>
-                match self.driver.dispatch(actions) {
-                  Accepted => ()
-                  QueueFull => {
-                    self.receive_event(TransportFailed(QueueOverflow))
-                    self.fail_close()
-                  }
-                  TooLarge | DriverFailed => {
-                    self.receive_event(TransportFailed(Internal))
-                    self.fail_close()
-                  }
-                }
-              Err(_) => self.fail_close()
+            match self.operations().start() {
+              Ok(_) => ()
+              Err(Session(_)) => self.fail_close()
+              Err(Driver(PendingOverflow)) => {
+                self.receive_event(TransportFailed(QueueOverflow))
+                self.fail_close()
+              }
+              Err(Driver(_)) => {
+                self.receive_event(TransportFailed(Internal))
+                self.fail_close()
+              }
             }
             self.flush()
           }
@@ -262,24 +259,6 @@ pub fn WebTransportSessionDriver::start(
 }
 
 ///|
-/// Apply actions returned by a public Session operation. On QueueFull, retain
-/// these actions and retry dispatch after progress; do not repeat the session
-/// operation that produced them. TooLarge requires splitting the batch and
-/// dispatching smaller batches in order; only a single action larger than the
-/// byte limit is unrecoverable.
-pub fn WebTransportSessionDriver::dispatch(
-  self : WebTransportSessionDriver,
-  actions : Array[@session.SessionAction],
-) -> @driver.DriverDispatchResult {
-  let result = self.driver.dispatch(actions)
-  self.flush()
-  if result == DriverFailed {
-    self.fail_close()
-  }
-  result
-}
-
-///|
 /// Count active streams and report the last local stream drop reason.
 pub fn WebTransportSessionDriver::stream_statistics(
   self : WebTransportSessionDriver,
@@ -288,11 +267,13 @@ pub fn WebTransportSessionDriver::stream_statistics(
 }
 
 ///|
-/// Access the driven session to invoke its Sans-I/O operations.
-pub fn WebTransportSessionDriver::session(
+/// Return a driver-owned handle for running session operations. Operations
+/// share the driver clock, drain session notices, and route emitted actions
+/// through the driver's bounded pending queue and pump.
+pub fn WebTransportSessionDriver::operations(
   self : WebTransportSessionDriver,
-) -> @session.Session {
-  self.driver.session()
+) -> @driver.SessionOperations {
+  self.driver.operations()
 }
 
 ///|

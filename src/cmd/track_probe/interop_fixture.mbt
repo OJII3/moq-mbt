@@ -652,8 +652,8 @@ fn InteropFixtureSender::finish_stream_key(
 ) -> Unit raise {
   match self.streams.get(key) {
     Some(stream) => {
-      let (notices, _) = drive_session_result(
-        peer.session.finish_object_stream(StreamId(stream)),
+      let (_, notices, _) = drive_session_result(
+        peer.operations.finish_object_stream(StreamId(stream)),
         peer.driver,
       )
       self.observe_publisher_notices(peer, notices)
@@ -690,13 +690,13 @@ fn InteropFixtureSender::open_stream(
     has_properties: !properties.is_empty(),
   }
   let (notices, opened) = match
-    peer.session.open_object_stream(StreamId(self.sub_stream), header) {
-    Ok(actions) => drive_session_actions(actions, peer.driver)
-    Err(SubscriptionNotAccepted) if self.tolerate_closed => {
+    peer.operations.open_object_stream(StreamId(self.sub_stream), header) {
+    Ok(_) => take_driver_events(peer.driver)
+    Err(Session(SubscriptionNotAccepted)) if self.tolerate_closed => {
       self.stopped = true
       return -1
     }
-    Err(error) => fail("could not open a Subgroup stream: \{error.to_repr()}")
+    Err(error) => fail("could not open a Subgroup stream: \{error.message()}")
   }
   self.observe_publisher_notices(peer, notices)
   if self.stopped {
@@ -747,14 +747,14 @@ fn InteropFixtureSender::send_stream_item(
       self.fixture.payload(object_id)
     },
   }
-  let result = peer.session.send_object(StreamId(stream), frame)
-  match result {
-    Ok(actions) => {
-      let (notices, _) = drive_session_actions(actions, peer.driver)
+  match peer.operations.send_object(StreamId(stream), frame) {
+    Ok(_) => {
+      let (notices, _) = take_driver_events(peer.driver)
       self.observe_publisher_notices(peer, notices)
     }
-    Err(SubscriptionNotAccepted) if self.tolerate_closed => self.stopped = true
-    Err(error) => fail("could not send an Object: \{error.to_repr()}")
+    Err(Session(SubscriptionNotAccepted)) if self.tolerate_closed =>
+      self.stopped = true
+    Err(error) => fail("could not send an Object: \{error.message()}")
   }
   if self.stopped {
     return
@@ -802,17 +802,15 @@ fn InteropFixtureSender::send_datagram_item(
       self.fixture.payload(object_id)
     },
   }
-  let result = peer.session.send_object_datagram(
-    StreamId(self.sub_stream),
-    datagram,
-  )
-  match result {
-    Ok((_, actions)) => {
-      let (notices, _) = drive_session_actions(actions, peer.driver)
+  match
+    peer.operations.send_object_datagram(StreamId(self.sub_stream), datagram) {
+    Ok(_) => {
+      let (notices, _) = take_driver_events(peer.driver)
       self.observe_publisher_notices(peer, notices)
     }
-    Err(SubscriptionNotAccepted) if self.tolerate_closed => self.stopped = true
-    Err(error) => fail("could not send an Object Datagram: \{error.to_repr()}")
+    Err(Session(SubscriptionNotAccepted)) if self.tolerate_closed =>
+      self.stopped = true
+    Err(error) => fail("could not send an Object Datagram: \{error.message()}")
   }
 }
 
@@ -821,22 +819,24 @@ fn InteropFixtureSender::send_fragmented(
   self : InteropFixtureSender,
   peer : LifecyclePeer,
 ) -> Unit raise {
-  let (writer, actions) = match
-    peer.session.open_object_group(
+  let (writer, open_notices, opened) = match
+    peer.operations.open_object_group(
       StreamId(self.sub_stream),
       self.fixture.first_group,
       end_of_group=false,
       has_properties=false,
     ) {
-    Ok(value) => value
-    Err(SubscriptionNotAccepted) if self.tolerate_closed => {
+    Ok(writer) => {
+      let (notices, opened) = take_driver_events(peer.driver)
+      (writer, notices, opened)
+    }
+    Err(Session(SubscriptionNotAccepted)) if self.tolerate_closed => {
       self.stopped = true
       return
     }
     Err(error) =>
-      fail("could not open the fragmented Object stream: \{error.to_repr()}")
+      fail("could not open the fragmented Object stream: \{error.message()}")
   }
-  let (open_notices, opened) = drive_session_actions(actions, peer.driver)
   self.observe_publisher_notices(peer, open_notices)
   if self.stopped {
     return
@@ -852,13 +852,15 @@ fn InteropFixtureSender::send_fragmented(
   self.open_stream_ids[stream] = false
   self.opened_streams += 1
   let payload = self.fixture.payload(self.fixture.first_object)
-  let (object, begin_actions) = match
+  let (object, begin_notices, _) = match
     writer.begin_object(payload.length().to_uint64(), properties=b"") {
-    Ok(value) => value
+    Ok(object) => {
+      let (notices, opened) = take_driver_events(peer.driver)
+      (object, notices, opened)
+    }
     Err(error) =>
-      fail("could not begin the fragmented Object: \{error.to_repr()}")
+      fail("could not begin the fragmented Object: \{error.message()}")
   }
-  let (begin_notices, _) = drive_session_actions(begin_actions, peer.driver)
   self.observe_publisher_notices(peer, begin_notices)
   let chunk = 24
   let mut offset = 0
@@ -870,23 +872,23 @@ fn InteropFixtureSender::send_fragmented(
     }
     let (write_notices, _) = match
       object.write(payload[offset:end].to_owned()) {
-      Ok(actions) => drive_session_actions(actions, peer.driver)
+      Ok(_) => take_driver_events(peer.driver)
       Err(error) =>
-        fail("could not write the fragmented Object: \{error.to_repr()}")
+        fail("could not write the fragmented Object: \{error.message()}")
     }
     self.observe_publisher_notices(peer, write_notices)
     offset = end
   }
   let (finish_notices, _) = match object.finish() {
-    Ok(actions) => drive_session_actions(actions, peer.driver)
+    Ok(_) => take_driver_events(peer.driver)
     Err(error) =>
-      fail("could not finish the fragmented Object: \{error.to_repr()}")
+      fail("could not finish the fragmented Object: \{error.message()}")
   }
   self.observe_publisher_notices(peer, finish_notices)
   let (stream_notices, _) = match writer.finish() {
-    Ok(actions) => drive_session_actions(actions, peer.driver)
+    Ok(_) => take_driver_events(peer.driver)
     Err(error) =>
-      fail("could not finish the fragmented Object stream: \{error.to_repr()}")
+      fail("could not finish the fragmented Object stream: \{error.message()}")
   }
   self.observe_publisher_notices(peer, stream_notices)
   self.fragmented_sent = true
@@ -916,14 +918,14 @@ fn InteropFixtureSender::observe_publisher_notices(
             "upstream SUBSCRIBE used an unexpected track \{subscribed_track.to_display_string()}",
           )
         }
-        let (more, _) = match peer.session.accept_subscription(request) {
-          Ok(actions) => drive_session_actions(actions, peer.driver)
-          Err(SubscriptionNotAccepted) if self.tolerate_closed => {
+        let (more, _) = match peer.operations.accept_subscription(request) {
+          Ok(_) => take_driver_events(peer.driver)
+          Err(Session(SubscriptionNotAccepted)) if self.tolerate_closed => {
             self.stopped = true
             ([], [])
           }
           Err(error) =>
-            fail("could not accept the upstream SUBSCRIBE: \{error.to_repr()}")
+            fail("could not accept the upstream SUBSCRIBE: \{error.message()}")
         }
         if !self.stopped {
           self.start(request.stream().to_int64())
@@ -937,10 +939,10 @@ fn InteropFixtureSender::observe_publisher_notices(
           properties: b"",
         }
         let (more, _) = match
-          peer.session.accept_subscription_update(update, response) {
-          Ok(actions) => drive_session_actions(actions, peer.driver)
+          peer.operations.accept_subscription_update(update, response) {
+          Ok(_) => take_driver_events(peer.driver)
           Err(error) =>
-            fail("could not accept the subscription update: \{error.to_repr()}")
+            fail("could not accept the subscription update: \{error.message()}")
         }
         self.observe_publisher_notices(peer, more)
       }
@@ -1035,16 +1037,16 @@ fn InteropFixtureSender::step(
     self.finished_streams == self.opened_streams &&
     (self.fixture.mode != 3 || @env.now() >= self.done_ready_at) &&
     @env.now() >= self.done_ready_at {
-    match peer.session.publish_done(StreamId(self.sub_stream), 2UL, b"") {
-      Ok(actions) => {
-        let (notices, _) = drive_session_actions(actions, peer.driver)
+    match peer.operations.publish_done(StreamId(self.sub_stream), 2UL, b"") {
+      Ok(_) => {
+        let (notices, _) = take_driver_events(peer.driver)
         self.observe_publisher_notices(peer, notices)
         self.done_sent = true
       }
-      Err(SubscriptionNotAccepted) if self.tolerate_closed =>
+      Err(Session(SubscriptionNotAccepted)) if self.tolerate_closed =>
         self.stopped = true
-      Err(RequestUpdatePending) => ()
-      Err(error) => fail("could not send PUBLISH_DONE: \{error.to_repr()}")
+      Err(Session(RequestUpdatePending)) => ()
+      Err(error) => fail("could not send PUBLISH_DONE: \{error.message()}")
     }
   }
 }

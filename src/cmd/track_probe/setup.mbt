@@ -41,30 +41,26 @@ fn take_driver_events(
 }
 
 ///|
-fn drive_session_actions(
-  initial : Array[@session.SessionAction],
+fn[A] drive_session_result_with_context(
+  result : Result[A, @driver.SessionOperationError],
   driver : @transport.QuicSessionDriver,
-) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise {
-  match driver.dispatch(initial) {
-    Accepted => ()
-    result => fail("driver rejected actions: \{result.to_repr()}")
+  context : String,
+) -> (A, Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise {
+  match result {
+    Ok(value) => {
+      let (notices, opened) = take_driver_events(driver)
+      (value, notices, opened)
+    }
+    Err(error) => fail("\{context}: \{error.message()}")
   }
-  match driver.failure() {
-    Some(error) => fail("session error: \{error.to_repr()}")
-    None => ()
-  }
-  take_driver_events(driver)
 }
 
 ///|
-fn drive_session_result(
-  result : Result[Array[@session.SessionAction], @session.SessionError],
+fn[A] drive_session_result(
+  result : Result[A, @driver.SessionOperationError],
   driver : @transport.QuicSessionDriver,
-) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise {
-  match result {
-    Ok(actions) => drive_session_actions(actions, driver)
-    Err(error) => fail("session error: \{error.to_repr()}")
-  }
+) -> (A, Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise {
+  drive_session_result_with_context(result, driver, "session operation failed")
 }
 
 ///|
@@ -89,6 +85,7 @@ fn setup_client(
   }).unwrap()
   let client = @transport.Client::connect(host, port, insecure~)
   let driver = @transport.QuicSessionDriver::new(client, session)
+  let operations = driver.operations()
   let capability = client.datagram_send_capability()
   driver.receive(
     DatagramSendCapabilityChanged(
@@ -104,8 +101,8 @@ fn setup_client(
     let event = client.next_event(100)
     match event {
       Connected => {
-        let (notices, opened) = drive_session_actions(
-          session.start().unwrap(),
+        let (_, notices, opened) = drive_session_result(
+          operations.start(),
           driver,
         )
         ignore(notices)

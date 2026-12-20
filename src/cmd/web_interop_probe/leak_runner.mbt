@@ -105,19 +105,6 @@ async fn close_leak_client(client : @js_adapter.BrowserClient) -> String? {
 }
 
 ///|
-fn dispatch_leak_driver(
-  driver : @js_adapter.WebTransportSessionDriver,
-  actions : Array[@session.SessionAction],
-) -> String? {
-  match driver.dispatch(actions) {
-    Accepted => None
-    QueueFull => Some("action queue full")
-    TooLarge => Some("action batch too large")
-    DriverFailed => Some("session driver failed")
-  }
-}
-
-///|
 async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
   let uri = ffi_config_string(config, "uri", "")
   let setup = @protocol.Setup::{ options: [], }
@@ -170,12 +157,9 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
           Some(_) => return ffi_leak_error("expected the control stream first")
           None => return ffi_leak_error("session ended opening control stream")
         }
-        match client.session().subscribe_track(track) {
-          Ok((id, actions)) => {
+        match client.operations().subscribe_track(track) {
+          Ok(id) => {
             request_id = id
-            if !dispatch_actions(client, actions) {
-              return ffi_leak_error("failed to dispatch SUBSCRIBE")
-            }
             match client.next_opened_stream().wait() {
               Some((Request(opened_id), _)) if opened_id == id => ()
               Some(_) =>
@@ -183,7 +167,10 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
               None => return ffi_leak_error("session ended opening SUBSCRIBE")
             }
           }
-          Err(error) => return ffi_leak_error("\{error.to_repr()}")
+          Err(error) =>
+            return ffi_leak_error(
+              "SUBSCRIBE failed: \{operation_error_message(error)}",
+            )
         }
       }
       Some(LocalSubscribeEstablished(id, track_alias_value)) if id == request_id => {
@@ -365,19 +352,18 @@ async fn run_leak_driver_subscribe(config : @js.Any) -> @js.Any {
           Some((Control, _)) => ()
           _ => return ffi_leak_error("expected control stream")
         }
-        match driver.session().subscribe_track(track) {
-          Ok((id, actions)) => {
+        match driver.operations().subscribe_track(track) {
+          Ok(id) => {
             request_id = id
-            match dispatch_leak_driver(driver, actions) {
-              Some(error) => return ffi_leak_error(error)
-              None => ()
-            }
             match driver.next_opened_stream().wait() {
               Some((Request(opened_id), _)) if opened_id == id => ()
               _ => return ffi_leak_error("expected SUBSCRIBE request stream")
             }
           }
-          Err(error) => return ffi_leak_error("\{error.to_repr()}")
+          Err(error) =>
+            return ffi_leak_error(
+              "SUBSCRIBE failed: \{operation_error_message(error)}",
+            )
         }
       }
       Some(LocalSubscribeEstablished(id, track_alias_value)) if id == request_id => {
@@ -477,19 +463,19 @@ async fn run_leak_publish(config : @js.Any) -> @js.Any {
           Some((Control, _)) => ()
           _ => return ffi_leak_error("expected control stream")
         }
-        match client.session().publish_track(track, 1UL) {
-          Ok((id, actions)) => {
+        match client.operations().publish_track(track, 1UL) {
+          Ok(id) => {
             publish_id = id
-            if !dispatch_actions(client, actions) {
-              return ffi_leak_error("failed to dispatch PUBLISH")
-            }
             match client.next_opened_stream().wait() {
               Some((Request(request_id), stream)) if request_id == id =>
                 publish_stream = Some(stream)
               _ => return ffi_leak_error("expected PUBLISH request stream")
             }
           }
-          Err(error) => return ffi_leak_error("\{error.to_repr()}")
+          Err(error) =>
+            return ffi_leak_error(
+              "PUBLISH failed: \{operation_error_message(error)}",
+            )
         }
       }
       Some(LocalPublishAccepted(id, _, _)) if id == publish_id => {
@@ -502,12 +488,12 @@ async fn run_leak_publish(config : @js.Any) -> @js.Any {
           parameters: [],
           properties: [],
         }
-        match client.session().accept_subscription_update(update, response) {
-          Ok(actions) =>
-            if !dispatch_actions(client, actions) {
-              return ffi_leak_error("failed to dispatch update response")
-            }
-          Err(error) => return ffi_leak_error("\{error.to_repr()}")
+        match client.operations().accept_subscription_update(update, response) {
+          Ok(_) => ()
+          Err(error) =>
+            return ffi_leak_error(
+              "subscription update failed: \{operation_error_message(error)}",
+            )
         }
         if @protocol.forward_requested(parameters) {
           forward_enabled = true
@@ -529,12 +515,12 @@ async fn run_leak_publish(config : @js.Any) -> @js.Any {
           return ffi_leak_error("publish_group failed")
         }
       }
-      match client.session().publish_done(stream, 0UL, b"") {
-        Ok(actions) =>
-          if !dispatch_actions(client, actions) {
-            return ffi_leak_error("failed to dispatch PUBLISH_DONE")
-          }
-        Err(error) => return ffi_leak_error("\{error.to_repr()}")
+      match client.operations().publish_done(stream, 0UL, b"") {
+        Ok(_) => ()
+        Err(error) =>
+          return ffi_leak_error(
+            "PUBLISH_DONE failed: \{operation_error_message(error)}",
+          )
       }
       let mut done_sent = false
       while !done_sent {

@@ -89,14 +89,19 @@ SETUP options; the WebTransport URL supplies those values. Pass
 and `config=@session.SessionConfig::default()` (or a modified
 `SessionConfig`) to override session buffer limits and the closed
 request-stream route tombstone bound.
-Call `start()` after connection creation, then use `dispatch(actions)` for
-operations on `driver.session()` and `next_notice()` to receive session
-notices. `SessionDriver` automatically drains notices from the underlying
-`Session` at its `dispatch`, `receive`, `pump`, `tick`, `take_notices`,
-and failure boundaries, including notices emitted by a direct session
-operation before the caller dispatches its returned actions. Callers using a
-raw Sans-I/O `Session` without the driver must call
-`session.take_notices()` themselves instead. The adapter implements
+Call `start()` after connection creation, then use `operations()` for MoQ
+operations and `next_notice()` to receive session notices. `operations()`
+returns a driver-owned `@driver.SessionOperations` handle: each operation
+drains notices from the underlying `Session` into the driver's notice queue,
+advances the shared clock, and routes emitted actions through the driver's
+bounded pending queue and pump instead of returning actions to the caller.
+Operation failures are reported as `@driver.SessionOperationError`, separating
+session rejections (`Session`) from terminal driver failures (`Driver`).
+`open_object_group` and `begin_object` return driver-owned
+`SessionObjectGroupWriter` and `SessionObjectWriter` handles with the same
+automatic action routing. Callers using a raw Sans-I/O `Session` without the
+driver must call `session.take_notices()` themselves and dispatch returned
+actions. The adapter implements
 `SessionTransport` from the shared `driver` package; action queueing,
 per-stream ordering, and retry live there, with
 in-flight limits (8 opens / 128 sends / 32 datagrams) passed as
@@ -134,17 +139,15 @@ references; `WebTransportTransport` converts them to and from
 ## Browser client facade
 
 `BrowserClient::connect(url, setup)` creates a connection and a Draft 22 session
-driver. Call `start()`, use `session()` to make MoQ requests, pass each
-operation's returned actions to `dispatch()`, and await `next_notice()` for
-results. `dispatch()` returns `Accepted`, `QueueFull`, `TooLarge`, or
-`DriverFailed`; retain and retry the same actions after `QueueFull` (notices
-from the session operation are delivered independently and are never
-duplicated by action retries). `TooLarge`
-means the batch exceeds a configured per-dispatch limit: split the batch and
-dispatch the smaller batches in order. Only an individual action larger than
-the byte limit is unrecoverable: abort its Subgroup and use
-`ObjectWriter::write` with smaller chunks on a new Subgroup. Choose chunk sizes
-within the driver's byte limit before calling the session API.
+driver. Call `start()`, use `operations()` to make MoQ requests, and await
+`next_notice()` or `next_opened_stream()` for results. Operations drain notices,
+advance the shared clock, and route actions through the driver's bounded pending
+queue and pump; failures return `@driver.SessionOperationError` (`Session` for
+session rejection, `Driver` for terminal driver failure). Object writers use the
+same routing, and an action larger than the byte limit is unrecoverable: abort
+its Subgroup and use `SessionObjectWriter::write` with smaller chunks on a new
+Subgroup. Choose chunk sizes within the driver's byte limit before calling the
+writer API.
 Call `close(code, reason)` when the application is done; `closed()`
 reports whether the local peer, remote peer, or transport failure ended the
 connection. To restore subscriptions after reconnecting, pass the previous

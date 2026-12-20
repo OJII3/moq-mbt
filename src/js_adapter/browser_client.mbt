@@ -75,19 +75,13 @@ pub fn BrowserClient::start(
 }
 
 ///|
-/// Access the session to issue publish, subscribe, and other MoQ operations.
-/// Dispatch the returned actions with `dispatch`.
-pub fn BrowserClient::session(self : BrowserClient) -> @session.Session {
-  self.driver.session()
-}
-
-///|
-/// Apply actions returned by a session operation.
-pub fn BrowserClient::dispatch(
+/// Return a driver-owned handle for issuing publish, subscribe, and other MoQ
+/// operations. Operations share the driver clock, drain session notices, and
+/// route emitted actions through the driver's bounded pending queue and pump.
+pub fn BrowserClient::operations(
   self : BrowserClient,
-  actions : Array[@session.SessionAction],
-) -> @driver.DriverDispatchResult {
-  self.driver.dispatch(actions)
+) -> @driver.SessionOperations {
+  self.driver.operations()
 }
 
 ///|

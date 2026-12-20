@@ -25,13 +25,12 @@ fn interop_start_subscription(
   parameters : Array[@protocol.MessageParameter],
 ) -> (LifecyclePeer, UInt64, InteropObserver) raise {
   let peer = context.connect(role)
-  let (request_id, actions) = match
-    peer.session.subscribe_track(track, parameters~) {
-    Ok(value) => value
-    Err(error) => fail("could not subscribe: \{error.to_repr()}")
-  }
+  let (request_id, _, _) = drive_session_result_with_context(
+    peer.operations.subscribe_track(track, parameters~),
+    peer.driver,
+    "could not subscribe",
+  )
   let request_id = request_id.to_uint64()
-  ignore(drive_session_actions(actions, peer.driver))
   let expect_none = !@protocol.forward_requested(parameters)
   (peer, request_id, InteropObserver::new(fixture, request_id, expect_none))
 }
@@ -46,12 +45,12 @@ fn interop_start_direct_publish(
   tolerate_closed : Bool,
 ) -> (LifecyclePeer, InteropFixtureSender) raise {
   let peer = context.connect("publisher")
-  let (request_id, actions) = match peer.session.publish_track(track, 1UL) {
-    Ok(value) => value
-    Err(error) => fail("could not publish the track: \{error.to_repr()}")
-  }
+  let (request_id, notices, opened) = drive_session_result_with_context(
+    peer.operations.publish_track(track, 1UL),
+    peer.driver,
+    "could not publish the track",
+  )
   let request_id = request_id.to_uint64()
-  let (notices, opened) = drive_session_actions(actions, peer.driver)
   let stream = lifecycle_request_stream(opened, request_id)
   let sender = InteropFixtureSender::new(
     fixture, track, 1UL, request_id, stream, require_forward_update, forward_zero,
@@ -194,13 +193,12 @@ fn interop_publish_track_only(context : InteropContext) -> Unit raise {
   }
   let publisher = context.connect("publisher")
   defer publisher.client.close()
-  let (request_id, actions) = match
-    publisher.session.publish_track(track, 1UL) {
-    Ok(value) => value
-    Err(error) => fail("could not publish the track: \{error.to_repr()}")
-  }
+  let (request_id, notices, opened) = drive_session_result_with_context(
+    publisher.operations.publish_track(track, 1UL),
+    publisher.driver,
+    "could not publish the track",
+  )
   let request_id = request_id.to_uint64()
-  let (notices, opened) = drive_session_actions(actions, publisher.driver)
   let stream = lifecycle_request_stream(opened, request_id)
   let mut pending = notices
   let mut accepted = false
@@ -224,14 +222,11 @@ fn interop_publish_track_only(context : InteropContext) -> Unit raise {
               parameters: [],
               properties: b"",
             }
-            let (more, _) = match
-              publisher.session.accept_subscription_update(update, response) {
-              Ok(actions) => drive_session_actions(actions, publisher.driver)
-              Err(error) =>
-                fail(
-                  "could not accept the subscription update: \{error.to_repr()}",
-                )
-            }
+            let (_, more, _) = drive_session_result_with_context(
+              publisher.operations.accept_subscription_update(update, response),
+              publisher.driver,
+              "could not accept the subscription update",
+            )
             batch = batch + more
           }
           PublishDone(id, done) if id.to_uint64() == request_id => {
@@ -253,14 +248,14 @@ fn interop_publish_track_only(context : InteropContext) -> Unit raise {
       }
     }
     if accepted && !done_sent && !done_seen {
-      match publisher.session.publish_done(StreamId(stream), 2UL, b"") {
-        Ok(actions) => {
-          let (more, _) = drive_session_actions(actions, publisher.driver)
+      match publisher.operations.publish_done(StreamId(stream), 2UL, b"") {
+        Ok(_) => {
+          let (more, _) = take_driver_events(publisher.driver)
           pending = pending + more
           done_sent = true
         }
-        Err(RequestUpdatePending) => ()
-        Err(error) => fail("could not send PUBLISH_DONE: \{error.to_repr()}")
+        Err(Session(RequestUpdatePending)) => ()
+        Err(error) => fail("could not send PUBLISH_DONE: \{error.message()}")
       }
     }
   }
@@ -303,7 +298,7 @@ fn interop_subscribe_cancel_live(context : InteropContext) -> Unit raise {
       observer.canceled = true
       ignore(
         drive_session_result(
-          subscriber.session.cancel_request(RequestId(subscription)),
+          subscriber.operations.cancel_request(RequestId(subscription)),
           subscriber.driver,
         ),
       )
@@ -344,26 +339,23 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
   }
   let publisher = context.connect("publisher")
   defer publisher.client.close()
-  let (publication, actions) = match
-    publisher.session.publish_namespace(track_namespace, []) {
-    Ok(value) => value
-    Err(error) => fail("could not publish the namespace: \{error.to_repr()}")
-  }
+  let (publication, notices, opened) = drive_session_result_with_context(
+    publisher.operations.publish_namespace(track_namespace, []),
+    publisher.driver,
+    "could not publish the namespace",
+  )
   let publication = publication.to_uint64()
-  let (notices, opened) = drive_session_actions(actions, publisher.driver)
   ignore(lifecycle_request_stream(opened, publication))
   interop_wait_namespace_accepted(publisher, publication, notices, 5000UL)
 
   let observer = context.connect("observer")
   defer observer.client.close()
-  let (namespace_subscription, actions) = match
-    observer.session.subscribe_namespace(track_namespace) {
-    Ok(value) => value
-    Err(error) =>
-      fail("could not subscribe to the namespace: \{error.to_repr()}")
-  }
+  let (namespace_subscription, initial_observer, _) = drive_session_result_with_context(
+    observer.operations.subscribe_namespace(track_namespace),
+    observer.driver,
+    "could not subscribe to the namespace",
+  )
   let namespace_subscription = namespace_subscription.to_uint64()
-  let (initial_observer, _) = drive_session_actions(actions, observer.driver)
   let mut pending_observer = initial_observer
   let mut pending_publisher : Array[@session.SessionNotice] = []
   let mut observer_established = false
@@ -451,13 +443,11 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
           guard subscribed_track == track else {
             fail("upstream SUBSCRIBE requested an unexpected track")
           }
-          let (more, _) = match publisher.session.accept_subscription(request) {
-            Ok(actions) => drive_session_actions(actions, publisher.driver)
-            Err(error) =>
-              fail(
-                "could not accept the upstream SUBSCRIBE: \{error.to_repr()}",
-              )
-          }
+          let (_, more, _) = drive_session_result_with_context(
+            publisher.operations.accept_subscription(request),
+            publisher.driver,
+            "could not accept the upstream SUBSCRIBE",
+          )
           publisher_sub_stream = Some(request.stream().to_int64())
           pending_publisher = pending_publisher + more
         }
@@ -467,14 +457,11 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
             parameters: [],
             properties: b"",
           }
-          let (more, _) = match
-            publisher.session.accept_subscription_update(update, response) {
-            Ok(actions) => drive_session_actions(actions, publisher.driver)
-            Err(error) =>
-              fail(
-                "could not accept the subscription update: \{error.to_repr()}",
-              )
-          }
+          let (_, more, _) = drive_session_result_with_context(
+            publisher.operations.accept_subscription_update(update, response),
+            publisher.driver,
+            "could not accept the subscription update",
+          )
           pending_publisher = pending_publisher + more
         }
         ObjectStreamSendFinished(stream) if publisher_object_stream >= 0 &&
@@ -504,26 +491,23 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
     pending_publisher = []
 
     if observer_established && observer_discovered && track_id == 0UL {
-      let (request_id, actions) = match
-        publisher.session.publish_track(track, 1UL) {
-        Ok(value) => value
-        Err(error) => fail("could not publish the track: \{error.to_repr()}")
-      }
+      let (request_id, more, opened) = drive_session_result_with_context(
+        publisher.operations.publish_track(track, 1UL),
+        publisher.driver,
+        "could not publish the track",
+      )
       track_id = request_id.to_uint64()
-      let (more, opened) = drive_session_actions(actions, publisher.driver)
       track_stream = lifecycle_request_stream(opened, track_id)
       pending_publisher = pending_publisher + more
-      let (subscription, actions) = match
-        observer.session.subscribe_track(
+      let (subscription, more_observer, _) = drive_session_result_with_context(
+        observer.operations.subscribe_track(
           track,
           parameters=interop_subscription_parameters(None, false),
-        ) {
-        Ok(value) => value
-        Err(error) =>
-          fail("could not subscribe to the track: \{error.to_repr()}")
-      }
+        ),
+        observer.driver,
+        "could not subscribe to the track",
+      )
       track_subscription = subscription.to_uint64()
-      let (more_observer, _) = drive_session_actions(actions, observer.driver)
       pending_observer = pending_observer + more_observer
     }
     if track_accepted &&
@@ -542,15 +526,14 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
         first_object: true,
         has_properties: false,
       }
-      let (more, opened) = match
-        publisher.session.open_object_stream(
+      let (_, more, opened) = drive_session_result_with_context(
+        publisher.operations.open_object_stream(
           StreamId(publisher_send_stream),
           header,
-        ) {
-        Ok(actions) => drive_session_actions(actions, publisher.driver)
-        Err(error) =>
-          fail("could not open the track Object: \{error.to_repr()}")
-      }
+        ),
+        publisher.driver,
+        "could not open the track Object",
+      )
       pending_publisher = pending_publisher + more
       for (purpose, stream) in opened {
         match purpose {
@@ -567,37 +550,38 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
         properties: b"",
         payload: b"t",
       }
-      let (more_send, _) = match
-        publisher.session.send_object(StreamId(publisher_object_stream), frame) {
-        Ok(actions) => drive_session_actions(actions, publisher.driver)
-        Err(error) =>
-          fail("could not send the track Object: \{error.to_repr()}")
-      }
-      pending_publisher = pending_publisher + more_send
-      let (more_finish, _) = match
-        publisher.session.finish_object_stream(
+      let (_, more_send, _) = drive_session_result_with_context(
+        publisher.operations.send_object(
           StreamId(publisher_object_stream),
-        ) {
-        Ok(actions) => drive_session_actions(actions, publisher.driver)
-        Err(error) =>
-          fail("could not finish the track Object stream: \{error.to_repr()}")
-      }
+          frame,
+        ),
+        publisher.driver,
+        "could not send the track Object",
+      )
+      pending_publisher = pending_publisher + more_send
+      let (_, more_finish, _) = drive_session_result_with_context(
+        publisher.operations.finish_object_stream(
+          StreamId(publisher_object_stream),
+        ),
+        publisher.driver,
+        "could not finish the track Object stream",
+      )
       pending_publisher = pending_publisher + more_finish
     }
     if publisher_stream_finished && !publisher_done_sent {
       match
-        publisher.session.publish_done(
+        publisher.operations.publish_done(
           StreamId(publisher_send_stream),
           2UL,
           b"",
         ) {
-        Ok(actions) => {
+        Ok(_) => {
           publisher_done_sent = true
-          let (more, _) = drive_session_actions(actions, publisher.driver)
+          let (more, _) = take_driver_events(publisher.driver)
           pending_publisher = pending_publisher + more
         }
-        Err(RequestUpdatePending) => ()
-        Err(error) => fail("could not send PUBLISH_DONE: \{error.to_repr()}")
+        Err(Session(RequestUpdatePending)) => ()
+        Err(error) => fail("could not send PUBLISH_DONE: \{error.message()}")
       }
     }
     if publisher_done_ok &&
@@ -605,12 +589,11 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
       observer_done &&
       !publisher_canceled {
       publisher_canceled = true
-      let (more, _) = match
-        publisher.session.cancel_request(RequestId(publication)) {
-        Ok(actions) => drive_session_actions(actions, publisher.driver)
-        Err(error) =>
-          fail("could not withdraw the namespace: \{error.to_repr()}")
-      }
+      let (_, more, _) = drive_session_result_with_context(
+        publisher.operations.cancel_request(RequestId(publication)),
+        publisher.driver,
+        "could not withdraw the namespace",
+      )
       pending_publisher = pending_publisher + more
     }
     if observer_removed && withdrawn && publisher_canceled {
@@ -645,22 +628,21 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
   }
   let publisher = context.connect("publisher")
   defer publisher.client.close()
-  let (publication, actions) = match
-    publisher.session.publish_namespace(namespace_value, []) {
-    Ok(value) => value
-    Err(error) => fail("could not publish the namespace: \{error.to_repr()}")
-  }
+  let (publication, notices, opened) = drive_session_result_with_context(
+    publisher.operations.publish_namespace(namespace_value, []),
+    publisher.driver,
+    "could not publish the namespace",
+  )
   let publication = publication.to_uint64()
-  let (notices, opened) = drive_session_actions(actions, publisher.driver)
   ignore(lifecycle_request_stream(opened, publication))
   interop_wait_namespace_accepted(publisher, publication, notices, 5000UL)
 
-  let (track_id, actions) = match publisher.session.publish_track(track, 1UL) {
-    Ok(value) => value
-    Err(error) => fail("could not publish the track: \{error.to_repr()}")
-  }
+  let (track_id, track_notices, opened) = drive_session_result_with_context(
+    publisher.operations.publish_track(track, 1UL),
+    publisher.driver,
+    "could not publish the track",
+  )
   let track_id = track_id.to_uint64()
-  let (track_notices, opened) = drive_session_actions(actions, publisher.driver)
   ignore(lifecycle_request_stream(opened, track_id))
   let mut pending_publisher = track_notices
   let mut track_accepted = false
@@ -684,14 +666,12 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
 
   let subscriber = context.connect("subscriber")
   defer subscriber.client.close()
-  let (namespace_subscription, actions) = match
-    subscriber.session.subscribe_namespace(namespace_value) {
-    Ok(value) => value
-    Err(error) =>
-      fail("could not subscribe to the namespace: \{error.to_repr()}")
-  }
+  let (namespace_subscription, initial_observer, _) = drive_session_result_with_context(
+    subscriber.operations.subscribe_namespace(namespace_value),
+    subscriber.driver,
+    "could not subscribe to the namespace",
+  )
   let namespace_subscription = namespace_subscription.to_uint64()
-  let (initial_observer, _) = drive_session_actions(actions, subscriber.driver)
   let mut pending_observer = initial_observer
   let mut pending_publisher_notices = pending_publisher
   let mut ns_established = false
@@ -723,11 +703,11 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
               "received PUBLISH for unexpected track \{offered_track.to_display_string()}",
             )
           }
-          let (more, _) = match subscriber.session.accept_publication(request) {
-            Ok(actions) => drive_session_actions(actions, subscriber.driver)
-            Err(error) =>
-              fail("could not accept the offered PUBLISH: \{error.to_repr()}")
-          }
+          let (_, more, _) = drive_session_result_with_context(
+            subscriber.operations.accept_publication(request),
+            subscriber.driver,
+            "could not accept the offered PUBLISH",
+          )
           pending_observer = pending_observer + more
           offered = true
         }
@@ -744,12 +724,11 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
           guard prefix == namespace_value else {
             fail("SUBSCRIBE_TRACKS used an unexpected namespace prefix")
           }
-          let (more, _) = match
-            publisher.session.accept_subscribe_tracks(request) {
-            Ok(actions) => drive_session_actions(actions, publisher.driver)
-            Err(error) =>
-              fail("could not accept SUBSCRIBE_TRACKS: \{error.to_repr()}")
-          }
+          let (_, more, _) = drive_session_result_with_context(
+            publisher.operations.accept_subscribe_tracks(request),
+            publisher.driver,
+            "could not accept SUBSCRIBE_TRACKS",
+          )
           pending_publisher_notices = pending_publisher_notices + more
         }
         PeerSubscriptionUpdateRequested(update, _, _) => {
@@ -757,14 +736,11 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
             parameters: [],
             properties: b"",
           }
-          let (more, _) = match
-            publisher.session.accept_subscription_update(update, response) {
-            Ok(actions) => drive_session_actions(actions, publisher.driver)
-            Err(error) =>
-              fail(
-                "could not accept the subscription update: \{error.to_repr()}",
-              )
-          }
+          let (_, more, _) = drive_session_result_with_context(
+            publisher.operations.accept_subscription_update(update, response),
+            publisher.driver,
+            "could not accept the subscription update",
+          )
           pending_publisher_notices = pending_publisher_notices + more
         }
         LocalPublishRejected(_, error) =>
@@ -777,14 +753,12 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
     }
     pending_publisher_notices = []
     if ns_established && ns_discovered && tracks_request_id is None {
-      let (request_id, actions) = match
-        subscriber.session.subscribe_tracks(namespace_value) {
-        Ok(value) => value
-        Err(error) =>
-          fail("could not send SUBSCRIBE_TRACKS: \{error.to_repr()}")
-      }
+      let (request_id, more, _) = drive_session_result_with_context(
+        subscriber.operations.subscribe_tracks(namespace_value),
+        subscriber.driver,
+        "could not send SUBSCRIBE_TRACKS",
+      )
       tracks_request_id = Some(request_id.to_uint64())
-      let (more, _) = drive_session_actions(actions, subscriber.driver)
       pending_observer = pending_observer + more
     }
     pending_observer = pending_observer + lifecycle_poll(subscriber, 2)

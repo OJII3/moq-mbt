@@ -182,12 +182,14 @@ fn run_subscriber(
   }
   let (client, driver) = setup_client(host, port, path, insecure)
   defer client.close()
-  let session = driver.session()
-  let (request_id, actions) = session
-    .subscribe_track(track, parameters=[{ kind: 4UL, value: VarInt(10000UL), }])
-    .unwrap()
+  let operations = driver.operations()
+  let (request_id, notices, opened) = drive_session_result(
+    operations.subscribe_track(track, parameters=[
+      { kind: 4UL, value: VarInt(10000UL), },
+    ]),
+    driver,
+  )
   let request_id = request_id.to_uint64()
-  let (notices, opened) = drive_session_actions(actions, driver)
   eprintln("SUBSCRIBE request sent")
   let state = SubscriberProbeState::{
     request_id,

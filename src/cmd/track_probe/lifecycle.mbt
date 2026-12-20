@@ -1,7 +1,7 @@
 ///|
 priv struct LifecyclePeer {
   client : @transport.Client
-  session : @session.Session
+  operations : @driver.SessionOperations
   driver : @transport.QuicSessionDriver
   closed_streams : Map[Int64, Bool]
 }
@@ -130,8 +130,8 @@ fn LifecycleState::observe_publisher(
           parameters: [],
           properties: [],
         }
-        let (update_notices, _) = drive_session_result(
-          peer.session.accept_subscription_update(update, response),
+        let (_, update_notices, _) = drive_session_result(
+          peer.operations.accept_subscription_update(update, response),
           peer.driver,
         )
         for update_notice in update_notices {
@@ -193,7 +193,7 @@ fn wait_lifecycle_publishes(
           }
           ignore(
             drive_session_result(
-              publisher.session.accept_subscription_update(update, response),
+              publisher.operations.accept_subscription_update(update, response),
               publisher.driver,
             ),
           )
@@ -354,8 +354,8 @@ fn send_lifecycle_group(
     first_object: true,
     has_properties: false,
   }
-  let (_, opened) = drive_session_result(
-    peer.session.open_object_stream(publish_stream, header),
+  let (_, _, opened) = drive_session_result(
+    peer.operations.open_object_stream(StreamId(publish_stream), header),
     peer.driver,
   )
   let mut object_stream : Int64? = None
@@ -375,13 +375,13 @@ fn send_lifecycle_group(
   }
   ignore(
     drive_session_result(
-      peer.session.send_object(StreamId(object_stream), frame),
+      peer.operations.send_object(StreamId(object_stream), frame),
       peer.driver,
     ),
   )
   ignore(
     drive_session_result(
-      peer.session.finish_object_stream(object_stream),
+      peer.operations.finish_object_stream(StreamId(object_stream)),
       peer.driver,
     ),
   )
@@ -399,30 +399,24 @@ pub fn run_lifecycle(
     host, port, path, insecure,
   )
   defer publisher_client.close()
-  let publisher_session = publisher_driver.session()
+  let publisher_operations = publisher_driver.operations()
   let publisher = LifecyclePeer::{
     client: publisher_client,
-    session: publisher_session,
+    operations: publisher_operations,
     driver: publisher_driver,
     closed_streams: {},
   }
-  let (publish_a, publish_a_actions) = publisher_session
-    .publish_track(lifecycle_track("lifecycle-a"), 1UL)
-    .unwrap()
+  let (publish_a, _, publish_a_opened) = drive_session_result(
+    publisher_operations.publish_track(lifecycle_track("lifecycle-a"), 1UL),
+    publisher.driver,
+  )
   let publish_a = publish_a.to_uint64()
-  let (_, publish_a_opened) = drive_session_actions(
-    publish_a_actions,
-    publisher.driver,
-  )
   let publish_stream_a = lifecycle_request_stream(publish_a_opened, publish_a)
-  let (publish_b, publish_b_actions) = publisher_session
-    .publish_track(lifecycle_track("lifecycle-b"), 2UL)
-    .unwrap()
-  let publish_b = publish_b.to_uint64()
-  let (_, publish_b_opened) = drive_session_actions(
-    publish_b_actions,
+  let (publish_b, _, publish_b_opened) = drive_session_result(
+    publisher_operations.publish_track(lifecycle_track("lifecycle-b"), 2UL),
     publisher.driver,
   )
+  let publish_b = publish_b.to_uint64()
   let publish_stream_b = lifecycle_request_stream(publish_b_opened, publish_b)
   wait_lifecycle_publishes(publisher, publish_a, publish_b)
   println("PUBLISH tracks A and B accepted")
@@ -430,29 +424,26 @@ pub fn run_lifecycle(
     host, port, path, insecure,
   )
   defer subscriber_client.close()
-  let subscriber_session = subscriber_driver.session()
+  let subscriber_operations = subscriber_driver.operations()
   let subscriber = LifecyclePeer::{
     client: subscriber_client,
-    session: subscriber_session,
+    operations: subscriber_operations,
     driver: subscriber_driver,
     closed_streams: {},
   }
-  let (subscribe_a, subscribe_a_actions) = subscriber_session
-    .subscribe_track(lifecycle_track("lifecycle-a"))
-    .unwrap()
-  let subscribe_a = subscribe_a.to_uint64()
-  let (_, subscribe_a_opened) = drive_session_actions(
-    subscribe_a_actions,
+  let (subscribe_a, _, subscribe_a_opened) = drive_session_result(
+    subscriber_operations.subscribe_track(lifecycle_track("lifecycle-a")),
     subscriber.driver,
   )
+  let subscribe_a = subscribe_a.to_uint64()
   let subscribe_stream_a = lifecycle_request_stream(
     subscribe_a_opened, subscribe_a,
   )
-  let (subscribe_b, subscribe_b_actions) = subscriber_session
-    .subscribe_track(lifecycle_track("lifecycle-b"))
-    .unwrap()
+  let (subscribe_b, _, _) = drive_session_result(
+    subscriber_operations.subscribe_track(lifecycle_track("lifecycle-b")),
+    subscriber.driver,
+  )
   let subscribe_b = subscribe_b.to_uint64()
-  ignore(drive_session_actions(subscribe_b_actions, subscriber.driver))
   let state = LifecycleState::{
     publish_a,
     publish_b,
@@ -486,16 +477,13 @@ pub fn run_lifecycle(
   wait_lifecycle_stage(publisher, subscriber, state, Subscribed)
   println("SUBSCRIBE tracks A and B accepted")
 
-  let (update_off, update_off_actions) = subscriber_session
-    .update_subscription(RequestId(subscribe_a), [
+  let (update_off, update_off_notices, _) = drive_session_result(
+    subscriber_operations.update_subscription(RequestId(subscribe_a), [
       @protocol.forward_parameter(false),
-    ])
-    .unwrap()
-  state.update_off = Some(update_off.to_uint64())
-  let (update_off_notices, _) = drive_session_result(
-    Ok(update_off_actions),
+    ]),
     subscriber.driver,
   )
+  state.update_off = Some(update_off.to_uint64())
   state.observe_subscriber(update_off_notices)
   wait_lifecycle_stage(publisher, subscriber, state, ForwardingPaused)
 
@@ -510,16 +498,13 @@ pub fn run_lifecycle(
   )
   wait_lifecycle_stage(publisher, subscriber, state, TrackBGroup0)
 
-  let (update_on, update_on_actions) = subscriber_session
-    .update_subscription(RequestId(subscribe_a), [
+  let (update_on, update_on_notices, _) = drive_session_result(
+    subscriber_operations.update_subscription(RequestId(subscribe_a), [
       @protocol.forward_parameter(true),
-    ])
-    .unwrap()
-  state.update_on = Some(update_on.to_uint64())
-  let (update_on_notices, _) = drive_session_result(
-    Ok(update_on_actions),
+    ]),
     subscriber.driver,
   )
+  state.update_on = Some(update_on.to_uint64())
   state.observe_subscriber(update_on_notices)
   wait_lifecycle_stage(publisher, subscriber, state, ForwardingResumed)
 
@@ -534,14 +519,10 @@ pub fn run_lifecycle(
   )
   wait_lifecycle_stage(publisher, subscriber, state, TrackAGroup0)
 
-  let cancel_actions = match
-    subscriber_session.cancel_request(RequestId(subscribe_a)) {
-    Ok(actions) => actions
-    Err(error) => fail("track A cancellation failed: \{error.to_repr()}")
-  }
-  let (cancel_notices, _) = drive_session_result(
-    Ok(cancel_actions),
+  let (_, cancel_notices, _) = drive_session_result_with_context(
+    subscriber_operations.cancel_request(RequestId(subscribe_a)),
     subscriber.driver,
+    "track A cancellation failed",
   )
   state.observe_subscriber(cancel_notices)
   wait_lifecycle_stage(publisher, subscriber, state, TrackACancelled)
@@ -556,9 +537,12 @@ pub fn run_lifecycle(
     @utf8.encode("lifecycle-b-group-1"),
   )
   wait_lifecycle_stage(publisher, subscriber, state, TrackBGroup1)
-  let done_actions = publisher_session.publish_done(publish_stream_b, 2UL, b"")
+  let (_, done_notices, _) = drive_session_result_with_context(
+    publisher_operations.publish_done(StreamId(publish_stream_b), 2UL, b""),
+    publisher.driver,
+    "could not send PUBLISH_DONE",
+  )
   state.done_b_sent = true
-  let (done_notices, _) = drive_session_result(done_actions, publisher.driver)
   state.observe_publisher(publisher, done_notices)
   wait_lifecycle_stage(publisher, subscriber, state, TrackBFinished)
   println("Lifecycle and independent-track scenario passed")

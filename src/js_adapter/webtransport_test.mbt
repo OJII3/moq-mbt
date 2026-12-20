@@ -575,7 +575,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
       None => fail("session ended without a SessionEnded notice")
     }
   }
-  assert_true(session.start() is Err(SessionClosed))
+  assert_eq(driver.operations().start(), Err(Session(SessionClosed)))
   match driver.next_notice().wait() {
     None => ()
     Some(_) => fail("session driver emitted more than one terminal notice")
@@ -610,7 +610,10 @@ async fn webtransport_session_driver_reports_close() -> Unit {
       None => fail("transport failure ended without a SessionEnded notice")
     }
   }
-  assert_true(failed_session.start() is Err(SessionClosed))
+  assert_eq(
+    failed_driver.operations().start(),
+    Err(Driver(Transport(Unavailable))),
+  )
   match failed_driver.next_notice().wait() {
     None => ()
     Some(_) => fail("session driver emitted more than one terminal notice")
@@ -639,7 +642,7 @@ async fn webtransport_session_driver_finishes_after_callback_failure() -> Unit {
     Some(_) => fail("stream open failure did not end the session")
     None => fail("stream open failure ended without a SessionEnded notice")
   }
-  assert_true(session.start() is Err(SessionClosed))
+  assert_eq(driver.operations().start(), Err(Driver(Transport(Unavailable))))
   assert_true(driver.next_notice().wait() is None)
 }
 
@@ -682,8 +685,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
     namespace_fields: [b"demo"],
     name: b"video",
   }
-  let (sub1_id, sub1_actions) = session.subscribe_track(track1).unwrap()
-  assert_true(driver.dispatch(sub1_actions) is Accepted)
+  let sub1_id = driver.operations().subscribe_track(track1).unwrap()
   match driver.next_opened_stream().wait() {
     Some((Request(id), _)) => assert_eq(id, sub1_id)
     Some(_) => fail("opened unexpected stream purpose for track1")
@@ -703,15 +705,14 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
       None => fail("stream reset without code terminated the session")
     }
   }
-  assert_eq(session.state(), Active)
+  assert_eq(driver.operations().state(), Active)
 
   // SendStopped without streamErrorCode on a known request stream must not kill the session.
   let track2 = @protocol.TrackName::{
     namespace_fields: [b"demo"],
     name: b"audio",
   }
-  let (sub2_id, sub2_actions) = session.subscribe_track(track2).unwrap()
-  assert_true(driver.dispatch(sub2_actions) is Accepted)
+  let sub2_id = driver.operations().subscribe_track(track2).unwrap()
   match driver.next_opened_stream().wait() {
     Some((Request(id), _)) => assert_eq(id, sub2_id)
     Some(_) => fail("opened unexpected stream purpose for track2")
@@ -731,7 +732,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
       None => fail("send stopped without code terminated the session")
     }
   }
-  assert_eq(session.state(), Active)
+  assert_eq(driver.operations().state(), Active)
 
   // Stream write failure without streamErrorCode and non-session source maps to WriteCanceled.
   ffi_fake_reject_next_bidi_write()
@@ -739,8 +740,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
     namespace_fields: [b"demo"],
     name: b"data",
   }
-  let (sub3_id, sub3_actions) = session.subscribe_track(track3).unwrap()
-  assert_true(driver.dispatch(sub3_actions) is Accepted)
+  let sub3_id = driver.operations().subscribe_track(track3).unwrap()
   match driver.next_opened_stream().wait() {
     Some((Request(id), _)) => assert_eq(id, sub3_id)
     Some(_) => fail("opened unexpected stream purpose for track3")
@@ -760,7 +760,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
     }
   }
   @js.sleep(5)
-  assert_eq(session.state(), Active)
+  assert_eq(driver.operations().state(), Active)
 
   ignore(connection.close(0L, "done"))
   ignore(connection.closed().wait())
@@ -844,7 +844,7 @@ async fn webtransport_session_driver_drops_only_overflowed_stream() -> Unit {
       None => fail("incoming stream overflow ended the session")
     }
   }
-  assert_eq(session.state(), Active)
+  assert_eq(driver.operations().state(), Active)
   let statistics = driver.stream_statistics()
   assert_eq(statistics.active_incoming, 64)
   assert_eq(statistics.active_stream_limit_overflows, 1)

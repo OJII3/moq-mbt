@@ -158,8 +158,8 @@ fn interop_accept_data_subscription(
   peer : LifecyclePeer,
   request : @session.InboundRequest,
 ) -> Unit raise {
-  let (notices, _) = drive_session_result(
-    peer.session.accept_subscription(request),
+  let (_, notices, _) = drive_session_result(
+    peer.operations.accept_subscription(request),
     peer.driver,
   )
   for notice in notices {
@@ -180,23 +180,31 @@ fn interop_publish_data_subgroup(
 ) -> Unit raise {
   let mut finished = 0
   for group_id in 0..<3 {
-    let (writer, actions) = match
-      peer.session.open_object_group(subscription_stream, group_id.to_uint64()) {
-      Ok(value) => value
-      Err(error) => fail("could not open a subgroup stream: \{error.to_repr()}")
+    let (writer, open_notices, _) = match
+      peer.operations.open_object_group(
+        subscription_stream,
+        group_id.to_uint64(),
+      ) {
+      Ok(writer) => {
+        let (notices, opened) = take_driver_events(peer.driver)
+        (writer, notices, opened)
+      }
+      Err(error) => fail("could not open a subgroup stream: \{error.message()}")
     }
-    let (notices, _) = drive_session_actions(actions, peer.driver)
-    finished += interop_finished_streams(notices)
+    finished += interop_finished_streams(open_notices)
     for object_id in 0..<5 {
       let length = if object_id == 0 { 64 } else { 32 }
-      let (_, _) = drive_session_result(
+      let (_, _, _) = drive_session_result(
         writer.send(interop_data_payload(length)),
         peer.driver,
       )
       interop_pace(2UL)
     }
-    let (notices, _) = drive_session_result(writer.finish(), peer.driver)
-    finished += interop_finished_streams(notices)
+    let (_, finish_notices, _) = drive_session_result(
+      writer.finish(),
+      peer.driver,
+    )
+    finished += interop_finished_streams(finish_notices)
   }
   let deadline = @env.now() + 2000UL
   while finished < 3 && @env.now() < deadline {
@@ -205,8 +213,8 @@ fn interop_publish_data_subgroup(
   guard finished == 3 else {
     fail("timed out waiting for the subgroup streams to finish")
   }
-  let (notices, _) = drive_session_result(
-    peer.session.publish_done(subscription_stream, 2UL, b""),
+  let (_, notices, _) = drive_session_result(
+    peer.operations.publish_done(subscription_stream, 2UL, b""),
     peer.driver,
   )
   for notice in notices {
@@ -241,26 +249,24 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
 
   let publisher = context.connect("publisher")
   defer publisher.client.close()
-  let (publication, actions) = match
-    publisher.session.publish_namespace(routing_prefix, []) {
-    Ok(value) => value
-    Err(error) => fail("could not publish the namespace: \{error.to_repr()}")
-  }
+  let (publication, notices, _) = drive_session_result_with_context(
+    publisher.operations.publish_namespace(routing_prefix, []),
+    publisher.driver,
+    "could not publish the namespace",
+  )
   let publication = publication.to_uint64()
-  let (notices, _) = drive_session_actions(actions, publisher.driver)
   interop_wait_namespace_accepted(publisher, publication, notices, 5000UL)
 
   let subscriber = context.connect("subscriber")
   defer subscriber.client.close()
-  let (subscription, actions) = match
-    subscriber.session.subscribe_track(track, parameters=[
+  let (subscription, notices, _) = drive_session_result_with_context(
+    subscriber.operations.subscribe_track(track, parameters=[
       { kind: 0x22UL, value: Byte(1), },
-    ]) {
-    Ok(value) => value
-    Err(error) => fail("could not subscribe: \{error.to_repr()}")
-  }
+    ]),
+    subscriber.driver,
+    "could not subscribe",
+  )
   let subscription = subscription.to_uint64()
-  let (notices, _) = drive_session_actions(actions, subscriber.driver)
   let observation = DataSubgroupObservation::new()
   observation.observe_notices(notices, subscription)
 

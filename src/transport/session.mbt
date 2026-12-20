@@ -328,18 +328,13 @@ pub fn QuicSessionDriver::new(
 }
 
 ///|
-/// Access the driven session to invoke its Sans-I/O operations.
-pub fn QuicSessionDriver::session(self : QuicSessionDriver) -> @session.Session {
-  self.driver.session()
-}
-
-///|
-/// Apply actions returned by a session operation.
-pub fn QuicSessionDriver::dispatch(
+/// Return a driver-owned handle for running session operations. Operations
+/// share the driver clock, drain session notices, and route emitted actions
+/// through the driver's bounded pending queue and pump.
+pub fn QuicSessionDriver::operations(
   self : QuicSessionDriver,
-  actions : Array[@session.SessionAction],
-) -> @driver.DriverDispatchResult {
-  self.driver.dispatch(actions)
+) -> @driver.SessionOperations {
+  self.driver.operations()
 }
 
 ///|

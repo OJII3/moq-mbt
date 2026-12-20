@@ -217,12 +217,6 @@ pub fn[T] SessionDriver::set_update_handler(
 }
 
 ///|
-/// Return the session driven by this driver.
-pub fn[T] SessionDriver::session(self : SessionDriver[T]) -> @session.Session {
-  self.session
-}
-
-///|
 /// Whether the driver has entered its terminal failure state.
 pub fn[T] SessionDriver::failed(self : SessionDriver[T]) -> Bool {
   self.failed
