@@ -13,158 +13,22 @@ import {
 // Types and methods
 type ClientHandshake
 pub fn ClientHandshake::control_closed(Self) -> HandshakeError
-pub fn ClientHandshake::new(Version, @protocol.Setup) -> Result[Self, @protocol.CodecError]
+pub fn ClientHandshake::new(Version, @protocol.Setup, buffer_limit? : UInt64) -> Result[Self, @protocol.CodecError]
 pub fn ClientHandshake::outbound_setup(Self) -> Bytes
-pub fn ClientHandshake::receive(Self, Int64, Bytes) -> Result[HandshakeProgress, HandshakeError]
+pub fn ClientHandshake::receive(Self, StreamId, Bytes) -> Result[HandshakeProgress, HandshakeError]
 pub fn ClientHandshake::version(Self) -> Version
 
-type ClientSession
-pub fn ClientSession::accept_fetch(Self, InboundRequest, @protocol.FetchOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_fetch_update(Self, InboundRequestUpdate) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_namespace_publication(Self, InboundRequest) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_namespace_subscription(Self, InboundRequest, Array[@protocol.TrackNamespace]) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_namespace_subscription_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_namespace_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_publication(Self, InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_subscribe_tracks(Self, InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_subscribe_tracks_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_subscription(Self, InboundRequest) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_subscription_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::accept_track_status(Self, InboundRequest, @protocol.RequestOkMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::cancel_fetch(Self, RequestId) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::cancel_request(Self, RequestId) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::close(Self, UInt64, Bytes) -> Array[SessionAction]
-pub fn ClientSession::desired_subscriptions(Self) -> Array[DesiredSubscription]
-pub fn ClientSession::fetch_track(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::finish_fetch(Self, RequestId) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::finish_object_stream(Self, StreamId) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::finish_subscription_updates(Self, RequestId) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::forget_desired_subscriptions(Self, @protocol.TrackName) -> Unit
-pub fn ClientSession::max_datagram_length(Self) -> Int32
-pub fn ClientSession::new(Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], max_object_buffer_bytes? : UInt64) -> Result[Self, @protocol.CodecError]
-pub fn ClientSession::open_object_group(Self, StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::open_object_stream(Self, StreamId, @protocol.SubgroupHeader) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::publish_application_namespace(Self, @protocol.TrackNamespace) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::publish_done(Self, StreamId, UInt64, Bytes) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::publish_namespace(Self, @protocol.TrackNamespace, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::publish_skipped(Self, RequestId, @protocol.TrackName) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::publish_track(Self, @protocol.TrackName, TrackAlias, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::receive(Self, SessionEvent) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_fetch(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_fetch_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_namespace_publication(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_namespace_subscription(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_namespace_subscription_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_namespace_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_publication(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_subscribe_tracks(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_subscribe_tracks_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_subscription(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_subscription_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::reject_track_status(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::send_fetch_object(Self, RequestId, @protocol.FetchObject) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::send_fetch_range_end(Self, RequestId, @protocol.FetchRangeEnd) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::send_goaway(Self, UInt64) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::send_object(Self, StreamId, @protocol.SubgroupFrame) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::send_object_datagram(Self, StreamId, @protocol.ObjectDatagram) -> Result[(UInt64, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::send_object_datagram_for_track(Self, @protocol.TrackName, @protocol.ObjectDatagram) -> Result[(Array[UInt64], Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::set_clock_source(Self, () -> UInt64) -> Unit
-pub fn ClientSession::set_stream_delivery_capability(Self, committed~ : Bool, abort_after_fin~ : Bool) -> Unit
-pub fn ClientSession::start(Self) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ClientSession::state(Self) -> ClientSessionState
-pub fn ClientSession::subscribe_namespace(Self, @protocol.TrackNamespace) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::subscribe_track(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::subscribe_tracks(Self, @protocol.TrackNamespace, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::subscribe_tracks_allows_track(Self, RequestId, Bytes) -> Result[Bool, ClientSessionError]
-pub fn ClientSession::subscription_track(Self, StreamId) -> @protocol.TrackName?
-pub fn ClientSession::take_notices(Self) -> Array[SessionNotice]
-pub fn ClientSession::track_alias_for_request(Self, RequestId) -> TrackAlias?
-pub fn ClientSession::track_for_request(Self, RequestId) -> @protocol.TrackName?
-pub fn ClientSession::track_status(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::update_fetch(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::update_namespace_subscription(Self, RequestId, @protocol.TrackNamespace) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::update_published_namespace(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::update_subscribe_tracks(Self, RequestId, @protocol.TrackNamespace) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::update_subscription(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), ClientSessionError]
-pub fn ClientSession::withdraw_application_namespace(Self, @protocol.TrackNamespace) -> Result[Array[SessionAction], ClientSessionError]
-
-#derive(Eq, @debug.Debug)
-pub(all) enum ClientSessionEnd {
-  Local(UInt64, Bytes)
-  Peer(UInt64)
-  Transport(TransportFailure)
-}
-pub fn ClientSessionEnd::equal(Self, Self) -> Bool
-pub fn ClientSessionEnd::not_equal(Self, Self) -> Bool
-pub fn ClientSessionEnd::to_repr(Self) -> @debug.Repr
-
-#derive(Eq, @debug.Debug)
-pub(all) enum ClientSessionError {
-  Handshake(HandshakeError)
-  Track(TrackSessionError)
-  Encoding(@protocol.CodecError)
-  HandshakeNotComplete
-  InvalidRequestId
-  DuplicateRequestId
-  DuplicateStream
-  UnknownStream
-  UnknownRequest
-  InvalidFetchRange
-  SessionDraining
-  SessionClosed
-  TrackNotPublished
-  AliasInUse
-  SubscriptionNotAccepted
-  RequestUpdatePending
-  PrefixOverlap
-  InvalidFilter
-  UnexpectedMessage
-  ObjectStreamNotReady
-  DeliveryTimeoutUnsupported
-  ClockNotInitialized
-  ObjectPayloadLengthMismatch
-  BufferLimitExceeded
-  DatagramSendUnavailable
-  DatagramTooLarge(Int32, Int32)
-}
-pub fn ClientSessionError::close_code(Self) -> UInt64?
-pub fn ClientSessionError::equal(Self, Self) -> Bool
-pub fn ClientSessionError::message(Self) -> String
-pub fn ClientSessionError::not_equal(Self, Self) -> Bool
-pub fn ClientSessionError::output(Self, &Logger) -> Unit
-pub fn ClientSessionError::to_repr(Self) -> @debug.Repr
-pub fn ClientSessionError::to_string(Self) -> String
-pub impl Show for ClientSessionError
-
-#derive(Eq, @debug.Debug)
-pub(all) enum ClientSessionState {
-  Active
-  Draining
-  Closed
-}
-pub fn ClientSessionState::equal(Self, Self) -> Bool
-pub fn ClientSessionState::not_equal(Self, Self) -> Bool
-pub fn ClientSessionState::to_repr(Self) -> @debug.Repr
-
-#derive(Eq, @debug.Debug)
-pub(all) enum ClientStreamDirection {
-  Unidirectional
-  Bidirectional
-}
-pub fn ClientStreamDirection::equal(Self, Self) -> Bool
-pub fn ClientStreamDirection::not_equal(Self, Self) -> Bool
-pub fn ClientStreamDirection::to_repr(Self) -> @debug.Repr
-
-#derive(Eq, @debug.Debug)
-pub(all) enum ClientStreamPurpose {
-  Control
-  Request(RequestId)
-  Object(UInt64)
-  FetchData(RequestId)
-}
-pub fn ClientStreamPurpose::equal(Self, Self) -> Bool
-pub fn ClientStreamPurpose::not_equal(Self, Self) -> Bool
-pub fn ClientStreamPurpose::to_repr(Self) -> @debug.Repr
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct DatagramToken(UInt64)
+pub fn DatagramToken::equal(Self, Self) -> Bool
+pub fn DatagramToken::hash(Self) -> Int32
+pub fn DatagramToken::hash_combine(Self, Hasher) -> Unit
+pub fn DatagramToken::not_equal(Self, Self) -> Bool
+pub fn DatagramToken::output(Self, &Logger) -> Unit
+pub fn DatagramToken::to_repr(Self) -> @debug.Repr
+pub fn DatagramToken::to_string(Self) -> String
+pub fn DatagramToken::to_uint64(Self) -> UInt64
+pub impl Show for DatagramToken
 
 #derive(Eq, @debug.Debug)
 pub(all) struct DesiredSubscription {
@@ -183,6 +47,7 @@ pub(all) enum HandshakeError {
   InvalidServerPath
   InvalidServerAuthority
   AlreadyCompleted
+  BufferLimitExceeded
 }
 pub fn HandshakeError::close_code(Self) -> UInt64
 pub fn HandshakeError::equal(Self, Self) -> Bool
@@ -219,17 +84,29 @@ pub fn InboundRequestUpdate::stream(Self) -> StreamId
 pub fn InboundRequestUpdate::update_id(Self) -> RequestId
 
 type ObjectGroupWriter
-pub fn ObjectGroupWriter::abort(Self, UInt64) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ObjectGroupWriter::begin_object(Self, UInt64, properties? : Bytes) -> Result[(ObjectWriter, Array[SessionAction]), ClientSessionError]
-pub fn ObjectGroupWriter::finish(Self) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ObjectGroupWriter::rotate(Self) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ObjectGroupWriter::send(Self, Bytes) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ObjectGroupWriter::send_frame(Self, @protocol.SubgroupFrame) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ObjectGroupWriter::token(Self) -> UInt64
+pub fn ObjectGroupWriter::abort(Self, UInt64) -> Result[Array[SessionAction], SessionError]
+pub fn ObjectGroupWriter::begin_object(Self, UInt64, properties? : Bytes) -> Result[(ObjectWriter, Array[SessionAction]), SessionError]
+pub fn ObjectGroupWriter::finish(Self) -> Result[Array[SessionAction], SessionError]
+pub fn ObjectGroupWriter::rotate(Self) -> Result[Array[SessionAction], SessionError]
+pub fn ObjectGroupWriter::send(Self, Bytes) -> Result[Array[SessionAction], SessionError]
+pub fn ObjectGroupWriter::send_frame(Self, @protocol.SubgroupFrame) -> Result[Array[SessionAction], SessionError]
+pub fn ObjectGroupWriter::token(Self) -> ObjectStreamToken
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct ObjectStreamToken(UInt64)
+pub fn ObjectStreamToken::equal(Self, Self) -> Bool
+pub fn ObjectStreamToken::hash(Self) -> Int32
+pub fn ObjectStreamToken::hash_combine(Self, Hasher) -> Unit
+pub fn ObjectStreamToken::not_equal(Self, Self) -> Bool
+pub fn ObjectStreamToken::output(Self, &Logger) -> Unit
+pub fn ObjectStreamToken::to_repr(Self) -> @debug.Repr
+pub fn ObjectStreamToken::to_string(Self) -> String
+pub fn ObjectStreamToken::to_uint64(Self) -> UInt64
+pub impl Show for ObjectStreamToken
 
 type ObjectWriter
-pub fn ObjectWriter::finish(Self) -> Result[Array[SessionAction], ClientSessionError]
-pub fn ObjectWriter::write(Self, Bytes) -> Result[Array[SessionAction], ClientSessionError]
+pub fn ObjectWriter::finish(Self) -> Result[Array[SessionAction], SessionError]
+pub fn ObjectWriter::write(Self, Bytes) -> Result[Array[SessionAction], SessionError]
 
 #derive(Eq, Hash, @debug.Debug)
 pub(all) struct RequestId(UInt64)
@@ -252,16 +129,86 @@ pub fn SendCompletion::equal(Self, Self) -> Bool
 pub fn SendCompletion::not_equal(Self, Self) -> Bool
 pub fn SendCompletion::to_repr(Self) -> @debug.Repr
 
+type Session
+pub fn Session::accept_fetch(Self, InboundRequest, @protocol.FetchOkMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_fetch_update(Self, InboundRequestUpdate) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_namespace_publication(Self, InboundRequest) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_namespace_subscription(Self, InboundRequest, Array[@protocol.TrackNamespace]) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_namespace_subscription_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_namespace_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_publication(Self, InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_subscribe_tracks(Self, InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_subscribe_tracks_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_subscription(Self, InboundRequest) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_subscription_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_track_status(Self, InboundRequest, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::cancel_fetch(Self, RequestId) -> Result[Array[SessionAction], SessionError]
+pub fn Session::cancel_request(Self, RequestId) -> Result[Array[SessionAction], SessionError]
+pub fn Session::close(Self, UInt64, Bytes) -> Array[SessionAction]
+pub fn Session::desired_subscriptions(Self) -> Array[DesiredSubscription]
+pub fn Session::fetch_track(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::finish_fetch(Self, RequestId) -> Result[Array[SessionAction], SessionError]
+pub fn Session::finish_object_stream(Self, StreamId) -> Result[Array[SessionAction], SessionError]
+pub fn Session::finish_subscription_updates(Self, RequestId) -> Result[Array[SessionAction], SessionError]
+pub fn Session::forget_desired_subscriptions(Self, @protocol.TrackName) -> Unit
+pub fn Session::max_datagram_length(Self) -> Int32
+pub fn Session::new(Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], config? : SessionConfig) -> Result[Self, @protocol.CodecError]
+pub fn Session::open_object_group(Self, StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, Array[SessionAction]), SessionError]
+pub fn Session::open_object_stream(Self, StreamId, @protocol.SubgroupHeader) -> Result[Array[SessionAction], SessionError]
+pub fn Session::publish_application_namespace(Self, @protocol.TrackNamespace) -> Result[Array[SessionAction], SessionError]
+pub fn Session::publish_done(Self, StreamId, UInt64, Bytes) -> Result[Array[SessionAction], SessionError]
+pub fn Session::publish_namespace(Self, @protocol.TrackNamespace, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::publish_skipped(Self, RequestId, @protocol.TrackName) -> Result[Array[SessionAction], SessionError]
+pub fn Session::publish_track(Self, @protocol.TrackName, TrackAlias, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::receive(Self, SessionEvent) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_fetch(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_fetch_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_namespace_publication(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_namespace_subscription(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_namespace_subscription_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_namespace_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_publication(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_subscribe_tracks(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_subscribe_tracks_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_subscription(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_subscription_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::reject_track_status(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::send_fetch_object(Self, RequestId, @protocol.FetchObject) -> Result[Array[SessionAction], SessionError]
+pub fn Session::send_fetch_range_end(Self, RequestId, @protocol.FetchRangeEnd) -> Result[Array[SessionAction], SessionError]
+pub fn Session::send_goaway(Self, UInt64) -> Result[Array[SessionAction], SessionError]
+pub fn Session::send_object(Self, StreamId, @protocol.SubgroupFrame) -> Result[Array[SessionAction], SessionError]
+pub fn Session::send_object_datagram(Self, StreamId, @protocol.ObjectDatagram) -> Result[(DatagramToken, Array[SessionAction]), SessionError]
+pub fn Session::send_object_datagram_for_track(Self, @protocol.TrackName, @protocol.ObjectDatagram) -> Result[(Array[DatagramToken], Array[SessionAction]), SessionError]
+pub fn Session::set_clock_source(Self, () -> UInt64) -> Unit
+pub fn Session::set_stream_delivery_capability(Self, committed~ : Bool, abort_after_fin~ : Bool) -> Unit
+pub fn Session::start(Self) -> Result[Array[SessionAction], SessionError]
+pub fn Session::state(Self) -> SessionState
+pub fn Session::subscribe_namespace(Self, @protocol.TrackNamespace) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::subscribe_track(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::subscribe_tracks(Self, @protocol.TrackNamespace, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::subscribe_tracks_allows_track(Self, RequestId, Bytes) -> Result[Bool, SessionError]
+pub fn Session::subscription_track(Self, StreamId) -> @protocol.TrackName?
+pub fn Session::take_notices(Self) -> Array[SessionNotice]
+pub fn Session::track_alias_for_request(Self, RequestId) -> TrackAlias?
+pub fn Session::track_for_request(Self, RequestId) -> @protocol.TrackName?
+pub fn Session::track_status(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::update_fetch(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::update_namespace_subscription(Self, RequestId, @protocol.TrackNamespace) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::update_published_namespace(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::update_subscribe_tracks(Self, RequestId, @protocol.TrackNamespace) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::update_subscription(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::withdraw_application_namespace(Self, @protocol.TrackNamespace) -> Result[Array[SessionAction], SessionError]
+
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionAction {
-  OpenStream(ClientStreamDirection, ClientStreamPurpose)
-  SendChunk(Int64, Bytes)
-  SendObjectChunk(Int64, Bytes, UInt64)
-  SendFin(Int64, Bytes)
-  SendDatagram(UInt64, Bytes)
-  SendObjectDatagram(UInt64, Bytes, UInt64)
-  AbortSend(Int64, UInt64)
-  StopReceiving(Int64, UInt64)
+  OpenStream(StreamDirection, StreamPurpose)
+  SendChunk(StreamId, Bytes)
+  SendObjectChunk(StreamId, Bytes, UInt64)
+  SendFin(StreamId, Bytes)
+  SendDatagram(DatagramToken, Bytes)
+  SendObjectDatagram(DatagramToken, Bytes, UInt64)
+  AbortSend(StreamId, UInt64)
+  StopReceiving(StreamId, UInt64)
   CloseConnection(UInt64, Bytes)
 }
 pub fn SessionAction::equal(Self, Self) -> Bool
@@ -269,22 +216,85 @@ pub fn SessionAction::not_equal(Self, Self) -> Bool
 pub fn SessionAction::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
+pub(all) struct SessionConfig {
+  control_stream_buffer_limit : UInt64
+  request_stream_buffer_limit : UInt64
+  fetch_data_buffer_limit : UInt64
+  unclassified_stream_buffer_limit : UInt64
+  max_object_buffer_bytes : UInt64
+  max_closed_request_stream_routes : UInt64
+}
+pub fn SessionConfig::default() -> Self
+pub fn SessionConfig::equal(Self, Self) -> Bool
+pub fn SessionConfig::not_equal(Self, Self) -> Bool
+pub fn SessionConfig::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SessionEnd {
+  Local(UInt64, Bytes)
+  Peer(UInt64)
+  Transport(TransportFailure)
+}
+pub fn SessionEnd::equal(Self, Self) -> Bool
+pub fn SessionEnd::not_equal(Self, Self) -> Bool
+pub fn SessionEnd::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SessionError {
+  Handshake(HandshakeError)
+  Track(TrackSessionError)
+  Encoding(@protocol.CodecError)
+  HandshakeNotComplete
+  InvalidRequestId
+  DuplicateRequestId
+  DuplicateStream
+  UnknownStream
+  UnknownRequest
+  InvalidFetchRange
+  SessionDraining
+  SessionClosed
+  TrackNotPublished
+  AliasInUse
+  SubscriptionNotAccepted
+  RequestUpdatePending
+  PrefixOverlap
+  InvalidFilter
+  UnexpectedMessage
+  ObjectStreamNotReady
+  DeliveryTimeoutUnsupported
+  ClockNotInitialized
+  ObjectPayloadLengthMismatch
+  BufferLimitExceeded
+  DatagramSendUnavailable
+  DatagramTooLarge(Int32, Int32)
+}
+pub fn SessionError::close_code(Self) -> UInt64?
+pub fn SessionError::equal(Self, Self) -> Bool
+pub fn SessionError::message(Self) -> String
+pub fn SessionError::not_equal(Self, Self) -> Bool
+pub fn SessionError::output(Self, &Logger) -> Unit
+pub fn SessionError::to_repr(Self) -> @debug.Repr
+pub fn SessionError::to_string(Self) -> String
+pub impl Show for SessionError
+
+#derive(Eq, @debug.Debug)
 pub(all) enum SessionEvent {
-  InboundStreamStarted(Int64, ClientStreamDirection)
-  StreamData(Int64, Bytes)
+  InboundStreamStarted(StreamId, StreamDirection)
+  StreamData(StreamId, Bytes)
   DatagramReceived(Bytes)
   DatagramSendCapabilityChanged(enabled~ : Bool, max_length~ : Int32)
-  StreamOpened(ClientStreamPurpose, Int64)
-  InboundStreamFinished(Int64)
-  StreamReset(Int64, UInt64)
-  SendStopped(Int64, UInt64)
-  SendCompleted(Int64, SendCompletion)
-  StreamDataCommitted(Int64)
-  DatagramSendComplete(UInt64)
-  DatagramSendFailed(UInt64, TransportFailure)
+  StreamOpened(StreamPurpose, StreamId)
+  InboundStreamFinished(StreamId)
+  StreamReset(StreamId, UInt64)
+  SendStopped(StreamId, UInt64)
+  SendCompleted(StreamId, SendCompletion)
+  StreamDataCommitted(StreamId)
+  DatagramSendComplete(DatagramToken)
+  DatagramSendFailed(DatagramToken, TransportFailure)
+  ActionDeadlineExpired(TimedActionId)
   Clock(UInt64)
   PeerClosed(UInt64)
-  StreamDropped(Int64, StreamDropReason)
+  StreamDropped(StreamId, StreamDropReason)
   TransportFailed(TransportFailure)
 }
 pub fn SessionEvent::equal(Self, Self) -> Bool
@@ -384,16 +394,35 @@ pub(all) enum SessionNotice {
   GroupFinished(RequestId, UInt64)
   PublishDone(RequestId, @protocol.PublishDoneMessage)
   StreamSendFinished(StreamId, SendCompletion)
-  DatagramQueued(UInt64)
-  DatagramLocalWriteFailed(UInt64, TransportFailure)
+  DatagramQueued(DatagramToken)
+  DatagramLocalWriteFailed(DatagramToken, TransportFailure)
   ControlGoAwayReceived(Bytes, UInt64)
   PublishStateNotifyReceived(RequestId, @protocol.PublishStateNotifyMessage)
   RequestGoAwayReceived(RequestId, StreamId, Bytes, UInt64)
-  SessionEnded(ClientSessionEnd)
+  SessionEnded(SessionEnd)
 }
 pub fn SessionNotice::equal(Self, Self) -> Bool
 pub fn SessionNotice::not_equal(Self, Self) -> Bool
 pub fn SessionNotice::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SessionState {
+  Active
+  Draining
+  Closed
+}
+pub fn SessionState::equal(Self, Self) -> Bool
+pub fn SessionState::not_equal(Self, Self) -> Bool
+pub fn SessionState::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StreamDirection {
+  Unidirectional
+  Bidirectional
+}
+pub fn StreamDirection::equal(Self, Self) -> Bool
+pub fn StreamDirection::not_equal(Self, Self) -> Bool
+pub fn StreamDirection::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
 pub(all) enum StreamDropReason {
@@ -416,6 +445,26 @@ pub fn StreamId::to_int64(Self) -> Int64
 pub fn StreamId::to_repr(Self) -> @debug.Repr
 pub fn StreamId::to_string(Self) -> String
 pub impl Show for StreamId
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StreamPurpose {
+  Control
+  Request(RequestId)
+  Object(ObjectStreamToken)
+  FetchData(RequestId)
+}
+pub fn StreamPurpose::equal(Self, Self) -> Bool
+pub fn StreamPurpose::not_equal(Self, Self) -> Bool
+pub fn StreamPurpose::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TimedActionId {
+  StreamSend(StreamId)
+  DatagramSend(DatagramToken)
+}
+pub fn TimedActionId::equal(Self, Self) -> Bool
+pub fn TimedActionId::not_equal(Self, Self) -> Bool
+pub fn TimedActionId::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, Hash, @debug.Debug)
 pub(all) struct TrackAlias(UInt64)

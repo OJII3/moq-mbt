@@ -7,7 +7,10 @@
 /// `complete_datagram`.
 struct QuicSessionTransport {
   client : Client
-  send_waiters : Map[Int64, Array[(@driver.TransportWriteOutcome) -> Unit]]
+  send_waiters : Map[
+    @session.StreamId,
+    Array[(@driver.TransportWriteOutcome) -> Unit],
+  ]
   mut datagram_waiters : Map[Int64, (@driver.TransportWriteOutcome) -> Unit]
 }
 
@@ -57,7 +60,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn open_stream(
   // Native stream opens complete synchronously. The callback runs before
   // open_stream returns, so the driver releases its in-flight open slot here
   // rather than counting the open until a later pump.
-  on_done(Opened(opened))
+  on_done(Opened(StreamId(opened)))
   Accepted
 }
 
@@ -70,7 +73,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn send(
   on_done,
 ) {
   let accepted = try {
-    self.client.send(stream, bytes, fin~)
+    self.client.send(stream.to_int64(), bytes, fin~)
     true
   } catch {
     SendQueueFull => false
@@ -110,7 +113,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn abort_send(
   // The session already closed this stream, so late SendComplete events are
   // ignored. Release the in-flight slots without producing session events.
   self.abandon_send(stream)
-  self.client.abort_send(stream, code.reinterpret_as_int64()) catch {
+  self.client.abort_send(stream.to_int64(), code.reinterpret_as_int64()) catch {
     _ => ()
   }
 }
@@ -121,7 +124,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn stop_receiving(
   stream,
   code,
 ) -> Unit {
-  self.client.stop_receiving(stream, code.reinterpret_as_int64()) catch {
+  self.client.stop_receiving(stream.to_int64(), code.reinterpret_as_int64()) catch {
     _ => ()
   }
 }
@@ -142,7 +145,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn close_connection(
 /// Complete the oldest pending stream send for `stream`.
 pub fn QuicSessionTransport::complete_send(
   self : QuicSessionTransport,
-  stream : Int64,
+  stream : @session.StreamId,
   canceled : Bool,
 ) -> Unit {
   match self.send_waiters.get(stream) {
@@ -214,7 +217,7 @@ fn QuicSessionTransport::abandon_datagrams(self : QuicSessionTransport) -> Unit 
 ///|
 fn QuicSessionTransport::abandon_send(
   self : QuicSessionTransport,
-  stream : Int64,
+  stream : @session.StreamId,
 ) -> Unit {
   match self.send_waiters.get(stream) {
     Some(waiters) => {
@@ -230,7 +233,7 @@ fn QuicSessionTransport::abandon_send(
 ///|
 fn client_stream_direction(
   direction : StreamDirection,
-) -> @session.ClientStreamDirection {
+) -> @session.StreamDirection {
   match direction {
     Unidirectional => Unidirectional
     Bidirectional => Bidirectional
@@ -244,8 +247,13 @@ fn client_stream_direction(
 fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
   match event {
     StreamStarted(stream, direction) =>
-      Some(InboundStreamStarted(stream, client_stream_direction(direction)))
-    Data(stream, bytes) => Some(StreamData(stream, bytes))
+      Some(
+        InboundStreamStarted(
+          StreamId(stream),
+          client_stream_direction(direction),
+        ),
+      )
+    Data(stream, bytes) => Some(StreamData(StreamId(stream), bytes))
     Datagram(bytes) => Some(DatagramReceived(bytes))
     DatagramStateChanged(capability) =>
       Some(
@@ -254,11 +262,11 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
           max_length=capability.max_length,
         ),
       )
-    StreamFinished(stream) => Some(InboundStreamFinished(stream))
+    StreamFinished(stream) => Some(InboundStreamFinished(StreamId(stream)))
     StreamReset(stream, code) =>
-      Some(StreamReset(stream, code.reinterpret_as_uint64()))
+      Some(StreamReset(StreamId(stream), code.reinterpret_as_uint64()))
     SendStopped(stream, code) =>
-      Some(SendStopped(stream, code.reinterpret_as_uint64()))
+      Some(SendStopped(StreamId(stream), code.reinterpret_as_uint64()))
     Closed(code) => Some(PeerClosed(code.reinterpret_as_uint64()))
     TransportClosed(status) => Some(TransportFailed(Backend(status.to_int64())))
     QueueOverflow => Some(TransportFailed(QueueOverflow))
@@ -305,7 +313,7 @@ fn QuicSessionDriver::config() -> @driver.SessionDriverConfig {
 /// driver's single monotonic clock.
 pub fn QuicSessionDriver::new(
   client : Client,
-  session : @session.ClientSession,
+  session : @session.Session,
   clock~ : () -> UInt64 = fn() { @env.now() },
 ) -> QuicSessionDriver {
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
@@ -320,20 +328,13 @@ pub fn QuicSessionDriver::new(
 }
 
 ///|
-/// Access the driven session to invoke its Sans-I/O operations.
-pub fn QuicSessionDriver::session(
+/// Return a driver-owned handle for running session operations. Operations
+/// share the driver clock, drain session notices, and route emitted actions
+/// through the driver's bounded pending queue and pump.
+pub fn QuicSessionDriver::operations(
   self : QuicSessionDriver,
-) -> @session.ClientSession {
-  self.driver.session()
-}
-
-///|
-/// Apply actions returned by a session operation.
-pub fn QuicSessionDriver::dispatch(
-  self : QuicSessionDriver,
-  actions : Array[@session.SessionAction],
-) -> @driver.DriverDispatchResult {
-  self.driver.dispatch(actions)
+) -> @driver.SessionOperations {
+  self.driver.operations()
 }
 
 ///|
@@ -361,7 +362,7 @@ pub fn QuicSessionDriver::take_notices(
 /// Drain streams opened since the last call.
 pub fn QuicSessionDriver::take_opened_streams(
   self : QuicSessionDriver,
-) -> Array[(@session.ClientStreamPurpose, @session.StreamId)] {
+) -> Array[(@session.StreamPurpose, @session.StreamId)] {
   self.driver.take_opened_streams()
 }
 
@@ -383,7 +384,7 @@ pub fn QuicSessionDriver::failed(self : QuicSessionDriver) -> Bool {
 /// Whether a send accepted for this stream has not completed yet.
 pub fn QuicSessionDriver::has_pending_sends(
   self : QuicSessionDriver,
-  stream : Int64,
+  stream : @session.StreamId,
 ) -> Bool {
   self.driver.has_pending_sends(stream)
 }
@@ -401,7 +402,7 @@ pub fn QuicSessionDriver::receive(
 /// Complete the oldest pending stream send with a `SendComplete` event.
 pub fn QuicSessionDriver::complete_send(
   self : QuicSessionDriver,
-  stream : Int64,
+  stream : @session.StreamId,
   canceled : Bool,
 ) -> Unit {
   self.transport.complete_send(stream, canceled)
@@ -421,7 +422,7 @@ pub fn QuicSessionDriver::complete_datagram(
 /// Report that the peer committed all data and FIN for `stream`.
 pub fn QuicSessionDriver::committed(
   self : QuicSessionDriver,
-  stream : Int64,
+  stream : @session.StreamId,
 ) -> Unit {
   self.driver.receive(StreamDataCommitted(stream))
 }
@@ -442,9 +443,9 @@ pub fn QuicSessionDriver::handle_transport_event(
     DatagramSendStateChanged(id, state) =>
       self.transport.complete_datagram(id, state)
     SendComplete(stream, canceled) =>
-      self.transport.complete_send(stream, canceled)
+      self.transport.complete_send(StreamId(stream), canceled)
     StreamDataCommitted(stream) =>
-      self.driver.receive(StreamDataCommitted(stream))
+      self.driver.receive(StreamDataCommitted(StreamId(stream)))
     Timeout => self.driver.tick()
     Closed(_) | TransportClosed(_) | QueueOverflow => {
       // Terminal transport events stop further completion events. Deliver the

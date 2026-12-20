@@ -16,17 +16,17 @@ pub fn run_late_join(
   }
   let (client, driver) = setup_client(host, port, path, insecure)
   defer client.close()
-  let session = driver.session()
-  let peer = LifecyclePeer::{ client, session, driver, closed_streams: {}, }
-  let (fetch_id, fetch_actions) = session
-    .fetch_track(
+  let operations = driver.operations()
+  let peer = LifecyclePeer::{ client, operations, driver, closed_streams: {}, }
+  let (fetch_id, _, _) = drive_session_result(
+    operations.fetch_track(
       track,
       { group: 0UL, object: 0UL, },
       { group: 1UL, object: 2UL, },
       [],
-    )
-    .unwrap()
-  ignore(drive_session_actions(fetch_actions, peer.driver))
+    ),
+    peer.driver,
+  )
   println("Late-join FETCH request sent")
 
   let mut fetch_accepted = false
@@ -71,10 +71,10 @@ pub fn run_late_join(
   }
   println("Fetched group 0; joining the live track for group 1")
 
-  let (subscribe_id, subscribe_actions) = session
-    .subscribe_track(track)
-    .unwrap()
-  let (notices, _) = drive_session_actions(subscribe_actions, peer.driver)
+  let (subscribe_id, notices, _) = drive_session_result(
+    operations.subscribe_track(track),
+    peer.driver,
+  )
   let mut subscribed = false
   let mut live_alias : UInt64? = None
   let mut live_objects = 0UL

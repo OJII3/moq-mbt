@@ -4,14 +4,14 @@ priv struct FakeTransport {
   mut send_acceptance : TransportAcceptance
   mut sync_sends : Bool
   mut sync_opens : Bool
-  retry_streams : Array[Int64]
+  retry_streams : Array[@session.StreamId]
   mut datagram_acceptance : TransportAcceptance
-  opens : Array[(@session.ClientStreamDirection, @session.ClientStreamPurpose)]
-  sends : Array[(Int64, Bytes, Bool)]
+  opens : Array[(@session.StreamDirection, @session.StreamPurpose)]
+  sends : Array[(@session.StreamId, Bytes, Bool)]
   datagrams : Array[Bytes]
-  aborts : Array[(Int64, UInt64)]
+  aborts : Array[(@session.StreamId, UInt64)]
   open_callbacks : Array[(TransportOpenOutcome) -> Unit]
-  send_callbacks : Array[(Int64, (TransportWriteOutcome) -> Unit)]
+  send_callbacks : Array[(@session.StreamId, (TransportWriteOutcome) -> Unit)]
   datagram_callbacks : Array[(TransportWriteOutcome) -> Unit]
   closes : Array[(UInt64, Bytes)]
 }
@@ -47,7 +47,7 @@ impl SessionTransport for FakeTransport with fn open_stream(
   match self.open_acceptance {
     Accepted =>
       if self.sync_opens {
-        on_done(Opened(self.opens.length().to_int64() + 100L))
+        on_done(Opened(StreamId(self.opens.length().to_int64() + 100L)))
       } else {
         self.open_callbacks.push(on_done)
       }
@@ -133,7 +133,7 @@ fn FakeTransport::complete_open(
 ///|
 fn FakeTransport::complete_send(
   self : FakeTransport,
-  stream : Int64,
+  stream : @session.StreamId,
   outcome : TransportWriteOutcome,
 ) -> Unit {
   let mut index = 0
@@ -150,8 +150,8 @@ fn FakeTransport::complete_send(
 }
 
 ///|
-fn driver_session() -> @session.ClientSession {
-  @session.ClientSession::new(Draft22, { options: [], }).unwrap()
+fn driver_session() -> @session.Session {
+  @session.Session::new(Draft22, { options: [], }).unwrap()
 }
 
 ///|
@@ -179,7 +179,10 @@ test "driver retries a refused send in order until it is accepted" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendChunk(4L, b"first"), SendChunk(5L, b"other")])
+  let _ = driver.dispatch([
+    SendChunk(StreamId(4L), b"first"),
+    SendChunk(StreamId(5L), b"other"),
+  ])
   assert_eq(transport.sends.length(), 2)
   assert_eq(driver.pending_action_count(), 2)
   transport.send_acceptance = Accepted
@@ -199,11 +202,14 @@ test "driver keeps per-stream order after a temporary refusal" {
     driver_config(8, 8, 8),
   )
   transport.retry_streams.push(4L)
-  let _ = driver.dispatch([SendChunk(4L, b"first"), SendChunk(4L, b"second")])
+  let _ = driver.dispatch([
+    SendChunk(StreamId(4L), b"first"),
+    SendChunk(StreamId(4L), b"second"),
+  ])
   // The second action on the refused stream is not attempted out of order.
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.pending_action_count(), 2)
-  let _ = driver.dispatch([SendChunk(5L, b"other")])
+  let _ = driver.dispatch([SendChunk(StreamId(5L), b"other")])
   // Stream 4 is still blocked, but stream 5 is accepted independently.
   assert_eq(transport.sends.length(), 3)
   assert_eq(transport.sends[2].0, 5L)
@@ -220,9 +226,9 @@ test "driver drops queued sends for an aborted stream" {
     driver_config(8, 8, 8),
   )
   let _ = driver.dispatch([
-    SendChunk(4L, b"queued"),
-    AbortSend(4L, 7UL),
-    SendChunk(5L, b"kept"),
+    SendChunk(StreamId(4L), b"queued"),
+    AbortSend(StreamId(4L), 7UL),
+    SendChunk(StreamId(5L), b"kept"),
   ])
   assert_eq(transport.aborts, [(4L, 7UL)])
   assert_eq(driver.pending_action_count(), 1)
@@ -240,10 +246,13 @@ test "driver respects the configured in-flight send limit" {
     driver_session(),
     driver_config(8, 1, 8),
   )
-  let _ = driver.dispatch([SendChunk(4L, b"first"), SendChunk(5L, b"second")])
+  let _ = driver.dispatch([
+    SendChunk(StreamId(4L), b"first"),
+    SendChunk(StreamId(5L), b"second"),
+  ])
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.pending_action_count(), 1)
-  transport.complete_send(4L, Written)
+  transport.complete_send(StreamId(4L), Written)
   assert_eq(transport.sends.length(), 2)
   assert_eq(driver.pending_action_count(), 0)
 }
@@ -256,7 +265,7 @@ test "driver reports an opened stream and forwards its purpose" {
   let _ = driver.dispatch(session.start().unwrap())
   assert_eq(transport.opens.length(), 1)
   assert_eq(transport.opens[0].1, Control)
-  transport.complete_open(Opened(10L))
+  transport.complete_open(Opened(StreamId(10L)))
   assert_eq(driver.take_opened_streams(), [(Control, 10L)])
   assert_eq(transport.sends.length(), 1)
   assert_eq(transport.sends[0].0, 10L)
@@ -282,8 +291,8 @@ test "driver terminates on an asynchronous stream write failure" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendChunk(4L, b"payload")])
-  transport.complete_send(4L, WriteFailed(Backend(-11L)))
+  let _ = driver.dispatch([SendChunk(StreamId(4L), b"payload")])
+  transport.complete_send(StreamId(4L), WriteFailed(Backend(-11L)))
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(Transport(Backend(-11L))))
   assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-11L)))])
@@ -334,7 +343,7 @@ test "driver turns a fatal transport result into a session end" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendChunk(4L, b"payload")])
+  let _ = driver.dispatch([SendChunk(StreamId(4L), b"payload")])
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(Transport(Backend(-9L))))
   assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-9L)))])
@@ -350,8 +359,8 @@ test "driver retries datagrams independently of sends" {
     driver_config(8, 8, 8),
   )
   let _ = driver.dispatch([
-    SendDatagram(0UL, b"datagram"),
-    SendChunk(4L, b"payload"),
+    SendDatagram(DatagramToken(0UL), b"datagram"),
+    SendChunk(StreamId(4L), b"payload"),
   ])
   assert_eq(transport.datagrams.length(), 1)
   assert_eq(transport.sends.length(), 1)
@@ -366,7 +375,10 @@ test "driver caps datagrams independently" {
     driver_session(),
     driver_config(8, 8, 1),
   )
-  let _ = driver.dispatch([SendDatagram(0UL, b"one"), SendDatagram(1UL, b"two")])
+  let _ = driver.dispatch([
+    SendDatagram(DatagramToken(0UL), b"one"),
+    SendDatagram(DatagramToken(1UL), b"two"),
+  ])
   assert_eq(transport.datagrams.length(), 1)
   assert_eq(driver.pending_action_count(), 1)
   transport.datagram_callbacks[0](Written)
@@ -382,12 +394,14 @@ test "driver reports datagram write failure without failing the session" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendDatagram(7UL, b"payload")])
+  let _ = driver.dispatch([SendDatagram(DatagramToken(7UL), b"payload")])
   assert_eq(transport.datagrams.length(), 1)
   transport.datagram_callbacks[0](WriteFailed(Unavailable))
   assert_false(driver.failed())
   assert_eq(driver.failure(), None)
-  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(7UL, Unavailable)])
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(7UL), Unavailable),
+  ])
 }
 
 ///|
@@ -398,10 +412,12 @@ test "driver reports a canceled datagram send as closed" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendDatagram(8UL, b"payload")])
+  let _ = driver.dispatch([SendDatagram(DatagramToken(8UL), b"payload")])
   transport.datagram_callbacks[0](WriteCanceled)
   assert_false(driver.failed())
-  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(8UL, Closed)])
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(8UL), Closed),
+  ])
 }
 
 ///|
@@ -413,9 +429,9 @@ test "driver releases the in-flight slot of a synchronous send" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendChunk(4L, b"payload")])
+  let _ = driver.dispatch([SendChunk(StreamId(4L), b"payload")])
   assert_eq(driver.pending_action_count(), 0)
-  assert_false(driver.has_pending_sends(4L))
+  assert_false(driver.has_pending_sends(StreamId(4L)))
 }
 
 ///|
@@ -429,11 +445,11 @@ test "driver rejects queue overflow atomically and permits abort" {
     max_pending_bytes: 4L,
   }
   let driver = SessionDriver::new(transport, session, config)
-  assert_eq(driver.dispatch([SendChunk(4L, b"1234")]), Accepted)
-  assert_eq(driver.dispatch([SendChunk(5L, b"x")]), QueueFull)
-  assert_eq(driver.dispatch([SendChunk(5L, b"12345")]), TooLarge)
+  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"1234")]), Accepted)
+  assert_eq(driver.dispatch([SendChunk(StreamId(5L), b"x")]), QueueFull)
+  assert_eq(driver.dispatch([SendChunk(StreamId(5L), b"12345")]), TooLarge)
   assert_eq(driver.pending_action_count(), 1)
-  assert_eq(driver.dispatch([AbortSend(4L, 2UL)]), Accepted)
+  assert_eq(driver.dispatch([AbortSend(StreamId(4L), 2UL)]), Accepted)
   assert_eq(driver.pending_action_count(), 0)
   assert_eq(transport.aborts, [(4L, 2UL)])
 }
@@ -445,7 +461,7 @@ test "driver chunks writes and attaches fin only to final chunk" {
     ..driver_config(1, 1, 1),
     max_send_chunk_bytes: 3,
   })
-  assert_eq(driver.dispatch([SendFin(4L, b"1234567")]), Accepted)
+  assert_eq(driver.dispatch([SendFin(StreamId(4L), b"1234567")]), Accepted)
   assert_eq(transport.sends, [(4L, b"123", false)])
   let (_, done) = transport.send_callbacks.remove(0)
   done(Written)
@@ -467,7 +483,7 @@ test "driver handles synchronous chunk completion without stalling" {
     ..driver_config(1, 1, 1),
     max_send_chunk_bytes: 3,
   })
-  assert_eq(driver.dispatch([SendFin(4L, b"1234567")]), Accepted)
+  assert_eq(driver.dispatch([SendFin(StreamId(4L), b"1234567")]), Accepted)
   assert_eq(transport.sends.length(), 3)
   assert_eq(driver.pending_action_count(), 0)
 }
@@ -480,7 +496,10 @@ test "driver keeps later writes behind every chunk of the same stream" {
     max_send_chunk_bytes: 3,
   })
   assert_eq(
-    driver.dispatch([SendChunk(4L, b"1234567"), SendFin(4L, b"end")]),
+    driver.dispatch([
+      SendChunk(StreamId(4L), b"1234567"),
+      SendFin(StreamId(4L), b"end"),
+    ]),
     Accepted,
   )
   assert_eq(transport.sends, [(4L, b"123", false)])
@@ -506,7 +525,10 @@ test "driver abort discards even following writes in the same batch" {
     driver_config(1, 1, 1),
   )
   assert_eq(
-    driver.dispatch([AbortSend(4L, 2UL), SendFin(4L, b"never")]),
+    driver.dispatch([
+      AbortSend(StreamId(4L), 2UL),
+      SendFin(StreamId(4L), b"never"),
+    ]),
     Accepted,
   )
   assert_eq(transport.sends.length(), 0)
@@ -523,13 +545,76 @@ test "driver expires queued object writes using the latest clock value" {
     driver_config(1, 1, 1),
   )
   driver.set_clock(fn() { 10UL })
-  assert_eq(driver.dispatch([SendObjectChunk(4L, b"body", 20UL)]), Accepted)
+  assert_eq(
+    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
+    Accepted,
+  )
   assert_eq(transport.sends.length(), 1)
-  transport.send_acceptance = Accepted
+  driver.set_clock(fn() { 20UL })
+  driver.attempt_pending()
+  assert_eq(driver.events, [])
+  assert_eq(driver.pending_action_count(), 1)
   driver.set_clock(fn() { 21UL })
-  driver.pump()
+  driver.attempt_pending()
+  assert_eq(driver.events, [ActionDeadlineExpired(StreamSend(StreamId(4L)))])
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.pending_action_count(), 0)
+}
+
+///|
+test "driver reports queued object datagram expiry as a neutral deadline event" {
+  let transport = FakeTransport::new()
+  transport.datagram_acceptance = Retry
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(1, 1, 1),
+  )
+  driver.set_now_ms(10UL)
+  assert_eq(
+    driver.dispatch([SendObjectDatagram(DatagramToken(7UL), b"body", 20UL)]),
+    Accepted,
+  )
+  assert_eq(transport.datagrams.length(), 1)
+  assert_eq(driver.pending_action_count(), 1)
+  driver.set_now_ms(20UL)
+  driver.attempt_pending()
+  assert_eq(driver.events, [])
+  assert_eq(driver.pending_action_count(), 1)
+  driver.set_now_ms(21UL)
+  driver.attempt_pending()
+  assert_eq(driver.events, [
+    ActionDeadlineExpired(DatagramSend(DatagramToken(7UL))),
+  ])
+  assert_eq(transport.datagrams.length(), 1)
+  assert_eq(driver.pending_action_count(), 0)
+}
+
+///|
+test "driver keeps untimed and unexpired queued actions when the clock advances" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  transport.datagram_acceptance = Retry
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 8, 8),
+  )
+  driver.set_now_ms(100UL)
+  assert_eq(
+    driver.dispatch([
+      SendChunk(StreamId(4L), b"untimed"),
+      SendDatagram(DatagramToken(0UL), b"plain"),
+      SendObjectChunk(StreamId(5L), b"later", 500UL),
+    ]),
+    Accepted,
+  )
+  assert_eq(driver.pending_action_count(), 3)
+  driver.set_now_ms(400UL)
+  driver.pump()
+  assert_eq(driver.pending_action_count(), 3)
+  assert_eq(driver.events, [])
+  assert_eq(transport.aborts, [])
 }
 
 ///|
@@ -541,10 +626,13 @@ test "driver applies queued abort before earlier data and preserves other stream
     driver_session(),
     driver_config(1, 4, 1),
   )
-  assert_eq(driver.dispatch([SendChunk(4L, b"queued")]), Accepted)
+  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"queued")]), Accepted)
   transport.send_acceptance = Accepted
   assert_eq(
-    driver.dispatch([SendChunk(5L, b"other"), AbortSend(4L, 2UL)]),
+    driver.dispatch([
+      SendChunk(StreamId(5L), b"other"),
+      AbortSend(StreamId(4L), 2UL),
+    ]),
     Accepted,
   )
   assert_eq(transport.sends, [(4L, b"queued", false), (5L, b"other", false)])
@@ -560,7 +648,7 @@ test "driver closes the transport when the session rejects an event with an erro
     driver_session(),
     driver_config(8, 8, 8),
   )
-  driver.receive(StreamOpened(Control, 4L))
+  driver.receive(StreamOpened(Control, StreamId(4L)))
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(SessionError(UnexpectedMessage)))
   assert_eq(transport.closes, [(1UL, b"session error")])
@@ -575,7 +663,7 @@ test "driver handles terminal transport event before retrying queued data" {
     driver_session(),
     driver_config(1, 4, 1),
   )
-  assert_eq(driver.dispatch([SendChunk(4L, b"queued")]), Accepted)
+  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"queued")]), Accepted)
   transport.send_acceptance = Accepted
   driver.receive(TransportFailed(Backend(-10L)))
   assert_eq(transport.sends.length(), 1)
@@ -584,8 +672,8 @@ test "driver handles terminal transport event before retrying queued data" {
 }
 
 ///|
-fn driver_ready_session() -> @session.ClientSession {
-  let session = @session.ClientSession::new(Draft22, { options: [], }).unwrap()
+fn driver_ready_session() -> @session.Session {
+  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   ignore(
     session.receive(
@@ -593,29 +681,29 @@ fn driver_ready_session() -> @session.ClientSession {
     ),
   )
   ignore(session.start().unwrap())
-  ignore(session.receive(StreamOpened(Control, 10)))
-  ignore(session.receive(InboundStreamStarted(11, Unidirectional)))
-  ignore(session.receive(StreamData(11, b"\xaf\x00\x00\x00")))
-  ignore(session.receive(SendCompleted(10, Sent)))
+  ignore(session.receive(StreamOpened(Control, StreamId(10))))
+  ignore(session.receive(InboundStreamStarted(StreamId(11), Unidirectional)))
+  ignore(session.receive(StreamData(StreamId(11), b"\xaf\x00\x00\x00")))
+  ignore(session.receive(SendCompleted(StreamId(10), Sent)))
   ignore(session.take_notices())
   session
 }
 
 ///|
-fn driver_timed_publisher() -> @session.ClientSession {
+fn driver_timed_publisher() -> @session.Session {
   let session = driver_ready_session()
   let track = @protocol.TrackName::{
     namespace_fields: [b"demo"],
     name: b"video",
   }
   ignore(session.publish_track(track, TrackAlias(1UL)).unwrap())
-  ignore(session.receive(StreamOpened(Request(0UL), 20)))
-  ignore(session.receive(StreamData(20, b"\x07\x00\x01\x00")))
-  ignore(session.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(session.receive(StreamOpened(Request(0UL), StreamId(20))))
+  ignore(session.receive(StreamData(StreamId(20), b"\x07\x00\x01\x00")))
+  ignore(session.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(
     session.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_subscribe({
           request_id: 1UL,
           track,
@@ -649,9 +737,9 @@ test "driver set_clock supplies session time without Clock events" {
     _ => fail("expected one object stream open")
   }
   assert_eq(driver.dispatch(open_actions), Accepted)
-  driver.receive(StreamOpened(Object(token), 50L))
+  driver.receive(StreamOpened(Object(token), StreamId(50L)))
   let actions = group.send(b"payload").unwrap()
-  assert_true(actions[0] is SendObjectChunk(50L, _, 110UL))
+  assert_true(actions[0] is SendObjectChunk(StreamId(50L), _, 110UL))
   assert_eq(driver.dispatch(actions), Accepted)
   let finish = group.finish().unwrap()
   assert_eq(driver.dispatch(finish), Accepted)
@@ -695,13 +783,85 @@ test "driver set_now_ms expires queued object writes on tick" {
     driver_config(1, 1, 1),
   )
   driver.set_now_ms(10UL)
-  assert_eq(driver.dispatch([SendObjectChunk(4L, b"body", 20UL)]), Accepted)
+  assert_eq(
+    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
+    Accepted,
+  )
   assert_eq(transport.sends.length(), 1)
   transport.send_acceptance = Accepted
   driver.set_now_ms(21UL)
   driver.tick()
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.pending_action_count(), 0)
+}
+
+///|
+test "driver delivers queued object chunk expiry to the timed session" {
+  let transport = FakeTransport::new()
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let now = Ref(100UL)
+  driver.set_clock(fn() { now.val })
+  let (group, open_actions) = session
+    .open_object_group(StreamId(40), 0UL)
+    .unwrap()
+  let token = match open_actions {
+    [OpenStream(Unidirectional, Object(token))] => token
+    _ => fail("expected one object stream open")
+  }
+  assert_eq(driver.dispatch(open_actions), Accepted)
+  driver.receive(StreamOpened(Object(token), StreamId(50L)))
+  transport.send_acceptance = Retry
+  let actions = group.send(b"payload").unwrap()
+  assert_true(actions[0] is SendObjectChunk(StreamId(50L), _, 110UL))
+  assert_eq(driver.dispatch(actions), Accepted)
+  assert_eq(driver.pending_action_count(), 1)
+  now.val = 110UL
+  driver.tick()
+  assert_eq(driver.pending_action_count(), 1)
+  assert_true(transport.aborts.is_empty())
+  now.val = 111UL
+  driver.tick()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(transport.aborts, [(50L, 2UL)])
+  assert_eq(driver.take_notices(), [StreamSendFinished(StreamId(50L), Reset)])
+}
+
+///|
+test "driver delivers queued datagram expiry to the timed session" {
+  let transport = FakeTransport::new()
+  transport.datagram_acceptance = Retry
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let now = Ref(100UL)
+  driver.set_clock(fn() { now.val })
+  let (token, actions) = session
+    .send_object_datagram(StreamId(40L), {
+      track_alias: 1UL,
+      group_id: 0UL,
+      object_id: 0UL,
+      publisher_priority: None,
+      end_of_group: false,
+      properties: b"",
+      status: Normal,
+      payload: b"payload",
+    })
+    .unwrap()
+  match actions {
+    [SendObjectDatagram(sent_token, _, 110UL)] => assert_eq(sent_token, token)
+    _ => fail("expected one timed datagram")
+  }
+  assert_eq(driver.dispatch(actions), Accepted)
+  assert_eq(driver.take_notices(), [DatagramQueued(token)])
+  assert_eq(driver.pending_action_count(), 1)
+  now.val = 110UL
+  driver.tick()
+  assert_eq(driver.pending_action_count(), 1)
+  assert_eq(driver.take_notices(), [])
+  now.val = 111UL
+  driver.tick()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(driver.take_notices(), [])
 }
 
 ///|
@@ -713,18 +873,21 @@ test "driver delivers notices from rejected action batches without duplication" 
   let driver = SessionDriver::new(transport, session, config)
   let updates = Ref(0)
   driver.set_update_handler(fn() { updates.val = updates.val + 1 })
-  assert_eq(driver.dispatch([SendChunk(6L, b"fill")]), Accepted)
+  assert_eq(driver.dispatch([SendChunk(StreamId(6L), b"fill")]), Accepted)
   assert_eq(updates.val, 0)
   assert_eq(driver.pending_action_count(), 1)
   let track = @protocol.TrackName::{
     namespace_fields: [b"demo"],
     name: b"video",
   }
-  assert_eq(session.receive(InboundStreamStarted(42, Bidirectional)), Ok([]))
+  assert_eq(
+    session.receive(InboundStreamStarted(StreamId(42), Bidirectional)),
+    Ok([]),
+  )
   assert_eq(
     session.receive(
       StreamData(
-        42,
+        StreamId(42),
         @protocol.encode_subscribe({ request_id: 3UL, track, parameters: [], }).unwrap(),
       ),
     ),
@@ -764,10 +927,10 @@ test "driver update handler fires for too-large dispatches that drain notices" {
   let updates = Ref(0)
   driver.set_update_handler(fn() { updates.val = updates.val + 1 })
   assert_eq(session.receive(PeerClosed(1UL)), Ok([]))
-  assert_eq(driver.dispatch([SendChunk(4L, b"12345")]), TooLarge)
+  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"12345")]), TooLarge)
   assert_eq(updates.val, 1)
   assert_eq(driver.take_notices(), [SessionEnded(Peer(1UL))])
-  assert_eq(driver.dispatch([SendChunk(4L, b"12345")]), TooLarge)
+  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"12345")]), TooLarge)
   assert_eq(updates.val, 1)
 }
 
@@ -778,25 +941,40 @@ test "driver update handler fires on failed event and dispatch boundaries" {
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
   let updates = Ref(0)
   driver.set_update_handler(fn() { updates.val = updates.val + 1 })
-  driver.receive(StreamOpened(Control, 4L))
+  driver.receive(StreamOpened(Control, StreamId(4L)))
   assert_true(driver.failed())
   assert_eq(updates.val, 1)
 
-  assert_eq(session.receive(DatagramSendFailed(1UL, Unavailable)), Ok([]))
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
+    Ok([]),
+  )
   driver.receive(DatagramSendCapabilityChanged(enabled=false, max_length=0))
   assert_eq(updates.val, 2)
-  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(1UL, Unavailable)])
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable),
+  ])
 
-  assert_eq(session.receive(DatagramSendFailed(2UL, Closed)), Ok([]))
-  assert_eq(driver.dispatch([SendChunk(4L, b"x")]), DriverFailed)
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(2UL), Closed)),
+    Ok([]),
+  )
+  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"x")]), DriverFailed)
   assert_eq(updates.val, 3)
-  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(2UL, Closed)])
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(2UL), Closed),
+  ])
 
-  assert_eq(session.receive(DatagramSendFailed(3UL, Internal)), Ok([]))
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(3UL), Internal)),
+    Ok([]),
+  )
   driver.pumping = true
   driver.pump()
   assert_eq(updates.val, 4)
-  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(3UL, Internal)])
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(3UL), Internal),
+  ])
   driver.pumping = false
 }
 
@@ -807,10 +985,15 @@ test "driver update handler fires when pump is called re-entrantly" {
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
   let updates = Ref(0)
   driver.set_update_handler(fn() { updates.val = updates.val + 1 })
-  assert_eq(session.receive(DatagramSendFailed(4UL, Unavailable)), Ok([]))
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(4UL), Unavailable)),
+    Ok([]),
+  )
   driver.pumping = true
   driver.pump()
   assert_eq(updates.val, 1)
-  assert_eq(driver.take_notices(), [DatagramLocalWriteFailed(4UL, Unavailable)])
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(4UL), Unavailable),
+  ])
   driver.pumping = false
 }

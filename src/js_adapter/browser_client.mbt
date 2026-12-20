@@ -1,6 +1,6 @@
 ///|
 /// A small browser-facing handle that owns the WebTransport connection and
-/// the Sans-I/O client session driver.
+/// the Sans-I/O session driver.
 pub struct BrowserClient {
   connection : WebTransportConnection
   driver : WebTransportSessionDriver
@@ -31,9 +31,10 @@ pub impl Show for BrowserClientError with fn output(self, logger) {
 }
 
 ///|
-/// Open a WebTransport connection and create a Draft 22 client session.
+/// Open a WebTransport connection and create a Draft 22 session.
 /// Optional certificate hashes enable certificate pinning; desired
-/// subscriptions are restored after SETUP.
+/// subscriptions are restored after SETUP; `config` overrides the session
+/// buffer and closed request-route tombstone limits.
 ///
 /// This only constructs the session: it does not wait for the WebTransport
 /// handshake or send SETUP. Call `start` and then consume notices until
@@ -43,6 +44,7 @@ pub fn BrowserClient::connect(
   setup : @protocol.Setup,
   certificate_hashes~ : Array[@arraybuffer.Uint8Array] = [],
   desired_subscriptions~ : Array[@session.DesiredSubscription] = [],
+  config~ : @session.SessionConfig = @session.SessionConfig::default(),
 ) -> Result[BrowserClient, BrowserClientError] {
   let connection = match
     WebTransportConnection::connect(url, certificate_hashes~) {
@@ -54,6 +56,7 @@ pub fn BrowserClient::connect(
       connection,
       setup,
       desired_subscriptions~,
+      config~,
     ) {
     Ok(driver) => Ok({ connection, driver, })
     Err(error) => {
@@ -72,19 +75,13 @@ pub fn BrowserClient::start(
 }
 
 ///|
-/// Access the session to issue publish, subscribe, and other MoQ operations.
-/// Dispatch the returned actions with `dispatch`.
-pub fn BrowserClient::session(self : BrowserClient) -> @session.ClientSession {
-  self.driver.session()
-}
-
-///|
-/// Apply actions returned by a session operation.
-pub fn BrowserClient::dispatch(
+/// Return a driver-owned handle for issuing publish, subscribe, and other MoQ
+/// operations. Operations share the driver clock, drain session notices, and
+/// route emitted actions through the driver's bounded pending queue and pump.
+pub fn BrowserClient::operations(
   self : BrowserClient,
-  actions : Array[@session.SessionAction],
-) -> @driver.DriverDispatchResult {
-  self.driver.dispatch(actions)
+) -> @driver.SessionOperations {
+  self.driver.operations()
 }
 
 ///|
@@ -108,7 +105,7 @@ pub fn BrowserClient::next_notice(
 /// Wait for the next transport stream opened by a session action.
 pub fn BrowserClient::next_opened_stream(
   self : BrowserClient,
-) -> @js.Promise[(@session.ClientStreamPurpose, @session.StreamId)?] {
+) -> @js.Promise[(@session.StreamPurpose, @session.StreamId)?] {
   self.driver.next_opened_stream()
 }
 

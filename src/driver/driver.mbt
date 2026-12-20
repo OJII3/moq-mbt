@@ -16,7 +16,7 @@ pub(all) enum TransportAcceptance {
 /// The result of an asynchronous stream open.
 #derive(Debug, Eq)
 pub(all) enum TransportOpenOutcome {
-  Opened(Int64)
+  Opened(@session.StreamId)
   OpenFailed(@session.TransportFailure)
 }
 
@@ -39,7 +39,7 @@ pub(all) enum TransportWriteOutcome {
 /// Reason a `SessionDriver` entered its terminal failure state.
 #derive(Debug, Eq)
 pub(all) enum SessionDriverFailureReason {
-  SessionError(@session.ClientSessionError)
+  SessionError(@session.SessionError)
   Transport(@session.TransportFailure)
   PendingOverflow
 }
@@ -56,14 +56,14 @@ pub(all) enum SessionDriverFailureReason {
 pub(open) trait SessionTransport {
   fn open_stream(
     Self,
-    @session.ClientStreamDirection,
-    @session.ClientStreamPurpose,
+    @session.StreamDirection,
+    @session.StreamPurpose,
     (TransportOpenOutcome) -> Unit,
   ) -> TransportAcceptance
-  fn send(Self, Int64, Bytes, Bool, (TransportWriteOutcome) -> Unit) -> TransportAcceptance
+  fn send(Self, @session.StreamId, Bytes, Bool, (TransportWriteOutcome) -> Unit) -> TransportAcceptance
   fn send_datagram(Self, Bytes, (TransportWriteOutcome) -> Unit) -> TransportAcceptance
-  fn abort_send(Self, Int64, UInt64) -> Unit
-  fn stop_receiving(Self, Int64, UInt64) -> Unit
+  fn abort_send(Self, @session.StreamId, UInt64) -> Unit
+  fn stop_receiving(Self, @session.StreamId, UInt64) -> Unit
   fn close_connection(Self, UInt64, Bytes) -> Unit
 }
 
@@ -142,7 +142,7 @@ fn DriverClock::current(self : DriverClock) -> UInt64 {
 /// `SessionAction`.
 struct SessionDriver[T] {
   transport : T
-  session : @session.ClientSession
+  session : @session.Session
   config : SessionDriverConfig
   mut pending : Array[PendingAction]
   clock : DriverClock
@@ -150,13 +150,13 @@ struct SessionDriver[T] {
   mut last_clock_ms : UInt64?
   mut events : Array[@session.SessionEvent]
   mut notices : Array[@session.SessionNotice]
-  mut opened_streams : Array[(@session.ClientStreamPurpose, @session.StreamId)]
+  mut opened_streams : Array[(@session.StreamPurpose, @session.StreamId)]
   mut in_flight_opens : Int32
   mut in_flight_sends : Int32
-  send_streams : Map[Int64, Int32]
+  send_streams : Map[@session.StreamId, Int32]
   mut in_flight_datagrams : Int32
-  blocked_streams : Array[Int64]
-  chunk_blocked_streams : Array[Int64]
+  blocked_streams : Array[@session.StreamId]
+  chunk_blocked_streams : Array[@session.StreamId]
   mut blocked_datagrams : Bool
   mut blocked_opens : Bool
   mut pumping : Bool
@@ -173,7 +173,7 @@ struct SessionDriver[T] {
 /// Create a driver that pumps `session` through `transport` under `config`.
 pub fn[T] SessionDriver::new(
   transport : T,
-  session : @session.ClientSession,
+  session : @session.Session,
   config : SessionDriverConfig,
 ) -> SessionDriver[T] {
   {
@@ -214,14 +214,6 @@ pub fn[T] SessionDriver::set_update_handler(
   handler : () -> Unit,
 ) -> Unit {
   self.update_handler = Some(handler)
-}
-
-///|
-/// Return the session driven by this driver.
-pub fn[T] SessionDriver::session(
-  self : SessionDriver[T],
-) -> @session.ClientSession {
-  self.session
 }
 
 ///|
@@ -431,7 +423,7 @@ pub fn[T] SessionDriver::take_notices(
 /// intentionally not exposed here; it stays opaque to the session.
 pub fn[T] SessionDriver::take_opened_streams(
   self : SessionDriver[T],
-) -> Array[(@session.ClientStreamPurpose, @session.StreamId)] {
+) -> Array[(@session.StreamPurpose, @session.StreamId)] {
   let opened = self.opened_streams
   self.opened_streams = []
   opened
@@ -441,7 +433,7 @@ pub fn[T] SessionDriver::take_opened_streams(
 /// Whether a send accepted for this stream has not completed yet.
 pub fn[T] SessionDriver::has_pending_sends(
   self : SessionDriver[T],
-  stream : Int64,
+  stream : @session.StreamId,
 ) -> Bool {
   match self.send_streams.get(stream) {
     Some(count) => count > 0
@@ -548,7 +540,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
   self : SessionDriver[T],
 ) -> Unit {
   let remaining : Array[PendingAction] = []
-  let aborted_streams : Array[Int64] = []
+  let aborted_streams : Array[@session.StreamId] = []
   // Cancellation takes precedence over data already waiting in the queue.
   for item in self.pending {
     if item.action is AbortSend(stream, _) {
@@ -601,7 +593,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
         } else if action is SendObjectChunk(_, _, deadline) &&
           self.current_time() > deadline {
           aborted_streams.push(stream)
-          self.events.push(SendStopped(stream, 2UL))
+          self.events.push(ActionDeadlineExpired(StreamSend(stream)))
           self.repump = true
         } else if self.blocked_streams.contains(stream) ||
           self.chunk_blocked_streams.contains(stream) ||
@@ -664,7 +656,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
       SendDatagram(token, bytes) | SendObjectDatagram(token, bytes, _) =>
         if action is SendObjectDatagram(_, _, deadline) &&
           self.current_time() > deadline {
-          self.events.push(DatagramSendComplete(token))
+          self.events.push(ActionDeadlineExpired(DatagramSend(token)))
           self.repump = true
         } else if self.blocked_datagrams || self.at_datagram_limit() {
           remaining.push(item)
@@ -747,7 +739,7 @@ fn[T : SessionTransport] SessionDriver::route_session_actions(
 ///|
 fn[T : SessionTransport] SessionDriver::fail_session(
   self : SessionDriver[T],
-  error : @session.ClientSessionError,
+  error : @session.SessionError,
 ) -> Unit {
   let code = match error.close_code() {
     Some(code) => code
@@ -796,7 +788,7 @@ fn[T : SessionTransport] SessionDriver::deliver_events(
 ///|
 fn[T : SessionTransport] SessionDriver::note_open(
   self : SessionDriver[T],
-  purpose : @session.ClientStreamPurpose,
+  purpose : @session.StreamPurpose,
   outcome : TransportOpenOutcome,
 ) -> Unit {
   if self.in_flight_opens > 0 {
@@ -807,7 +799,7 @@ fn[T : SessionTransport] SessionDriver::note_open(
   }
   match outcome {
     Opened(stream) => {
-      self.opened_streams.push((purpose, StreamId(stream)))
+      self.opened_streams.push((purpose, stream))
       self.events.push(StreamOpened(purpose, stream))
       self.mark_update()
     }
@@ -821,7 +813,7 @@ fn[T : SessionTransport] SessionDriver::note_open(
 ///|
 fn[T : SessionTransport] SessionDriver::note_send(
   self : SessionDriver[T],
-  stream : Int64,
+  stream : @session.StreamId,
   outcome : TransportWriteOutcome,
 ) -> Unit {
   if self.in_flight_sends > 0 {
@@ -846,7 +838,7 @@ fn[T : SessionTransport] SessionDriver::note_send(
 ///|
 fn[T] SessionDriver::note_send_started(
   self : SessionDriver[T],
-  stream : Int64,
+  stream : @session.StreamId,
 ) -> Unit {
   self.send_streams[stream] = self.send_streams.get(stream).unwrap_or(0) + 1
 }
@@ -854,7 +846,7 @@ fn[T] SessionDriver::note_send_started(
 ///|
 fn[T] SessionDriver::note_send_settled(
   self : SessionDriver[T],
-  stream : Int64,
+  stream : @session.StreamId,
 ) -> Unit {
   match self.send_streams.get(stream) {
     Some(count) if count > 1 => self.send_streams[stream] = count - 1
@@ -866,7 +858,7 @@ fn[T] SessionDriver::note_send_settled(
 ///|
 fn[T : SessionTransport] SessionDriver::note_datagram(
   self : SessionDriver[T],
-  token : UInt64,
+  token : @session.DatagramToken,
   outcome : TransportWriteOutcome,
 ) -> Unit {
   if self.in_flight_datagrams > 0 {

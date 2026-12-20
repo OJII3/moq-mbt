@@ -9,7 +9,7 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 | パッケージ | 責務 |
 | --- | --- |
 | `protocol` | Draft 22 のメッセージ、wire format、エンコードとデコード |
-| `session` | MoQ セッションの状態、制御メッセージ、受信イベントと送信アクション |
+| `session` | ロール非依存の MoQ セッションの状態、制御メッセージ、受信イベントと送信アクション |
 | `driver` | 送信アクションをトランスポートへ流す portable な pump と queue 管理 |
 | `transport` | Native の MsQuic `Client`、`SessionTransport` アダプター、QUIC セッション用 facade |
 | `js_adapter` | Browser の WebTransport アダプターと `BrowserClient` facade |
@@ -17,13 +17,17 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 
 依存の向きは `session` から `protocol`、`driver` から `session`、各トランスポートアダプターから `session` と `driver` とする。セッションは MsQuic や WebTransport の API に依存しない。Native の `transport` と Browser の `js_adapter` はどちらも共有の `SessionDriver` と `SessionTransport` 契約を使い、固有の I/O と facade だけを提供する。
 
+## ロール境界
+
+`session` の `Session` はクライアント専用ではなく、SETUP 後のプロトコル状態機械とリクエスト・購読・Object の状態を所有するロール非依存の公開 API とする。クライアント固有の処理は `client_handshake.mbt` の `ClientHandshake`（クライアント側 SETUP 交換）と、`transport` / `js_adapter` のクライアント向けトランスポートおよび facade（`transport.Client`、`BrowserClient` など）に閉じる。サーバーロールを実装する場合は、同じ `Session` の周囲にサーバー側の handshake と transport を追加し、`session` パッケージへクライアント固有の API を持ち込まない。
+
 ## セッションとトランスポートの境界
 
-セッションはネットワーク I/O やスレッドを持たない Sans-I/O の状態機械とする。受信バイト列や datagram、ストリームの終了・リセット、明示的な時刻更新を入力として受け取り、トランスポート操作の `SessionAction` を返す。`SessionAction` はストリームの開設・送信・abort・stop receiving・接続終了だけを表し、アプリケーション向けの `SessionNotice` は別のキューに入る。生の `ClientSession` は送信アクションを実行した後に `take_notices()` を呼んで notice を回収する必要がある。`SessionDriver` は `dispatch`、`receive`、`pump`、`tick`、`take_notices`、失敗処理の各境界でセッションの notice を自動的に回収するため、driver を使うアダプターや facade は個別に session を drain しない。また、直接呼んだ `accept_*` などのセッション操作が返すアクションを `dispatch` する前でも、その操作が発行した notice は `dispatch` 入口で失われずに driver の queue へ移される。生の `ClientSession` は呼び出し元が渡す `Clock` イベントで時刻を管理でき、単調時計の読み取り関数を差し込むこともできる。ドライバー経由では `SessionDriver` が単一の時計を所有する。
+セッションはネットワーク I/O やスレッドを持たない Sans-I/O の状態機械とする。受信バイト列や datagram、ストリームの終了・リセット、明示的な時刻更新を入力として受け取り、トランスポート操作の `SessionAction` を返す。`SessionAction` はストリームの開設・送信・abort・stop receiving・接続終了だけを表し、アプリケーション向けの `SessionNotice` は別のキューに入る。生の `Session` は送信アクションを実行した後に `take_notices()` を呼んで notice を回収する必要がある。`SessionDriver` は `dispatch`、`receive`、`pump`、`tick`、`take_notices`、失敗処理の各境界でセッションの notice を自動的に回収するため、driver を使うアダプターや facade は個別に session を drain しない。また、直接呼んだ `accept_*` などのセッション操作が返すアクションを `dispatch` する前でも、その操作が発行した notice は `dispatch` 入口で失われずに driver の queue へ移される。`SessionDriver::operations()` は transport 型に依存しない driver 所有の `SessionOperations` handle を返す。handle の各操作は session の notice を driver の queue へ自動で回収し、driver の共有時計を進め、操作が返した `SessionAction` を呼び出し元へ返さず driver の上限付き保留 queue と pump に流す。エラーは `SessionOperationError` で session の拒否 (`Session`) と driver の終端失敗 (`Driver`) を区別し、driver が失敗済みなら session を変更せず拒否する。`Session::open_object_group` / `begin_object` が返す writer も driver 所有の `SessionObjectGroupWriter` / `SessionObjectWriter` が包み、各操作の action を自動で流す。生の `Session` は action を自分で管理する Sans-I/O 呼び出し元向けの API として残る。生の `Session` は呼び出し元が渡す `Clock` イベントで時刻を管理でき、単調時計の読み取り関数を差し込むこともできる。ドライバー経由では `SessionDriver` が単一の時計を所有する。
 
-アダプターはセッションの送信アクションを QUIC / WebTransport の操作に変換し、トランスポートの受信イベントをセッションへ渡す。ストリーム参照はセッション内では不透明な値として扱い、実際のストリーム ID との対応はアダプターが管理する。
+アダプターはセッションの送信アクションを QUIC / WebTransport の操作に変換し、トランスポートの受信イベントをセッションへ渡す。セッションと driver の境界では、Request ID、Stream ID、Track Alias、Object stream token、Object Datagram token をそれぞれ別の newtype（`RequestId`、`StreamId`、`TrackAlias`、`ObjectStreamToken`、`DatagramToken`）で表し、raw な数値の取り違えを型で防ぐ。`SessionAction` / `SessionEvent` / `SessionNotice` と `SessionTransport` の stream 引数も `StreamId` を使い、datagram の token は `DatagramToken`、Object stream の token は `ObjectStreamToken` を使う。ワイヤ上の Request ID、終了コード、締切時刻（ミリ秒）、Object/Group ID などは引き続き `UInt64` として扱う。実際の MsQuic / WebTransport API が要求する raw な stream 参照や datagram send ID はバックエンド境界でのみ `StreamId` / `DatagramToken` と変換し、それ以外の session-facing な状態は型付き ID で保持する。
 
-Native 側は `transport` の `QuicSessionTransport` が `Client` に対する `SessionTransport` の primitive 操作を実装し、send と datagram の完了を `TransportWriteOutcome` の callback へ対応付ける。stream send は stream ごとに、datagram send は `DatagramSendStateChanged` が運ぶ datagram send ID ごとに待機し、final state でのみ待機を解放する（`Acknowledged` / `AcknowledgedSpurious` は `Written`、`Canceled` は `WriteCanceled`、`LostDiscarded` は `WriteFailed(Unavailable)`、`Sent` / `LostSuspect` / `Unknown` は待機を継続）。接続終了や close 時は完了イベントが来ない残りの datagram waiter を `Abandoned` として解放し、driver の in-flight slot を回収する。失敗は `TransportFailure`（MsQuic の status は `Backend`、利用不能は `Unavailable` など）として返す。`QuicSessionDriver` は `SessionDriver` を生成し、stream delivery capability を `committed=true, abort_after_fin=true` に設定し、単一の単調時計（既定は `@env.now()`、呼び出し元が `clock` で差し替え可能）を driver 経由で session と共有する。また `@transport.Event` を session event や transport completion へ変換する `handle_transport_event` を提供する。Browser 側の `WebTransportSessionDriver` と `BrowserClient` も同じ `SessionDriver` と `SessionTransport` 契約を使い、アプリケーションや probe は facade の `session`、`dispatch`、`pump`/`tick`、`take_notices`、`take_opened_streams`、`failure` だけを扱う。
+Native 側は `transport` の `QuicSessionTransport` が `Client` に対する `SessionTransport` の primitive 操作を実装し、send と datagram の完了を `TransportWriteOutcome` の callback へ対応付ける。`QuicSessionTransport` の待機表は session-facing な stream を `StreamId` で、datagram send をバックエンドが割り当てる raw な datagram send ID で管理し、`Client` の raw `Int64` stream ID との変換は実際の操作呼び出しと完了イベント受信の境界でだけ行う。stream send は stream ごとに、datagram send は `DatagramSendStateChanged` が運ぶ datagram send ID ごとに待機し、final state でのみ待機を解放する（`Acknowledged` / `AcknowledgedSpurious` は `Written`、`Canceled` は `WriteCanceled`、`LostDiscarded` は `WriteFailed(Unavailable)`、`Sent` / `LostSuspect` / `Unknown` は待機を継続）。接続終了や close 時は完了イベントが来ない残りの datagram waiter を `Abandoned` として解放し、driver の in-flight slot を回収する。失敗は `TransportFailure`（MsQuic の status は `Backend`、利用不能は `Unavailable` など）として返す。`QuicSessionDriver` は `SessionDriver` を生成し、stream delivery capability を `committed=true, abort_after_fin=true` に設定し、単一の単調時計（既定は `@env.now()`、呼び出し元が `clock` で差し替え可能）を driver 経由で session と共有する。また `@transport.Event` を session event や transport completion へ変換する `handle_transport_event` を提供する。Browser 側の `WebTransportSessionDriver` と `BrowserClient` も同じ `SessionDriver` と `SessionTransport` 契約を使い、アプリケーションや probe は facade の `operations()`、`start`、`next_notice`、`next_opened_stream`、`pump`/`tick`、`take_notices`、`take_opened_streams`、`failure` だけを扱う。`transport` の `QuicSessionDriver` も `operations()` を公開し、facade は生の `Session` や `dispatch` を露出しない。
 
 アダプターがローカル上限（受信イベント数、受信バイト数、active stream 数）に達した場合、Native adapter は該当 stream の受信 callback を停止し、アプリケーションが event を取り出した後に再開する。停止したまま継続できない stream は `SessionEvent::StreamDropped` でそのストリームだけを通知する。session は該当ストリームの受信状態と Object drain を解放し、`SessionNotice::StreamDropped` で理由をアプリケーションへ返す。`TransportFailed` は接続全体の I/O が継続できない場合に限る。control stream の停止だけはプロトコルを継続できないため session の終了にする。
 
@@ -35,35 +39,52 @@ driver は開設や書き込みの完了、失敗をセッションイベント�
 
 `AbortSend` を受けた driver は、そのストリームに残っている未送信アクションを破棄する。session は `AbortSend` を返した時点でそのストリームの保留送信数を閉じるため、GOAWAY の drain は abort した Object stream を待たない。abort 後に遅れて届いた `SendCompleted` は無視してよい。この契約により、アプリケーションが `SendCompleted` を注入して drain を補う必要はない。
 
-受信側のバッファ上限、データのコピーまたは保持期間も API ごとに明示する。
+受信側のバッファ上限、データのコピーまたは保持期間も API ごとに明示する。session の受信バッファ上限と閉鎖・廃棄後の request stream tombstone 保持数は `SessionConfig` に集約し、`Session::new` の `config` 引数で指定する。未指定時は `SessionConfig::default()` を使う。control stream の受信バッファ上限は SETUP handshake 中のバッファにも適用される。
 
-## ClientSession の状態所有
+## Session の状態所有
 
-`ClientSession` をプロトコル操作の公開 API とし、Request ID、Track Alias、リクエストの応答・終了状態、購読、および Object stream の状態を所有させる。リクエストストリームの受信バッファと応答デコードは PUBLISH / SUBSCRIBE で同じ経路を使い、受理状態や Alias の正本を一つにする。Alias からリクエストへの検索表は、この状態を参照するための索引として扱う。
+`Session` をプロトコル操作の公開 API とし、Request ID、Track Alias、リクエストの応答・終了状態、購読、および Object stream の状態を所有させる。リクエストストリームの受信バッファと応答デコードは PUBLISH / SUBSCRIBE で同じ経路を使い、受理状態や Alias の正本を一つにする。Alias からリクエストへの検索表は、この状態を参照するための索引として扱う。
 
-双方向の request stream からプロトコル上の所有者への索引は `ClientSession` の単一の route map に集約する。route は local の PUBLISH / SUBSCRIBE response、peer PUBLISH、peer SUBSCRIBE、FETCH、namespace publication / subscription、TRACK_STATUS、SUBSCRIBE_TRACKS の各 family を区別し、payload 状態の正本は family ごとの map / struct に残す。ストリームの開設、受信した最初のメッセージの分類、存在確認、FIN / reset / cancel / end、protocol error 時の処理、Request ID の逆引き、drain の稼働判定は、いずれもこの route を通じて family へ委譲する。request stream の route は session の存続中 tombstone として残し、終了後に遅れて届いた event を別の family や新しい peer request として誤配送しない。
+双方向の request stream からプロトコル上の所有者への索引は `Session` の単一の route map に集約する。route は local の PUBLISH / SUBSCRIBE response、peer PUBLISH、peer SUBSCRIBE、FETCH、namespace publication / subscription、TRACK_STATUS、SUBSCRIBE_TRACKS の各 family を区別し、payload 状態の正本は family ごとの map / struct に残す。ストリームの開設、受信した最初のメッセージの分類、存在確認、FIN / reset / cancel / end、protocol error 時の処理、Request ID の逆引き、drain の稼働判定は、いずれもこの route を通じて family へ委譲する。request stream の route は、双方向とも閉じた後に tombstone として残し、終了後に遅れて届いた event を別の family や新しい peer request として誤配送しない。tombstone は `SessionConfig::max_closed_request_stream_routes` で上限を設け、上限超過時は最も古い closed route から退避する。退避後の lightweight な discarded marker も同じ上限の FIFO で管理し、古い marker から解放する。
+
+`Session` の family 状態は `ControlState`、`RequestRoutingState`、`TrackRequestsState`、`FetchState`、`NamespaceState`、`SubscriptionTracksState`、`TrackStatusState`、`ObjectStreamsState` の private な構造体に分ける。route map と tombstone 索引は `RequestRoutingState` が持ち、各 family の正本状態は family ごとの構造体が所有する。相互参照は route の `RequestStreamOwner`、`RequestLifetime` アクセサ、subscription stream から publisher request を解く helper に閉じる。route の遷移、route が指す lifetime の更新、protocol error 時の処分（session 終了 / request cancel / stream の停止のみ）、inbound token の route 検証は、owner family ごとの分岐を各ファイルに分散させず、`RequestStreamOwner` をキーにした private helper に集約する。
 
 要求の受理段階（pending / accepted / terminal）は共有の `RequestPhase` として扱い、`RequestLifetime` の送受信方向の終了とは別の状態にする。track の PUBLISH / SUBSCRIBE、FETCH、namespace publication / subscription、TRACK_STATUS 要求、SUBSCRIBE_TRACKS はこの phase を使い、peer 側の受信 TRACK_STATUS だけは応答を返したかどうかを表す family 固有の `answered` を持つ。terminal でも `PUBLISH_DONE` 後の Object drain が残るため、stream 数・稼働数・保留中の完了通知と drain 完了条件は `ObjectDrain` に集約する。Datagram の配送可否も同じ `ClientRequest` の状態判断を参照する。
 
-Subgroup の reader / writer と送信完了待ちの状態は private なストリーム状態として管理し、処理を責務ごとのファイルへ分割する。Publisher / Subscriber の利便 API が必要になった場合は、`ClientSession` の操作と通知を使う上位のラッパーとして構築する。
+Subgroup の reader / writer と送信完了待ちの状態は private なストリーム状態として管理し、処理を責務ごとのファイルへ分割する。Publisher / Subscriber の利便 API が必要になった場合は、`Session` の操作と通知を使う上位のラッパーとして構築する。
 
 track 名の逆引きは session が所有する。`track_for_request`、`subscription_track`、`track_alias_for_request` を公開し、`LocalPublishAccepted`、`LocalSubscriptionEnded` / `PeerSubscriptionEnded`、`ObjectReceived`、`ObjectDatagramReceived` の notice には track を載せ、`LocalPublishAccepted` は alias も返す。アプリケーションは track 名だけを目的とした対応表を持たない。
 
-Object の送信も session 側の状態を使う。`send_object_datagram_for_track` は publisher 側の track から forwarding 中の subscription を列挙し、subscription ごとの Track Alias に詰め替えて datagram を返す。`ObjectGroupWriter` は `open_object_group` が返す token ベースの thin な handle で、Object ID の採番、`rotate`、FIN 待ち、abort を session の状態だけで説明する。128 objects ごとの rotation のような方針はアプリケーション側に残す。
+Object の送信も session 側の状態を使う。`send_object_datagram_for_track` は publisher 側の track から forwarding 中の subscription を列挙し、subscription ごとの Track Alias に詰め替えて datagram を返す。`ObjectGroupWriter` は `open_object_group` が返す `ObjectStreamToken` ベースの thin な handle で、Object ID の採番、`rotate`、FIN 待ち、abort を session の状態だけで説明する。`StreamPurpose::Object(ObjectStreamToken)` と `ObjectGroupWriter::token()` は同じ token を公開する。128 objects ごとの rotation のような方針はアプリケーション側に残す。
 
-Object の送信は Stream の開設後に受け付ける。大きな Object は `begin_object` で長さを宣言し、`ObjectWriter::write` で分割して渡し、`finish` で入力の完了を検証する。各操作が返すアクションは driver に渡す。`write` の chunk は driver の待機バイト上限以下にする。既に生成した単一アクションが上限を超えると `TooLarge` からの再試行はできず、Subgroup の abort が必要になる。受信側は Object を一つの値として組み立て、そのバッファの上限は `ClientSession::new` の `max_object_buffer_bytes` で指定する（既定 16 MiB）。
+Object の送信は Stream の開設後に受け付ける。大きな Object は `begin_object` で長さを宣言し、`ObjectWriter::write` で分割して渡し、`finish` で入力の完了を検証する。各操作が返すアクションは driver に渡す。`write` の chunk は driver の待機バイト上限以下にする。既に生成した単一アクションが上限を超えると `TooLarge` からの再試行はできず、Subgroup の abort が必要になる。受信側は Object を一つの値として組み立て、そのバッファの上限は `SessionConfig::max_object_buffer_bytes` で指定する（既定 16 MiB）。
 
-Delivery Timeout は単調時計で判定する。`ClientSession` は差し込まれた時計の読み取り関数から期限付き操作の現在時刻を取得する。`SessionDriver` は単一の単調時計を所有し、その読み取り関数をセッションへ共有したうえで、イベント配送・アクション投入・pump・`tick` の境界で共有時刻を `Clock` としてセッションへ供給し、Object stream や GOAWAY の期限切れを進める。したがって driver を使うアダプターは `Clock` イベントを手動で注入しない。生の Sans-I/O `ClientSession` を直接使う場合は、時計の読み取り関数を差し込むか、期限付きの Object 入力や Subgroup の終了の直前に `Clock` を更新する。driver は transport への投入直前にも時計を確認する。adapter は Stream 確定と FIN 後の abort の能力を session に登録する。Browser の Web Streams は close 処理中の abort を保証できないため、非ゼロの Subgroup Delivery Timeout は明示的に拒否する。
+## セッション設定
 
-Object Datagram の送信は token で追跡する。`send_object_datagram` は `(token, actions)` を返し、`send_object_datagram_for_track` は fan-out した datagram ごとの token を返す。session は投入時に `DatagramQueued(token)`、transport がローカル書き込みに失敗した時に `DatagramLocalWriteFailed(token, failure)` を通知する。`failure` は魔法の数値ではなく `TransportFailure` で、実バックエンドの数値コードは `Backend` に格納する。`DatagramQueued` はローカル transport への投入であり、ピアへの到達や QUIC ACK を意味しない。送信可能な最大サイズは `max_datagram_length()` で問い合わせる。
+`SessionConfig` は session のメモリ上限と route tombstone 保持数を一か所に集約する public な設定値で、全項目を `UInt64` で表す。`SessionConfig::default()` の値は従来の既定値と tombstone 上限を維持する。
+
+| フィールド | 既定値 | 意味 |
+| --- | --- | --- |
+| `control_stream_buffer_limit` | 1 MiB | peer control stream の受信バッファ上限。SETUP handshake 中も含む |
+| `request_stream_buffer_limit` | 65546 bytes | 全 request family の受信 request-stream メッセージバッファ上限。peer request と local request の response に共通 |
+| `fetch_data_buffer_limit` | 1 MiB | 受信 FETCH data stream のバッファ上限 |
+| `unclassified_stream_buffer_limit` | 1 MiB | 種類確定前の受信 stream header バッファ上限 |
+| `max_object_buffer_bytes` | 16 MiB | 1 つの受信 Subgroup / Object を組み立てるバッファ上限 |
+| `max_closed_request_stream_routes` | 1024 | 双方向とも閉じた request stream route tombstone と、退避後の discarded marker をそれぞれ保持する FIFO の上限 |
+
+バイト上限はバッファ容量であり、`0` はそのバッファに 1 byte も保持できないことを意味する。`max_closed_request_stream_routes` の `0` だけが無制限保持を意味する。どちらの場合も `Session::new(..., config=config)` で明示し、native の `QuicSessionDriver` は session を渡す形で、browser の `WebTransportSessionDriver::from_setup` と `BrowserClient::connect` は `config` 引数で同じ設定を受け取る。
+
+Delivery Timeout の意味論は `Session` が所有する。`Session` は期限付きアクションの締切を計算し、期限切れ時に適用する送信停止コード、`AbortSend`、notice、保留中の datagram send の解放を決める。`Session` は差し込まれた時計の読み取り関数から期限付き操作の現在時刻を取得する。`SessionDriver` は単一の単調時計を所有し、その読み取り関数をセッションへ共有したうえで、イベント配送・アクション投入・pump・`tick` の境界で共有時刻を `Clock` としてセッションへ供給し、Object stream や GOAWAY の期限切れを進める。driver は transport への投入直前にも時計を確認し、待機中の期限付きアクションが期限を過ぎていれば、protocol の停止コードや停止通知を捏造せず、中立な `ActionDeadlineExpired(TimedActionId)`（`StreamSend` / `DatagramSend`）イベントで session へ通知し、その待機アクションと同一 stream の待機アクションを破棄する。session はこのイベントを受けて、chunk にはローカル送信停止（コード 2）相当の処理、datagram には保留送信の解放を適用する。したがって driver を使うアダプターは `Clock` イベントを手動で注入しない。生の Sans-I/O `Session` を直接使う場合は、時計の読み取り関数を差し込むか、期限付きの Object 入力や Subgroup の終了の直前に `Clock` を更新する。adapter は Stream 確定と FIN 後の abort の能力を session に登録する。Browser の Web Streams は close 処理中の abort を保証できないため、非ゼロの Subgroup Delivery Timeout は明示的に拒否する。
+
+Object Datagram の送信は `DatagramToken` で追跡する。`send_object_datagram` は `(DatagramToken, actions)` を返し、`send_object_datagram_for_track` は fan-out した datagram ごとの `DatagramToken` を返す。session は投入時に `DatagramQueued(token)`、transport がローカル書き込みに失敗した時に `DatagramLocalWriteFailed(token, failure)` を通知する。`failure` は魔法の数値ではなく `TransportFailure` で、実バックエンドの数値コードは `Backend` に格納する。`DatagramQueued` はローカル transport への投入であり、ピアへの到達や QUIC ACK を意味しない。送信可能な最大サイズは `max_datagram_length()` で問い合わせる。
 
 ## 再接続時の購読復元
 
-`ClientSession` はアプリケーションが作成した SUBSCRIBE を desired subscription として保持する。接続が切れたら `desired_subscriptions()` で状態を取り出し、再接続用の `ClientSession::new(..., desired_subscriptions=desired)` に渡す。新sessionはSETUP完了後に購読を再発行し、新しいrequest IDを割り当てる。個別のdesiredを終了するには `cancel_request` を使い、切断中にtrackのdesiredを外すには `forget_desired_subscriptions` を使う。
+`Session` はアプリケーションが作成した SUBSCRIBE を desired subscription として保持する。接続が切れたら `desired_subscriptions()` で状態を取り出し、再接続用の `Session::new(..., desired_subscriptions=desired, config=config)` に渡す。新sessionはSETUP完了後に購読を再発行し、新しいrequest IDを割り当てる。個別のdesiredを終了するには `cancel_request` を使い、切断中にtrackのdesiredを外すには `forget_desired_subscriptions` を使う。
 
 ネットワーク接続の再試行や待ち時間は引き続きアダプターまたはアプリケーションが決める。sessionは再接続後の購読状態とrequest IDの再作成を担当する。
 
-`ClientSessionError::message()` と `Show` はユーザー表示用の説明を返す。`close_code()` は接続終了コードを持つHandshakeErrorの場合に限って値を返す。その他のsession errorはローカルAPIの誤用やstream単位の失敗でも発生するため、共通の接続終了コードへ変換しない。
+`SessionError::message()` と `Show` はユーザー表示用の説明を返す。`close_code()` は接続終了コードを持つHandshakeErrorの場合に限って値を返す。その他のsession errorはローカルAPIの誤用やstream単位の失敗でも発生するため、共通の接続終了コードへ変換しない。
 
 ## リクエスト lifecycle の notice と受信 token
 
@@ -81,7 +102,7 @@ local PUBLISH、local SUBSCRIBE、peer SUBSCRIBE は同じ `RequestLifetime` で
 
 ローカル SUBSCRIBE で今後の更新が不要になった場合は、`finish_subscription_updates` で更新の送信方向だけを閉じる。以後の更新送信は拒否するが、相手の応答と Object の受信は継続する。
 
-request stream の route 索引は session の存続中 tombstone として保持する。終了後に遅れて届いた event を新しい peer request として誤配送しないため、解放は session が破棄される時とする。Object stream tombstone はその stream の FIN または RESET で解放する。通常の SUBSCRIBE Alias は、`PUBLISH_DONE` の stream 数と観測済み stream 数が一致し、active Object stream がなくなった時に解放する。cancel で `PUBLISH_DONE` を待てなくなった Alias は session 終了まで保持し、遅れて到着する Object stream を同じ request に結び付けて破棄できるようにする。
+request stream の route 索引は、local / peer の FIN、reset、cancel、end によって両方向とも閉じた route だけを tombstone として保持する。active または片方向だけ閉じた route は退避対象にせず、終了後に遅れて届いた event を新しい peer request として誤配送しない。tombstone は直ちに消さず、`SessionConfig::max_closed_request_stream_routes` を超えた時に最も古い closed tombstone から退避する。退避した stream は軽量な discarded 状態として遅着 event を無視し、unwrap や新しい request への誤分類を避ける。discarded marker も同じ上限の FIFO で管理して上限超過時に古いものから解放し、各 stream の FIN または RESET でも marker と関連 buffer を解放する。`max_closed_request_stream_routes = 0` は無制限に保持し、session の終了時は bound にかかわらず全 route と tombstone を解放する。Object stream tombstone はその stream の FIN または RESET で解放する。通常の SUBSCRIBE Alias は、`PUBLISH_DONE` の stream 数と観測済み stream 数が一致し、active Object stream がなくなった時に解放する。cancel で `PUBLISH_DONE` を待てなくなった Alias は session 終了まで保持し、遅れて到着する Object stream を同じ request に結び付けて破棄できるようにする。
 
 ## Draft 22 のスコープと制約
 

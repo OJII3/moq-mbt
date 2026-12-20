@@ -18,7 +18,7 @@ test "M3 accepted absolute range constrains publisher Object sends" {
   let filter = [m3_absolute_range(10UL, 2UL, 12UL)]
   ignore(
     publisher
-    .receive(StreamData(40, request_update_bytes(3UL, filter)))
+    .receive(StreamData(StreamId(40), request_update_bytes(3UL, filter)))
     .unwrap(),
   )
   ignore(publisher.take_notices())
@@ -48,7 +48,7 @@ test "M3 accepted absolute range constrains publisher Object Datagrams" {
   let filter = [m3_absolute_range(10UL, 0UL, 12UL)]
   ignore(
     publisher
-    .receive(StreamData(40, request_update_bytes(3UL, filter)))
+    .receive(StreamData(StreamId(40), request_update_bytes(3UL, filter)))
     .unwrap(),
   )
   ignore(publisher.take_notices())
@@ -124,7 +124,9 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
   ]
   ignore(
     publisher
-    .receive(StreamData(40, request_update_bytes(3UL, largest_object)))
+    .receive(
+      StreamData(StreamId(40), request_update_bytes(3UL, largest_object)),
+    )
     .unwrap(),
   )
   ignore(publisher.take_notices())
@@ -156,7 +158,7 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
   let priority = [subscriber_priority_parameter(4)]
   ignore(
     publisher
-    .receive(StreamData(40, request_update_bytes(5UL, priority)))
+    .receive(StreamData(StreamId(40), request_update_bytes(5UL, priority)))
     .unwrap(),
   )
   ignore(publisher.take_notices())
@@ -178,7 +180,9 @@ test "M3 relative filter snapshots only when its filter parameter is updated" {
   )
   ignore(
     publisher
-    .receive(StreamData(40, request_update_bytes(7UL, largest_object)))
+    .receive(
+      StreamData(StreamId(40), request_update_bytes(7UL, largest_object)),
+    )
     .unwrap(),
   )
   ignore(publisher.take_notices())

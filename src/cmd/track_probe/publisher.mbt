@@ -29,22 +29,25 @@ extern "C" fn ffi_wait_for_start() -> Int32 = "getchar"
 
 ///|
 fn start_probe_group(
-  session : @session.ClientSession,
+  operations : @driver.SessionOperations,
   driver : @transport.QuicSessionDriver,
   state : PublisherProbeState,
   group_index : Int32,
 ) -> Array[@session.SessionNotice] raise {
   let notices : Array[@session.SessionNotice] = []
   let group_id = group_index.to_uint64()
-  let (writer, open_actions) = match
-    session.open_object_group(
+  let (writer, open_notices, opened) = match
+    operations.open_object_group(
       StreamId(state.publish_stream),
       group_id,
       end_of_group=true,
       has_properties=true,
     ) {
-    Ok(value) => value
-    Err(SubscriptionNotAccepted) => {
+    Ok(writer) => {
+      let (notices, opened) = take_driver_events(driver)
+      (writer, notices, opened)
+    }
+    Err(Session(SubscriptionNotAccepted)) => {
       // A relay pauses the publication with REQUEST_UPDATE FORWARD=0 until a
       // subscriber forwards. Opening an Object stream now would be rejected,
       // so wait for the next update instead of failing the probe.
@@ -52,10 +55,9 @@ fn start_probe_group(
       state.peer_ready = false
       return notices
     }
-    Err(error) => fail("could not open group \{group_id}: \{error.to_repr()}")
+    Err(error) => fail("could not open group \{group_id}: \{error.message()}")
   }
-  let (more, opened) = drive_session_result(Ok(open_actions), driver)
-  for notice in more {
+  for notice in open_notices {
     notices.push(notice)
   }
   let mut object_stream : Int64? = None
@@ -75,7 +77,7 @@ fn start_probe_group(
         properties: probe_properties(),
         payload: probe_payload(group_id, object_index.to_uint64()),
       }
-      let (object_notices, _) = drive_session_result(
+      let (_, object_notices, _) = drive_session_result(
         writer.send_frame(frame),
         driver,
       )
@@ -89,18 +91,20 @@ fn start_probe_group(
         object_id,
         state.object_bytes,
       )
-      let (object, header_actions) = match
+      let (object, header_notices, _) = match
         writer.begin_object(
           payload.length().to_uint64(),
           properties=probe_properties(),
         ) {
-        Ok(value) => value
+        Ok(object) => {
+          let (notices, opened) = take_driver_events(driver)
+          (object, notices, opened)
+        }
         Err(error) =>
           fail(
-            "could not begin group \{group_id} object \{object_id}: \{error.to_repr()}",
+            "could not begin group \{group_id} object \{object_id}: \{error.message()}",
           )
       }
-      let (header_notices, _) = drive_session_result(Ok(header_actions), driver)
       for notice in header_notices {
         notices.push(notice)
       }
@@ -112,7 +116,7 @@ fn start_probe_group(
         } else {
           payload.length()
         }
-        let (write_notices, _) = drive_session_result(
+        let (_, write_notices, _) = drive_session_result(
           object.write(payload[offset:end].to_owned()),
           driver,
         )
@@ -121,7 +125,7 @@ fn start_probe_group(
         }
         offset = end
       }
-      let (object_finish_notices, _) = drive_session_result(
+      let (_, object_finish_notices, _) = drive_session_result(
         object.finish(),
         driver,
       )
@@ -130,7 +134,7 @@ fn start_probe_group(
       }
     }
   }
-  let (finish_notices, _) = drive_session_result(writer.finish(), driver)
+  let (_, finish_notices, _) = drive_session_result(writer.finish(), driver)
   for notice in finish_notices {
     notices.push(notice)
   }
@@ -194,7 +198,7 @@ fn update_enables_forwarding(
 
 ///|
 fn serve_publisher_fetch(
-  session : @session.ClientSession,
+  operations : @driver.SessionOperations,
   driver : @transport.QuicSessionDriver,
   state : PublisherProbeState,
   request : @session.InboundRequest,
@@ -235,7 +239,7 @@ fn serve_publisher_fetch(
   }
   ignore(
     drive_session_result(
-      session.accept_fetch(request, {
+      operations.accept_fetch(request, {
         end_of_track: 0,
         end_location: response_end,
         parameters: [],
@@ -256,7 +260,7 @@ fn serve_publisher_fetch(
     while object < end_object {
       ignore(
         drive_session_result(
-          session.send_fetch_object(request_id, {
+          operations.send_fetch_object(request_id, {
             group_id: group,
             subgroup_id: Some(0UL),
             object_id: object,
@@ -272,7 +276,7 @@ fn serve_publisher_fetch(
     }
     group = group + 1UL
   }
-  ignore(drive_session_result(session.finish_fetch(request_id), driver))
+  ignore(drive_session_result(operations.finish_fetch(request_id), driver))
   state.fetch_served = true
   if state.fetch_after_groups > 0 {
     state.publish_after = @env.now() + 10000UL
@@ -282,7 +286,7 @@ fn serve_publisher_fetch(
 
 ///|
 fn handle_publisher_notices(
-  session : @session.ClientSession,
+  operations : @driver.SessionOperations,
   notices : Array[@session.SessionNotice],
   driver : @transport.QuicSessionDriver,
   state : PublisherProbeState,
@@ -317,8 +321,8 @@ fn handle_publisher_notices(
           parameters: [],
           properties: [],
         }
-        let (update_notices, _) = drive_session_result(
-          session.accept_subscription_update(update, response),
+        let (_, update_notices, _) = drive_session_result(
+          operations.accept_subscription_update(update, response),
           driver,
         )
         for update_notice in update_notices {
@@ -333,7 +337,7 @@ fn handle_publisher_notices(
       }
       PeerFetchRequested(request, track, start, end, _) =>
         serve_publisher_fetch(
-          session, driver, state, request, track, start, end,
+          operations, driver, state, request, track, start, end,
         )
       ControlGoAwayReceived(uri, timeout_ms) =>
         eprintln(
@@ -392,9 +396,11 @@ fn run_publisher(
   }
   let (client, driver) = setup_client(host, port, path, insecure)
   defer client.close()
-  let session = driver.session()
-  let (request_id, actions) = session.publish_track(track, 1).unwrap()
-  let (notices, opened) = drive_session_actions(actions, driver)
+  let operations = driver.operations()
+  let (request_id, notices, opened) = drive_session_result(
+    operations.publish_track(track, 1),
+    driver,
+  )
   eprintln("PUBLISH request sent")
   let mut request_stream : Int64? = None
   for (purpose, stream) in opened {
@@ -428,7 +434,7 @@ fn run_publisher(
     next_group_index: 0,
     publish_done_sent: false,
   }
-  handle_publisher_notices(session, notices, driver, state)
+  handle_publisher_notices(operations, notices, driver, state)
   let mut waiting_for_start = false
   let deadline = @env.now() + 60000
   while @env.now() < deadline {
@@ -446,7 +452,7 @@ fn run_publisher(
     }
     driver.handle_transport_event(event)
     let (notices, _) = take_driver_events(driver)
-    handle_publisher_notices(session, notices, driver, state)
+    handle_publisher_notices(operations, notices, driver, state)
     match event {
       SendComplete(stream, canceled) => {
         if canceled {
@@ -492,13 +498,14 @@ fn run_publisher(
       state.datagrams &&
       state.datagram_send_count == 0UL {
       for datagram in probe_datagrams(state.group_count) {
-        let result = match
-          session.send_object_datagram(state.publish_stream, datagram) {
-          Ok((_, actions)) => Ok(actions)
-          Err(error) => Err(error)
-        }
-        let (notices, _) = drive_session_result(result, driver)
-        handle_publisher_notices(session, notices, driver, state)
+        let (_, notices, _) = drive_session_result(
+          operations.send_object_datagram(
+            StreamId(state.publish_stream),
+            datagram,
+          ),
+          driver,
+        )
+        handle_publisher_notices(operations, notices, driver, state)
         state.datagram_send_count = state.datagram_send_count + 1UL
       }
       println("Sent four Object Datagrams (best effort)")
@@ -526,12 +533,12 @@ fn run_publisher(
       !fetch_gate &&
       client.has_stream_capacity() {
       let notices = start_probe_group(
-        session,
+        operations,
         driver,
         state,
         state.next_group_index,
       )
-      handle_publisher_notices(session, notices, driver, state)
+      handle_publisher_notices(operations, notices, driver, state)
     } else if state.publish_accepted &&
       state.peer_ready &&
       @env.now() >= state.publish_after &&
@@ -548,11 +555,11 @@ fn run_publisher(
       ) {
       state.publish_done_sent = true
       state.done_stream = Some(state.publish_stream)
-      let (notices, _) = drive_session_result(
-        session.publish_done(state.publish_stream, 2, b""),
+      let (_, notices, _) = drive_session_result(
+        operations.publish_done(StreamId(state.publish_stream), 2, b""),
         driver,
       )
-      handle_publisher_notices(session, notices, driver, state)
+      handle_publisher_notices(operations, notices, driver, state)
     }
   }
   fail("timed out waiting for a subscriber (PUBLISH request \{request_id})")

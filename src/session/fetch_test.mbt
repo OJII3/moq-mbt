@@ -1,0 +1,832 @@
+///|
+fn fetch_parameters(
+  start : @protocol.FetchLocation,
+  end : @protocol.FetchLocation,
+) -> Array[@protocol.MessageParameter] {
+  let filter = if end.object == 0UL {
+    @protocol.AbsoluteGroupRange(start.group, start.object, end.group)
+  } else {
+    AbsoluteRange(start.group, start.object, end.group, end.object - 1UL)
+  }
+  [{ kind: 0x21UL, value: LocationFilter(filter), }]
+}
+
+///|
+fn fetch_message(
+  request_id : UInt64,
+  track : @protocol.TrackName,
+  start : @protocol.FetchLocation,
+  end : @protocol.FetchLocation,
+) -> @protocol.FetchMessage {
+  { request_id, track, parameters: fetch_parameters(start, end), }
+}
+
+///|
+test "Standalone FETCH accepts data before its response and finishes after FIN" {
+  let client = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 2UL, object: 1UL, }
+  let end_location = @protocol.FetchLocation::{ group: 3UL, object: 0UL, }
+  let (request_id, actions) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  assert_eq(request_id, RequestId(0UL))
+  assert_eq(actions, [OpenStream(Bidirectional, Request(0UL))])
+  let fetch = fetch_message(request_id.to_uint64(), track, start, end_location)
+  assert_eq(
+    client.receive(StreamOpened(Request(request_id), StreamId(20))),
+    Ok([SendChunk(StreamId(20), @protocol.encode_fetch(fetch).unwrap())]),
+  )
+
+  let object = @protocol.FetchObject::{
+    group_id: 2UL,
+    subgroup_id: Some(0UL),
+    object_id: 1UL,
+    publisher_priority: 0,
+    datagram_forwarding: false,
+    properties: b"",
+    payload: b"historical",
+  }
+  let data = @protocol.encode_fetch_header({
+      request_id: request_id.to_uint64(),
+    }) +
+    @protocol.FetchDataEncoder::new(Ascending)
+    .encode(FetchDataObject(object))
+    .unwrap()
+  assert_eq(
+    client.receive(InboundStreamStarted(StreamId(30), Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    client.receive(StreamData(StreamId(30), data[:1].to_owned())),
+    Ok([]),
+  )
+  assert_eq(
+    client.receive(StreamData(StreamId(30), data[1:2].to_owned())),
+    Ok([]),
+  )
+  assert_eq(
+    client.receive(StreamData(StreamId(30), data[2:].to_owned())),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [FetchObjectReceived(request_id, object)])
+
+  assert_eq(client.receive(InboundStreamFinished(StreamId(30))), Ok([]))
+
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 0,
+    end_location,
+    parameters: [],
+    track_properties: b"",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch_ok(response).unwrap()),
+    ),
+    Ok([SendFin(StreamId(20), b"")]),
+  )
+  assert_eq(client.take_notices(), [
+    LocalFetchAccepted(request_id, 20),
+    LocalFetchResponseAccepted(request_id, 20, response),
+    LocalFetchFinished(request_id),
+  ])
+}
+
+///|
+test "peer Standalone FETCH is accepted and served on one data stream" {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 1UL, object: 3UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  assert_eq(
+    server.receive(InboundStreamStarted(StreamId(20), Bidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+    Ok([]),
+  )
+  assert_eq(server.take_notices(), [
+    PeerFetchRequested(
+      @session.InboundRequest::new(1UL, 20),
+      track,
+      start,
+      end_location,
+      fetch_parameters(start, end_location),
+    ),
+  ])
+
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 0,
+    end_location: {
+      group: end_location.group,
+      object: end_location.object - 1UL,
+    },
+    parameters: [],
+    track_properties: b"",
+  }
+  assert_eq(
+    server.accept_fetch(@session.InboundRequest::new(1UL, 20), response),
+    Ok([
+      SendChunk(StreamId(20), @protocol.encode_fetch_ok(response).unwrap()),
+      OpenStream(Unidirectional, FetchData(1UL)),
+    ]),
+  )
+  assert_eq(server.take_notices(), [
+    PeerFetchAccepted(@session.InboundRequest::new(1UL, 20)),
+  ])
+
+  assert_eq(
+    server.receive(StreamOpened(FetchData(1UL), StreamId(30))),
+    Ok([
+      SendChunk(
+        StreamId(30),
+        @protocol.encode_fetch_header({ request_id: 1UL, }),
+      ),
+    ]),
+  )
+  let object = @protocol.FetchObject::{
+    group_id: 1UL,
+    subgroup_id: Some(0UL),
+    object_id: 0UL,
+    publisher_priority: 0,
+    datagram_forwarding: false,
+    properties: b"",
+    payload: b"object",
+  }
+  assert_eq(
+    server.send_fetch_object(1UL, object),
+    Ok([
+      SendChunk(
+        StreamId(30),
+        @protocol.FetchDataEncoder::new(Ascending)
+        .encode(FetchDataObject(object))
+        .unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(server.finish_fetch(1UL), Ok([SendFin(StreamId(30), b"")]))
+}
+
+///|
+test "empty successful FETCH requires an empty data stream and request errors fail once" {
+  let client = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 0UL, object: 1UL, }
+  let (request_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(20))))
+  ignore(client.take_notices())
+  assert_eq(
+    client.receive(InboundStreamStarted(StreamId(30), Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(30),
+        @protocol.encode_fetch_header({ request_id: request_id.to_uint64(), }),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.receive(InboundStreamFinished(StreamId(30))), Ok([]))
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 1,
+    end_location: { group: 0UL, object: 0UL, },
+    parameters: [],
+    track_properties: b"",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch_ok(response).unwrap()),
+    ),
+    Ok([SendFin(StreamId(20), b"")]),
+  )
+  assert_eq(client.take_notices(), [
+    LocalFetchAccepted(request_id, 20),
+    LocalFetchResponseAccepted(request_id, 20, response),
+    LocalFetchEndOfTrack(request_id),
+    LocalFetchFinished(request_id),
+  ])
+
+  let (failed_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  ignore(client.receive(StreamOpened(Request(failed_id), StreamId(21))))
+  ignore(client.take_notices())
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x10UL,
+    retry_interval: 0UL,
+    reason: b"missing",
+    redirect: b"",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(StreamId(21), @protocol.encode_request_error(error).unwrap()),
+    ),
+    Ok([SendFin(StreamId(21), b"")]),
+  )
+  assert_eq(client.take_notices(), [LocalFetchFailed(failed_id, error)])
+
+  assert_eq(client.receive(StreamData(StreamId(21), b"late")), Ok([]))
+}
+
+///|
+test "FETCH priority updates are acknowledged, and rejected updates reset data" {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 0UL, object: 4UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  ignore(server.receive(InboundStreamStarted(StreamId(20), Bidirectional)))
+  ignore(server.take_notices())
+  ignore(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+  )
+  ignore(server.take_notices())
+  ignore(
+    server
+    .accept_fetch(@session.InboundRequest::new(1UL, 20), {
+      end_of_track: 0,
+      end_location: { group: 0UL, object: 3UL, },
+      parameters: [],
+      track_properties: b"",
+    })
+    .unwrap(),
+  )
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(FetchData(1UL), StreamId(30))))
+  ignore(server.take_notices())
+
+  let priority = @protocol.MessageParameter::{ kind: 0x20UL, value: Byte(2), }
+  let update = @protocol.RequestUpdateMessage::{
+    request_id: 3UL,
+    parameters: [priority],
+  }
+  assert_eq(
+    server.receive(
+      StreamData(
+        StreamId(20),
+        @protocol.encode_request_update_for(update, FetchRequestStream).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(server.take_notices(), [
+    PeerFetchUpdateRequested(@session.InboundRequestUpdate::new(1UL, 3UL, 20), [
+      priority,
+    ]),
+  ])
+
+  assert_eq(
+    server.accept_fetch_update(@session.InboundRequestUpdate::new(1UL, 3UL, 20)),
+    Ok([
+      SendChunk(
+        StreamId(20),
+        @protocol.encode_request_ok_for(
+          { parameters: [], properties: b"", },
+          RequestUpdate,
+        ).unwrap(),
+      ),
+    ]),
+  )
+
+  let rejected_update = @protocol.RequestUpdateMessage::{
+    request_id: 5UL,
+    parameters: [priority],
+  }
+  assert_eq(
+    server.receive(
+      StreamData(
+        StreamId(20),
+        @protocol.encode_request_update_for(rejected_update, FetchRequestStream).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(server.take_notices(), [
+    PeerFetchUpdateRequested(@session.InboundRequestUpdate::new(1UL, 5UL, 20), [
+      priority,
+    ]),
+  ])
+
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x10UL,
+    retry_interval: 0UL,
+    reason: b"denied",
+    redirect: b"",
+  }
+  assert_eq(
+    server.reject_fetch_update(
+      @session.InboundRequestUpdate::new(1UL, 5UL, 20),
+      error,
+    ),
+    Ok([
+      SendChunk(StreamId(20), @protocol.encode_request_error(error).unwrap()),
+      AbortSend(StreamId(30), error.code),
+      SendFin(StreamId(20), b""),
+    ]),
+  )
+  assert_eq(server.take_notices(), [
+    PeerFetchUpdateRejected(
+      @session.InboundRequestUpdate::new(1UL, 5UL, 20),
+      error,
+    ),
+  ])
+}
+
+///|
+test "FETCH response batch keeps rejected update actions and processes leftover frames after GOAWAY" {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 0UL, object: 4UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  ignore(server.receive(InboundStreamStarted(StreamId(20), Bidirectional)))
+  ignore(server.take_notices())
+  ignore(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+  )
+  ignore(server.take_notices())
+  ignore(
+    server
+    .accept_fetch(@session.InboundRequest::new(1UL, 20), {
+      end_of_track: 0,
+      end_location: { group: 0UL, object: 3UL, },
+      parameters: [],
+      track_properties: b"",
+    })
+    .unwrap(),
+  )
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(FetchData(1UL), StreamId(30))))
+  ignore(server.take_notices())
+  ignore(server.send_goaway(0UL).unwrap())
+  ignore(server.take_notices())
+
+  let first_update = @protocol.RequestUpdateMessage::{
+    request_id: 3UL,
+    parameters: [],
+  }
+  let second_update = @protocol.RequestUpdateMessage::{
+    request_id: 5UL,
+    parameters: [],
+  }
+  let batch = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap() +
+    @protocol.encode_request_update_for(first_update, FetchRequestStream).unwrap() +
+    @protocol.encode_request_update_for(second_update, FetchRequestStream).unwrap()
+  let error = @protocol.RequestErrorMessage::{
+    code: 6UL,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  let error_bytes = @protocol.encode_request_error(error).unwrap()
+  assert_eq(
+    server.receive(StreamData(StreamId(20), batch)),
+    Ok([
+      SendChunk(StreamId(20), error_bytes),
+      SendChunk(StreamId(20), error_bytes),
+    ]),
+  )
+  assert_eq(server.take_notices(), [
+    RequestGoAwayReceived(1UL, StreamId(20), b"", 0UL),
+  ])
+}
+
+///|
+test "cancel before stream-open ignores a late FETCH data header and bytes" {
+  let client = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
+  let (request_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  assert_eq(client.cancel_fetch(request_id), Ok([]))
+  assert_eq(client.take_notices(), [LocalFetchCancelled(request_id, 1UL)])
+
+  assert_eq(
+    client.receive(StreamOpened(Request(request_id), StreamId(20))),
+    Ok([AbortSend(StreamId(20), 1UL), StopReceiving(StreamId(20), 1UL)]),
+  )
+  assert_eq(
+    client.receive(InboundStreamStarted(StreamId(30), Unidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(30),
+        @protocol.encode_fetch_header({ request_id: request_id.to_uint64(), }) +
+        b"late bytes",
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.receive(InboundStreamFinished(StreamId(30))), Ok([]))
+  assert_eq(client.cancel_request(request_id), Ok([]))
+}
+
+///|
+test "FETCH data reset and GOAWAY each terminate pending requests once" {
+  let client = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
+  let (reset_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  ignore(client.receive(StreamOpened(Request(reset_id), StreamId(20))))
+  ignore(client.take_notices())
+  ignore(client.receive(InboundStreamStarted(StreamId(30), Unidirectional)))
+  ignore(client.take_notices())
+  ignore(
+    client.receive(
+      StreamData(
+        StreamId(30),
+        @protocol.encode_fetch_header({ request_id: reset_id.to_uint64(), }),
+      ),
+    ),
+  )
+  ignore(client.take_notices())
+  assert_eq(
+    client.receive(StreamReset(StreamId(30), 7UL)),
+    Ok([SendFin(StreamId(20), b"")]),
+  )
+  assert_eq(client.take_notices(), [LocalFetchReset(reset_id, 30, 7UL)])
+
+  assert_eq(client.receive(StreamReset(StreamId(30), 7UL)), Ok([]))
+
+  let (goaway_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  ignore(client.receive(StreamOpened(Request(goaway_id), StreamId(21))))
+  ignore(client.take_notices())
+  assert_eq(
+    client.receive(
+      StreamData(StreamId(11), client_goaway_control(0UL, 0UL, b"")),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [
+    ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, })),
+    ControlGoAwayReceived(b"", 0UL),
+  ])
+}
+
+///|
+test "concurrent FETCH requests route independent data streams and local updates" {
+  let client = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 4UL, object: 0UL, }
+  let (first_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  let (second_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  ignore(client.receive(StreamOpened(Request(first_id), StreamId(20))))
+  ignore(client.take_notices())
+  ignore(client.receive(StreamOpened(Request(second_id), StreamId(22))))
+  ignore(client.take_notices())
+
+  let first_object = @protocol.FetchObject::{
+    group_id: 1UL,
+    subgroup_id: Some(0UL),
+    object_id: 0UL,
+    publisher_priority: 1,
+    datagram_forwarding: false,
+    properties: b"",
+    payload: b"first",
+  }
+  let second_object = @protocol.FetchObject::{
+    group_id: 2UL,
+    subgroup_id: Some(0UL),
+    object_id: 0UL,
+    publisher_priority: 1,
+    datagram_forwarding: false,
+    properties: b"",
+    payload: b"second",
+  }
+  ignore(client.receive(InboundStreamStarted(StreamId(30), Unidirectional)))
+  ignore(client.take_notices())
+  ignore(client.receive(InboundStreamStarted(StreamId(32), Unidirectional)))
+  ignore(client.take_notices())
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(30),
+        @protocol.encode_fetch_header({ request_id: first_id.to_uint64(), }) +
+        @protocol.FetchDataEncoder::new(Ascending)
+        .encode(FetchDataObject(first_object))
+        .unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [FetchObjectReceived(first_id, first_object)])
+
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(32),
+        @protocol.encode_fetch_header({ request_id: second_id.to_uint64(), }) +
+        @protocol.FetchDataEncoder::new(Ascending)
+        .encode(FetchDataObject(second_object))
+        .unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [
+    FetchObjectReceived(second_id, second_object),
+  ])
+
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 0,
+    end_location,
+    parameters: [],
+    track_properties: b"",
+  }
+  ignore(
+    client.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch_ok(response).unwrap()),
+    ),
+  )
+  ignore(client.take_notices())
+  ignore(
+    client.receive(
+      StreamData(StreamId(22), @protocol.encode_fetch_ok(response).unwrap()),
+    ),
+  )
+  ignore(client.take_notices())
+
+  let priority = @protocol.MessageParameter::{ kind: 0x20UL, value: Byte(1), }
+  let authorization = @protocol.MessageParameter::{
+    kind: 0x03UL,
+    value: Data(b"\x03\x01\x00\x01x"),
+  }
+  assert_eq(
+    client.update_fetch(first_id, [authorization, priority]),
+    Ok(
+      (
+        4UL,
+        [
+          SendChunk(
+            StreamId(20),
+            @protocol.encode_request_update_for(
+              { request_id: 4UL, parameters: [authorization, priority], },
+              FetchRequestStream,
+            ).unwrap(),
+          ),
+        ],
+      ),
+    ),
+  )
+  let update_ok = @protocol.RequestOkMessage::{
+    parameters: [],
+    properties: b"",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(20),
+        @protocol.encode_request_ok_for(update_ok, FetchUpdate).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [
+    LocalFetchUpdateAccepted(first_id, 4UL, update_ok),
+  ])
+}
+
+///|
+test "peer FETCH can be rejected before opening its data stream" {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 0UL, object: 1UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  ignore(server.receive(InboundStreamStarted(StreamId(20), Bidirectional)))
+  ignore(server.take_notices())
+  ignore(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+  )
+  ignore(server.take_notices())
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x10UL,
+    retry_interval: 0UL,
+    reason: b"unavailable",
+    redirect: b"",
+  }
+  assert_eq(
+    server.reject_fetch(@session.InboundRequest::new(1UL, 20), error),
+    Ok([SendFin(StreamId(20), @protocol.encode_request_error(error).unwrap())]),
+  )
+  assert_eq(server.take_notices(), [
+    PeerFetchRejected(@session.InboundRequest::new(1UL, 20), error),
+  ])
+}
+
+///|
+test "completed, failed, and peer FETCH close request stream local send once" {
+  let client = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
+
+  // Local FETCH completes when data stream finishes after FetchOk.
+  let (completed_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  ignore(client.receive(StreamOpened(Request(completed_id), StreamId(20))))
+  ignore(client.take_notices())
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 0,
+    end_location,
+    parameters: [],
+    track_properties: b"",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch_ok(response).unwrap()),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [
+    LocalFetchAccepted(completed_id, 20),
+    LocalFetchResponseAccepted(completed_id, 20, response),
+  ])
+
+  ignore(client.receive(InboundStreamStarted(StreamId(30), Unidirectional)))
+  ignore(client.take_notices())
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(30),
+        @protocol.encode_fetch_header({ request_id: completed_id.to_uint64(), }),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(
+    client.receive(InboundStreamFinished(StreamId(30))),
+    Ok([SendFin(StreamId(20), b"")]),
+  )
+  assert_eq(client.take_notices(), [LocalFetchFinished(completed_id)])
+
+  assert_eq(client.receive(InboundStreamFinished(StreamId(20))), Ok([]))
+  assert_eq(client.cancel_fetch(completed_id), Ok([]))
+  assert_eq(client.receive(SendCompleted(StreamId(20), Sent)), Ok([]))
+  assert_eq(client.take_notices(), [StreamSendFinished(20, Sent)])
+
+  // Local FETCH failed via RequestError sends SendFin once.
+  let (failed_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  ignore(client.receive(StreamOpened(Request(failed_id), StreamId(22))))
+  ignore(client.take_notices())
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x10UL,
+    retry_interval: 0UL,
+    reason: b"not found",
+    redirect: b"",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(StreamId(22), @protocol.encode_request_error(error).unwrap()),
+    ),
+    Ok([SendFin(StreamId(22), b"")]),
+  )
+  assert_eq(client.take_notices(), [LocalFetchFailed(failed_id, error)])
+
+  assert_eq(client.receive(InboundStreamFinished(StreamId(22))), Ok([]))
+  assert_eq(client.cancel_fetch(failed_id), Ok([]))
+
+  // Cancelled local FETCH suppresses late StreamSendFinished on request stream.
+  let (cancelled_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  ignore(client.receive(StreamOpened(Request(cancelled_id), StreamId(24))))
+  ignore(client.take_notices())
+  assert_eq(
+    client.cancel_fetch(cancelled_id),
+    Ok([AbortSend(StreamId(24), 1UL), StopReceiving(StreamId(24), 1UL)]),
+  )
+  assert_eq(client.take_notices(), [LocalFetchCancelled(cancelled_id, 1UL)])
+
+  assert_eq(client.receive(SendCompleted(StreamId(24), Sent)), Ok([]))
+
+  // Outgoing peer FETCH sends SendFin on request stream when data stream finishes.
+  let server = client_session_ready()
+  let peer_fetch = fetch_message(1UL, track, start, end_location)
+  ignore(server.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
+  ignore(server.take_notices())
+  ignore(
+    server.receive(
+      StreamData(StreamId(40), @protocol.encode_fetch(peer_fetch).unwrap()),
+    ),
+  )
+  ignore(server.take_notices())
+  ignore(
+    server
+    .accept_fetch(@session.InboundRequest::new(1UL, 40), response)
+    .unwrap(),
+  )
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(FetchData(1UL), StreamId(50))))
+  ignore(server.take_notices())
+  assert_eq(server.receive(SendCompleted(StreamId(50), Sent)), Ok([]))
+  assert_eq(server.take_notices(), [StreamSendFinished(50, Sent)])
+
+  assert_eq(server.finish_fetch(1UL), Ok([SendFin(StreamId(50), b"")]))
+  assert_eq(
+    server.receive(SendCompleted(StreamId(50), Sent)),
+    Ok([SendFin(StreamId(40), b"")]),
+  )
+  assert_eq(server.take_notices(), [StreamSendFinished(50, Sent)])
+
+  assert_eq(server.receive(SendCompleted(StreamId(40), Sent)), Ok([]))
+  assert_eq(server.take_notices(), [StreamSendFinished(40, Sent)])
+}
+
+///|
+fn accepted_peer_fetch_before_data_stream() -> @session.Session raise {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 1UL, object: 3UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  assert_eq(
+    server.receive(InboundStreamStarted(StreamId(20), Bidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+    Ok([]),
+  )
+  ignore(server.take_notices())
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 0,
+    end_location: { group: 1UL, object: 2UL, },
+    parameters: [],
+    track_properties: b"",
+  }
+  assert_eq(
+    server.accept_fetch(@session.InboundRequest::new(1UL, 20), response),
+    Ok([
+      SendChunk(StreamId(20), @protocol.encode_fetch_ok(response).unwrap()),
+      OpenStream(Unidirectional, FetchData(1UL)),
+    ]),
+  )
+  ignore(server.take_notices())
+  server
+}
+
+///|
+test "terminal standalone peer FETCH aborts a late data stream open" {
+  let reset = accepted_peer_fetch_before_data_stream()
+  assert_eq(
+    reset.receive(StreamReset(StreamId(20), 7UL)),
+    Ok([AbortSend(StreamId(20), 7UL)]),
+  )
+  assert_eq(reset.take_notices(), [
+    PeerFetchCancelled(@session.InboundRequest::new(1UL, 20), 7UL),
+  ])
+  assert_eq(
+    reset.receive(StreamOpened(FetchData(1UL), StreamId(30))),
+    Ok([AbortSend(StreamId(30), 7UL)]),
+  )
+  assert_eq(reset.state(), Active)
+
+  let cancelled = accepted_peer_fetch_before_data_stream()
+  assert_eq(
+    cancelled.cancel_request(RequestId(1UL)),
+    Ok([AbortSend(StreamId(20), 1UL), StopReceiving(StreamId(20), 1UL)]),
+  )
+  assert_eq(cancelled.take_notices(), [
+    PeerFetchCancelled(@session.InboundRequest::new(1UL, 20), 1UL),
+  ])
+  assert_eq(
+    cancelled.receive(StreamOpened(FetchData(1UL), StreamId(30))),
+    Ok([AbortSend(StreamId(30), 1UL)]),
+  )
+  assert_eq(cancelled.state(), Active)
+}

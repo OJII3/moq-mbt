@@ -20,7 +20,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn open_stream(
   ignore(
     opening.then(fn(result) {
       match result {
-        Ok(stream) => on_done(Opened(stream))
+        Ok(stream) => on_done(Opened(StreamId(stream)))
         Err(_) => on_done(OpenFailed(Unavailable))
       }
       @js.Promise::resolve(())
@@ -37,7 +37,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn send(
   fin,
   on_done,
 ) {
-  let writing = self.connection.write_stream(stream, bytes, fin~)
+  let writing = self.connection.write_stream(stream.to_int64(), bytes, fin~)
   ignore(
     writing.then(fn(result) {
       match result {
@@ -86,7 +86,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn abort_send(
 ) -> Unit {
   ignore(
     self.connection
-    .abort_stream_write(stream, code.reinterpret_as_int64())
+    .abort_stream_write(stream.to_int64(), code.reinterpret_as_int64())
     .then(fn(_) { @js.Promise::resolve(()) }),
   )
 }
@@ -99,7 +99,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn stop_receiving(
 ) -> Unit {
   ignore(
     self.connection
-    .cancel_stream_read(stream, code.reinterpret_as_int64())
+    .cancel_stream_read(stream.to_int64(), code.reinterpret_as_int64())
     .then(fn(_) { @js.Promise::resolve(()) }),
   )
 }
@@ -115,7 +115,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn close_connection
 }
 
 ///|
-/// Drives a Sans-I/O client session over a WebTransport connection. Session
+/// Drives a Sans-I/O session over a WebTransport connection. Session
 /// mutations happen synchronously on the JS event loop; I/O promises feed
 /// their results back as events and never block the receive pumps.
 pub struct WebTransportSessionDriver {
@@ -123,9 +123,9 @@ pub struct WebTransportSessionDriver {
   priv driver : @driver.SessionDriver[WebTransportTransport]
   notices : Array[@session.SessionNotice]
   notice_waiters : Array[(@session.SessionNotice?) -> Unit]
-  opened_streams : Array[(@session.ClientStreamPurpose, @session.StreamId)]
+  opened_streams : Array[(@session.StreamPurpose, @session.StreamId)]
   opened_stream_waiters : Array[
-    ((@session.ClientStreamPurpose, @session.StreamId)?) -> Unit,
+    ((@session.StreamPurpose, @session.StreamId)?) -> Unit,
   ]
   mut active : Bool
   mut clock_timer : Int32?
@@ -149,7 +149,7 @@ fn WebTransportSessionDriver::config() -> @driver.SessionDriverConfig {
 /// Create a session driver for an established WebTransport connection.
 pub fn WebTransportSessionDriver::new(
   connection : WebTransportConnection,
-  session : @session.ClientSession,
+  session : @session.Session,
 ) -> WebTransportSessionDriver {
   session.set_stream_delivery_capability(committed=true, abort_after_fin=false)
   let driver = @driver.SessionDriver::new(
@@ -176,17 +176,20 @@ pub fn WebTransportSessionDriver::new(
 ///|
 /// Create a WebTransport driver and remove the Native-only PATH and AUTHORITY
 /// setup parameters. Their WebTransport equivalents come from the URL. Pass
-/// `desired_subscriptions` to restore those subscriptions after SETUP.
+/// `desired_subscriptions` to restore those subscriptions after SETUP and
+/// `config` to override the session buffer and tombstone limits.
 pub fn WebTransportSessionDriver::from_setup(
   connection : WebTransportConnection,
   setup : @protocol.Setup,
   desired_subscriptions~ : Array[@session.DesiredSubscription] = [],
+  config~ : @session.SessionConfig = @session.SessionConfig::default(),
 ) -> Result[WebTransportSessionDriver, @protocol.CodecError] {
   match
-    @session.ClientSession::new(
+    @session.Session::new(
       Draft22,
       setup.for_webtransport(),
       desired_subscriptions~,
+      config~,
     ) {
     Ok(session) => Ok(WebTransportSessionDriver::new(connection, session))
     Err(error) => Err(error)
@@ -229,20 +232,17 @@ pub fn WebTransportSessionDriver::start(
         match result {
           Ok(_) => {
             self.refresh_datagram_capability()
-            match self.driver.session().start() {
-              Ok(actions) =>
-                match self.driver.dispatch(actions) {
-                  Accepted => ()
-                  QueueFull => {
-                    self.receive_event(TransportFailed(QueueOverflow))
-                    self.fail_close()
-                  }
-                  TooLarge | DriverFailed => {
-                    self.receive_event(TransportFailed(Internal))
-                    self.fail_close()
-                  }
-                }
-              Err(_) => self.fail_close()
+            match self.operations().start() {
+              Ok(_) => ()
+              Err(Session(_)) => self.fail_close()
+              Err(Driver(PendingOverflow)) => {
+                self.receive_event(TransportFailed(QueueOverflow))
+                self.fail_close()
+              }
+              Err(Driver(_)) => {
+                self.receive_event(TransportFailed(Internal))
+                self.fail_close()
+              }
             }
             self.flush()
           }
@@ -259,24 +259,6 @@ pub fn WebTransportSessionDriver::start(
 }
 
 ///|
-/// Apply actions returned by a public ClientSession operation. On QueueFull, retain
-/// these actions and retry dispatch after progress; do not repeat the session
-/// operation that produced them. TooLarge requires splitting the batch and
-/// dispatching smaller batches in order; only a single action larger than the
-/// byte limit is unrecoverable.
-pub fn WebTransportSessionDriver::dispatch(
-  self : WebTransportSessionDriver,
-  actions : Array[@session.SessionAction],
-) -> @driver.DriverDispatchResult {
-  let result = self.driver.dispatch(actions)
-  self.flush()
-  if result == DriverFailed {
-    self.fail_close()
-  }
-  result
-}
-
-///|
 /// Count active streams and report the last local stream drop reason.
 pub fn WebTransportSessionDriver::stream_statistics(
   self : WebTransportSessionDriver,
@@ -285,11 +267,13 @@ pub fn WebTransportSessionDriver::stream_statistics(
 }
 
 ///|
-/// Access the driven session to invoke its Sans-I/O operations.
-pub fn WebTransportSessionDriver::session(
+/// Return a driver-owned handle for running session operations. Operations
+/// share the driver clock, drain session notices, and route emitted actions
+/// through the driver's bounded pending queue and pump.
+pub fn WebTransportSessionDriver::operations(
   self : WebTransportSessionDriver,
-) -> @session.ClientSession {
-  self.driver.session()
+) -> @driver.SessionOperations {
+  self.driver.operations()
 }
 
 ///|
@@ -315,7 +299,7 @@ pub fn WebTransportSessionDriver::next_notice(
 /// code retain the transport reference needed by later session operations.
 pub fn WebTransportSessionDriver::next_opened_stream(
   self : WebTransportSessionDriver,
-) -> @js.Promise[(@session.ClientStreamPurpose, @session.StreamId)?] {
+) -> @js.Promise[(@session.StreamPurpose, @session.StreamId)?] {
   self.flush()
   if !self.opened_streams.is_empty() {
     let stream = self.opened_streams[0]
@@ -344,7 +328,7 @@ fn WebTransportSessionDriver::flush(self : WebTransportSessionDriver) -> Unit {
 ///|
 fn WebTransportSessionDriver::notify_opened_stream(
   self : WebTransportSessionDriver,
-  purpose : @session.ClientStreamPurpose,
+  purpose : @session.StreamPurpose,
   stream : @session.StreamId,
 ) -> Unit {
   if !self.opened_stream_waiters.is_empty() {
@@ -403,36 +387,37 @@ fn WebTransportSessionDriver::read_stream_events(
         StreamStarted(stream, direction) =>
           self.receive_event(
             InboundStreamStarted(
-              stream,
+              StreamId(stream),
               match direction {
                 Unidirectional => Unidirectional
                 Bidirectional => Bidirectional
               },
             ),
           )
-        Data(stream, bytes) => self.receive_event(StreamData(stream, bytes))
+        Data(stream, bytes) =>
+          self.receive_event(StreamData(StreamId(stream), bytes))
         StreamFinished(stream) =>
-          self.receive_event(InboundStreamFinished(stream))
+          self.receive_event(InboundStreamFinished(StreamId(stream)))
         StreamDataCommitted(stream) => {
-          self.driver.receive(StreamDataCommitted(stream))
+          self.driver.receive(StreamDataCommitted(StreamId(stream)))
           self.flush()
         }
         StreamReset(stream, failure) => {
           let code = failure.stream_error_code
             .map(fn(c) { c.reinterpret_as_uint64() })
             .unwrap_or(0UL)
-          self.receive_event(StreamReset(stream, code))
+          self.receive_event(StreamReset(StreamId(stream), code))
         }
         SendStopped(stream, failure) => {
           let code = failure.stream_error_code
             .map(fn(c) { c.reinterpret_as_uint64() })
             .unwrap_or(0UL)
-          self.receive_event(SendStopped(stream, code))
+          self.receive_event(SendStopped(StreamId(stream), code))
         }
         StreamOverflow(stream, reason) =>
           self.receive_event(
             StreamDropped(
-              stream,
+              StreamId(stream),
               match reason {
                 EventQueueCount => EventQueueCount
                 EventQueueBytes => EventQueueBytes

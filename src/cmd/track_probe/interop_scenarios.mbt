@@ -52,11 +52,11 @@ fn interop_publish_namespace(
   peer : LifecyclePeer,
   track_namespace : @protocol.TrackNamespace,
 ) -> (UInt64, Int64) raise {
-  let (request_id, actions) = peer.session
-    .publish_namespace(track_namespace, [])
-    .unwrap()
+  let (request_id, notices, opened) = drive_session_result(
+    peer.operations.publish_namespace(track_namespace, []),
+    peer.driver,
+  )
   let request_id = request_id.to_uint64()
-  let (notices, opened) = drive_session_actions(actions, peer.driver)
   let stream = lifecycle_request_stream(opened, request_id)
   interop_wait_namespace_accepted(peer, request_id, notices, 2000UL)
   (request_id, stream)
@@ -69,7 +69,7 @@ fn interop_cancel_request(
 ) -> Unit raise {
   ignore(
     drive_session_result(
-      peer.session.cancel_request(RequestId(request_id)),
+      peer.operations.cancel_request(RequestId(request_id)),
       peer.driver,
     ),
   )
@@ -86,14 +86,14 @@ fn interop_service_publisher(
       PeerSubscriptionRequested(request, _) =>
         ignore(
           drive_session_result(
-            peer.session.accept_subscription(request),
+            peer.operations.accept_subscription(request),
             peer.driver,
           ),
         )
       PeerNamespacePublicationRequested(request, _, _) =>
         ignore(
           drive_session_result(
-            peer.session.accept_namespace_publication(request),
+            peer.operations.accept_namespace_publication(request),
             peer.driver,
           ),
         )
@@ -117,11 +117,11 @@ fn interop_announce_only(context : InteropContext) -> Unit raise {
   let track_namespace = @protocol.TrackNamespace::{
     fields: [b"moq-test", b"interop"],
   }
-  let (request_id, actions) = publisher.session
-    .publish_namespace(track_namespace, [])
-    .unwrap()
+  let (request_id, notices, _) = drive_session_result(
+    publisher.operations.publish_namespace(track_namespace, []),
+    publisher.driver,
+  )
   let request_id = request_id.to_uint64()
-  let (notices, _) = drive_session_actions(actions, publisher.driver)
   interop_wait_namespace_accepted(publisher, request_id, notices, 2000UL)
 }
 
@@ -132,11 +132,11 @@ fn interop_publish_namespace_done(context : InteropContext) -> Unit raise {
   let track_namespace = @protocol.TrackNamespace::{
     fields: [b"moq-test", b"interop"],
   }
-  let (request_id, actions) = publisher.session
-    .publish_namespace(track_namespace, [])
-    .unwrap()
+  let (request_id, notices, opened) = drive_session_result(
+    publisher.operations.publish_namespace(track_namespace, []),
+    publisher.driver,
+  )
   let request_id = request_id.to_uint64()
-  let (notices, opened) = drive_session_actions(actions, publisher.driver)
   let stream = lifecycle_request_stream(opened, request_id)
   interop_wait_namespace_accepted(publisher, request_id, notices, 2000UL)
   interop_cancel_request(publisher, request_id)
@@ -171,9 +171,11 @@ fn interop_subscribe_error(context : InteropContext) -> Unit raise {
     ["nonexistent", "namespace"],
     "test-track",
   )
-  let (request_id, actions) = subscriber.session.subscribe_track(track).unwrap()
+  let (request_id, notices, _) = drive_session_result(
+    subscriber.operations.subscribe_track(track),
+    subscriber.driver,
+  )
   let request_id = request_id.to_uint64()
-  let (notices, _) = drive_session_actions(actions, subscriber.driver)
   let mut rejected = false
   for notice in notices {
     match notice {
@@ -209,13 +211,13 @@ fn interop_rendezvous_timeout(context : InteropContext) -> Unit raise {
     ["nonexistent", "rendezvous"],
     "test-track",
   )
-  let (request_id, actions) = subscriber.session
-    .subscribe_track(track, parameters=[
+  let (request_id, notices, _) = drive_session_result(
+    subscriber.operations.subscribe_track(track, parameters=[
       @protocol.rendezvous_timeout_parameter(500UL),
-    ])
-    .unwrap()
+    ]),
+    subscriber.driver,
+  )
   let request_id = request_id.to_uint64()
-  let (notices, _) = drive_session_actions(actions, subscriber.driver)
   let mut timed_out = false
   for notice in notices {
     match notice {
@@ -263,11 +265,11 @@ fn interop_subscribe_namespace_lifecycle(
   defer publisher.client.close()
   let run_namespace = interop_namespace("subscribe-namespace-lifecycle")
   let target = interop_child_namespace(run_namespace, "child")
-  let (subscription, actions) = subscriber.session
-    .subscribe_namespace(run_namespace)
-    .unwrap()
+  let (subscription, notices, _) = drive_session_result(
+    subscriber.operations.subscribe_namespace(run_namespace),
+    subscriber.driver,
+  )
   let subscription = subscription.to_uint64()
-  let (notices, _) = drive_session_actions(actions, subscriber.driver)
   let mut established = false
   for notice in notices {
     match notice {
@@ -296,11 +298,11 @@ fn interop_subscribe_namespace_lifecycle(
     fail("timed out waiting for SUBSCRIBE_NAMESPACE establishment")
   }
 
-  let (publication, actions) = publisher.session
-    .publish_namespace(target, [])
-    .unwrap()
+  let (publication, notices, _) = drive_session_result(
+    publisher.operations.publish_namespace(target, []),
+    publisher.driver,
+  )
   let publication = publication.to_uint64()
-  let (notices, _) = drive_session_actions(actions, publisher.driver)
   interop_wait_namespace_accepted(publisher, publication, notices, 2000UL)
 
   let mut discovered = false
@@ -430,9 +432,11 @@ fn interop_open_namespace_watch(
   sync : @protocol.TrackNamespace,
 ) -> (LifecyclePeer, InteropNamespaceWatch) raise {
   let peer = context.connect(role)
-  let (request_id, actions) = peer.session.subscribe_namespace(prefix).unwrap()
+  let (request_id, notices, _) = drive_session_result(
+    peer.operations.subscribe_namespace(prefix),
+    peer.driver,
+  )
   let request_id = request_id.to_uint64()
-  let (notices, _) = drive_session_actions(actions, peer.driver)
   let watch = InteropNamespaceWatch::{
     request_id,
     shared,
@@ -573,22 +577,22 @@ fn interop_announce_subscribe(context : InteropContext) -> Unit raise {
   let track_namespace = @protocol.TrackNamespace::{
     fields: [b"moq-test", b"interop"],
   }
-  let (publication, actions) = publisher.session
-    .publish_namespace(track_namespace, [])
-    .unwrap()
+  let (publication, notices, _) = drive_session_result(
+    publisher.operations.publish_namespace(track_namespace, []),
+    publisher.driver,
+  )
   let publication = publication.to_uint64()
-  let (notices, _) = drive_session_actions(actions, publisher.driver)
   interop_wait_namespace_accepted(publisher, publication, notices, 2000UL)
 
   let track = @protocol.TrackName::from_utf8_fields(
     ["moq-test", "interop"],
     "test-track",
   )
-  let (subscription, actions) = subscriber.session
-    .subscribe_track(track)
-    .unwrap()
+  let (subscription, notices, _) = drive_session_result(
+    subscriber.operations.subscribe_track(track),
+    subscriber.driver,
+  )
   let subscription = subscription.to_uint64()
-  let (notices, _) = drive_session_actions(actions, subscriber.driver)
   let mut subscribed = false
   for notice in notices {
     match notice {
@@ -627,11 +631,11 @@ fn interop_subscribe_before_announce(context : InteropContext) -> Unit raise {
     ["moq-test", "interop"],
     "test-track",
   )
-  let (subscription, actions) = subscriber.session
-    .subscribe_track(track)
-    .unwrap()
+  let (subscription, notices, _) = drive_session_result(
+    subscriber.operations.subscribe_track(track),
+    subscriber.driver,
+  )
   let subscription = subscription.to_uint64()
-  let (notices, _) = drive_session_actions(actions, subscriber.driver)
   let mut subscribed = false
   let mut rejected = false
   for notice in notices {
@@ -665,11 +669,11 @@ fn interop_subscribe_before_announce(context : InteropContext) -> Unit raise {
   let track_namespace = @protocol.TrackNamespace::{
     fields: [b"moq-test", b"interop"],
   }
-  let (publication, actions) = publisher.session
-    .publish_namespace(track_namespace, [])
-    .unwrap()
+  let (publication, notices, _) = drive_session_result(
+    publisher.operations.publish_namespace(track_namespace, []),
+    publisher.driver,
+  )
   let publication = publication.to_uint64()
-  let (notices, _) = drive_session_actions(actions, publisher.driver)
   let mut accepted = false
   for notice in notices {
     match notice {

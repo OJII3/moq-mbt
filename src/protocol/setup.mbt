@@ -100,10 +100,8 @@ pub fn encode_setup(setup : Setup) -> Result[Bytes, CodecError] {
 }
 
 ///|
-/// Parse one SETUP frame, leaving any following frames unconsumed.
-/// A complete frame with truncated option fields is malformed, not incomplete.
-/// Option semantics (URI, token authorization) are handled by the session.
-pub fn decode_setup(input : Bytes) -> DecodeResult[Setup] {
+/// Read the SETUP frame kind and length without requiring the payload.
+fn setup_frame_header(input : Bytes) -> DecodeResult[(Int32, Int32)] {
   guard read_vi64(input, 0, input.length()) is Some((kind, header)) else {
     return Incomplete
   }
@@ -114,12 +112,36 @@ pub fn decode_setup(input : Bytes) -> DecodeResult[Setup] {
     return Incomplete
   }
   let length = (input[header].to_int() << 8) | input[header + 1].to_int()
-  let end = header + 2 + length
+  let start = header + 2
+  Complete((start, start + length), start + length)
+}
+
+///|
+/// Return the total byte length of a SETUP frame from its leading kind and
+/// two-byte length header, without requiring the option payload.
+pub fn setup_frame_length(input : Bytes) -> DecodeResult[Int32] {
+  match setup_frame_header(input) {
+    Complete((_, end), _) => Complete(end, end)
+    Incomplete => Incomplete
+    Invalid(error) => Invalid(error)
+  }
+}
+
+///|
+/// Parse one SETUP frame, leaving any following frames unconsumed.
+/// A complete frame with truncated option fields is malformed, not incomplete.
+/// Option semantics (URI, token authorization) are handled in the session.
+pub fn decode_setup(input : Bytes) -> DecodeResult[Setup] {
+  let (start, end) = match setup_frame_header(input) {
+    Complete(bounds, _) => bounds
+    Incomplete => return Incomplete
+    Invalid(error) => return Invalid(error)
+  }
   if input.length() < end {
     return Incomplete
   }
   let options : Array[SetupOption] = []
-  let mut offset = header + 2
+  let mut offset = start
   let mut previous = 0UL
   while offset < end {
     guard read_vi64(input, offset, end) is Some((delta, next)) else {

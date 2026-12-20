@@ -33,17 +33,17 @@ pub fn run_fetch(
   }
   let (client, driver) = setup_client(host, port, path, insecure)
   defer client.close()
-  let session = driver.session()
-  let peer = LifecyclePeer::{ client, session, driver, closed_streams: {}, }
-  let (request_id, actions) = session
-    .fetch_track(
+  let operations = driver.operations()
+  let peer = LifecyclePeer::{ client, operations, driver, closed_streams: {}, }
+  let (request_id, _, _) = drive_session_result(
+    operations.fetch_track(
       track,
       { group: start_group, object: start_object, },
       { group: end_group, object: end_object, },
       [],
-    )
-    .unwrap()
-  ignore(drive_session_actions(actions, peer.driver))
+    ),
+    peer.driver,
+  )
   println("FETCH request sent")
 
   let mut expected_count = 0UL

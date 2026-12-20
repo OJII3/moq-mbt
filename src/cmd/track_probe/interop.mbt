@@ -254,7 +254,8 @@ fn interop_peer(
     insecure,
     timeout_ms=2000UL,
   )
-  { client, session: driver.session(), driver, closed_streams: {}, }
+  let operations = driver.operations()
+  { client, operations, driver, closed_streams: {}, }
 }
 
 ///|

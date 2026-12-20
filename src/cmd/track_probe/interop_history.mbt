@@ -94,18 +94,16 @@ fn HistoryPublisher::open_subscription_group_stream(
     Some(stream) => return stream
     None => ()
   }
-  let (_, actions) = match
-    peer.session.open_object_group(
+  let (_, notices, opened) = drive_session_result_with_context(
+    peer.operations.open_object_group(
       StreamId(sub.stream),
       group_id,
       end_of_group=false,
       has_properties=false,
-    ) {
-    Ok(value) => value
-    Err(error) =>
-      fail("could not open history group \{group_id}: \{error.to_repr()}")
-  }
-  let (notices, opened) = drive_session_actions(actions, peer.driver)
+    ),
+    peer.driver,
+    "could not open history group \{group_id}",
+  )
   self.observe_publisher_notices(peer, notices)
   let mut stream : Int64 = -1
   for (purpose, opened_stream) in opened {
@@ -140,18 +138,21 @@ fn HistoryPublisher::send_live_item_to_subscription(
     properties: b"",
     payload: self.fixture.payload(object_id),
   }
-  let (notices, _) = match peer.session.send_object(StreamId(stream), frame) {
-    Ok(actions) => drive_session_actions(actions, peer.driver)
-    Err(SubscriptionNotAccepted) => ([], [])
-    Err(error) => fail("could not send history Object: \{error.to_repr()}")
+  let (notices, _) = match
+    peer.operations.send_object(StreamId(stream), frame) {
+    Ok(_) => take_driver_events(peer.driver)
+    Err(Session(SubscriptionNotAccepted)) => ([], [])
+    Err(error) => fail("could not send history Object: \{error.message()}")
   }
   self.observe_publisher_notices(peer, notices)
   sub.next_index = index + 1
   if object_id == self.fixture.last_object {
     let (notices, _) = match
-      peer.session.finish_object_stream(StreamId(stream)) {
-      Ok(actions) => drive_session_actions(actions, peer.driver)
-      Err(_) => ([], [])
+      peer.operations.finish_object_stream(StreamId(stream)) {
+      Ok(_) => take_driver_events(peer.driver)
+      Err(Session(_)) => ([], [])
+      Err(Driver(error)) =>
+        fail("could not finish history Object stream: \{error.to_repr()}")
     }
     self.observe_publisher_notices(peer, notices)
     sub.streams.remove(group_id)
@@ -185,28 +186,29 @@ fn HistoryPublisher::send_fill_objects(
         properties: b"",
         payload: self.fixture.payload(object_id),
       }
-      let result = peer.session.send_fetch_object(
-        RequestId(job.request_id),
-        object,
-      )
-      match result {
-        Ok(actions) => {
-          let (notices, _) = drive_session_actions(actions, peer.driver)
+      match
+        peer.operations.send_fetch_object(RequestId(job.request_id), object) {
+        Ok(_) => {
+          let (notices, _) = take_driver_events(peer.driver)
           self.observe_publisher_notices(peer, notices)
         }
-        Err(_) => return
+        Err(Session(_)) => return
+        Err(Driver(error)) =>
+          fail("could not send fill FETCH Object: \{error.to_repr()}")
       }
       job.position += 1
       // One Object per driver step keeps fill data interleaved with live work.
       return
     }
-    match peer.session.finish_fetch(RequestId(job.request_id)) {
-      Ok(actions) => {
-        let (notices, _) = drive_session_actions(actions, peer.driver)
+    match peer.operations.finish_fetch(RequestId(job.request_id)) {
+      Ok(_) => {
+        let (notices, _) = take_driver_events(peer.driver)
         self.observe_publisher_notices(peer, notices)
         job.finished = true
       }
-      Err(_) => return
+      Err(Session(_)) => return
+      Err(Driver(error)) =>
+        fail("could not finish fill FETCH: \{error.to_repr()}")
     }
   }
 }
@@ -240,16 +242,16 @@ fn HistoryPublisher::serve_fetch(
       start.object >= end.object
     )
   if self.items_sent == 0 || start_after_largest || end_after_start {
-    let (notices, _) = match
-      peer.session.reject_fetch(request, {
+    let (_, notices, _) = drive_session_result_with_context(
+      peer.operations.reject_fetch(request, {
         code: 0x11UL,
         retry_interval: 0UL,
         reason: b"",
         redirect: b"",
-      }) {
-      Ok(actions) => drive_session_actions(actions, peer.driver)
-      Err(error) => fail("could not reject FETCH: \{error.to_repr()}")
-    }
+      }),
+      peer.driver,
+      "could not reject FETCH",
+    )
     self.observe_publisher_notices(peer, notices)
     return
   }
@@ -287,16 +289,16 @@ fn HistoryPublisher::serve_fetch(
     group: last_group,
     object: last_object,
   }
-  let (accept_notices, _) = match
-    peer.session.accept_fetch(request, {
+  let (_, accept_notices, _) = drive_session_result_with_context(
+    peer.operations.accept_fetch(request, {
       end_of_track: 0,
       end_location,
       parameters: [],
       track_properties: b"",
-    }) {
-    Ok(actions) => drive_session_actions(actions, peer.driver)
-    Err(error) => fail("could not accept FETCH: \{error.to_repr()}")
-  }
+    }),
+    peer.driver,
+    "could not accept FETCH",
+  )
   self.observe_publisher_notices(peer, accept_notices)
 
   let descending = match parameters {
@@ -357,11 +359,11 @@ fn HistoryPublisher::serve_fetch(
         properties: b"",
         payload: self.fixture.payload(object_id),
       }
-      let (notices, _) = match
-        peer.session.send_fetch_object(request_id, object) {
-        Ok(actions) => drive_session_actions(actions, peer.driver)
-        Err(error) => fail("could not send FETCH Object: \{error.to_repr()}")
-      }
+      let (_, notices, _) = drive_session_result_with_context(
+        peer.operations.send_fetch_object(request_id, object),
+        peer.driver,
+        "could not send FETCH Object",
+      )
       self.observe_publisher_notices(peer, notices)
       if object_id == group_last {
         break
@@ -369,10 +371,11 @@ fn HistoryPublisher::serve_fetch(
       object_id = object_id + self.fixture.object_step
     }
   }
-  let (finish_notices, _) = match peer.session.finish_fetch(request_id) {
-    Ok(actions) => drive_session_actions(actions, peer.driver)
-    Err(error) => fail("could not finish FETCH: \{error.to_repr()}")
-  }
+  let (_, finish_notices, _) = drive_session_result_with_context(
+    peer.operations.finish_fetch(request_id),
+    peer.driver,
+    "could not finish FETCH",
+  )
   self.observe_publisher_notices(peer, finish_notices)
 }
 
@@ -388,11 +391,11 @@ fn HistoryPublisher::observe_publisher_notices(
         guard subscribed_track == self.track else {
           fail("upstream SUBSCRIBE requested an unexpected track")
         }
-        let (more, opened) = match peer.session.accept_subscription(request) {
-          Ok(actions) => drive_session_actions(actions, peer.driver)
-          Err(error) =>
-            fail("could not accept the upstream SUBSCRIBE: \{error.to_repr()}")
-        }
+        let (_, more, opened) = drive_session_result_with_context(
+          peer.operations.accept_subscription(request),
+          peer.driver,
+          "could not accept the upstream SUBSCRIBE",
+        )
         self.subs.push({
           stream: request.stream().to_int64(),
           next_index: self.items_sent,
@@ -419,12 +422,11 @@ fn HistoryPublisher::observe_publisher_notices(
           parameters: [],
           properties: b"",
         }
-        let (more, _) = match
-          peer.session.accept_subscription_update(update, response) {
-          Ok(actions) => drive_session_actions(actions, peer.driver)
-          Err(error) =>
-            fail("could not accept the history update: \{error.to_repr()}")
-        }
+        let (_, more, _) = drive_session_result_with_context(
+          peer.operations.accept_subscription_update(update, response),
+          peer.driver,
+          "could not accept the history update",
+        )
         self.observe_publisher_notices(peer, more)
       }
       PeerFetchRequested(request, track, start, end, parameters) =>
@@ -490,12 +492,11 @@ fn HistoryPublisher::step(
         sub.next_index >= self.total_items &&
         sub.finished == sub.opened {
         sub.done_sent = true
-        let (notices, _) = match
-          peer.session.publish_done(StreamId(sub.stream), 2UL, b"") {
-          Ok(actions) => drive_session_actions(actions, peer.driver)
-          Err(error) =>
-            fail("could not send history PUBLISH_DONE: \{error.to_repr()}")
-        }
+        let (_, notices, _) = drive_session_result_with_context(
+          peer.operations.publish_done(StreamId(sub.stream), 2UL, b""),
+          peer.driver,
+          "could not send history PUBLISH_DONE",
+        )
         self.observe_publisher_notices(peer, notices)
       }
     }
@@ -584,15 +585,14 @@ fn HistoryFetchReader::send_request(
     history_fetch_location(1UL, 5UL)
   }
   let order : Byte = if self.kind == "fetch-descending" { 2 } else { 1 }
-  let (request_id, actions) = match
-    peer.session.fetch_track(self.track, start, end, [
+  let (request_id, _, _) = drive_session_result_with_context(
+    peer.operations.fetch_track(self.track, start, end, [
       { kind: 0x22UL, value: Byte(order), },
-    ]) {
-    Ok(value) => value
-    Err(error) => fail("could not send FETCH: \{error.to_repr()}")
-  }
+    ]),
+    peer.driver,
+    "could not send FETCH",
+  )
   self.active_request = request_id.to_uint64()
-  ignore(drive_session_actions(actions, peer.driver))
 }
 
 ///|
@@ -774,13 +774,12 @@ fn interop_run_history_scenario(
   }
   let publisher = context.connect("publisher")
   defer publisher.client.close()
-  let (publication, actions) = match
-    publisher.session.publish_namespace(track_namespace, []) {
-    Ok(value) => value
-    Err(error) => fail("could not publish the namespace: \{error.to_repr()}")
-  }
+  let (publication, notices, opened) = drive_session_result_with_context(
+    publisher.operations.publish_namespace(track_namespace, []),
+    publisher.driver,
+    "could not publish the namespace",
+  )
   let publication = publication.to_uint64()
-  let (notices, opened) = drive_session_actions(actions, publisher.driver)
   ignore(lifecycle_request_stream(opened, publication))
   interop_wait_namespace_accepted(publisher, publication, notices, 5000UL)
   let history = HistoryPublisher::new(fixture, track)
@@ -819,13 +818,12 @@ fn interop_run_history_scenario(
         ]),
       },
     ]
-    let (join_id, actions) = match
-      reader.session.subscribe_track(track, parameters~) {
-      Ok(value) => value
-      Err(error) => fail("could not send join SUBSCRIBE: \{error.to_repr()}")
-    }
+    let (join_id, initial_join_notices, _) = drive_session_result_with_context(
+      reader.operations.subscribe_track(track, parameters~),
+      reader.driver,
+      "could not send join SUBSCRIBE",
+    )
     let join_reader = HistoryJoinReader::new(fixture, join_id.to_uint64())
-    let initial_join_notices = drive_session_actions(actions, reader.driver).0
     join_reader.observe(initial_join_notices)
     let mut unpaused = false
     while @env.now() < deadline {

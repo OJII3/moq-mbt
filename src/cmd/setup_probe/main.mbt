@@ -41,7 +41,7 @@ fn probe(
       | DatagramStateChanged(_) => ()
       DatagramSendStateChanged(_, _) => ()
       Data(stream, bytes) if !setup_received =>
-        match handshake.receive(stream, bytes) {
+        match handshake.receive(StreamId(stream), bytes) {
           Ok(Pending) => ()
           Ok(Ready(setup, trailing)) => {
             println(

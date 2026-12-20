@@ -25,7 +25,7 @@ late join は publisher が group 0 を公開した後に upstream FETCH を待�
 
 Namespace withdrawal は既定で実行する。publisher が namespace を撤回した後も独立 track の subscription と Object 配送が継続することを確認する。publisher は relay からの `SUBSCRIBE` と `REQUEST_UPDATE` を受理してから Object stream を開く。session は Forward State が 0 の間、Object stream の開設を拒否する。
 
-fill fetch の状態遷移と Object 範囲は `src/session/client_fetch.mbt` と Sans-I/O tests で確認する。
+fill fetch の状態遷移と Object 範囲は `src/session/fetch.mbt` と Sans-I/O tests で確認する。
 
 Playwright Chromium と WebTransport 実装も Nix flake で固定する。workflow は実行時にバージョンをログへ出す。一時 ECDSA P-256 証明書の正しい SHA-256 pin で接続し、誤った pin の拒否を確認する。WebTransport の URL path は `/` とする。Origin allowlist は relay の設定対象ではなく、この repo では扱わない。
 

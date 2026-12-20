@@ -1,0 +1,207 @@
+///|
+fn operations_demo_track() -> @protocol.TrackName {
+  { namespace_fields: [b"demo"], name: b"video", }
+}
+
+///|
+test "driver operations route actions and notices while returning results" {
+  let transport = FakeTransport::new()
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
+  let track = operations_demo_track()
+  let request_id = ops.publish_track(track, TrackAlias(1UL)).unwrap()
+  assert_eq(request_id, RequestId(0UL))
+  assert_eq(transport.opens.length(), 1)
+  assert_eq(transport.opens[0].0, Bidirectional)
+  assert_eq(transport.opens[0].1, Request(request_id))
+  assert_eq(driver.take_notices(), [])
+  assert_eq(ops.close(1UL, b"bye"), Ok(()))
+  assert_eq(transport.closes, [(1UL, b"bye")])
+  assert_eq(driver.take_notices(), [SessionEnded(Local(1UL, b"bye"))])
+}
+
+///|
+test "driver operations map session errors while preserving notices" {
+  let transport = FakeTransport::new()
+  let session = driver_session()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
+  assert_eq(ops.start(), Ok(()))
+  assert_eq(transport.opens.length(), 1)
+  assert_eq(ops.start(), Err(Session(UnexpectedMessage)))
+  assert_false(driver.failed())
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(ops.start(), Err(Session(UnexpectedMessage)))
+  assert_false(driver.failed())
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable),
+  ])
+}
+
+///|
+test "driver operations reject after driver failure without mutating session" {
+  let track = operations_demo_track()
+  let session = @session.Session::new(Draft22, { options: [], }, desired_subscriptions=[
+    { track, parameters: [], },
+  ]).unwrap()
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
+  driver.receive(TransportFailed(Backend(-12L)))
+  assert_true(driver.failed())
+  assert_eq(
+    ops.forget_desired_subscriptions(track),
+    Err(Driver(Transport(Backend(-12L)))),
+  )
+  let desired = ops.desired_subscriptions()
+  assert_eq(desired.length(), 1)
+  assert_eq(desired[0].track, track)
+  assert_eq(ops.start(), Err(Driver(Transport(Backend(-12L)))))
+  assert_true(transport.opens.is_empty())
+}
+
+///|
+test "driver operations map pending queue overflow to driver failure" {
+  let transport = FakeTransport::new()
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_bytes: 4L,
+  })
+  let ops = driver.operations()
+  driver.set_now_ms(100UL)
+  let result = ops.send_object_datagram(StreamId(40L), {
+    track_alias: 1UL,
+    group_id: 0UL,
+    object_id: 0UL,
+    publisher_priority: None,
+    end_of_group: false,
+    properties: b"",
+    status: Normal,
+    payload: b"payload",
+  })
+  assert_eq(result, Err(Driver(PendingOverflow)))
+  assert_true(driver.failed())
+  assert_eq(driver.failure(), Some(PendingOverflow))
+  assert_eq(transport.closes, [(1UL, b"driver pending queue overflow")])
+  assert_eq(driver.take_notices(), [DatagramQueued(DatagramToken(0UL))])
+}
+
+///|
+test "driver operations map transport failure during pump" {
+  let transport = FakeTransport::new()
+  transport.datagram_acceptance = Fatal(Backend(-9L))
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
+  driver.set_now_ms(100UL)
+  let result = ops.send_object_datagram(StreamId(40L), {
+    track_alias: 1UL,
+    group_id: 0UL,
+    object_id: 0UL,
+    publisher_priority: None,
+    end_of_group: false,
+    properties: b"",
+    status: Normal,
+    payload: b"payload",
+  })
+  assert_eq(result, Err(Driver(Transport(Backend(-9L)))))
+  assert_true(driver.failed())
+  assert_eq(driver.failure(), Some(Transport(Backend(-9L))))
+}
+
+///|
+test "driver object writer handles route actions through the driver" {
+  let transport = FakeTransport::new()
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(16, 16, 16))
+  let ops = driver.operations()
+  driver.set_now_ms(100UL)
+  let group = ops.open_object_group(StreamId(40L), 0UL).unwrap()
+  let first_token = group.token()
+  assert_eq(transport.opens.length(), 1)
+  assert_eq(transport.opens[0].1, Object(first_token))
+  transport.complete_open(Opened(StreamId(50L)))
+  assert_eq(driver.take_opened_streams(), [(Object(first_token), StreamId(50L))])
+  // Opening the object stream emits its subgroup header.
+  assert_eq(transport.sends.length(), 1)
+  let sends_before_objects = transport.sends.length()
+  assert_eq(group.send(b"one"), Ok(()))
+  assert_eq(transport.sends.length(), sends_before_objects + 1)
+  assert_eq(transport.sends[sends_before_objects].0, StreamId(50L))
+  assert_eq(
+    group.send_frame({
+      object_id: 1UL,
+      status: Normal,
+      properties: b"",
+      payload: b"two",
+    }),
+    Ok(()),
+  )
+  assert_eq(transport.sends.length(), sends_before_objects + 2)
+  let object = group.begin_object(4UL).unwrap()
+  assert_eq(transport.sends.length(), sends_before_objects + 3)
+  // A fresh handle and clock progress do not detach the existing writer wrapper.
+  let _ = driver.operations()
+  driver.set_now_ms(110UL)
+  assert_eq(object.write(b"da"), Ok(()))
+  assert_eq(transport.sends.length(), sends_before_objects + 4)
+  assert_eq(object.write(b"ta"), Ok(()))
+  assert_eq(transport.sends.length(), sends_before_objects + 5)
+  assert_eq(object.finish(), Ok(()))
+  assert_eq(transport.sends.length(), sends_before_objects + 5)
+  assert_eq(group.rotate(), Ok(()))
+  let second_token = group.token()
+  assert_false(second_token == first_token)
+  assert_eq(transport.sends.length(), sends_before_objects + 6)
+  assert_eq(transport.sends[sends_before_objects + 5].0, StreamId(50L))
+  assert_eq(transport.sends[sends_before_objects + 5].2, true)
+  assert_eq(transport.opens.length(), 2)
+  assert_eq(transport.opens[1].1, Object(second_token))
+  transport.complete_open(Opened(StreamId(51L)))
+  // The second object stream also emits its subgroup header once opened.
+  assert_eq(transport.sends.length(), sends_before_objects + 7)
+  assert_eq(group.finish(), Ok(()))
+  assert_eq(transport.sends.length(), sends_before_objects + 8)
+  assert_eq(transport.sends[sends_before_objects + 7].0, StreamId(51L))
+  assert_eq(group.abort(7UL), Ok(()))
+  assert_eq(transport.aborts, [(StreamId(51L), 7UL)])
+}
+
+///|
+test "driver operations forward session queries and desired subscriptions" {
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(
+    FakeTransport::new(),
+    session,
+    driver_config(8, 8, 8),
+  )
+  let ops = driver.operations()
+  let track = operations_demo_track()
+  assert_eq(ops.state(), Active)
+  assert_eq(ops.max_datagram_length(), 65535)
+  assert_eq(ops.track_for_request(RequestId(0UL)), Some(track))
+  assert_eq(ops.track_alias_for_request(RequestId(0UL)), Some(TrackAlias(1UL)))
+  assert_eq(ops.subscription_track(StreamId(40L)), Some(track))
+  assert_eq(ops.desired_subscriptions(), [])
+  let other_track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"audio",
+  }
+  let request_id = ops.subscribe_track(other_track).unwrap()
+  assert_eq(ops.track_for_request(request_id), Some(other_track))
+  assert_eq(ops.track_alias_for_request(request_id), None)
+  let desired = ops.desired_subscriptions()
+  assert_eq(desired.length(), 1)
+  assert_eq(desired[0].track, other_track)
+  assert_eq(ops.forget_desired_subscriptions(other_track), Ok(()))
+  assert_eq(ops.desired_subscriptions(), [])
+  assert_eq(
+    ops.subscribe_tracks_allows_track(RequestId(99UL), b""),
+    Err(Session(UnknownRequest)),
+  )
+}

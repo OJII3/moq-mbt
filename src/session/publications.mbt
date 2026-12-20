@@ -1,0 +1,291 @@
+///|
+/// Sends REQUEST_OK for a peer-initiated PUBLISH and starts delivering the
+/// subscription's Objects.
+pub fn Session::accept_publication(
+  self : Session,
+  request : InboundRequest,
+  response~ : @protocol.RequestOkMessage = { parameters: [], properties: b"", },
+) -> Result[Array[SessionAction], SessionError] {
+  let stream = request.stream
+  let request_id = request.request_id
+  match self.ensure_open() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  match self.validate_inbound_request_route(request, PeerPublicationRoute) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  guard self.track_requests.requests.get(request_id) is Some(stored) else {
+    return Err(UnknownStream)
+  }
+  if stored.locally_initiated || stored.kind != Subscribing {
+    return Err(UnknownStream)
+  }
+  if !stored.state.is_pending() {
+    return Err(UnexpectedMessage)
+  }
+  let bytes = match @protocol.encode_request_ok_for(response, Publish) {
+    Ok(value) => value
+    Err(error) => return Err(Encoding(error))
+  }
+  stored.mark_accepted()
+  self.emit_notice(PeerPublicationAccepted(request))
+  Ok(self.finish_actions([SendChunk(stream, bytes)]))
+}
+
+///|
+/// Sends REQUEST_ERROR with `error` and FINs the request stream.
+pub fn Session::reject_publication(
+  self : Session,
+  request : InboundRequest,
+  error : @protocol.RequestErrorMessage,
+) -> Result[Array[SessionAction], SessionError] {
+  let stream = request.stream
+  let request_id = request.request_id
+  match self.ensure_open() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  match self.validate_inbound_request_route(request, PeerPublicationRoute) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  guard self.track_requests.requests.get(request_id) is Some(stored) else {
+    return Err(UnknownStream)
+  }
+  if stored.locally_initiated ||
+    stored.kind != Subscribing ||
+    !stored.state.is_pending() {
+    return Err(UnexpectedMessage)
+  }
+  let bytes = match @protocol.encode_request_error(error) {
+    Ok(value) => value
+    Err(error) => return Err(Encoding(error))
+  }
+  stored.mark_terminal()
+  ignore(
+    self
+    .advance_request_stream_route_lifetime(stream, Cancel(0x20UL), false)
+    .unwrap(),
+  )
+  self.note_request_local_fin(stream)
+  self.emit_notice(PeerPublicationRejected(request, error))
+  Ok(self.finish_actions([SendFin(stream, bytes)]))
+}
+
+///|
+fn Session::receive_peer_publication(
+  self : Session,
+  stream : StreamId,
+  message : @protocol.PublishMessage,
+) -> Result[Array[SessionAction], SessionError] {
+  if (message.request_id & 1UL) != 1UL {
+    return Err(InvalidRequestId)
+  }
+  let request_id = RequestId(message.request_id)
+  if self.request_routing.peer_request_ids.get(request_id) is Some(_) {
+    return Err(DuplicateRequestId)
+  }
+  self.request_routing.peer_request_ids[request_id] = stream
+  if self.control.control_goaway_sent {
+    let error = match
+      @protocol.encode_request_error({
+        code: request_error_going_away,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      }) {
+      Ok(value) => value
+      Err(error) => return Err(Encoding(error))
+    }
+    return Ok([SendFin(stream, error)])
+  }
+  let track_alias = TrackAlias(message.track_alias)
+  if self.track_requests.aliases.get(track_alias) is Some(_) {
+    return Err(AliasInUse)
+  }
+  let dynamic_groups = match track_supports_dynamic_groups(message.properties) {
+    Some(value) => value
+    None => return Err(UnexpectedMessage)
+  }
+  self.track_requests.aliases[track_alias] = request_id
+  self.track_requests.requests[request_id] = {
+    kind: Subscribing,
+    properties: message.properties,
+    track: message.track,
+    locally_initiated: false,
+    track_alias: Some(track_alias),
+    stream: Some(stream),
+    response_buffer: ByteQueue::new(),
+    state: Pending,
+    dynamic_groups,
+    lifetime: @lifecycle.RequestLifetime::new(),
+    object_drain: {
+      observed_streams: 0UL,
+      active_streams: 0UL,
+      pending_done: None,
+    },
+    parameters: message.parameters,
+    joining_location: if subscription_forward(message.parameters) {
+      match subscription_largest_location(message.parameters) {
+        Some((group_id, object_id)) =>
+          Some({ group: group_id, object: object_id, })
+        None => None
+      }
+    } else {
+      None
+    },
+    pending_local_update: None,
+    update_failed: false,
+    namespace_publisher: false,
+  }
+  self.set_request_stream_owner(stream, PublicationResponse(request_id))
+  self.emit_notice(
+    PeerPublicationRequested(
+      InboundRequest::new(request_id, stream),
+      message.track,
+      message.parameters,
+      message.properties,
+    ),
+  )
+  Ok([])
+}
+
+///|
+fn Session::receive_publication_message(
+  self : Session,
+  request_id : RequestId,
+  stream : StreamId,
+  bytes : Bytes,
+) -> Result[Array[SessionAction], SessionError] {
+  let request = self.track_requests.requests.get(request_id).unwrap()
+  if request.lifetime.cancelled || request.lifetime.peer_send_closed {
+    return Ok([])
+  }
+  if request.state.is_terminal() && request.object_drain.pending_done is None {
+    return Err(UnexpectedMessage)
+  }
+  if buffer_limit_exceeded(
+      request.response_buffer.length(),
+      bytes.length(),
+      self.config.request_stream_buffer_limit,
+    ) {
+    return Err(BufferLimitExceeded)
+  }
+  request.response_buffer.append(bytes)
+  let actions : Array[SessionAction] = []
+  while true {
+    let context = if request.pending_local_update is Some(_) {
+      @protocol.RequestStreamFor(RequestUpdate)
+    } else {
+      RequestStream
+    }
+    match decode_next_control_frame(request.response_buffer, context) {
+      Incomplete => return Ok(actions)
+      Invalid(_) => return Err(UnexpectedMessage)
+      Complete(message, _) => {
+        let remainder = request.response_buffer.take_remainder()
+        let frame_actions = match message {
+          PublishStateNotify(notify) if request.is_accepted() => {
+            request.parameters = merge_subscription_parameters(
+              request.parameters,
+              notify.parameters,
+            )
+            self.emit_notice(PublishStateNotifyReceived(request_id, notify))
+            []
+          }
+          PublishDone(done) if request.is_accepted() =>
+            match self.receive_publish_done(request_id, done) {
+              Ok(values) => values
+              Err(error) => return Err(error)
+            }
+          RequestOk(response) if request.pending_local_update is Some(pending) => {
+            let was_forwarding = subscription_forward(request.parameters)
+            let forwarding = subscription_forward(pending.effective_parameters)
+            request.parameters = pending.effective_parameters
+            if !was_forwarding && forwarding {
+              request.joining_location = match
+                subscription_largest_location(response.parameters) {
+                Some((group_id, object_id)) =>
+                  Some({ group: group_id, object: object_id, })
+                None => request.joining_location
+              }
+            }
+            if pending.fill is Some(fill) {
+              let filter = fill_location_filter(fill, request.parameters)
+              let largest = match
+                subscription_largest_location(response.parameters) {
+                Some(value) => Some(value)
+                None =>
+                  match request.joining_location {
+                    Some(location) => Some((location.group, location.object))
+                    None => None
+                  }
+              }
+              match resolve_fill_range(filter, largest) {
+                Some((start, end)) =>
+                  self.register_fill_fetch(
+                    request_id,
+                    pending.request_id,
+                    request.track,
+                    start,
+                    end,
+                    true,
+                    fill,
+                  )
+                None => ()
+              }
+            }
+            request.pending_local_update = None
+            self.emit_notice(
+              LocalSubscriptionUpdateAccepted(
+                request_id,
+                pending.request_id,
+                response,
+              ),
+            )
+            []
+          }
+          RequestError(error) if request.pending_local_update is Some(pending) => {
+            request.pending_local_update = None
+            request.update_failed = true
+            self.emit_notice(
+              LocalSubscriptionUpdateRejected(
+                request_id,
+                pending.request_id,
+                error,
+              ),
+            )
+            []
+          }
+          GoAway(goaway) => self.receive_request_goaway(stream, goaway)
+          _ => return Err(UnexpectedMessage)
+        }
+        actions.append(frame_actions)
+        if self.state == Closed {
+          return Ok(actions)
+        }
+        if remainder.is_empty() {
+          return Ok(actions)
+        }
+        if request.lifetime.cancelled || request.lifetime.peer_send_closed {
+          return Ok(actions)
+        }
+        if request.state.is_terminal() &&
+          request.object_drain.pending_done is None {
+          return Err(UnexpectedMessage)
+        }
+        if buffer_limit_exceeded(
+            0,
+            remainder.length(),
+            self.config.request_stream_buffer_limit,
+          ) {
+          return Err(BufferLimitExceeded)
+        }
+        request.response_buffer.replace_with(remainder)
+      }
+    }
+  }
+  return Ok(actions)
+}

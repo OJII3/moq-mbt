@@ -151,12 +151,9 @@ async fn run_subscriber(
             return
           }
         }
-        match client.session().subscribe_track(track) {
-          Ok((id, actions)) => {
+        match client.operations().subscribe_track(track) {
+          Ok(id) => {
             request_id = id
-            if !dispatch_actions(client, actions) {
-              return
-            }
             match client.next_opened_stream().wait() {
               Some((Request(opened_id), _)) if opened_id == id => ()
               Some(_) => {
@@ -171,7 +168,7 @@ async fn run_subscriber(
             ffi_set_status("subscribing")
           }
           Err(error) => {
-            ffi_set_status("failed: \{error.to_repr()}")
+            report_operation_error(error)
             return
           }
         }
@@ -338,18 +335,14 @@ async fn publish_group(
     first_object: true,
     has_properties: true,
   }
-  let actions = match
-    client.session().open_object_stream(subscription_stream, header) {
-    Ok(actions) => actions
+  match client.operations().open_object_stream(subscription_stream, header) {
+    Ok(_) => ()
     Err(error) => {
-      ffi_set_status("failed: \{error.to_repr()}")
+      report_operation_error(error)
       return false
     }
   }
   ffi_set_status("opening-group-\{group_id}")
-  if !dispatch_actions(client, actions) {
-    return false
-  }
   let object_stream = match client.next_opened_stream().wait() {
     Some((Object(_), stream)) => stream
     Some(_) => {
@@ -369,18 +362,18 @@ async fn publish_group(
       properties: b"\x02\x2a",
       payload: browser_object_payload(group_id, object_id, object_bytes),
     }
-    match client.session().send_object(object_stream, frame) {
-      Ok(actions) => if !dispatch_actions(client, actions) { return false }
+    match client.operations().send_object(object_stream, frame) {
+      Ok(_) => ()
       Err(error) => {
-        ffi_set_status("failed: \{error.to_repr()}")
+        report_operation_error(error)
         return false
       }
     }
   }
-  match client.session().finish_object_stream(object_stream) {
-    Ok(actions) => if !dispatch_actions(client, actions) { return false }
+  match client.operations().finish_object_stream(object_stream) {
+    Ok(_) => ()
     Err(error) => {
-      ffi_set_status("failed: \{error.to_repr()}")
+      report_operation_error(error)
       return false
     }
   }
@@ -421,25 +414,17 @@ async fn close_connection(client : @js_adapter.BrowserClient) -> Unit {
 }
 
 ///|
-fn dispatch_actions(
-  client : @js_adapter.BrowserClient,
-  actions : Array[@session.SessionAction],
-) -> Bool {
-  match client.dispatch(actions) {
-    Accepted => true
-    QueueFull => {
-      ffi_set_status("failed: action queue full")
-      false
-    }
-    TooLarge => {
-      ffi_set_status("failed: action batch too large")
-      false
-    }
-    DriverFailed => {
-      ffi_set_status("failed: session driver failed")
-      false
-    }
+fn operation_error_message(error : @driver.SessionOperationError) -> String {
+  match error {
+    Session(error) => "\{error.to_repr()}"
+    Driver(PendingOverflow) => "action queue full"
+    Driver(_) => "session driver failed"
   }
+}
+
+///|
+fn report_operation_error(error : @driver.SessionOperationError) -> Unit {
+  ffi_set_status("failed: \{operation_error_message(error)}")
 }
 
 ///|
@@ -475,12 +460,9 @@ async fn run_publisher(
             return
           }
         }
-        match client.session().publish_track(track, 1UL) {
-          Ok((id, actions)) => {
+        match client.operations().publish_track(track, 1UL) {
+          Ok(id) => {
             publish_id = id
-            if !dispatch_actions(client, actions) {
-              return
-            }
             match client.next_opened_stream().wait() {
               Some((Request(request_id), stream)) if request_id == id =>
                 publish_stream = Some(stream)
@@ -495,7 +477,7 @@ async fn run_publisher(
             }
           }
           Err(error) => {
-            ffi_set_status("failed: \{error.to_repr()}")
+            report_operation_error(error)
             return
           }
         }
@@ -510,10 +492,10 @@ async fn run_publisher(
           parameters: [],
           properties: [],
         }
-        match client.session().accept_subscription_update(update, response) {
-          Ok(actions) => if !dispatch_actions(client, actions) { return }
+        match client.operations().accept_subscription_update(update, response) {
+          Ok(_) => ()
           Err(error) => {
-            ffi_set_status("failed: \{error.to_repr()}")
+            report_operation_error(error)
             return
           }
         }
@@ -541,10 +523,10 @@ async fn run_publisher(
           return
         }
       }
-      match client.session().publish_done(stream, 0UL, b"") {
-        Ok(actions) => if !dispatch_actions(client, actions) { return }
+      match client.operations().publish_done(stream, 0UL, b"") {
+        Ok(_) => ()
         Err(error) => {
-          ffi_set_status("failed: \{error.to_repr()}")
+          report_operation_error(error)
           return
         }
       }

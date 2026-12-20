@@ -5,11 +5,13 @@ test "inbound request tokens reject cross-family and stale operations" {
   let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
   let end = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
 
-  ignore(publisher.receive(InboundStreamStarted(60, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(60), Bidirectional)))
   ignore(publisher.take_notices())
   let fetch = fetch_message(1UL, track, start, end)
   assert_eq(
-    publisher.receive(StreamData(60, @protocol.encode_fetch(fetch).unwrap())),
+    publisher.receive(
+      StreamData(StreamId(60), @protocol.encode_fetch(fetch).unwrap()),
+    ),
     Ok([]),
   )
   let fetch_token = match publisher.take_notices() {
@@ -19,7 +21,7 @@ test "inbound request tokens reject cross-family and stale operations" {
   assert_eq(fetch_token.request_id(), RequestId(1UL))
   assert_eq(fetch_token.stream(), StreamId(60))
 
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)))
+  ignore(publisher.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
   ignore(publisher.take_notices())
   let subscribe = @protocol.SubscribeMessage::{
     request_id: 3UL,
@@ -28,7 +30,7 @@ test "inbound request tokens reject cross-family and stale operations" {
   }
   assert_eq(
     publisher.receive(
-      StreamData(40, @protocol.encode_subscribe(subscribe).unwrap()),
+      StreamData(StreamId(40), @protocol.encode_subscribe(subscribe).unwrap()),
     ),
     Ok([]),
   )
@@ -79,7 +81,7 @@ test "inbound request tokens reject cross-family and stale operations" {
 
   assert_eq(
     publisher.reject_fetch(fetch_token, error),
-    Ok([SendFin(60, @protocol.encode_request_error(error).unwrap())]),
+    Ok([SendFin(StreamId(60), @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(publisher.take_notices(), [PeerFetchRejected(fetch_token, error)])
   assert_eq(publisher.reject_fetch(fetch_token, error), Err(UnknownRequest))
@@ -94,7 +96,7 @@ test "inbound update tokens validate against pending updates and stay usable" {
   }
   assert_eq(
     publisher.receive(
-      StreamData(40, @protocol.encode_request_update(update).unwrap()),
+      StreamData(StreamId(40), @protocol.encode_request_update(update).unwrap()),
     ),
     Ok([]),
   )

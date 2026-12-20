@@ -28,13 +28,16 @@ fn publisher_frame(
 }
 
 ///|
-fn publisher_announced() -> @session.ClientSession raise {
+fn publisher_announced() -> @session.Session raise {
   let publisher = client_session_ready()
   ignore(publisher.publish_track(publisher_track(), TrackAlias(1)).unwrap())
   ignore(publisher.take_notices())
-  ignore(publisher.receive(StreamOpened(Request(0), 20)).unwrap())
+  ignore(publisher.receive(StreamOpened(Request(0), StreamId(20))).unwrap())
   ignore(publisher.take_notices())
-  assert_eq(publisher.receive(StreamData(20, b"\x07\x00\x01\x00")), Ok([]))
+  assert_eq(
+    publisher.receive(StreamData(StreamId(20), b"\x07\x00\x01\x00")),
+    Ok([]),
+  )
   assert_eq(publisher.take_notices(), [
     LocalPublishAccepted(
       0,
@@ -54,25 +57,31 @@ test "inbound SUBSCRIBE under an accepted PUBLISH_NAMESPACE is published" {
     .publish_namespace(track_namespace, [])
     .unwrap()
   ignore(
-    publisher.receive(StreamOpened(Request(namespace_request), 20)).unwrap(),
+    publisher
+    .receive(StreamOpened(Request(namespace_request), StreamId(20)))
+    .unwrap(),
   )
   ignore(publisher.take_notices())
   let accepted = @protocol.encode_request_ok_for(
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
-  ignore(publisher.receive(StreamData(20, accepted)).unwrap())
+  ignore(publisher.receive(StreamData(StreamId(20), accepted)).unwrap())
   ignore(publisher.take_notices())
   let track = @protocol.TrackName::{
     namespace_fields: [b"demo"],
     name: b"video",
   }
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_subscribe({ request_id: 1, track, parameters: [], }).unwrap(),
       ),
     ),
@@ -84,7 +93,7 @@ test "inbound SUBSCRIBE under an accepted PUBLISH_NAMESPACE is published" {
 
   assert_eq(
     publisher.accept_subscription(@session.InboundRequest::new(1, 40)),
-    Ok([SendChunk(40, b"\x04\x00\x02\x01\x00")]),
+    Ok([SendChunk(StreamId(40), b"\x04\x00\x02\x01\x00")]),
   )
   assert_eq(publisher.take_notices(), [
     PeerSubscriptionAccepted(@session.InboundRequest::new(1, 40), 1),
@@ -103,14 +112,18 @@ test "inbound SUBSCRIBE under an accepted PUBLISH_NAMESPACE is published" {
 }
 
 ///|
-fn publisher_started() -> @session.ClientSession raise {
+fn publisher_started() -> @session.Session raise {
   let publisher = publisher_announced()
-  ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   assert_eq(
     publisher.receive(
       StreamData(
-        40,
+        StreamId(40),
         @protocol.encode_subscribe({
           request_id: 1,
           track: publisher_track(),
@@ -129,7 +142,7 @@ fn publisher_started() -> @session.ClientSession raise {
 
   assert_eq(
     publisher.accept_subscription(@session.InboundRequest::new(1, 40)),
-    Ok([SendChunk(40, b"\x04\x00\x02\x01\x00")]),
+    Ok([SendChunk(StreamId(40), b"\x04\x00\x02\x01\x00")]),
   )
   assert_eq(publisher.take_notices(), [
     PeerSubscriptionAccepted(@session.InboundRequest::new(1, 40), 1),
@@ -140,7 +153,7 @@ fn publisher_started() -> @session.ClientSession raise {
 
 ///|
 fn publisher_open(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   subscription_stream : Int64,
   stream : Int64,
   header : @protocol.SubgroupHeader,
@@ -151,37 +164,40 @@ fn publisher_open(
     _ => fail("expected object stream request")
   }
   client_send_bytes(
-    publisher.receive(StreamOpened(Object(token), stream)).unwrap(),
+    publisher.receive(StreamOpened(Object(token), StreamId(stream))).unwrap(),
   )
 }
 
 ///|
 fn publisher_finish(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   stream : Int64,
   object_count : Int32,
 ) -> Unit raise {
-  assert_eq(publisher.finish_object_stream(stream), Ok([SendFin(stream, b"")]))
+  assert_eq(
+    publisher.finish_object_stream(stream),
+    Ok([SendFin(StreamId(stream), b"")]),
+  )
   // Header, Objects, then FIN each produce a send completion.
   for _ in 0..<(object_count + 1) {
-    assert_eq(publisher.receive(SendCompleted(stream, Sent)), Ok([]))
+    assert_eq(publisher.receive(SendCompleted(StreamId(stream), Sent)), Ok([]))
     assert_eq(publisher.take_notices(), [StreamSendFinished(stream, Sent)])
   }
-  assert_eq(publisher.receive(SendCompleted(stream, Sent)), Ok([]))
+  assert_eq(publisher.receive(SendCompleted(StreamId(stream), Sent)), Ok([]))
   assert_eq(publisher.take_notices(), [StreamSendFinished(stream, Sent)])
 
-  assert_eq(publisher.receive(StreamDataCommitted(stream)), Ok([]))
+  assert_eq(publisher.receive(StreamDataCommitted(StreamId(stream))), Ok([]))
   assert_eq(publisher.take_notices(), [ObjectStreamSendFinished(stream)])
 }
 
 ///|
 fn publisher_done_message(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   stream : Int64,
 ) -> @protocol.PublishDoneMessage raise {
   let actions = publisher.publish_done(stream, 3, b"").unwrap()
   let bytes = match actions {
-    [SendFin(_, bytes)] => bytes
+    [SendFin(StreamId(_), bytes)] => bytes
     _ => fail("expected FIN")
   }
   match publisher.take_notices() {
@@ -200,7 +216,9 @@ test "publisher encodes one header and increasing object deltas" {
   ignore(publisher.publish_track(publisher_track(), TrackAlias(1)).unwrap())
   ignore(publisher.take_notices())
   assert_eq(
-    client_send_bytes(publisher.receive(StreamOpened(Request(0), 20)).unwrap()),
+    client_send_bytes(
+      publisher.receive(StreamOpened(Request(0), StreamId(20))).unwrap(),
+    ),
     b"\x1d\x00\x0f\x00\x01\x04demo\x05video\x01\x00",
   )
   let subscribe = @protocol.encode_subscribe({
@@ -211,14 +229,18 @@ test "publisher encodes one header and increasing object deltas" {
   assert_eq(subscribe, b"\x03\x00\x0e\x01\x01\x04demo\x05video\x00")
   for split = 0; split < subscribe.length(); split = split + 1 {
     let publisher = publisher_announced()
-    ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
+    ignore(
+      publisher
+      .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+      .unwrap(),
+    )
     ignore(publisher.take_notices())
     assert_eq(
-      publisher.receive(StreamData(40, subscribe[:split].to_owned())),
+      publisher.receive(StreamData(StreamId(40), subscribe[:split].to_owned())),
       Ok([]),
     )
     assert_eq(
-      publisher.receive(StreamData(40, subscribe[split:].to_owned())),
+      publisher.receive(StreamData(StreamId(40), subscribe[split:].to_owned())),
       Ok([]),
     )
     assert_eq(publisher.take_notices(), [
@@ -287,7 +309,7 @@ test "publisher counts empty and parallel streams per subscription" {
     Err(Track(ObjectStreamsStillOpen)),
   )
   publisher_finish(publisher, 60, 2)
-  assert_eq(publisher.receive(SendCompleted(61, Reset)), Ok([]))
+  assert_eq(publisher.receive(SendCompleted(StreamId(61), Reset)), Ok([]))
   assert_eq(publisher.take_notices(), [StreamSendFinished(61, Reset)])
 
   publisher_finish(publisher, 62, 0)
@@ -345,9 +367,13 @@ test "publisher keeps EndOfGroup status separate from header End of Group" {
   let wire = header_bytes +
     client_send_bytes(publisher.send_object(StreamId(80), frame).unwrap())
   let subscriber = subscriber_started()
-  ignore(subscriber.receive(InboundStreamStarted(80, Unidirectional)).unwrap())
+  ignore(
+    subscriber
+    .receive(InboundStreamStarted(StreamId(80), Unidirectional))
+    .unwrap(),
+  )
   ignore(subscriber.take_notices())
-  assert_eq(subscriber.receive(StreamData(80, wire)), Ok([]))
+  assert_eq(subscriber.receive(StreamData(StreamId(80), wire)), Ok([]))
   assert_eq(subscriber.take_notices(), [
     ObjectReceived(
       0,
@@ -358,7 +384,7 @@ test "publisher keeps EndOfGroup status separate from header End of Group" {
   ])
 
   publisher_finish(publisher, 80, 1)
-  assert_eq(subscriber.receive(InboundStreamFinished(80)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(80))), Ok([]))
 }
 
 ///|
@@ -379,7 +405,7 @@ test "publisher rejects duplicate object stream handles without replacing writer
     _ => fail("expected object stream request")
   }
   assert_eq(
-    publisher.receive(StreamOpened(Object(token), 50)),
+    publisher.receive(StreamOpened(Object(token), StreamId(50))),
     Err(Track(UnexpectedMessage)),
   )
   assert_eq(
@@ -388,7 +414,7 @@ test "publisher rejects duplicate object stream handles without replacing writer
     ),
     b"\x00\x01b",
   )
-  ignore(publisher.receive(StreamOpened(Object(token), 51)).unwrap())
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(51))).unwrap())
   ignore(publisher.take_notices())
   publisher_finish(publisher, 50, 2)
   publisher_finish(publisher, 51, 0)

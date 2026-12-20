@@ -1,5 +1,5 @@
 ///|
-test "ClientSession buffers interleaved fragmented PUBLISH and SUBSCRIBE responses independently" {
+test "Session buffers interleaved fragmented PUBLISH and SUBSCRIBE responses independently" {
   let publish_ok = @protocol.encode_request_ok({
     parameters: [],
     properties: b"",
@@ -17,26 +17,26 @@ test "ClientSession buffers interleaved fragmented PUBLISH and SUBSCRIBE respons
     ignore(session.take_notices())
     ignore(session.subscribe_track(client_track(b"audio")).unwrap())
     ignore(session.take_notices())
-    ignore(session.receive(StreamOpened(Request(0), 20)).unwrap())
+    ignore(session.receive(StreamOpened(Request(0), StreamId(20))).unwrap())
     ignore(session.take_notices())
-    ignore(session.receive(StreamOpened(Request(2), 30)).unwrap())
+    ignore(session.receive(StreamOpened(Request(2), StreamId(30))).unwrap())
     ignore(session.take_notices())
     assert_eq(
-      session.receive(StreamData(20, publish_ok[:split].to_owned())),
+      session.receive(StreamData(StreamId(20), publish_ok[:split].to_owned())),
       Ok([]),
     )
     assert_eq(
-      session.receive(StreamData(30, subscribe_ok[:split].to_owned())),
+      session.receive(StreamData(StreamId(30), subscribe_ok[:split].to_owned())),
       Ok([]),
     )
     assert_eq(
-      session.receive(StreamData(30, subscribe_ok[split:].to_owned())),
+      session.receive(StreamData(StreamId(30), subscribe_ok[split:].to_owned())),
       Ok([]),
     )
     assert_eq(session.take_notices(), [LocalSubscribeEstablished(2, 2)])
 
     assert_eq(
-      session.receive(StreamData(20, publish_ok[split:].to_owned())),
+      session.receive(StreamData(StreamId(20), publish_ok[split:].to_owned())),
       Ok([]),
     )
     assert_eq(session.take_notices(), [
@@ -50,7 +50,7 @@ test "ClientSession buffers interleaved fragmented PUBLISH and SUBSCRIBE respons
 }
 
 ///|
-test "ClientSession rejects a second initial response after either request is accepted" {
+test "Session rejects a second initial response after either request is accepted" {
   let publish_ok = @protocol.encode_request_ok({
     parameters: [],
     properties: b"",
@@ -69,8 +69,8 @@ test "ClientSession rejects a second initial response after either request is ac
   for response in [publish_ok, rejected] {
     let session = publisher_announced()
     assert_eq(
-      session.receive(StreamData(20, response)),
-      Ok([AbortSend(20, 3), StopReceiving(20, 3)]),
+      session.receive(StreamData(StreamId(20), response)),
+      Ok([AbortSend(StreamId(20), 3), StopReceiving(StreamId(20), 3)]),
     )
     assert_eq(session.take_notices(), [
       LocalSubscriptionEnded(0, 20, {
@@ -82,8 +82,8 @@ test "ClientSession rejects a second initial response after either request is ac
   for response in [subscribe_ok, rejected] {
     let session = subscriber_started()
     assert_eq(
-      session.receive(StreamData(30, response)),
-      Ok([AbortSend(30, 3), StopReceiving(30, 3)]),
+      session.receive(StreamData(StreamId(30), response)),
+      Ok([AbortSend(StreamId(30), 3), StopReceiving(StreamId(30), 3)]),
     )
     assert_eq(session.take_notices(), [
       LocalSubscriptionEnded(0, 30, {
@@ -95,15 +95,15 @@ test "ClientSession rejects a second initial response after either request is ac
 }
 
 ///|
-test "ClientSession routes fragmented request rejections by request kind" {
+test "Session routes fragmented request rejections by request kind" {
   let session = client_session_ready()
   ignore(session.publish_track(client_track(b"video"), TrackAlias(1)).unwrap())
   ignore(session.take_notices())
   ignore(session.subscribe_track(client_track(b"audio")).unwrap())
   ignore(session.take_notices())
-  ignore(session.receive(StreamOpened(Request(0), 20)).unwrap())
+  ignore(session.receive(StreamOpened(Request(0), StreamId(20))).unwrap())
   ignore(session.take_notices())
-  ignore(session.receive(StreamOpened(Request(2), 30)).unwrap())
+  ignore(session.receive(StreamOpened(Request(2), StreamId(30))).unwrap())
   ignore(session.take_notices())
   let error = @protocol.RequestErrorMessage::{
     code: 1,
@@ -113,17 +113,23 @@ test "ClientSession routes fragmented request rejections by request kind" {
   }
   let wire = @protocol.encode_request_error(error).unwrap()
   let last = wire.length() - 1
-  assert_eq(session.receive(StreamData(20, wire[:last].to_owned())), Ok([]))
-  assert_eq(session.receive(StreamData(30, wire[:last].to_owned())), Ok([]))
   assert_eq(
-    session.receive(StreamData(20, wire[last:].to_owned())),
-    Ok([SendFin(20, b"")]),
+    session.receive(StreamData(StreamId(20), wire[:last].to_owned())),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(StreamData(StreamId(30), wire[:last].to_owned())),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(StreamData(StreamId(20), wire[last:].to_owned())),
+    Ok([SendFin(StreamId(20), b"")]),
   )
   assert_eq(session.take_notices(), [LocalPublishRejected(0, error)])
 
   assert_eq(
-    session.receive(StreamData(30, wire[last:].to_owned())),
-    Ok([SendFin(30, b"")]),
+    session.receive(StreamData(StreamId(30), wire[last:].to_owned())),
+    Ok([SendFin(StreamId(30), b"")]),
   )
   assert_eq(session.take_notices(), [LocalSubscribeRejected(2, error)])
 }
