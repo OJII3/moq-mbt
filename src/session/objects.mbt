@@ -165,8 +165,6 @@ fn resolve_subscription_filter(
       match parameter.value {
         LocationFilter(Unfiltered) => return None
         LocationFilter(RelativeStart(groups_back)) => {
-          // Subscriptions with RelativeStart are open-ended; end_group and
-          // end_object stay None. Fill fetches differ and stop at Largest.
           let start_group = match largest {
             None => 0UL
             Some((group_id, _)) =>

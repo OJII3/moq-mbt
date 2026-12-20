@@ -1,5 +1,3 @@
-/// Pending write budget invariants and transitions.
-
 predicate pending_budget_counts_inv(
   max_count : Int32,
   max_bytes : Int32,

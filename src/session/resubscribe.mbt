@@ -95,8 +95,6 @@ fn Session::update_desired_subscription_parameters(
 fn Session::resubscribe_desired(
   self : Session,
 ) -> Result[Array[SessionAction], SessionError] {
-  // Validate every desired subscription before mutating request state so a
-  // failure never leaves earlier restored requests partially started.
   for desired in self.desired_subscriptions {
     if range_filters_invalid(desired.parameters, self.peer_max_filter_ranges) {
       return Err(InvalidFilter)

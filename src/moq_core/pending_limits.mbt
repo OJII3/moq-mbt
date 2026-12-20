@@ -1,7 +1,5 @@
 ///|
 /// Whether one action batch fits the configured pending action and byte limits.
-/// Counts and sizes are non-negative; limits are non-negative so subtracting
-/// the batch size from a limit is safe.
 pub fn pending_batch_fits_limits(
   count : Int64,
   bytes : Int64,
@@ -22,8 +20,6 @@ pub fn pending_batch_fits_limits(
 
 ///|
 /// Whether a batch plus the already-pending queue fits both pending limits.
-/// The check uses subtraction from the limits instead of adding the two sizes,
-/// so it is exact even when the mathematical sum would overflow `Int64`.
 pub fn pending_totals_fit_limits(
   count : Int64,
   bytes : Int64,
@@ -67,8 +63,7 @@ pub fn pending_totals_fit_limits(
 
 ///|
 /// Compute the exclusive end of the next stream-write chunk starting at
-/// `offset`. A non-positive chunk limit still advances by one byte, matching
-/// `max(1, max_chunk)`. An empty payload keeps `offset == end == length`.
+/// `offset`.
 pub fn next_chunk_end(
   offset : Int32,
   length : Int32,

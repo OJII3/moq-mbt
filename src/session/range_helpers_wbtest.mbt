@@ -23,7 +23,6 @@ test "AbsoluteGroupRange fill ends at the requested end group" {
   ).unwrap()
   assert_eq(start, { group: 1UL, object: 2UL, })
   assert_eq(end, { group: 3UL, object: 0UL, })
-  // An inclusive MAX object end stays in that group.
   let (_, max_end) = resolve_fill_range(
     AbsoluteRange(1UL, 2UL, 3UL, max),
     Some((5UL, 0UL)),

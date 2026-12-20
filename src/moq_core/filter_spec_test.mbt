@@ -24,7 +24,6 @@ test "Range Filter validation covers clause, duplicate, and budget rules" {
   assert_false(@moq_core.range_filters_invalid_spec(valid, valid_spans, 2))
   assert_true(@moq_core.range_filters_invalid_spec(valid, valid_spans, 1))
 
-  // (a) kind/value normalization and (b) removal form must be fully empty.
   assert_true(
     @moq_core.filter_clause_local_invalid(valid_spans, filter_clause(0x24UL, 2)),
   )
@@ -47,7 +46,6 @@ test "Range Filter validation covers clause, duplicate, and budget rules" {
     ),
   )
 
-  // (c) 0x28/0x29 need an even property_type; other kinds forbid one.
   assert_true(
     @moq_core.filter_clause_local_invalid(
       valid_spans,
@@ -73,7 +71,6 @@ test "Range Filter validation covers clause, duplicate, and budget rules" {
     ),
   )
 
-  // (e) end < start and (f) priority ranges above 255.
   assert_true(
     @moq_core.filter_clause_local_invalid(
       FixedArray::from_array([filter_span(5UL, Some(4UL))]),
@@ -93,7 +90,6 @@ test "Range Filter validation covers clause, duplicate, and budget rules" {
     ),
   )
 
-  // (d) duplicate (kind, set_id, property_type) keys.
   let duplicate = FixedArray::from_array([
     filter_clause(0x28UL, 0, property_type=Some(4UL)),
     filter_clause(0x28UL, 0, property_type=Some(4UL)),

@@ -369,9 +369,6 @@ fn Session::evict_closed_request_stream_routes(self : Session) -> Unit {
     let oldest = self.request_routing.closed_request_stream_routes.remove(0)
     self.request_routing.request_stream_routes.remove(oldest)
     self.request_routing.inbound_buffers.remove(oldest)
-    // The evicted route is no longer a known request. Drop its related
-    // indexes too so bounded tombstone retention also bounds peer ID and
-    // request-GOAWAY state instead of keeping stale stream references.
     let peer_ids = self.request_routing.peer_request_ids
       .iter()
       .filter_map(fn(entry) {

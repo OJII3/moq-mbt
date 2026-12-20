@@ -330,9 +330,6 @@ fn validate_request_ok(
 }
 
 ///|
-/// Validate a REQUEST_OK whose stream context is unknown. TrackStatus is the
-/// only context that accepts properties and none of the contexts accept a
-/// parameter kind outside EXPIRES (0x08) or LARGEST_OBJECT (0x09).
 fn validate_request_ok_any_stream(
   message : RequestOkMessage,
 ) -> Result[Unit, CodecError] {

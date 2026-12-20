@@ -197,8 +197,7 @@ fn filter_clause_property_type_invalid(
 }
 
 ///|
-/// Whether two clauses have the same (kind, set_id, property_type) key. The
-/// empty set_id removal form is not keyed and never duplicates another clause.
+/// Whether two clauses have the same (kind, set_id, property_type) key.
 pub fn filter_clause_same_key(
   a : FilterClauseSpec,
   b : FilterClauseSpec,
@@ -303,9 +302,6 @@ pub fn filter_clauses_have_duplicate(
 
 ///|
 /// Validate normalized Range Filter clauses against the peer's range budget.
-///
-/// The result is true iff a clause violates (a)-(c)/(e)/(f), two clauses
-/// duplicate (d), or the total span count exceeds (g).
 pub fn range_filters_invalid_spec(
   clauses : FixedArray[FilterClauseSpec],
   spans : FixedArray[FilterSpan],
@@ -326,8 +322,7 @@ pub fn range_filters_invalid_spec(
 }
 
 ///|
-/// Pick the publisher priority for filtering; an absent Object publisher
-/// priority falls back to the Track default publisher priority.
+/// Pick the publisher priority for filtering.
 pub fn selected_publisher_priority(
   priority : UInt64?,
   default_priority : UInt64,
@@ -346,8 +341,7 @@ pub fn selected_publisher_priority(
 }
 
 ///|
-/// Whether `value` lies in one inclusive span, scanning linearly so the spans
-/// need not be sorted.
+/// Whether `value` lies in one inclusive span.
 pub fn filter_span_match(
   value : UInt64,
   span : FilterSpan,
@@ -365,8 +359,7 @@ pub fn filter_span_match(
 }
 
 ///|
-/// Whether `value` lies in any span. Spans are scanned linearly; unsorted
-/// start values are still handled because every span is checked.
+/// Whether `value` lies in any span.
 pub fn value_in_filter_spans(
   value : UInt64,
   spans : FixedArray[FilterSpan],
@@ -408,8 +401,7 @@ pub fn optional_value_in_filter_spans(
 }
 
 ///|
-/// Match a property's varint values against spans. `None` (missing/malformed
-/// property) never matches; any matching value is sufficient.
+/// Match a property's varint values against spans; `None` never matches.
 pub fn property_values_match_spans(
   values : FixedArray[UInt64]?,
   spans : FixedArray[FilterSpan],
@@ -463,7 +455,7 @@ pub fn clauses_match(
 }
 
 ///|
-/// OR of per-set results. Callers handle the no-set case (always allow).
+/// Callers handle the no-set case (always allow).
 pub fn any_set_matches(
   matches : FixedArray[Bool],
 ) -> Bool where {
