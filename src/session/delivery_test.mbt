@@ -51,17 +51,16 @@ fn delivery_publisher_without_clock() -> @session.Session raise {
 }
 
 ///|
-test "raw session requires explicit clock and installed source supplies fresh time" {
+test "raw session requires fresh Clock events for timed operations" {
   let publisher = delivery_publisher_without_clock()
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   assert_eq(group.send(b"payload"), Err(ClockNotInitialized))
-  let now = Ref(100UL)
-  publisher.set_clock_source(fn() { now.val })
+  ignore(publisher.receive(Clock(100UL)).unwrap())
   let actions = group.send(b"payload").unwrap()
   assert_true(actions[0] is SendObjectChunk(StreamId(50), _, 110UL))
-  now.val = 105UL
+  ignore(publisher.receive(Clock(105UL)).unwrap())
   let (_, datagram_actions) = publisher
     .send_object_datagram(StreamId(40), update_datagram(1UL, 0UL, b"payload"))
     .unwrap()

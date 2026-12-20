@@ -146,7 +146,6 @@ struct SessionDriver[T] {
   config : SessionDriverConfig
   mut pending : Array[PendingAction]
   clock : DriverClock
-  mut session_clock_source_installed : Bool
   mut last_clock_ms : UInt64?
   mut events : Array[@session.SessionEvent]
   mut notices : Array[@session.SessionNotice]
@@ -182,7 +181,6 @@ pub fn[T] SessionDriver::new(
     config,
     pending: [],
     clock: DriverClock::new(),
-    session_clock_source_installed: false,
     last_clock_ms: None,
     events: [],
     notices: [],
@@ -317,7 +315,6 @@ pub fn[T] SessionDriver::set_now_ms(
 ) -> Unit {
   self.clock.now_ms = now_ms
   self.clock.configured = true
-  self.install_clock_source()
 }
 
 ///|
@@ -330,16 +327,6 @@ pub fn[T] SessionDriver::set_clock(
 ) -> Unit {
   self.clock.source = Some(clock)
   self.clock.configured = true
-  self.install_clock_source()
-}
-
-///|
-fn[T] SessionDriver::install_clock_source(self : SessionDriver[T]) -> Unit {
-  if !self.session_clock_source_installed {
-    self.session_clock_source_installed = true
-    let clock = self.clock
-    self.session.set_clock_source(fn() { clock.current() })
-  }
 }
 
 ///|

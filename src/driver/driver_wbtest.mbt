@@ -723,26 +723,19 @@ fn driver_timed_publisher() -> @session.Session {
 }
 
 ///|
-test "driver set_clock supplies session time without Clock events" {
+test "driver set_clock supplies session time through operations" {
   let transport = FakeTransport::new()
   let session = driver_timed_publisher()
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
   let now = Ref(100UL)
   driver.set_clock(fn() { now.val })
-  let (group, open_actions) = session
-    .open_object_group(StreamId(40), 0UL)
-    .unwrap()
-  let token = match open_actions {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected one object stream open")
-  }
-  assert_eq(driver.dispatch(open_actions), Accepted)
-  driver.receive(StreamOpened(Object(token), StreamId(50L)))
-  let actions = group.send(b"payload").unwrap()
-  assert_true(actions[0] is SendObjectChunk(StreamId(50L), _, 110UL))
-  assert_eq(driver.dispatch(actions), Accepted)
-  let finish = group.finish().unwrap()
-  assert_eq(driver.dispatch(finish), Accepted)
+  let ops = driver.operations()
+  let group = ops.open_object_group(StreamId(40), 0UL).unwrap()
+  let token = group.token()
+  transport.complete_open(Opened(StreamId(50L)))
+  assert_eq(driver.take_opened_streams(), [(Object(token), StreamId(50L))])
+  assert_eq(group.send(b"payload"), Ok(()))
+  assert_eq(group.finish(), Ok(()))
   now.val = 119UL
   driver.tick()
   assert_true(transport.aborts.is_empty())
@@ -756,14 +749,14 @@ test "driver set_now_ms anchors and expires session GOAWAY deadlines on tick" {
   let transport = FakeTransport::new()
   let session = driver_ready_session()
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
   driver.set_now_ms(100UL)
   let track = @protocol.TrackName::{
     namespace_fields: [b"demo"],
     name: b"video",
   }
-  ignore(session.publish_track(track, TrackAlias(1UL)).unwrap())
-  let actions = session.send_goaway(10UL).unwrap()
-  assert_eq(driver.dispatch(actions), Accepted)
+  assert_eq(ops.publish_track(track, TrackAlias(1UL)), Ok(RequestId(0UL)))
+  assert_eq(ops.send_goaway(10UL), Ok(()))
   driver.set_now_ms(109UL)
   driver.tick()
   assert_eq(driver.take_notices(), [])
@@ -802,19 +795,12 @@ test "driver delivers queued object chunk expiry to the timed session" {
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
   let now = Ref(100UL)
   driver.set_clock(fn() { now.val })
-  let (group, open_actions) = session
-    .open_object_group(StreamId(40), 0UL)
-    .unwrap()
-  let token = match open_actions {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected one object stream open")
-  }
-  assert_eq(driver.dispatch(open_actions), Accepted)
-  driver.receive(StreamOpened(Object(token), StreamId(50L)))
+  let ops = driver.operations()
+  let group = ops.open_object_group(StreamId(40), 0UL).unwrap()
+  transport.complete_open(Opened(StreamId(50L)))
+  ignore(driver.take_opened_streams())
   transport.send_acceptance = Retry
-  let actions = group.send(b"payload").unwrap()
-  assert_true(actions[0] is SendObjectChunk(StreamId(50L), _, 110UL))
-  assert_eq(driver.dispatch(actions), Accepted)
+  assert_eq(group.send(b"payload"), Ok(()))
   assert_eq(driver.pending_action_count(), 1)
   now.val = 110UL
   driver.tick()
@@ -835,7 +821,8 @@ test "driver delivers queued datagram expiry to the timed session" {
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
   let now = Ref(100UL)
   driver.set_clock(fn() { now.val })
-  let (token, actions) = session
+  let ops = driver.operations()
+  let token = ops
     .send_object_datagram(StreamId(40L), {
       track_alias: 1UL,
       group_id: 0UL,
@@ -847,11 +834,6 @@ test "driver delivers queued datagram expiry to the timed session" {
       payload: b"payload",
     })
     .unwrap()
-  match actions {
-    [SendObjectDatagram(sent_token, _, 110UL)] => assert_eq(sent_token, token)
-    _ => fail("expected one timed datagram")
-  }
-  assert_eq(driver.dispatch(actions), Accepted)
   assert_eq(driver.take_notices(), [DatagramQueued(token)])
   assert_eq(driver.pending_action_count(), 1)
   now.val = 110UL

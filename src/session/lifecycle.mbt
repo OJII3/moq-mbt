@@ -132,14 +132,6 @@ fn Session::end_session(
 }
 
 ///|
-/// Install a monotonic millisecond time source for this session. Timed
-/// operations read it directly; raw Sans-I/O callers without a source must
-/// supply explicit `Clock` events before timed operations.
-pub fn Session::set_clock_source(self : Session, source : () -> UInt64) -> Unit {
-  self.clock_source = Some(source)
-}
-
-///|
 fn Session::update_time(self : Session, now_ms : UInt64) -> Unit {
   if !self.clock_initialized || now_ms > self.now_ms {
     self.now_ms = now_ms
@@ -148,16 +140,10 @@ fn Session::update_time(self : Session, now_ms : UInt64) -> Unit {
 }
 
 ///|
-/// Read the current monotonic time from the installed source, or fall back to
-/// the latest explicit Clock event. The session clock never rewinds.
+/// Read the monotonic time from the latest explicit Clock event. The session
+/// clock never rewinds.
 fn Session::current_time(self : Session) -> UInt64 {
-  match self.clock_source {
-    Some(source) => {
-      self.update_time(source())
-      self.now_ms
-    }
-    None => self.now_ms
-  }
+  self.now_ms
 }
 
 ///|

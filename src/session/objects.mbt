@@ -556,8 +556,8 @@ pub fn Session::open_object_stream(
 
 ///|
 /// Encode and send an Object on an open outgoing Subgroup stream. Timed
-/// operations read the session clock source; raw Sans-I/O sessions without
-/// one need a fresh Clock event immediately before this operation.
+/// operations use the latest Clock event; raw Sans-I/O sessions need a fresh
+/// Clock event immediately before this operation.
 pub fn Session::send_object(
   self : Session,
   stream : StreamId,
@@ -867,8 +867,8 @@ fn Session::note_published_location(
 
 ///|
 /// Finish an outgoing Subgroup stream after all of its Objects have been sent.
-/// The Subgroup timer starts at the fresh session clock time; raw Sans-I/O
-/// sessions without a clock source need a fresh Clock immediately beforehand.
+/// The Subgroup timer starts at the latest Clock event; raw Sans-I/O sessions
+/// need a fresh Clock immediately beforehand.
 pub fn Session::finish_object_stream(
   self : Session,
   stream : StreamId,

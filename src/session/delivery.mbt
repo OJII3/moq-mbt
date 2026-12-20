@@ -176,8 +176,7 @@ fn Session::ensure_delivery_clock(
   self : Session,
   subscription_stream : StreamId,
 ) -> Result[Unit, SessionError] {
-  if self.clock_source is None &&
-    !self.clock_initialized &&
+  if !self.clock_initialized &&
     (
       self.delivery_timeout(subscription_stream, 0x02UL) != 0UL ||
       self.delivery_timeout(subscription_stream, 0x06UL) != 0UL

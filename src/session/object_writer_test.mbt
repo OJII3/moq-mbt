@@ -90,20 +90,18 @@ test "incremental Object starts timeout at first nonempty payload chunk" {
 }
 
 ///|
-test "incremental Object write uses installed clock source" {
+test "incremental Object write uses explicit Clock events" {
   let publisher = delivery_publisher_without_clock()
-  let now = Ref(100UL)
-  publisher.set_clock_source(fn() { now.val })
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   let (object, header) = group.begin_object(2UL).unwrap()
   assert_true(header[0] is SendChunk(StreamId(50), _))
   assert_eq(object.write(b""), Ok([]))
-  now.val = 120UL
+  ignore(publisher.receive(Clock(120UL)).unwrap())
   let first = object.write(b"a").unwrap()
   assert_true(first[0] is SendObjectChunk(StreamId(50), b"a", 130UL))
-  now.val = 125UL
+  ignore(publisher.receive(Clock(125UL)).unwrap())
   let next = object.write(b"b").unwrap()
   assert_true(next[0] is SendObjectChunk(StreamId(50), b"b", 130UL))
 }
