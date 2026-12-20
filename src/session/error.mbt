@@ -46,7 +46,7 @@ pub fn SessionError::message(self : SessionError) -> String {
     DeliveryTimeoutUnsupported =>
       "Transport does not support committed delivery and abort after FIN"
     ClockNotInitialized =>
-      "Supply a monotonic Clock event or install a clock source before timed publisher operations"
+      "Supply a monotonic Clock event before timed publisher operations"
     ObjectStreamNotReady =>
       "Object stream is still opening; retry after StreamOpened"
     ObjectPayloadLengthMismatch =>

@@ -85,8 +85,8 @@ pub fn Session::open_object_group(
 
 ///|
 /// Send one normal Object. The Object ID is allocated by the writer. Timed
-/// operations read the session clock source; raw Sans-I/O sessions without
-/// one need a fresh monotonic Clock event immediately before this operation.
+/// operations use the latest Clock event; raw Sans-I/O sessions need a fresh
+/// monotonic Clock event immediately before this operation.
 pub fn ObjectGroupWriter::send(
   self : ObjectGroupWriter,
   payload : Bytes,
@@ -101,8 +101,8 @@ pub fn ObjectGroupWriter::send(
 
 ///|
 /// Send one Object with an explicit status and properties. `frame.object_id`
-/// must be the writer's next Object ID. Raw Sans-I/O sessions without a clock
-/// source need a fresh Clock before sending; `SessionDriver` supplies it.
+/// must be the writer's next Object ID. Raw Sans-I/O sessions need a fresh
+/// Clock before sending; `SessionDriver` supplies it.
 pub fn ObjectGroupWriter::send_frame(
   self : ObjectGroupWriter,
   frame : @protocol.SubgroupFrame,
@@ -158,9 +158,8 @@ pub fn ObjectGroupWriter::rotate(
 }
 
 ///|
-/// Finish the current group. The Subgroup delivery timer starts at the fresh
-/// session clock time; raw Sans-I/O sessions without a clock source need a
-/// fresh Clock immediately beforehand.
+/// Finish the current group. The Subgroup delivery timer starts at the latest
+/// Clock event; raw Sans-I/O sessions need a fresh Clock immediately beforehand.
 pub fn ObjectGroupWriter::finish(
   self : ObjectGroupWriter,
 ) -> Result[Array[SessionAction], SessionError] {

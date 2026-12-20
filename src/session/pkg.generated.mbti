@@ -179,7 +179,6 @@ pub fn Session::send_goaway(Self, UInt64) -> Result[Array[SessionAction], Sessio
 pub fn Session::send_object(Self, StreamId, @protocol.SubgroupFrame) -> Result[Array[SessionAction], SessionError]
 pub fn Session::send_object_datagram(Self, StreamId, @protocol.ObjectDatagram) -> Result[(DatagramToken, Array[SessionAction]), SessionError]
 pub fn Session::send_object_datagram_for_track(Self, @protocol.TrackName, @protocol.ObjectDatagram) -> Result[(Array[DatagramToken], Array[SessionAction]), SessionError]
-pub fn Session::set_clock_source(Self, () -> UInt64) -> Unit
 pub fn Session::set_stream_delivery_capability(Self, committed~ : Bool, abort_after_fin~ : Bool) -> Unit
 pub fn Session::start(Self) -> Result[Array[SessionAction], SessionError]
 pub fn Session::state(Self) -> SessionState

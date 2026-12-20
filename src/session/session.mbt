@@ -212,9 +212,9 @@ pub(all) enum TimedActionId {
 /// completion point is backend-specific: Web Streams can report local write
 /// and FIN completion, while a QUIC backend may report a stronger signal.
 /// The common session contract does not promise peer receipt or QUIC ACK.
-/// `Clock` values are monotonic milliseconds. Raw Sans-I/O sessions without an
-/// installed clock source require a fresh Clock event before timed publisher
-/// operations; `SessionDriver` supplies it from its shared monotonic clock.
+/// `Clock` values are monotonic milliseconds. Raw Sans-I/O sessions require a
+/// fresh Clock event before timed publisher operations; `SessionDriver`
+/// supplies it from its shared monotonic clock.
 /// `StreamDataCommitted` is a transport acknowledgement covering all stream
 /// data and FIN; local write completion alone must not produce this event.
 #derive(Debug, Eq)
@@ -539,7 +539,6 @@ struct Session {
   mut next_request_id : UInt64
   mut now_ms : UInt64
   mut clock_initialized : Bool
-  mut clock_source : (() -> UInt64)?
   local_max_filter_ranges : UInt64
   mut peer_max_filter_ranges : UInt64
   pending_sends : Map[StreamId, UInt64]
@@ -595,7 +594,6 @@ pub fn Session::new(
         next_request_id: 0UL,
         now_ms: 0UL,
         clock_initialized: false,
-        clock_source: None,
         local_max_filter_ranges: setup_max_filter_ranges(setup),
         peer_max_filter_ranges: 0UL,
         pending_sends: {},

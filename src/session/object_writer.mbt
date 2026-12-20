@@ -20,8 +20,8 @@ struct ObjectWriter {
 /// must already be open; ObjectStreamNotReady asks the caller to retry after
 /// StreamOpened. Properties require has_properties=true on open_object_group.
 /// The returned actions contain only the Object header. The delivery timer
-/// starts with the first nonempty payload write, using the session clock
-/// source or the latest explicit Clock event.
+/// starts with the first nonempty payload write, using the latest explicit
+/// Clock event.
 pub fn ObjectGroupWriter::begin_object(
   self : ObjectGroupWriter,
   payload_length : UInt64,
@@ -100,8 +100,8 @@ pub fn ObjectGroupWriter::begin_object(
 ///|
 /// Append payload bytes without exceeding the declared length. Empty writes
 /// produce no action and do not start the Object delivery timer. Timed writes
-/// read the session clock source; raw Sans-I/O sessions without one need a
-/// fresh Clock event immediately before every nonempty write.
+/// use the latest Clock event; raw Sans-I/O sessions need a fresh Clock event
+/// immediately before every nonempty write.
 pub fn ObjectWriter::write(
   self : ObjectWriter,
   chunk : Bytes,
