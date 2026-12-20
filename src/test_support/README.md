@@ -10,6 +10,9 @@ let session = @session.Session::new(
   @session.Draft22,
   { options: [] },
 ).unwrap()
+// Pass config=session_config to override buffer limits or the closed
+// request-stream route tombstone bound; the default is SessionConfig::default().
+```
 let transport = @test_support.ScriptedTransport::new()
 let driver = @driver.SessionDriver::new(transport, session, {
   max_in_flight_opens: 1,

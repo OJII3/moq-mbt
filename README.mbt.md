@@ -217,6 +217,28 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 
 In MoonBit code built for the native target, connect a `@transport.Client` and create a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@transport.QuicSessionDriver::new(client, session)` (optionally passing `clock=...`). Session, driver, and transport APIs use typed identifiers: `@session.StreamId` for transport streams, `@session.RequestId` for requests, `@session.TrackAlias` for track aliases, `@session.ObjectStreamToken` for Object streams, and `@session.DatagramToken` for Object Datagram sends; adapters convert to raw transport IDs only at the backend boundary. Session, driver, and transport APIs use typed identifiers: `@session.StreamId` for transport streams, `@session.RequestId` for requests, `@session.TrackAlias` for track aliases, `@session.ObjectStreamToken` for Object streams, and `@session.DatagramToken` for Object Datagram sends; adapters convert to raw transport IDs only at the backend boundary. The facade installs the shared monotonic clock, sets the stream delivery capability, and constructs the same `SessionDriver` used by `BrowserClient`. Feed raw `@transport.Event` values to `handle_transport_event`, pass session actions to `dispatch`, and drain `take_notices` and `take_opened_streams`; use `pump` or `tick` for pending actions and deadlines, and `failure` for terminal driver failures. Session operations return transport actions only; application notices are queued separately and drained by the driver's `take_notices`, even from direct session operations before `dispatch` and when an action batch is rejected with `QueueFull` or `TooLarge`. Callers using a raw Sans-I/O `@session.Session` without a driver must call `session.take_notices()` after operations to receive notices. `QuicSessionTransport` exposes the native `SessionTransport` implementation for callers that construct their own `SessionDriver`.
 
+### Session Configuration
+
+`@session.Session::new(version, setup, config=config)` accepts a
+`@session.SessionConfig` value; omit `config` to use `SessionConfig::default()`.
+All limits are `UInt64` and are centralized in one config:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `control_stream_buffer_limit` | 1 MiB | Peer control-stream receive buffer |
+| `request_stream_buffer_limit` | 65546 bytes | Inbound request-stream message buffer for all request families, including peer requests and local responses |
+| `fetch_data_buffer_limit` | 1 MiB | Inbound FETCH data-stream buffer |
+| `unclassified_stream_buffer_limit` | 1 MiB | Header buffer before an inbound stream's type is known |
+| `max_object_buffer_bytes` | 16 MiB | One incoming Subgroup/Object buffer |
+| `max_closed_request_stream_routes` | 1024 | Retained tombstones for fully closed request-stream routes |
+
+Byte limits are buffer capacities; `0` gives that buffer zero capacity. For
+`max_closed_request_stream_routes`, `0` means unlimited retention; active routes
+are never evicted and the oldest closed route is evicted when a positive bound
+is exceeded. `WebTransportSessionDriver::from_setup` and
+`BrowserClient::connect` accept the same `config` argument. Native callers
+create the configured `Session` and pass it to `QuicSessionDriver::new`.
+
 ### Browser Client API
 
 In MoonBit code built for JavaScript, create the SETUP value and pass it with
@@ -231,8 +253,11 @@ let client_result = @js_adapter.BrowserClient::connect(
 ```
 
 `BrowserClient::connect` returns a `Result`; handle its error before using the client.
-Call `start()`, then consume `next_notice()` until `HandshakeComplete` before
-making requests through `session()`, and call `close(code, reason)` when the
+Optional `desired_subscriptions=...` restores subscriptions after reconnecting,
+and `config=@session.SessionConfig::default()` with field overrides customizes
+the session buffer and request-route tombstone limits described above. Call
+`start()`, then consume `next_notice()` until `HandshakeComplete` before making
+requests through `session()`, and call `close(code, reason)` when the
 application is done.
 
 See [`src/js_adapter/README.md`](src/js_adapter/README.md) for the complete

@@ -17,7 +17,11 @@ fn Session::receive_peer_request(
     return Ok([])
   }
   let buffer = self.inbound_buffers.get(stream).unwrap_or(b"")
-  if bytes.length() > 65546 - buffer.length() {
+  if buffer_limit_exceeded(
+      buffer.length(),
+      bytes.length(),
+      self.config.request_stream_buffer_limit,
+    ) {
     return Err(BufferLimitExceeded)
   }
   let mut remaining = buffer + bytes
@@ -494,13 +498,17 @@ fn Session::end_inbound_subscription(
     return []
   }
   let inbound = self.inbound_subscriptions.get(stream).unwrap()
+  self.refresh_request_stream_route(stream)
   if inbound.state.is_terminal() &&
     !self.has_pending_publish_done(stream) &&
     !inbound.lifetime.cancelled {
+    inbound.lifetime = inbound.lifetime.advance(event, true)
+    self.refresh_request_stream_route(stream)
     return []
   }
   let update = inbound.lifetime.transition(event, true)
   inbound.lifetime = update.state
+  self.refresh_request_stream_route(stream)
   let effects = update.actions
   if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
     return []

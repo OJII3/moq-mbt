@@ -188,7 +188,15 @@ test "incremental Object delivers two MiB using independent bounded chunks" {
 
 ///|
 test "Object receive buffer rejects configured limit" {
-  let subscriber = client_session_ready(max_object_buffer_bytes=8UL)
+  let config = @session.SessionConfig::{
+    control_stream_buffer_limit: 1024UL * 1024UL,
+    request_stream_buffer_limit: 65546UL,
+    fetch_data_buffer_limit: 1024UL * 1024UL,
+    unclassified_stream_buffer_limit: 1024UL * 1024UL,
+    max_object_buffer_bytes: 8UL,
+    max_closed_request_stream_routes: 1024UL,
+  }
+  let subscriber = client_session_ready(config~)
   ignore(subscriber.subscribe_track(subscriber_track()).unwrap())
   ignore(subscriber.take_notices())
   ignore(subscriber.receive(StreamOpened(Request(0UL), StreamId(30))).unwrap())

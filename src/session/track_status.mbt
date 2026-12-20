@@ -66,6 +66,8 @@ fn Session::open_track_status_stream(
   if request.state.is_terminal() {
     if request.lifetime.cancelled {
       let code = request.lifetime.cancel_error_code.unwrap_or(1UL)
+      request.lifetime = request.lifetime.advance(Cancel(code), true)
+      self.refresh_request_stream_route(stream)
       return Some(Ok([AbortSend(stream, code), StopReceiving(stream, code)]))
     }
     return Some(Ok([]))
@@ -96,7 +98,11 @@ fn Session::receive_track_status_response(
   if request.state.is_terminal() {
     return Err(UnexpectedMessage)
   }
-  if bytes.length() > 65546 - request.response_buffer.length() {
+  if buffer_limit_exceeded(
+      request.response_buffer.length(),
+      bytes.length(),
+      self.config.request_stream_buffer_limit,
+    ) {
     return Err(BufferLimitExceeded)
   }
   request.response_buffer = request.response_buffer + bytes

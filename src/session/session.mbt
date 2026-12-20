@@ -574,7 +574,8 @@ struct Session {
   pending_object_streams : Map[ObjectStreamToken, PendingObjectStream]
   outgoing_object_streams : Map[StreamId, OutgoingObjectStream]
   group_streams : Map[ObjectStreamToken, StreamId]
-  max_object_buffer_bytes : UInt64
+  config : SessionConfig
+  closed_request_stream_routes : Array[StreamId]
   mut stream_committed_supported : Bool
   mut abort_after_fin_supported : Bool
   mut notices : Array[SessionNotice]
@@ -584,21 +585,21 @@ struct Session {
 /// Create a session that restores these desired track subscriptions after
 /// SETUP completes. Each restored request receives a fresh request ID.
 /// Pass an empty list or omit the argument to start without restored
-/// subscriptions. Object payloads are buffered until complete;
-/// max_object_buffer_bytes limits each incoming Subgroup buffer, including
-/// framing and partial payload, and defaults to 16 MiB.
+/// subscriptions. `config` centralizes buffer limits and closed request-stream
+/// route tombstone retention; omit it for `SessionConfig::default()`.
 pub fn Session::new(
   version : Version,
   setup : @protocol.Setup,
   desired_subscriptions~ : Array[DesiredSubscription] = [],
-  max_object_buffer_bytes~ : UInt64 = 16UL * 1024UL * 1024UL,
+  config~ : SessionConfig = SessionConfig::default(),
 ) -> Result[Session, @protocol.CodecError] {
   match ClientHandshake::new(version, setup) {
     Err(error) => Err(error)
     Ok(handshake) =>
       Ok({
         handshake,
-        max_object_buffer_bytes,
+        config,
+        closed_request_stream_routes: [],
         stream_committed_supported: false,
         abort_after_fin_supported: false,
         notices: [],
@@ -929,7 +930,11 @@ fn Session::receive_control(
     if self.peer_control_stream != Some(stream) {
       return Err(Handshake(DuplicateControlStream))
     }
-    if bytes.length() > 1024 * 1024 - self.control_buffer.length() {
+    if buffer_limit_exceeded(
+        self.control_buffer.length(),
+        bytes.length(),
+        self.config.control_stream_buffer_limit,
+      ) {
       return Err(BufferLimitExceeded)
     }
     self.control_buffer = self.control_buffer + bytes
@@ -942,7 +947,11 @@ fn Session::decode_control_messages(
   self : Session,
   first : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  if first.length() > 1024 * 1024 - self.control_buffer.length() {
+  if buffer_limit_exceeded(
+      self.control_buffer.length(),
+      first.length(),
+      self.config.control_stream_buffer_limit,
+    ) {
     return Err(BufferLimitExceeded)
   }
   self.control_buffer = self.control_buffer + first

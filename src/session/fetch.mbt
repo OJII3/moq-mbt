@@ -105,6 +105,10 @@ fn Session::terminate_fetch(
   if fetch.fill && fetch.locally_initiated {
     self.complete_fill_owner_publish_done(fetch.drain_owner())
   }
+  match fetch.stream {
+    Some(stream) => self.refresh_request_stream_route(stream)
+    None => ()
+  }
   actions
 }
 
@@ -760,7 +764,11 @@ fn Session::receive_fetch_data(
   if fetch.lifetime.cancelled || fetch.state.is_terminal() {
     return Ok([])
   }
-  if bytes.length() > 1024 * 1024 - data.buffer.length() {
+  if buffer_limit_exceeded(
+      data.buffer.length(),
+      bytes.length(),
+      self.config.fetch_data_buffer_limit,
+    ) {
     return Err(BufferLimitExceeded)
   }
   data.buffer = data.buffer + bytes
@@ -865,7 +873,11 @@ fn Session::receive_fetch_response(
   if fetch.lifetime.cancelled || fetch.state.is_terminal() {
     return Ok([])
   }
-  if bytes.length() > 65546 - fetch.response_buffer.length() {
+  if buffer_limit_exceeded(
+      fetch.response_buffer.length(),
+      bytes.length(),
+      self.config.request_stream_buffer_limit,
+    ) {
     return Err(BufferLimitExceeded)
   }
   fetch.response_buffer = fetch.response_buffer + bytes

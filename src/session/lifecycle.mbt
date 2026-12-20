@@ -123,6 +123,7 @@ fn Session::end_session(
   self.inbound_fetch_request_ids.clear()
   self.outgoing_fetch_streams.clear()
   self.request_stream_routes.clear()
+  self.closed_request_stream_routes.clear()
   self.inbound_buffers.clear()
   self.inbound_subscriptions.clear()
   self.peer_request_ids.clear()

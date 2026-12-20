@@ -168,7 +168,11 @@ fn Session::receive_publication_message(
   if request.state.is_terminal() && request.object_drain.pending_done is None {
     return Err(UnexpectedMessage)
   }
-  if bytes.length() > 65546 - request.response_buffer.length() {
+  if buffer_limit_exceeded(
+      request.response_buffer.length(),
+      bytes.length(),
+      self.config.request_stream_buffer_limit,
+    ) {
     return Err(BufferLimitExceeded)
   }
   request.response_buffer = request.response_buffer + bytes

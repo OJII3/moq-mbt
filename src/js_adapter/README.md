@@ -85,7 +85,10 @@ releases the reader and writer and resolves waiting reads with `DatagramsClosed`
 `WebTransportSessionDriver::from_setup(connection, setup)` creates a Draft 22
 `Session` and removes Native-only PATH and AUTHORITY parameters from its
 SETUP options; the WebTransport URL supplies those values. Pass
-`desired_subscriptions=desired` to restore subscriptions after reconnecting.
+`desired_subscriptions=desired` to restore subscriptions after reconnecting,
+and `config=@session.SessionConfig::default()` (or a modified
+`SessionConfig`) to override session buffer limits and the closed
+request-stream route tombstone bound.
 Call `start()` after connection creation, then use `dispatch(actions)` for
 operations on `driver.session()` and `next_notice()` to receive session
 notices. `SessionDriver` automatically drains notices from the underlying
@@ -147,10 +150,10 @@ reports whether the local peer, remote peer, or transport failure ended the
 connection. To restore subscriptions after reconnecting, pass the previous
 session's `desired_subscriptions()` as
 `BrowserClient::connect(url, setup, desired_subscriptions=desired)`. The facade
-does not access `window` or `document` during import. Certificate hashes and
-restored subscriptions can be supplied together as
+does not access `window` or `document` during import. Certificate hashes,
+restored subscriptions, and session configuration can be supplied together as
 `BrowserClient::connect(url, setup, certificate_hashes=hashes,
-desired_subscriptions=desired)`.
+desired_subscriptions=desired, config=config)`.
 
 See [`examples/browser`](../examples/browser) for a runnable publish /
 subscribe page.

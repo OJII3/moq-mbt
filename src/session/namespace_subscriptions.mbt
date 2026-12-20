@@ -461,6 +461,7 @@ pub fn Session::reject_namespace_subscription_update(
   inbound.pending_updates = []
   inbound.state = Terminal
   inbound.lifetime = inbound.lifetime.terminated()
+  self.refresh_request_stream_route(stream)
   let actions : Array[SessionAction] = [
     SendFin(stream, response),
     StopReceiving(stream, 1UL),
@@ -683,7 +684,11 @@ fn Session::receive_namespace_subscription_response(
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
   }
-  if bytes.length() > 65546 - request.response_buffer.length() {
+  if buffer_limit_exceeded(
+      request.response_buffer.length(),
+      bytes.length(),
+      self.config.request_stream_buffer_limit,
+    ) {
     return Err(BufferLimitExceeded)
   }
   request.response_buffer = request.response_buffer + bytes
@@ -812,6 +817,7 @@ fn Session::end_namespace_subscription(
   let request = self.namespace_subscriptions.get(request_id).unwrap()
   let update = request.lifetime.transition(event, true)
   request.lifetime = update.state
+  self.refresh_request_stream_route(stream)
   let effects = update.actions
   let fin_end = match event {
     PeerFin if !request.lifetime.end_notified => {
@@ -839,6 +845,7 @@ fn Session::end_namespace_subscription(
   }
   if fin_end && !request.lifetime.local_send_closed {
     request.lifetime = request.lifetime.with_local_send_closed()
+    self.refresh_request_stream_route(stream)
     actions.push(SendFin(stream, b""))
   }
   if effects.notify_end || fin_end {
@@ -871,6 +878,7 @@ fn Session::cancel_namespace_subscription(
     Some(stream) => {
       actions.push(SendFin(stream, b""))
       actions.push(StopReceiving(stream, 1UL))
+      self.refresh_request_stream_route(stream)
       for ns in request.active_namespaces {
         self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
       }
@@ -895,6 +903,7 @@ fn Session::end_inbound_namespace_subscription(
   let inbound = self.inbound_namespace_subscriptions.get(stream).unwrap()
   let update = inbound.lifetime.transition(event, true)
   inbound.lifetime = update.state
+  self.refresh_request_stream_route(stream)
   let effects = update.actions
   let fin_end = match event {
     PeerFin if !inbound.lifetime.end_notified => {
@@ -921,6 +930,7 @@ fn Session::end_inbound_namespace_subscription(
   }
   if fin_end && !inbound.lifetime.local_send_closed {
     inbound.lifetime = inbound.lifetime.with_local_send_closed()
+    self.refresh_request_stream_route(stream)
     actions.push(SendFin(stream, b""))
   }
   if effects.notify_end || fin_end {

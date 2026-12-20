@@ -39,13 +39,13 @@ driver は開設や書き込みの完了、失敗をセッションイベント�
 
 `AbortSend` を受けた driver は、そのストリームに残っている未送信アクションを破棄する。session は `AbortSend` を返した時点でそのストリームの保留送信数を閉じるため、GOAWAY の drain は abort した Object stream を待たない。abort 後に遅れて届いた `SendCompleted` は無視してよい。この契約により、アプリケーションが `SendCompleted` を注入して drain を補う必要はない。
 
-受信側のバッファ上限、データのコピーまたは保持期間も API ごとに明示する。
+受信側のバッファ上限、データのコピーまたは保持期間も API ごとに明示する。session の受信バッファ上限と廃棄後の request stream route 保持数は `SessionConfig` に集約し、`Session::new` の `config` 引数で指定する。未指定時は `SessionConfig::default()` を使う。
 
 ## Session の状態所有
 
 `Session` をプロトコル操作の公開 API とし、Request ID、Track Alias、リクエストの応答・終了状態、購読、および Object stream の状態を所有させる。リクエストストリームの受信バッファと応答デコードは PUBLISH / SUBSCRIBE で同じ経路を使い、受理状態や Alias の正本を一つにする。Alias からリクエストへの検索表は、この状態を参照するための索引として扱う。
 
-双方向の request stream からプロトコル上の所有者への索引は `Session` の単一の route map に集約する。route は local の PUBLISH / SUBSCRIBE response、peer PUBLISH、peer SUBSCRIBE、FETCH、namespace publication / subscription、TRACK_STATUS、SUBSCRIBE_TRACKS の各 family を区別し、payload 状態の正本は family ごとの map / struct に残す。ストリームの開設、受信した最初のメッセージの分類、存在確認、FIN / reset / cancel / end、protocol error 時の処理、Request ID の逆引き、drain の稼働判定は、いずれもこの route を通じて family へ委譲する。request stream の route は session の存続中 tombstone として残し、終了後に遅れて届いた event を別の family や新しい peer request として誤配送しない。
+双方向の request stream からプロトコル上の所有者への索引は `Session` の単一の route map に集約する。route は local の PUBLISH / SUBSCRIBE response、peer PUBLISH、peer SUBSCRIBE、FETCH、namespace publication / subscription、TRACK_STATUS、SUBSCRIBE_TRACKS の各 family を区別し、payload 状態の正本は family ごとの map / struct に残す。ストリームの開設、受信した最初のメッセージの分類、存在確認、FIN / reset / cancel / end、protocol error 時の処理、Request ID の逆引き、drain の稼働判定は、いずれもこの route を通じて family へ委譲する。request stream の route は、双方向とも閉じた後に tombstone として残し、終了後に遅れて届いた event を別の family や新しい peer request として誤配送しない。tombstone は `SessionConfig::max_closed_request_stream_routes` で上限を設け、上限超過時は最も古い closed route から退避する。
 
 要求の受理段階（pending / accepted / terminal）は共有の `RequestPhase` として扱い、`RequestLifetime` の送受信方向の終了とは別の状態にする。track の PUBLISH / SUBSCRIBE、FETCH、namespace publication / subscription、TRACK_STATUS 要求、SUBSCRIBE_TRACKS はこの phase を使い、peer 側の受信 TRACK_STATUS だけは応答を返したかどうかを表す family 固有の `answered` を持つ。terminal でも `PUBLISH_DONE` 後の Object drain が残るため、stream 数・稼働数・保留中の完了通知と drain 完了条件は `ObjectDrain` に集約する。Datagram の配送可否も同じ `ClientRequest` の状態判断を参照する。
 
@@ -55,7 +55,22 @@ track 名の逆引きは session が所有する。`track_for_request`、`subscr
 
 Object の送信も session 側の状態を使う。`send_object_datagram_for_track` は publisher 側の track から forwarding 中の subscription を列挙し、subscription ごとの Track Alias に詰め替えて datagram を返す。`ObjectGroupWriter` は `open_object_group` が返す `ObjectStreamToken` ベースの thin な handle で、Object ID の採番、`rotate`、FIN 待ち、abort を session の状態だけで説明する。`StreamPurpose::Object(ObjectStreamToken)` と `ObjectGroupWriter::token()` は同じ token を公開する。128 objects ごとの rotation のような方針はアプリケーション側に残す。
 
-Object の送信は Stream の開設後に受け付ける。大きな Object は `begin_object` で長さを宣言し、`ObjectWriter::write` で分割して渡し、`finish` で入力の完了を検証する。各操作が返すアクションは driver に渡す。`write` の chunk は driver の待機バイト上限以下にする。既に生成した単一アクションが上限を超えると `TooLarge` からの再試行はできず、Subgroup の abort が必要になる。受信側は Object を一つの値として組み立て、そのバッファの上限は `Session::new` の `max_object_buffer_bytes` で指定する（既定 16 MiB）。
+Object の送信は Stream の開設後に受け付ける。大きな Object は `begin_object` で長さを宣言し、`ObjectWriter::write` で分割して渡し、`finish` で入力の完了を検証する。各操作が返すアクションは driver に渡す。`write` の chunk は driver の待機バイト上限以下にする。既に生成した単一アクションが上限を超えると `TooLarge` からの再試行はできず、Subgroup の abort が必要になる。受信側は Object を一つの値として組み立て、そのバッファの上限は `SessionConfig::max_object_buffer_bytes` で指定する（既定 16 MiB）。
+
+## セッション設定
+
+`SessionConfig` は session のメモリ上限と route tombstone 保持数を一か所に集約する public な設定値で、全項目を `UInt64` で表す。`SessionConfig::default()` の値は従来の既定値と tombstone 上限を維持する。
+
+| フィールド | 既定値 | 意味 |
+| --- | --- | --- |
+| `control_stream_buffer_limit` | 1 MiB | peer control stream の受信バッファ上限 |
+| `request_stream_buffer_limit` | 65546 bytes | 全 request family の受信 request-stream メッセージバッファ上限。peer request と local request の response に共通 |
+| `fetch_data_buffer_limit` | 1 MiB | 受信 FETCH data stream のバッファ上限 |
+| `unclassified_stream_buffer_limit` | 1 MiB | 種類確定前の受信 stream header バッファ上限 |
+| `max_object_buffer_bytes` | 16 MiB | 1 つの受信 Subgroup / Object を組み立てるバッファ上限 |
+| `max_closed_request_stream_routes` | 1024 | 双方向とも閉じた request stream route tombstone の保持数上限 |
+
+バイト上限はバッファ容量であり、`0` はそのバッファに 1 byte も保持できないことを意味する。`max_closed_request_stream_routes` の `0` だけが無制限保持を意味する。どちらの場合も `Session::new(..., config=config)` で明示し、native の `QuicSessionDriver` は session を渡す形で、browser の `WebTransportSessionDriver::from_setup` と `BrowserClient::connect` は `config` 引数で同じ設定を受け取る。
 
 Delivery Timeout は単調時計で判定する。`Session` は差し込まれた時計の読み取り関数から期限付き操作の現在時刻を取得する。`SessionDriver` は単一の単調時計を所有し、その読み取り関数をセッションへ共有したうえで、イベント配送・アクション投入・pump・`tick` の境界で共有時刻を `Clock` としてセッションへ供給し、Object stream や GOAWAY の期限切れを進める。したがって driver を使うアダプターは `Clock` イベントを手動で注入しない。生の Sans-I/O `Session` を直接使う場合は、時計の読み取り関数を差し込むか、期限付きの Object 入力や Subgroup の終了の直前に `Clock` を更新する。driver は transport への投入直前にも時計を確認する。adapter は Stream 確定と FIN 後の abort の能力を session に登録する。Browser の Web Streams は close 処理中の abort を保証できないため、非ゼロの Subgroup Delivery Timeout は明示的に拒否する。
 
@@ -63,7 +78,7 @@ Object Datagram の送信は `DatagramToken` で追跡する。`send_object_data
 
 ## 再接続時の購読復元
 
-`Session` はアプリケーションが作成した SUBSCRIBE を desired subscription として保持する。接続が切れたら `desired_subscriptions()` で状態を取り出し、再接続用の `Session::new(..., desired_subscriptions=desired)` に渡す。新sessionはSETUP完了後に購読を再発行し、新しいrequest IDを割り当てる。個別のdesiredを終了するには `cancel_request` を使い、切断中にtrackのdesiredを外すには `forget_desired_subscriptions` を使う。
+`Session` はアプリケーションが作成した SUBSCRIBE を desired subscription として保持する。接続が切れたら `desired_subscriptions()` で状態を取り出し、再接続用の `Session::new(..., desired_subscriptions=desired, config=config)` に渡す。新sessionはSETUP完了後に購読を再発行し、新しいrequest IDを割り当てる。個別のdesiredを終了するには `cancel_request` を使い、切断中にtrackのdesiredを外すには `forget_desired_subscriptions` を使う。
 
 ネットワーク接続の再試行や待ち時間は引き続きアダプターまたはアプリケーションが決める。sessionは再接続後の購読状態とrequest IDの再作成を担当する。
 
@@ -85,7 +100,7 @@ local PUBLISH、local SUBSCRIBE、peer SUBSCRIBE は同じ `RequestLifetime` で
 
 ローカル SUBSCRIBE で今後の更新が不要になった場合は、`finish_subscription_updates` で更新の送信方向だけを閉じる。以後の更新送信は拒否するが、相手の応答と Object の受信は継続する。
 
-request stream の route 索引は session の存続中 tombstone として保持する。終了後に遅れて届いた event を新しい peer request として誤配送しないため、解放は session が破棄される時とする。Object stream tombstone はその stream の FIN または RESET で解放する。通常の SUBSCRIBE Alias は、`PUBLISH_DONE` の stream 数と観測済み stream 数が一致し、active Object stream がなくなった時に解放する。cancel で `PUBLISH_DONE` を待てなくなった Alias は session 終了まで保持し、遅れて到着する Object stream を同じ request に結び付けて破棄できるようにする。
+request stream の route 索引は、local / peer の FIN、reset、cancel、end によって両方向とも閉じた route だけを tombstone として保持する。active または片方向だけ閉じた route は退避対象にせず、終了後に遅れて届いた event を新しい peer request として誤配送しない。tombstone は直ちに消さず、`SessionConfig::max_closed_request_stream_routes` を超えた時に最も古い closed tombstone から退避する。退避した stream は軽量な discarded 状態として遅着 event を無視し、unwrap や新しい request への誤分類を避ける。`max_closed_request_stream_routes = 0` は無制限に保持し、session の終了時は bound にかかわらず全 route と tombstone を解放する。Object stream tombstone はその stream の FIN または RESET で解放する。通常の SUBSCRIBE Alias は、`PUBLISH_DONE` の stream 数と観測済み stream 数が一致し、active Object stream がなくなった時に解放する。cancel で `PUBLISH_DONE` を待てなくなった Alias は session 終了まで保持し、遅れて到着する Object stream を同じ request に結び付けて破棄できるようにする。
 
 ## Draft 22 のスコープと制約
 

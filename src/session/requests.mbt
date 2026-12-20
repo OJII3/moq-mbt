@@ -240,7 +240,11 @@ fn Session::receive_response(
   if request.is_terminal() {
     return Err(UnexpectedMessage)
   }
-  if bytes.length() > 65546 - request.response_buffer.length() {
+  if buffer_limit_exceeded(
+      request.response_buffer.length(),
+      bytes.length(),
+      self.config.request_stream_buffer_limit,
+    ) {
     return Err(BufferLimitExceeded)
   }
   request.response_buffer = request.response_buffer + bytes
@@ -467,7 +471,11 @@ fn Session::remember_cancelled_subscribe_alias(
   request : ClientRequest,
   bytes : Bytes,
 ) -> Unit {
-  if bytes.length() > 65546 - request.response_buffer.length() {
+  if buffer_limit_exceeded(
+      request.response_buffer.length(),
+      bytes.length(),
+      self.config.request_stream_buffer_limit,
+    ) {
     request.response_buffer = b""
     return
   }
@@ -845,7 +853,7 @@ fn Session::end_request_stream(
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   self.request_goaway_deadlines.remove(stream)
-  match self.request_stream_routes.get(stream) {
+  let actions = match self.request_stream_routes.get(stream) {
     Some(TrackStatusResponse(_)) | Some(InboundTrackStatus(_)) =>
       self.end_track_status_request(stream, event)
     Some(SubscribeTracksResponse(_)) | Some(InboundSubscribeTracks(_)) =>
@@ -867,6 +875,8 @@ fn Session::end_request_stream(
       self.end_track_request_stream(stream, request_id, event)
     None => []
   }
+  self.refresh_request_stream_route(stream)
+  actions
 }
 
 ///|
@@ -914,6 +924,8 @@ fn Session::end_track_request_stream(
   if request.is_fully_terminal() &&
     !publisher_pending_publish_done &&
     !request.lifetime.cancelled {
+    request.lifetime = request.lifetime.advance(event, true)
+    self.refresh_request_stream_route(stream)
     return self.remove_fill_fetches(request_id, 1UL)
   }
   let update = request.lifetime.transition(event, true)

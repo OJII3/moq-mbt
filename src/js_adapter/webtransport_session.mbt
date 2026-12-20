@@ -176,17 +176,20 @@ pub fn WebTransportSessionDriver::new(
 ///|
 /// Create a WebTransport driver and remove the Native-only PATH and AUTHORITY
 /// setup parameters. Their WebTransport equivalents come from the URL. Pass
-/// `desired_subscriptions` to restore those subscriptions after SETUP.
+/// `desired_subscriptions` to restore those subscriptions after SETUP and
+/// `config` to override the session buffer and tombstone limits.
 pub fn WebTransportSessionDriver::from_setup(
   connection : WebTransportConnection,
   setup : @protocol.Setup,
   desired_subscriptions~ : Array[@session.DesiredSubscription] = [],
+  config~ : @session.SessionConfig = @session.SessionConfig::default(),
 ) -> Result[WebTransportSessionDriver, @protocol.CodecError] {
   match
     @session.Session::new(
       Draft22,
       setup.for_webtransport(),
       desired_subscriptions~,
+      config~,
     ) {
     Ok(session) => Ok(WebTransportSessionDriver::new(connection, session))
     Err(error) => Err(error)

@@ -316,9 +316,9 @@ fn Session::receive_subgroup(
   let state = self.incoming_object_streams.get_or_init(stream, fn() {
     { request_id: None, buffer: b"", header: None, decoder: None, }
   })
-  if state.buffer.length().to_uint64() > self.max_object_buffer_bytes ||
+  if state.buffer.length().to_uint64() > self.config.max_object_buffer_bytes ||
     bytes.length().to_uint64() >
-    self.max_object_buffer_bytes - state.buffer.length().to_uint64() {
+    self.config.max_object_buffer_bytes - state.buffer.length().to_uint64() {
     return Err(BufferLimitExceeded)
   }
   state.buffer = state.buffer + bytes

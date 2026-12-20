@@ -151,7 +151,7 @@ pub fn Session::finish_object_stream(Self, StreamId) -> Result[Array[SessionActi
 pub fn Session::finish_subscription_updates(Self, RequestId) -> Result[Array[SessionAction], SessionError]
 pub fn Session::forget_desired_subscriptions(Self, @protocol.TrackName) -> Unit
 pub fn Session::max_datagram_length(Self) -> Int32
-pub fn Session::new(Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], max_object_buffer_bytes? : UInt64) -> Result[Self, @protocol.CodecError]
+pub fn Session::new(Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], config? : SessionConfig) -> Result[Self, @protocol.CodecError]
 pub fn Session::open_object_group(Self, StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, Array[SessionAction]), SessionError]
 pub fn Session::open_object_stream(Self, StreamId, @protocol.SubgroupHeader) -> Result[Array[SessionAction], SessionError]
 pub fn Session::publish_application_namespace(Self, @protocol.TrackNamespace) -> Result[Array[SessionAction], SessionError]
@@ -213,6 +213,20 @@ pub(all) enum SessionAction {
 pub fn SessionAction::equal(Self, Self) -> Bool
 pub fn SessionAction::not_equal(Self, Self) -> Bool
 pub fn SessionAction::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SessionConfig {
+  control_stream_buffer_limit : UInt64
+  request_stream_buffer_limit : UInt64
+  fetch_data_buffer_limit : UInt64
+  unclassified_stream_buffer_limit : UInt64
+  max_object_buffer_bytes : UInt64
+  max_closed_request_stream_routes : UInt64
+}
+pub fn SessionConfig::default() -> Self
+pub fn SessionConfig::equal(Self, Self) -> Bool
+pub fn SessionConfig::not_equal(Self, Self) -> Bool
+pub fn SessionConfig::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionEnd {

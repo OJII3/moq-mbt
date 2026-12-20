@@ -1,12 +1,8 @@
 ///|
 fn client_session_ready(
-  max_object_buffer_bytes~ : UInt64 = 16UL * 1024UL * 1024UL,
+  config~ : @session.SessionConfig = @session.SessionConfig::default(),
 ) -> @session.Session raise {
-  let client = @session.Session::new(
-    Draft22,
-    { options: [], },
-    max_object_buffer_bytes~,
-  ).unwrap()
+  let client = @session.Session::new(Draft22, { options: [], }, config~).unwrap()
   client.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   assert_eq(
     client.receive(

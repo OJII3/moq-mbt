@@ -33,7 +33,8 @@ pub impl Show for BrowserClientError with fn output(self, logger) {
 ///|
 /// Open a WebTransport connection and create a Draft 22 session.
 /// Optional certificate hashes enable certificate pinning; desired
-/// subscriptions are restored after SETUP.
+/// subscriptions are restored after SETUP; `config` overrides the session
+/// buffer and closed request-route tombstone limits.
 ///
 /// This only constructs the session: it does not wait for the WebTransport
 /// handshake or send SETUP. Call `start` and then consume notices until
@@ -43,6 +44,7 @@ pub fn BrowserClient::connect(
   setup : @protocol.Setup,
   certificate_hashes~ : Array[@arraybuffer.Uint8Array] = [],
   desired_subscriptions~ : Array[@session.DesiredSubscription] = [],
+  config~ : @session.SessionConfig = @session.SessionConfig::default(),
 ) -> Result[BrowserClient, BrowserClientError] {
   let connection = match
     WebTransportConnection::connect(url, certificate_hashes~) {
@@ -54,6 +56,7 @@ pub fn BrowserClient::connect(
       connection,
       setup,
       desired_subscriptions~,
+      config~,
     ) {
     Ok(driver) => Ok({ connection, driver, })
     Err(error) => {

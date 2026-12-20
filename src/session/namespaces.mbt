@@ -123,7 +123,12 @@ fn Session::open_namespace_stream(
         NamespaceSubscriptionResponse(request_id),
       )
       if request.lifetime.cancelled {
-        return Some(Ok([AbortSend(stream, 1UL), StopReceiving(stream, 1UL)]))
+        let error_code = request.lifetime.cancel_error_code.unwrap_or(1UL)
+        request.lifetime = request.lifetime.advance(Cancel(error_code), true)
+        self.refresh_request_stream_route(stream)
+        return Some(
+          Ok([AbortSend(stream, error_code), StopReceiving(stream, error_code)]),
+        )
       }
       let bytes = match
         @protocol.encode_subscribe_namespace({
@@ -439,7 +444,11 @@ fn Session::receive_namespace_response(
     }
     return Err(UnexpectedMessage)
   }
-  if bytes.length() > 65546 - request.response_buffer.length() {
+  if buffer_limit_exceeded(
+      request.response_buffer.length(),
+      bytes.length(),
+      self.config.request_stream_buffer_limit,
+    ) {
     return Err(BufferLimitExceeded)
   }
   request.response_buffer = request.response_buffer + bytes
@@ -556,6 +565,7 @@ fn Session::receive_peer_namespace_update(
     request.pending_updates = []
     request.state = Terminal
     request.lifetime = request.lifetime.advance(LocalFin, true)
+    self.refresh_request_stream_route(stream)
     self.emit_notice(
       PeerNamespaceUpdateRejected(
         InboundRequestUpdate::new(request_id, update_id, stream),
@@ -611,6 +621,7 @@ fn Session::end_namespace_request(
   let was_active = request.locally_initiated && request.state.is_accepted()
   let update = request.lifetime.transition(event, true)
   request.lifetime = update.state
+  self.refresh_request_stream_route(stream)
   let effects = update.actions
   if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
     return []

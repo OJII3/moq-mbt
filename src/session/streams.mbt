@@ -6,7 +6,11 @@ fn Session::receive_stream_data(
 ) -> Result[Array[SessionAction], SessionError] {
   match self.inbound_unclassified_buffers.get(stream) {
     Some(previous) => {
-      if bytes.length() > 1024 * 1024 - previous.length() {
+      if buffer_limit_exceeded(
+          previous.length(),
+          bytes.length(),
+          self.config.unclassified_stream_buffer_limit,
+        ) {
         return Err(BufferLimitExceeded)
       }
       let combined = previous + bytes
@@ -114,9 +118,12 @@ fn Session::stream_opened(
           fetch.stream = Some(stream)
           self.set_request_stream_owner(stream, FetchResponse(request_id))
           if fetch.lifetime.cancelled {
+            let error_code = fetch.lifetime.cancel_error_code.unwrap_or(1UL)
+            fetch.lifetime = fetch.lifetime.advance(Cancel(error_code), true)
+            self.refresh_request_stream_route(stream)
             return Ok([
-              AbortSend(stream, fetch.lifetime.cancel_error_code.unwrap_or(1UL)),
-              StopReceiving(stream, 1UL),
+              AbortSend(stream, error_code),
+              StopReceiving(stream, error_code),
             ])
           }
           let encoded = @protocol.encode_fetch({
@@ -263,6 +270,9 @@ fn Session::stream_finished(
     self.inbound_stream_kinds.get(stream) is Some(Control) {
     return Err(Handshake(self.handshake.control_closed()))
   }
+  if self.inbound_stream_kinds.get(stream) is Some(Discarded) {
+    return Ok([])
+  }
   match self.request_stream_routes.get(stream) {
     Some(FetchResponse(request_id)) => {
       let fetch = self.fetches.get(request_id).unwrap()
@@ -273,6 +283,7 @@ fn Session::stream_finished(
       fetch.lifetime = fetch.lifetime.advance(PeerFin, true)
       fetch.response_buffer = b""
       self.inbound_buffers.remove(stream)
+      self.refresh_request_stream_route(stream)
       return Ok([])
     }
     _ => ()
@@ -346,6 +357,9 @@ fn Session::stream_reset(
   if self.peer_control_stream == Some(stream) ||
     self.inbound_stream_kinds.get(stream) is Some(Control) {
     return Err(Handshake(self.handshake.control_closed()))
+  }
+  if self.inbound_stream_kinds.get(stream) is Some(Discarded) {
+    return Ok([])
   }
   if self.inbound_fetch_streams.get(stream) is Some(_) {
     return self.reset_inbound_fetch_data(stream, error_code)
@@ -503,6 +517,9 @@ fn Session::send_complete(
           }
         }
         None => {
+          if self.inbound_stream_kinds.get(stream) is Some(Discarded) {
+            return Ok([])
+          }
           let suppressed = match self.request_stream_routes.get(stream) {
             Some(owner) => self.request_route_cancelled(stream, owner)
             None => false
