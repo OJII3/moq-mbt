@@ -536,60 +536,30 @@ struct Session {
   mut ready : Bool
   mut state : SessionState
   mut desired_subscriptions : Array[DesiredSubscription]
-  mut outbound_control_stream : StreamId?
   mut next_request_id : UInt64
-  mut next_object_token : UInt64
-  mut next_datagram_token : UInt64
-  mut next_track_alias : UInt64
-  mut peer_control_stream : StreamId?
-  control_buffer : ByteQueue
-  mut control_goaway_sent : Bool
-  mut control_goaway_received : Bool
-  mut peer_goaway_boundary : UInt64?
-  mut control_goaway_deadline : UInt64?
   mut now_ms : UInt64
   mut clock_initialized : Bool
   mut clock_source : (() -> UInt64)?
   local_max_filter_ranges : UInt64
   mut peer_max_filter_ranges : UInt64
-  request_goaway_streams : Map[StreamId, Bool]
-  request_goaway_deadlines : Map[StreamId, UInt64]
   pending_sends : Map[StreamId, UInt64]
   pending_datagram_sends : Map[DatagramToken, Bool]
   mut datagram_send_enabled : Bool
   mut max_datagram_length : Int32
   inbound_stream_kinds : Map[StreamId, InboundStreamKind]
   inbound_unclassified_buffers : Map[StreamId, ByteQueue]
-  requests : Map[RequestId, ClientRequest]
-  fetches : Map[RequestId, ClientFetch]
-  inbound_fetch_streams : Map[StreamId, InboundFetchDataStream]
-  inbound_fetch_request_ids : Map[RequestId, StreamId]
-  outgoing_fetch_streams : Map[StreamId, OutgoingFetchDataStream]
-  request_stream_routes : Map[StreamId, RequestStreamOwner]
-  inbound_buffers : Map[StreamId, ByteQueue]
-  inbound_subscriptions : Map[StreamId, InboundSubscription]
-  peer_request_ids : Map[RequestId, StreamId]
-  namespace_requests : Map[RequestId, NamespaceRequest]
-  namespace_subscriptions : Map[RequestId, NamespaceSubscription]
-  track_status_requests : Map[RequestId, TrackStatusRequest]
-  inbound_track_status : Map[StreamId, InboundTrackStatus]
-  subscribe_tracks_requests : Map[RequestId, SubscribeTracksRequest]
-  inbound_subscribe_tracks : Map[StreamId, InboundSubscribeTracks]
-  inbound_namespace_subscriptions : Map[StreamId, InboundNamespaceSubscription]
-  application_namespaces : Array[@protocol.TrackNamespace]
-  largest_published_locations : Map[RequestId, (UInt64, UInt64)]
-  aliases : Map[TrackAlias, RequestId]
-  incoming_object_streams : Map[StreamId, IncomingObjectStream]
-  published_subscriptions : Map[StreamId, PublishedSubscription]
-  ignored_object_streams : Map[StreamId, IgnoredObjectStream]
-  pending_object_streams : Map[ObjectStreamToken, PendingObjectStream]
-  outgoing_object_streams : Map[StreamId, OutgoingObjectStream]
-  group_streams : Map[ObjectStreamToken, StreamId]
   config : SessionConfig
-  closed_request_stream_routes : Array[StreamId]
   mut stream_committed_supported : Bool
   mut abort_after_fin_supported : Bool
   mut notices : Array[SessionNotice]
+  control : ControlState
+  request_routing : RequestRoutingState
+  track_requests : TrackRequestsState
+  fetch : FetchState
+  namespaces : NamespaceState
+  subscription_tracks : SubscriptionTracksState
+  track_status : TrackStatusState
+  object_streams : ObjectStreamsState
 }
 
 ///|
@@ -610,7 +580,6 @@ pub fn Session::new(
       Ok({
         handshake,
         config,
-        closed_request_stream_routes: [],
         stream_committed_supported: false,
         abort_after_fin_supported: false,
         notices: [],
@@ -618,55 +587,26 @@ pub fn Session::new(
         ready: false,
         state: Active,
         desired_subscriptions: copy_desired_subscriptions(desired_subscriptions),
-        outbound_control_stream: None,
         next_request_id: 0UL,
-        next_object_token: 0UL,
-        next_datagram_token: 0UL,
-        next_track_alias: 1UL,
-        peer_control_stream: None,
-        control_buffer: ByteQueue::new(),
-        control_goaway_sent: false,
-        control_goaway_received: false,
-        peer_goaway_boundary: None,
-        control_goaway_deadline: None,
         now_ms: 0UL,
         clock_initialized: false,
         clock_source: None,
         local_max_filter_ranges: setup_max_filter_ranges(setup),
         peer_max_filter_ranges: 0UL,
-        request_goaway_streams: {},
-        request_goaway_deadlines: {},
         pending_sends: {},
         pending_datagram_sends: {},
         datagram_send_enabled: false,
         max_datagram_length: 0,
         inbound_stream_kinds: {},
         inbound_unclassified_buffers: {},
-        requests: {},
-        fetches: {},
-        inbound_fetch_streams: {},
-        inbound_fetch_request_ids: {},
-        outgoing_fetch_streams: {},
-        request_stream_routes: {},
-        inbound_buffers: {},
-        inbound_subscriptions: {},
-        peer_request_ids: {},
-        namespace_requests: {},
-        namespace_subscriptions: {},
-        track_status_requests: {},
-        inbound_track_status: {},
-        subscribe_tracks_requests: {},
-        inbound_subscribe_tracks: {},
-        inbound_namespace_subscriptions: {},
-        application_namespaces: [],
-        largest_published_locations: {},
-        aliases: {},
-        incoming_object_streams: {},
-        published_subscriptions: {},
-        ignored_object_streams: {},
-        pending_object_streams: {},
-        outgoing_object_streams: {},
-        group_streams: {},
+        control: ControlState::new(),
+        request_routing: RequestRoutingState::new(),
+        track_requests: TrackRequestsState::new(),
+        fetch: FetchState::new(),
+        namespaces: NamespaceState::new(),
+        subscription_tracks: SubscriptionTracksState::new(),
+        track_status: TrackStatusState::new(),
+        object_streams: ObjectStreamsState::new(),
       })
   }
 }
@@ -705,16 +645,16 @@ pub fn Session::receive(
     InboundStreamStarted(stream, direction) =>
       if self.inbound_stream_kinds.get(stream) is Some(_) ||
         self.inbound_unclassified_buffers.get(stream) is Some(_) ||
-        self.inbound_buffers.get(stream) is Some(_) ||
-        self.inbound_fetch_streams.get(stream) is Some(_) ||
+        self.request_routing.inbound_buffers.get(stream) is Some(_) ||
+        self.fetch.inbound_fetch_streams.get(stream) is Some(_) ||
         self.request_stream_exists(stream) ||
-        self.incoming_object_streams.get(stream) is Some(_) {
+        self.object_streams.incoming_object_streams.get(stream) is Some(_) {
         Err(DuplicateStream)
       } else {
         match direction {
           Bidirectional => {
             self.inbound_stream_kinds[stream] = Request
-            self.inbound_buffers[stream] = ByteQueue::new()
+            self.request_routing.inbound_buffers[stream] = ByteQueue::new()
           }
           Unidirectional =>
             self.inbound_unclassified_buffers[stream] = ByteQueue::new()
@@ -779,13 +719,13 @@ fn Session::receive_send_stopped(
   stream : StreamId,
   code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.outbound_control_stream == Some(stream) {
+  if self.control.outbound_control_stream == Some(stream) {
     Err(Handshake(self.handshake.control_closed()))
   } else {
-    match self.outgoing_fetch_streams.get(stream) {
+    match self.fetch.outgoing_fetch_streams.get(stream) {
       Some(outgoing) => {
         let request_id = outgoing.request_id
-        let fetch = self.fetches.get(request_id).unwrap()
+        let fetch = self.fetch.fetches.get(request_id).unwrap()
         Ok(
           self.terminate_fetch(
             fetch,
@@ -802,7 +742,7 @@ fn Session::receive_send_stopped(
         )
       }
       None =>
-        match self.outgoing_object_streams.get(stream) {
+        match self.object_streams.outgoing_object_streams.get(stream) {
           Some(outgoing) => {
             let subscription_stream = outgoing.subscription_stream
             self.close_outgoing_object_stream(stream)
@@ -844,16 +784,17 @@ fn Session::protocol_error_actions(
     | ActionDeadlineExpired(StreamSend(stream))
     | StreamDropped(stream, _) => {
       let kind = self.inbound_stream_kinds.get(stream)
-      if self.peer_control_stream == Some(stream) || kind is Some(Control) {
+      if self.control.peer_control_stream == Some(stream) ||
+        kind is Some(Control) {
         return Some(self.end_session(Local(code, b""), Some(code), b""))
       }
-      match self.request_stream_routes.get(stream) {
+      match self.request_routing.request_stream_routes.get(stream) {
         Some(NamespaceSubscriptionResponse(_)) =>
           return Some(self.end_session(Local(code, b""), Some(code), b""))
         Some(InboundNamespaceSubscription(_)) =>
           return Some(self.end_session(Local(code, b""), Some(code), b""))
         Some(NamespacePublicationResponse(request_id)) =>
-          if self.namespace_requests.get(request_id).unwrap().locally_initiated {
+          if self.namespaces.namespace_requests.get(request_id).unwrap().locally_initiated {
             return Some(self.end_session(Local(code, b""), Some(code), b""))
           }
         _ => ()
@@ -862,19 +803,20 @@ fn Session::protocol_error_actions(
         return Some(self.end_request_stream(stream, Cancel(code)))
       }
       if kind is Some(Request) {
-        self.inbound_buffers.remove(stream)
+        self.request_routing.inbound_buffers.remove(stream)
         return Some([AbortSend(stream, code), StopReceiving(stream, code)])
       }
       if kind is Some(Subgroup) {
         let actions : Array[SessionAction] = []
-        if self.incoming_object_streams.get(stream) is Some(state) {
+        if self.object_streams.incoming_object_streams.get(stream)
+          is Some(state) {
           if state.request_id is Some(request_id) {
             self.note_request_object_stream_closed(request_id)
             if self.take_ready_publish_done(request_id) is Some(done) {
               self.emit_notice(PublishDone(request_id, done))
             }
           }
-          self.incoming_object_streams.remove(stream)
+          self.object_streams.incoming_object_streams.remove(stream)
         }
         // Retain a tombstone until FIN/reset so already queued data is ignored.
         self.inbound_stream_kinds[stream] = Discarded
@@ -936,7 +878,7 @@ fn Session::receive_control(
       Err(error) => Err(Handshake(error))
       Ok(Pending) => Ok([])
       Ok(Ready(setup, trailing)) => {
-        self.peer_control_stream = Some(stream)
+        self.control.peer_control_stream = Some(stream)
         self.peer_max_filter_ranges = setup_max_filter_ranges(setup)
         self.ready = true
         self.emit_notice(HandshakeComplete(setup))
@@ -957,17 +899,17 @@ fn Session::receive_control(
       }
     }
   } else {
-    if self.peer_control_stream != Some(stream) {
+    if self.control.peer_control_stream != Some(stream) {
       return Err(Handshake(DuplicateControlStream))
     }
     if buffer_limit_exceeded(
-        self.control_buffer.length(),
+        self.control.control_buffer.length(),
         bytes.length(),
         self.config.control_stream_buffer_limit,
       ) {
       return Err(BufferLimitExceeded)
     }
-    self.control_buffer.append(bytes)
+    self.control.control_buffer.append(bytes)
     self.decode_control_messages(b"")
   }
 }
@@ -978,16 +920,17 @@ fn Session::decode_control_messages(
   first : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
   if buffer_limit_exceeded(
-      self.control_buffer.length(),
+      self.control.control_buffer.length(),
       first.length(),
       self.config.control_stream_buffer_limit,
     ) {
     return Err(BufferLimitExceeded)
   }
-  self.control_buffer.append(first)
+  self.control.control_buffer.append(first)
   let actions : Array[SessionAction] = []
-  while !self.control_buffer.is_empty() {
-    match decode_next_control_frame(self.control_buffer, ControlStream) {
+  while !self.control.control_buffer.is_empty() {
+    match
+      decode_next_control_frame(self.control.control_buffer, ControlStream) {
       Incomplete => return Ok(actions)
       Invalid(_) => return Err(UnexpectedMessage)
       Complete(message, _) => {
@@ -999,7 +942,7 @@ fn Session::decode_control_messages(
           _ => self.emit_notice(ControlMessageReceived(message))
         }
         if self.state == Closed {
-          self.control_buffer.clear()
+          self.control.control_buffer.clear()
           return Ok(actions)
         }
       }
@@ -1155,7 +1098,7 @@ pub extend TrackAlias with Show::{to_string, output}
 
 ///|
 fn Session::has_inbound_buffer(self : Session, stream : StreamId) -> Bool {
-  match self.inbound_buffers.get(stream) {
+  match self.request_routing.inbound_buffers.get(stream) {
     Some(buffer) => !buffer.is_empty()
     None => false
   }

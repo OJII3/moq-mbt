@@ -12,14 +12,14 @@ pub fn Session::accept_publication(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_stream_routes.get(stream) {
+  let route_id = match self.request_routing.request_stream_routes.get(stream) {
     Some(PublicationResponse(request_id)) => request_id
     _ => return Err(UnknownStream)
   }
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  guard self.requests.get(request_id) is Some(stored) else {
+  guard self.track_requests.requests.get(request_id) is Some(stored) else {
     return Err(UnknownStream)
   }
   if stored.locally_initiated || stored.kind != Subscribing {
@@ -50,14 +50,14 @@ pub fn Session::reject_publication(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_stream_routes.get(stream) {
+  let route_id = match self.request_routing.request_stream_routes.get(stream) {
     Some(PublicationResponse(request_id)) => request_id
     _ => return Err(UnknownStream)
   }
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  guard self.requests.get(request_id) is Some(stored) else {
+  guard self.track_requests.requests.get(request_id) is Some(stored) else {
     return Err(UnknownStream)
   }
   if stored.locally_initiated ||
@@ -86,11 +86,11 @@ fn Session::receive_peer_publication(
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)
-  if self.peer_request_ids.get(request_id) is Some(_) {
+  if self.request_routing.peer_request_ids.get(request_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
-  self.peer_request_ids[request_id] = stream
-  if self.control_goaway_sent {
+  self.request_routing.peer_request_ids[request_id] = stream
+  if self.control.control_goaway_sent {
     let error = match
       @protocol.encode_request_error({
         code: request_error_going_away,
@@ -104,15 +104,15 @@ fn Session::receive_peer_publication(
     return Ok([SendFin(stream, error)])
   }
   let track_alias = TrackAlias(message.track_alias)
-  if self.aliases.get(track_alias) is Some(_) {
+  if self.track_requests.aliases.get(track_alias) is Some(_) {
     return Err(AliasInUse)
   }
   let dynamic_groups = match track_supports_dynamic_groups(message.properties) {
     Some(value) => value
     None => return Err(UnexpectedMessage)
   }
-  self.aliases[track_alias] = request_id
-  self.requests[request_id] = {
+  self.track_requests.aliases[track_alias] = request_id
+  self.track_requests.requests[request_id] = {
     kind: Subscribing,
     properties: message.properties,
     track: message.track,
@@ -161,7 +161,7 @@ fn Session::receive_publication_message(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.requests.get(request_id).unwrap()
+  let request = self.track_requests.requests.get(request_id).unwrap()
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
   }

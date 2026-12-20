@@ -5,10 +5,10 @@ pub fn Session::track_for_request(
   self : Session,
   request_id : RequestId,
 ) -> @protocol.TrackName? {
-  match self.requests.get(request_id) {
+  match self.track_requests.requests.get(request_id) {
     Some(request) => Some(request.track)
     None =>
-      match self.fetches.get(request_id) {
+      match self.fetch.fetches.get(request_id) {
         Some(fetch) => Some(fetch.track)
         None => None
       }
@@ -22,19 +22,17 @@ pub fn Session::subscription_track(
   self : Session,
   subscription_stream : StreamId,
 ) -> @protocol.TrackName? {
-  match self.request_stream_routes.get(subscription_stream) {
-    Some(InboundSubscription(_)) => {
-      let publisher_request_id = self.inbound_subscriptions
-        .get(subscription_stream)
-        .unwrap().publisher_request_id
-      match self.requests.get(publisher_request_id) {
-        Some(request) => Some(request.track)
-        None => None
-      }
+  let owner = match self.subscription_stream_publisher(subscription_stream) {
+    Some(value) => value
+    None => return None
+  }
+  if owner.local_publish() {
+    self.track_for_request(owner.publisher_request_id)
+  } else {
+    match self.track_requests.requests.get(owner.publisher_request_id) {
+      Some(request) => Some(request.track)
+      None => None
     }
-    Some(TrackResponse(request_id)) => self.track_for_request(request_id)
-    Some(PublicationResponse(request_id)) => self.track_for_request(request_id)
-    _ => None
   }
 }
 
@@ -44,7 +42,7 @@ pub fn Session::track_alias_for_request(
   self : Session,
   request_id : RequestId,
 ) -> TrackAlias? {
-  match self.requests.get(request_id) {
+  match self.track_requests.requests.get(request_id) {
     Some(request) => request.track_alias
     None => None
   }

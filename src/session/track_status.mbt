@@ -33,7 +33,7 @@ pub fn Session::track_status(
     return Err(HandshakeNotComplete)
   }
   let request_id = self.allocate_request_id()
-  self.track_status_requests[request_id] = {
+  self.track_status.track_status_requests[request_id] = {
     track,
     parameters,
     stream: None,
@@ -55,7 +55,7 @@ fn Session::open_track_status_stream(
   request_id : RequestId,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError]? {
-  guard self.track_status_requests.get(request_id) is Some(request) else {
+  guard self.track_status.track_status_requests.get(request_id) is Some(request) else {
     return None
   }
   if request.stream is Some(_) {
@@ -91,7 +91,7 @@ fn Session::receive_track_status_response(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.track_status_requests.get(request_id).unwrap()
+  let request = self.track_status.track_status_requests.get(request_id).unwrap()
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
   }
@@ -172,14 +172,14 @@ pub fn Session::accept_track_status(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_stream_routes.get(stream) {
+  let route_id = match self.request_routing.request_stream_routes.get(stream) {
     Some(InboundTrackStatus(request_id)) => request_id
     _ => return Err(UnknownStream)
   }
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  let inbound = self.inbound_track_status.get(stream).unwrap()
+  let inbound = self.track_status.inbound_track_status.get(stream).unwrap()
   if !inbound.state.is_pending() {
     return Err(UnexpectedMessage)
   }
@@ -206,14 +206,14 @@ pub fn Session::reject_track_status(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_stream_routes.get(stream) {
+  let route_id = match self.request_routing.request_stream_routes.get(stream) {
     Some(InboundTrackStatus(request_id)) => request_id
     _ => return Err(UnknownStream)
   }
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  let inbound = self.inbound_track_status.get(stream).unwrap()
+  let inbound = self.track_status.inbound_track_status.get(stream).unwrap()
   if !inbound.state.is_pending() {
     return Err(UnexpectedMessage)
   }
@@ -237,11 +237,11 @@ fn Session::receive_peer_track_status(
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)
-  if self.peer_request_ids.get(request_id) is Some(_) {
+  if self.request_routing.peer_request_ids.get(request_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
-  self.peer_request_ids[request_id] = stream
-  if self.control_goaway_sent {
+  self.request_routing.peer_request_ids[request_id] = stream
+  if self.control.control_goaway_sent {
     let error = match
       @protocol.encode_request_error({
         code: request_error_going_away,
@@ -261,7 +261,7 @@ fn Session::receive_peer_track_status(
     state: Pending,
     lifetime: @lifecycle.RequestLifetime::new(),
   }
-  self.inbound_track_status[stream] = inbound
+  self.track_status.inbound_track_status[stream] = inbound
   self.set_request_stream_owner(stream, InboundTrackStatus(inbound.request_id))
   self.emit_notice(
     PeerTrackStatusRequested(
@@ -279,23 +279,25 @@ fn Session::end_track_status_request(
   stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.request_goaway_deadlines.remove(stream)
-  match self.request_stream_routes.get(stream) {
+  self.request_routing.request_goaway_deadlines.remove(stream)
+  match self.request_routing.request_stream_routes.get(stream) {
     Some(TrackStatusResponse(request_id)) => {
-      let request = self.track_status_requests.get(request_id).unwrap()
+      let request = self.track_status.track_status_requests
+        .get(request_id)
+        .unwrap()
       let update = request.lifetime.transition(event, true)
       request.lifetime = update.state
       request.state = Terminal
       request.response_buffer.clear()
-      self.inbound_buffers.remove(stream)
+      self.request_routing.inbound_buffers.remove(stream)
       lifetime_transition_actions(stream, update)
     }
     Some(InboundTrackStatus(_)) => {
-      let inbound = self.inbound_track_status.get(stream).unwrap()
+      let inbound = self.track_status.inbound_track_status.get(stream).unwrap()
       let update = inbound.lifetime.transition(event, true)
       inbound.lifetime = update.state
       inbound.state = Terminal
-      self.inbound_buffers.remove(stream)
+      self.request_routing.inbound_buffers.remove(stream)
       lifetime_transition_actions(stream, update)
     }
     _ => []
@@ -308,7 +310,7 @@ fn Session::finish_track_status_local_stream(
   stream : StreamId,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.track_status_requests.get(request_id).unwrap()
+  let request = self.track_status.track_status_requests.get(request_id).unwrap()
   if request.state.is_pending() ||
     !request.response_buffer.is_empty() ||
     self.has_inbound_buffer(stream) {
@@ -316,7 +318,7 @@ fn Session::finish_track_status_local_stream(
   }
   request.lifetime = request.lifetime.advance(PeerFin, true)
   request.response_buffer.clear()
-  self.inbound_buffers.remove(stream)
+  self.request_routing.inbound_buffers.remove(stream)
   Ok([])
 }
 
@@ -325,8 +327,8 @@ fn Session::finish_inbound_track_status_stream(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let inbound = self.inbound_track_status.get(stream).unwrap()
+  let inbound = self.track_status.inbound_track_status.get(stream).unwrap()
   inbound.lifetime = inbound.lifetime.advance(PeerFin, true)
-  self.inbound_buffers.remove(stream)
+  self.request_routing.inbound_buffers.remove(stream)
   Ok([])
 }

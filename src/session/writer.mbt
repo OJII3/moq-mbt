@@ -34,11 +34,12 @@ pub fn Session::open_object_group(
   end_of_group~ : Bool = false,
   has_properties~ : Bool = false,
 ) -> Result[(ObjectGroupWriter, Array[SessionAction]), SessionError] {
-  guard self.publisher_request_for_subscription(subscription_stream)
-    is Some(publisher_request_id) else {
-    return Err(UnknownStream)
+  let publisher_request_id = match
+    self.subscription_stream_publisher(subscription_stream) {
+    Some(publisher) => publisher.publisher_request_id
+    None => return Err(UnknownStream)
   }
-  guard self.requests.get(publisher_request_id).unwrap().track_alias
+  guard self.track_requests.requests.get(publisher_request_id).unwrap().track_alias
     is Some(track_alias) else {
     return Err(UnknownRequest)
   }
@@ -112,7 +113,8 @@ pub fn ObjectGroupWriter::send_frame(
   if frame.object_id != self.next_object_id {
     return Err(Track(ObjectIdNotIncreasing))
   }
-  let actions = match self.session.group_streams.get(self.token) {
+  let actions = match
+    self.session.object_streams.group_streams.get(self.token) {
     Some(stream) => self.session.send_object(stream, frame)
     None => Err(ObjectStreamNotReady)
   }
@@ -165,7 +167,7 @@ pub fn ObjectGroupWriter::finish(
   if self.finished || self.aborted {
     return Err(UnexpectedMessage)
   }
-  let result = match self.session.group_streams.get(self.token) {
+  let result = match self.session.object_streams.group_streams.get(self.token) {
     Some(stream) => self.session.finish_object_stream(stream)
     None => self.session.finish_pending_group(self.token)
   }
@@ -185,9 +187,11 @@ pub fn ObjectGroupWriter::abort(
   if self.aborted {
     return Ok([])
   }
-  match self.session.group_streams.get(self.token) {
+  match self.session.object_streams.group_streams.get(self.token) {
     Some(stream) => {
-      let outgoing = self.session.outgoing_object_streams.get(stream).unwrap()
+      let outgoing = self.session.object_streams.outgoing_object_streams
+        .get(stream)
+        .unwrap()
       if outgoing.finishing && !self.session.abort_after_fin_supported {
         return Err(DeliveryTimeoutUnsupported)
       }
@@ -195,11 +199,12 @@ pub fn ObjectGroupWriter::abort(
     None => ()
   }
   self.aborted = true
-  match self.session.group_streams.get(self.token) {
+  match self.session.object_streams.group_streams.get(self.token) {
     Some(stream) => self.session.abort_outgoing_object_stream(stream, code)
     None =>
       if self.finished &&
-        self.session.pending_object_streams.get(self.token) is None {
+        self.session.object_streams.pending_object_streams.get(self.token)
+        is None {
         Ok([])
       } else {
         self.session.cancel_pending_group(self.token, code)
@@ -208,27 +213,11 @@ pub fn ObjectGroupWriter::abort(
 }
 
 ///|
-fn Session::publisher_request_for_subscription(
-  self : Session,
-  subscription_stream : StreamId,
-) -> RequestId? {
-  match self.request_stream_routes.get(subscription_stream) {
-    Some(InboundSubscription(_)) =>
-      Some(
-        self.inbound_subscriptions.get(subscription_stream).unwrap().publisher_request_id,
-      )
-    Some(TrackResponse(request_id)) => Some(request_id)
-    Some(PublicationResponse(request_id)) => Some(request_id)
-    _ => None
-  }
-}
-
-///|
 fn Session::finish_pending_group(
   self : Session,
   token : ObjectStreamToken,
 ) -> Result[Array[SessionAction], SessionError] {
-  match self.pending_object_streams.get(token) {
+  match self.object_streams.pending_object_streams.get(token) {
     Some(pending) => {
       if self.delivery_timeout(pending.subscription_stream, 0x06UL) != 0UL &&
         (!self.stream_committed_supported || !self.abort_after_fin_supported) {
@@ -252,7 +241,7 @@ fn Session::cancel_pending_group(
   token : ObjectStreamToken,
   code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  match self.pending_object_streams.get(token) {
+  match self.object_streams.pending_object_streams.get(token) {
     Some(pending) => {
       pending.cancelled_error_code = Some(code)
       Ok([])
@@ -267,7 +256,8 @@ fn Session::abort_outgoing_object_stream(
   stream : StreamId,
   code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  guard self.outgoing_object_streams.get(stream) is Some(outgoing) else {
+  guard self.object_streams.outgoing_object_streams.get(stream)
+    is Some(outgoing) else {
     return Err(UnknownStream)
   }
   let subscription_stream = outgoing.subscription_stream

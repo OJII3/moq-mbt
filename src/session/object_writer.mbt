@@ -34,17 +34,20 @@ pub fn ObjectGroupWriter::begin_object(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.session.group_streams.get(self.token) is Some(stream) else {
+  guard self.session.object_streams.group_streams.get(self.token)
+    is Some(stream) else {
     return Err(ObjectStreamNotReady)
   }
-  let outgoing = self.session.outgoing_object_streams.get(stream).unwrap()
+  let outgoing = self.session.object_streams.outgoing_object_streams
+    .get(stream)
+    .unwrap()
   if outgoing.finishing || outgoing.partial_object is Some(_) {
     return Err(UnexpectedMessage)
   }
   if !self.session.subscription_is_active(outgoing.subscription_stream) {
     return Err(SubscriptionNotAccepted)
   }
-  let subscription = self.session.published_subscriptions
+  let subscription = self.session.track_requests.published_subscriptions
     .get(outgoing.subscription_stream)
     .unwrap()
   let subgroup_id = outgoing_subgroup_id(
@@ -110,7 +113,8 @@ pub fn ObjectWriter::write(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.session.outgoing_object_streams.get(self.stream) is Some(outgoing) else {
+  guard self.session.object_streams.outgoing_object_streams.get(self.stream)
+    is Some(outgoing) else {
     return Err(UnknownStream)
   }
   if !self.session.subscription_is_active(outgoing.subscription_stream) {
@@ -161,7 +165,8 @@ pub fn ObjectWriter::finish(
   if self.finished {
     return Err(UnexpectedMessage)
   }
-  guard self.session.outgoing_object_streams.get(self.stream) is Some(outgoing) else {
+  guard self.session.object_streams.outgoing_object_streams.get(self.stream)
+    is Some(outgoing) else {
     return Err(UnknownStream)
   }
   let partial = match outgoing.partial_object {
@@ -173,12 +178,10 @@ pub fn ObjectWriter::finish(
   }
   outgoing.partial_object = None
   self.finished = true
-  if self.session.publisher_request_for_subscription(
-      outgoing.subscription_stream,
-    )
-    is Some(request_id) {
+  if self.session.subscription_stream_publisher(outgoing.subscription_stream)
+    is Some(owner) {
     self.session.note_published_location(
-      request_id,
+      owner.publisher_request_id,
       outgoing.header.group_id,
       self.object_id,
     )

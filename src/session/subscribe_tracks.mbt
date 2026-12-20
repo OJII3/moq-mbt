@@ -54,12 +54,12 @@ fn Session::receive_peer_subscribe_tracks(
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)
-  if self.peer_request_ids.get(request_id) is Some(_) {
+  if self.request_routing.peer_request_ids.get(request_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
-  self.peer_request_ids[request_id] = stream
+  self.request_routing.peer_request_ids[request_id] = stream
   let token = InboundRequest::new(request_id, stream)
-  if self.control_goaway_sent {
+  if self.control.control_goaway_sent {
     let error = match
       @protocol.encode_request_error({
         code: request_error_going_away,
@@ -93,7 +93,7 @@ fn Session::receive_peer_subscribe_tracks(
     )
     return Ok([SendFin(stream, error)])
   }
-  for (_, existing) in self.inbound_subscribe_tracks {
+  for (_, existing) in self.subscription_tracks.inbound_subscribe_tracks {
     if existing.state.is_accepted() &&
       namespace_prefixes_overlap(existing.prefix, message.track_namespace) {
       let error = @protocol.RequestErrorMessage::{
@@ -119,7 +119,7 @@ fn Session::receive_peer_subscribe_tracks(
     skipped: [],
     lifetime: @lifecycle.RequestLifetime::new(),
   }
-  self.inbound_subscribe_tracks[stream] = inbound
+  self.subscription_tracks.inbound_subscribe_tracks[stream] = inbound
   self.set_request_stream_owner(
     stream,
     InboundSubscribeTracks(inbound.request_id),
@@ -140,14 +140,16 @@ fn Session::receive_peer_subscribe_tracks_update(
     return Err(InvalidRequestId)
   }
   let update_id = RequestId(update.request_id)
-  if self.peer_request_ids.get(update_id) is Some(_) {
+  if self.request_routing.peer_request_ids.get(update_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
-  guard self.request_stream_routes.get(stream)
+  guard self.request_routing.request_stream_routes.get(stream)
     is Some(InboundSubscribeTracks(_)) else {
     return Err(UnknownStream)
   }
-  let inbound = self.inbound_subscribe_tracks.get(stream).unwrap()
+  let inbound = self.subscription_tracks.inbound_subscribe_tracks
+    .get(stream)
+    .unwrap()
   if !inbound.state.is_accepted() {
     return Err(SubscriptionNotAccepted)
   }
@@ -155,7 +157,7 @@ fn Session::receive_peer_subscribe_tracks_update(
     return Err(UnexpectedMessage)
   }
   let token = InboundRequestUpdate::new(inbound.request_id, update_id, stream)
-  for (_, other) in self.inbound_subscribe_tracks {
+  for (_, other) in self.subscription_tracks.inbound_subscribe_tracks {
     if other.request_id != inbound.request_id &&
       other.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, prefix) {
@@ -175,7 +177,7 @@ fn Session::receive_peer_subscribe_tracks_update(
       return Ok([SendFin(stream, bytes)])
     }
   }
-  self.peer_request_ids[update_id] = stream
+  self.request_routing.peer_request_ids[update_id] = stream
   inbound.pending_updates.push((update_id, prefix))
   self.emit_notice(PeerSubscribeTracksUpdateRequested(token, prefix))
   Ok([])
@@ -200,7 +202,7 @@ pub fn Session::subscribe_tracks(
     return Err(InvalidFilter)
   }
   let request_id = self.allocate_request_id()
-  self.subscribe_tracks_requests[request_id] = {
+  self.subscription_tracks.subscribe_tracks_requests[request_id] = {
     prefix,
     parameters,
     stream: None,
@@ -223,7 +225,8 @@ fn Session::open_subscribe_tracks_stream(
   request_id : RequestId,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError]? {
-  guard self.subscribe_tracks_requests.get(request_id) is Some(request) else {
+  guard self.subscription_tracks.subscribe_tracks_requests.get(request_id)
+    is Some(request) else {
     return None
   }
   if request.stream is Some(_) {
@@ -259,7 +262,9 @@ fn Session::receive_subscribe_tracks_response(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.subscribe_tracks_requests.get(request_id).unwrap()
+  let request = self.subscription_tracks.subscribe_tracks_requests
+    .get(request_id)
+    .unwrap()
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
   }
@@ -372,7 +377,8 @@ pub fn Session::update_subscribe_tracks(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.subscribe_tracks_requests.get(request_id) is Some(request) else {
+  guard self.subscription_tracks.subscribe_tracks_requests.get(request_id)
+    is Some(request) else {
     return Err(UnknownRequest)
   }
   if !request.state.is_accepted() ||
@@ -410,18 +416,20 @@ pub fn Session::accept_subscribe_tracks(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_stream_routes.get(stream) {
+  let route_id = match self.request_routing.request_stream_routes.get(stream) {
     Some(InboundSubscribeTracks(request_id)) => request_id
     _ => return Err(UnknownStream)
   }
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  let inbound = self.inbound_subscribe_tracks.get(stream).unwrap()
+  let inbound = self.subscription_tracks.inbound_subscribe_tracks
+    .get(stream)
+    .unwrap()
   if !inbound.state.is_pending() {
     return Err(UnexpectedMessage)
   }
-  for (other_stream, other) in self.inbound_subscribe_tracks {
+  for (other_stream, other) in self.subscription_tracks.inbound_subscribe_tracks {
     if other_stream != stream &&
       other.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, inbound.prefix) {
@@ -463,14 +471,16 @@ pub fn Session::reject_subscribe_tracks(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_stream_routes.get(stream) {
+  let route_id = match self.request_routing.request_stream_routes.get(stream) {
     Some(InboundSubscribeTracks(request_id)) => request_id
     _ => return Err(UnknownStream)
   }
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  let inbound = self.inbound_subscribe_tracks.get(stream).unwrap()
+  let inbound = self.subscription_tracks.inbound_subscribe_tracks
+    .get(stream)
+    .unwrap()
   if !inbound.state.is_pending() {
     return Err(UnexpectedMessage)
   }
@@ -498,14 +508,16 @@ pub fn Session::accept_subscribe_tracks_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_stream_routes.get(stream) {
+  let route_id = match self.request_routing.request_stream_routes.get(stream) {
     Some(InboundSubscribeTracks(request_id)) => request_id
     _ => return Err(UnknownStream)
   }
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  let inbound = self.inbound_subscribe_tracks.get(stream).unwrap()
+  let inbound = self.subscription_tracks.inbound_subscribe_tracks
+    .get(stream)
+    .unwrap()
   if !inbound.state.is_accepted() ||
     inbound.pending_updates.is_empty() ||
     inbound.pending_updates[0].0 != update_id {
@@ -536,14 +548,16 @@ pub fn Session::reject_subscribe_tracks_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_stream_routes.get(stream) {
+  let route_id = match self.request_routing.request_stream_routes.get(stream) {
     Some(InboundSubscribeTracks(request_id)) => request_id
     _ => return Err(UnknownStream)
   }
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  let inbound = self.inbound_subscribe_tracks.get(stream).unwrap()
+  let inbound = self.subscription_tracks.inbound_subscribe_tracks
+    .get(stream)
+    .unwrap()
   if !inbound.state.is_accepted() ||
     inbound.pending_updates.is_empty() ||
     inbound.pending_updates[0].0 != update_id {
@@ -572,15 +586,17 @@ pub fn Session::publish_skipped(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let stream = match self.peer_request_ids.get(request_id) {
+  let stream = match self.request_routing.peer_request_ids.get(request_id) {
     Some(value) => value
     None => return Err(UnknownRequest)
   }
-  guard self.request_stream_routes.get(stream)
+  guard self.request_routing.request_stream_routes.get(stream)
     is Some(InboundSubscribeTracks(_)) else {
     return Err(UnknownRequest)
   }
-  let inbound = self.inbound_subscribe_tracks.get(stream).unwrap()
+  let inbound = self.subscription_tracks.inbound_subscribe_tracks
+    .get(stream)
+    .unwrap()
   if !inbound.state.is_accepted() {
     return Err(SubscriptionNotAccepted)
   }
@@ -613,15 +629,17 @@ pub fn Session::subscribe_tracks_allows_track(
   request_id : RequestId,
   track_properties : Bytes,
 ) -> Result[Bool, SessionError] {
-  let stream = match self.peer_request_ids.get(request_id) {
+  let stream = match self.request_routing.peer_request_ids.get(request_id) {
     Some(value) => value
     None => return Err(UnknownRequest)
   }
-  guard self.request_stream_routes.get(stream)
+  guard self.request_routing.request_stream_routes.get(stream)
     is Some(InboundSubscribeTracks(_)) else {
     return Err(UnknownRequest)
   }
-  let inbound = self.inbound_subscribe_tracks.get(stream).unwrap()
+  let inbound = self.subscription_tracks.inbound_subscribe_tracks
+    .get(stream)
+    .unwrap()
   if !inbound.state.is_accepted() {
     return Err(SubscriptionNotAccepted)
   }
@@ -637,7 +655,9 @@ fn Session::finish_subscribe_tracks_local_stream(
   stream : StreamId,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.subscribe_tracks_requests.get(request_id).unwrap()
+  let request = self.subscription_tracks.subscribe_tracks_requests
+    .get(request_id)
+    .unwrap()
   if request.state.is_pending() ||
     !request.response_buffer.is_empty() ||
     self.has_inbound_buffer(stream) {
@@ -645,7 +665,7 @@ fn Session::finish_subscribe_tracks_local_stream(
   }
   request.lifetime = request.lifetime.advance(PeerFin, true)
   request.response_buffer.clear()
-  self.inbound_buffers.remove(stream)
+  self.request_routing.inbound_buffers.remove(stream)
   Ok([])
 }
 
@@ -654,9 +674,11 @@ fn Session::finish_inbound_subscribe_tracks_stream(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let inbound = self.inbound_subscribe_tracks.get(stream).unwrap()
+  let inbound = self.subscription_tracks.inbound_subscribe_tracks
+    .get(stream)
+    .unwrap()
   inbound.lifetime = inbound.lifetime.advance(PeerFin, true)
-  self.inbound_buffers.remove(stream)
+  self.request_routing.inbound_buffers.remove(stream)
   Ok([])
 }
 
@@ -666,25 +688,29 @@ fn Session::end_subscribe_tracks_request(
   stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.request_goaway_deadlines.remove(stream)
-  match self.request_stream_routes.get(stream) {
+  self.request_routing.request_goaway_deadlines.remove(stream)
+  match self.request_routing.request_stream_routes.get(stream) {
     Some(SubscribeTracksResponse(request_id)) => {
-      let request = self.subscribe_tracks_requests.get(request_id).unwrap()
+      let request = self.subscription_tracks.subscribe_tracks_requests
+        .get(request_id)
+        .unwrap()
       let update = request.lifetime.transition(event, true)
       request.lifetime = update.state
       request.state = Terminal
       request.response_buffer.clear()
       request.pending_update = None
-      self.inbound_buffers.remove(stream)
+      self.request_routing.inbound_buffers.remove(stream)
       lifetime_transition_actions(stream, update)
     }
     Some(InboundSubscribeTracks(_)) => {
-      let inbound = self.inbound_subscribe_tracks.get(stream).unwrap()
+      let inbound = self.subscription_tracks.inbound_subscribe_tracks
+        .get(stream)
+        .unwrap()
       let update = inbound.lifetime.transition(event, true)
       inbound.lifetime = update.state
       inbound.state = Terminal
       inbound.pending_updates = []
-      self.inbound_buffers.remove(stream)
+      self.request_routing.inbound_buffers.remove(stream)
       lifetime_transition_actions(stream, update)
     }
     _ => []

@@ -19,7 +19,7 @@ fn Session::namespace_request_id_for_stream(
   self : Session,
   stream : StreamId,
 ) -> RequestId? {
-  match self.request_stream_routes.get(stream) {
+  match self.request_routing.request_stream_routes.get(stream) {
     Some(NamespacePublicationResponse(request_id)) => Some(request_id)
     Some(PeerNamespacePublication(request_id)) => Some(request_id)
     _ => None
@@ -39,11 +39,11 @@ fn Session::receive_peer_namespace_publication(
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)
-  if self.peer_request_ids.get(request_id) is Some(_) {
+  if self.request_routing.peer_request_ids.get(request_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
-  self.peer_request_ids[request_id] = stream
-  if self.control_goaway_sent {
+  self.request_routing.peer_request_ids[request_id] = stream
+  if self.control.control_goaway_sent {
     let error = match
       @protocol.encode_request_error({
         code: request_error_going_away,
@@ -56,7 +56,7 @@ fn Session::receive_peer_namespace_publication(
     }
     return Ok([SendFin(stream, error)])
   }
-  self.namespace_requests[request_id] = {
+  self.namespaces.namespace_requests[request_id] = {
     track_namespace: message.track_namespace,
     parameters: message.parameters,
     locally_initiated: false,
@@ -86,21 +86,23 @@ fn Session::ignore_late_namespace_peer_request(
   self : Session,
   stream : StreamId,
 ) -> Bool {
-  match self.request_stream_routes.get(stream) {
+  match self.request_routing.request_stream_routes.get(stream) {
     Some(NamespacePublicationResponse(request_id)) => {
-      let request = self.namespace_requests.get(request_id).unwrap()
+      let request = self.namespaces.namespace_requests.get(request_id).unwrap()
       request.lifetime.cancelled ||
       request.lifetime.peer_send_closed ||
       request.state.is_terminal()
     }
     Some(PeerNamespacePublication(request_id)) => {
-      let request = self.namespace_requests.get(request_id).unwrap()
+      let request = self.namespaces.namespace_requests.get(request_id).unwrap()
       request.lifetime.cancelled ||
       request.lifetime.peer_send_closed ||
       request.state.is_terminal()
     }
     Some(InboundNamespaceSubscription(_)) => {
-      let inbound = self.inbound_namespace_subscriptions.get(stream).unwrap()
+      let inbound = self.namespaces.inbound_namespace_subscriptions
+        .get(stream)
+        .unwrap()
       inbound.lifetime.cancelled ||
       inbound.lifetime.peer_send_closed ||
       inbound.state.is_terminal()
@@ -115,7 +117,7 @@ fn Session::open_namespace_stream(
   request_id : RequestId,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError]? {
-  match self.namespace_subscriptions.get(request_id) {
+  match self.namespaces.namespace_subscriptions.get(request_id) {
     Some(request) if request.stream is None => {
       request.stream = Some(stream)
       self.set_request_stream_owner(
@@ -143,7 +145,7 @@ fn Session::open_namespace_stream(
     }
     Some(_) => Some(Err(DuplicateStream))
     None =>
-      match self.namespace_requests.get(request_id) {
+      match self.namespaces.namespace_requests.get(request_id) {
         Some(request) if request.stream is None => {
           request.stream = Some(stream)
           if request.locally_initiated {
@@ -199,7 +201,7 @@ pub fn Session::publish_namespace(
     return Err(HandshakeNotComplete)
   }
   let request_id = self.allocate_request_id()
-  self.namespace_requests[request_id] = {
+  self.namespaces.namespace_requests[request_id] = {
     track_namespace,
     parameters,
     locally_initiated: true,
@@ -232,7 +234,7 @@ pub fn Session::update_published_namespace(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let request = match self.namespace_requests.get(request_id) {
+  let request = match self.namespaces.namespace_requests.get(request_id) {
     Some(value) if value.locally_initiated && value.state.is_accepted() => value
     Some(_) => return Err(UnexpectedMessage)
     None => return Err(UnknownRequest)
@@ -279,7 +281,7 @@ pub fn Session::accept_namespace_publication(
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  let stored = self.namespace_requests.get(request_id).unwrap()
+  let stored = self.namespaces.namespace_requests.get(request_id).unwrap()
   if stored.locally_initiated || !stored.state.is_pending() {
     return Err(UnexpectedMessage)
   }
@@ -316,7 +318,7 @@ pub fn Session::reject_namespace_publication(
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  let stored = self.namespace_requests.get(request_id).unwrap()
+  let stored = self.namespaces.namespace_requests.get(request_id).unwrap()
   if stored.locally_initiated || !stored.state.is_pending() {
     return Err(UnexpectedMessage)
   }
@@ -352,7 +354,7 @@ pub fn Session::accept_namespace_update(
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  let stored = self.namespace_requests.get(request_id).unwrap()
+  let stored = self.namespaces.namespace_requests.get(request_id).unwrap()
   if stored.locally_initiated ||
     !stored.state.is_accepted() ||
     stored.pending_updates.is_empty() ||
@@ -399,7 +401,7 @@ pub fn Session::reject_namespace_update(
   if route_id != request_id {
     return Err(UnknownRequest)
   }
-  let stored = self.namespace_requests.get(request_id).unwrap()
+  let stored = self.namespaces.namespace_requests.get(request_id).unwrap()
   if stored.locally_initiated ||
     !stored.state.is_accepted() ||
     stored.pending_updates.is_empty() ||
@@ -434,7 +436,7 @@ fn Session::receive_namespace_response(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.namespace_requests.get(request_id).unwrap()
+  let request = self.namespaces.namespace_requests.get(request_id).unwrap()
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
   }
@@ -554,19 +556,19 @@ fn Session::receive_peer_namespace_update(
     Some(request_id) => request_id
     None => return Err(UnknownStream)
   }
-  let request = self.namespace_requests.get(request_id).unwrap()
+  let request = self.namespaces.namespace_requests.get(request_id).unwrap()
   if (update.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
   let update_id = RequestId(update.request_id)
-  if self.peer_request_ids.get(update_id) is Some(_) {
+  if self.request_routing.peer_request_ids.get(update_id) is Some(_) {
     return Err(DuplicateRequestId)
   }
   if request.locally_initiated {
     return Err(UnexpectedMessage)
   }
-  self.peer_request_ids[update_id] = stream
-  if self.control_goaway_sent {
+  self.request_routing.peer_request_ids[update_id] = stream
+  if self.control.control_goaway_sent {
     let error = @protocol.RequestErrorMessage::{
       code: request_error_going_away,
       retry_interval: 0UL,
@@ -632,7 +634,7 @@ fn Session::end_namespace_request(
     Some(request_id) => request_id
     None => return []
   }
-  let request = self.namespace_requests.get(request_id).unwrap()
+  let request = self.namespaces.namespace_requests.get(request_id).unwrap()
   let was_active = request.locally_initiated && request.state.is_accepted()
   let update = request.lifetime.transition(event, true)
   request.lifetime = update.state
@@ -647,8 +649,8 @@ fn Session::end_namespace_request(
   request.pending_updates = []
   request.pending_local_update_id = None
   request.pending_local_update_parameters = []
-  self.inbound_buffers.remove(stream)
-  self.request_goaway_deadlines.remove(stream)
+  self.request_routing.inbound_buffers.remove(stream)
+  self.request_routing.request_goaway_deadlines.remove(stream)
   let actions : Array[SessionAction] = []
   if was_active {
     match self.broadcast_namespace_done(request.track_namespace) {
@@ -689,7 +691,7 @@ fn Session::finish_namespace_request_stream(
   stream : StreamId,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.namespace_requests.get(request_id).unwrap()
+  let request = self.namespaces.namespace_requests.get(request_id).unwrap()
   if (request.locally_initiated && request.state.is_pending()) ||
     !request.response_buffer.is_empty() ||
     (request.locally_initiated && request.pending_local_update_id is Some(_)) ||
@@ -698,6 +700,6 @@ fn Session::finish_namespace_request_stream(
   }
   request.lifetime = request.lifetime.advance(PeerFin, true)
   request.response_buffer.clear()
-  self.inbound_buffers.remove(stream)
+  self.request_routing.inbound_buffers.remove(stream)
   Ok([])
 }

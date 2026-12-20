@@ -17,12 +17,13 @@ fn Session::delivery_timeout(
   subscription_stream : StreamId,
   kind : UInt64,
 ) -> UInt64 {
-  match self.published_subscriptions.get(subscription_stream) {
+  match self.track_requests.published_subscriptions.get(subscription_stream) {
     Some(subscription) => {
       let publisher_timeout = match
-        self.publisher_request_for_subscription(subscription_stream) {
-        Some(request_id) =>
-          match self.requests.get(request_id) {
+        self.subscription_stream_publisher(subscription_stream) {
+        Some(publisher) =>
+          match
+            self.track_requests.requests.get(publisher.publisher_request_id) {
             Some(request) => track_property_timeout(request.properties, kind)
             None => 0UL
           }
@@ -105,7 +106,7 @@ fn Session::object_datagram_action(
 
 ///|
 fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
-  let expired = self.outgoing_object_streams
+  let expired = self.object_streams.outgoing_object_streams
     .iter()
     .filter_map(fn(entry) {
       let (stream, outgoing) = entry
@@ -117,7 +118,7 @@ fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
       }
     })
     .to_array()
-  for (_, pending) in self.pending_object_streams {
+  for (_, pending) in self.object_streams.pending_object_streams {
     if pending.cancelled_error_code is None {
       match pending.finish_time_ms {
         Some(time) =>
@@ -146,7 +147,7 @@ fn Session::object_stream_committed(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
-  match self.outgoing_object_streams.get(stream) {
+  match self.object_streams.outgoing_object_streams.get(stream) {
     Some(outgoing) if outgoing.finishing => {
       let subscription_stream = outgoing.subscription_stream
       self.close_outgoing_object_stream(stream)

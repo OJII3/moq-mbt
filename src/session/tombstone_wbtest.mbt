@@ -64,13 +64,25 @@ test "closed request-stream routes evict oldest tombstones but keep active route
   let first_stream = StreamId(22)
   let second_stream = StreamId(24)
   let third_stream = StreamId(26)
-  assert_true(session.request_stream_routes.get(StreamId(20)) is Some(_))
-  assert_true(session.request_stream_routes.get(first_stream) is None)
-  assert_true(session.request_stream_routes.get(second_stream) is Some(_))
-  assert_true(session.request_stream_routes.get(third_stream) is Some(_))
-  assert_eq(session.request_stream_routes.length(), 3)
-  assert_eq(session.closed_request_stream_routes, [second_stream, third_stream])
-  assert_true(!session.closed_request_stream_routes.contains(StreamId(20)))
+  assert_true(
+    session.request_routing.request_stream_routes.get(StreamId(20)) is Some(_),
+  )
+  assert_true(
+    session.request_routing.request_stream_routes.get(first_stream) is None,
+  )
+  assert_true(
+    session.request_routing.request_stream_routes.get(second_stream) is Some(_),
+  )
+  assert_true(
+    session.request_routing.request_stream_routes.get(third_stream) is Some(_),
+  )
+  assert_eq(session.request_routing.request_stream_routes.length(), 3)
+  assert_eq(session.request_routing.closed_request_stream_routes, [
+    second_stream, third_stream,
+  ])
+  assert_true(
+    !session.request_routing.closed_request_stream_routes.contains(StreamId(20)),
+  )
 
   // The evicted stream ignores late events without parsing them as a new request.
   assert_eq(session.receive(StreamData(first_stream, b"late")), Ok([]))
@@ -87,8 +99,8 @@ test "closed request-stream routes evict oldest tombstones but keep active route
 
   ignore(session.receive(PeerClosed(0UL)))
   ignore(session.take_notices())
-  assert_true(session.request_stream_routes.is_empty())
-  assert_true(session.closed_request_stream_routes.is_empty())
+  assert_true(session.request_routing.request_stream_routes.is_empty())
+  assert_true(session.request_routing.closed_request_stream_routes.is_empty())
 }
 
 ///|
@@ -119,10 +131,14 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
   }
   let evicted = StreamId(40)
   let newest = StreamId(44)
-  assert_true(session.request_stream_routes.get(evicted) is None)
-  assert_true(session.request_stream_routes.get(newest) is Some(_))
-  assert_eq(session.request_stream_routes.length(), 1)
-  assert_eq(session.closed_request_stream_routes, [newest])
+  assert_true(
+    session.request_routing.request_stream_routes.get(evicted) is None,
+  )
+  assert_true(
+    session.request_routing.request_stream_routes.get(newest) is Some(_),
+  )
+  assert_eq(session.request_routing.request_stream_routes.length(), 1)
+  assert_eq(session.request_routing.closed_request_stream_routes, [newest])
 
   let late_new_request = @protocol.encode_subscribe({
     request_id: 7UL,
@@ -131,8 +147,12 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
   }).unwrap()
   assert_eq(session.receive(StreamData(evicted, late_new_request)), Ok([]))
   assert_eq(session.take_notices(), [])
-  assert_true(session.request_stream_routes.get(evicted) is None)
-  assert_true(session.peer_request_ids.get(RequestId(7UL)) is None)
+  assert_true(
+    session.request_routing.request_stream_routes.get(evicted) is None,
+  )
+  assert_true(
+    session.request_routing.peer_request_ids.get(RequestId(7UL)) is None,
+  )
 
   // The newest closed route still absorbs late bytes rather than creating a request.
   let late_newest_request = @protocol.encode_subscribe({
@@ -142,7 +162,9 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
   }).unwrap()
   assert_eq(session.receive(StreamData(newest, late_newest_request)), Ok([]))
   assert_eq(session.take_notices(), [])
-  assert_true(session.peer_request_ids.get(RequestId(9UL)) is None)
+  assert_true(
+    session.request_routing.peer_request_ids.get(RequestId(9UL)) is None,
+  )
 }
 
 ///|
@@ -163,6 +185,6 @@ test "zero closed request route bound keeps all tombstones for the session" {
     ignore(session.cancel_request(request_id))
     ignore(session.take_notices())
   }
-  assert_eq(session.request_stream_routes.length(), 3)
-  assert_eq(session.closed_request_stream_routes.length(), 3)
+  assert_eq(session.request_routing.request_stream_routes.length(), 3)
+  assert_eq(session.request_routing.closed_request_stream_routes.length(), 3)
 }

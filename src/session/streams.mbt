@@ -24,7 +24,7 @@ fn Session::receive_stream_data(
         Some(FetchData) => self.receive_fetch_data(stream, bytes)
         Some(Padding) | Some(Discarded) => Ok([])
         None =>
-          match self.request_stream_routes.get(stream) {
+          match self.request_routing.request_stream_routes.get(stream) {
             Some(NamespaceSubscriptionResponse(_))
             | Some(NamespacePublicationResponse(_))
             | Some(FetchResponse(_))
@@ -113,17 +113,17 @@ fn Session::stream_opened(
 ) -> Result[Array[SessionAction], SessionError] {
   match purpose {
     Control => {
-      if !self.started || self.outbound_control_stream is Some(_) {
+      if !self.started || self.control.outbound_control_stream is Some(_) {
         return Err(UnexpectedMessage)
       }
-      self.outbound_control_stream = Some(stream)
+      self.control.outbound_control_stream = Some(stream)
       Ok([SendChunk(stream, self.handshake.outbound_setup())])
     }
     Request(request_id) => {
       if self.request_stream_exists(stream) {
         return Err(DuplicateStream)
       }
-      match self.fetches.get(request_id) {
+      match self.fetch.fetches.get(request_id) {
         Some(fetch) if fetch.locally_initiated &&
           !fetch.fill &&
           fetch.stream is None => {
@@ -161,7 +161,7 @@ fn Session::stream_opened(
       if self.open_subscribe_tracks_stream(request_id, stream) is Some(result) {
         return result
       }
-      let request = match self.requests.get(request_id) {
+      let request = match self.track_requests.requests.get(request_id) {
         Some(value) if value.stream is None => value
         Some(_) => return Err(DuplicateStream)
         None => return Err(UnknownRequest)
@@ -198,13 +198,16 @@ fn Session::stream_opened(
       Ok([SendChunk(stream, bytes)])
     }
     Object(token) => {
-      guard self.pending_object_streams.get(token) is Some(pending) else {
+      guard self.object_streams.pending_object_streams.get(token)
+        is Some(pending) else {
         return Err(UnknownStream)
       }
       match pending.cancelled_error_code {
         Some(error_code) => {
-          self.pending_object_streams.remove(token)
-          if self.published_subscriptions.get(pending.subscription_stream)
+          self.object_streams.pending_object_streams.remove(token)
+          if self.track_requests.published_subscriptions.get(
+              pending.subscription_stream,
+            )
             is Some(subscription) {
             subscription.opened_stream_count = subscription.opened_stream_count +
               1UL
@@ -217,8 +220,10 @@ fn Session::stream_opened(
         None => ()
       }
       if !self.subscription_is_active(pending.subscription_stream) {
-        self.pending_object_streams.remove(token)
-        if self.published_subscriptions.get(pending.subscription_stream)
+        self.object_streams.pending_object_streams.remove(token)
+        if self.track_requests.published_subscriptions.get(
+            pending.subscription_stream,
+          )
           is Some(subscription) {
           subscription.opened_stream_count = subscription.opened_stream_count +
             1UL
@@ -228,16 +233,18 @@ fn Session::stream_opened(
           self.finish_failed_subscription(pending.subscription_stream),
         )
       }
-      guard self.published_subscriptions.get(pending.subscription_stream)
+      guard self.track_requests.published_subscriptions.get(
+          pending.subscription_stream,
+        )
         is Some(subscription) else {
         return Err(SubscriptionNotAccepted)
       }
-      if self.outgoing_object_streams.get(stream) is Some(_) {
+      if self.object_streams.outgoing_object_streams.get(stream) is Some(_) {
         return Err(Track(UnexpectedMessage))
       }
       subscription.opened_stream_count = subscription.opened_stream_count + 1UL
       subscription.open_stream_count = subscription.open_stream_count + 1UL
-      self.pending_object_streams.remove(token)
+      self.object_streams.pending_object_streams.remove(token)
       let outgoing = OutgoingObjectStream::{
         subscription_stream: pending.subscription_stream,
         header: pending.header,
@@ -265,8 +272,8 @@ fn Session::stream_opened(
         actions.push(SendFin(stream, b""))
         outgoing.pending_send_count = outgoing.pending_send_count + 1UL
       }
-      self.outgoing_object_streams[stream] = outgoing
-      self.group_streams[token] = stream
+      self.object_streams.outgoing_object_streams[stream] = outgoing
+      self.object_streams.group_streams[token] = stream
       Ok(actions)
     }
     FetchData(request_id) => self.start_outbound_fetch_data(stream, request_id)
@@ -278,34 +285,34 @@ fn Session::stream_finished(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.peer_control_stream == Some(stream) ||
+  if self.control.peer_control_stream == Some(stream) ||
     self.inbound_stream_kinds.get(stream) is Some(Control) {
     return Err(Handshake(self.handshake.control_closed()))
   }
   if self.inbound_stream_kinds.get(stream) is Some(Discarded) {
     return Ok([])
   }
-  match self.request_stream_routes.get(stream) {
+  match self.request_routing.request_stream_routes.get(stream) {
     Some(FetchResponse(request_id)) => {
-      let fetch = self.fetches.get(request_id).unwrap()
+      let fetch = self.fetch.fetches.get(request_id).unwrap()
       if fetch.locally_initiated &&
         (fetch.state.is_pending() || !fetch.response_buffer.is_empty()) {
         return Err(UnexpectedMessage)
       }
       fetch.lifetime = fetch.lifetime.advance(PeerFin, true)
       fetch.response_buffer.clear()
-      self.inbound_buffers.remove(stream)
+      self.request_routing.inbound_buffers.remove(stream)
       self.refresh_request_stream_route(stream)
       return Ok([])
     }
     _ => ()
   }
-  if self.inbound_fetch_streams.get(stream) is Some(_) {
+  if self.fetch.inbound_fetch_streams.get(stream) is Some(_) {
     return self.finish_inbound_fetch_data(stream)
   }
-  match self.ignored_object_streams.get(stream) {
+  match self.object_streams.ignored_object_streams.get(stream) {
     Some(ignored) => {
-      self.ignored_object_streams.remove(stream)
+      self.object_streams.ignored_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       if ignored.counted_active {
         self.note_request_object_stream_closed(ignored.request_id)
@@ -314,10 +321,10 @@ fn Session::stream_finished(
     }
     None => ()
   }
-  match self.incoming_object_streams.get(stream) {
+  match self.object_streams.incoming_object_streams.get(stream) {
     Some(state) => {
       if state.header is None {
-        self.incoming_object_streams.remove(stream)
+        self.object_streams.incoming_object_streams.remove(stream)
         self.inbound_stream_kinds.remove(stream)
         return Err(Track(IncompleteObjectStream))
       }
@@ -327,7 +334,7 @@ fn Session::stream_finished(
       let request_id = match state.request_id {
         Some(value) => value
         None => {
-          self.incoming_object_streams.remove(stream)
+          self.object_streams.incoming_object_streams.remove(stream)
           self.inbound_stream_kinds.remove(stream)
           return Err(Track(IncompleteObjectStream))
         }
@@ -335,7 +342,7 @@ fn Session::stream_finished(
       let group_id = state.header.unwrap().group_id
       let group_finished = state.header.unwrap().end_of_group
       self.note_request_object_stream_closed(request_id)
-      self.incoming_object_streams.remove(stream)
+      self.object_streams.incoming_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       if group_finished {
         self.emit_notice(GroupFinished(request_id, group_id))
@@ -353,7 +360,7 @@ fn Session::stream_finished(
         self.inbound_unclassified_buffers.remove(stream)
         return Err(UnexpectedMessage)
       }
-      self.inbound_buffers.remove(stream)
+      self.request_routing.inbound_buffers.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       Ok([])
     }
@@ -366,19 +373,19 @@ fn Session::stream_reset(
   stream : StreamId,
   error_code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.peer_control_stream == Some(stream) ||
+  if self.control.peer_control_stream == Some(stream) ||
     self.inbound_stream_kinds.get(stream) is Some(Control) {
     return Err(Handshake(self.handshake.control_closed()))
   }
   if self.inbound_stream_kinds.get(stream) is Some(Discarded) {
     return Ok([])
   }
-  if self.inbound_fetch_streams.get(stream) is Some(_) {
+  if self.fetch.inbound_fetch_streams.get(stream) is Some(_) {
     return self.reset_inbound_fetch_data(stream, error_code)
   }
-  match self.ignored_object_streams.get(stream) {
+  match self.object_streams.ignored_object_streams.get(stream) {
     Some(ignored) => {
-      self.ignored_object_streams.remove(stream)
+      self.object_streams.ignored_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       if ignored.counted_active {
         self.note_request_object_stream_closed(ignored.request_id)
@@ -387,18 +394,18 @@ fn Session::stream_reset(
     }
     None => ()
   }
-  match self.incoming_object_streams.get(stream) {
+  match self.object_streams.incoming_object_streams.get(stream) {
     Some(state) => {
       let request_id = match state.request_id {
         Some(value) => value
         None => {
-          self.incoming_object_streams.remove(stream)
+          self.object_streams.incoming_object_streams.remove(stream)
           self.inbound_stream_kinds.remove(stream)
           return Ok([])
         }
       }
       self.note_request_object_stream_closed(request_id)
-      self.incoming_object_streams.remove(stream)
+      self.object_streams.incoming_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       self.emit_notice(ObjectStreamReset(request_id, stream))
       if self.take_ready_publish_done(request_id) is Some(done) {
@@ -410,8 +417,8 @@ fn Session::stream_reset(
       if self.reset_request_stream(stream, error_code) is Some(result) {
         return result
       }
-      self.inbound_buffers.remove(stream)
-      self.incoming_object_streams.remove(stream)
+      self.request_routing.inbound_buffers.remove(stream)
+      self.object_streams.incoming_object_streams.remove(stream)
       self.inbound_unclassified_buffers.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       Ok([])
@@ -428,18 +435,18 @@ fn Session::stream_dropped(
   stream : StreamId,
   reason : StreamDropReason,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.peer_control_stream == Some(stream) ||
+  if self.control.peer_control_stream == Some(stream) ||
     self.inbound_stream_kinds.get(stream) is Some(Control) {
     return Err(Handshake(self.handshake.control_closed()))
   }
   let notice = SessionNotice::StreamDropped(stream, reason)
-  if self.inbound_fetch_streams.get(stream) is Some(inbound) {
-    let fetch = self.fetches.get(inbound.request_id).unwrap()
+  if self.fetch.inbound_fetch_streams.get(stream) is Some(inbound) {
+    let fetch = self.fetch.fetches.get(inbound.request_id).unwrap()
     return Ok(self.terminate_fetch(fetch, [], Some(notice), RemoveFetchData))
   }
-  match self.ignored_object_streams.get(stream) {
+  match self.object_streams.ignored_object_streams.get(stream) {
     Some(ignored) => {
-      self.ignored_object_streams.remove(stream)
+      self.object_streams.ignored_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       if ignored.counted_active {
         self.note_request_object_stream_closed(ignored.request_id)
@@ -449,7 +456,7 @@ fn Session::stream_dropped(
     }
     None => ()
   }
-  match self.incoming_object_streams.get(stream) {
+  match self.object_streams.incoming_object_streams.get(stream) {
     Some(state) => {
       self.emit_notice(notice)
       if state.request_id is Some(request_id) {
@@ -458,7 +465,7 @@ fn Session::stream_dropped(
           self.emit_notice(PublishDone(request_id, done))
         }
       }
-      self.incoming_object_streams.remove(stream)
+      self.object_streams.incoming_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       return Ok([])
     }
@@ -469,7 +476,7 @@ fn Session::stream_dropped(
     self.emit_notice(notice)
     return Ok(actions)
   }
-  self.inbound_buffers.remove(stream)
+  self.request_routing.inbound_buffers.remove(stream)
   self.inbound_unclassified_buffers.remove(stream)
   self.inbound_stream_kinds.remove(stream)
   self.emit_notice(notice)
@@ -482,7 +489,7 @@ fn Session::send_complete(
   stream : StreamId,
   completion : SendCompletion,
 ) -> Result[Array[SessionAction], SessionError] {
-  match self.outgoing_object_streams.get(stream) {
+  match self.object_streams.outgoing_object_streams.get(stream) {
     Some(outgoing) if completion == Reset => {
       let subscription_stream = outgoing.subscription_stream
       self.close_outgoing_object_stream(stream)
@@ -497,9 +504,9 @@ fn Session::send_complete(
       Ok([])
     }
     None =>
-      match self.outgoing_fetch_streams.get(stream) {
+      match self.fetch.outgoing_fetch_streams.get(stream) {
         Some(outgoing) if completion == Reset => {
-          let fetch = self.fetches.get(outgoing.request_id).unwrap()
+          let fetch = self.fetch.fetches.get(outgoing.request_id).unwrap()
           Ok(
             self.terminate_fetch(
               fetch,
@@ -514,7 +521,7 @@ fn Session::send_complete(
             outgoing.pending_send_count = outgoing.pending_send_count - 1UL
           }
           if outgoing.finishing && outgoing.pending_send_count == 0UL {
-            let fetch = self.fetches.get(outgoing.request_id).unwrap()
+            let fetch = self.fetch.fetches.get(outgoing.request_id).unwrap()
             Ok(
               self.terminate_fetch(
                 fetch,
@@ -532,7 +539,8 @@ fn Session::send_complete(
           if self.inbound_stream_kinds.get(stream) is Some(Discarded) {
             return Ok([])
           }
-          let suppressed = match self.request_stream_routes.get(stream) {
+          let suppressed = match
+            self.request_routing.request_stream_routes.get(stream) {
             Some(owner) => self.request_route_cancelled(stream, owner)
             None => false
           }
