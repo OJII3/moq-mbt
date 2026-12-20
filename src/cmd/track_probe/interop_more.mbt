@@ -648,17 +648,21 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
   let mut track_accepted = false
   let deadline = @env.now() + 5000UL
   while !track_accepted && @env.now() < deadline {
-    for notice in pending_publisher {
+    let batch = pending_publisher
+    pending_publisher = []
+    for notice in batch {
       match notice {
         LocalPublishAccepted(id, _, _) if id.to_uint64() == track_id =>
           track_accepted = true
         LocalPublishRejected(_, error) =>
           fail("PUBLISH rejected: \{error.to_repr()}")
         SessionEnded(end) => fail("publisher session ended: \{end.to_repr()}")
-        _ => ()
+        _ => pending_publisher.push(notice)
       }
     }
-    pending_publisher = lifecycle_poll(publisher, 10)
+    if !track_accepted {
+      pending_publisher = pending_publisher + lifecycle_poll(publisher, 10)
+    }
   }
   guard track_accepted else {
     fail("timed out waiting for the track PUBLISH REQUEST_OK")
@@ -682,7 +686,9 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
   let overall_deadline = @env.now() + 8000UL
   while @env.now() < overall_deadline &&
         !(ns_established && ns_discovered && tracks_established && offered) {
-    for notice in pending_observer {
+    let observer_batch = pending_observer
+    pending_observer = []
+    for notice in observer_batch {
       match notice {
         LocalNamespaceSubscriptionEstablished(id, _) if id.to_uint64() ==
           namespace_subscription => ns_established = true
@@ -717,8 +723,9 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
         _ => ()
       }
     }
-    pending_observer = []
-    for notice in pending_publisher_notices {
+    let publisher_batch = pending_publisher_notices
+    pending_publisher_notices = []
+    for notice in publisher_batch {
       match notice {
         PeerSubscribeTracksRequested(request, prefix, _) => {
           guard prefix == namespace_value else {
@@ -751,7 +758,6 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
         _ => ()
       }
     }
-    pending_publisher_notices = []
     if ns_established && ns_discovered && tracks_request_id is None {
       let (request_id, more, _) = drive_session_result_with_context(
         subscriber.operations.subscribe_tracks(namespace_value),
