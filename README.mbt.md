@@ -101,12 +101,28 @@ uses `--wait-for-fetch --fetch-after-groups=1`.
 
 `track_probe` also provides the Draft 22 native-QUIC test-client interface for
 [`moq-interop-runner`](https://github.com/englishm/moq-interop-runner). It
-supports `setup-only`, `announce-only`, `publish-namespace-done`,
+supports 37 test points: the control-plane scenarios (`setup-only`,
+`announce-only`, `publish-namespace-done`,
 `subscribe-namespace-lifecycle`,
 `publish-namespace-multi-publisher-retention`, `subscribe-error`,
-`rendezvous-timeout`, `announce-subscribe`, `subscribe-before-announce`, and
-`data-subgroup-basic`. The client reports the test points it implements with
-`--list`; the media fixtures are outside that set.
+`rendezvous-timeout`, `announce-subscribe`, `subscribe-before-announce`,
+`publish-track-only`, `publish-track-subscribe`,
+`publish-namespace-done-track`, `subscribe-cancel-live`,
+`namespace-discovery`), the data-plane scenarios (`data-subgroup-basic`,
+`fetch`, `fetch-descending`, `fetch-error-recovery`, `join`), and the 18
+`moq-test-*` tuple vectors (`moq-test-subgroup-per-group-eog`,
+`moq-test-subgroup-per-group-no-eog`,
+`moq-test-subgroup-per-group-nonzero-start`,
+`moq-test-subgroup-per-object`,
+`moq-test-subgroup-per-object-sparse-ids`,
+`moq-test-two-subgroups-eog`, `moq-test-two-subgroups-no-eog`,
+`moq-test-datagram`, `moq-test-datagram-nonzero-start`,
+`moq-test-datagram-sparse-ids`, `moq-test-datagram-eog`,
+`moq-test-extensions`, `moq-test-extensions-integer-only`,
+`moq-test-extensions-variable-only`, `moq-test-object-fragmentation`,
+`moq-test-object-large-id`, `moq-test-increments`, and
+`moq-test-forward-zero`). The client reports the test points it implements
+with `--list`; the three media-fixture scenarios are outside that set.
 
 ```sh
 moon run src/cmd/track_probe -- --list
@@ -248,7 +264,7 @@ The interop scripts run a pinned aiomoqt Draft 22 relay in Docker. They cover
 multi-Group/Object transfer, a 2 MiB Object through the incremental writer,
 same-track fan-out to three Native subscribers, Native/Browser large payloads
 and Object Datagrams, standalone FETCH with object offsets, late join, and all
-ten moq-interop-runner client scenarios. See
+37 supported moq-interop-runner client scenarios. See
 [interop notes](docs/interop.md).
 
 ## Documentation

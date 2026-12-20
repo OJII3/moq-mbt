@@ -241,6 +241,33 @@ runner_tests=(
   announce-subscribe
   subscribe-before-announce
   data-subgroup-basic
+  publish-track-only
+  publish-track-subscribe
+  moq-test-subgroup-per-group-eog
+  moq-test-subgroup-per-group-no-eog
+  moq-test-subgroup-per-group-nonzero-start
+  moq-test-subgroup-per-object
+  moq-test-subgroup-per-object-sparse-ids
+  moq-test-two-subgroups-eog
+  moq-test-two-subgroups-no-eog
+  moq-test-datagram
+  moq-test-datagram-nonzero-start
+  moq-test-datagram-sparse-ids
+  moq-test-datagram-eog
+  moq-test-extensions
+  moq-test-extensions-integer-only
+  moq-test-extensions-variable-only
+  moq-test-object-fragmentation
+  moq-test-object-large-id
+  moq-test-increments
+  moq-test-forward-zero
+  publish-namespace-done-track
+  subscribe-cancel-live
+  fetch
+  fetch-descending
+  fetch-error-recovery
+  join
+  namespace-discovery
 )
 for test_case in "${runner_tests[@]}"; do
   runner_log="$task_tmp/runner-$test_case.log"

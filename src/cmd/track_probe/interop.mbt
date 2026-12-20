@@ -5,7 +5,15 @@ let moq_mbt_version : String = "0.6.0"
 let interop_test_cases : Array[String] = [
   "setup-only", "announce-only", "publish-namespace-done", "subscribe-namespace-lifecycle",
   "publish-namespace-multi-publisher-retention", "subscribe-error", "rendezvous-timeout",
-  "announce-subscribe", "subscribe-before-announce", "data-subgroup-basic",
+  "announce-subscribe", "subscribe-before-announce", "data-subgroup-basic", "publish-track-only",
+  "publish-track-subscribe", "moq-test-subgroup-per-group-eog", "moq-test-subgroup-per-group-no-eog",
+  "moq-test-subgroup-per-group-nonzero-start", "moq-test-subgroup-per-object", "moq-test-subgroup-per-object-sparse-ids",
+  "moq-test-two-subgroups-eog", "moq-test-two-subgroups-no-eog", "moq-test-datagram",
+  "moq-test-datagram-nonzero-start", "moq-test-datagram-sparse-ids", "moq-test-datagram-eog",
+  "moq-test-extensions", "moq-test-extensions-integer-only", "moq-test-extensions-variable-only",
+  "moq-test-object-fragmentation", "moq-test-object-large-id", "moq-test-increments",
+  "moq-test-forward-zero", "publish-namespace-done-track", "subscribe-cancel-live",
+  "fetch", "fetch-descending", "fetch-error-recovery", "join", "namespace-discovery",
 ]
 
 ///|
@@ -264,6 +272,32 @@ fn run_interop_test(test_case : String, context : InteropContext) -> Unit raise 
     "announce-subscribe" => interop_announce_subscribe(context)
     "subscribe-before-announce" => interop_subscribe_before_announce(context)
     "data-subgroup-basic" => interop_data_subgroup_basic(context)
+    "publish-track-only" => interop_publish_track_only(context)
+    "publish-track-subscribe" => interop_publish_track_subscribe(context)
+    "moq-test-subgroup-per-group-eog"
+    | "moq-test-subgroup-per-group-no-eog"
+    | "moq-test-subgroup-per-group-nonzero-start"
+    | "moq-test-subgroup-per-object"
+    | "moq-test-subgroup-per-object-sparse-ids"
+    | "moq-test-two-subgroups-eog"
+    | "moq-test-two-subgroups-no-eog"
+    | "moq-test-datagram"
+    | "moq-test-datagram-nonzero-start"
+    | "moq-test-datagram-sparse-ids"
+    | "moq-test-datagram-eog"
+    | "moq-test-extensions"
+    | "moq-test-extensions-integer-only"
+    | "moq-test-extensions-variable-only"
+    | "moq-test-object-fragmentation"
+    | "moq-test-object-large-id"
+    | "moq-test-increments"
+    | "moq-test-forward-zero" => interop_run_moq_test_case(context, test_case)
+    "publish-namespace-done-track" =>
+      interop_publish_namespace_done_track(context)
+    "subscribe-cancel-live" => interop_subscribe_cancel_live(context)
+    "fetch" | "fetch-descending" | "fetch-error-recovery" | "join" =>
+      interop_run_history_scenario(context, test_case)
+    "namespace-discovery" => interop_namespace_discovery(context)
     _ => fail("unsupported test case")
   }
 }
