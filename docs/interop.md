@@ -15,7 +15,7 @@ CI の実 relay checks は Native QUIC の複数 Group/Object publish/subscribe�
 - `RENDEZVOUS_TIMEOUT` を解釈し、期限まで publisher を待つ。
 - raw QUIC と WebTransport を同じ UDP port で ALPN により振り分ける。
 
-このため `publish-namespace-multi-publisher-retention` と `rendezvous-timeout` を含む 10 個の moq-interop-runner client scenario をすべて CI で実行する。
+このため `publish-namespace-multi-publisher-retention` と `rendezvous-timeout` を含む、対応する 37 個の moq-interop-runner client scenario をすべて CI で実行する。
 
 ## シナリオ
 
@@ -37,9 +37,11 @@ Playwright Chromium と WebTransport 実装も Nix flake で固定する。workf
 
 CLI は `--relay`、`--test`、`--tls-disable-verify`、`-v`/`--verbose` と、環境変数 `RELAY_URL`、`TESTCASE`、`TLS_DISABLE_VERIFY`、`VERBOSE` を受け付ける。`TLS_DISABLE_VERIFY` と `VERBOSE` は `1`、`true`、`yes` を大文字小文字を区別せず受け付ける。verbose の進捗は stderr にだけ書き、stdout の TAP を汚さない。空の `TESTCASE` と `RELAY_URL` は未設定として扱うため、runner が `TESTCASE=` を渡す full-suite run でも全 test を実行する。relay URL の欠落や不正、scheme の不一致は exit code 1、未対応 test の指定は TAP の `SKIP` を出して exit code 127 で終わる。
 
-対応する scenario は `setup-only`、`announce-only`、`publish-namespace-done`、`subscribe-namespace-lifecycle`、`publish-namespace-multi-publisher-retention`、`subscribe-error`、`rendezvous-timeout`、`announce-subscribe`、`subscribe-before-announce`、`data-subgroup-basic` の10個である。`data-subgroup-basic` は revision 2 に合わせ、publisher が routing prefix だけを PUBLISH_NAMESPACE し、subscriber が 16 field の MoQT Test tuple を namespace に持つ SUBSCRIBE を送り、publisher が tuple から導いた 15 objects を subgroup stream で返す。subscriber は downstream の `PUBLISH_DONE` が遅着 object より先に届く場合に備え、`PUBLISH_DONE(TRACK_ENDED)` と 15 objects の両方を確認するまで polling を続け、request ID で notice を照合する。media fixture の生成と decode は client の `--list` に含めない。
+対応する scenario は 37 個である。control-plane は `setup-only`、`announce-only`、`publish-namespace-done`、`subscribe-namespace-lifecycle`、`publish-namespace-multi-publisher-retention`、`subscribe-error`、`rendezvous-timeout`、`announce-subscribe`、`subscribe-before-announce`、`publish-track-only`、`publish-track-subscribe`、`publish-namespace-done-track`、`subscribe-cancel-live`、`namespace-discovery`。data-plane は `data-subgroup-basic`、`fetch`、`fetch-descending`、`fetch-error-recovery`、`join` と、16 field の MoQT Test tuple を使う 18 個の `moq-test-*` vector（`moq-test-subgroup-per-group-eog`、`moq-test-subgroup-per-group-no-eog`、`moq-test-subgroup-per-group-nonzero-start`、`moq-test-subgroup-per-object`、`moq-test-subgroup-per-object-sparse-ids`、`moq-test-two-subgroups-eog`、`moq-test-two-subgroups-no-eog`、`moq-test-datagram`、`moq-test-datagram-nonzero-start`、`moq-test-datagram-sparse-ids`、`moq-test-datagram-eog`、`moq-test-extensions`、`moq-test-extensions-integer-only`、`moq-test-extensions-variable-only`、`moq-test-object-fragmentation`、`moq-test-object-large-id`、`moq-test-increments`、`moq-test-forward-zero`）である。
 
-`scripts/check-interop.sh` は固定 relay に対して、この10個をすべて実行し、各 log の TAP header、test point、metadata、revisioned test の `test_spec_revision` を確認する。
+`data-subgroup-basic` は revision 2 に合わせ、publisher が routing prefix だけを PUBLISH_NAMESPACE し、subscriber が 16 field の MoQT Test tuple を namespace に持つ SUBSCRIBE を送り、publisher が tuple から導いた 15 objects を subgroup stream で返す。subscriber は downstream の `PUBLISH_DONE` が遅着 object より先に届く場合に備え、`PUBLISH_DONE(TRACK_ENDED)` と 15 objects の両方を確認するまで polling を続け、request ID で notice を照合する。`moq-test-*` vector は直接 PUBLISH した track に tuple が指定する subgroup / datagram / extension / object fragmentation / sparse ID を流し、`moq-test-forward-zero` では `FORWARD=0` の間 object が届かず `PUBLISH_DONE(TRACK_ENDED)` だけが届くことを確認する。`fetch`、`fetch-descending`、`fetch-error-recovery` と `join` は、11 objects 公開後に停止する publisher と live subscriber を用意し、cache / upstream FETCH / fill fetch の順序と `INVALID_RANGE` からの復帰を確認する。`publish-namespace-done-track` は track の `PUBLISH_DONE` が namespace withdrawal より先に届くことを確認する。`namespace-discovery` は `SUBSCRIBE_NAMESPACE` と `SUBSCRIBE_TRACKS` から一致する `PUBLISH` を受け取ることを確認する。media fixture の生成と decode は client の `--list` に含めない。
+
+`scripts/check-interop.sh` は固定 relay に対して、この37個をすべて実行し、各 log の TAP header、test point、metadata、revisioned test の `test_spec_revision` を確認する。
 
 ## ローカルで再現する
 
