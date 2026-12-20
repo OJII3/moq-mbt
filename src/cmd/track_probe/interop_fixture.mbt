@@ -1035,18 +1035,16 @@ fn InteropFixtureSender::step(
     self.finished_streams == self.opened_streams &&
     (self.fixture.mode != 3 || @env.now() >= self.done_ready_at) &&
     @env.now() >= self.done_ready_at {
-    let (notices, _) = match
-      peer.session.publish_done(StreamId(self.sub_stream), 2UL, b"") {
-      Ok(actions) => drive_session_actions(actions, peer.driver)
-      Err(SubscriptionNotAccepted) if self.tolerate_closed => {
-        self.stopped = true
-        ([], [])
+    match peer.session.publish_done(StreamId(self.sub_stream), 2UL, b"") {
+      Ok(actions) => {
+        let (notices, _) = drive_session_actions(actions, peer.driver)
+        self.observe_publisher_notices(peer, notices)
+        self.done_sent = true
       }
+      Err(SubscriptionNotAccepted) if self.tolerate_closed =>
+        self.stopped = true
+      Err(RequestUpdatePending) => ()
       Err(error) => fail("could not send PUBLISH_DONE: \{error.to_repr()}")
-    }
-    if !self.stopped {
-      self.observe_publisher_notices(peer, notices)
-      self.done_sent = true
     }
   }
 }

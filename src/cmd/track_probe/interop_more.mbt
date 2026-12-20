@@ -202,52 +202,69 @@ fn interop_publish_track_only(context : InteropContext) -> Unit raise {
   let request_id = request_id.to_uint64()
   let (notices, opened) = drive_session_actions(actions, publisher.driver)
   let stream = lifecycle_request_stream(opened, request_id)
+  let mut pending = notices
   let mut accepted = false
-  for notice in notices {
-    match notice {
-      LocalPublishAccepted(id, _, _) if id.to_uint64() == request_id =>
-        accepted = true
-      LocalPublishRejected(_, error) =>
-        fail("PUBLISH rejected: \{error.to_repr()}")
-      SessionEnded(end) => fail("publisher session ended: \{end.to_repr()}")
-      _ => ()
-    }
-  }
+  let mut done_sent = false
+  let mut done_seen = false
   let deadline = @env.now() + 5000UL
-  while !accepted && @env.now() < deadline {
-    for notice in lifecycle_poll(publisher, 10) {
-      match notice {
-        LocalPublishAccepted(id, _, _) if id.to_uint64() == request_id =>
-          accepted = true
-        LocalPublishRejected(_, error) =>
-          fail("PUBLISH rejected: \{error.to_repr()}")
-        SessionEnded(end) => fail("publisher session ended: \{end.to_repr()}")
-        _ => ()
+  while @env.now() < deadline && !done_seen {
+    let mut batch = pending + lifecycle_poll(publisher, 10)
+    pending = []
+    while !batch.is_empty() {
+      let current = batch
+      batch = []
+      for notice in current {
+        match notice {
+          LocalPublishAccepted(id, _, _) if id.to_uint64() == request_id =>
+            accepted = true
+          LocalPublishRejected(_, error) =>
+            fail("PUBLISH rejected: \{error.to_repr()}")
+          PeerSubscriptionUpdateRequested(update, _, _) => {
+            let response = @protocol.RequestOkMessage::{
+              parameters: [],
+              properties: b"",
+            }
+            let (more, _) = match
+              publisher.session.accept_subscription_update(update, response) {
+              Ok(actions) => drive_session_actions(actions, publisher.driver)
+              Err(error) =>
+                fail(
+                  "could not accept the subscription update: \{error.to_repr()}",
+                )
+            }
+            batch = batch + more
+          }
+          PublishDone(id, done) if id.to_uint64() == request_id => {
+            guard done.code == 2UL else {
+              fail(
+                "PUBLISH_DONE used code \{done.code}; expected TRACK_ENDED (2)",
+              )
+            }
+            guard done.stream_count == 0UL else {
+              fail(
+                "PUBLISH_DONE reported \{done.stream_count} streams; expected 0",
+              )
+            }
+            done_seen = true
+          }
+          SessionEnded(end) => fail("publisher session ended: \{end.to_repr()}")
+          _ => ()
+        }
+      }
+    }
+    if accepted && !done_sent && !done_seen {
+      match publisher.session.publish_done(StreamId(stream), 2UL, b"") {
+        Ok(actions) => {
+          let (more, _) = drive_session_actions(actions, publisher.driver)
+          pending = pending + more
+          done_sent = true
+        }
+        Err(RequestUpdatePending) => ()
+        Err(error) => fail("could not send PUBLISH_DONE: \{error.to_repr()}")
       }
     }
   }
   guard accepted else { fail("timed out waiting for PUBLISH REQUEST_OK") }
-  let (done_notices, _) = match
-    publisher.session.publish_done(StreamId(stream), 2UL, b"") {
-    Ok(actions) => drive_session_actions(actions, publisher.driver)
-    Err(error) => fail("could not send PUBLISH_DONE: \{error.to_repr()}")
-  }
-  let mut done_seen = false
-  for notice in done_notices {
-    match notice {
-      PublishDone(id, done) if id.to_uint64() == request_id => {
-        guard done.code == 2UL else {
-          fail("PUBLISH_DONE used code \{done.code}; expected TRACK_ENDED (2)")
-        }
-        guard done.stream_count == 0UL else {
-          fail("PUBLISH_DONE reported \{done.stream_count} streams; expected 0")
-        }
-        done_seen = true
-      }
-      SessionEnded(end) => fail("publisher session ended: \{end.to_repr()}")
-      _ => ()
-    }
-  }
   guard done_seen else { fail("PUBLISH_DONE was not emitted") }
 }
 
@@ -568,17 +585,20 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
       pending_publisher = pending_publisher + more_finish
     }
     if publisher_stream_finished && !publisher_done_sent {
-      publisher_done_sent = true
-      let (more, _) = match
+      match
         publisher.session.publish_done(
           StreamId(publisher_send_stream),
           2UL,
           b"",
         ) {
-        Ok(actions) => drive_session_actions(actions, publisher.driver)
+        Ok(actions) => {
+          publisher_done_sent = true
+          let (more, _) = drive_session_actions(actions, publisher.driver)
+          pending_publisher = pending_publisher + more
+        }
+        Err(RequestUpdatePending) => ()
         Err(error) => fail("could not send PUBLISH_DONE: \{error.to_repr()}")
       }
-      pending_publisher = pending_publisher + more
     }
     if publisher_done_ok &&
       observer_object &&
