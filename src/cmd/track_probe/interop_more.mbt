@@ -367,11 +367,12 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
 
   let mut track_accepted = false
   let mut track_forwarding = false
+  let mut track_subscribe_started = false
+  let mut forward_ready_at = 0UL
   let mut track_id = 0UL
   let mut track_stream : Int64 = -1
   let mut track_subscription = 0UL
   let mut publisher_object_stream : Int64 = -1
-  let mut publisher_sub_stream : Int64? = None
   let mut publisher_send_stream : Int64 = -1
   let mut publisher_stream_finished = false
   let mut publisher_done_sent = false
@@ -381,7 +382,9 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
 
   let deadline = @env.now() + 10000UL
   while @env.now() < deadline {
-    for notice in pending_observer {
+    let observer_batch = pending_observer
+    pending_observer = []
+    for notice in observer_batch {
       match notice {
         LocalNamespaceSubscriptionEstablished(id, _) if id.to_uint64() ==
           namespace_subscription => observer_established = true
@@ -433,9 +436,9 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
         _ => ()
       }
     }
-    pending_observer = []
-
-    for notice in pending_publisher {
+    let publisher_batch = pending_publisher
+    pending_publisher = []
+    for notice in publisher_batch {
       match notice {
         LocalPublishAccepted(id, _, _) if id.to_uint64() == track_id =>
           track_accepted = true
@@ -448,7 +451,6 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
             publisher.driver,
             "could not accept the upstream SUBSCRIBE",
           )
-          publisher_sub_stream = Some(request.stream().to_int64())
           pending_publisher = pending_publisher + more
         }
         PeerSubscriptionUpdateRequested(update, _, effective_parameters) => {
@@ -462,6 +464,9 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
             publisher.driver,
             "could not accept the subscription update",
           )
+          if track_forwarding {
+            forward_ready_at = @env.now() + 20UL
+          }
           pending_publisher = pending_publisher + more
         }
         ObjectStreamSendFinished(stream) if publisher_object_stream >= 0 &&
@@ -488,7 +493,6 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
         _ => ()
       }
     }
-    pending_publisher = []
 
     if observer_established && observer_discovered && track_id == 0UL {
       let (request_id, more, opened) = drive_session_result_with_context(
@@ -499,6 +503,9 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
       track_id = request_id.to_uint64()
       track_stream = lifecycle_request_stream(opened, track_id)
       pending_publisher = pending_publisher + more
+    }
+    if track_accepted && !track_subscribe_started {
+      track_subscribe_started = true
       let (subscription, more_observer, _) = drive_session_result_with_context(
         observer.operations.subscribe_track(
           track,
@@ -511,12 +518,10 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
       pending_observer = pending_observer + more_observer
     }
     if track_accepted &&
-      (publisher_sub_stream is Some(_) || track_forwarding) &&
+      track_forwarding &&
+      @env.now() >= forward_ready_at &&
       publisher_object_stream < 0 {
-      publisher_send_stream = match publisher_sub_stream {
-        Some(stream) => stream
-        None => track_stream
-      }
+      publisher_send_stream = track_stream
       let header = @protocol.SubgroupHeader::{
         track_alias: 1UL,
         group_id: 0UL,
@@ -568,7 +573,7 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
       )
       pending_publisher = pending_publisher + more_finish
     }
-    if publisher_stream_finished && !publisher_done_sent {
+    if publisher_stream_finished && observer_object && !publisher_done_sent {
       match
         publisher.operations.publish_done(
           StreamId(publisher_send_stream),
