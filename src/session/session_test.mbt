@@ -823,7 +823,7 @@ test "Session ends inbound subscriptions when request streams terminate" {
   )
   assert_eq(
     publisher.receive(SendStopped(StreamId(42), 5UL)),
-    Ok([StopReceiving(StreamId(42), 5UL)]),
+    Ok([AbortSend(StreamId(42), 5UL), StopReceiving(StreamId(42), 5UL)]),
   )
   assert_eq(publisher.take_notices(), [
     PeerSubscriptionEnded(@session.InboundRequest::new(3, 42), {
@@ -1037,7 +1037,11 @@ test "Session ends local PUBLISH subscriptions on STOP_SENDING" {
   )
   assert_eq(
     publisher.receive(SendStopped(StreamId(20), 4UL)),
-    Ok([StopReceiving(StreamId(20), 4UL), AbortSend(StreamId(50), 4UL)]),
+    Ok([
+      AbortSend(StreamId(20), 4UL),
+      StopReceiving(StreamId(20), 4UL),
+      AbortSend(StreamId(50), 4UL),
+    ]),
   )
   assert_eq(publisher.take_notices(), [
     LocalSubscriptionEnded(0, 20, {

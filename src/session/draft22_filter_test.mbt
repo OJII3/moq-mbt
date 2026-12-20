@@ -659,9 +659,16 @@ test "relative subscription filters handle UInt64 maximum without wrapping" {
   assert_eq(
     publisher.send_object_datagram(
       StreamId(42),
-      relative_filter_datagram(0xffffffffffffffffUL, 1UL),
+      relative_filter_datagram(0xffffffffffffffffUL - 1UL, 0UL),
     ),
     Err(SubscriptionNotAccepted),
+  )
+  assert_true(
+    publisher.send_object_datagram(
+      StreamId(42),
+      relative_filter_datagram(0xffffffffffffffffUL, 1UL),
+    )
+    is Ok(_),
   )
 
   let back_actions = accept_peer_filter_subscription(publisher, 5UL, 44, [

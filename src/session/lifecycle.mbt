@@ -217,7 +217,7 @@ pub fn Session::send_goaway(
   self.control.control_goaway_deadline = if timeout_ms == 0UL {
     None
   } else {
-    Some(self.current_time() + timeout_ms)
+    Some(@moq_core.deadline_after(self.current_time(), timeout_ms))
   }
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
@@ -258,8 +258,10 @@ fn Session::receive_request_goaway(
   }
   self.request_routing.request_goaway_streams[stream] = true
   if message.timeout_ms > 0UL {
-    self.request_routing.request_goaway_deadlines[stream] = self.current_time() +
-      message.timeout_ms
+    self.request_routing.request_goaway_deadlines[stream] = @moq_core.deadline_after(
+      self.current_time(),
+      message.timeout_ms,
+    )
   }
   let request_id = self.request_stream_id(stream)
   self.emit_notice(

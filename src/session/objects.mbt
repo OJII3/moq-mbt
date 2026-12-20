@@ -162,26 +162,6 @@ fn subscription_allows_object(
 }
 
 ///|
-/// Start group for `RelativeStart(groups_back)` against `largest_group`:
-/// `largest_group + 1 - groups_back`, clamped to 0. None when groups_back is
-/// 0 and the next group after the UInt64 maximum is not representable.
-fn relative_start_group(
-  largest_group : UInt64,
-  groups_back : UInt64,
-) -> UInt64? {
-  if largest_group == 0xffffffffffffffffUL {
-    if groups_back == 0UL {
-      None
-    } else {
-      Some(largest_group - (groups_back - 1UL))
-    }
-  } else {
-    let next = largest_group + 1UL
-    Some(if groups_back >= next { 0UL } else { next - groups_back })
-  }
-}
-
-///|
 fn resolve_subscription_filter(
   parameters : Array[@protocol.MessageParameter],
   largest : (UInt64, UInt64)?,
@@ -191,20 +171,17 @@ fn resolve_subscription_filter(
       match parameter.value {
         LocationFilter(Unfiltered) => return None
         LocationFilter(RelativeStart(groups_back)) => {
-          let (start_group, impossible) = match largest {
-            None => (0UL, false)
+          let start_group = match largest {
+            None => 0UL
             Some((group_id, _)) =>
-              match relative_start_group(group_id, groups_back) {
-                Some(group) => (group, false)
-                None => (0UL, true)
-              }
+              @moq_core.relative_start_group(group_id, groups_back)
           }
           return Some({
             start_group,
             start_object: 0UL,
             end_group: None,
             end_object: None,
-            impossible,
+            impossible: false,
           })
         }
         LocationFilter(NextObject) => {

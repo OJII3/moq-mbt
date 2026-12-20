@@ -2,10 +2,15 @@ predicate even(value : UInt64) {
   value % 2UL == 0UL
 }
 
+predicate odd(value : UInt64) {
+  value % 2UL == 1UL
+}
+
+/// Draft 22 §6.4.2.1: clients allocate even Request IDs from 0 and servers
+/// allocate odd Request IDs from 1; each allocation increments by two.
 predicate request_id_cursor(next : UInt64) {
   0UL <= next &&
-  next <= 0xfffffffffffffffdUL &&
-  even(next)
+  next <= 0xfffffffffffffffdUL
 }
 
 predicate request_id_allocation_post(
@@ -16,6 +21,10 @@ predicate request_id_allocation_post(
   allocation.next() == next + 2UL &&
   allocation.next() == allocation.request_id() + 2UL &&
   allocation.request_id() < allocation.next() &&
-  (even(next) → even(allocation.request_id())) &&
-  even(allocation.next())
+  (even(next) → (
+    even(allocation.request_id()) && even(allocation.next())
+  )) &&
+  (odd(next) → (
+    odd(allocation.request_id()) && odd(allocation.next())
+  ))
 }

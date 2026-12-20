@@ -1266,10 +1266,7 @@ fn resolve_fill_range(
   let (start, inclusive_end) = match filter {
     Unfiltered => (fetch_location(0UL, 0UL), largest_location)
     RelativeStart(groups_back) => {
-      let group = match relative_start_group(largest_group, groups_back) {
-        Some(group) => group
-        None => return None
-      }
+      let group = @moq_core.relative_start_group(largest_group, groups_back)
       (fetch_location(group, 0UL), largest_location)
     }
     NextObject => {

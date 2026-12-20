@@ -536,7 +536,11 @@ test "local update-created fill fetch stops on parent peer reset and stop" {
   let (stopped, stopped_id, _) = fill_test_local_update_subscription()
   assert_eq(
     stopped.receive(SendStopped(StreamId(20), 5UL)),
-    Ok([StopReceiving(StreamId(20), 5UL), StopReceiving(StreamId(30), 5UL)]),
+    Ok([
+      AbortSend(StreamId(20), 5UL),
+      StopReceiving(StreamId(20), 5UL),
+      StopReceiving(StreamId(30), 5UL),
+    ]),
   )
   assert_eq(stopped.take_notices(), [
     LocalSubscriptionEnded(stopped_id, 20, client_track(b"archive")),
@@ -706,13 +710,34 @@ test "publisher handles RelativeStart fill filters at UInt64 maximum" {
   )
   ignore(publisher.take_notices())
 
-  let impossible = accept_peer_filter_subscription(
+  let valid_zero = accept_peer_filter_subscription(
     publisher,
     3UL,
     42,
     fill_relative_parameters(0UL),
   )
-  assert_true(impossible is [SendChunk(StreamId(_), _)])
+  match valid_zero {
+    [
+      SendChunk(StreamId(_), _),
+      OpenStream(Unidirectional, FetchData(request_id)),
+    ] => assert_eq(request_id, RequestId(3UL))
+    _ => fail("expected a fill fetch stream for RelativeStart(0)")
+  }
+  ignore(publisher.receive(StreamOpened(FetchData(3UL), StreamId(58))).unwrap())
+  assert_eq(
+    publisher.send_fetch_object(
+      RequestId(3UL),
+      fill_relative_object(0xffffffffffffffffUL - 1UL, 0UL),
+    ),
+    Err(InvalidFetchRange),
+  )
+  assert_true(
+    publisher.send_fetch_object(
+      RequestId(3UL),
+      fill_relative_object(0xffffffffffffffffUL, 0UL),
+    )
+    is Ok(_),
+  )
 
   let valid = accept_peer_filter_subscription(
     publisher,
@@ -795,7 +820,7 @@ fn fill_test_empty_relative_fill_parameters() -> Array[
 }
 
 ///|
-test "local SUBSCRIBE with empty RelativeStart fill range keeps no phantom fill fetch" {
+test "local SUBSCRIBE with RelativeStart(0) fill range at UInt64 maximum accepts max group" {
   let subscriber = client_session_ready()
   let track = client_track(b"archive")
   let fill = fill_test_empty_relative_fill_parameters()
@@ -831,14 +856,14 @@ test "local SUBSCRIBE with empty RelativeStart fill range keeps no phantom fill 
     LocalSubscribeEstablished(subscription_id, 1UL),
   ])
 
-  // The publisher never opens a fill stream for an empty range. A stray fill
-  // stream for the subscription Request ID must be discarded, not accepted.
-  let stray_object = fill_relative_object(0xffffffffffffffffUL, 0UL)
+  // RelativeStart(0) clamps Largest.Object.Group + 1 to the UInt64 maximum,
+  // so the fill stream for the max group is valid and must be accepted.
+  let fill_object = fill_relative_object(0xffffffffffffffffUL, 0UL)
   let wire = @protocol.encode_fetch_header({
       request_id: subscription_id.to_uint64(),
     }) +
     @protocol.FetchDataEncoder::new(Ascending)
-    .encode(FetchDataObject(stray_object))
+    .encode(FetchDataObject(fill_object))
     .unwrap()
   assert_eq(
     subscriber.receive(InboundStreamStarted(StreamId(30), Unidirectional)),
@@ -846,11 +871,14 @@ test "local SUBSCRIBE with empty RelativeStart fill range keeps no phantom fill 
   )
   assert_eq(subscriber.receive(StreamData(StreamId(30), wire)), Ok([]))
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
-  assert_eq(subscriber.take_notices(), [])
+  assert_eq(subscriber.take_notices(), [
+    FetchObjectReceived(subscription_id, fill_object),
+    LocalFetchFinished(subscription_id),
+  ])
 
   let done = @protocol.PublishDoneMessage::{
     code: 0UL,
-    stream_count: 0UL,
+    stream_count: 1UL,
     reason: b"",
   }
   assert_eq(
@@ -1034,7 +1062,11 @@ test "resetting or stopping local PUBLISH aborts its update-created fill fetch" 
   let stopped = fill_test_local_publish_update()
   assert_eq(
     stopped.receive(SendStopped(StreamId(20), 5UL)),
-    Ok([StopReceiving(StreamId(20), 5UL), AbortSend(StreamId(60), 5UL)]),
+    Ok([
+      AbortSend(StreamId(20), 5UL),
+      StopReceiving(StreamId(20), 5UL),
+      AbortSend(StreamId(60), 5UL),
+    ]),
   )
   assert_eq(stopped.take_notices(), [
     LocalSubscriptionEnded(0UL, 20, publisher_track()),

@@ -8,6 +8,7 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 
 | パッケージ | 責務 |
 | --- | --- |
+| `moq_core` | Sans-I/O の純粋なプロトコル規則（LOCATION_FILTER のクランプ、締切の飽和加算） |
 | `protocol` | Draft 22 のメッセージ、wire format、エンコードとデコード |
 | `session` | ロール非依存の MoQ セッションの状態、制御メッセージ、受信イベントと送信アクション |
 | `driver` | 送信アクションをトランスポートへ流す portable な pump と queue 管理 |
@@ -15,7 +16,7 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 | `js_adapter` | Browser の WebTransport アダプターと `BrowserClient` facade |
 | `test_support` | 公開 `SessionTransport` / `SessionDriver` を使う scripted transport |
 
-依存の向きは `session` から `protocol`、`driver` から `session`、各トランスポートアダプターから `session` と `driver` とする。セッションは MsQuic や WebTransport の API に依存しない。Native の `transport` と Browser の `js_adapter` はどちらも共有の `SessionDriver` と `SessionTransport` 契約を使い、固有の I/O と facade だけを提供する。
+依存の向きは `session` から `protocol` / `moq_core` / `lifecycle`、`driver` から `session`、各トランスポートアダプターから `session` と `driver` とする。セッションは MsQuic や WebTransport の API に依存しない。Native の `transport` と Browser の `js_adapter` はどちらも共有の `SessionDriver` と `SessionTransport` 契約を使い、固有の I/O と facade だけを提供する。
 
 ## ロール境界
 
