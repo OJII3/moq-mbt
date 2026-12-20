@@ -53,11 +53,11 @@ fn subscription_forward(parameters : Array[@protocol.MessageParameter]) -> Bool 
 }
 
 ///|
-fn ClientSession::receive_peer_subscription_update(
-  self : ClientSession,
+fn Session::receive_peer_subscription_update(
+  self : Session,
   stream : Int64,
   message : @protocol.RequestUpdateMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if (message.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
@@ -191,11 +191,11 @@ fn ClientSession::receive_peer_subscription_update(
 ///|
 /// Send REQUEST_UPDATE on an accepted local SUBSCRIBE. Only one outgoing update
 /// can be pending because its response carries no Request ID.
-pub fn ClientSession::update_subscription(
-  self : ClientSession,
+pub fn Session::update_subscription(
+  self : Session,
   request_id : RequestId,
   parameters : Array[@protocol.MessageParameter],
-) -> Result[(RequestId, Array[SessionAction]), ClientSessionError] {
+) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   let request_id = request_id.to_uint64()
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
@@ -247,11 +247,11 @@ pub fn ClientSession::update_subscription(
 
 ///|
 /// Accept the next peer update waiting on a published subscription.
-pub fn ClientSession::accept_subscription_update(
-  self : ClientSession,
+pub fn Session::accept_subscription_update(
+  self : Session,
   update : InboundRequestUpdate,
   response : @protocol.RequestOkMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = update.stream.to_int64()
   let update_id = update.update_id.to_uint64()
   let request_id = update.request_id.to_uint64()
@@ -380,11 +380,11 @@ pub fn ClientSession::accept_subscription_update(
 
 ///|
 /// Reject a peer update and terminate the subscription with UPDATE_FAILED.
-pub fn ClientSession::reject_subscription_update(
-  self : ClientSession,
+pub fn Session::reject_subscription_update(
+  self : Session,
   update : InboundRequestUpdate,
   error : @protocol.RequestErrorMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = update.stream.to_int64()
   let update_id = update.update_id.to_uint64()
   let request_id = update.request_id.to_uint64()
@@ -432,8 +432,8 @@ pub fn ClientSession::reject_subscription_update(
 }
 
 ///|
-fn ClientSession::abort_subscription_object_streams(
-  self : ClientSession,
+fn Session::abort_subscription_object_streams(
+  self : Session,
   subscription_stream : Int64,
   error_code : UInt64,
 ) -> (Array[Int64], Array[SessionAction]) {
@@ -466,8 +466,8 @@ fn ClientSession::abort_subscription_object_streams(
 }
 
 ///|
-fn ClientSession::stop_subscription_object_sends(
-  self : ClientSession,
+fn Session::stop_subscription_object_sends(
+  self : Session,
   subscription_stream : Int64,
   error_code : UInt64,
 ) -> Array[SessionAction] {
@@ -478,8 +478,8 @@ fn ClientSession::stop_subscription_object_sends(
 }
 
 ///|
-fn ClientSession::finish_failed_subscription(
-  self : ClientSession,
+fn Session::finish_failed_subscription(
+  self : Session,
   stream : Int64,
 ) -> Array[SessionAction] {
   guard self.published_subscriptions.get(stream) is Some(subscription) else {

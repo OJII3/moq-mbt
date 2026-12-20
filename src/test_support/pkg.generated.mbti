@@ -19,7 +19,7 @@ pub fn ScriptedTransport::complete_datagram(Self, @driver.TransportWriteOutcome)
 pub fn ScriptedTransport::complete_open(Self, @driver.TransportOpenOutcome) -> Bool
 pub fn ScriptedTransport::complete_send(Self, Int64, @driver.TransportWriteOutcome) -> Bool
 pub fn ScriptedTransport::new() -> Self
-pub fn ScriptedTransport::open_stream(Self, @session.ClientStreamDirection, @session.ClientStreamPurpose, (@driver.TransportOpenOutcome) -> Unit) -> @driver.TransportAcceptance
+pub fn ScriptedTransport::open_stream(Self, @session.StreamDirection, @session.StreamPurpose, (@driver.TransportOpenOutcome) -> Unit) -> @driver.TransportAcceptance
 pub fn ScriptedTransport::script_datagram(Self, @driver.TransportAcceptance) -> Unit
 pub fn ScriptedTransport::script_open(Self, @driver.TransportAcceptance) -> Unit
 pub fn ScriptedTransport::script_send(Self, @driver.TransportAcceptance) -> Unit
@@ -31,7 +31,7 @@ pub impl @driver.SessionTransport for ScriptedTransport
 
 #derive(Eq, @debug.Debug)
 pub(all) enum TransportCall {
-  OpenStream(@session.ClientStreamDirection, @session.ClientStreamPurpose)
+  OpenStream(@session.StreamDirection, @session.StreamPurpose)
   Send(Int64, Bytes, Bool)
   SendDatagram(Bytes)
   AbortSend(Int64, UInt64)

@@ -3,7 +3,7 @@
 /// allocation, FIN waiting, and abort state; this handle only carries the
 /// group token and the next Object ID.
 struct ObjectGroupWriter {
-  session : ClientSession
+  session : Session
   subscription_stream : Int64
   mut group_id : UInt64
   mut token : UInt64
@@ -27,13 +27,13 @@ pub fn ObjectGroupWriter::token(self : ObjectGroupWriter) -> UInt64 {
 /// contain the `OpenStream` request. Use `ObjectGroupWriter::token` to match the
 /// StreamOpened event for this group. Wait for StreamOpened before submitting
 /// Objects; earlier sends return ObjectStreamNotReady without retaining payload.
-pub fn ClientSession::open_object_group(
-  self : ClientSession,
+pub fn Session::open_object_group(
+  self : Session,
   subscription_stream : StreamId,
   group_id : UInt64,
   end_of_group~ : Bool = false,
   has_properties~ : Bool = false,
-) -> Result[(ObjectGroupWriter, Array[SessionAction]), ClientSessionError] {
+) -> Result[(ObjectGroupWriter, Array[SessionAction]), SessionError] {
   let subscription_stream = subscription_stream.to_int64()
   guard self.publisher_request_for_subscription(subscription_stream)
     is Some(publisher_request_id) else {
@@ -91,7 +91,7 @@ pub fn ClientSession::open_object_group(
 pub fn ObjectGroupWriter::send(
   self : ObjectGroupWriter,
   payload : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   self.send_frame({
     object_id: self.next_object_id,
     status: Normal,
@@ -107,7 +107,7 @@ pub fn ObjectGroupWriter::send(
 pub fn ObjectGroupWriter::send_frame(
   self : ObjectGroupWriter,
   frame : @protocol.SubgroupFrame,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.finished || self.aborted {
     return Err(UnexpectedMessage)
   }
@@ -132,7 +132,7 @@ pub fn ObjectGroupWriter::send_frame(
 /// ID. The returned actions contain the FIN and the next `OpenStream`.
 pub fn ObjectGroupWriter::rotate(
   self : ObjectGroupWriter,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let notice_start = self.session.notices.length()
   let finish_actions = match self.finish() {
     Ok(value) => value
@@ -163,7 +163,7 @@ pub fn ObjectGroupWriter::rotate(
 /// fresh Clock immediately beforehand.
 pub fn ObjectGroupWriter::finish(
   self : ObjectGroupWriter,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.finished || self.aborted {
     return Err(UnexpectedMessage)
   }
@@ -183,7 +183,7 @@ pub fn ObjectGroupWriter::finish(
 pub fn ObjectGroupWriter::abort(
   self : ObjectGroupWriter,
   code : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.aborted {
     return Ok([])
   }
@@ -210,8 +210,8 @@ pub fn ObjectGroupWriter::abort(
 }
 
 ///|
-fn ClientSession::publisher_request_for_subscription(
-  self : ClientSession,
+fn Session::publisher_request_for_subscription(
+  self : Session,
   subscription_stream : Int64,
 ) -> UInt64? {
   match self.request_stream_routes.get(subscription_stream) {
@@ -226,10 +226,10 @@ fn ClientSession::publisher_request_for_subscription(
 }
 
 ///|
-fn ClientSession::finish_pending_group(
-  self : ClientSession,
+fn Session::finish_pending_group(
+  self : Session,
   token : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   match self.pending_object_streams.get(token) {
     Some(pending) => {
       if self.delivery_timeout(pending.subscription_stream, 0x06UL) != 0UL &&
@@ -249,11 +249,11 @@ fn ClientSession::finish_pending_group(
 }
 
 ///|
-fn ClientSession::cancel_pending_group(
-  self : ClientSession,
+fn Session::cancel_pending_group(
+  self : Session,
   token : UInt64,
   code : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   match self.pending_object_streams.get(token) {
     Some(pending) => {
       pending.cancelled_error_code = Some(code)
@@ -264,11 +264,11 @@ fn ClientSession::cancel_pending_group(
 }
 
 ///|
-fn ClientSession::abort_outgoing_object_stream(
-  self : ClientSession,
+fn Session::abort_outgoing_object_stream(
+  self : Session,
   stream : Int64,
   code : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   guard self.outgoing_object_streams.get(stream) is Some(outgoing) else {
     return Err(UnknownStream)
   }

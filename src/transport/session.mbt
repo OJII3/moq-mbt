@@ -230,7 +230,7 @@ fn QuicSessionTransport::abandon_send(
 ///|
 fn client_stream_direction(
   direction : StreamDirection,
-) -> @session.ClientStreamDirection {
+) -> @session.StreamDirection {
   match direction {
     Unidirectional => Unidirectional
     Bidirectional => Bidirectional
@@ -305,7 +305,7 @@ fn QuicSessionDriver::config() -> @driver.SessionDriverConfig {
 /// driver's single monotonic clock.
 pub fn QuicSessionDriver::new(
   client : Client,
-  session : @session.ClientSession,
+  session : @session.Session,
   clock~ : () -> UInt64 = fn() { @env.now() },
 ) -> QuicSessionDriver {
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
@@ -321,9 +321,7 @@ pub fn QuicSessionDriver::new(
 
 ///|
 /// Access the driven session to invoke its Sans-I/O operations.
-pub fn QuicSessionDriver::session(
-  self : QuicSessionDriver,
-) -> @session.ClientSession {
+pub fn QuicSessionDriver::session(self : QuicSessionDriver) -> @session.Session {
   self.driver.session()
 }
 
@@ -361,7 +359,7 @@ pub fn QuicSessionDriver::take_notices(
 /// Drain streams opened since the last call.
 pub fn QuicSessionDriver::take_opened_streams(
   self : QuicSessionDriver,
-) -> Array[(@session.ClientStreamPurpose, @session.StreamId)] {
+) -> Array[(@session.StreamPurpose, @session.StreamId)] {
   self.driver.take_opened_streams()
 }
 

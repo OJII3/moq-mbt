@@ -6,7 +6,7 @@ implements the public `SessionTransport` contract without network I/O and works
 with the real `SessionDriver` on both native and JavaScript targets.
 
 ```moonbit
-let session = @session.ClientSession::new(
+let session = @session.Session::new(
   @session.Draft22,
   { options: [] },
 ).unwrap()

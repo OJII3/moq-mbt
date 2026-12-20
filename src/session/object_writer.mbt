@@ -9,7 +9,7 @@ priv struct PartialObject {
 /// Incremental payload writer. Each write returns its own send action and does
 /// not retain payload bytes in the session. Finish validates the declared length.
 struct ObjectWriter {
-  session : ClientSession
+  session : Session
   stream : Int64
   object_id : UInt64
   mut finished : Bool
@@ -26,7 +26,7 @@ pub fn ObjectGroupWriter::begin_object(
   self : ObjectGroupWriter,
   payload_length : UInt64,
   properties~ : Bytes = b"",
-) -> Result[(ObjectWriter, Array[SessionAction]), ClientSessionError] {
+) -> Result[(ObjectWriter, Array[SessionAction]), SessionError] {
   if self.finished || self.aborted {
     return Err(UnexpectedMessage)
   }
@@ -102,7 +102,7 @@ pub fn ObjectGroupWriter::begin_object(
 pub fn ObjectWriter::write(
   self : ObjectWriter,
   chunk : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.finished {
     return Err(UnexpectedMessage)
   }
@@ -157,7 +157,7 @@ pub fn ObjectWriter::write(
 /// An incomplete Object can still be written after this returns a length error.
 pub fn ObjectWriter::finish(
   self : ObjectWriter,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.finished {
     return Err(UnexpectedMessage)
   }

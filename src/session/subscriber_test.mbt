@@ -28,7 +28,7 @@ fn subscriber_frame(
 }
 
 ///|
-fn subscriber_pending() -> @session.ClientSession raise {
+fn subscriber_pending() -> @session.Session raise {
   let subscriber = client_session_ready()
   ignore(subscriber.subscribe_track(subscriber_track()).unwrap())
   ignore(subscriber.take_notices())
@@ -38,7 +38,7 @@ fn subscriber_pending() -> @session.ClientSession raise {
 }
 
 ///|
-fn subscriber_started() -> @session.ClientSession raise {
+fn subscriber_started() -> @session.Session raise {
   let subscriber = subscriber_pending()
   assert_eq(subscriber.receive(StreamData(30, b"\x04\x00\x02\x01\x00")), Ok([]))
   assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0, 1)])
@@ -48,7 +48,7 @@ fn subscriber_started() -> @session.ClientSession raise {
 
 ///|
 fn subscriber_start_stream(
-  subscriber : @session.ClientSession,
+  subscriber : @session.Session,
   stream : Int64,
 ) -> Unit raise {
   assert_eq(

@@ -3,7 +3,7 @@
 /// `Fatal`. Send completion is controlled separately from these observations.
 #derive(Debug, Eq)
 pub(all) enum TransportCall {
-  OpenStream(@session.ClientStreamDirection, @session.ClientStreamPurpose)
+  OpenStream(@session.StreamDirection, @session.StreamPurpose)
   Send(Int64, Bytes, Bool)
   SendDatagram(Bytes)
   AbortSend(Int64, UInt64)

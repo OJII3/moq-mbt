@@ -57,8 +57,8 @@ fn RequestStreamOwner::requires_cancel(self : RequestStreamOwner) -> Bool {
 }
 
 ///|
-fn ClientSession::set_request_stream_owner(
-  self : ClientSession,
+fn Session::set_request_stream_owner(
+  self : Session,
   stream : Int64,
   owner : RequestStreamOwner,
 ) -> Unit {
@@ -66,16 +66,13 @@ fn ClientSession::set_request_stream_owner(
 }
 
 ///|
-fn ClientSession::request_stream_exists(
-  self : ClientSession,
-  stream : Int64,
-) -> Bool {
+fn Session::request_stream_exists(self : Session, stream : Int64) -> Bool {
   self.request_stream_routes.get(stream) is Some(_)
 }
 
 ///|
-fn ClientSession::request_stream_requires_cancel(
-  self : ClientSession,
+fn Session::request_stream_requires_cancel(
+  self : Session,
   stream : Int64,
 ) -> Bool {
   match self.request_stream_routes.get(stream) {
@@ -85,7 +82,7 @@ fn ClientSession::request_stream_requires_cancel(
 }
 
 ///|
-fn ClientSession::has_active_request_family_work(self : ClientSession) -> Bool {
+fn Session::has_active_request_family_work(self : Session) -> Bool {
   for (_, request) in self.requests {
     if request.has_active_work() {
       return true
@@ -140,10 +137,7 @@ fn ClientSession::has_active_request_family_work(self : ClientSession) -> Bool {
 }
 
 ///|
-fn ClientSession::request_stream_id(
-  self : ClientSession,
-  stream : Int64,
-) -> UInt64 {
+fn Session::request_stream_id(self : Session, stream : Int64) -> UInt64 {
   match self.request_stream_routes.get(stream) {
     Some(owner) => owner.request_id()
     None => 0UL
@@ -151,10 +145,10 @@ fn ClientSession::request_stream_id(
 }
 
 ///|
-fn ClientSession::finish_request_stream(
-  self : ClientSession,
+fn Session::finish_request_stream(
+  self : Session,
   stream : Int64,
-) -> Result[Array[SessionAction], ClientSessionError]? {
+) -> Result[Array[SessionAction], SessionError]? {
   match self.request_stream_routes.get(stream) {
     Some(TrackStatusResponse(request_id)) =>
       Some(self.finish_track_status_local_stream(stream, request_id))
@@ -187,11 +181,11 @@ fn ClientSession::finish_request_stream(
 }
 
 ///|
-fn ClientSession::reset_request_stream(
-  self : ClientSession,
+fn Session::reset_request_stream(
+  self : Session,
   stream : Int64,
   error_code : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError]? {
+) -> Result[Array[SessionAction], SessionError]? {
   match self.request_stream_routes.get(stream) {
     Some(NamespaceSubscriptionResponse(_)) =>
       Some(Ok(self.end_namespace_subscription(stream, PeerReset(error_code))))
@@ -211,11 +205,11 @@ fn ClientSession::reset_request_stream(
 }
 
 ///|
-fn ClientSession::finish_track_request_stream(
-  self : ClientSession,
+fn Session::finish_track_request_stream(
+  self : Session,
   stream : Int64,
   request_id : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = self.requests.get(request_id).unwrap()
   request.lifetime = request.lifetime.advance(PeerFin, true)
   request.response_buffer = b""
@@ -224,10 +218,10 @@ fn ClientSession::finish_track_request_stream(
 }
 
 ///|
-fn ClientSession::finish_inbound_subscription_stream(
-  self : ClientSession,
+fn Session::finish_inbound_subscription_stream(
+  self : Session,
   stream : Int64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let inbound = self.inbound_subscriptions.get(stream).unwrap()
   inbound.lifetime = inbound.lifetime.advance(PeerFin, true)
   self.inbound_buffers.remove(stream)
@@ -235,10 +229,7 @@ fn ClientSession::finish_inbound_subscription_stream(
 }
 
 ///|
-fn ClientSession::note_request_local_fin(
-  self : ClientSession,
-  stream : Int64,
-) -> Unit {
+fn Session::note_request_local_fin(self : Session, stream : Int64) -> Unit {
   match self.request_stream_routes.get(stream) {
     Some(TrackResponse(request_id)) =>
       self.note_track_request_local_fin(request_id)
@@ -285,8 +276,8 @@ fn ClientSession::note_request_local_fin(
 }
 
 ///|
-fn ClientSession::note_track_request_local_fin(
-  self : ClientSession,
+fn Session::note_track_request_local_fin(
+  self : Session,
   request_id : UInt64,
 ) -> Unit {
   let request = self.requests.get(request_id).unwrap()
@@ -294,8 +285,8 @@ fn ClientSession::note_track_request_local_fin(
 }
 
 ///|
-fn ClientSession::note_namespace_request_local_fin(
-  self : ClientSession,
+fn Session::note_namespace_request_local_fin(
+  self : Session,
   request_id : UInt64,
 ) -> Unit {
   let request = self.namespace_requests.get(request_id).unwrap()
@@ -303,8 +294,8 @@ fn ClientSession::note_namespace_request_local_fin(
 }
 
 ///|
-fn ClientSession::request_route_local_send_closed(
-  self : ClientSession,
+fn Session::request_route_local_send_closed(
+  self : Session,
   stream : Int64,
   owner : RequestStreamOwner,
 ) -> Bool {
@@ -337,8 +328,8 @@ fn ClientSession::request_route_local_send_closed(
 }
 
 ///|
-fn ClientSession::request_route_cancelled(
-  self : ClientSession,
+fn Session::request_route_cancelled(
+  self : Session,
   stream : Int64,
   owner : RequestStreamOwner,
 ) -> Bool {
@@ -372,8 +363,8 @@ fn ClientSession::request_route_cancelled(
 
 ///|
 /// Close the local direction of a completed request stream exactly once.
-fn ClientSession::request_local_fin_actions(
-  self : ClientSession,
+fn Session::request_local_fin_actions(
+  self : Session,
   stream : Int64,
 ) -> Array[SessionAction] {
   guard self.request_stream_routes.get(stream) is Some(owner) else { return [] }

@@ -1,7 +1,7 @@
 ///|
 fn delivery_publisher_with_clock(
   initialize_clock : Bool,
-) -> @session.ClientSession raise {
+) -> @session.Session raise {
   let publisher = publisher_announced()
   if initialize_clock {
     ignore(publisher.receive(Clock(0UL)).unwrap())
@@ -37,12 +37,12 @@ fn delivery_publisher_with_clock(
 }
 
 ///|
-fn delivery_publisher() -> @session.ClientSession raise {
+fn delivery_publisher() -> @session.Session raise {
   delivery_publisher_with_clock(true)
 }
 
 ///|
-fn delivery_publisher_without_clock() -> @session.ClientSession raise {
+fn delivery_publisher_without_clock() -> @session.Session raise {
   delivery_publisher_with_clock(false)
 }
 
@@ -216,7 +216,7 @@ fn delivery_properties_publisher(
   properties : Bytes,
   object_timeout : UInt64,
   subgroup_timeout : UInt64,
-) -> @session.ClientSession raise {
+) -> @session.Session raise {
   let publisher = client_session_ready()
   ignore(publisher.publish_track(publisher_track(), 1UL, properties~).unwrap())
   ignore(publisher.take_notices())

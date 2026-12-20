@@ -164,17 +164,14 @@ priv struct InboundSubscription {
 }
 
 ///|
-fn ClientSession::allocate_request_id(self : ClientSession) -> UInt64 {
+fn Session::allocate_request_id(self : Session) -> UInt64 {
   let allocation = @lifecycle.allocate_request_id(self.next_request_id)
   self.next_request_id = allocation.next
   allocation.request_id
 }
 
 ///|
-fn ClientSession::subscription_is_active(
-  self : ClientSession,
-  stream : Int64,
-) -> Bool {
+fn Session::subscription_is_active(self : Session, stream : Int64) -> Bool {
   let active = match self.request_stream_routes.get(stream) {
     Some(InboundSubscription(_)) =>
       self.inbound_subscriptions.get(stream).unwrap().state.is_accepted()
@@ -194,11 +191,11 @@ fn ClientSession::subscription_is_active(
 }
 
 ///|
-fn ClientSession::receive_request(
-  self : ClientSession,
+fn Session::receive_request(
+  self : Session,
   stream : Int64,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   match self.request_stream_routes.get(stream) {
     Some(NamespaceSubscriptionResponse(request_id)) =>
       self.receive_namespace_subscription_response(request_id, stream, bytes)
@@ -224,12 +221,12 @@ fn ClientSession::receive_request(
 }
 
 ///|
-fn ClientSession::receive_response(
-  self : ClientSession,
+fn Session::receive_response(
+  self : Session,
   request_id : UInt64,
   stream : Int64,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = self.requests.get(request_id).unwrap()
   if request.lifetime.cancelled {
     if request.kind == Subscribing && request.track_alias is None {
@@ -466,8 +463,8 @@ fn ClientSession::receive_response(
 }
 
 ///|
-fn ClientSession::remember_cancelled_subscribe_alias(
-  self : ClientSession,
+fn Session::remember_cancelled_subscribe_alias(
+  self : Session,
   request_id : UInt64,
   request : ClientRequest,
   bytes : Bytes,
@@ -496,11 +493,11 @@ fn ClientSession::remember_cancelled_subscribe_alias(
 }
 
 ///|
-fn ClientSession::receive_publish_done(
-  self : ClientSession,
+fn Session::receive_publish_done(
+  self : Session,
   request_id : UInt64,
   message : @protocol.PublishDoneMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = self.requests.get(request_id).unwrap()
   if !request.is_accepted() ||
     request.is_terminal() ||
@@ -537,8 +534,8 @@ fn track_supports_dynamic_groups(properties : Bytes) -> Bool? {
 }
 
 ///|
-fn ClientSession::note_request_object_stream_opened(
-  self : ClientSession,
+fn Session::note_request_object_stream_opened(
+  self : Session,
   request_id : UInt64,
 ) -> Unit {
   let request = self.requests.get(request_id).unwrap()
@@ -546,8 +543,8 @@ fn ClientSession::note_request_object_stream_opened(
 }
 
 ///|
-fn ClientSession::note_request_object_stream_closed(
-  self : ClientSession,
+fn Session::note_request_object_stream_closed(
+  self : Session,
   request_id : UInt64,
 ) -> Unit {
   let request = self.requests.get(request_id).unwrap()
@@ -555,8 +552,8 @@ fn ClientSession::note_request_object_stream_closed(
 }
 
 ///|
-fn ClientSession::take_ready_publish_done(
-  self : ClientSession,
+fn Session::take_ready_publish_done(
+  self : Session,
   request_id : UInt64,
 ) -> @protocol.PublishDoneMessage? {
   let request = self.requests.get(request_id).unwrap()
@@ -578,13 +575,13 @@ fn ClientSession::take_ready_publish_done(
 ///|
 /// Start a local PUBLISH request. IDs are shared with SUBSCRIBE and increase by
 /// two, starting at the client-reserved even ID 0.
-pub fn ClientSession::publish_track(
-  self : ClientSession,
+pub fn Session::publish_track(
+  self : Session,
   track : @protocol.TrackName,
   track_alias : TrackAlias,
   properties~ : Bytes = b"",
   parameters~ : Array[@protocol.MessageParameter] = [],
-) -> Result[(RequestId, Array[SessionAction]), ClientSessionError] {
+) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   let track_alias = track_alias.to_uint64()
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
@@ -642,11 +639,11 @@ pub fn ClientSession::publish_track(
 
 ///|
 /// Start a local SUBSCRIBE request, optionally with initial parameters.
-pub fn ClientSession::subscribe_track(
-  self : ClientSession,
+pub fn Session::subscribe_track(
+  self : Session,
   track : @protocol.TrackName,
   parameters~ : Array[@protocol.MessageParameter] = [],
-) -> Result[(RequestId, Array[SessionAction]), ClientSessionError] {
+) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   match self.start_subscription_request(track, parameters) {
     Ok((request_id, actions)) => {
       self.remember_desired_subscription(track, parameters)
@@ -657,11 +654,11 @@ pub fn ClientSession::subscribe_track(
 }
 
 ///|
-fn ClientSession::start_subscription_request(
-  self : ClientSession,
+fn Session::start_subscription_request(
+  self : Session,
   track : @protocol.TrackName,
   parameters : Array[@protocol.MessageParameter],
-) -> Result[(UInt64, Array[SessionAction]), ClientSessionError] {
+) -> Result[(UInt64, Array[SessionAction]), SessionError] {
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -720,10 +717,10 @@ fn ClientSession::start_subscription_request(
 /// Finish sending updates on a local SUBSCRIBE request stream.
 /// The response direction remains open for SUBSCRIBE_OK, Objects, and
 /// PUBLISH_DONE. Calling this more than once has no effect.
-pub fn ClientSession::finish_subscription_updates(
-  self : ClientSession,
+pub fn Session::finish_subscription_updates(
+  self : Session,
   request_id : RequestId,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request_id = request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
@@ -752,10 +749,10 @@ pub fn ClientSession::finish_subscription_updates(
 /// by Request ID. Namespace subscriptions use request-side FIN as cancellation;
 /// track subscriptions may use FIN only to finish their update direction.
 /// Repeating cancellation after termination is a no-op.
-pub fn ClientSession::cancel_request(
-  self : ClientSession,
+pub fn Session::cancel_request(
+  self : Session,
   request_id : RequestId,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request_id = request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
@@ -851,8 +848,8 @@ pub fn ClientSession::cancel_request(
 }
 
 ///|
-fn ClientSession::end_request_stream(
-  self : ClientSession,
+fn Session::end_request_stream(
+  self : Session,
   stream : Int64,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
@@ -882,8 +879,8 @@ fn ClientSession::end_request_stream(
 }
 
 ///|
-fn ClientSession::end_fetch_request_stream(
-  self : ClientSession,
+fn Session::end_fetch_request_stream(
+  self : Session,
   stream : Int64,
   request_id : UInt64,
   event : @lifecycle.RequestLifetimeEvent,
@@ -918,8 +915,8 @@ fn ClientSession::end_fetch_request_stream(
 }
 
 ///|
-fn ClientSession::end_track_request_stream(
-  self : ClientSession,
+fn Session::end_track_request_stream(
+  self : Session,
   stream : Int64,
   request_id : UInt64,
   event : @lifecycle.RequestLifetimeEvent,
@@ -1001,8 +998,8 @@ fn ClientSession::end_track_request_stream(
 }
 
 ///|
-fn ClientSession::cancel_outgoing_object_streams(
-  self : ClientSession,
+fn Session::cancel_outgoing_object_streams(
+  self : Session,
   subscription_stream : Int64,
   error_code : UInt64,
 ) -> Array[SessionAction] {
@@ -1024,8 +1021,8 @@ fn ClientSession::cancel_outgoing_object_streams(
 }
 
 ///|
-fn ClientSession::has_pending_publish_done(
-  self : ClientSession,
+fn Session::has_pending_publish_done(
+  self : Session,
   subscription_stream : Int64,
 ) -> Bool {
   match self.published_subscriptions.get(subscription_stream) {
@@ -1035,8 +1032,8 @@ fn ClientSession::has_pending_publish_done(
 }
 
 ///|
-fn ClientSession::cancel_incoming_object_streams(
-  self : ClientSession,
+fn Session::cancel_incoming_object_streams(
+  self : Session,
   request_id : UInt64,
   error_code : UInt64,
 ) -> Array[SessionAction] {

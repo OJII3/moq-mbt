@@ -80,19 +80,19 @@ limited to 256 datagrams and 1 MiB; reaching either limit emits
 `DatagramReceiveQueueFull` and stops the local datagram reader. Connection close
 releases the reader and writer and resolves waiting reads with `DatagramsClosed`.
 
-## Client session driver
+## Session driver
 
 `WebTransportSessionDriver::from_setup(connection, setup)` creates a Draft 22
-`ClientSession` and removes Native-only PATH and AUTHORITY parameters from its
+`Session` and removes Native-only PATH and AUTHORITY parameters from its
 SETUP options; the WebTransport URL supplies those values. Pass
 `desired_subscriptions=desired` to restore subscriptions after reconnecting.
 Call `start()` after connection creation, then use `dispatch(actions)` for
 operations on `driver.session()` and `next_notice()` to receive session
 notices. `SessionDriver` automatically drains notices from the underlying
-`ClientSession` at its `dispatch`, `receive`, `pump`, `tick`, `take_notices`,
+`Session` at its `dispatch`, `receive`, `pump`, `tick`, `take_notices`,
 and failure boundaries, including notices emitted by a direct session
 operation before the caller dispatches its returned actions. Callers using a
-raw Sans-I/O `ClientSession` without the driver must call
+raw Sans-I/O `Session` without the driver must call
 `session.take_notices()` themselves instead. The adapter implements
 `SessionTransport` from the shared `driver` package; action queueing,
 per-stream ordering, and retry live there, with

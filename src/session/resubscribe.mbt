@@ -34,9 +34,9 @@ fn copy_desired_subscriptions(
 
 ///|
 /// Return the current reconnect intent for this session. This snapshot can be
-/// passed as `desired_subscriptions` to `ClientSession::new` when reconnecting.
-pub fn ClientSession::desired_subscriptions(
-  self : ClientSession,
+/// passed as `desired_subscriptions` to `Session::new` when reconnecting.
+pub fn Session::desired_subscriptions(
+  self : Session,
 ) -> Array[DesiredSubscription] {
   copy_desired_subscriptions(self.desired_subscriptions)
 }
@@ -44,8 +44,8 @@ pub fn ClientSession::desired_subscriptions(
 ///|
 /// Remove all desired subscriptions for a track. This can be used while the
 /// session is closed, when no request stream remains to cancel.
-pub fn ClientSession::forget_desired_subscriptions(
-  self : ClientSession,
+pub fn Session::forget_desired_subscriptions(
+  self : Session,
   track : @protocol.TrackName,
 ) -> Unit {
   self.desired_subscriptions = self.desired_subscriptions.filter(fn(desired) {
@@ -54,8 +54,8 @@ pub fn ClientSession::forget_desired_subscriptions(
 }
 
 ///|
-fn ClientSession::remember_desired_subscription(
-  self : ClientSession,
+fn Session::remember_desired_subscription(
+  self : Session,
   track : @protocol.TrackName,
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
@@ -63,8 +63,8 @@ fn ClientSession::remember_desired_subscription(
 }
 
 ///|
-fn ClientSession::forget_desired_subscription(
-  self : ClientSession,
+fn Session::forget_desired_subscription(
+  self : Session,
   track : @protocol.TrackName,
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
@@ -77,8 +77,8 @@ fn ClientSession::forget_desired_subscription(
 }
 
 ///|
-fn ClientSession::update_desired_subscription_parameters(
-  self : ClientSession,
+fn Session::update_desired_subscription_parameters(
+  self : Session,
   track : @protocol.TrackName,
   old_parameters : Array[@protocol.MessageParameter],
   new_parameters : Array[@protocol.MessageParameter],
@@ -92,9 +92,9 @@ fn ClientSession::update_desired_subscription_parameters(
 }
 
 ///|
-fn ClientSession::resubscribe_desired(
-  self : ClientSession,
-) -> Result[Array[SessionAction], ClientSessionError] {
+fn Session::resubscribe_desired(
+  self : Session,
+) -> Result[Array[SessionAction], SessionError] {
   let actions : Array[SessionAction] = []
   for desired in self.desired_subscriptions {
     match self.start_subscription_request(desired.track, desired.parameters) {

@@ -1,9 +1,9 @@
 ///|
-fn ClientSession::receive_peer_request(
-  self : ClientSession,
+fn Session::receive_peer_request(
+  self : Session,
   stream : Int64,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   match self.request_stream_routes.get(stream) {
     Some(InboundSubscription(_)) => {
       let inbound = self.inbound_subscriptions.get(stream).unwrap()
@@ -269,8 +269,8 @@ fn ClientSession::receive_peer_request(
 }
 
 ///|
-fn ClientSession::find_publisher(
-  self : ClientSession,
+fn Session::find_publisher(
+  self : Session,
   track : @protocol.TrackName,
 ) -> UInt64? {
   for (request_id, request) in self.requests {
@@ -285,8 +285,8 @@ fn ClientSession::find_publisher(
 }
 
 ///|
-fn ClientSession::find_namespace_publisher(
-  self : ClientSession,
+fn Session::find_namespace_publisher(
+  self : Session,
   track : @protocol.TrackName,
 ) -> UInt64? {
   for (request_id, request) in self.namespace_requests {
@@ -302,9 +302,7 @@ fn ClientSession::find_namespace_publisher(
 }
 
 ///|
-fn ClientSession::track_aliases_in_use(
-  self : ClientSession,
-) -> FixedArray[UInt64] {
+fn Session::track_aliases_in_use(self : Session) -> FixedArray[UInt64] {
   let used : Array[UInt64] = []
   for (_, request) in self.requests {
     match request.track_alias {
@@ -323,8 +321,8 @@ fn ClientSession::track_aliases_in_use(
 /// Register an inbound SUBSCRIBE that falls under an accepted PUBLISH_NAMESPACE
 /// as a publishing track so the existing subscription and Object paths can
 /// assign a Track Alias and forward Objects.
-fn ClientSession::register_namespace_publisher_track(
-  self : ClientSession,
+fn Session::register_namespace_publisher_track(
+  self : Session,
   track : @protocol.TrackName,
 ) -> UInt64 {
   let request_id = self.allocate_request_id()
@@ -361,10 +359,10 @@ fn ClientSession::register_namespace_publisher_track(
 
 ///|
 /// Accept a peer SUBSCRIBE that targets one of this session's published tracks.
-pub fn ClientSession::accept_subscription(
-  self : ClientSession,
+pub fn Session::accept_subscription(
+  self : Session,
   request : InboundRequest,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream.to_int64()
   let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
@@ -463,11 +461,11 @@ pub fn ClientSession::accept_subscription(
 
 ///|
 /// Reject a peer SUBSCRIBE with REQUEST_ERROR.
-pub fn ClientSession::reject_subscription(
-  self : ClientSession,
+pub fn Session::reject_subscription(
+  self : Session,
   request : InboundRequest,
   error : @protocol.RequestErrorMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream.to_int64()
   let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
@@ -498,8 +496,8 @@ pub fn ClientSession::reject_subscription(
 }
 
 ///|
-fn ClientSession::end_inbound_subscription(
-  self : ClientSession,
+fn Session::end_inbound_subscription(
+  self : Session,
   stream : Int64,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
@@ -547,8 +545,8 @@ fn ClientSession::end_inbound_subscription(
 }
 
 ///|
-fn ClientSession::finish_idle_namespace_publisher(
-  self : ClientSession,
+fn Session::finish_idle_namespace_publisher(
+  self : Session,
   request_id : UInt64,
 ) -> Unit {
   guard self.requests.get(request_id) is Some(request) &&

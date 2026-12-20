@@ -31,10 +31,7 @@ fn probe_object_payload(
 ///|
 fn take_driver_events(
   driver : @transport.QuicSessionDriver,
-) -> (
-  Array[@session.SessionNotice],
-  Array[(@session.ClientStreamPurpose, Int64)],
-) {
+) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) {
   (
     driver.take_notices(),
     driver
@@ -47,16 +44,13 @@ fn take_driver_events(
 fn drive_session_actions(
   initial : Array[@session.SessionAction],
   driver : @transport.QuicSessionDriver,
-) -> (
-  Array[@session.SessionNotice],
-  Array[(@session.ClientStreamPurpose, Int64)],
-) raise {
+) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise {
   match driver.dispatch(initial) {
     Accepted => ()
     result => fail("driver rejected actions: \{result.to_repr()}")
   }
   match driver.failure() {
-    Some(error) => fail("client session error: \{error.to_repr()}")
+    Some(error) => fail("session error: \{error.to_repr()}")
     None => ()
   }
   take_driver_events(driver)
@@ -64,15 +58,12 @@ fn drive_session_actions(
 
 ///|
 fn drive_session_result(
-  result : Result[Array[@session.SessionAction], @session.ClientSessionError],
+  result : Result[Array[@session.SessionAction], @session.SessionError],
   driver : @transport.QuicSessionDriver,
-) -> (
-  Array[@session.SessionNotice],
-  Array[(@session.ClientStreamPurpose, Int64)],
-) raise {
+) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise {
   match result {
     Ok(actions) => drive_session_actions(actions, driver)
-    Err(error) => fail("client session error: \{error.to_repr()}")
+    Err(error) => fail("session error: \{error.to_repr()}")
   }
 }
 
@@ -89,7 +80,7 @@ fn setup_client(
   } else {
     "\{host}:\{port}"
   }
-  let session = @session.ClientSession::new(Draft22, {
+  let session = @session.Session::new(Draft22, {
     options: [
       { kind: 1, value: Data(@utf8.encode(path)), },
       { kind: 5, value: Data(@utf8.encode(authority)), },

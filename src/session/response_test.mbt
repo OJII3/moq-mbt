@@ -1,5 +1,5 @@
 ///|
-test "ClientSession buffers interleaved fragmented PUBLISH and SUBSCRIBE responses independently" {
+test "Session buffers interleaved fragmented PUBLISH and SUBSCRIBE responses independently" {
   let publish_ok = @protocol.encode_request_ok({
     parameters: [],
     properties: b"",
@@ -50,7 +50,7 @@ test "ClientSession buffers interleaved fragmented PUBLISH and SUBSCRIBE respons
 }
 
 ///|
-test "ClientSession rejects a second initial response after either request is accepted" {
+test "Session rejects a second initial response after either request is accepted" {
   let publish_ok = @protocol.encode_request_ok({
     parameters: [],
     properties: b"",
@@ -95,7 +95,7 @@ test "ClientSession rejects a second initial response after either request is ac
 }
 
 ///|
-test "ClientSession routes fragmented request rejections by request kind" {
+test "Session routes fragmented request rejections by request kind" {
   let session = client_session_ready()
   ignore(session.publish_track(client_track(b"video"), TrackAlias(1)).unwrap())
   ignore(session.take_notices())

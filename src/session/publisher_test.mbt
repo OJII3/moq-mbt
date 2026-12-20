@@ -28,7 +28,7 @@ fn publisher_frame(
 }
 
 ///|
-fn publisher_announced() -> @session.ClientSession raise {
+fn publisher_announced() -> @session.Session raise {
   let publisher = client_session_ready()
   ignore(publisher.publish_track(publisher_track(), TrackAlias(1)).unwrap())
   ignore(publisher.take_notices())
@@ -103,7 +103,7 @@ test "inbound SUBSCRIBE under an accepted PUBLISH_NAMESPACE is published" {
 }
 
 ///|
-fn publisher_started() -> @session.ClientSession raise {
+fn publisher_started() -> @session.Session raise {
   let publisher = publisher_announced()
   ignore(publisher.receive(InboundStreamStarted(40, Bidirectional)).unwrap())
   ignore(publisher.take_notices())
@@ -140,7 +140,7 @@ fn publisher_started() -> @session.ClientSession raise {
 
 ///|
 fn publisher_open(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   subscription_stream : Int64,
   stream : Int64,
   header : @protocol.SubgroupHeader,
@@ -157,7 +157,7 @@ fn publisher_open(
 
 ///|
 fn publisher_finish(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   stream : Int64,
   object_count : Int32,
 ) -> Unit raise {
@@ -176,7 +176,7 @@ fn publisher_finish(
 
 ///|
 fn publisher_done_message(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   stream : Int64,
 ) -> @protocol.PublishDoneMessage raise {
   let actions = publisher.publish_done(stream, 3, b"").unwrap()

@@ -45,11 +45,11 @@ fn track_name_from_suffix(
 }
 
 ///|
-fn ClientSession::receive_peer_subscribe_tracks(
-  self : ClientSession,
+fn Session::receive_peer_subscribe_tracks(
+  self : Session,
   stream : Int64,
   message : @protocol.NamespaceRequestMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if (message.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
@@ -133,11 +133,11 @@ fn ClientSession::receive_peer_subscribe_tracks(
 }
 
 ///|
-fn ClientSession::receive_peer_subscribe_tracks_update(
-  self : ClientSession,
+fn Session::receive_peer_subscribe_tracks_update(
+  self : Session,
   stream : Int64,
   update : @protocol.RequestUpdateMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if (update.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
@@ -189,11 +189,11 @@ fn ClientSession::receive_peer_subscribe_tracks_update(
 ///|
 /// Start a SUBSCRIBE_TRACKS request. The peer responds with PUBLISH messages
 /// for matching tracks or with PUBLISH_SKIPPED.
-pub fn ClientSession::subscribe_tracks(
-  self : ClientSession,
+pub fn Session::subscribe_tracks(
+  self : Session,
   prefix : @protocol.TrackNamespace,
   parameters~ : Array[@protocol.MessageParameter] = [],
-) -> Result[(RequestId, Array[SessionAction]), ClientSessionError] {
+) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -225,11 +225,11 @@ pub fn ClientSession::subscribe_tracks(
 }
 
 ///|
-fn ClientSession::open_subscribe_tracks_stream(
-  self : ClientSession,
+fn Session::open_subscribe_tracks_stream(
+  self : Session,
   request_id : UInt64,
   stream : Int64,
-) -> Result[Array[SessionAction], ClientSessionError]? {
+) -> Result[Array[SessionAction], SessionError]? {
   guard self.subscribe_tracks_requests.get(request_id) is Some(request) else {
     return None
   }
@@ -258,12 +258,12 @@ fn ClientSession::open_subscribe_tracks_stream(
 }
 
 ///|
-fn ClientSession::receive_subscribe_tracks_response(
-  self : ClientSession,
+fn Session::receive_subscribe_tracks_response(
+  self : Session,
   request_id : UInt64,
   stream : Int64,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = self.subscribe_tracks_requests.get(request_id).unwrap()
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
@@ -364,11 +364,11 @@ fn ClientSession::receive_subscribe_tracks_response(
 
 ///|
 /// Sends REQUEST_UPDATE with TRACK_NAMESPACE_PREFIX.
-pub fn ClientSession::update_subscribe_tracks(
-  self : ClientSession,
+pub fn Session::update_subscribe_tracks(
+  self : Session,
   request_id : RequestId,
   prefix : @protocol.TrackNamespace,
-) -> Result[(RequestId, Array[SessionAction]), ClientSessionError] {
+) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   let request_id = request_id.to_uint64()
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
@@ -401,11 +401,11 @@ pub fn ClientSession::update_subscribe_tracks(
 ///|
 /// Sends SUBSCRIBE_TRACKS_OK and keeps the request stream open for PUBLISH and
 /// PUBLISH_SKIPPED.
-pub fn ClientSession::accept_subscribe_tracks(
-  self : ClientSession,
+pub fn Session::accept_subscribe_tracks(
+  self : Session,
   request : InboundRequest,
   response~ : @protocol.RequestOkMessage = { parameters: [], properties: b"", },
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream.to_int64()
   let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
@@ -454,11 +454,11 @@ pub fn ClientSession::accept_subscribe_tracks(
 
 ///|
 /// Sends REQUEST_ERROR and FINs the request stream.
-pub fn ClientSession::reject_subscribe_tracks(
-  self : ClientSession,
+pub fn Session::reject_subscribe_tracks(
+  self : Session,
   request : InboundRequest,
   error : @protocol.RequestErrorMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream.to_int64()
   let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
@@ -488,11 +488,11 @@ pub fn ClientSession::reject_subscribe_tracks(
 
 ///|
 /// Sends REQUEST_UPDATE_OK and applies the pending prefix.
-pub fn ClientSession::accept_subscribe_tracks_update(
-  self : ClientSession,
+pub fn Session::accept_subscribe_tracks_update(
+  self : Session,
   update : InboundRequestUpdate,
   response : @protocol.RequestOkMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = update.stream.to_int64()
   let update_id = update.update_id.to_uint64()
   let request_id = update.request_id.to_uint64()
@@ -526,11 +526,11 @@ pub fn ClientSession::accept_subscribe_tracks_update(
 
 ///|
 /// Sends REQUEST_ERROR and ends the subscription's request stream.
-pub fn ClientSession::reject_subscribe_tracks_update(
-  self : ClientSession,
+pub fn Session::reject_subscribe_tracks_update(
+  self : Session,
   update : InboundRequestUpdate,
   error : @protocol.RequestErrorMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = update.stream.to_int64()
   let update_id = update.update_id.to_uint64()
   let request_id = update.request_id.to_uint64()
@@ -565,11 +565,11 @@ pub fn ClientSession::reject_subscribe_tracks_update(
 ///|
 /// Tell a subscriber that this publisher will not send a PUBLISH for `track`.
 /// The track must fall under the request's namespace prefix.
-pub fn ClientSession::publish_skipped(
-  self : ClientSession,
+pub fn Session::publish_skipped(
+  self : Session,
   request_id : RequestId,
   track : @protocol.TrackName,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request_id = request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
@@ -611,11 +611,11 @@ pub fn ClientSession::publish_skipped(
 
 ///|
 /// Returns whether `track_properties` pass the request's Track Property Filters.
-pub fn ClientSession::subscribe_tracks_allows_track(
-  self : ClientSession,
+pub fn Session::subscribe_tracks_allows_track(
+  self : Session,
   request_id : RequestId,
   track_properties : Bytes,
-) -> Result[Bool, ClientSessionError] {
+) -> Result[Bool, SessionError] {
   let request_id = request_id.to_uint64()
   let stream = match self.peer_request_ids.get(request_id) {
     Some(value) => value
@@ -636,11 +636,11 @@ pub fn ClientSession::subscribe_tracks_allows_track(
 }
 
 ///|
-fn ClientSession::finish_subscribe_tracks_local_stream(
-  self : ClientSession,
+fn Session::finish_subscribe_tracks_local_stream(
+  self : Session,
   stream : Int64,
   request_id : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = self.subscribe_tracks_requests.get(request_id).unwrap()
   if request.state.is_pending() ||
     !request.response_buffer.is_empty() ||
@@ -654,10 +654,10 @@ fn ClientSession::finish_subscribe_tracks_local_stream(
 }
 
 ///|
-fn ClientSession::finish_inbound_subscribe_tracks_stream(
-  self : ClientSession,
+fn Session::finish_inbound_subscribe_tracks_stream(
+  self : Session,
   stream : Int64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let inbound = self.inbound_subscribe_tracks.get(stream).unwrap()
   inbound.lifetime = inbound.lifetime.advance(PeerFin, true)
   self.inbound_buffers.remove(stream)
@@ -665,8 +665,8 @@ fn ClientSession::finish_inbound_subscribe_tracks_stream(
 }
 
 ///|
-fn ClientSession::end_subscribe_tracks_request(
-  self : ClientSession,
+fn Session::end_subscribe_tracks_request(
+  self : Session,
   stream : Int64,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {

@@ -1,8 +1,8 @@
 ///|
 /// Resolve the track a request was made for. Covers PUBLISH, SUBSCRIBE, and
 /// FETCH requests so applications do not need to keep their own reverse map.
-pub fn ClientSession::track_for_request(
-  self : ClientSession,
+pub fn Session::track_for_request(
+  self : Session,
   request_id : RequestId,
 ) -> @protocol.TrackName? {
   let request_id = request_id.to_uint64()
@@ -19,8 +19,8 @@ pub fn ClientSession::track_for_request(
 ///|
 /// Resolve the publisher-side track of an accepted subscription stream. Both
 /// peer SUBSCRIBE requests and local PUBLISH requests are covered.
-pub fn ClientSession::subscription_track(
-  self : ClientSession,
+pub fn Session::subscription_track(
+  self : Session,
   subscription_stream : StreamId,
 ) -> @protocol.TrackName? {
   let subscription_stream = subscription_stream.to_int64()
@@ -44,8 +44,8 @@ pub fn ClientSession::subscription_track(
 
 ///|
 /// The Track Alias assigned to a local PUBLISH or SUBSCRIBE request.
-pub fn ClientSession::track_alias_for_request(
-  self : ClientSession,
+pub fn Session::track_alias_for_request(
+  self : Session,
   request_id : RequestId,
 ) -> TrackAlias? {
   match self.requests.get(request_id.to_uint64()) {
@@ -62,6 +62,6 @@ pub fn ClientSession::track_alias_for_request(
 /// The largest encoded Object Datagram the transport currently accepts, or 0
 /// when Datagram sending is unavailable. The size includes MoQ framing, not
 /// only the application payload.
-pub fn ClientSession::max_datagram_length(self : ClientSession) -> Int32 {
+pub fn Session::max_datagram_length(self : Session) -> Int32 {
   self.max_datagram_length
 }

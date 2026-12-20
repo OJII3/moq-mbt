@@ -1,8 +1,8 @@
 ///|
 fn client_session_ready(
   max_object_buffer_bytes~ : UInt64 = 16UL * 1024UL * 1024UL,
-) -> @session.ClientSession raise {
-  let client = @session.ClientSession::new(
+) -> @session.Session raise {
+  let client = @session.Session::new(
     Draft22,
     { options: [], },
     max_object_buffer_bytes~,
@@ -67,7 +67,7 @@ fn client_send_bytes(actions : Array[@session.SessionAction]) -> Bytes raise {
 }
 
 ///|
-test "ClientSession shares even request IDs across tracks and routes interleaved objects" {
+test "Session shares even request IDs across tracks and routes interleaved objects" {
   let publisher = client_session_ready()
   let subscriber = client_session_ready()
   let track_a = client_track(b"video")
@@ -431,8 +431,8 @@ test "ClientSession shares even request IDs across tracks and routes interleaved
 }
 
 ///|
-test "ClientSession preserves SETUP trailing control bytes" {
-  let client = @session.ClientSession::new(Draft22, { options: [], }).unwrap()
+test "Session preserves SETUP trailing control bytes" {
+  let client = @session.Session::new(Draft22, { options: [], }).unwrap()
   assert_eq(client.receive(InboundStreamStarted(11, Unidirectional)), Ok([]))
   assert_eq(client.receive(StreamData(11, b"\xaf\x00")), Ok([]))
   assert_eq(
@@ -563,7 +563,7 @@ test "peer request ID parity accepts distinct odd IDs" {
 }
 
 ///|
-test "ClientSession sends Objects and PUBLISH_DONE on a local PUBLISH stream" {
+test "Session sends Objects and PUBLISH_DONE on a local PUBLISH stream" {
   let publisher = client_session_ready()
   let track = client_track(b"video")
   let (request_id, _) = publisher.publish_track(track, TrackAlias(1)).unwrap()
@@ -646,7 +646,7 @@ test "ClientSession sends Objects and PUBLISH_DONE on a local PUBLISH stream" {
 }
 
 ///|
-test "ClientSession ends inbound subscriptions when request streams terminate" {
+test "Session ends inbound subscriptions when request streams terminate" {
   let publisher = client_session_ready()
   let track = client_track(b"video")
   let (publish_id, _) = publisher.publish_track(track, TrackAlias(1)).unwrap()
@@ -796,7 +796,7 @@ test "ClientSession ends inbound subscriptions when request streams terminate" {
 }
 
 ///|
-test "ClientSession stops incoming object streams when a subscription request ends" {
+test "Session stops incoming object streams when a subscription request ends" {
   let subscriber = client_session_ready()
   let track = client_track(b"video")
   let (request_id, _) = subscriber.subscribe_track(track).unwrap()
@@ -868,7 +868,7 @@ test "ClientSession stops incoming object streams when a subscription request en
 }
 
 ///|
-test "ClientSession releases a completed subscription alias" {
+test "Session releases a completed subscription alias" {
   let subscriber = client_session_ready()
   let first_track = client_track(b"first")
   let second_track = client_track(b"second")
@@ -947,7 +947,7 @@ test "ClientSession releases a completed subscription alias" {
 }
 
 ///|
-test "ClientSession ends local PUBLISH subscriptions on STOP_SENDING" {
+test "Session ends local PUBLISH subscriptions on STOP_SENDING" {
   let publisher = client_session_ready()
   let track = client_track(b"video")
   assert_eq(publisher.publish_track(track, TrackAlias(1)).unwrap().0, 0UL)

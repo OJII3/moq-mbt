@@ -1,9 +1,9 @@
 ///|
-fn ClientSession::receive_stream_data(
-  self : ClientSession,
+fn Session::receive_stream_data(
+  self : Session,
   stream : Int64,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   match self.inbound_unclassified_buffers.get(stream) {
     Some(previous) => {
       if bytes.length() > 1024 * 1024 - previous.length() {
@@ -90,11 +90,11 @@ fn is_subgroup_stream_type(stream_type : UInt64) -> Bool {
 }
 
 ///|
-fn ClientSession::stream_opened(
-  self : ClientSession,
-  purpose : ClientStreamPurpose,
+fn Session::stream_opened(
+  self : Session,
+  purpose : StreamPurpose,
   stream : Int64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   match purpose {
     Control => {
       if !self.started || self.outbound_control_stream is Some(_) {
@@ -257,10 +257,10 @@ fn ClientSession::stream_opened(
 }
 
 ///|
-fn ClientSession::stream_finished(
-  self : ClientSession,
+fn Session::stream_finished(
+  self : Session,
   stream : Int64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.peer_control_stream == Some(stream) ||
     self.inbound_stream_kinds.get(stream) is Some(Control) {
     return Err(Handshake(self.handshake.control_closed()))
@@ -340,11 +340,11 @@ fn ClientSession::stream_finished(
 }
 
 ///|
-fn ClientSession::stream_reset(
-  self : ClientSession,
+fn Session::stream_reset(
+  self : Session,
   stream : Int64,
   error_code : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.peer_control_stream == Some(stream) ||
     self.inbound_stream_kinds.get(stream) is Some(Control) {
     return Err(Handshake(self.handshake.control_closed()))
@@ -401,11 +401,11 @@ fn ClientSession::stream_reset(
 /// Release the state of a stream the adapter stopped locally. Only the control
 /// stream is fatal because the session cannot continue without it. Every other
 /// stream is dropped with a notice so callers can observe the reason.
-fn ClientSession::stream_dropped(
-  self : ClientSession,
+fn Session::stream_dropped(
+  self : Session,
   stream : Int64,
   reason : StreamDropReason,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.peer_control_stream == Some(stream) ||
     self.inbound_stream_kinds.get(stream) is Some(Control) {
     return Err(Handshake(self.handshake.control_closed()))
@@ -455,11 +455,11 @@ fn ClientSession::stream_dropped(
 }
 
 ///|
-fn ClientSession::send_complete(
-  self : ClientSession,
+fn Session::send_complete(
+  self : Session,
   stream : Int64,
   completion : SendCompletion,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   match self.outgoing_object_streams.get(stream) {
     Some(outgoing) if completion == Reset => {
       let subscription_stream = outgoing.subscription_stream

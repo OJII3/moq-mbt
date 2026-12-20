@@ -38,8 +38,9 @@ pub(all) enum HandshakeProgress {
 }
 
 ///|
-/// Client-side SETUP exchange only. No sockets, clocks, or transport stream IDs
-/// are interpreted here. Stream references are opaque caller-provided values.
+/// Implements the client SETUP exchange. No sockets, clocks, or transport
+/// stream IDs are interpreted here. Stream references are opaque caller-provided
+/// values.
 struct ClientHandshake {
   version : Version
   outbound : Bytes

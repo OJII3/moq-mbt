@@ -14,9 +14,7 @@ let close_invalid_request_id : UInt64 = 4UL
 let close_goaway_timeout : UInt64 = 0x10UL
 
 ///|
-fn ClientSession::ensure_open(
-  self : ClientSession,
-) -> Result[Unit, ClientSessionError] {
+fn Session::ensure_open(self : Session) -> Result[Unit, SessionError] {
   if self.state == Closed {
     Err(SessionClosed)
   } else {
@@ -25,9 +23,9 @@ fn ClientSession::ensure_open(
 }
 
 ///|
-fn ClientSession::ensure_new_request_allowed(
-  self : ClientSession,
-) -> Result[Unit, ClientSessionError] {
+fn Session::ensure_new_request_allowed(
+  self : Session,
+) -> Result[Unit, SessionError] {
   if self.state == Closed {
     Err(SessionClosed)
   } else if self.peer_goaway_boundary is Some(_) {
@@ -38,8 +36,8 @@ fn ClientSession::ensure_new_request_allowed(
 }
 
 ///|
-fn ClientSession::finish_actions(
-  self : ClientSession,
+fn Session::finish_actions(
+  self : Session,
   actions : Array[SessionAction],
 ) -> Array[SessionAction] {
   for action in actions {
@@ -64,10 +62,7 @@ fn ClientSession::finish_actions(
 }
 
 ///|
-fn ClientSession::note_send_complete(
-  self : ClientSession,
-  stream : Int64,
-) -> Unit {
+fn Session::note_send_complete(self : Session, stream : Int64) -> Unit {
   match self.pending_sends.get(stream) {
     Some(count) if count > 1UL => self.pending_sends[stream] = count - 1UL
     Some(_) => self.pending_sends.remove(stream)
@@ -76,7 +71,7 @@ fn ClientSession::note_send_complete(
 }
 
 ///|
-fn ClientSession::has_active_requests(self : ClientSession) -> Bool {
+fn Session::has_active_requests(self : Session) -> Bool {
   if self.has_active_request_family_work() {
     return true
   }
@@ -88,16 +83,14 @@ fn ClientSession::has_active_requests(self : ClientSession) -> Bool {
 }
 
 ///|
-fn ClientSession::has_drain_work(self : ClientSession) -> Bool {
+fn Session::has_drain_work(self : Session) -> Bool {
   self.has_active_requests() ||
   !self.pending_sends.is_empty() ||
   !self.pending_datagram_sends.is_empty()
 }
 
 ///|
-fn ClientSession::maybe_finish_drain(
-  self : ClientSession,
-) -> Array[SessionAction] {
+fn Session::maybe_finish_drain(self : Session) -> Array[SessionAction] {
   if self.state != Draining || self.has_drain_work() {
     return []
   }
@@ -105,9 +98,9 @@ fn ClientSession::maybe_finish_drain(
 }
 
 ///|
-fn ClientSession::end_session(
-  self : ClientSession,
-  end : ClientSessionEnd,
+fn Session::end_session(
+  self : Session,
+  end : SessionEnd,
   close_code : UInt64?,
   reason : Bytes,
 ) -> Array[SessionAction] {
@@ -163,15 +156,12 @@ fn ClientSession::end_session(
 /// Install a monotonic millisecond time source for this session. Timed
 /// operations read it directly; raw Sans-I/O callers without a source must
 /// supply explicit `Clock` events before timed operations.
-pub fn ClientSession::set_clock_source(
-  self : ClientSession,
-  source : () -> UInt64,
-) -> Unit {
+pub fn Session::set_clock_source(self : Session, source : () -> UInt64) -> Unit {
   self.clock_source = Some(source)
 }
 
 ///|
-fn ClientSession::update_time(self : ClientSession, now_ms : UInt64) -> Unit {
+fn Session::update_time(self : Session, now_ms : UInt64) -> Unit {
   if !self.clock_initialized || now_ms > self.now_ms {
     self.now_ms = now_ms
   }
@@ -181,7 +171,7 @@ fn ClientSession::update_time(self : ClientSession, now_ms : UInt64) -> Unit {
 ///|
 /// Read the current monotonic time from the installed source, or fall back to
 /// the latest explicit Clock event. The session clock never rewinds.
-fn ClientSession::current_time(self : ClientSession) -> UInt64 {
+fn Session::current_time(self : Session) -> UInt64 {
   match self.clock_source {
     Some(source) => {
       self.update_time(source())
@@ -192,10 +182,7 @@ fn ClientSession::current_time(self : ClientSession) -> UInt64 {
 }
 
 ///|
-fn ClientSession::clock(
-  self : ClientSession,
-  now_ms : UInt64,
-) -> Array[SessionAction] {
+fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
   self.update_time(now_ms)
   let actions : Array[SessionAction] = self.expire_object_streams()
   let expired_requests = self.request_goaway_deadlines
@@ -234,16 +221,16 @@ fn ClientSession::clock(
 
 ///|
 /// Return the current session lifecycle state.
-pub fn ClientSession::state(self : ClientSession) -> ClientSessionState {
+pub fn Session::state(self : Session) -> SessionState {
   self.state
 }
 
 ///|
-/// Send a client control GOAWAY with an empty New Session URI.
-pub fn ClientSession::send_goaway(
-  self : ClientSession,
+/// Send a control GOAWAY with an empty New Session URI.
+pub fn Session::send_goaway(
+  self : Session,
   timeout_ms : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.state == Closed {
     return Err(SessionClosed)
   }
@@ -271,8 +258,8 @@ pub fn ClientSession::send_goaway(
 }
 
 ///|
-fn ClientSession::receive_control_goaway(
-  self : ClientSession,
+fn Session::receive_control_goaway(
+  self : Session,
   message : @protocol.GoAwayMessage,
 ) -> Array[SessionAction] {
   if self.control_goaway_received {
@@ -292,8 +279,8 @@ fn ClientSession::receive_control_goaway(
 }
 
 ///|
-fn ClientSession::receive_request_goaway(
-  self : ClientSession,
+fn Session::receive_request_goaway(
+  self : Session,
   stream : Int64,
   message : @protocol.GoAwayMessage,
 ) -> Array[SessionAction] {
@@ -322,13 +309,13 @@ fn ClientSession::receive_request_goaway(
 }
 
 ///|
-pub extend ClientSessionState with @moonbitlang/core/debug.Debug::{to_repr}
+pub extend SessionState with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
-pub extend ClientSessionState with Eq::{equal, not_equal}
+pub extend SessionState with Eq::{equal, not_equal}
 
 ///|
-pub extend ClientSessionEnd with @moonbitlang/core/debug.Debug::{to_repr}
+pub extend SessionEnd with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
-pub extend ClientSessionEnd with Eq::{equal, not_equal}
+pub extend SessionEnd with Eq::{equal, not_equal}

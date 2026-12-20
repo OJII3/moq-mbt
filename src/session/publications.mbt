@@ -1,11 +1,11 @@
 ///|
 /// Sends REQUEST_OK for a peer-initiated PUBLISH and starts delivering the
 /// subscription's Objects.
-pub fn ClientSession::accept_publication(
-  self : ClientSession,
+pub fn Session::accept_publication(
+  self : Session,
   request : InboundRequest,
   response~ : @protocol.RequestOkMessage = { parameters: [], properties: b"", },
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream.to_int64()
   let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
@@ -39,11 +39,11 @@ pub fn ClientSession::accept_publication(
 
 ///|
 /// Sends REQUEST_ERROR with `error` and FINs the request stream.
-pub fn ClientSession::reject_publication(
-  self : ClientSession,
+pub fn Session::reject_publication(
+  self : Session,
   request : InboundRequest,
   error : @protocol.RequestErrorMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream.to_int64()
   let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
@@ -77,11 +77,11 @@ pub fn ClientSession::reject_publication(
 }
 
 ///|
-fn ClientSession::receive_peer_publication(
-  self : ClientSession,
+fn Session::receive_peer_publication(
+  self : Session,
   stream : Int64,
   message : @protocol.PublishMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if (message.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
@@ -153,12 +153,12 @@ fn ClientSession::receive_peer_publication(
 }
 
 ///|
-fn ClientSession::receive_publication_message(
-  self : ClientSession,
+fn Session::receive_publication_message(
+  self : Session,
   request_id : UInt64,
   stream : Int64,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = self.requests.get(request_id).unwrap()
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])

@@ -1,6 +1,6 @@
 ///|
 /// A user-facing description of the error, including available cause details.
-pub fn ClientSessionError::message(self : ClientSessionError) -> String {
+pub fn SessionError::message(self : SessionError) -> String {
   match self {
     Handshake(InvalidSetup(_)) => "Peer SETUP is malformed"
     Handshake(DuplicateControlStream) =>
@@ -58,21 +58,21 @@ pub fn ClientSessionError::message(self : ClientSessionError) -> String {
 }
 
 ///|
-pub impl Show for ClientSessionError with fn output(self, logger) {
+pub impl Show for SessionError with fn output(self, logger) {
   logger.write_string(self.message())
 }
 
 ///|
-pub extend ClientSessionError with Show::{output}
+pub extend SessionError with Show::{output}
 
 ///|
-pub extend ClientSessionError with Show::{to_string}
+pub extend SessionError with Show::{to_string}
 
 ///|
 /// Return a connection-close code only when carried by a handshake error.
 /// Other errors may describe local API misuse or stream-level failures, so
 /// their disposition requires session and event context.
-pub fn ClientSessionError::close_code(self : ClientSessionError) -> UInt64? {
+pub fn SessionError::close_code(self : SessionError) -> UInt64? {
   match self {
     Handshake(error) => Some(error.close_code())
     _ => None

@@ -15,8 +15,8 @@ priv struct NamespaceRequest {
 }
 
 ///|
-fn ClientSession::namespace_request_id_for_stream(
-  self : ClientSession,
+fn Session::namespace_request_id_for_stream(
+  self : Session,
   stream : Int64,
 ) -> UInt64? {
   match self.request_stream_routes.get(stream) {
@@ -27,11 +27,11 @@ fn ClientSession::namespace_request_id_for_stream(
 }
 
 ///|
-fn ClientSession::receive_peer_namespace_publication(
-  self : ClientSession,
+fn Session::receive_peer_namespace_publication(
+  self : Session,
   stream : Int64,
   message : @protocol.NamespaceRequestMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.request_stream_exists(stream) {
     return Err(UnexpectedMessage)
   }
@@ -84,8 +84,8 @@ fn ClientSession::receive_peer_namespace_publication(
 }
 
 ///|
-fn ClientSession::ignore_late_namespace_peer_request(
-  self : ClientSession,
+fn Session::ignore_late_namespace_peer_request(
+  self : Session,
   stream : Int64,
 ) -> Bool {
   match self.request_stream_routes.get(stream) {
@@ -112,11 +112,11 @@ fn ClientSession::ignore_late_namespace_peer_request(
 }
 
 ///|
-fn ClientSession::open_namespace_stream(
-  self : ClientSession,
+fn Session::open_namespace_stream(
+  self : Session,
   request_id : UInt64,
   stream : Int64,
-) -> Result[Array[SessionAction], ClientSessionError]? {
+) -> Result[Array[SessionAction], SessionError]? {
   match self.namespace_subscriptions.get(request_id) {
     Some(request) if request.stream is None => {
       request.stream = Some(stream)
@@ -183,11 +183,11 @@ fn ClientSession::open_namespace_stream(
 
 ///|
 /// Advertise a local Track Namespace on a new bidirectional request stream.
-pub fn ClientSession::publish_namespace(
-  self : ClientSession,
+pub fn Session::publish_namespace(
+  self : Session,
   track_namespace : @protocol.TrackNamespace,
   parameters : Array[@protocol.MessageParameter],
-) -> Result[(RequestId, Array[SessionAction]), ClientSessionError] {
+) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -222,11 +222,11 @@ pub fn ClientSession::publish_namespace(
 
 ///|
 /// Update parameters on an accepted local PUBLISH_NAMESPACE request.
-pub fn ClientSession::update_published_namespace(
-  self : ClientSession,
+pub fn Session::update_published_namespace(
+  self : Session,
   request_id : RequestId,
   parameters : Array[@protocol.MessageParameter],
-) -> Result[(RequestId, Array[SessionAction]), ClientSessionError] {
+) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   let request_id = request_id.to_uint64()
   match self.ensure_open() {
     Ok(_) => ()
@@ -262,10 +262,10 @@ pub fn ClientSession::update_published_namespace(
 
 ///|
 /// Accept a peer PUBLISH_NAMESPACE after application authorization.
-pub fn ClientSession::accept_namespace_publication(
-  self : ClientSession,
+pub fn Session::accept_namespace_publication(
+  self : Session,
   request : InboundRequest,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream.to_int64()
   let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
@@ -298,11 +298,11 @@ pub fn ClientSession::accept_namespace_publication(
 
 ///|
 /// Reject a peer PUBLISH_NAMESPACE with REQUEST_ERROR and FIN.
-pub fn ClientSession::reject_namespace_publication(
-  self : ClientSession,
+pub fn Session::reject_namespace_publication(
+  self : Session,
   request : InboundRequest,
   error : @protocol.RequestErrorMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream.to_int64()
   let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
@@ -333,11 +333,11 @@ pub fn ClientSession::reject_namespace_publication(
 
 ///|
 /// Accept the next peer REQUEST_UPDATE for a namespace publication.
-pub fn ClientSession::accept_namespace_update(
-  self : ClientSession,
+pub fn Session::accept_namespace_update(
+  self : Session,
   update : InboundRequestUpdate,
   response : @protocol.RequestOkMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = update.stream.to_int64()
   let update_id = update.update_id.to_uint64()
   let request_id = update.request_id.to_uint64()
@@ -380,11 +380,11 @@ pub fn ClientSession::accept_namespace_update(
 
 ///|
 /// Reject the next peer REQUEST_UPDATE and end the namespace request.
-pub fn ClientSession::reject_namespace_update(
-  self : ClientSession,
+pub fn Session::reject_namespace_update(
+  self : Session,
   update : InboundRequestUpdate,
   error : @protocol.RequestErrorMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = update.stream.to_int64()
   let update_id = update.update_id.to_uint64()
   let request_id = update.request_id.to_uint64()
@@ -432,12 +432,12 @@ pub fn ClientSession::reject_namespace_update(
 }
 
 ///|
-fn ClientSession::receive_namespace_response(
-  self : ClientSession,
+fn Session::receive_namespace_response(
+  self : Session,
   request_id : UInt64,
   stream : Int64,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = self.namespace_requests.get(request_id).unwrap()
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
@@ -545,11 +545,11 @@ fn ClientSession::receive_namespace_response(
 }
 
 ///|
-fn ClientSession::receive_peer_namespace_update(
-  self : ClientSession,
+fn Session::receive_peer_namespace_update(
+  self : Session,
   stream : Int64,
   update : @protocol.RequestUpdateMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request_id = match self.namespace_request_id_for_stream(stream) {
     Some(request_id) => request_id
     None => return Err(UnknownStream)
@@ -629,8 +629,8 @@ fn merge_namespace_parameters(
 }
 
 ///|
-fn ClientSession::end_namespace_request(
-  self : ClientSession,
+fn Session::end_namespace_request(
+  self : Session,
   stream : Int64,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
@@ -696,11 +696,11 @@ fn ClientSession::end_namespace_request(
 }
 
 ///|
-fn ClientSession::finish_namespace_request_stream(
-  self : ClientSession,
+fn Session::finish_namespace_request_stream(
+  self : Session,
   stream : Int64,
   request_id : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = self.namespace_requests.get(request_id).unwrap()
   if (request.locally_initiated && request.state.is_pending()) ||
     !request.response_buffer.is_empty() ||

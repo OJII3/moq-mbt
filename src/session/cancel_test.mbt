@@ -221,7 +221,7 @@ test "cancellation of a peer SUBSCRIBE is idempotent and leaves its PUBLISH acti
 
 ///|
 fn cancellation_publish_track(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   track : @protocol.TrackName,
   track_alias : UInt64,
   stream : Int64,
@@ -249,7 +249,7 @@ fn cancellation_publish_track(
 
 ///|
 fn cancellation_accept_peer_subscription(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   request_id : UInt64,
   stream : Int64,
   track : @protocol.TrackName,
@@ -301,7 +301,7 @@ fn cancellation_accept_peer_subscription(
 ///|
 fn request_lifetime_fixture(
   kind : UInt64,
-) -> (@session.ClientSession, UInt64, Int64) raise {
+) -> (@session.Session, UInt64, Int64) raise {
   let session = client_session_ready()
   let track = client_track(b"lifetime")
   if kind == 0UL {

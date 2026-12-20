@@ -1,6 +1,6 @@
 ///|
 fn writer_group_open(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   group_id : UInt64,
 ) -> (@session.ObjectGroupWriter, UInt64) raise {
   let (group, actions) = publisher

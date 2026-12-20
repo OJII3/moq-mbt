@@ -1,6 +1,6 @@
 ///|
 /// A small browser-facing handle that owns the WebTransport connection and
-/// the Sans-I/O client session driver.
+/// the Sans-I/O session driver.
 pub struct BrowserClient {
   connection : WebTransportConnection
   driver : WebTransportSessionDriver
@@ -31,7 +31,7 @@ pub impl Show for BrowserClientError with fn output(self, logger) {
 }
 
 ///|
-/// Open a WebTransport connection and create a Draft 22 client session.
+/// Open a WebTransport connection and create a Draft 22 session.
 /// Optional certificate hashes enable certificate pinning; desired
 /// subscriptions are restored after SETUP.
 ///
@@ -74,7 +74,7 @@ pub fn BrowserClient::start(
 ///|
 /// Access the session to issue publish, subscribe, and other MoQ operations.
 /// Dispatch the returned actions with `dispatch`.
-pub fn BrowserClient::session(self : BrowserClient) -> @session.ClientSession {
+pub fn BrowserClient::session(self : BrowserClient) -> @session.Session {
   self.driver.session()
 }
 
@@ -108,7 +108,7 @@ pub fn BrowserClient::next_notice(
 /// Wait for the next transport stream opened by a session action.
 pub fn BrowserClient::next_opened_stream(
   self : BrowserClient,
-) -> @js.Promise[(@session.ClientStreamPurpose, @session.StreamId)?] {
+) -> @js.Promise[(@session.StreamPurpose, @session.StreamId)?] {
   self.driver.next_opened_stream()
 }
 

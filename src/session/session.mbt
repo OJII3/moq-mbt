@@ -109,7 +109,7 @@ pub fn TrackAlias::to_uint64(self : TrackAlias) -> UInt64 {
 ///|
 /// Whether a local stream is unidirectional or bidirectional.
 #derive(Debug, Eq)
-pub(all) enum ClientStreamDirection {
+pub(all) enum StreamDirection {
   Unidirectional
   Bidirectional
 }
@@ -117,7 +117,7 @@ pub(all) enum ClientStreamDirection {
 ///|
 /// Why the session opened a local stream.
 #derive(Debug, Eq)
-pub(all) enum ClientStreamPurpose {
+pub(all) enum StreamPurpose {
   Control
   /// A request stream. `Object` carries the session-local object-stream token.
   Request(RequestId)
@@ -136,9 +136,9 @@ pub(all) enum StreamDropReason {
 }
 
 ///|
-/// The lifecycle state of a client session.
+/// The lifecycle state of a session.
 #derive(Debug, Eq)
-pub(all) enum ClientSessionState {
+pub(all) enum SessionState {
   Active
   Draining
   Closed
@@ -157,9 +157,9 @@ pub(all) enum TransportFailure {
 }
 
 ///|
-/// How a client session ended.
+/// How a session ended.
 #derive(Debug, Eq)
-pub(all) enum ClientSessionEnd {
+pub(all) enum SessionEnd {
   Local(UInt64, Bytes)
   Peer(UInt64)
   Transport(TransportFailure)
@@ -185,11 +185,11 @@ pub(all) enum SendCompletion {
 /// data and FIN; local write completion alone must not produce this event.
 #derive(Debug, Eq)
 pub(all) enum SessionEvent {
-  InboundStreamStarted(Int64, ClientStreamDirection)
+  InboundStreamStarted(Int64, StreamDirection)
   StreamData(Int64, Bytes)
   DatagramReceived(Bytes)
   DatagramSendCapabilityChanged(enabled~ : Bool, max_length~ : Int32)
-  StreamOpened(ClientStreamPurpose, Int64)
+  StreamOpened(StreamPurpose, Int64)
   InboundStreamFinished(Int64)
   StreamReset(Int64, UInt64)
   SendStopped(Int64, UInt64)
@@ -428,14 +428,14 @@ pub(all) enum SessionNotice {
   ControlGoAwayReceived(Bytes, UInt64)
   PublishStateNotifyReceived(RequestId, @protocol.PublishStateNotifyMessage)
   RequestGoAwayReceived(RequestId, StreamId, Bytes, UInt64)
-  SessionEnded(ClientSessionEnd)
+  SessionEnded(SessionEnd)
 }
 
 ///|
 /// A transport operation the session asks the adapter to perform.
 #derive(Debug, Eq)
 pub(all) enum SessionAction {
-  OpenStream(ClientStreamDirection, ClientStreamPurpose)
+  OpenStream(StreamDirection, StreamPurpose)
   SendChunk(Int64, Bytes)
   SendObjectChunk(Int64, Bytes, UInt64)
   SendFin(Int64, Bytes)
@@ -447,9 +447,9 @@ pub(all) enum SessionAction {
 }
 
 ///|
-/// An error returned by client session operations.
+/// An error returned by session operations.
 #derive(Debug, Eq)
-pub(all) enum ClientSessionError {
+pub(all) enum SessionError {
   Handshake(HandshakeError)
   Track(TrackSessionError)
   Encoding(@protocol.CodecError)
@@ -489,17 +489,17 @@ priv enum InboundStreamKind {
 }
 
 ///|
-/// Draft 22 Sans-I/O client session. It owns requests, subscriptions, Object
+/// Role-neutral Draft 22 Sans-I/O protocol session. It owns requests, subscriptions, Object
 /// streams, and track aliases; transport references remain opaque.
 ///
 /// Public operations return only transport actions. Application notices are
 /// queued separately and must be drained with `take_notices` after operations
 /// that can emit them. `SessionDriver` drains the queue automatically.
-struct ClientSession {
+struct Session {
   handshake : ClientHandshake
   mut started : Bool
   mut ready : Bool
-  mut state : ClientSessionState
+  mut state : SessionState
   mut desired_subscriptions : Array[DesiredSubscription]
   mut outbound_control_stream : Int64?
   mut next_request_id : UInt64
@@ -563,12 +563,12 @@ struct ClientSession {
 /// subscriptions. Object payloads are buffered until complete;
 /// max_object_buffer_bytes limits each incoming Subgroup buffer, including
 /// framing and partial payload, and defaults to 16 MiB.
-pub fn ClientSession::new(
+pub fn Session::new(
   version : Version,
   setup : @protocol.Setup,
   desired_subscriptions~ : Array[DesiredSubscription] = [],
   max_object_buffer_bytes~ : UInt64 = 16UL * 1024UL * 1024UL,
-) -> Result[ClientSession, @protocol.CodecError] {
+) -> Result[Session, @protocol.CodecError] {
   match ClientHandshake::new(version, setup) {
     Err(error) => Err(error)
     Ok(handshake) =>
@@ -638,9 +638,9 @@ pub fn ClientSession::new(
 ///|
 /// Ask the adapter to open the local unidirectional control stream. Notices
 /// emitted by session operations are drained separately with `take_notices`.
-pub fn ClientSession::start(
-  self : ClientSession,
-) -> Result[Array[SessionAction], ClientSessionError] {
+pub fn Session::start(
+  self : Session,
+) -> Result[Array[SessionAction], SessionError] {
   if self.state == Closed {
     return Err(SessionClosed)
   }
@@ -657,10 +657,10 @@ pub fn ClientSession::start(
 /// `take_notices` to retrieve them (or use `SessionDriver`, which drains them
 /// automatically). Protocol violations are converted into terminal actions
 /// and notices rather than returned as errors.
-pub fn ClientSession::receive(
-  self : ClientSession,
+pub fn Session::receive(
+  self : Session,
   event : SessionEvent,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.state == Closed {
     return Ok([])
   }
@@ -767,10 +767,10 @@ pub fn ClientSession::receive(
 ///|
 /// Convert peer protocol violations into session actions. Errors from local
 /// API methods remain errors; adapters only execute the actions returned here.
-fn ClientSession::protocol_error_actions(
-  self : ClientSession,
+fn Session::protocol_error_actions(
+  self : Session,
   event : SessionEvent,
-  error : ClientSessionError,
+  error : SessionError,
 ) -> Array[SessionAction]? {
   let code = match error {
     InvalidRequestId | DuplicateRequestId => close_invalid_request_id
@@ -838,8 +838,8 @@ fn ClientSession::protocol_error_actions(
 
 ///|
 /// Request a transport-level connection close.
-pub fn ClientSession::close(
-  self : ClientSession,
+pub fn Session::close(
+  self : Session,
   code : UInt64,
   reason : Bytes,
 ) -> Array[SessionAction] {
@@ -852,35 +852,30 @@ pub fn ClientSession::close(
 /// public request APIs, and close/session-end transitions); `SessionDriver`
 /// drains them automatically at its boundaries. Notices are not part of
 /// `SessionAction` batches and are never subject to driver admission or retry.
-pub fn ClientSession::take_notices(
-  self : ClientSession,
-) -> Array[SessionNotice] {
+pub fn Session::take_notices(self : Session) -> Array[SessionNotice] {
   let notices = self.notices
   self.notices = []
   notices
 }
 
 ///|
-fn ClientSession::emit_notice(
-  self : ClientSession,
-  notice : SessionNotice,
-) -> Unit {
+fn Session::emit_notice(self : Session, notice : SessionNotice) -> Unit {
   self.notices.push(notice)
 }
 
 ///|
-fn ClientSession::rollback_notices(self : ClientSession, start : Int32) -> Unit {
+fn Session::rollback_notices(self : Session, start : Int32) -> Unit {
   if self.notices.length() > start {
     self.notices = self.notices[0:start].to_owned()
   }
 }
 
 ///|
-fn ClientSession::receive_control(
-  self : ClientSession,
+fn Session::receive_control(
+  self : Session,
   stream : Int64,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if !self.ready {
     match self.handshake.receive(stream, bytes) {
       Err(error) => Err(Handshake(error))
@@ -919,10 +914,10 @@ fn ClientSession::receive_control(
 }
 
 ///|
-fn ClientSession::decode_control_messages(
-  self : ClientSession,
+fn Session::decode_control_messages(
+  self : Session,
   first : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if first.length() > 1024 * 1024 - self.control_buffer.length() {
     return Err(BufferLimitExceeded)
   }
@@ -953,16 +948,16 @@ fn ClientSession::decode_control_messages(
 }
 
 ///|
-pub extend ClientStreamDirection with @moonbitlang/core/debug.Debug::{to_repr}
+pub extend StreamDirection with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
-pub extend ClientStreamDirection with Eq::{equal, not_equal}
+pub extend StreamDirection with Eq::{equal, not_equal}
 
 ///|
-pub extend ClientStreamPurpose with @moonbitlang/core/debug.Debug::{to_repr}
+pub extend StreamPurpose with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
-pub extend ClientStreamPurpose with Eq::{equal, not_equal}
+pub extend StreamPurpose with Eq::{equal, not_equal}
 
 ///|
 pub extend SendCompletion with @moonbitlang/core/debug.Debug::{to_repr}
@@ -1001,10 +996,10 @@ pub extend SessionAction with @moonbitlang/core/debug.Debug::{to_repr}
 pub extend SessionAction with Eq::{equal, not_equal}
 
 ///|
-pub extend ClientSessionError with @moonbitlang/core/debug.Debug::{to_repr}
+pub extend SessionError with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
-pub extend ClientSessionError with Eq::{equal, not_equal}
+pub extend SessionError with Eq::{equal, not_equal}
 
 ///|
 pub extend RequestId with @moonbitlang/core/debug.Debug::{to_repr}

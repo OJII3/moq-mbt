@@ -115,7 +115,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn close_connection
 }
 
 ///|
-/// Drives a Sans-I/O client session over a WebTransport connection. Session
+/// Drives a Sans-I/O session over a WebTransport connection. Session
 /// mutations happen synchronously on the JS event loop; I/O promises feed
 /// their results back as events and never block the receive pumps.
 pub struct WebTransportSessionDriver {
@@ -123,9 +123,9 @@ pub struct WebTransportSessionDriver {
   priv driver : @driver.SessionDriver[WebTransportTransport]
   notices : Array[@session.SessionNotice]
   notice_waiters : Array[(@session.SessionNotice?) -> Unit]
-  opened_streams : Array[(@session.ClientStreamPurpose, @session.StreamId)]
+  opened_streams : Array[(@session.StreamPurpose, @session.StreamId)]
   opened_stream_waiters : Array[
-    ((@session.ClientStreamPurpose, @session.StreamId)?) -> Unit,
+    ((@session.StreamPurpose, @session.StreamId)?) -> Unit,
   ]
   mut active : Bool
   mut clock_timer : Int32?
@@ -149,7 +149,7 @@ fn WebTransportSessionDriver::config() -> @driver.SessionDriverConfig {
 /// Create a session driver for an established WebTransport connection.
 pub fn WebTransportSessionDriver::new(
   connection : WebTransportConnection,
-  session : @session.ClientSession,
+  session : @session.Session,
 ) -> WebTransportSessionDriver {
   session.set_stream_delivery_capability(committed=true, abort_after_fin=false)
   let driver = @driver.SessionDriver::new(
@@ -183,7 +183,7 @@ pub fn WebTransportSessionDriver::from_setup(
   desired_subscriptions~ : Array[@session.DesiredSubscription] = [],
 ) -> Result[WebTransportSessionDriver, @protocol.CodecError] {
   match
-    @session.ClientSession::new(
+    @session.Session::new(
       Draft22,
       setup.for_webtransport(),
       desired_subscriptions~,
@@ -259,7 +259,7 @@ pub fn WebTransportSessionDriver::start(
 }
 
 ///|
-/// Apply actions returned by a public ClientSession operation. On QueueFull, retain
+/// Apply actions returned by a public Session operation. On QueueFull, retain
 /// these actions and retry dispatch after progress; do not repeat the session
 /// operation that produced them. TooLarge requires splitting the batch and
 /// dispatching smaller batches in order; only a single action larger than the
@@ -288,7 +288,7 @@ pub fn WebTransportSessionDriver::stream_statistics(
 /// Access the driven session to invoke its Sans-I/O operations.
 pub fn WebTransportSessionDriver::session(
   self : WebTransportSessionDriver,
-) -> @session.ClientSession {
+) -> @session.Session {
   self.driver.session()
 }
 
@@ -315,7 +315,7 @@ pub fn WebTransportSessionDriver::next_notice(
 /// code retain the transport reference needed by later session operations.
 pub fn WebTransportSessionDriver::next_opened_stream(
   self : WebTransportSessionDriver,
-) -> @js.Promise[(@session.ClientStreamPurpose, @session.StreamId)?] {
+) -> @js.Promise[(@session.StreamPurpose, @session.StreamId)?] {
   self.flush()
   if !self.opened_streams.is_empty() {
     let stream = self.opened_streams[0]
@@ -344,7 +344,7 @@ fn WebTransportSessionDriver::flush(self : WebTransportSessionDriver) -> Unit {
 ///|
 fn WebTransportSessionDriver::notify_opened_stream(
   self : WebTransportSessionDriver,
-  purpose : @session.ClientStreamPurpose,
+  purpose : @session.StreamPurpose,
   stream : @session.StreamId,
 ) -> Unit {
   if !self.opened_stream_waiters.is_empty() {

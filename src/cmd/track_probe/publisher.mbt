@@ -29,7 +29,7 @@ extern "C" fn ffi_wait_for_start() -> Int32 = "getchar"
 
 ///|
 fn start_probe_group(
-  session : @session.ClientSession,
+  session : @session.Session,
   driver : @transport.QuicSessionDriver,
   state : PublisherProbeState,
   group_index : Int32,
@@ -194,7 +194,7 @@ fn update_enables_forwarding(
 
 ///|
 fn serve_publisher_fetch(
-  session : @session.ClientSession,
+  session : @session.Session,
   driver : @transport.QuicSessionDriver,
   state : PublisherProbeState,
   request : @session.InboundRequest,
@@ -282,7 +282,7 @@ fn serve_publisher_fetch(
 
 ///|
 fn handle_publisher_notices(
-  session : @session.ClientSession,
+  session : @session.Session,
   notices : Array[@session.SessionNotice],
   driver : @transport.QuicSessionDriver,
   state : PublisherProbeState,

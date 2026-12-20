@@ -2,8 +2,8 @@
 fn client_session_with_filter_budget(
   local_ranges~ : UInt64 = 64UL,
   peer_ranges~ : UInt64 = 64UL,
-) -> @session.ClientSession raise {
-  let session = @session.ClientSession::new(Draft22, {
+) -> @session.Session raise {
+  let session = @session.Session::new(Draft22, {
     options: [{ kind: 0x06, value: Integer(local_ranges), }],
   }).unwrap()
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
@@ -51,7 +51,7 @@ fn range_filter(
 ///|
 fn filtered_publisher(
   parameters : Array[@protocol.MessageParameter],
-) -> @session.ClientSession raise {
+) -> @session.Session raise {
   let publisher = client_session_with_filter_budget()
   let track = client_track(b"filtered")
   ignore(publisher.publish_track(track, TrackAlias(1)).unwrap())
@@ -110,7 +110,7 @@ fn filter_subgroup_header(
 
 ///|
 fn open_filtered_stream(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   stream : Int64,
   header : @protocol.SubgroupHeader,
 ) -> Unit raise {
@@ -579,7 +579,7 @@ fn relative_filter_datagram(
 
 ///|
 fn accept_peer_filter_subscription(
-  publisher : @session.ClientSession,
+  publisher : @session.Session,
   request_id : UInt64,
   stream : Int64,
   parameters : Array[@protocol.MessageParameter],

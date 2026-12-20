@@ -4,7 +4,7 @@ test "closing a session releases request and buffer state but keeps reconnect in
     namespace_fields: [b"demo"],
     name: b"video",
   }
-  let session = ClientSession::new(Draft22, { options: [], }).unwrap()
+  let session = Session::new(Draft22, { options: [], }).unwrap()
   ignore(
     session.receive(
       DatagramSendCapabilityChanged(enabled=true, max_length=65535),

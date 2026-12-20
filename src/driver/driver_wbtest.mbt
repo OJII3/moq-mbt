@@ -6,7 +6,7 @@ priv struct FakeTransport {
   mut sync_opens : Bool
   retry_streams : Array[Int64]
   mut datagram_acceptance : TransportAcceptance
-  opens : Array[(@session.ClientStreamDirection, @session.ClientStreamPurpose)]
+  opens : Array[(@session.StreamDirection, @session.StreamPurpose)]
   sends : Array[(Int64, Bytes, Bool)]
   datagrams : Array[Bytes]
   aborts : Array[(Int64, UInt64)]
@@ -150,8 +150,8 @@ fn FakeTransport::complete_send(
 }
 
 ///|
-fn driver_session() -> @session.ClientSession {
-  @session.ClientSession::new(Draft22, { options: [], }).unwrap()
+fn driver_session() -> @session.Session {
+  @session.Session::new(Draft22, { options: [], }).unwrap()
 }
 
 ///|
@@ -584,8 +584,8 @@ test "driver handles terminal transport event before retrying queued data" {
 }
 
 ///|
-fn driver_ready_session() -> @session.ClientSession {
-  let session = @session.ClientSession::new(Draft22, { options: [], }).unwrap()
+fn driver_ready_session() -> @session.Session {
+  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   ignore(
     session.receive(
@@ -602,7 +602,7 @@ fn driver_ready_session() -> @session.ClientSession {
 }
 
 ///|
-fn driver_timed_publisher() -> @session.ClientSession {
+fn driver_timed_publisher() -> @session.Session {
   let session = driver_ready_session()
   let track = @protocol.TrackName::{
     namespace_fields: [b"demo"],

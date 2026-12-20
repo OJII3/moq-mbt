@@ -8,8 +8,8 @@ fn delivery_deadline(start : UInt64, duration : UInt64) -> UInt64 {
 }
 
 ///|
-fn ClientSession::delivery_timeout(
-  self : ClientSession,
+fn Session::delivery_timeout(
+  self : Session,
   subscription_stream : Int64,
   kind : UInt64,
 ) -> UInt64 {
@@ -44,8 +44,8 @@ fn ClientSession::delivery_timeout(
 }
 
 ///|
-fn ClientSession::subgroup_deadline(
-  self : ClientSession,
+fn Session::subgroup_deadline(
+  self : Session,
   subscription_stream : Int64,
   finished_ms : UInt64,
 ) -> UInt64? {
@@ -58,8 +58,8 @@ fn ClientSession::subgroup_deadline(
 }
 
 ///|
-fn ClientSession::object_chunk_action(
-  self : ClientSession,
+fn Session::object_chunk_action(
+  self : Session,
   stream : Int64,
   subscription_stream : Int64,
   bytes : Bytes,
@@ -74,8 +74,8 @@ fn ClientSession::object_chunk_action(
 }
 
 ///|
-fn ClientSession::object_datagram_action(
-  self : ClientSession,
+fn Session::object_datagram_action(
+  self : Session,
   token : UInt64,
   subscription_stream : Int64,
   bytes : Bytes,
@@ -100,9 +100,7 @@ fn ClientSession::object_datagram_action(
 }
 
 ///|
-fn ClientSession::expire_object_streams(
-  self : ClientSession,
-) -> Array[SessionAction] {
+fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
   let expired = self.outgoing_object_streams
     .iter()
     .filter_map(fn(entry) {
@@ -139,10 +137,10 @@ fn ClientSession::expire_object_streams(
 }
 
 ///|
-fn ClientSession::object_stream_committed(
-  self : ClientSession,
+fn Session::object_stream_committed(
+  self : Session,
   stream : Int64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   match self.outgoing_object_streams.get(stream) {
     Some(outgoing) if outgoing.finishing => {
       let subscription_stream = outgoing.subscription_stream
@@ -158,8 +156,8 @@ fn ClientSession::object_stream_committed(
 /// Describe transport guarantees. Set these before opening Object streams.
 /// A nonzero Subgroup timeout requires both acknowledgement of all data and
 /// FIN, and the ability to reset a stream after FIN has been requested.
-pub fn ClientSession::set_stream_delivery_capability(
-  self : ClientSession,
+pub fn Session::set_stream_delivery_capability(
+  self : Session,
   committed~ : Bool,
   abort_after_fin~ : Bool,
 ) -> Unit {
@@ -168,10 +166,10 @@ pub fn ClientSession::set_stream_delivery_capability(
 }
 
 ///|
-fn ClientSession::ensure_delivery_clock(
-  self : ClientSession,
+fn Session::ensure_delivery_clock(
+  self : Session,
   subscription_stream : Int64,
-) -> Result[Unit, ClientSessionError] {
+) -> Result[Unit, SessionError] {
   if self.clock_source is None &&
     !self.clock_initialized &&
     (

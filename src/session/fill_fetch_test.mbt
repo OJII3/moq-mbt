@@ -145,7 +145,7 @@ fn fill_test_parameters() -> Array[@protocol.MessageParameter] {
 
 ///|
 fn fill_test_local_update_subscription() -> (
-  @session.ClientSession,
+  @session.Session,
   @session.RequestId,
   @session.RequestId,
 ) raise {
@@ -206,7 +206,7 @@ fn fill_test_local_update_subscription() -> (
 }
 
 ///|
-fn fill_test_peer_initial_fill_subscription() -> @session.ClientSession raise {
+fn fill_test_peer_initial_fill_subscription() -> @session.Session raise {
   let publisher = publisher_started()
   let header = publisher_header(0, true)
   ignore(publisher_open(publisher, 40, 50, header))
@@ -236,7 +236,7 @@ fn fill_test_peer_initial_fill_subscription() -> @session.ClientSession raise {
 }
 
 ///|
-fn fill_test_peer_update_fill_subscription() -> @session.ClientSession raise {
+fn fill_test_peer_update_fill_subscription() -> @session.Session raise {
   let publisher = publisher_started()
   let header = publisher_header(0, true)
   ignore(publisher_open(publisher, 40, 50, header))
@@ -888,7 +888,7 @@ test "local SUBSCRIBE with valid RelativeStart fill range accepts fill objects" 
 }
 
 ///|
-fn fill_test_local_publish_update() -> @session.ClientSession raise {
+fn fill_test_local_publish_update() -> @session.Session raise {
   let publisher = publisher_announced()
   let fill = fill_test_parameters()
   let update = @protocol.encode_request_update({

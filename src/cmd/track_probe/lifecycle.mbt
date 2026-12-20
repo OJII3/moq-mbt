@@ -1,7 +1,7 @@
 ///|
 priv struct LifecyclePeer {
   client : @transport.Client
-  session : @session.ClientSession
+  session : @session.Session
   driver : @transport.QuicSessionDriver
   closed_streams : Map[Int64, Bool]
 }
@@ -77,7 +77,7 @@ fn lifecycle_track(name : String) -> @protocol.TrackName {
 
 ///|
 fn lifecycle_request_stream(
-  opened : Array[(@session.ClientStreamPurpose, Int64)],
+  opened : Array[(@session.StreamPurpose, Int64)],
   request_id : UInt64,
 ) -> Int64 raise {
   for (purpose, stream) in opened {

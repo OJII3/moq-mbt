@@ -646,7 +646,7 @@ test "completed, failed, and peer FETCH close request stream local send once" {
 }
 
 ///|
-fn accepted_peer_fetch_before_data_stream() -> @session.ClientSession raise {
+fn accepted_peer_fetch_before_data_stream() -> @session.Session raise {
   let server = client_session_ready()
   let track = client_track(b"archive")
   let start = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }

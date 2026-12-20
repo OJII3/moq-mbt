@@ -82,8 +82,8 @@ fn encode_outgoing_object(
 }
 
 ///|
-fn ClientSession::has_pending_object_streams(
-  self : ClientSession,
+fn Session::has_pending_object_streams(
+  self : Session,
   subscription_stream : Int64,
 ) -> Bool {
   for (_, pending) in self.pending_object_streams {
@@ -287,8 +287,8 @@ fn subscription_has_relative_filter(
 }
 
 ///|
-fn ClientSession::close_outgoing_object_stream(
-  self : ClientSession,
+fn Session::close_outgoing_object_stream(
+  self : Session,
   stream : Int64,
 ) -> Unit {
   match self.outgoing_object_streams.get(stream) {
@@ -305,11 +305,11 @@ fn ClientSession::close_outgoing_object_stream(
 }
 
 ///|
-fn ClientSession::receive_subgroup(
-  self : ClientSession,
+fn Session::receive_subgroup(
+  self : Session,
   stream : Int64,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.ignored_object_streams.get(stream) is Some(_) {
     return Ok([])
   }
@@ -384,10 +384,10 @@ fn ClientSession::receive_subgroup(
 }
 
 ///|
-fn ClientSession::receive_object_datagram(
-  self : ClientSession,
+fn Session::receive_object_datagram(
+  self : Session,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let datagram = match @protocol.decode_datagram(bytes) {
     Complete(Object(value), consumed) =>
       if consumed == bytes.length() {
@@ -419,11 +419,11 @@ fn ClientSession::receive_object_datagram(
 ///|
 /// Ask the adapter to open an object stream for an accepted subscription,
 /// whether this endpoint accepted an inbound SUBSCRIBE or sent a PUBLISH.
-pub fn ClientSession::open_object_stream(
-  self : ClientSession,
+pub fn Session::open_object_stream(
+  self : Session,
   subscription_stream : StreamId,
   header : @protocol.SubgroupHeader,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let subscription_stream = subscription_stream.to_int64()
   match self.ensure_open() {
     Ok(_) => ()
@@ -489,11 +489,11 @@ pub fn ClientSession::open_object_stream(
 /// Encode and send an Object on an open outgoing Subgroup stream. Timed
 /// operations read the session clock source; raw Sans-I/O sessions without
 /// one need a fresh Clock event immediately before this operation.
-pub fn ClientSession::send_object(
-  self : ClientSession,
+pub fn Session::send_object(
+  self : Session,
   stream : StreamId,
   frame : @protocol.SubgroupFrame,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = stream.to_int64()
   match self.ensure_open() {
     Ok(_) => ()
@@ -564,11 +564,11 @@ pub fn ClientSession::send_object(
 /// Send one Object Datagram for an active local or peer subscription. Returns
 /// the token identifying this send; `DatagramQueued` and
 /// `DatagramLocalWriteFailed` notices refer to the same token.
-pub fn ClientSession::send_object_datagram(
-  self : ClientSession,
+pub fn Session::send_object_datagram(
+  self : Session,
   subscription_stream : StreamId,
   datagram : @protocol.ObjectDatagram,
-) -> Result[(UInt64, Array[SessionAction]), ClientSessionError] {
+) -> Result[(UInt64, Array[SessionAction]), SessionError] {
   let subscription_stream = subscription_stream.to_int64()
   match self.ensure_open() {
     Ok(_) => ()
@@ -664,11 +664,11 @@ pub fn ClientSession::send_object_datagram(
 /// subscription that does not forward or whose filter excludes the Object is
 /// skipped. Returns the tokens for the Datagrams that were queued; the token
 /// list is empty when every subscription is skipped.
-pub fn ClientSession::send_object_datagram_for_track(
-  self : ClientSession,
+pub fn Session::send_object_datagram_for_track(
+  self : Session,
   track : @protocol.TrackName,
   datagram : @protocol.ObjectDatagram,
-) -> Result[(Array[UInt64], Array[SessionAction]), ClientSessionError] {
+) -> Result[(Array[UInt64], Array[SessionAction]), SessionError] {
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -761,8 +761,8 @@ pub fn ClientSession::send_object_datagram_for_track(
 }
 
 ///|
-fn ClientSession::subscription_publisher_alias(
-  self : ClientSession,
+fn Session::subscription_publisher_alias(
+  self : Session,
   subscription_stream : Int64,
 ) -> UInt64? {
   guard self.publisher_request_for_subscription(subscription_stream)
@@ -776,8 +776,8 @@ fn ClientSession::subscription_publisher_alias(
 }
 
 ///|
-fn ClientSession::note_published_location(
-  self : ClientSession,
+fn Session::note_published_location(
+  self : Session,
   publisher_request_id : UInt64,
   group_id : UInt64,
   object_id : UInt64,
@@ -812,10 +812,10 @@ fn ClientSession::note_published_location(
 /// Finish an outgoing Subgroup stream after all of its Objects have been sent.
 /// The Subgroup timer starts at the fresh session clock time; raw Sans-I/O
 /// sessions without a clock source need a fresh Clock immediately beforehand.
-pub fn ClientSession::finish_object_stream(
-  self : ClientSession,
+pub fn Session::finish_object_stream(
+  self : Session,
   stream : StreamId,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = stream.to_int64()
   match self.ensure_open() {
     Ok(_) => ()
@@ -847,12 +847,12 @@ pub fn ClientSession::finish_object_stream(
 
 ///|
 /// Send PUBLISH_DONE after all object streams for this subscription finish.
-pub fn ClientSession::publish_done(
-  self : ClientSession,
+pub fn Session::publish_done(
+  self : Session,
   subscription_stream : StreamId,
   code : UInt64,
   reason : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let subscription_stream = subscription_stream.to_int64()
   match self.ensure_open() {
     Ok(_) => ()

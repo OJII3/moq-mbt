@@ -20,11 +20,11 @@ priv struct InboundTrackStatus {
 ///|
 /// Ask a publisher for the current status of a track. The response is delivered
 /// as `LocalTrackStatusReceived` or `LocalTrackStatusRejected`.
-pub fn ClientSession::track_status(
-  self : ClientSession,
+pub fn Session::track_status(
+  self : Session,
   track : @protocol.TrackName,
   parameters~ : Array[@protocol.MessageParameter] = [],
-) -> Result[(RequestId, Array[SessionAction]), ClientSessionError] {
+) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -52,11 +52,11 @@ pub fn ClientSession::track_status(
 }
 
 ///|
-fn ClientSession::open_track_status_stream(
-  self : ClientSession,
+fn Session::open_track_status_stream(
+  self : Session,
   request_id : UInt64,
   stream : Int64,
-) -> Result[Array[SessionAction], ClientSessionError]? {
+) -> Result[Array[SessionAction], SessionError]? {
   guard self.track_status_requests.get(request_id) is Some(request) else {
     return None
   }
@@ -85,12 +85,12 @@ fn ClientSession::open_track_status_stream(
 }
 
 ///|
-fn ClientSession::receive_track_status_response(
-  self : ClientSession,
+fn Session::receive_track_status_response(
+  self : Session,
   request_id : UInt64,
   stream : Int64,
   bytes : Bytes,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = self.track_status_requests.get(request_id).unwrap()
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
@@ -148,11 +148,11 @@ fn ClientSession::receive_track_status_response(
 
 ///|
 /// Sends TRACK_STATUS_OK and FINs the request stream.
-pub fn ClientSession::accept_track_status(
-  self : ClientSession,
+pub fn Session::accept_track_status(
+  self : Session,
   request : InboundRequest,
   response : @protocol.RequestOkMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream.to_int64()
   let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
@@ -182,11 +182,11 @@ pub fn ClientSession::accept_track_status(
 
 ///|
 /// Sends TRACK_STATUS_ERROR and FINs the request stream.
-pub fn ClientSession::reject_track_status(
-  self : ClientSession,
+pub fn Session::reject_track_status(
+  self : Session,
   request : InboundRequest,
   error : @protocol.RequestErrorMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream.to_int64()
   let request_id = request.request_id.to_uint64()
   match self.ensure_open() {
@@ -215,11 +215,11 @@ pub fn ClientSession::reject_track_status(
 }
 
 ///|
-fn ClientSession::receive_peer_track_status(
-  self : ClientSession,
+fn Session::receive_peer_track_status(
+  self : Session,
   stream : Int64,
   message : @protocol.SubscribeMessage,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   if (message.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
@@ -260,8 +260,8 @@ fn ClientSession::receive_peer_track_status(
 }
 
 ///|
-fn ClientSession::end_track_status_request(
-  self : ClientSession,
+fn Session::end_track_status_request(
+  self : Session,
   stream : Int64,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
@@ -289,11 +289,11 @@ fn ClientSession::end_track_status_request(
 }
 
 ///|
-fn ClientSession::finish_track_status_local_stream(
-  self : ClientSession,
+fn Session::finish_track_status_local_stream(
+  self : Session,
   stream : Int64,
   request_id : UInt64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = self.track_status_requests.get(request_id).unwrap()
   if request.state.is_pending() ||
     !request.response_buffer.is_empty() ||
@@ -307,10 +307,10 @@ fn ClientSession::finish_track_status_local_stream(
 }
 
 ///|
-fn ClientSession::finish_inbound_track_status_stream(
-  self : ClientSession,
+fn Session::finish_inbound_track_status_stream(
+  self : Session,
   stream : Int64,
-) -> Result[Array[SessionAction], ClientSessionError] {
+) -> Result[Array[SessionAction], SessionError] {
   let inbound = self.inbound_track_status.get(stream).unwrap()
   inbound.lifetime = inbound.lifetime.advance(PeerFin, true)
   self.inbound_buffers.remove(stream)

@@ -39,7 +39,7 @@ pub(all) enum TransportWriteOutcome {
 /// Reason a `SessionDriver` entered its terminal failure state.
 #derive(Debug, Eq)
 pub(all) enum SessionDriverFailureReason {
-  SessionError(@session.ClientSessionError)
+  SessionError(@session.SessionError)
   Transport(@session.TransportFailure)
   PendingOverflow
 }
@@ -56,8 +56,8 @@ pub(all) enum SessionDriverFailureReason {
 pub(open) trait SessionTransport {
   fn open_stream(
     Self,
-    @session.ClientStreamDirection,
-    @session.ClientStreamPurpose,
+    @session.StreamDirection,
+    @session.StreamPurpose,
     (TransportOpenOutcome) -> Unit,
   ) -> TransportAcceptance
   fn send(Self, Int64, Bytes, Bool, (TransportWriteOutcome) -> Unit) -> TransportAcceptance
@@ -142,7 +142,7 @@ fn DriverClock::current(self : DriverClock) -> UInt64 {
 /// `SessionAction`.
 struct SessionDriver[T] {
   transport : T
-  session : @session.ClientSession
+  session : @session.Session
   config : SessionDriverConfig
   mut pending : Array[PendingAction]
   clock : DriverClock
@@ -150,7 +150,7 @@ struct SessionDriver[T] {
   mut last_clock_ms : UInt64?
   mut events : Array[@session.SessionEvent]
   mut notices : Array[@session.SessionNotice]
-  mut opened_streams : Array[(@session.ClientStreamPurpose, @session.StreamId)]
+  mut opened_streams : Array[(@session.StreamPurpose, @session.StreamId)]
   mut in_flight_opens : Int32
   mut in_flight_sends : Int32
   send_streams : Map[Int64, Int32]
@@ -173,7 +173,7 @@ struct SessionDriver[T] {
 /// Create a driver that pumps `session` through `transport` under `config`.
 pub fn[T] SessionDriver::new(
   transport : T,
-  session : @session.ClientSession,
+  session : @session.Session,
   config : SessionDriverConfig,
 ) -> SessionDriver[T] {
   {
@@ -218,9 +218,7 @@ pub fn[T] SessionDriver::set_update_handler(
 
 ///|
 /// Return the session driven by this driver.
-pub fn[T] SessionDriver::session(
-  self : SessionDriver[T],
-) -> @session.ClientSession {
+pub fn[T] SessionDriver::session(self : SessionDriver[T]) -> @session.Session {
   self.session
 }
 
@@ -431,7 +429,7 @@ pub fn[T] SessionDriver::take_notices(
 /// intentionally not exposed here; it stays opaque to the session.
 pub fn[T] SessionDriver::take_opened_streams(
   self : SessionDriver[T],
-) -> Array[(@session.ClientStreamPurpose, @session.StreamId)] {
+) -> Array[(@session.StreamPurpose, @session.StreamId)] {
   let opened = self.opened_streams
   self.opened_streams = []
   opened
@@ -747,7 +745,7 @@ fn[T : SessionTransport] SessionDriver::route_session_actions(
 ///|
 fn[T : SessionTransport] SessionDriver::fail_session(
   self : SessionDriver[T],
-  error : @session.ClientSessionError,
+  error : @session.SessionError,
 ) -> Unit {
   let code = match error.close_code() {
     Some(code) => code
@@ -796,7 +794,7 @@ fn[T : SessionTransport] SessionDriver::deliver_events(
 ///|
 fn[T : SessionTransport] SessionDriver::note_open(
   self : SessionDriver[T],
-  purpose : @session.ClientStreamPurpose,
+  purpose : @session.StreamPurpose,
   outcome : TransportOpenOutcome,
 ) -> Unit {
   if self.in_flight_opens > 0 {
