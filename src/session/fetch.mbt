@@ -413,7 +413,11 @@ pub fn Session::reject_fetch(
     Ok(value) => value
     Err(codec_error) => return Err(Encoding(codec_error))
   }
-  fetch.lifetime = fetch.lifetime.advance(LocalFin, true)
+  ignore(
+    self
+    .advance_request_stream_route_lifetime(token_stream, LocalFin, true)
+    .unwrap(),
+  )
   Ok(
     self.finish_actions(
       [SendFin(fetch.stream.unwrap(), bytes)] +

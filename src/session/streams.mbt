@@ -119,84 +119,7 @@ fn Session::stream_opened(
       self.control.outbound_control_stream = Some(stream)
       Ok([SendChunk(stream, self.handshake.outbound_setup())])
     }
-    Request(request_id) => {
-      if self.request_stream_exists(stream) {
-        return Err(DuplicateStream)
-      }
-      match self.fetch.fetches.get(request_id) {
-        Some(fetch) if fetch.locally_initiated &&
-          !fetch.fill &&
-          fetch.stream is None => {
-          fetch.stream = Some(stream)
-          self.set_request_stream_owner(stream, FetchResponse(request_id))
-          if fetch.lifetime.cancelled {
-            let error_code = fetch.lifetime.cancel_error_code.unwrap_or(1UL)
-            fetch.lifetime = fetch.lifetime.advance(Cancel(error_code), true)
-            self.refresh_request_stream_route(stream)
-            return Ok([
-              AbortSend(stream, error_code),
-              StopReceiving(stream, error_code),
-            ])
-          }
-          let encoded = @protocol.encode_fetch({
-            request_id: request_id.to_uint64(),
-            track: fetch.track,
-            parameters: fetch.parameters,
-          })
-          let bytes = match encoded {
-            Ok(value) => value
-            Err(error) => return Err(Encoding(error))
-          }
-          return Ok([SendChunk(stream, bytes)])
-        }
-        Some(fetch) if !fetch.fill => return Err(DuplicateStream)
-        _ => ()
-      }
-      if self.open_namespace_stream(request_id, stream) is Some(result) {
-        return result
-      }
-      if self.open_track_status_stream(request_id, stream) is Some(result) {
-        return result
-      }
-      if self.open_subscribe_tracks_stream(request_id, stream) is Some(result) {
-        return result
-      }
-      let request = match self.track_requests.requests.get(request_id) {
-        Some(value) if value.stream is None => value
-        Some(_) => return Err(DuplicateStream)
-        None => return Err(UnknownRequest)
-      }
-      request.stream = Some(stream)
-      self.set_request_stream_owner(stream, TrackResponse(request_id))
-      if request.is_terminal() {
-        if request.lifetime.cancelled {
-          let error_code = request.lifetime.cancel_error_code.unwrap_or(1UL)
-          return Ok(self.end_request_stream(stream, Cancel(error_code)))
-        }
-        return Ok([])
-      }
-      let encoded = match request.kind {
-        Publishing =>
-          @protocol.encode_publish({
-            request_id: request_id.to_uint64(),
-            track: request.track,
-            track_alias: request.track_alias.unwrap().to_uint64(),
-            parameters: request.parameters,
-            properties: request.properties,
-          })
-        Subscribing =>
-          @protocol.encode_subscribe({
-            request_id: request_id.to_uint64(),
-            track: request.track,
-            parameters: request.parameters,
-          })
-      }
-      let bytes = match encoded {
-        Ok(value) => value
-        Err(error) => return Err(Encoding(error))
-      }
-      Ok([SendChunk(stream, bytes)])
-    }
+    Request(request_id) => self.open_request_stream(request_id, stream)
     Object(token) => {
       guard self.object_streams.pending_object_streams.get(token)
         is Some(pending) else {
@@ -281,6 +204,101 @@ fn Session::stream_opened(
 }
 
 ///|
+/// Open the local request stream for `request_id` by probing the pending
+/// request families in their established precedence. Pending standalone FETCH
+/// and fill-fetch entries share `fetch.fetches` without a separate index.
+fn Session::open_request_stream(
+  self : Session,
+  request_id : RequestId,
+  stream : StreamId,
+) -> Result[Array[SessionAction], SessionError] {
+  if self.request_stream_exists(stream) {
+    return Err(DuplicateStream)
+  }
+  match self.fetch.fetches.get(request_id) {
+    Some(fetch) if fetch.locally_initiated &&
+      !fetch.fill &&
+      fetch.stream is None => {
+      fetch.stream = Some(stream)
+      self.set_request_stream_owner(stream, FetchResponse(request_id))
+      if fetch.lifetime.cancelled {
+        let error_code = fetch.lifetime.cancel_error_code.unwrap_or(1UL)
+        ignore(
+          self
+          .advance_request_stream_route_lifetime(
+            stream,
+            Cancel(error_code),
+            true,
+          )
+          .unwrap(),
+        )
+        self.refresh_request_stream_route(stream)
+        return Ok([
+          AbortSend(stream, error_code),
+          StopReceiving(stream, error_code),
+        ])
+      }
+      let encoded = @protocol.encode_fetch({
+        request_id: request_id.to_uint64(),
+        track: fetch.track,
+        parameters: fetch.parameters,
+      })
+      let bytes = match encoded {
+        Ok(value) => value
+        Err(error) => return Err(Encoding(error))
+      }
+      return Ok([SendChunk(stream, bytes)])
+    }
+    Some(fetch) if !fetch.fill => return Err(DuplicateStream)
+    _ => ()
+  }
+  if self.open_namespace_stream(request_id, stream) is Some(result) {
+    return result
+  }
+  if self.open_track_status_stream(request_id, stream) is Some(result) {
+    return result
+  }
+  if self.open_subscribe_tracks_stream(request_id, stream) is Some(result) {
+    return result
+  }
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) if value.stream is None => value
+    Some(_) => return Err(DuplicateStream)
+    None => return Err(UnknownRequest)
+  }
+  request.stream = Some(stream)
+  self.set_request_stream_owner(stream, TrackResponse(request_id))
+  if request.is_terminal() {
+    if request.lifetime.cancelled {
+      let error_code = request.lifetime.cancel_error_code.unwrap_or(1UL)
+      return Ok(self.end_request_stream(stream, Cancel(error_code)))
+    }
+    return Ok([])
+  }
+  let encoded = match request.kind {
+    Publishing =>
+      @protocol.encode_publish({
+        request_id: request_id.to_uint64(),
+        track: request.track,
+        track_alias: request.track_alias.unwrap().to_uint64(),
+        parameters: request.parameters,
+        properties: request.properties,
+      })
+    Subscribing =>
+      @protocol.encode_subscribe({
+        request_id: request_id.to_uint64(),
+        track: request.track,
+        parameters: request.parameters,
+      })
+  }
+  let bytes = match encoded {
+    Ok(value) => value
+    Err(error) => return Err(Encoding(error))
+  }
+  Ok([SendChunk(stream, bytes)])
+}
+
+///|
 fn Session::stream_finished(
   self : Session,
   stream : StreamId,
@@ -299,7 +317,11 @@ fn Session::stream_finished(
         (fetch.state.is_pending() || !fetch.response_buffer.is_empty()) {
         return Err(UnexpectedMessage)
       }
-      fetch.lifetime = fetch.lifetime.advance(PeerFin, true)
+      ignore(
+        self
+        .advance_request_stream_route_lifetime(stream, PeerFin, true)
+        .unwrap(),
+      )
       fetch.response_buffer.clear()
       self.request_routing.inbound_buffers.remove(stream)
       self.refresh_request_stream_route(stream)

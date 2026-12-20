@@ -879,89 +879,124 @@ pub fn Session::cancel_request(
     _ => ()
   }
   match self.track_requests.requests.get(request_id) {
-    Some(request) => {
-      if request.kind == Subscribing && request.locally_initiated {
-        self.forget_desired_subscription(request.track, request.parameters)
+    Some(request) => return self.cancel_track_request(request_id, request)
+    None => ()
+  }
+  match self.namespaces.namespace_requests.get(request_id) {
+    Some(request) => return self.cancel_namespace_request(request)
+    None => ()
+  }
+  if self.namespaces.namespace_subscriptions.get(request_id) is Some(_) {
+    return self.cancel_namespace_subscription(request_id)
+  }
+  match self.track_status.track_status_requests.get(request_id) {
+    Some(request) => return self.cancel_track_status_request(request)
+    None => ()
+  }
+  match self.subscription_tracks.subscribe_tracks_requests.get(request_id) {
+    Some(request) => return self.cancel_subscribe_tracks_request(request)
+    None => ()
+  }
+  match self.request_routing.peer_request_ids.get(request_id) {
+    Some(stream) => {
+      let actions = match
+        self.request_routing.request_stream_routes.get(stream) {
+        Some(InboundNamespaceSubscription(_)) =>
+          self.end_inbound_namespace_subscription(stream, Cancel(1UL))
+        _ => self.end_request_stream(stream, Cancel(1UL))
       }
-      let publisher_pending_publish_done = match request.stream {
-        Some(stream) => self.has_pending_publish_done(stream)
-        None => false
-      }
-      let fill_actions = self.remove_fill_fetches(request_id, 1UL)
-      if request.lifetime.cancelled ||
-        (request.is_fully_terminal() && !publisher_pending_publish_done) {
-        if fill_actions.is_empty() {
-          return Ok([])
-        }
-        return Ok(self.finish_actions(fill_actions))
-      }
-      match request.stream {
-        Some(stream) =>
-          Ok(
-            self.finish_actions(
-              fill_actions + self.end_request_stream(stream, Cancel(1UL)),
-            ),
-          )
-        None => {
-          request.mark_terminal()
-          request.lifetime = request.lifetime.advance(Cancel(1UL), false)
-          request.response_buffer.clear()
-          request.pending_local_update = None
-          Ok(self.finish_actions(fill_actions))
-        }
-      }
+      Ok(self.finish_actions(actions))
     }
-    None if self.namespaces.namespace_requests.get(request_id) is Some(request) => {
-      if request.lifetime.cancelled || request.state.is_terminal() {
-        return Ok([])
-      }
-      match request.stream {
-        Some(stream) =>
-          Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
-        None => {
-          request.state = Terminal
-          request.lifetime = request.lifetime.advance(Cancel(1UL), false)
-          Ok(self.finish_actions([]))
-        }
-      }
+    None => Err(UnknownRequest)
+  }
+}
+
+///|
+fn Session::cancel_track_request(
+  self : Session,
+  request_id : RequestId,
+  request : ClientRequest,
+) -> Result[Array[SessionAction], SessionError] {
+  if request.kind == Subscribing && request.locally_initiated {
+    self.forget_desired_subscription(request.track, request.parameters)
+  }
+  let publisher_pending_publish_done = match request.stream {
+    Some(stream) => self.has_pending_publish_done(stream)
+    None => false
+  }
+  let fill_actions = self.remove_fill_fetches(request_id, 1UL)
+  if request.lifetime.cancelled ||
+    (request.is_fully_terminal() && !publisher_pending_publish_done) {
+    if fill_actions.is_empty() {
+      return Ok([])
     }
-    None if self.namespaces.namespace_subscriptions.get(request_id) is Some(_) =>
-      self.cancel_namespace_subscription(request_id)
-    None if self.track_status.track_status_requests.get(request_id)
-      is Some(request) =>
-      match request.stream {
-        Some(stream) =>
-          Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
-        None => {
-          request.state = Terminal
-          request.lifetime = request.lifetime.advance(Cancel(1UL), false)
-          Ok(self.finish_actions([]))
-        }
-      }
-    None if self.subscription_tracks.subscribe_tracks_requests.get(request_id)
-      is Some(request) =>
-      match request.stream {
-        Some(stream) =>
-          Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
-        None => {
-          request.state = Terminal
-          request.lifetime = request.lifetime.advance(Cancel(1UL), false)
-          Ok(self.finish_actions([]))
-        }
-      }
-    None =>
-      match self.request_routing.peer_request_ids.get(request_id) {
-        Some(stream) => {
-          let actions = match
-            self.request_routing.request_stream_routes.get(stream) {
-            Some(InboundNamespaceSubscription(_)) =>
-              self.end_inbound_namespace_subscription(stream, Cancel(1UL))
-            _ => self.end_request_stream(stream, Cancel(1UL))
-          }
-          Ok(self.finish_actions(actions))
-        }
-        None => Err(UnknownRequest)
-      }
+    return Ok(self.finish_actions(fill_actions))
+  }
+  match request.stream {
+    Some(stream) =>
+      Ok(
+        self.finish_actions(
+          fill_actions + self.end_request_stream(stream, Cancel(1UL)),
+        ),
+      )
+    None => {
+      request.mark_terminal()
+      request.lifetime = request.lifetime.advance(Cancel(1UL), false)
+      request.response_buffer.clear()
+      request.pending_local_update = None
+      Ok(self.finish_actions(fill_actions))
+    }
+  }
+}
+
+///|
+fn Session::cancel_namespace_request(
+  self : Session,
+  request : NamespaceRequest,
+) -> Result[Array[SessionAction], SessionError] {
+  if request.lifetime.cancelled || request.state.is_terminal() {
+    return Ok([])
+  }
+  match request.stream {
+    Some(stream) =>
+      Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
+    None => {
+      request.state = Terminal
+      request.lifetime = request.lifetime.advance(Cancel(1UL), false)
+      Ok(self.finish_actions([]))
+    }
+  }
+}
+
+///|
+fn Session::cancel_track_status_request(
+  self : Session,
+  request : TrackStatusRequest,
+) -> Result[Array[SessionAction], SessionError] {
+  match request.stream {
+    Some(stream) =>
+      Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
+    None => {
+      request.state = Terminal
+      request.lifetime = request.lifetime.advance(Cancel(1UL), false)
+      Ok(self.finish_actions([]))
+    }
+  }
+}
+
+///|
+fn Session::cancel_subscribe_tracks_request(
+  self : Session,
+  request : SubscribeTracksRequest,
+) -> Result[Array[SessionAction], SessionError] {
+  match request.stream {
+    Some(stream) =>
+      Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
+    None => {
+      request.state = Terminal
+      request.lifetime = request.lifetime.advance(Cancel(1UL), false)
+      Ok(self.finish_actions([]))
+    }
   }
 }
 
@@ -971,28 +1006,68 @@ fn Session::end_request_stream(
   stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.request_routing.request_goaway_deadlines.remove(stream)
   let actions = match self.request_routing.request_stream_routes.get(stream) {
-    Some(TrackStatusResponse(_)) | Some(InboundTrackStatus(_)) =>
-      self.end_track_status_request(stream, event)
-    Some(SubscribeTracksResponse(_)) | Some(InboundSubscribeTracks(_)) =>
-      self.end_subscribe_tracks_request(stream, event)
-    Some(FetchResponse(request_id)) =>
+    Some(TrackStatusResponse(request_id)) => {
+      self.request_routing.request_goaway_deadlines.remove(stream)
+      self.end_track_status_local_request(stream, request_id, event)
+    }
+    Some(InboundTrackStatus(_)) => {
+      self.request_routing.request_goaway_deadlines.remove(stream)
+      self.end_inbound_track_status_request(stream, event)
+    }
+    Some(SubscribeTracksResponse(request_id)) => {
+      self.request_routing.request_goaway_deadlines.remove(stream)
+      self.end_subscribe_tracks_local_request(stream, request_id, event)
+    }
+    Some(InboundSubscribeTracks(_)) => {
+      self.request_routing.request_goaway_deadlines.remove(stream)
+      self.end_inbound_subscribe_tracks_request(stream, event)
+    }
+    Some(FetchResponse(request_id)) => {
+      self.request_routing.request_goaway_deadlines.remove(stream)
       self.end_fetch_request_stream(stream, request_id, event)
-    Some(InboundSubscription(_)) => self.end_inbound_subscription(stream, event)
-    Some(InboundNamespaceSubscription(_)) =>
+    }
+    Some(InboundSubscription(_)) => {
+      self.request_routing.request_goaway_deadlines.remove(stream)
+      self.end_inbound_subscription(stream, event)
+    }
+    Some(InboundNamespaceSubscription(_)) => {
+      // A peer reset leaves namespace GOAWAY deadlines to their timeout.
+      match event {
+        PeerReset(_) => ()
+        _ => self.request_routing.request_goaway_deadlines.remove(stream)
+      }
       self.end_inbound_namespace_subscription(stream, event)
-    Some(NamespaceSubscriptionResponse(_)) =>
-      self.end_namespace_subscription(stream, event)
-    Some(NamespacePublicationResponse(_)) =>
-      self.end_namespace_request(stream, event)
-    Some(PeerNamespacePublication(_)) =>
-      self.end_namespace_request(stream, event)
-    Some(TrackResponse(request_id)) =>
+    }
+    Some(NamespaceSubscriptionResponse(request_id)) => {
+      // A peer reset leaves namespace GOAWAY deadlines to their timeout.
+      match event {
+        PeerReset(_) => ()
+        _ => self.request_routing.request_goaway_deadlines.remove(stream)
+      }
+      self.end_namespace_subscription(stream, request_id, event)
+    }
+    Some(NamespacePublicationResponse(request_id))
+    | Some(PeerNamespacePublication(request_id)) => {
+      // A peer reset leaves namespace GOAWAY deadlines to their timeout.
+      match event {
+        PeerReset(_) => ()
+        _ => self.request_routing.request_goaway_deadlines.remove(stream)
+      }
+      self.end_namespace_request(stream, request_id, event)
+    }
+    Some(TrackResponse(request_id)) => {
+      self.request_routing.request_goaway_deadlines.remove(stream)
       self.end_track_request_stream(stream, request_id, event)
-    Some(PublicationResponse(request_id)) =>
+    }
+    Some(PublicationResponse(request_id)) => {
+      self.request_routing.request_goaway_deadlines.remove(stream)
       self.end_track_request_stream(stream, request_id, event)
-    None => []
+    }
+    None => {
+      self.request_routing.request_goaway_deadlines.remove(stream)
+      []
+    }
   }
   self.refresh_request_stream_route(stream)
   actions
@@ -1006,8 +1081,9 @@ fn Session::end_fetch_request_stream(
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   let fetch = self.fetch.fetches.get(request_id).unwrap()
-  let update = fetch.lifetime.transition(event, true)
-  fetch.lifetime = update.state
+  let update = self
+    .transition_request_stream_route_lifetime(stream, event, true)
+    .unwrap()
   let effects = update.actions
   if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
     return []
@@ -1043,12 +1119,15 @@ fn Session::end_track_request_stream(
   if request.is_fully_terminal() &&
     !publisher_pending_publish_done &&
     !request.lifetime.cancelled {
-    request.lifetime = request.lifetime.advance(event, true)
+    ignore(
+      self.advance_request_stream_route_lifetime(stream, event, true).unwrap(),
+    )
     self.refresh_request_stream_route(stream)
     return self.remove_fill_fetches(request_id, 1UL)
   }
-  let update = request.lifetime.transition(event, true)
-  request.lifetime = update.state
+  let update = self
+    .transition_request_stream_route_lifetime(stream, event, true)
+    .unwrap()
   let effects = update.actions
   if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
     return []
@@ -1086,12 +1165,17 @@ fn Session::end_track_request_stream(
       })
       .to_array()
     for child_stream in child_streams {
-      for
-        action in self.end_inbound_subscription(
-          child_stream,
-          Cancel(error_code),
-        ) {
-        actions.push(action)
+      if self.request_routing.request_stream_routes.get(child_stream)
+        is Some(InboundSubscription(_)) {
+        for
+          action in self.end_inbound_subscription(
+            child_stream,
+            Cancel(error_code),
+          ) {
+          actions.push(action)
+        }
+      } else {
+        self.request_routing.request_goaway_deadlines.remove(child_stream)
       }
     }
   }

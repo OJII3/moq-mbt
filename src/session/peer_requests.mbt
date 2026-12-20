@@ -228,36 +228,25 @@ fn Session::receive_peer_request(
               Ok(values) => actions.append(values)
               Err(error) => return Err(error)
             }
-          (Some(InboundSubscription(_)), GoAway(goaway)) =>
+          (Some(owner), GoAway(goaway)) if owner.accepts_peer_goaway() =>
             actions.append(self.receive_request_goaway(stream, goaway))
-          (Some(NamespacePublicationResponse(_)), GoAway(goaway))
-          | (Some(PeerNamespacePublication(_)), GoAway(goaway))
-          | (Some(InboundNamespaceSubscription(_)), GoAway(goaway))
-          | (Some(InboundTrackStatus(_)), GoAway(goaway))
-          | (Some(InboundSubscribeTracks(_)), GoAway(goaway)) =>
-            actions.append(self.receive_request_goaway(stream, goaway))
-          (Some(InboundSubscription(_)), RequestUpdate(update)) =>
-            match self.receive_peer_subscription_update(stream, update) {
+          (Some(owner), RequestUpdate(update)) => {
+            let result = match owner {
+              InboundSubscription(_) =>
+                self.receive_peer_subscription_update(stream, update)
+              NamespacePublicationResponse(_) | PeerNamespacePublication(_) =>
+                self.receive_peer_namespace_update(stream, update)
+              InboundSubscribeTracks(_) =>
+                self.receive_peer_subscribe_tracks_update(stream, update)
+              InboundNamespaceSubscription(_) =>
+                self.receive_peer_namespace_subscription_update(stream, update)
+              _ => return Err(UnexpectedMessage)
+            }
+            match result {
               Ok(values) => actions.append(values)
               Err(error) => return Err(error)
             }
-          (Some(NamespacePublicationResponse(_)), RequestUpdate(update))
-          | (Some(PeerNamespacePublication(_)), RequestUpdate(update)) =>
-            match self.receive_peer_namespace_update(stream, update) {
-              Ok(values) => actions.append(values)
-              Err(error) => return Err(error)
-            }
-          (Some(InboundSubscribeTracks(_)), RequestUpdate(update)) =>
-            match self.receive_peer_subscribe_tracks_update(stream, update) {
-              Ok(values) => actions.append(values)
-              Err(error) => return Err(error)
-            }
-          (Some(InboundNamespaceSubscription(_)), RequestUpdate(update)) =>
-            match
-              self.receive_peer_namespace_subscription_update(stream, update) {
-              Ok(values) => actions.append(values)
-              Err(error) => return Err(error)
-            }
+          }
           _ => return Err(UnexpectedMessage)
         }
         if self.state == Closed {
@@ -366,17 +355,13 @@ pub fn Session::accept_subscription(
   request : InboundRequest,
 ) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream
-  let request_id = request.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_routing.request_stream_routes.get(stream) {
-    Some(InboundSubscription(request_id)) => request_id
-    _ => return Err(UnknownStream)
-  }
-  if route_id != request_id {
-    return Err(UnknownRequest)
+  match self.validate_inbound_request_route(request, InboundSubscriptionRoute) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
   }
   let inbound = self.track_requests.inbound_subscriptions.get(stream).unwrap()
   if !inbound.state.is_pending() {
@@ -474,17 +459,13 @@ pub fn Session::reject_subscription(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream
-  let request_id = request.request_id
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_routing.request_stream_routes.get(stream) {
-    Some(InboundSubscription(request_id)) => request_id
-    _ => return Err(UnknownStream)
-  }
-  if route_id != request_id {
-    return Err(UnknownRequest)
+  match self.validate_inbound_request_route(request, InboundSubscriptionRoute) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
   }
   let inbound = self.track_requests.inbound_subscriptions.get(stream).unwrap()
   if !inbound.state.is_pending() {
@@ -509,21 +490,20 @@ fn Session::end_inbound_subscription(
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   self.request_routing.request_goaway_deadlines.remove(stream)
-  guard self.request_routing.request_stream_routes.get(stream)
-    is Some(InboundSubscription(_)) else {
-    return []
-  }
   let inbound = self.track_requests.inbound_subscriptions.get(stream).unwrap()
   self.refresh_request_stream_route(stream)
   if inbound.state.is_terminal() &&
     !self.has_pending_publish_done(stream) &&
     !inbound.lifetime.cancelled {
-    inbound.lifetime = inbound.lifetime.advance(event, true)
+    ignore(
+      self.advance_request_stream_route_lifetime(stream, event, true).unwrap(),
+    )
     self.refresh_request_stream_route(stream)
     return []
   }
-  let update = inbound.lifetime.transition(event, true)
-  inbound.lifetime = update.state
+  let update = self
+    .transition_request_stream_route_lifetime(stream, event, true)
+    .unwrap()
   self.refresh_request_stream_route(stream)
   let effects = update.actions
   if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {

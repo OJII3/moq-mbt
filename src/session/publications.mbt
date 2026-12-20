@@ -12,12 +12,9 @@ pub fn Session::accept_publication(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_routing.request_stream_routes.get(stream) {
-    Some(PublicationResponse(request_id)) => request_id
-    _ => return Err(UnknownStream)
-  }
-  if route_id != request_id {
-    return Err(UnknownRequest)
+  match self.validate_inbound_request_route(request, PeerPublicationRoute) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
   }
   guard self.track_requests.requests.get(request_id) is Some(stored) else {
     return Err(UnknownStream)
@@ -50,12 +47,9 @@ pub fn Session::reject_publication(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let route_id = match self.request_routing.request_stream_routes.get(stream) {
-    Some(PublicationResponse(request_id)) => request_id
-    _ => return Err(UnknownStream)
-  }
-  if route_id != request_id {
-    return Err(UnknownRequest)
+  match self.validate_inbound_request_route(request, PeerPublicationRoute) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
   }
   guard self.track_requests.requests.get(request_id) is Some(stored) else {
     return Err(UnknownStream)
@@ -70,7 +64,11 @@ pub fn Session::reject_publication(
     Err(error) => return Err(Encoding(error))
   }
   stored.mark_terminal()
-  stored.lifetime = stored.lifetime.advance(Cancel(0x20UL), false)
+  ignore(
+    self
+    .advance_request_stream_route_lifetime(stream, Cancel(0x20UL), false)
+    .unwrap(),
+  )
   self.note_request_local_fin(stream)
   self.emit_notice(PeerPublicationRejected(request, error))
   Ok(self.finish_actions([SendFin(stream, bytes)]))

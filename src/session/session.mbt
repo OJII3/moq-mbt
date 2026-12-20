@@ -788,19 +788,12 @@ fn Session::protocol_error_actions(
         kind is Some(Control) {
         return Some(self.end_session(Local(code, b""), Some(code), b""))
       }
-      match self.request_routing.request_stream_routes.get(stream) {
-        Some(NamespaceSubscriptionResponse(_)) =>
+      match self.request_stream_error_disposition(stream) {
+        CloseSession =>
           return Some(self.end_session(Local(code, b""), Some(code), b""))
-        Some(InboundNamespaceSubscription(_)) =>
-          return Some(self.end_session(Local(code, b""), Some(code), b""))
-        Some(NamespacePublicationResponse(request_id)) =>
-          if self.namespaces.namespace_requests.get(request_id).unwrap().locally_initiated {
-            return Some(self.end_session(Local(code, b""), Some(code), b""))
-          }
-        _ => ()
-      }
-      if self.request_stream_requires_cancel(stream) {
-        return Some(self.end_request_stream(stream, Cancel(code)))
+        CancelRequest =>
+          return Some(self.end_request_stream(stream, Cancel(code)))
+        StopStreamOnly => ()
       }
       if kind is Some(Request) {
         self.request_routing.inbound_buffers.remove(stream)
