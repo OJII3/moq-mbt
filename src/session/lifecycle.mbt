@@ -44,26 +44,45 @@ fn Session::finish_actions(
   self : Session,
   actions : Array[SessionAction],
 ) -> Array[SessionAction] {
-  self.evict_completed_requests()
   for action in actions {
     match action {
-      SendChunk(stream, _)
-      | SendObjectChunk(stream, _, _)
-      | SendFin(stream, _) =>
+      SendChunk(stream, _) | SendObjectChunk(stream, _, _) =>
         self.pending_sends[stream] = self.pending_sends
           .get(stream)
           .unwrap_or(0UL) +
           1UL
+      SendFin(stream, _) => {
+        self.pending_sends[stream] = self.pending_sends
+          .get(stream)
+          .unwrap_or(0UL) +
+          1UL
+        self.retention_dirty = true
+      }
       SendDatagram(token, _) | SendObjectDatagram(token, _, _) =>
         self.pending_datagram_sends[token] = true
       // An aborted stream will never accept another send. Late SendCompleted
       // events are ignored by note_send_complete, so release the slot now to
       // let GOAWAY drain finish.
-      AbortSend(stream, _) => self.pending_sends.remove(stream)
+      AbortSend(stream, _) => {
+        self.pending_sends.remove(stream)
+        self.retention_dirty = true
+      }
+      StopReceiving(_, _) => self.retention_dirty = true
       _ => ()
     }
   }
-  actions + self.maybe_finish_drain()
+  self.evict_completed_requests()
+  if self.state != Draining || self.has_drain_work() {
+    return actions
+  }
+  let extra = self.end_session(Local(0UL, b""), Some(0UL), b"")
+  if actions.is_empty() {
+    return extra
+  }
+  if extra.is_empty() {
+    return actions
+  }
+  actions + extra
 }
 
 ///|
@@ -95,14 +114,6 @@ fn Session::has_drain_work(self : Session) -> Bool {
 }
 
 ///|
-fn Session::maybe_finish_drain(self : Session) -> Array[SessionAction] {
-  if self.state != Draining || self.has_drain_work() {
-    return []
-  }
-  self.end_session(Local(0UL, b""), Some(0UL), b"")
-}
-
-///|
 fn Session::end_session(
   self : Session,
   end : SessionEnd,
@@ -127,6 +138,7 @@ fn Session::end_session(
   self.subscription_tracks.clear()
   self.object_streams.clear()
   self.completed_requests.clear()
+  self.retention_dirty = false
   // Retain desired_subscriptions so reconnect snapshots remain available after
   // the session closes.
   let actions : Array[SessionAction] = []
@@ -154,30 +166,27 @@ fn Session::current_time(self : Session) -> UInt64 {
 fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
   self.update_time(now_ms)
   let actions : Array[SessionAction] = self.expire_object_streams()
-  let expired_requests = self.request_routing.request_goaway_deadlines
-    .iter()
-    .filter_map(fn(entry) {
-      let (stream, deadline) = entry
+  if !self.request_routing.request_goaway_deadlines.is_empty() {
+    let expired_requests : Array[StreamId] = []
+    for (stream, deadline) in self.request_routing.request_goaway_deadlines {
       if self.now_ms >= deadline {
-        Some(stream)
-      } else {
-        None
+        expired_requests.push(stream)
       }
-    })
-    .to_array()
-  for stream in expired_requests {
-    self.request_routing.request_goaway_deadlines.remove(stream)
-    for
-      action in self.end_request_stream(
-        stream,
-        Cancel(request_reset_going_away),
-      ) {
-      actions.push(action)
+    }
+    for stream in expired_requests {
+      self.request_routing.request_goaway_deadlines.remove(stream)
+      for
+        action in self.end_request_stream(
+          stream,
+          Cancel(request_reset_going_away),
+        ) {
+        actions.push(action)
+      }
     }
   }
   // Draft 22 §9.2/§9.3: a control GOAWAY timeout closes the session with
   // GOAWAY_TIMEOUT only while open requests remain. Outstanding sends alone
-  // are allowed to drain to a normal NO_ERROR close via maybe_finish_drain.
+  // are allowed to drain to a normal NO_ERROR close via finish_actions.
   match self.control.control_goaway_deadline {
     Some(deadline) if self.now_ms >= deadline =>
       if self.has_active_requests() {
@@ -213,24 +222,31 @@ pub fn Session::next_deadline_ms(self : Session) -> UInt64? {
     return None
   }
   let mut earliest = self.control.control_goaway_deadline
-  for (_, deadline) in self.request_routing.request_goaway_deadlines {
-    earliest = min_deadline(earliest, Some(deadline))
-  }
-  for (_, outgoing) in self.object_streams.outgoing_object_streams {
-    match outgoing.delivery_deadline_ms {
-      Some(deadline) => earliest = min_deadline(earliest, Some(deadline))
-      None => ()
+  if !self.request_routing.request_goaway_deadlines.is_empty() {
+    for (_, deadline) in self.request_routing.request_goaway_deadlines {
+      earliest = min_deadline(earliest, Some(deadline))
     }
   }
-  for (_, pending) in self.object_streams.pending_object_streams {
-    if pending.cancelled_error_code is None {
-      match pending.finish_time_ms {
-        Some(time) =>
-          match self.subgroup_deadline(pending.subscription_stream, time) {
-            Some(deadline) => earliest = min_deadline(earliest, Some(deadline))
-            None => ()
-          }
+  if !self.object_streams.outgoing_object_streams.is_empty() {
+    for (_, outgoing) in self.object_streams.outgoing_object_streams {
+      match outgoing.delivery_deadline_ms {
+        Some(deadline) => earliest = min_deadline(earliest, Some(deadline))
         None => ()
+      }
+    }
+  }
+  if !self.object_streams.pending_object_streams.is_empty() {
+    for (_, pending) in self.object_streams.pending_object_streams {
+      if pending.cancelled_error_code is None {
+        match pending.finish_time_ms {
+          Some(time) =>
+            match self.subgroup_deadline(pending.subscription_stream, time) {
+              Some(deadline) =>
+                earliest = min_deadline(earliest, Some(deadline))
+              None => ()
+            }
+          None => ()
+        }
       }
     }
   }

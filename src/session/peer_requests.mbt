@@ -356,6 +356,7 @@ fn Session::register_namespace_publisher_track(
       pending_done: None,
     },
     parameters: [],
+    forward: subscription_forward([]),
     joining_location: None,
     pending_local_update: None,
     update_failed: false,
@@ -409,6 +410,19 @@ pub fn Session::accept_subscription(
     Err(error) => return Err(Encoding(error))
   }
   inbound.state = Accepted
+  let forward = subscription_forward(inbound.parameters)
+  let joining_location : @protocol.FetchLocation? = if forward {
+    match
+      self.track_requests.largest_published_locations.get(
+        inbound.publisher_request_id,
+      ) {
+      Some((group_id, object_id)) =>
+        Some({ group: group_id, object: object_id, })
+      None => None
+    }
+  } else {
+    None
+  }
   self.track_requests.published_subscriptions[stream] = {
     opened_stream_count: 0UL,
     open_stream_count: 0UL,
@@ -426,19 +440,23 @@ pub fn Session::accept_subscription(
       publisher_request.properties,
     ),
     request_id: inbound.request_id,
+    publisher_request_id: inbound.publisher_request_id,
     completed_queued: false,
-    joining_location: if subscription_forward(inbound.parameters) {
-      match
-        self.track_requests.largest_published_locations.get(
-          inbound.publisher_request_id,
-        ) {
-        Some((group_id, object_id)) =>
-          Some({ group: group_id, object: object_id, })
-        None => None
-      }
-    } else {
-      None
-    },
+    joining_location,
+    forward,
+    object_timeout: resolve_delivery_timeout(
+      publisher_request.properties,
+      inbound.parameters,
+      0x02UL,
+    ),
+    subgroup_timeout: resolve_delivery_timeout(
+      publisher_request.properties,
+      inbound.parameters,
+      0x06UL,
+    ),
+  }
+  if forward && joining_location is None {
+    self.add_pending_joining_location(inbound.publisher_request_id, stream)
   }
   self.emit_notice(
     Subscribe(
@@ -507,6 +525,7 @@ pub fn Session::reject_subscription(
     Err(error) => return Err(Encoding(error))
   }
   inbound.state = Terminal
+  self.retention_dirty = true
   let fill_actions = self.remove_fill_fetches(inbound.request_id, error.code)
   self.note_request_local_fin(stream)
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)
@@ -548,6 +567,7 @@ fn Session::end_inbound_subscription(
   }
   let error_code = inbound.lifetime.cancel_error_code.unwrap()
   inbound.state = Terminal
+  self.retention_dirty = true
   self.request_routing.inbound_buffers.remove(stream)
   let actions : Array[SessionAction] = self.remove_fill_fetches(
     inbound.request_id,
@@ -593,5 +613,5 @@ fn Session::finish_idle_namespace_publisher(
       return
     }
   }
-  request.mark_terminal()
+  request.mark_terminal(self)
 }

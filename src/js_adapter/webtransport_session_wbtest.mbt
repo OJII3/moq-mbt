@@ -18,8 +18,10 @@ fn test_connection_with_send_budget() -> WebTransportConnection {
       raw: @js.undefined(),
       locally_closed,
       streams: Map([]),
-      events: [],
-      event_waiters: [],
+      active_incoming: 0,
+      active_outgoing: 0,
+      events: @deque.from_array([]),
+      event_waiters: @deque.from_array([]),
       next_stream_ref: Ref(1L),
       pending_stream_opens: Ref(0),
       send_budget: SendQueueBudget::new(
@@ -37,8 +39,8 @@ fn test_connection_with_send_budget() -> WebTransportConnection {
       reader: None,
       writer: None,
       datagrams: @js.undefined(),
-      queue: [],
-      waiters: [],
+      queue: @deque.from_array([]),
+      waiters: @deque.from_array([]),
       send_budget: SendQueueBudget::new(
         max_pending_datagram_sends, max_pending_datagram_send_bytes,
       ),

@@ -28,8 +28,8 @@ struct WebTransportDatagramManager {
   mut reader : @streams.ReadableStreamDefaultReader?
   mut writer : @streams.WritableStreamDefaultWriter?
   datagrams : @js.Any
-  queue : Array[Bytes]
-  waiters : Array[(WebTransportDatagramEvent) -> Unit]
+  queue : @deque.Deque[Bytes]
+  waiters : @deque.Deque[(WebTransportDatagramEvent) -> Unit]
   send_budget : SendQueueBudget
   pending_receive_bytes : Ref[Int32]
   receive_queue_full : Ref[Bool]
@@ -72,8 +72,8 @@ fn WebTransportDatagramManager::new(
     reader,
     writer,
     datagrams,
-    queue: [],
-    waiters: [],
+    queue: @deque.from_array([]),
+    waiters: @deque.from_array([]),
     send_budget: SendQueueBudget::new(
       max_pending_datagram_sends, max_pending_datagram_send_bytes,
     ),
@@ -117,20 +117,20 @@ fn WebTransportDatagramManager::start_reading(
                 let bytes = uint8array_to_bytes(
                   ffi_webtransport_copy_view(view),
                 )
-                if !self.waiters.is_empty() {
-                  let waiter = self.waiters[0]
-                  ignore(self.waiters.remove(0))
-                  waiter(DatagramReceived(bytes))
-                } else if self.queue.length() < max_pending_datagram_receives &&
-                  bytes.length() <=
-                  max_pending_datagram_receive_bytes -
-                  self.pending_receive_bytes.val {
-                  self.queue.push(bytes)
-                  self.pending_receive_bytes.val += bytes.length()
-                } else {
-                  done = true
-                  self.receive_queue_full.val = true
-                  self.finish_reading(reader)
+                match self.waiters.pop_front() {
+                  Some(waiter) => waiter(DatagramReceived(bytes))
+                  None =>
+                    if self.queue.length() < max_pending_datagram_receives &&
+                      bytes.length() <=
+                      max_pending_datagram_receive_bytes -
+                      self.pending_receive_bytes.val {
+                      self.queue.push_back(bytes)
+                      self.pending_receive_bytes.val += bytes.length()
+                    } else {
+                      done = true
+                      self.receive_queue_full.val = true
+                      self.finish_reading(reader)
+                    }
                 }
               }
             } catch {
@@ -160,11 +160,12 @@ fn WebTransportDatagramManager::finish_reading(
 fn WebTransportDatagramManager::next_datagram(
   self : WebTransportDatagramManager,
 ) -> @js.Promise[WebTransportDatagramEvent] {
-  if !self.queue.is_empty() {
-    let bytes = self.queue[0]
-    ignore(self.queue.remove(0))
-    self.pending_receive_bytes.val -= bytes.length()
-    return @js.Promise::resolve(DatagramReceived(bytes))
+  match self.queue.pop_front() {
+    Some(bytes) => {
+      self.pending_receive_bytes.val -= bytes.length()
+      return @js.Promise::resolve(DatagramReceived(bytes))
+    }
+    None => ()
   }
   if self.receive_queue_full.val {
     self.receive_queue_full.val = false
@@ -173,7 +174,7 @@ fn WebTransportDatagramManager::next_datagram(
   if self.ended.val || self.reader is None {
     return @js.Promise::resolve(DatagramsClosed)
   }
-  Promise(fn(resolve, _reject) { self.waiters.push(resolve) })
+  Promise(fn(resolve, _reject) { self.waiters.push_back(resolve) })
 }
 
 ///|
@@ -303,8 +304,9 @@ fn WebTransportDatagramManager::notify_closed(
   self : WebTransportDatagramManager,
 ) -> Unit {
   while !self.waiters.is_empty() {
-    let waiter = self.waiters[0]
-    ignore(self.waiters.remove(0))
-    waiter(DatagramsClosed)
+    match self.waiters.pop_front() {
+      Some(waiter) => waiter(DatagramsClosed)
+      None => ()
+    }
   }
 }

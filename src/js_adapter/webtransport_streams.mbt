@@ -67,8 +67,10 @@ struct WebTransportStreamManager {
   raw : @js.Any
   locally_closed : Ref[Bool]
   streams : Map[Int64, WebTransportStreamState]
-  events : Array[WebTransportStreamEvent]
-  event_waiters : Array[(WebTransportStreamEvent) -> Unit]
+  mut active_incoming : Int32
+  mut active_outgoing : Int32
+  events : @deque.Deque[WebTransportStreamEvent]
+  event_waiters : @deque.Deque[(WebTransportStreamEvent) -> Unit]
   next_stream_ref : Ref[Int64]
   pending_stream_opens : Ref[Int32]
   send_budget : SendQueueBudget
@@ -135,13 +137,25 @@ fn WebTransportStreamManager::active_stream_count(
   self : WebTransportStreamManager,
   locally_opened : Bool,
 ) -> Int32 {
-  let mut count = 0
-  for _, state in self.streams {
-    if state.locally_opened == locally_opened {
-      count += 1
-    }
+  if locally_opened {
+    self.active_outgoing
+  } else {
+    self.active_incoming
   }
-  count
+}
+
+///|
+fn WebTransportStreamManager::decrement_active_stream(
+  self : WebTransportStreamManager,
+  locally_opened : Bool,
+) -> Unit {
+  if locally_opened {
+    if self.active_outgoing > 0 {
+      self.active_outgoing -= 1
+    }
+  } else if self.active_incoming > 0 {
+    self.active_incoming -= 1
+  }
 }
 
 ///|
@@ -202,12 +216,9 @@ fn WebTransportStreamManager::drop_stream_for_overflow(
   self.record_stream_overflow(stream, reason)
   self.stop_stream(stream)
   let event = StreamOverflow(stream, reason)
-  if !self.event_waiters.is_empty() {
-    let waiter = self.event_waiters[0]
-    ignore(self.event_waiters.remove(0))
-    waiter(event)
-  } else {
-    self.events.push(event)
+  match self.event_waiters.pop_front() {
+    Some(waiter) => waiter(event)
+    None => self.events.push_back(event)
   }
 }
 
@@ -219,25 +230,29 @@ fn WebTransportStreamManager::enqueue_stream_event(
   if event is ConnectionClosed(_) {
     self.events.clear()
     self.pending_event_bytes.val = 0
-    if !self.event_waiters.is_empty() {
-      while !self.event_waiters.is_empty() {
-        let waiter = self.event_waiters[0]
-        ignore(self.event_waiters.remove(0))
+    match self.event_waiters.pop_front() {
+      Some(waiter) => {
         waiter(event)
+        while !self.event_waiters.is_empty() {
+          match self.event_waiters.pop_front() {
+            Some(waiter) => waiter(event)
+            None => ()
+          }
+        }
       }
-    } else {
-      self.events.push(event)
+      None => self.events.push_back(event)
     }
     return
   }
   if self.connection_ended.val || self.locally_closed.val {
     return
   }
-  if !self.event_waiters.is_empty() {
-    let waiter = self.event_waiters[0]
-    ignore(self.event_waiters.remove(0))
-    waiter(event)
-    return
+  match self.event_waiters.pop_front() {
+    Some(waiter) => {
+      waiter(event)
+      return
+    }
+    None => ()
   }
   match event {
     Data(stream, bytes) if bytes.length() >
@@ -251,9 +266,9 @@ fn WebTransportStreamManager::enqueue_stream_event(
     }
     Data(_, bytes) => {
       self.pending_event_bytes.val += bytes.length()
-      self.events.push(event)
+      self.events.push_back(event)
     }
-    _ => self.events.push(event)
+    _ => self.events.push_back(event)
   }
 }
 
@@ -290,6 +305,7 @@ fn WebTransportStreamManager::stop_stream(
         None => ()
       }
       self.streams.remove(stream)
+      self.decrement_active_stream(state.locally_opened)
     }
     None => ()
   }
@@ -301,19 +317,20 @@ fn WebTransportStreamManager::stop_stream(
 fn WebTransportStreamManager::next_stream_event(
   self : WebTransportStreamManager,
 ) -> @js.Promise[WebTransportStreamEvent] {
-  if !self.events.is_empty() {
-    let event = self.events[0]
-    ignore(self.events.remove(0))
-    match event {
-      Data(_, bytes) => self.pending_event_bytes.val -= bytes.length()
-      _ => ()
+  match self.events.pop_front() {
+    Some(event) => {
+      match event {
+        Data(_, bytes) => self.pending_event_bytes.val -= bytes.length()
+        _ => ()
+      }
+      @js.Promise::resolve(event)
     }
-    @js.Promise::resolve(event)
-  } else {
-    match self.final_close.val {
-      Some(close) => @js.Promise::resolve(ConnectionClosed(close))
-      None => Promise(fn(resolve, _reject) { self.event_waiters.push(resolve) })
-    }
+    None =>
+      match self.final_close.val {
+        Some(close) => @js.Promise::resolve(ConnectionClosed(close))
+        None =>
+          Promise(fn(resolve, _reject) { self.event_waiters.push_back(resolve) })
+      }
   }
 }
 
@@ -358,6 +375,8 @@ fn WebTransportStreamManager::shutdown_streams(
     }
   }
   self.streams.clear()
+  self.active_incoming = 0
+  self.active_outgoing = 0
 }
 
 ///|
@@ -424,6 +443,11 @@ fn WebTransportStreamManager::register_stream(
     write_closed: Ref(false),
   }
   self.streams[id] = state
+  if locally_opened {
+    self.active_outgoing += 1
+  } else {
+    self.active_incoming += 1
+  }
   self.enqueue_stream_event(
     if locally_opened {
       LocalStreamOpened(id, direction)
@@ -514,6 +538,7 @@ fn WebTransportStreamManager::release_reader(
       state.reader = None
       if state.writer is None {
         self.streams.remove(stream)
+        self.decrement_active_stream(state.locally_opened)
       } else {
         self.streams[stream] = state
       }
@@ -830,6 +855,7 @@ fn WebTransportStreamManager::release_writer(
       state.writer = None
       if state.reader is None {
         self.streams.remove(stream)
+        self.decrement_active_stream(state.locally_opened)
       } else {
         self.streams[stream] = state
       }

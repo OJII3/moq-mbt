@@ -63,7 +63,7 @@ pub fn Session::reject_publication(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  stored.mark_terminal()
+  stored.mark_terminal(self)
   ignore(
     self
     .advance_request_stream_route_lifetime(stream, Cancel(0x20UL), false)
@@ -110,6 +110,7 @@ fn Session::receive_peer_publication(
     None => return Err(UnexpectedMessage)
   }
   self.track_requests.aliases[track_alias] = request_id
+  let forward = subscription_forward(message.parameters)
   self.track_requests.requests[request_id] = {
     kind: Subscribing,
     properties: message.properties,
@@ -127,7 +128,8 @@ fn Session::receive_peer_publication(
       pending_done: None,
     },
     parameters: message.parameters,
-    joining_location: if subscription_forward(message.parameters) {
+    forward,
+    joining_location: if forward {
       match subscription_largest_location(message.parameters) {
         Some((group_id, object_id)) =>
           Some({ group: group_id, object: object_id, })
@@ -198,6 +200,7 @@ fn Session::receive_publication_message(
               request.parameters,
               notify.parameters,
             )
+            request.forward = subscription_forward(request.parameters)
             self.emit_notice(
               Publish(PublishStateNotifyReceivedNotice(request_id, notify)),
             )
@@ -209,9 +212,10 @@ fn Session::receive_publication_message(
               Err(error) => return Err(error)
             }
           RequestOk(response) if request.pending_local_update is Some(pending) => {
-            let was_forwarding = subscription_forward(request.parameters)
+            let was_forwarding = request.forward
             let forwarding = subscription_forward(pending.effective_parameters)
             request.parameters = pending.effective_parameters
+            request.forward = forwarding
             if !was_forwarding && forwarding {
               request.joining_location = match
                 subscription_largest_location(response.parameters) {

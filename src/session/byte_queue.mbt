@@ -143,6 +143,46 @@ fn ByteQueue::peek_prefix(self : ByteQueue, count : Int32) -> Bytes {
 }
 
 ///|
+/// Return a zero-copy view when the requested range lies within one chunk.
+fn ByteQueue::peek_contiguous_view(
+  self : ByteQueue,
+  offset : Int32,
+  count : Int32,
+) -> BytesView? {
+  if count <= 0 {
+    return Some(b"".exact_view())
+  }
+  let mut index = self.head
+  let mut chunk_offset = self.head_offset + offset
+  while index < self.chunks.length() {
+    let chunk = self.chunks[index]
+    if chunk_offset < chunk.length() {
+      break
+    }
+    chunk_offset -= chunk.length()
+    index += 1
+  }
+  if index >= self.chunks.length() {
+    return None
+  }
+  let chunk = self.chunks[index]
+  if chunk_offset + count > chunk.length() {
+    return None
+  }
+  Some(chunk[chunk_offset:chunk_offset + count])
+}
+
+///|
+/// Return a view of the queue prefix, materializing it once only when it spans
+/// multiple chunks.
+fn ByteQueue::peek_prefix_view(self : ByteQueue, count : Int32) -> BytesView {
+  match self.peek_contiguous_view(0, count) {
+    Some(view) => view
+    None => self.peek_prefix(count)
+  }
+}
+
+///|
 fn ByteQueue::to_bytes(self : ByteQueue) -> Bytes {
   if self.total_length == 0 {
     return b""
@@ -176,16 +216,68 @@ fn ByteQueue::replace_with(self : ByteQueue, other : ByteQueue) -> Unit {
 }
 
 ///|
+fn vi64_width_from_first_byte(first : Int32) -> Int32 {
+  if first < 128 {
+    1
+  } else if first < 192 {
+    2
+  } else if first < 224 {
+    3
+  } else if first < 240 {
+    4
+  } else if first < 248 {
+    5
+  } else if first < 252 {
+    6
+  } else if first < 254 {
+    7
+  } else if first < 255 {
+    8
+  } else {
+    9
+  }
+}
+
+///|
+/// Peek and decode a variable-length integer without materializing bytes.
 fn ByteQueue::peek_vi64(self : ByteQueue, offset : Int32) -> (UInt64, Int32)? {
   let remaining = self.total_length - offset
   if remaining <= 0 {
     return None
   }
-  let available = Int32::min(remaining, 9)
-  match @protocol.decode_vi64(self.peek_range(offset, available)) {
-    Complete(value, consumed) => Some((value, consumed))
-    _ => None
+  let mut index = self.head
+  let mut chunk_offset = self.head_offset + offset
+  while index < self.chunks.length() {
+    let chunk = self.chunks[index]
+    if chunk_offset < chunk.length() {
+      break
+    }
+    chunk_offset -= chunk.length()
+    index += 1
   }
+  if index >= self.chunks.length() {
+    return None
+  }
+  let first = self.chunks[index][chunk_offset].to_int()
+  let width = vi64_width_from_first_byte(first)
+  if remaining < width {
+    return None
+  }
+  let mut value = (first & (0xff >> width)).to_uint64()
+  let mut read = 1
+  let mut byte_index = index
+  let mut byte_offset = chunk_offset + 1
+  while read < width {
+    while byte_index < self.chunks.length() &&
+          byte_offset >= self.chunks[byte_index].length() {
+      byte_index += 1
+      byte_offset = 0
+    }
+    value = (value << 8) | self.chunks[byte_index][byte_offset].to_uint64()
+    read += 1
+    byte_offset += 1
+  }
+  Some((value, width))
 }
 
 ///|

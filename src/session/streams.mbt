@@ -4,6 +4,20 @@ fn Session::receive_stream_data(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
+  let may_change_retention = match
+    self.inbound_unclassified_buffers.get(stream) {
+    Some(_) => true
+    None =>
+      match self.inbound_stream_kinds.get(stream) {
+        Some(Control) | Some(Subgroup) | Some(Padding) | Some(Discarded) =>
+          false
+        Some(Request) | Some(FetchData) => true
+        None => true
+      }
+  }
+  if may_change_retention {
+    self.retention_dirty = true
+  }
   match self.inbound_unclassified_buffers.get(stream) {
     Some(buffer) => {
       if buffer_limit_exceeded(

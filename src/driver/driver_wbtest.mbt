@@ -3,7 +3,9 @@ priv struct FakeTransport {
   open_acceptance : TransportAcceptance
   mut send_acceptance : TransportAcceptance
   mut sync_sends : Bool
+  mut sync_send_outcome : TransportWriteOutcome
   mut sync_opens : Bool
+  mut abandon_sends_on_abort : Bool
   retry_streams : Array[@session.StreamId]
   mut datagram_acceptance : TransportAcceptance
   opens : Array[(@session.StreamDirection, @session.StreamPurpose)]
@@ -22,7 +24,9 @@ fn FakeTransport::new() -> FakeTransport {
     open_acceptance: Accepted,
     send_acceptance: Accepted,
     sync_sends: false,
+    sync_send_outcome: Written,
     sync_opens: false,
+    abandon_sends_on_abort: false,
     retry_streams: [],
     datagram_acceptance: Accepted,
     opens: [],
@@ -73,7 +77,7 @@ impl SessionTransport for FakeTransport with fn send(
   match acceptance {
     Accepted =>
       if self.sync_sends {
-        on_done(Written)
+        on_done(self.sync_send_outcome)
       } else {
         self.send_callbacks.push((stream, on_done))
       }
@@ -99,6 +103,18 @@ impl SessionTransport for FakeTransport with fn send_datagram(
 ///|
 impl SessionTransport for FakeTransport with fn abort_send(self, stream, code) {
   self.aborts.push((stream, code))
+  if self.abandon_sends_on_abort {
+    let mut index = 0
+    while index < self.send_callbacks.length() {
+      let (candidate, callback) = self.send_callbacks[index]
+      if candidate == stream {
+        ignore(self.send_callbacks.remove(index))
+        callback(Abandoned)
+      } else {
+        index = index + 1
+      }
+    }
+  }
 }
 
 ///|
@@ -254,6 +270,56 @@ test "driver respects the configured in-flight send limit" {
   transport.complete_send(StreamId(4L), Written)
   assert_eq(transport.sends.length(), 2)
   assert_eq(driver.pending_action_count(), 0)
+}
+
+///|
+test "driver frees a send slot when abort synchronously abandons the in-flight send" {
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 1, 8),
+  )
+  assert_eq(
+    driver.dispatch([
+      SendChunk(StreamId(4L), b"first"),
+      SendChunk(StreamId(5L), b"second"),
+    ]),
+    Accepted,
+  )
+  assert_eq(transport.sends, [(4L, b"first", false)])
+  assert_eq(driver.pending_action_count(), 1)
+  transport.abandon_sends_on_abort = true
+  assert_eq(driver.dispatch([AbortSend(StreamId(4L), 2UL)]), Accepted)
+  assert_eq(transport.aborts, [(4L, 2UL)])
+  assert_eq(transport.sends, [(4L, b"first", false), (5L, b"second", false)])
+  assert_eq(driver.pending_action_count(), 0)
+  assert_false(driver.has_pending_sends(StreamId(4L)))
+  assert_eq(driver.events.to_array(), [])
+}
+
+///|
+test "driver frees a synchronous Abandoned last-chunk send slot without an event" {
+  let transport = FakeTransport::new()
+  transport.sync_sends = true
+  transport.sync_send_outcome = Abandoned
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 1, 8),
+  )
+  assert_eq(
+    driver.dispatch([
+      SendChunk(StreamId(4L), b"first"),
+      SendChunk(StreamId(5L), b"second"),
+    ]),
+    Accepted,
+  )
+  assert_eq(transport.sends, [(4L, b"first", false), (5L, b"second", false)])
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(driver.in_flight_sends, 0)
+  assert_false(driver.has_pending_sends(StreamId(4L)))
+  assert_eq(driver.events.to_array(), [])
 }
 
 ///|

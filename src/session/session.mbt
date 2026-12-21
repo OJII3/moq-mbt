@@ -326,6 +326,7 @@ struct Session {
   mut abort_after_fin_supported : Bool
   mut notices : Array[SessionNotice]
   completed_requests : Array[CompletedRequestKey]
+  mut retention_dirty : Bool
   control : ControlState
   request_routing : RequestRoutingState
   track_requests : TrackRequestsState
@@ -363,6 +364,7 @@ pub fn Session::new(
         abort_after_fin_supported: false,
         notices: [],
         completed_requests: [],
+        retention_dirty: false,
         started: false,
         ready: false,
         state: Active,
@@ -447,15 +449,31 @@ pub fn Session::receive(
       self.max_datagram_length = max_length
       Ok([])
     }
-    StreamOpened(purpose, stream) => self.stream_opened(purpose, stream)
-    InboundStreamFinished(stream) => self.stream_finished(stream)
-    StreamReset(stream, code) => self.stream_reset(stream, code)
-    SendStopped(stream, code) => self.receive_send_stopped(stream, code)
+    StreamOpened(purpose, stream) => {
+      self.retention_dirty = true
+      self.stream_opened(purpose, stream)
+    }
+    InboundStreamFinished(stream) => {
+      self.retention_dirty = true
+      self.stream_finished(stream)
+    }
+    StreamReset(stream, code) => {
+      self.retention_dirty = true
+      self.stream_reset(stream, code)
+    }
+    SendStopped(stream, code) => {
+      self.retention_dirty = true
+      self.receive_send_stopped(stream, code)
+    }
     SendCompleted(stream, completion) => {
+      self.retention_dirty = true
       self.note_send_complete(stream)
       self.send_complete(stream, completion)
     }
-    StreamDataCommitted(stream) => self.object_stream_committed(stream)
+    StreamDataCommitted(stream) => {
+      self.retention_dirty = true
+      self.object_stream_committed(stream)
+    }
     DatagramSendComplete(token) => {
       self.pending_datagram_sends.remove(token)
       Ok([])
@@ -465,15 +483,20 @@ pub fn Session::receive(
       self.emit_notice(Datagram(DatagramLocalWriteFailedNotice(token, status)))
       Ok([])
     }
-    ActionDeadlineExpired(StreamSend(stream)) =>
+    ActionDeadlineExpired(StreamSend(stream)) => {
+      self.retention_dirty = true
       self.receive_send_stopped(stream, delivery_timeout_error_code)
+    }
     ActionDeadlineExpired(DatagramSend(token)) => {
       self.pending_datagram_sends.remove(token)
       Ok([])
     }
     Clock(now_ms) => Ok(self.clock(now_ms))
     PeerClosed(code) => Ok(self.end_session(Peer(code), None, b""))
-    StreamDropped(stream, reason) => self.stream_dropped(stream, reason)
+    StreamDropped(stream, reason) => {
+      self.retention_dirty = true
+      self.stream_dropped(stream, reason)
+    }
     TransportFailed(status) =>
       Ok(self.end_session(Transport(status), None, b""))
   }
@@ -501,6 +524,9 @@ pub fn Session::receive_with_notices(
   let notice_start = self.notices.length()
   match self.receive(event) {
     Ok(actions) => {
+      if self.notices.length() == notice_start {
+        return Ok((actions, []))
+      }
       let emitted = self.notices[notice_start:].to_owned()
       if notice_start == 0 {
         self.notices = []

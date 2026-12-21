@@ -17,7 +17,11 @@ priv struct PublishedSubscription {
   mut resolved_filter : ResolvedSubscriptionFilter?
   mut resolved_range_filters : ResolvedRangeFilters?
   request_id : RequestId
+  publisher_request_id : RequestId
   mut joining_location : @protocol.FetchLocation?
+  mut forward : Bool
+  mut object_timeout : UInt64
+  mut subgroup_timeout : UInt64
   mut completed_queued : Bool
 }
 
@@ -50,6 +54,7 @@ priv struct IncomingObjectStream {
   mut request_id : RequestId?
   buffer : ByteQueue
   mut pending_frame_length : Int32?
+  mut pending_header_length : Int32?
   mut header : @protocol.SubgroupHeader?
   mut decoder : @protocol.SubgroupDecoder?
 }
@@ -276,6 +281,7 @@ fn Session::close_outgoing_object_stream(
       }
       self.object_streams.outgoing_object_streams.remove(stream)
       self.object_streams.group_streams.remove(outgoing.token)
+      self.retention_dirty = true
     }
     None => ()
   }
@@ -295,6 +301,7 @@ fn Session::receive_subgroup(
       request_id: None,
       buffer: ByteQueue::new(),
       pending_frame_length: None,
+      pending_header_length: None,
       header: None,
       decoder: None,
     }
@@ -323,6 +330,7 @@ fn Session::receive_subgroup_buffer(
       request_id: None,
       buffer: ByteQueue::new(),
       pending_frame_length: None,
+      pending_header_length: None,
       header: None,
       decoder: None,
     }
@@ -383,6 +391,7 @@ fn Session::process_incoming_object_stream(
           state.decoder = Some(@protocol.SubgroupDecoder::new(header))
           state.buffer.consume(consumed)
           state.pending_frame_length = None
+          state.pending_header_length = None
           self.note_request_object_stream_opened(request_id)
         }
       }
@@ -397,27 +406,29 @@ fn Session::process_incoming_object_stream(
     if state.buffer.is_empty() {
       break
     }
-    let frame_length : Int32 = match state.pending_frame_length {
+    let (frame_length, frame_header_length) : (Int32, Int32) = match
+      state.pending_frame_length {
       Some(length) =>
         if state.buffer.length() < length {
           break
         } else {
-          length
+          (length, state.pending_header_length.unwrap_or(length))
         }
       None =>
         match scan_subgroup_frame(state.buffer, header.has_properties) {
           FrameScanReady(scan) =>
             if state.buffer.length() >= scan.total_length {
-              scan.total_length
+              (scan.total_length, scan.header_length)
             } else {
               match
-                decoder.decode_next(
-                  state.buffer.peek_prefix(scan.header_length),
+                decoder.decode_next_view(
+                  state.buffer.peek_prefix_view(scan.header_length),
                 ) {
                 Invalid(_) => return Err(Track(InvalidControlMessage))
                 Complete(_, _) => return Err(Track(InvalidControlMessage))
                 Incomplete => {
                   state.pending_frame_length = Some(scan.total_length)
+                  state.pending_header_length = Some(scan.header_length)
                   break
                 }
               }
@@ -425,7 +436,9 @@ fn Session::process_incoming_object_stream(
           FrameScanIncomplete(validation_length) => {
             if validation_length > 0 {
               match
-                decoder.decode_next(state.buffer.peek_prefix(validation_length)) {
+                decoder.decode_next_view(
+                  state.buffer.peek_prefix_view(validation_length),
+                ) {
                 Invalid(_) => return Err(Track(InvalidControlMessage))
                 Complete(_, _) => return Err(Track(InvalidControlMessage))
                 Incomplete => ()
@@ -435,13 +448,27 @@ fn Session::process_incoming_object_stream(
           }
         }
     }
-    let frame_bytes = state.buffer.peek_prefix(frame_length)
-    match decoder.decode_next(frame_bytes) {
+    let decoded = match state.buffer.peek_contiguous_view(0, frame_length) {
+      Some(view) => decoder.decode_next_view(view)
+      None =>
+        if frame_header_length < frame_length {
+          let header_view = state.buffer.peek_prefix_view(frame_header_length)
+          let payload = state.buffer.peek_range(
+            frame_header_length,
+            frame_length - frame_header_length,
+          )
+          decoder.decode_next_with_payload(header_view, payload)
+        } else {
+          decoder.decode_next_view(state.buffer.peek_prefix_view(frame_length))
+        }
+    }
+    match decoded {
       Incomplete => break
       Invalid(_) => return Err(Track(InvalidControlMessage))
       Complete(frame, consumed) => {
         state.buffer.consume(consumed)
         state.pending_frame_length = None
+        state.pending_header_length = None
         frames.push(frame)
       }
     }
@@ -777,7 +804,7 @@ pub fn Session::send_object_datagram_for_track(
     }
     if subscription_publisher.publisher_request_id != publisher_request_id ||
       !self.subscription_is_active(subscription_stream) ||
-      !subscription_forward(subscription.parameters) ||
+      !subscription.forward ||
       !subscription_allows_object(
         subscription.resolved_filter,
         subscription.resolved_range_filters,
@@ -843,6 +870,60 @@ fn Session::subscription_publisher_alias(
 }
 
 ///|
+fn Session::add_pending_joining_location(
+  self : Session,
+  publisher_request_id : RequestId,
+  stream : StreamId,
+) -> Unit {
+  match
+    self.track_requests.pending_joining_locations.get(publisher_request_id) {
+    Some(streams) => if !streams.contains(stream) { streams.push(stream) }
+    None =>
+      self.track_requests.pending_joining_locations[publisher_request_id] = [
+        stream,
+      ]
+  }
+}
+
+///|
+fn Session::remove_pending_joining_location(
+  self : Session,
+  publisher_request_id : RequestId,
+  stream : StreamId,
+) -> Unit {
+  match
+    self.track_requests.pending_joining_locations.get(publisher_request_id) {
+    Some(streams) =>
+      match streams.search(stream) {
+        Some(index) => {
+          ignore(streams.remove(index))
+          if streams.is_empty() {
+            self.track_requests.pending_joining_locations.remove(
+              publisher_request_id,
+            )
+          }
+        }
+        None => ()
+      }
+    None => ()
+  }
+}
+
+///|
+fn Session::subscription_matches_publisher(
+  self : Session,
+  stream : StreamId,
+  subscription : PublishedSubscription,
+  publisher_request_id : RequestId,
+) -> Bool {
+  match self.subscription_stream_publisher(stream) {
+    Some(publisher) if !publisher.local_publish() =>
+      publisher.publisher_request_id == publisher_request_id
+    _ => subscription.request_id == publisher_request_id
+  }
+}
+
+///|
 fn Session::note_published_location(
   self : Session,
   publisher_request_id : RequestId,
@@ -858,20 +939,43 @@ fn Session::note_published_location(
         group_id, object_id,
       )
   }
-  for (stream, subscription) in self.track_requests.published_subscriptions {
-    let matches_publisher = match self.subscription_stream_publisher(stream) {
-      Some(publisher) if !publisher.local_publish() =>
-        publisher.publisher_request_id == publisher_request_id
-      _ => subscription.request_id == publisher_request_id
+  match
+    self.track_requests.pending_joining_locations.get(publisher_request_id) {
+    Some(streams) => {
+      let mut index = 0
+      while index < streams.length() {
+        let stream = streams[index]
+        let mut remove = false
+        match self.track_requests.published_subscriptions.get(stream) {
+          Some(subscription) =>
+            if subscription.joining_location is None && subscription.forward {
+              if self.subscription_matches_publisher(
+                  stream, subscription, publisher_request_id,
+                ) {
+                subscription.joining_location = Some({
+                  group: group_id,
+                  object: object_id,
+                })
+                remove = true
+              }
+            } else {
+              remove = true
+            }
+          None => remove = true
+        }
+        if remove {
+          ignore(streams.remove(index))
+        } else {
+          index = index + 1
+        }
+      }
+      if streams.is_empty() {
+        self.track_requests.pending_joining_locations.remove(
+          publisher_request_id,
+        )
+      }
     }
-    if matches_publisher &&
-      subscription.joining_location is None &&
-      subscription_forward(subscription.parameters) {
-      subscription.joining_location = Some({
-        group: group_id,
-        object: object_id,
-      })
-    }
+    None => ()
   }
 }
 
@@ -965,7 +1069,7 @@ pub fn Session::publish_done(
       Some(value) => value
       None => return Err(UnknownRequest)
     }
-    request.mark_terminal()
+    request.mark_terminal(self)
   } else {
     let inbound = match
       self.track_requests.inbound_subscriptions.get(subscription_stream) {
