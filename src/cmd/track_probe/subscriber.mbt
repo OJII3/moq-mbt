@@ -21,23 +21,26 @@ fn handle_subscriber_notices(
   let mut finished = false
   for notice in notices {
     match notice {
-      LocalSubscribeEstablished(_, track_alias) => {
+      Subscribe(LocalSubscribeEstablishedNotice(_, track_alias)) => {
         state.track_alias = Some(track_alias.to_uint64())
         eprintln("SUBSCRIBE_OK received")
         println("Subscription accepted (track alias \{track_alias})")
       }
-      LocalSubscribeRejected(_, error) =>
+      Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
         fail("SUBSCRIBE rejected (\{error.code})")
-      ControlGoAwayReceived(uri, timeout_ms) =>
+      Control(ControlGoAwayReceivedNotice(uri, timeout_ms)) =>
         eprintln(
           "session GOAWAY received (URI \{uri.length()} bytes, timeout \{timeout_ms} ms)",
         )
-      RequestGoAwayReceived(request_id, stream, uri, timeout_ms) =>
+      Lifecycle(
+        RequestGoAwayReceivedNotice(request_id, stream, uri, timeout_ms),
+      ) =>
         eprintln(
           "request GOAWAY received (request \{request_id}, stream \{stream}, URI \{uri.length()} bytes, timeout \{timeout_ms} ms)",
         )
-      SessionEnded(end) => fail("session ended: \{end.to_repr()}")
-      ObjectReceived(_, _, header, frames) => {
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("session ended: \{end.to_repr()}")
+      Object(ObjectReceivedNotice(_, _, header, frames)) => {
         guard header.group_id < state.group_count else {
           fail("received unexpected group \{header.group_id}")
         }
@@ -72,7 +75,7 @@ fn handle_subscriber_notices(
           )
         }
       }
-      ObjectDatagramReceived(request_id, _, datagram) => {
+      Datagram(ObjectDatagramReceivedNotice(request_id, _, datagram)) => {
         guard state.expect_datagram else {
           fail("received unexpected Object Datagram")
         }
@@ -119,7 +122,7 @@ fn handle_subscriber_notices(
           finished = true
         }
       }
-      GroupFinished(_, group_id) => {
+      Object(GroupFinishedNotice(_, group_id)) => {
         guard group_id < state.group_count else {
           fail("finished unexpected group \{group_id}")
         }
@@ -135,8 +138,9 @@ fn handle_subscriber_notices(
         state.finished_groups[group_id] = true
         println("Group finished (group \{group_id})")
       }
-      ObjectStreamReset(_, stream) => fail("object stream \{stream} was reset")
-      PublishDone(_, done) => {
+      Object(ObjectStreamResetNotice(_, stream)) =>
+        fail("object stream \{stream} was reset")
+      Publish(PublishDoneNotice(_, done)) => {
         guard done.stream_count == state.group_count else {
           fail(
             "PUBLISH_DONE reported \{done.stream_count} streams; expected \{state.group_count}",

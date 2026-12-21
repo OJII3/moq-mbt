@@ -132,7 +132,7 @@ fn Session::object_stream_committed(
     Some(outgoing) if outgoing.finishing => {
       let subscription_stream = outgoing.subscription_stream
       self.close_outgoing_object_stream(stream)
-      self.emit_notice(ObjectStreamSendFinished(stream))
+      self.emit_notice(Stream(ObjectStreamSendFinishedNotice(stream)))
       Ok(self.finish_failed_subscription(subscription_stream))
     }
     _ => Ok([])

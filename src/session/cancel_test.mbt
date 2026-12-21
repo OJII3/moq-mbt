@@ -12,10 +12,12 @@ test "cancellation before Request stream open closes the delayed stream without 
     Ok([AbortSend(StreamId(30), 1UL), StopReceiving(StreamId(30), 1UL)]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionEnded(request_id, 30, {
-      namespace_fields: [b"demo"],
-      name: b"video",
-    }),
+    Subscribe(
+      LocalSubscriptionEndedNotice(request_id, 30, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
   ])
 
   assert_eq(subscriber.receive(StreamData(StreamId(30), b"late")), Ok([]))
@@ -47,10 +49,12 @@ test "cancellation closes pending local and peer requests before acceptance" {
     Ok([AbortSend(StreamId(30), 1UL), StopReceiving(StreamId(30), 1UL)]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionEnded(local_request_id, 30, {
-      namespace_fields: [b"demo"],
-      name: b"video",
-    }),
+    Subscribe(
+      LocalSubscriptionEndedNotice(local_request_id, 30, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
   ])
 
   assert_eq(
@@ -97,7 +101,12 @@ test "cancellation closes pending local and peer requests before acceptance" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionRequested(@session.InboundRequest::new(1UL, 40), track),
+    Subscribe(
+      PeerSubscriptionRequestedNotice(
+        @session.InboundRequest::new(1UL, 40),
+        track,
+      ),
+    ),
   ])
 
   assert_eq(
@@ -105,7 +114,9 @@ test "cancellation closes pending local and peer requests before acceptance" {
     Ok([AbortSend(StreamId(40), 1UL), StopReceiving(StreamId(40), 1UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionEnded(@session.InboundRequest::new(1UL, 40), track),
+    Subscribe(
+      PeerSubscriptionEndedNotice(@session.InboundRequest::new(1UL, 40), track),
+    ),
   ])
 
   assert_eq(
@@ -139,10 +150,12 @@ test "cancellation stops active and late incoming Object streams once" {
     ]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionEnded(0, 30, {
-      namespace_fields: [b"demo"],
-      name: b"video",
-    }),
+    Subscribe(
+      LocalSubscriptionEndedNotice(0, 30, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
   ])
 
   assert_eq(subscriber.cancel_request(0UL), Ok([]))
@@ -185,7 +198,12 @@ test "cancellation of a peer SUBSCRIBE is idempotent and leaves its PUBLISH acti
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionRequested(@session.InboundRequest::new(1, 40), track),
+    Subscribe(
+      PeerSubscriptionRequestedNotice(
+        @session.InboundRequest::new(1, 40),
+        track,
+      ),
+    ),
   ])
 
   ignore(
@@ -215,10 +233,12 @@ test "cancellation of a peer SUBSCRIBE is idempotent and leaves its PUBLISH acti
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionEnded(@session.InboundRequest::new(1, 40), {
-      namespace_fields: [b"demo"],
-      name: b"video",
-    }),
+    Subscribe(
+      PeerSubscriptionEndedNotice(@session.InboundRequest::new(1, 40), {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
   ])
 
   assert_eq(publisher.cancel_request(1UL), Ok([]))
@@ -263,7 +283,9 @@ fn cancellation_publish_track(
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    LocalPublishAccepted(request_id, track, TrackAlias(track_alias)),
+    Publish(
+      LocalPublishAcceptedNotice(request_id, track, TrackAlias(track_alias)),
+    ),
   ])
 
   request_id.to_uint64()
@@ -291,9 +313,11 @@ fn cancellation_accept_peer_subscription(
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionRequested(
-      @session.InboundRequest::new(request_id, stream),
-      track,
+    Subscribe(
+      PeerSubscriptionRequestedNotice(
+        @session.InboundRequest::new(request_id, stream),
+        track,
+      ),
     ),
   ])
 
@@ -313,9 +337,11 @@ fn cancellation_accept_peer_subscription(
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionAccepted(
-      @session.InboundRequest::new(request_id, stream),
-      track_alias,
+    Subscribe(
+      PeerSubscriptionAcceptedNotice(
+        @session.InboundRequest::new(request_id, stream),
+        track_alias,
+      ),
     ),
   ])
 }
@@ -348,7 +374,7 @@ fn request_lifetime_fixture(
       Ok([]),
     )
     assert_eq(session.take_notices(), [
-      LocalSubscribeEstablished(request_id, 10UL),
+      Subscribe(LocalSubscribeEstablishedNotice(request_id, 10UL)),
     ])
 
     return (session, request_id.to_uint64(), 20)
@@ -389,8 +415,13 @@ test "cancelling a local PUBLISH tears down its subscriptions but preserves othe
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionEnded(@session.InboundRequest::new(1UL, 40), first_track),
-    LocalSubscriptionEnded(first_request, 20, first_track),
+    Subscribe(
+      PeerSubscriptionEndedNotice(
+        @session.InboundRequest::new(1UL, 40),
+        first_track,
+      ),
+    ),
+    Subscribe(LocalSubscriptionEndedNotice(first_request, 20, first_track)),
   ])
 
   let second_header = client_subgroup_header(2UL, 2UL)
@@ -419,15 +450,19 @@ test "request FIN then cancellation closes only the still-open direction for eve
       Ok([AbortSend(StreamId(stream), 1UL)]),
     )
     let ended = if kind == 2UL {
-      @session.PeerSubscriptionEnded(
-        @session.InboundRequest::new(RequestId(request_id), StreamId(stream)),
-        client_track(b"lifetime"),
+      @session.Subscribe(
+        PeerSubscriptionEndedNotice(
+          @session.InboundRequest::new(RequestId(request_id), StreamId(stream)),
+          client_track(b"lifetime"),
+        ),
       )
     } else {
-      LocalSubscriptionEnded(
-        RequestId(request_id),
-        StreamId(stream),
-        client_track(b"lifetime"),
+      Subscribe(
+        LocalSubscriptionEndedNotice(
+          RequestId(request_id),
+          StreamId(stream),
+          client_track(b"lifetime"),
+        ),
       )
     }
     assert_eq(session.take_notices(), [ended])
@@ -472,10 +507,12 @@ test "cancelling a SUBSCRIBE while PUBLISH_DONE waits for Object streams" {
     Ok([StopReceiving(StreamId(30), 1UL), StopReceiving(StreamId(40), 1UL)]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionEnded(request_id, 30, {
-      namespace_fields: [b"demo"],
-      name: b"video",
-    }),
+    Subscribe(
+      LocalSubscriptionEndedNotice(request_id, 30, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
   ])
 
   assert_eq(
@@ -522,7 +559,7 @@ test "cancelling a SUBSCRIBE while PUBLISH_DONE waits for Object streams" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscribeEstablished(other_request_id, 11UL),
+    Subscribe(LocalSubscribeEstablishedNotice(other_request_id, 11UL)),
   ])
 
   let (next_request_id, _) = subscriber
@@ -545,7 +582,9 @@ test "cancelling a SUBSCRIBE while PUBLISH_DONE waits for Object streams" {
     ),
     Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(subscriber.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(subscriber.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
 
   assert_eq(subscriber.state(), Closed)
 }
@@ -591,7 +630,9 @@ test "SUBSCRIBE Alias remains reserved until PUBLISH_DONE Object drain completes
     subscriber.receive(StreamData(StreamId(32), response)),
     Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(subscriber.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(subscriber.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
 
   assert_eq(subscriber.state(), Closed)
 
@@ -615,8 +656,8 @@ test "SUBSCRIBE Alias remains reserved until PUBLISH_DONE Object drain completes
   )
   assert_eq(released.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(released.take_notices(), [
-    GroupFinished(request_id, 0UL),
-    PublishDone(request_id, done),
+    Object(GroupFinishedNotice(request_id, 0UL)),
+    Publish(PublishDoneNotice(request_id, done)),
   ])
 
   let (released_request_id, _) = released
@@ -628,6 +669,6 @@ test "SUBSCRIBE Alias remains reserved until PUBLISH_DONE Object drain completes
   ignore(released.take_notices())
   assert_eq(released.receive(StreamData(StreamId(32), response)), Ok([]))
   assert_eq(released.take_notices(), [
-    LocalSubscribeEstablished(released_request_id, 1UL),
+    Subscribe(LocalSubscribeEstablishedNotice(released_request_id, 1UL)),
   ])
 }

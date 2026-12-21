@@ -41,7 +41,7 @@ test "closing a session releases request and buffer state but keeps reconnect in
   assert_eq(session.desired_subscriptions.length(), 1)
 
   assert_eq(session.receive(PeerClosed(0UL)), Ok([]))
-  assert_eq(session.take_notices(), [SessionEnded(Peer(0UL))])
+  assert_eq(session.take_notices(), [Lifecycle(SessionEndedNotice(Peer(0UL)))])
 
   assert_eq(session.state(), Closed)
   assert_true(session.track_requests.requests.is_empty())

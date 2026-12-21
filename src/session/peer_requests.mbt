@@ -63,7 +63,9 @@ fn Session::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              self.emit_notice(PeerFetchRejected(inbound_request, error))
+              self.emit_notice(
+                Fetch(PeerFetchRejectedNotice(inbound_request, error)),
+              )
               continue
             }
             let (start, end) = fetch_range_from_location_filter(
@@ -84,7 +86,9 @@ fn Session::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              self.emit_notice(PeerFetchRejected(inbound_request, error))
+              self.emit_notice(
+                Fetch(PeerFetchRejectedNotice(inbound_request, error)),
+              )
             } else if self.control.control_goaway_sent {
               let error = @protocol.RequestErrorMessage::{
                 code: request_error_going_away,
@@ -97,7 +101,9 @@ fn Session::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              self.emit_notice(PeerFetchRejected(inbound_request, error))
+              self.emit_notice(
+                Fetch(PeerFetchRejectedNotice(inbound_request, error)),
+              )
             } else if range_filters_invalid(
                 request.parameters,
                 self.local_max_filter_ranges,
@@ -113,7 +119,9 @@ fn Session::receive_peer_request(
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
               actions.push(SendFin(stream, error_bytes))
-              self.emit_notice(PeerFetchRejected(inbound_request, error))
+              self.emit_notice(
+                Fetch(PeerFetchRejectedNotice(inbound_request, error)),
+              )
             } else {
               self.set_request_stream_owner(stream, FetchResponse(request_id))
               self.fetch.fetches[request_id] = new_client_fetch(
@@ -126,12 +134,14 @@ fn Session::receive_peer_request(
                 request.parameters,
               )
               self.emit_notice(
-                PeerFetchRequested(
-                  inbound_request,
-                  request.track,
-                  start,
-                  end,
-                  request.parameters,
+                Fetch(
+                  PeerFetchRequestedNotice(
+                    inbound_request,
+                    request.track,
+                    start,
+                    end,
+                    request.parameters,
+                  ),
                 ),
               )
             }
@@ -183,7 +193,9 @@ fn Session::receive_peer_request(
                 Err(error) => return Err(Encoding(error))
               }
               actions.push(SendFin(stream, encoded))
-              self.emit_notice(PeerSubscriptionRejected(inbound_subscription))
+              self.emit_notice(
+                Subscribe(PeerSubscriptionRejectedNotice(inbound_subscription)),
+              )
             } else {
               let publisher_request_id = match
                 self.find_publisher(request.track) {
@@ -208,7 +220,12 @@ fn Session::receive_peer_request(
                 InboundSubscription(request_id),
               )
               self.emit_notice(
-                PeerSubscriptionRequested(inbound_subscription, request.track),
+                Subscribe(
+                  PeerSubscriptionRequestedNotice(
+                    inbound_subscription,
+                    request.track,
+                  ),
+                ),
               )
             }
           }
@@ -424,7 +441,12 @@ pub fn Session::accept_subscription(
     },
   }
   self.emit_notice(
-    PeerSubscriptionAccepted(request, publisher_request.track_alias.unwrap()),
+    Subscribe(
+      PeerSubscriptionAcceptedNotice(
+        request,
+        publisher_request.track_alias.unwrap(),
+      ),
+    ),
   )
   let actions : Array[SessionAction] = [SendChunk(stream, response)]
   if fill_parameter_list(inbound.parameters) is Some(fill) {
@@ -488,7 +510,7 @@ pub fn Session::reject_subscription(
   let fill_actions = self.remove_fill_fetches(inbound.request_id, error.code)
   self.note_request_local_fin(stream)
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)
-  self.emit_notice(PeerSubscriptionRejected(request))
+  self.emit_notice(Subscribe(PeerSubscriptionRejectedNotice(request)))
   Ok(self.finish_actions(fill_actions + [SendFin(stream, response)]))
 }
 
@@ -542,9 +564,11 @@ fn Session::end_inbound_subscription(
     match self.track_requests.requests.get(inbound.publisher_request_id) {
       Some(publisher) =>
         self.emit_notice(
-          PeerSubscriptionEnded(
-            InboundRequest::new(inbound.request_id, stream),
-            publisher.track,
+          Subscribe(
+            PeerSubscriptionEndedNotice(
+              InboundRequest::new(inbound.request_id, stream),
+              publisher.track,
+            ),
           ),
         )
       None => ()

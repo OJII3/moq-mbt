@@ -48,7 +48,13 @@ test "namespace subscription enumerates previously published application namespa
     ],
   )
   assert_eq(publisher.take_notices(), [
-    PeerNamespaceSubscriptionAccepted(@session.InboundRequest::new(1UL, 40)),
-    PeerNamespaceDiscovered(@session.InboundRequest::new(1UL, 40), ns),
+    Namespace(
+      PeerNamespaceSubscriptionAcceptedNotice(
+        @session.InboundRequest::new(1UL, 40),
+      ),
+    ),
+    Namespace(
+      PeerNamespaceDiscoveredNotice(@session.InboundRequest::new(1UL, 40), ns),
+    ),
   ])
 }

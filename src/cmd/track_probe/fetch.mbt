@@ -71,11 +71,12 @@ pub fn run_fetch(
     let notices = lifecycle_poll(peer, 100)
     for notice in notices {
       match notice {
-        LocalFetchAccepted(id, _) if id == request_id => {
+        Fetch(LocalFetchAcceptedNotice(id, _)) if id == request_id => {
           accepted = true
           println("FETCH_OK received")
         }
-        LocalFetchResponseAccepted(id, _, response) if id == request_id => {
+        Fetch(LocalFetchResponseAcceptedNotice(id, _, response)) if id ==
+          request_id => {
           // FETCH_OK End Location is inclusive in Draft 22.
           let response_end_object = if end_object == 0UL {
             group_size - 1UL
@@ -95,9 +96,9 @@ pub fn run_fetch(
             "Verified FETCH_OK end location (group \{response.end_location.group}, object \{response.end_location.object}, end-of-track \{response.end_of_track})",
           )
         }
-        LocalFetchFailed(id, error) if id == request_id =>
+        Fetch(LocalFetchFailedNotice(id, error)) if id == request_id =>
           fail("FETCH failed (code \{error.code})")
-        FetchObjectReceived(id, object) if id == request_id => {
+        Fetch(FetchObjectReceivedNotice(id, object)) if id == request_id => {
           guard accepted else { fail("FETCH Object arrived before FETCH_OK") }
           guard object.group_id == expected_group &&
             object.object_id == expected_object else {
@@ -130,10 +131,12 @@ pub fn run_fetch(
             expected_group = expected_group + 1UL
           }
         }
-        FetchRangeEnded(id, _) if id == request_id =>
+        Fetch(FetchRangeEndedNotice(id, _)) if id == request_id =>
           fail("FETCH relay returned a range-end marker")
-        LocalFetchFinished(id) if id == request_id => finished = true
-        SessionEnded(end) => fail("session ended: \{end.to_repr()}")
+        Fetch(LocalFetchFinishedNotice(id)) if id == request_id =>
+          finished = true
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("session ended: \{end.to_repr()}")
         _ => ()
       }
     }

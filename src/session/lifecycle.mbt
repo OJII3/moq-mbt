@@ -133,7 +133,7 @@ fn Session::end_session(
   if close_code is Some(code) {
     actions.push(CloseConnection(code, reason))
   }
-  self.emit_notice(SessionEnded(end))
+  self.emit_notice(Lifecycle(SessionEndedNotice(end)))
   actions
 }
 
@@ -292,7 +292,9 @@ fn Session::receive_control_goaway(
   // but leave in-flight requests to their normal responses.
   self.control.peer_goaway_boundary = Some(0UL)
   self.state = Draining
-  self.emit_notice(ControlGoAwayReceived(message.uri, message.timeout_ms))
+  self.emit_notice(
+    Control(ControlGoAwayReceivedNotice(message.uri, message.timeout_ms)),
+  )
   []
 }
 
@@ -318,7 +320,14 @@ fn Session::receive_request_goaway(
   }
   let request_id = self.request_stream_id(stream)
   self.emit_notice(
-    RequestGoAwayReceived(request_id, stream, message.uri, message.timeout_ms),
+    Lifecycle(
+      RequestGoAwayReceivedNotice(
+        request_id,
+        stream,
+        message.uri,
+        message.timeout_ms,
+      ),
+    ),
   )
   []
 }

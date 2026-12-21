@@ -69,7 +69,7 @@ test "subscriber keeps its request stream open and matches one update response" 
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionUpdateAccepted(0, 2, update_ok()),
+    Subscribe(LocalSubscriptionUpdateAcceptedNotice(0, 2, update_ok())),
   ])
 
   assert_eq(
@@ -89,10 +89,12 @@ test "datagrams and subgroup objects use the accepted subscription FORWARD state
   let datagram_bytes = @protocol.encode_object_datagram(datagram).unwrap()
   assert_eq(subscriber.receive(DatagramReceived(datagram_bytes)), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    ObjectDatagramReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      datagram,
+    Datagram(
+      ObjectDatagramReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        datagram,
+      ),
     ),
   ])
 
@@ -121,11 +123,13 @@ test "datagrams and subgroup objects use the accepted subscription FORWARD state
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ObjectReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      subgroup,
-      [{ object_id: 1, status: Normal, properties: b"", payload: b"stream", }],
+    Object(
+      ObjectReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        subgroup,
+        [{ object_id: 1, status: Normal, properties: b"", payload: b"stream", }],
+      ),
     ),
   ])
 
@@ -143,7 +147,7 @@ test "datagrams and subgroup objects use the accepted subscription FORWARD state
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionUpdateAccepted(0, 2, update_ok()),
+    Subscribe(LocalSubscriptionUpdateAcceptedNotice(0, 2, update_ok())),
   ])
 
   assert_eq(subscriber.receive(DatagramReceived(datagram_bytes)), Ok([]))
@@ -185,10 +189,12 @@ test "datagrams and subgroup objects use the accepted subscription FORWARD state
   ignore(subscriber.take_notices())
   assert_eq(subscriber.receive(DatagramReceived(datagram_bytes)), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    ObjectDatagramReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      datagram,
+    Datagram(
+      ObjectDatagramReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        datagram,
+      ),
     ),
   ])
 }
@@ -211,7 +217,9 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0UL))])
+  assert_eq(publisher.take_notices(), [
+    Datagram(DatagramQueuedNotice(DatagramToken(0UL))),
+  ])
 
   let forward_off = [forward_parameter(0)]
   assert_eq(
@@ -228,7 +236,9 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(1UL))])
+  assert_eq(publisher.take_notices(), [
+    Datagram(DatagramQueuedNotice(DatagramToken(1UL))),
+  ])
 
   assert_eq(
     publisher.receive(
@@ -237,10 +247,12 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(1, 3, 40),
-      forward_off,
-      forward_off,
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1, 3, 40),
+        forward_off,
+        forward_off,
+      ),
     ),
   ])
 
@@ -265,10 +277,12 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(1, 5, 40),
-      forward_on,
-      forward_on,
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1, 5, 40),
+        forward_on,
+        forward_on,
+      ),
     ),
   ])
 
@@ -295,7 +309,9 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(2UL))])
+  assert_eq(publisher.take_notices(), [
+    Datagram(DatagramQueuedNotice(DatagramToken(2UL))),
+  ])
 
   assert_eq(
     publisher.send_object_datagram(
@@ -331,10 +347,12 @@ test "unknown, malformed, and post-cancel datagrams do not reach the application
     Ok([AbortSend(StreamId(30), 1), StopReceiving(StreamId(30), 1)]),
   )
   assert_eq(canceled.take_notices(), [
-    LocalSubscriptionEnded(0, 30, {
-      namespace_fields: [b"demo"],
-      name: b"video",
-    }),
+    Subscribe(
+      LocalSubscriptionEndedNotice(0, 30, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
   ])
 
   assert_eq(
@@ -350,7 +368,9 @@ test "unknown, malformed, and post-cancel datagrams do not reach the application
     malformed.receive(DatagramReceived(b"\x0c\x01")),
     Ok([CloseConnection(3, b"")]),
   )
-  assert_eq(malformed.take_notices(), [SessionEnded(Local(3, b""))])
+  assert_eq(malformed.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3, b""))),
+  ])
 
   assert_eq(malformed.receive(DatagramReceived(b"\x02\x04")), Ok([]))
   assert_eq(malformed.receive(DatagramReceived(b"invalid")), Ok([]))
@@ -379,15 +399,19 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(1, 3, 40),
-      forward_off,
-      forward_off,
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1, 3, 40),
+        forward_off,
+        forward_off,
+      ),
     ),
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(1, 5, 40),
-      priority,
-      [forward_parameter(0), subscriber_priority_parameter(7)],
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1, 5, 40),
+        priority,
+        [forward_parameter(0), subscriber_priority_parameter(7)],
+      ),
     ),
   ])
 
@@ -416,14 +440,18 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateAccepted(
-      @session.InboundRequestUpdate::new(1, 3, 40),
-      forward_off,
+    Subscribe(
+      PeerSubscriptionUpdateAcceptedNotice(
+        @session.InboundRequestUpdate::new(1, 3, 40),
+        forward_off,
+      ),
     ),
   ])
 
   assert_eq(publisher.receive(SendCompleted(StreamId(50), Reset)), Ok([]))
-  assert_eq(publisher.take_notices(), [StreamSendFinished(50, Reset)])
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(50, Reset)),
+  ])
 
   assert_eq(
     publisher.open_object_stream(StreamId(40), publisher_header(1, false)),
@@ -442,9 +470,11 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateAccepted(
-      @session.InboundRequestUpdate::new(1, 5, 40),
-      [forward_parameter(0), subscriber_priority_parameter(7)],
+    Subscribe(
+      PeerSubscriptionUpdateAcceptedNotice(
+        @session.InboundRequestUpdate::new(1, 5, 40),
+        [forward_parameter(0), subscriber_priority_parameter(7)],
+      ),
     ),
   ])
 
@@ -456,10 +486,12 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(1, 7, 40),
-      forward_on,
-      [forward_on[0], subscriber_priority_parameter(7)],
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1, 7, 40),
+        forward_on,
+        [forward_on[0], subscriber_priority_parameter(7)],
+      ),
     ),
   ])
 
@@ -476,9 +508,11 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateAccepted(
-      @session.InboundRequestUpdate::new(1, 7, 40),
-      [forward_parameter(1), subscriber_priority_parameter(7)],
+    Subscribe(
+      PeerSubscriptionUpdateAcceptedNotice(
+        @session.InboundRequestUpdate::new(1, 7, 40),
+        [forward_parameter(1), subscriber_priority_parameter(7)],
+      ),
     ),
   ])
 
@@ -494,10 +528,12 @@ test "duplicate peer update request ID closes the session once" {
   let update = request_update_bytes(3, [forward_parameter(0)])
   assert_eq(publisher.receive(StreamData(StreamId(40), update)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(1, 3, 40),
-      [forward_parameter(0)],
-      [forward_parameter(0)],
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1, 3, 40),
+        [forward_parameter(0)],
+        [forward_parameter(0)],
+      ),
     ),
   ])
 
@@ -505,7 +541,9 @@ test "duplicate peer update request ID closes the session once" {
     publisher.receive(StreamData(StreamId(40), update)),
     Ok([CloseConnection(4, b"")]),
   )
-  assert_eq(publisher.take_notices(), [SessionEnded(Local(4, b""))])
+  assert_eq(publisher.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(4, b""))),
+  ])
 
   assert_eq(publisher.receive(StreamData(StreamId(40), update)), Ok([]))
 }
@@ -523,10 +561,12 @@ test "subscriber parses every split of a peer update on the established stream" 
       .unwrap()
     assert_eq(first + second, [])
     assert_eq(publisher.take_notices(), [
-      PeerSubscriptionUpdateRequested(
-        @session.InboundRequestUpdate::new(1, 3, 40),
-        [forward_parameter(0)],
-        [forward_parameter(0)],
+      Subscribe(
+        PeerSubscriptionUpdateRequestedNotice(
+          @session.InboundRequestUpdate::new(1, 3, 40),
+          [forward_parameter(0)],
+          [forward_parameter(0)],
+        ),
       ),
     ])
   }
@@ -577,8 +617,8 @@ test "rejected update terminates its subscription after active object streams st
     Ok([SendFin(StreamId(40), @protocol.encode_publish_done(done).unwrap())]),
   )
   assert_eq(publisher.take_notices(), [
-    StreamSendFinished(50, Reset),
-    PublishDone(1, done),
+    Stream(StreamSendFinishedNotice(50, Reset)),
+    Publish(PublishDoneNotice(1, done)),
   ])
 
   assert_eq(
@@ -626,14 +666,18 @@ test "cancellation supersedes a pending UPDATE_FAILED PUBLISH_DONE without abort
     Ok([AbortSend(StreamId(40), 1UL), StopReceiving(StreamId(40), 1UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionEnded(@session.InboundRequest::new(1UL, 40), {
-      namespace_fields: [b"demo"],
-      name: b"video",
-    }),
+    Subscribe(
+      PeerSubscriptionEndedNotice(@session.InboundRequest::new(1UL, 40), {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
   ])
 
   assert_eq(publisher.receive(SendCompleted(StreamId(50), Reset)), Ok([]))
-  assert_eq(publisher.take_notices(), [StreamSendFinished(50, Reset)])
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(50, Reset)),
+  ])
 }
 
 ///|
@@ -653,10 +697,12 @@ test "cancellation can supersede a pending UPDATE_FAILED PUBLISH_DONE on local P
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(0, 3, 20),
-      [],
-      [],
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(0, 3, 20),
+        [],
+        [],
+      ),
     ),
   ])
 
@@ -681,15 +727,19 @@ test "cancellation can supersede a pending UPDATE_FAILED PUBLISH_DONE on local P
     Ok([AbortSend(StreamId(20), 1UL), StopReceiving(StreamId(20), 1UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    LocalSubscriptionEnded(0UL, 20, {
-      namespace_fields: [b"demo"],
-      name: b"video",
-    }),
+    Subscribe(
+      LocalSubscriptionEndedNotice(0UL, 20, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
   ])
 
   assert_eq(publisher.cancel_request(0UL), Ok([]))
   assert_eq(publisher.receive(SendCompleted(StreamId(50), Reset)), Ok([]))
-  assert_eq(publisher.take_notices(), [StreamSendFinished(50, Reset)])
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(50, Reset)),
+  ])
 }
 
 ///|
@@ -716,8 +766,8 @@ test "failed local update requires UPDATE_FAILED PUBLISH_DONE" {
     Ok([SendFin(StreamId(30), b"")]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionUpdateRejected(0, update_id, error),
-    PublishDone(0, done),
+    Subscribe(LocalSubscriptionUpdateRejectedNotice(0, update_id, error)),
+    Publish(PublishDoneNotice(0, done)),
   ])
 
   assert_eq(
@@ -767,7 +817,7 @@ test "UPDATE_FAILED PUBLISH_DONE counts an Object stream opened after rejection"
       SendFin(StreamId(40), @protocol.encode_publish_done(done).unwrap()),
     ]),
   )
-  assert_eq(publisher.take_notices(), [PublishDone(1UL, done)])
+  assert_eq(publisher.take_notices(), [Publish(PublishDoneNotice(1UL, done))])
 }
 
 ///|
@@ -811,7 +861,7 @@ test "Object stream opened after forwarding is paused counts toward later PUBLIS
     publisher.publish_done(StreamId(40), done.code, done.reason),
     Ok([SendFin(StreamId(40), @protocol.encode_publish_done(done).unwrap())]),
   )
-  assert_eq(publisher.take_notices(), [PublishDone(1UL, done)])
+  assert_eq(publisher.take_notices(), [Publish(PublishDoneNotice(1UL, done))])
 }
 
 ///|
@@ -825,10 +875,12 @@ test "request FIN closes the update direction without ending the local PUBLISH s
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(0, 1, 20),
-      forward_off,
-      forward_off,
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(0, 1, 20),
+        forward_off,
+        forward_off,
+      ),
     ),
   ])
 
@@ -845,9 +897,11 @@ test "request FIN closes the update direction without ending the local PUBLISH s
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateAccepted(
-      @session.InboundRequestUpdate::new(0, 1, 20),
-      forward_off,
+    Subscribe(
+      PeerSubscriptionUpdateAcceptedNotice(
+        @session.InboundRequestUpdate::new(0, 1, 20),
+        forward_off,
+      ),
     ),
   ])
 
@@ -890,7 +944,9 @@ test "datagrams route across aliases without ordered object ID state" {
     ),
     Ok([]),
   )
-  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(2, 2)])
+  assert_eq(subscriber.take_notices(), [
+    Subscribe(LocalSubscribeEstablishedNotice(2, 2)),
+  ])
 
   let late_a = update_datagram(1, 9, b"a9")
   let early_b = update_datagram(2, 0, b"b0")
@@ -902,10 +958,12 @@ test "datagrams route across aliases without ordered object ID state" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ObjectDatagramReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      late_a,
+    Datagram(
+      ObjectDatagramReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        late_a,
+      ),
     ),
   ])
 
@@ -916,7 +974,7 @@ test "datagrams route across aliases without ordered object ID state" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ObjectDatagramReceived(2, track_b, early_b),
+    Datagram(ObjectDatagramReceivedNotice(2, track_b, early_b)),
   ])
 
   assert_eq(
@@ -926,10 +984,12 @@ test "datagrams route across aliases without ordered object ID state" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ObjectDatagramReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      late_a,
+    Datagram(
+      ObjectDatagramReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        late_a,
+      ),
     ),
   ])
 
@@ -940,10 +1000,12 @@ test "datagrams route across aliases without ordered object ID state" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ObjectDatagramReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      reordered_a,
+    Datagram(
+      ObjectDatagramReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        reordered_a,
+      ),
     ),
   ])
 }
@@ -1000,10 +1062,12 @@ test "datagram object notices preserve forwarding mode, status, properties, and 
       Ok([]),
     )
     assert_eq(subscriber.take_notices(), [
-      ObjectDatagramReceived(
-        0,
-        { namespace_fields: [b"demo"], name: b"video", },
-        datagram,
+      Datagram(
+        ObjectDatagramReceivedNotice(
+          0,
+          { namespace_fields: [b"demo"], name: b"video", },
+          datagram,
+        ),
       ),
     ])
   }
@@ -1020,10 +1084,12 @@ test "datagrams do not count toward PUBLISH_DONE and can arrive while streams dr
     Ok([]),
   )
   assert_eq(datagram_only.take_notices(), [
-    ObjectDatagramReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      object,
+    Datagram(
+      ObjectDatagramReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        object,
+      ),
     ),
   ])
 
@@ -1041,7 +1107,9 @@ test "datagrams do not count toward PUBLISH_DONE and can arrive while streams dr
     ),
     Ok([SendFin(StreamId(30), b"")]),
   )
-  assert_eq(datagram_only.take_notices(), [PublishDone(0, empty_done)])
+  assert_eq(datagram_only.take_notices(), [
+    Publish(PublishDoneNotice(0, empty_done)),
+  ])
 
   assert_eq(
     datagram_only.receive(
@@ -1076,11 +1144,13 @@ test "datagrams do not count toward PUBLISH_DONE and can arrive while streams dr
     Ok([]),
   )
   assert_eq(mixed.take_notices(), [
-    ObjectReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      header,
-      [{ object_id: 0, status: Normal, properties: b"", payload: b"stream", }],
+    Object(
+      ObjectReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        header,
+        [{ object_id: 0, status: Normal, properties: b"", payload: b"stream", }],
+      ),
     ),
   ])
 
@@ -1105,15 +1175,17 @@ test "datagrams do not count toward PUBLISH_DONE and can arrive while streams dr
     Ok([]),
   )
   assert_eq(mixed.take_notices(), [
-    ObjectDatagramReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      object,
+    Datagram(
+      ObjectDatagramReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        object,
+      ),
     ),
   ])
 
   assert_eq(mixed.receive(InboundStreamFinished(StreamId(41))), Ok([]))
-  assert_eq(mixed.take_notices(), [PublishDone(0, mixed_done)])
+  assert_eq(mixed.take_notices(), [Publish(PublishDoneNotice(0, mixed_done))])
 }
 
 ///|
@@ -1141,7 +1213,9 @@ test "object datagram sending reports local capability and maximum length" {
     publisher.send_object_datagram(StreamId(40), datagram),
     Ok((0UL, [SendDatagram(DatagramToken(0UL), encoded)])),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0UL))])
+  assert_eq(publisher.take_notices(), [
+    Datagram(DatagramQueuedNotice(DatagramToken(0UL))),
+  ])
 
   assert_eq(
     publisher.receive(
@@ -1175,10 +1249,12 @@ test "datagram send failure reports its token without closing the session" {
     .unwrap()
   assert_eq(token, 0UL)
   assert_eq(actions, [SendDatagram(DatagramToken(0UL), encoded)])
-  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0UL))])
+  assert_eq(publisher.take_notices(), [
+    Datagram(DatagramQueuedNotice(DatagramToken(0UL))),
+  ])
   assert_eq(publisher.receive(DatagramSendFailed(token, Unavailable)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    DatagramLocalWriteFailed(token, Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(token, Unavailable)),
   ])
 
   assert_eq(publisher.state(), Active)
@@ -1206,7 +1282,9 @@ test "datagram-only publisher completion reports zero opened Object streams" {
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0UL))])
+  assert_eq(publisher.take_notices(), [
+    Datagram(DatagramQueuedNotice(DatagramToken(0UL))),
+  ])
 
   let done = @protocol.PublishDoneMessage::{
     code: 3,
@@ -1217,7 +1295,7 @@ test "datagram-only publisher completion reports zero opened Object streams" {
     publisher.publish_done(StreamId(40), done.code, done.reason),
     Ok([SendFin(StreamId(40), @protocol.encode_publish_done(done).unwrap())]),
   )
-  assert_eq(publisher.take_notices(), [PublishDone(1, done)])
+  assert_eq(publisher.take_notices(), [Publish(PublishDoneNotice(1, done))])
 }
 
 ///|
@@ -1253,6 +1331,6 @@ test "PUBLISH_STATE_NOTIFY updates subscription parameters without a response" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    PublishStateNotifyReceived(request_id, notify),
+    Publish(PublishStateNotifyReceivedNotice(request_id, notify)),
   ])
 }

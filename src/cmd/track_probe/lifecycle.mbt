@@ -119,8 +119,8 @@ fn LifecycleState::observe_publisher(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      LocalPublishRejected(_, _) => fail("PUBLISH rejected")
-      PeerSubscriptionUpdateRequested(update, _, _) => {
+      Publish(LocalPublishRejectedNotice(_, _)) => fail("PUBLISH rejected")
+      Subscribe(PeerSubscriptionUpdateRequestedNotice(update, _, _)) => {
         let request_id = update.request_id()
         guard request_id.to_uint64() == self.publish_a ||
           request_id.to_uint64() == self.publish_b else {
@@ -136,13 +136,13 @@ fn LifecycleState::observe_publisher(
         )
         for update_notice in update_notices {
           match update_notice {
-            PeerSubscriptionUpdateAccepted(_, _) =>
+            Subscribe(PeerSubscriptionUpdateAcceptedNotice(_, _)) =>
               println("PUBLISH subscription update accepted")
             _ => ()
           }
         }
       }
-      ObjectStreamSendFinished(stream) =>
+      Stream(ObjectStreamSendFinishedNotice(stream)) =>
         match self.object_stream_requests.get(stream.to_int64()) {
           Some(request_id) if request_id == self.publish_a =>
             self.finished_a_streams = self.finished_a_streams + 1UL
@@ -150,7 +150,7 @@ fn LifecycleState::observe_publisher(
             self.finished_b_streams = self.finished_b_streams + 1UL
           _ => fail("unknown lifecycle object stream finished")
         }
-      StreamSendFinished(stream, completion) if self.done_b_sent &&
+      Stream(StreamSendFinishedNotice(stream, completion)) if self.done_b_sent &&
         stream.to_int64() == self.publish_stream_b => {
         guard completion == Sent else {
           fail("track B PUBLISH_DONE send was canceled")
@@ -159,12 +159,13 @@ fn LifecycleState::observe_publisher(
           self.done_b_send_completed = true
         }
       }
-      PublishDone(request_id, done) if request_id.to_uint64() == self.publish_b => {
+      Publish(PublishDoneNotice(request_id, done)) if request_id.to_uint64() ==
+        self.publish_b => {
         guard done.stream_count == 2UL else {
           fail("track B PUBLISH_DONE reported an unexpected stream count")
         }
       }
-      SessionEnded(_) => fail("publisher session ended")
+      Lifecycle(SessionEndedNotice(_)) => fail("publisher session ended")
       _ => ()
     }
   }
@@ -182,11 +183,11 @@ fn wait_lifecycle_publishes(
   while !(accepted_a && accepted_b) && @env.now() < deadline {
     for notice in lifecycle_poll(publisher, 20) {
       match notice {
-        LocalPublishAccepted(request_id, _, _) if request_id.to_uint64() ==
+        Publish(LocalPublishAcceptedNotice(request_id, _, _)) if request_id.to_uint64() ==
           publish_a => accepted_a = true
-        LocalPublishAccepted(request_id, _, _) if request_id.to_uint64() ==
+        Publish(LocalPublishAcceptedNotice(request_id, _, _)) if request_id.to_uint64() ==
           publish_b => accepted_b = true
-        PeerSubscriptionUpdateRequested(update, _, _) => {
+        Subscribe(PeerSubscriptionUpdateRequestedNotice(update, _, _)) => {
           let response = @protocol.RequestOkMessage::{
             parameters: [],
             properties: b"",
@@ -198,8 +199,8 @@ fn wait_lifecycle_publishes(
             ),
           )
         }
-        LocalPublishRejected(_, _) => fail("PUBLISH rejected")
-        SessionEnded(_) => fail("publisher session ended")
+        Publish(LocalPublishRejectedNotice(_, _)) => fail("PUBLISH rejected")
+        Lifecycle(SessionEndedNotice(_)) => fail("publisher session ended")
         _ => ()
       }
     }
@@ -216,20 +217,21 @@ fn LifecycleState::observe_subscriber(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      LocalSubscribeEstablished(request_id, track_alias_value) if request_id.to_uint64() ==
+      Subscribe(LocalSubscribeEstablishedNotice(request_id, track_alias_value)) if request_id.to_uint64() ==
         self.subscribe_a => {
         self.alias_a = Some(track_alias_value.to_uint64())
         self.subscribed_a = true
         eprintln("SUBSCRIBE track A accepted (alias \{track_alias_value})")
       }
-      LocalSubscribeEstablished(request_id, track_alias_value) if request_id.to_uint64() ==
+      Subscribe(LocalSubscribeEstablishedNotice(request_id, track_alias_value)) if request_id.to_uint64() ==
         self.subscribe_b => {
         self.alias_b = Some(track_alias_value.to_uint64())
         self.subscribed_b = true
         eprintln("SUBSCRIBE track B accepted (alias \{track_alias_value})")
       }
-      LocalSubscribeRejected(_, _) => fail("SUBSCRIBE rejected")
-      LocalSubscriptionUpdateAccepted(request_id, update_id, _) if request_id.to_uint64() ==
+      Subscribe(LocalSubscribeRejectedNotice(_, _)) =>
+        fail("SUBSCRIBE rejected")
+      Subscribe(LocalSubscriptionUpdateAcceptedNotice(request_id, update_id, _)) if request_id.to_uint64() ==
         self.subscribe_a =>
         if self.update_off == Some(update_id.to_uint64()) {
           self.update_off_accepted = true
@@ -240,9 +242,9 @@ fn LifecycleState::observe_subscriber(
         } else {
           fail("unexpected track A update response")
         }
-      LocalSubscriptionUpdateRejected(_, _, _) =>
+      Subscribe(LocalSubscriptionUpdateRejectedNotice(_, _, _)) =>
         fail("REQUEST_UPDATE rejected")
-      ObjectReceived(request_id, _, header, frames) => {
+      Object(ObjectReceivedNotice(request_id, _, header, frames)) => {
         let is_a = request_id.to_uint64() == self.subscribe_a
         let track_alias_value = if is_a {
           self.alias_a.unwrap()
@@ -285,19 +287,19 @@ fn LifecycleState::observe_subscriber(
           _ => fail("received an unexpected lifecycle Object")
         }
       }
-      GroupFinished(request_id, group_id) =>
+      Object(GroupFinishedNotice(request_id, group_id)) =>
         match (request_id.to_uint64(), group_id) {
           (id, 0UL) if id == self.subscribe_a => self.finished_a0 = true
           (id, 0UL) if id == self.subscribe_b => self.finished_b0 = true
           (id, 1UL) if id == self.subscribe_b => self.finished_b1 = true
           _ => fail("received an unexpected lifecycle Group end")
         }
-      LocalSubscriptionEnded(request_id, _, _) if request_id.to_uint64() ==
+      Subscribe(LocalSubscriptionEndedNotice(request_id, _, _)) if request_id.to_uint64() ==
         self.subscribe_a => {
         self.cancelled_a = true
         println("Track A subscription cancelled")
       }
-      PublishDone(request_id, done) if request_id.to_uint64() ==
+      Publish(PublishDoneNotice(request_id, done)) if request_id.to_uint64() ==
         self.subscribe_b => {
         guard done.stream_count == 2UL else {
           fail("track B PUBLISH_DONE reported an unexpected stream count")
@@ -305,7 +307,8 @@ fn LifecycleState::observe_subscriber(
         self.done_b_received = true
         println("Verified track B PUBLISH_DONE (2 object streams)")
       }
-      SessionEnded(end) => fail("subscriber session ended: \{end.to_repr()}")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("subscriber session ended: \{end.to_repr()}")
       _ => ()
     }
   }

@@ -49,7 +49,9 @@ test "SETUP completion restores desired subscriptions with new request IDs" {
       OpenStream(Bidirectional, Request(2)),
     ]),
   )
-  assert_eq(session.take_notices(), [HandshakeComplete({ options: [], })])
+  assert_eq(session.take_notices(), [
+    Control(HandshakeCompleteNotice({ options: [], })),
+  ])
   assert_eq(session.desired_subscriptions(), desired)
 
   assert_eq(
@@ -259,7 +261,9 @@ test "failed SETUP keeps desired subscriptions but does not restore requests" {
     session.receive(StreamData(StreamId(11), b"\xaf\x00\x00\x01\x01")),
     Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
   assert_eq(session.state(), Closed)
   assert_eq(session.desired_subscriptions(), desired)
 }

@@ -213,11 +213,11 @@ fn interop_publish_track_only(context : InteropContext) -> Unit raise {
       batch = []
       for notice in current {
         match notice {
-          LocalPublishAccepted(id, _, _) if id.to_uint64() == request_id =>
-            accepted = true
-          LocalPublishRejected(_, error) =>
+          Publish(LocalPublishAcceptedNotice(id, _, _)) if id.to_uint64() ==
+            request_id => accepted = true
+          Publish(LocalPublishRejectedNotice(_, error)) =>
             fail("PUBLISH rejected: \{error.to_repr()}")
-          PeerSubscriptionUpdateRequested(update, _, _) => {
+          Subscribe(PeerSubscriptionUpdateRequestedNotice(update, _, _)) => {
             let response = @protocol.RequestOkMessage::{
               parameters: [],
               properties: b"",
@@ -229,7 +229,7 @@ fn interop_publish_track_only(context : InteropContext) -> Unit raise {
             )
             batch = batch + more
           }
-          PublishDone(id, done) if id.to_uint64() == request_id => {
+          Publish(PublishDoneNotice(id, done)) if id.to_uint64() == request_id => {
             guard done.code == 2UL else {
               fail(
                 "PUBLISH_DONE used code \{done.code}; expected TRACK_ENDED (2)",
@@ -242,7 +242,8 @@ fn interop_publish_track_only(context : InteropContext) -> Unit raise {
             }
             done_seen = true
           }
-          SessionEnded(end) => fail("publisher session ended: \{end.to_repr()}")
+          Lifecycle(SessionEndedNotice(end)) =>
+            fail("publisher session ended: \{end.to_repr()}")
           _ => ()
         }
       }
@@ -386,19 +387,21 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
     pending_observer = []
     for notice in observer_batch {
       match notice {
-        LocalNamespaceSubscriptionEstablished(id, _) if id.to_uint64() ==
+        Namespace(LocalNamespaceSubscriptionEstablishedNotice(id, _)) if id.to_uint64() ==
           namespace_subscription => observer_established = true
-        LocalNamespaceDiscovered(id, discovered) if id.to_uint64() ==
+        Namespace(LocalNamespaceDiscoveredNotice(id, discovered)) if id.to_uint64() ==
           namespace_subscription =>
           if discovered == track_namespace {
             observer_discovered = true
           } else {
             fail("discovered an unexpected namespace")
           }
-        LocalSubscribeEstablished(id, _) if track_subscription != 0UL &&
+        Subscribe(LocalSubscribeEstablishedNotice(id, _)) if track_subscription !=
+          0UL &&
           id.to_uint64() == track_subscription =>
           observer_track_established = true
-        ObjectReceived(id, _, header, frames) if track_subscription != 0UL &&
+        Object(ObjectReceivedNotice(id, _, header, frames)) if track_subscription !=
+          0UL &&
           id.to_uint64() == track_subscription => {
           guard header.group_id == 0UL && frames.length() == 1 else {
             fail("track Object had an unexpected Group or frame count")
@@ -412,7 +415,7 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
           }
           observer_object = true
         }
-        PublishDone(id, done) if track_subscription != 0UL &&
+        Publish(PublishDoneNotice(id, done)) if track_subscription != 0UL &&
           id.to_uint64() == track_subscription => {
           guard done.code == 2UL else {
             fail(
@@ -421,18 +424,19 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
           }
           observer_done = true
         }
-        LocalNamespaceNoLongerAvailable(id, removed) if id.to_uint64() ==
+        Namespace(LocalNamespaceNoLongerAvailableNotice(id, removed)) if id.to_uint64() ==
           namespace_subscription =>
           if removed == track_namespace {
             observer_removed = true
           } else {
             fail("withdrew an unexpected namespace")
           }
-        LocalNamespaceSubscriptionRejected(_, _, error) =>
+        Namespace(LocalNamespaceSubscriptionRejectedNotice(_, _, error)) =>
           fail("SUBSCRIBE_NAMESPACE rejected: \{error.to_repr()}")
-        LocalSubscribeRejected(_, error) =>
+        Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
           fail("SUBSCRIBE rejected: \{error.to_repr()}")
-        SessionEnded(end) => fail("observer session ended: \{end.to_repr()}")
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("observer session ended: \{end.to_repr()}")
         _ => ()
       }
     }
@@ -440,9 +444,9 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
     pending_publisher = []
     for notice in publisher_batch {
       match notice {
-        LocalPublishAccepted(id, _, _) if id.to_uint64() == track_id =>
-          track_accepted = true
-        PeerSubscriptionRequested(request, subscribed_track) => {
+        Publish(LocalPublishAcceptedNotice(id, _, _)) if id.to_uint64() ==
+          track_id => track_accepted = true
+        Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track)) => {
           guard subscribed_track == track else {
             fail("upstream SUBSCRIBE requested an unexpected track")
           }
@@ -453,7 +457,9 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
           )
           pending_publisher = pending_publisher + more
         }
-        PeerSubscriptionUpdateRequested(update, _, effective_parameters) => {
+        Subscribe(
+          PeerSubscriptionUpdateRequestedNotice(update, _, effective_parameters),
+        ) => {
           track_forwarding = @protocol.forward_requested(effective_parameters)
           let response = @protocol.RequestOkMessage::{
             parameters: [],
@@ -469,12 +475,13 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
           }
           pending_publisher = pending_publisher + more
         }
-        ObjectStreamSendFinished(stream) if publisher_object_stream >= 0 &&
+        Stream(ObjectStreamSendFinishedNotice(stream)) if publisher_object_stream >=
+          0 &&
           stream.to_int64() == publisher_object_stream =>
           publisher_stream_finished = true
-        LocalNamespaceWithdrawn(id, _) if id.to_uint64() == publication =>
-          withdrawn = true
-        PublishDone(_, done) if publisher_done_sent => {
+        Namespace(LocalNamespaceWithdrawnNotice(id, _)) if id.to_uint64() ==
+          publication => withdrawn = true
+        Publish(PublishDoneNotice(_, done)) if publisher_done_sent => {
           guard done.code == 2UL && done.stream_count == 1UL else {
             fail(
               "publisher PUBLISH_DONE reported code \{done.code} and \{done.stream_count} streams",
@@ -482,11 +489,11 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
           }
           publisher_done_ok = true
         }
-        LocalNamespacePublicationRejected(_, _, error) =>
+        Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
           fail("PUBLISH_NAMESPACE rejected: \{error.to_repr()}")
-        LocalPublishRejected(_, error) =>
+        Publish(LocalPublishRejectedNotice(_, error)) =>
           fail("PUBLISH rejected: \{error.to_repr()}")
-        SessionEnded(_) =>
+        Lifecycle(SessionEndedNotice(_)) =>
           if !publisher_canceled {
             fail("publisher session ended early")
           }
@@ -657,11 +664,12 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
     pending_publisher = []
     for notice in batch {
       match notice {
-        LocalPublishAccepted(id, _, _) if id.to_uint64() == track_id =>
-          track_accepted = true
-        LocalPublishRejected(_, error) =>
+        Publish(LocalPublishAcceptedNotice(id, _, _)) if id.to_uint64() ==
+          track_id => track_accepted = true
+        Publish(LocalPublishRejectedNotice(_, error)) =>
           fail("PUBLISH rejected: \{error.to_repr()}")
-        SessionEnded(end) => fail("publisher session ended: \{end.to_repr()}")
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("publisher session ended: \{end.to_repr()}")
         _ => pending_publisher.push(notice)
       }
     }
@@ -695,20 +703,20 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
     pending_observer = []
     for notice in observer_batch {
       match notice {
-        LocalNamespaceSubscriptionEstablished(id, _) if id.to_uint64() ==
+        Namespace(LocalNamespaceSubscriptionEstablishedNotice(id, _)) if id.to_uint64() ==
           namespace_subscription => ns_established = true
-        LocalNamespaceDiscovered(id, discovered) if id.to_uint64() ==
+        Namespace(LocalNamespaceDiscoveredNotice(id, discovered)) if id.to_uint64() ==
           namespace_subscription =>
           if discovered == namespace_value {
             ns_discovered = true
           } else {
             fail("discovered an unexpected namespace")
           }
-        LocalSubscribeTracksEstablished(id) if tracks_request_id ==
+        SubscribeTracks(LocalSubscribeTracksEstablishedNotice(id)) if tracks_request_id ==
           Some(id.to_uint64()) => tracks_established = true
-        LocalSubscribeTracksRejected(_, error) =>
+        SubscribeTracks(LocalSubscribeTracksRejectedNotice(_, error)) =>
           fail("SUBSCRIBE_TRACKS rejected: \{error.to_repr()}")
-        PeerPublicationRequested(request, offered_track, _, _) => {
+        Publish(PeerPublicationRequestedNotice(request, offered_track, _, _)) => {
           guard offered_track == track else {
             fail(
               "received PUBLISH for unexpected track \{offered_track.to_display_string()}",
@@ -722,9 +730,10 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
           pending_observer = pending_observer + more
           offered = true
         }
-        LocalNamespaceSubscriptionRejected(_, _, error) =>
+        Namespace(LocalNamespaceSubscriptionRejectedNotice(_, _, error)) =>
           fail("SUBSCRIBE_NAMESPACE rejected: \{error.to_repr()}")
-        SessionEnded(end) => fail("subscriber session ended: \{end.to_repr()}")
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("subscriber session ended: \{end.to_repr()}")
         _ => ()
       }
     }
@@ -732,7 +741,7 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
     pending_publisher_notices = []
     for notice in publisher_batch {
       match notice {
-        PeerSubscribeTracksRequested(request, prefix, _) => {
+        SubscribeTracks(PeerSubscribeTracksRequestedNotice(request, prefix, _)) => {
           guard prefix == namespace_value else {
             fail("SUBSCRIBE_TRACKS used an unexpected namespace prefix")
           }
@@ -743,7 +752,7 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
           )
           pending_publisher_notices = pending_publisher_notices + more
         }
-        PeerSubscriptionUpdateRequested(update, _, _) => {
+        Subscribe(PeerSubscriptionUpdateRequestedNotice(update, _, _)) => {
           let response = @protocol.RequestOkMessage::{
             parameters: [],
             properties: b"",
@@ -755,11 +764,12 @@ fn interop_namespace_discovery(context : InteropContext) -> Unit raise {
           )
           pending_publisher_notices = pending_publisher_notices + more
         }
-        LocalPublishRejected(_, error) =>
+        Publish(LocalPublishRejectedNotice(_, error)) =>
           fail("PUBLISH rejected: \{error.to_repr()}")
-        LocalNamespacePublicationRejected(_, _, error) =>
+        Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
           fail("PUBLISH_NAMESPACE rejected: \{error.to_repr()}")
-        SessionEnded(end) => fail("publisher session ended: \{end.to_repr()}")
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("publisher session ended: \{end.to_repr()}")
         _ => ()
       }
     }

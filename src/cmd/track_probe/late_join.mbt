@@ -36,8 +36,10 @@ pub fn run_late_join(
   while !fetch_finished && @env.now() < fetch_deadline {
     for notice in lifecycle_poll(peer, 100) {
       match notice {
-        LocalFetchAccepted(id, _) if id == fetch_id => fetch_accepted = true
-        LocalFetchResponseAccepted(id, _, response) if id == fetch_id => {
+        Fetch(LocalFetchAcceptedNotice(id, _)) if id == fetch_id =>
+          fetch_accepted = true
+        Fetch(LocalFetchResponseAcceptedNotice(id, _, response)) if id ==
+          fetch_id => {
           guard response.end_location.group == 0UL &&
             response.end_location.object == 1UL else {
             fail("late-join FETCH_OK returned an unexpected end location")
@@ -46,9 +48,9 @@ pub fn run_late_join(
             fail("late-join FETCH_OK reported end-of-track")
           }
         }
-        LocalFetchFailed(id, error) if id == fetch_id =>
+        Fetch(LocalFetchFailedNotice(id, error)) if id == fetch_id =>
           fail("late-join FETCH rejected (code \{error.code})")
-        FetchObjectReceived(id, object) if id == fetch_id => {
+        Fetch(FetchObjectReceivedNotice(id, object)) if id == fetch_id => {
           guard fetch_accepted else {
             fail("late-join FETCH Object arrived before FETCH_OK")
           }
@@ -60,8 +62,10 @@ pub fn run_late_join(
           }
           fetch_objects = fetch_objects + 1UL
         }
-        LocalFetchFinished(id) if id == fetch_id => fetch_finished = true
-        SessionEnded(end) => fail("session ended: \{end.to_repr()}")
+        Fetch(LocalFetchFinishedNotice(id)) if id == fetch_id =>
+          fetch_finished = true
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("session ended: \{end.to_repr()}")
         _ => ()
       }
     }
@@ -82,13 +86,15 @@ pub fn run_late_join(
   let mut done = false
   for notice in notices {
     match notice {
-      LocalSubscribeEstablished(id, track_alias_value) if id == subscribe_id => {
+      Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value)) if id ==
+        subscribe_id => {
         subscribed = true
         live_alias = Some(track_alias_value.to_uint64())
       }
-      LocalSubscribeRejected(_, error) =>
+      Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
         fail("late-join SUBSCRIBE rejected (code \{error.code})")
-      SessionEnded(end) => fail("session ended: \{end.to_repr()}")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("session ended: \{end.to_repr()}")
       _ => ()
     }
   }
@@ -96,13 +102,15 @@ pub fn run_late_join(
   while !done && @env.now() < live_deadline {
     for notice in lifecycle_poll(peer, 100) {
       match notice {
-        LocalSubscribeEstablished(id, track_alias_value) if id == subscribe_id => {
+        Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value)) if id ==
+          subscribe_id => {
           subscribed = true
           live_alias = Some(track_alias_value.to_uint64())
         }
-        LocalSubscribeRejected(_, error) =>
+        Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
           fail("late-join SUBSCRIBE rejected (code \{error.code})")
-        ObjectReceived(id, _, header, frames) if id == subscribe_id => {
+        Object(ObjectReceivedNotice(id, _, header, frames)) if id ==
+          subscribe_id => {
           guard subscribed && live_alias == Some(header.track_alias) else {
             fail("late-join Object arrived before SUBSCRIBE_OK")
           }
@@ -123,7 +131,7 @@ pub fn run_late_join(
             live_objects = live_objects + 1UL
           }
         }
-        GroupFinished(id, group_id) if id == subscribe_id => {
+        Object(GroupFinishedNotice(id, group_id)) if id == subscribe_id => {
           if group_id == 0UL {
             continue
           }
@@ -132,8 +140,9 @@ pub fn run_late_join(
           }
           group_finished = true
         }
-        PublishDone(id, _) if id == subscribe_id => done = true
-        SessionEnded(end) => fail("session ended: \{end.to_repr()}")
+        Publish(PublishDoneNotice(id, _)) if id == subscribe_id => done = true
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("session ended: \{end.to_repr()}")
         _ => ()
       }
     }

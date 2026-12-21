@@ -539,7 +539,8 @@ async fn webtransport_session_driver_routes_setup() -> Unit {
   }
   ffi_fake_push_peer_unidirectional(@js_adapter.bytes_to_uint8array(peer_setup))
   match driver.next_notice().wait() {
-    Some(HandshakeComplete(setup)) => assert_eq(setup.options.length(), 0)
+    Some(Control(HandshakeCompleteNotice(setup))) =>
+      assert_eq(setup.options.length(), 0)
     Some(_) => fail("session driver emitted an unexpected notice")
     None => fail("session driver stopped before SETUP completed")
   }
@@ -570,8 +571,8 @@ async fn webtransport_session_driver_reports_close() -> Unit {
   let mut peer_ended = false
   while !peer_ended {
     match driver.next_notice().wait() {
-      Some(SessionEnded(Peer(37UL))) => peer_ended = true
-      Some(StreamSendFinished(_, _)) => ()
+      Some(Lifecycle(SessionEndedNotice(Peer(37UL)))) => peer_ended = true
+      Some(Stream(StreamSendFinishedNotice(_, _))) => ()
       Some(_) => fail("peer close did not produce the expected session end")
       None => fail("session ended without a SessionEnded notice")
     }
@@ -604,8 +605,9 @@ async fn webtransport_session_driver_reports_close() -> Unit {
   let mut failure_ended = false
   while !failure_ended {
     match failed_driver.next_notice().wait() {
-      Some(SessionEnded(Transport(Unavailable))) => failure_ended = true
-      Some(StreamSendFinished(_, _)) => ()
+      Some(Lifecycle(SessionEndedNotice(Transport(Unavailable)))) =>
+        failure_ended = true
+      Some(Stream(StreamSendFinishedNotice(_, _))) => ()
       Some(_) =>
         fail("transport failure did not produce the expected session end")
       None => fail("transport failure ended without a SessionEnded notice")
@@ -639,7 +641,7 @@ async fn webtransport_session_driver_finishes_after_callback_failure() -> Unit {
   let driver = @js_adapter.WebTransportSessionDriver::new(connection, session)
   assert_true(driver.start() is Ok(_))
   match driver.next_notice().wait() {
-    Some(SessionEnded(Transport(Unavailable))) => ()
+    Some(Lifecycle(SessionEndedNotice(Transport(Unavailable)))) => ()
     Some(_) => fail("stream open failure did not end the session")
     None => fail("stream open failure ended without a SessionEnded notice")
   }
@@ -671,7 +673,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
     @js_adapter.bytes_to_uint8array(peer_setup),
   )
   match driver.next_notice().wait() {
-    Some(HandshakeComplete(_)) => ()
+    Some(Control(HandshakeCompleteNotice(_))) => ()
     Some(_) => fail("unexpected notice before handshake")
     None => fail("session driver stopped before SETUP completed")
   }
@@ -696,12 +698,12 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   let mut saw_sub1_ended = false
   while !saw_sub1_ended {
     match driver.next_notice().wait() {
-      Some(LocalSubscriptionEnded(id, _, ended_track)) => {
+      Some(Subscribe(LocalSubscriptionEndedNotice(id, _, ended_track))) => {
         assert_eq(id, sub1_id)
         assert_eq(ended_track, track1)
         saw_sub1_ended = true
       }
-      Some(StreamSendFinished(_, _)) => ()
+      Some(Stream(StreamSendFinishedNotice(_, _))) => ()
       Some(_) => fail("stream reset without code produced unexpected notice")
       None => fail("stream reset without code terminated the session")
     }
@@ -723,12 +725,12 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   let mut saw_sub2_ended = false
   while !saw_sub2_ended {
     match driver.next_notice().wait() {
-      Some(LocalSubscriptionEnded(id, _, ended_track)) => {
+      Some(Subscribe(LocalSubscriptionEndedNotice(id, _, ended_track))) => {
         assert_eq(id, sub2_id)
         assert_eq(ended_track, track2)
         saw_sub2_ended = true
       }
-      Some(StreamSendFinished(_, _)) => ()
+      Some(Stream(StreamSendFinishedNotice(_, _))) => ()
       Some(_) => fail("send stopped without code produced unexpected notice")
       None => fail("send stopped without code terminated the session")
     }
@@ -750,12 +752,12 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   let mut saw_sub3_ended = false
   while !saw_sub3_ended {
     match driver.next_notice().wait() {
-      Some(LocalSubscriptionEnded(id, _, ended_track)) => {
+      Some(Subscribe(LocalSubscriptionEndedNotice(id, _, ended_track))) => {
         assert_eq(id, sub3_id)
         assert_eq(ended_track, track3)
         saw_sub3_ended = true
       }
-      Some(StreamSendFinished(_, _)) => ()
+      Some(Stream(StreamSendFinishedNotice(_, _))) => ()
       Some(_) => fail("stream write failure produced unexpected notice")
       None => fail("stream write failure terminated the session")
     }
@@ -826,7 +828,7 @@ async fn webtransport_session_driver_drops_only_overflowed_stream() -> Unit {
     @js_adapter.bytes_to_uint8array(peer_setup),
   )
   match driver.next_notice().wait() {
-    Some(HandshakeComplete(_)) => ()
+    Some(Control(HandshakeCompleteNotice(_))) => ()
     Some(_) => fail("unexpected notice before handshake")
     None => fail("session driver stopped before SETUP completed")
   }
@@ -839,8 +841,9 @@ async fn webtransport_session_driver_drops_only_overflowed_stream() -> Unit {
   let mut dropped = false
   while !dropped {
     match driver.next_notice().wait() {
-      Some(StreamDropped(StreamId(_), ActiveStreamLimit)) => dropped = true
-      Some(StreamSendFinished(_, _)) => ()
+      Some(Stream(StreamDroppedNotice(StreamId(_), ActiveStreamLimit))) =>
+        dropped = true
+      Some(Stream(StreamSendFinishedNotice(_, _))) => ()
       Some(_) => fail("incoming stream overflow produced an unexpected notice")
       None => fail("incoming stream overflow ended the session")
     }
@@ -882,7 +885,7 @@ async fn webtransport_session_driver_timer_follows_earliest_deadline() -> Unit {
     @js_adapter.bytes_to_uint8array(peer_setup),
   )
   match driver.next_notice().wait() {
-    Some(HandshakeComplete(_)) => ()
+    Some(Control(HandshakeCompleteNotice(_))) => ()
     Some(_) => fail("unexpected notice before handshake")
     None => fail("session driver stopped before SETUP completed")
   }

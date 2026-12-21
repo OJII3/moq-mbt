@@ -395,7 +395,7 @@ pub fn Session::accept_fetch(
     track_properties,
   )
   let stream = fetch.stream.unwrap()
-  self.emit_notice(PeerFetchAccepted(request))
+  self.emit_notice(Fetch(PeerFetchAcceptedNotice(request)))
   Ok(
     self.finish_actions([
       SendChunk(stream, bytes),
@@ -435,7 +435,7 @@ pub fn Session::reject_fetch(
       self.terminate_fetch(
         fetch,
         [],
-        Some(PeerFetchRejected(request, error)),
+        Some(Fetch(PeerFetchRejectedNotice(request, error))),
         RemoveFetchData,
       ),
     ),
@@ -571,7 +571,7 @@ pub fn Session::cancel_fetch(
       self.terminate_fetch(
         fetch,
         actions,
-        Some(LocalFetchCancelled(request_id, 1UL)),
+        Some(Fetch(LocalFetchCancelledNotice(request_id, 1UL))),
         StopFetchData(1UL),
       ),
     ),
@@ -623,7 +623,7 @@ fn Session::complete_inbound_fetch_if_ready(
     return self.terminate_fetch(
       fetch,
       [],
-      Some(LocalFetchFinished(fetch.request_id)),
+      Some(Fetch(LocalFetchFinishedNotice(fetch.request_id))),
       KeepFetchData,
     )
   }
@@ -797,7 +797,7 @@ fn Session::reset_inbound_fetch_data(
     self.terminate_fetch(
       fetch,
       [],
-      Some(LocalFetchReset(inbound.request_id, stream, error_code)),
+      Some(Fetch(LocalFetchResetNotice(inbound.request_id, stream, error_code))),
       RemoveFetchData,
     ),
   )
@@ -934,7 +934,9 @@ fn Session::process_inbound_fetch_data(
             if !fetch_object_in_range(fetch, object) {
               return Err(InvalidFetchRange)
             }
-            self.emit_notice(FetchObjectReceived(data.request_id, object))
+            self.emit_notice(
+              Fetch(FetchObjectReceivedNotice(data.request_id, object)),
+            )
           }
           FetchDataRangeEnd(range_end) => {
             let location = @protocol.FetchLocation::{
@@ -944,7 +946,9 @@ fn Session::process_inbound_fetch_data(
             if !fetch_location_in_range(fetch, location) {
               return Err(InvalidFetchRange)
             }
-            self.emit_notice(FetchRangeEnded(data.request_id, range_end))
+            self.emit_notice(
+              Fetch(FetchRangeEndedNotice(data.request_id, range_end)),
+            )
           }
         }
       }
@@ -1039,12 +1043,16 @@ fn Session::receive_fetch_response(
             fetch.end_location = Some(end_location)
             fetch.end_of_track = response.end_of_track == 1
             fetch.state = Accepted
-            self.emit_notice(LocalFetchAccepted(request_id, stream))
             self.emit_notice(
-              LocalFetchResponseAccepted(request_id, stream, response),
+              Fetch(LocalFetchAcceptedNotice(request_id, stream)),
+            )
+            self.emit_notice(
+              Fetch(
+                LocalFetchResponseAcceptedNotice(request_id, stream, response),
+              ),
             )
             if fetch.end_of_track {
-              self.emit_notice(LocalFetchEndOfTrack(request_id))
+              self.emit_notice(Fetch(LocalFetchEndOfTrackNotice(request_id)))
             }
             self.complete_inbound_fetch_if_ready(fetch)
           }
@@ -1052,7 +1060,7 @@ fn Session::receive_fetch_response(
             self.terminate_fetch(
               fetch,
               [],
-              Some(LocalFetchFailed(request_id, error)),
+              Some(Fetch(LocalFetchFailedNotice(request_id, error))),
               StopFetchData(error.code),
             )
           RequestUpdate(update) if !fetch.locally_initiated &&
@@ -1088,11 +1096,13 @@ fn Session::receive_fetch_response(
               [SendChunk(stream, error_bytes)]
             } else {
               self.emit_notice(
-                PeerFetchUpdateRequested(
-                  InboundRequestUpdate::new(
-                    request_id, update_request_id, stream,
+                Fetch(
+                  PeerFetchUpdateRequestedNotice(
+                    InboundRequestUpdate::new(
+                      request_id, update_request_id, stream,
+                    ),
+                    update.parameters,
                   ),
-                  update.parameters,
                 ),
               )
               []
@@ -1110,7 +1120,9 @@ fn Session::receive_fetch_response(
             )
             fetch.pending_update_parameters = []
             self.emit_notice(
-              LocalFetchUpdateAccepted(request_id, update_id, response),
+              Fetch(
+                LocalFetchUpdateAcceptedNotice(request_id, update_id, response),
+              ),
             )
             []
           }
@@ -1120,7 +1132,9 @@ fn Session::receive_fetch_response(
             fetch.pending_update_id = None
             fetch.pending_update_parameters = []
             self.emit_notice(
-              LocalFetchUpdateRejected(request_id, update_id, error),
+              Fetch(
+                LocalFetchUpdateRejectedNotice(request_id, update_id, error),
+              ),
             )
             []
           }
@@ -1228,7 +1242,7 @@ pub fn Session::reject_fetch_update(
       self.terminate_fetch(
         fetch,
         actions,
-        Some(PeerFetchUpdateRejected(update, error)),
+        Some(Fetch(PeerFetchUpdateRejectedNotice(update, error))),
         AbortFetchData(error.code),
       ),
     ),
@@ -1417,7 +1431,7 @@ fn Session::complete_fill_owner_publish_done(
 ) -> Unit {
   guard self.track_requests.requests.get(request_id) is Some(_) else { return }
   if self.take_ready_publish_done(request_id) is Some(done) {
-    self.emit_notice(PublishDone(request_id, done))
+    self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
   }
 }
 

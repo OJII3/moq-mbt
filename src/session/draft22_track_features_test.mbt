@@ -28,7 +28,7 @@ test "local TRACK_STATUS sends the request and reports LARGEST_OBJECT" {
     Ok([SendFin(StreamId(30), b"")]),
   )
   assert_eq(client.take_notices(), [
-    LocalTrackStatusReceived(RequestId(0), response),
+    TrackStatus(LocalTrackStatusReceivedNotice(RequestId(0), response)),
   ])
 
   assert_eq(client.receive(InboundStreamFinished(StreamId(30))), Ok([]))
@@ -58,9 +58,13 @@ test "publisher answers TRACK_STATUS without creating subscription state" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerTrackStatusRequested(@session.InboundRequest::new(1, 40), track, [
-      { kind: 0x35, value: Byte(1), },
-    ]),
+    TrackStatus(
+      PeerTrackStatusRequestedNotice(
+        @session.InboundRequest::new(1, 40),
+        track,
+        [{ kind: 0x35, value: Byte(1), }],
+      ),
+    ),
   ])
 
   let response = @protocol.RequestOkMessage::{
@@ -73,7 +77,9 @@ test "publisher answers TRACK_STATUS without creating subscription state" {
     Ok([SendFin(StreamId(40), encoded)]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerTrackStatusAccepted(@session.InboundRequest::new(1, 40)),
+    TrackStatus(
+      PeerTrackStatusAcceptedNotice(@session.InboundRequest::new(1, 40)),
+    ),
   ])
 
   assert_eq(publisher.receive(InboundStreamFinished(StreamId(40))), Ok([]))
@@ -118,7 +124,7 @@ test "local SUBSCRIBE_TRACKS reports establishment and PUBLISH_SKIPPED" {
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalSubscribeTracksEstablished(RequestId(0)),
+    SubscribeTracks(LocalSubscribeTracksEstablishedNotice(RequestId(0))),
   ])
 
   let skipped = @protocol.PublishSkippedMessage::{
@@ -135,10 +141,12 @@ test "local SUBSCRIBE_TRACKS reports establishment and PUBLISH_SKIPPED" {
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalPublishSkippedReceived(RequestId(0), {
-      namespace_fields: [b"demo", b"extra"],
-      name: b"cam",
-    }),
+    Publish(
+      LocalPublishSkippedReceivedNotice(RequestId(0), {
+        namespace_fields: [b"demo", b"extra"],
+        name: b"cam",
+      }),
+    ),
   ])
 }
 
@@ -167,9 +175,13 @@ test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksRequested(@session.InboundRequest::new(1, 40), prefix, [
-      filter,
-    ]),
+    SubscribeTracks(
+      PeerSubscribeTracksRequestedNotice(
+        @session.InboundRequest::new(1, 40),
+        prefix,
+        [filter],
+      ),
+    ),
   ])
 
   let ok = @protocol.RequestOkMessage::{
@@ -185,7 +197,9 @@ test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
     Ok([SendChunk(StreamId(40), encoded)]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksAccepted(@session.InboundRequest::new(1, 40)),
+    SubscribeTracks(
+      PeerSubscribeTracksAcceptedNotice(@session.InboundRequest::new(1, 40)),
+    ),
   ])
 
   let tracked = @protocol.TrackName::{
@@ -269,12 +283,14 @@ test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
     _ => fail("expected REQUEST_ERROR and FIN")
   }
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksRejected(@session.InboundRequest::new(3, 42), {
-      code: 0x30UL,
-      retry_interval: 0UL,
-      reason: b"",
-      redirect: b"",
-    }),
+    SubscribeTracks(
+      PeerSubscribeTracksRejectedNotice(@session.InboundRequest::new(3, 42), {
+        code: 0x30UL,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      }),
+    ),
   ])
 }
 
@@ -302,11 +318,13 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    PeerPublicationRequested(
-      @session.InboundRequest::new(1, 40),
-      track,
-      [],
-      b"",
+    Publish(
+      PeerPublicationRequestedNotice(
+        @session.InboundRequest::new(1, 40),
+        track,
+        [],
+        b"",
+      ),
     ),
   ])
 
@@ -324,7 +342,7 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
     ]),
   )
   assert_eq(subscriber.take_notices(), [
-    PeerPublicationAccepted(@session.InboundRequest::new(1, 40)),
+    Publish(PeerPublicationAcceptedNotice(@session.InboundRequest::new(1, 40))),
   ])
 
   let header = client_subgroup_header(1, 0)
@@ -345,7 +363,7 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ObjectReceived(1, track, header, frames),
+    Object(ObjectReceivedNotice(1, track, header, frames)),
   ])
 
   let done = @protocol.PublishDoneMessage::{
@@ -361,8 +379,8 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
   )
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(50))), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    GroupFinished(1, 0),
-    PublishDone(1, done),
+    Object(GroupFinishedNotice(1, 0)),
+    Publish(PublishDoneNotice(1, done)),
   ])
 
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
@@ -406,7 +424,9 @@ test "subscriber rejects an unwanted PUBLISH and ignores late objects" {
     Ok([SendFin(StreamId(40), @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(subscriber.take_notices(), [
-    PeerPublicationRejected(@session.InboundRequest::new(1, 40), error),
+    Publish(
+      PeerPublicationRejectedNotice(@session.InboundRequest::new(1, 40), error),
+    ),
   ])
 
   let header = client_subgroup_header(1, 0)
@@ -492,7 +512,7 @@ test "subscriber updates a peer PUBLISH with REQUEST_UPDATE" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionUpdateAccepted(1, 0, ok),
+    Subscribe(LocalSubscriptionUpdateAcceptedNotice(1, 0, ok)),
   ])
 }
 
@@ -528,7 +548,9 @@ test "publisher rejects TRACK_STATUS without changing track state" {
     Ok([SendFin(StreamId(40), @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerTrackStatusRejected(@session.InboundRequest::new(1, 40), error),
+    TrackStatus(
+      PeerTrackStatusRejectedNotice(@session.InboundRequest::new(1, 40), error),
+    ),
   ])
 
   assert_eq(publisher.receive(InboundStreamFinished(StreamId(40))), Ok([]))
@@ -580,7 +602,9 @@ test "subscriber merges PUBLISH_STATE_NOTIFY on a peer PUBLISH" {
     ),
     Ok([]),
   )
-  assert_eq(subscriber.take_notices(), [PublishStateNotifyReceived(1, notify)])
+  assert_eq(subscriber.take_notices(), [
+    Publish(PublishStateNotifyReceivedNotice(1, notify)),
+  ])
 
   let (update_id, actions) = subscriber
     .update_subscription(RequestId(1), [{ kind: 0x10, value: Byte(1), }])
@@ -643,8 +667,8 @@ test "cancelled inbound TRACK_STATUS rejects late answers and releases drain" {
     Ok([CloseConnection(0UL, b"")]),
   )
   assert_eq(publisher.take_notices(), [
-    StreamSendFinished(10, Sent),
-    SessionEnded(Local(0UL, b"")),
+    Stream(StreamSendFinishedNotice(10, Sent)),
+    Lifecycle(SessionEndedNotice(Local(0UL, b""))),
   ])
   assert_eq(publisher.state(), Closed)
 }
@@ -752,6 +776,8 @@ test "peer FIN alone still lets a publisher answer inbound TRACK_STATUS" {
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerTrackStatusAccepted(@session.InboundRequest::new(1, 40)),
+    TrackStatus(
+      PeerTrackStatusAcceptedNotice(@session.InboundRequest::new(1, 40)),
+    ),
   ])
 }

@@ -112,7 +112,9 @@ fn Session::receive_peer_namespace_subscription_update(
     }
     return self.reject_namespace_subscription_update(token, error)
   }
-  self.emit_notice(PeerNamespaceSubscriptionUpdateRequested(token, prefix))
+  self.emit_notice(
+    Namespace(PeerNamespaceSubscriptionUpdateRequestedNotice(token, prefix)),
+  )
   Ok([])
 }
 
@@ -157,7 +159,9 @@ fn Session::receive_peer_namespace_subscription(
       Err(value) => return Err(Encoding(value))
     }
     if overlaps {
-      self.emit_notice(PeerNamespaceSubscriptionRejected(token, error))
+      self.emit_notice(
+        Namespace(PeerNamespaceSubscriptionRejectedNotice(token, error)),
+      )
     }
     return Ok([SendFin(stream, bytes)])
   }
@@ -175,7 +179,9 @@ fn Session::receive_peer_namespace_subscription(
     InboundNamespaceSubscription(request_id),
   )
   self.emit_notice(
-    PeerNamespaceSubscriptionRequested(token, message.track_namespace),
+    Namespace(
+      PeerNamespaceSubscriptionRequestedNotice(token, message.track_namespace),
+    ),
   )
   Ok([])
 }
@@ -308,7 +314,9 @@ pub fn Session::accept_namespace_subscription(
       }
       inbound.state = Terminal
       self.note_request_local_fin(stream)
-      self.emit_notice(PeerNamespaceSubscriptionRejected(request, error))
+      self.emit_notice(
+        Namespace(PeerNamespaceSubscriptionRejectedNotice(request, error)),
+      )
       return Ok(self.finish_actions([SendFin(stream, response)]))
     }
   }
@@ -325,7 +333,7 @@ pub fn Session::accept_namespace_subscription(
   for ns in application_namespaces {
     append_unique_namespace(self.namespaces.application_namespaces, ns)
   }
-  self.emit_notice(PeerNamespaceSubscriptionAccepted(request))
+  self.emit_notice(Namespace(PeerNamespaceSubscriptionAcceptedNotice(request)))
   let actions : Array[SessionAction] = [SendChunk(stream, bytes)]
   let known : Array[@protocol.TrackNamespace] = []
   for (_, publication) in self.namespaces.namespace_requests {
@@ -405,13 +413,17 @@ pub fn Session::accept_namespace_subscription_update(
   ignore(inbound.pending_updates.remove(0))
   inbound.prefix = pending.prefix
   self.emit_notice(
-    PeerNamespaceSubscriptionUpdateAccepted(update, response_message),
+    Namespace(
+      PeerNamespaceSubscriptionUpdateAcceptedNotice(update, response_message),
+    ),
   )
   for ns in inbound.active_namespaces {
     self.emit_notice(
-      PeerNamespaceNoLongerAvailable(
-        InboundRequest::new(inbound.request_id, stream),
-        ns,
+      Namespace(
+        PeerNamespaceNoLongerAvailableNotice(
+          InboundRequest::new(inbound.request_id, stream),
+          ns,
+        ),
       ),
     )
   }
@@ -492,24 +504,30 @@ pub fn Session::reject_namespace_subscription_update(
   ]
   for ns in inbound.active_namespaces {
     self.emit_notice(
-      PeerNamespaceNoLongerAvailable(
-        InboundRequest::new(inbound.request_id, stream),
-        ns,
+      Namespace(
+        PeerNamespaceNoLongerAvailableNotice(
+          InboundRequest::new(inbound.request_id, stream),
+          ns,
+        ),
       ),
     )
   }
   inbound.active_namespaces = []
   for rejected_id in rejected {
     self.emit_notice(
-      PeerNamespaceSubscriptionUpdateRejected(
-        InboundRequestUpdate::new(inbound.request_id, rejected_id, stream),
-        error,
+      Namespace(
+        PeerNamespaceSubscriptionUpdateRejectedNotice(
+          InboundRequestUpdate::new(inbound.request_id, rejected_id, stream),
+          error,
+        ),
       ),
     )
   }
   self.emit_notice(
-    PeerNamespaceSubscriptionEnded(
-      InboundRequest::new(inbound.request_id, stream),
+    Namespace(
+      PeerNamespaceSubscriptionEndedNotice(
+        InboundRequest::new(inbound.request_id, stream),
+      ),
     ),
   )
   Ok(self.finish_actions(actions))
@@ -549,7 +567,9 @@ pub fn Session::reject_namespace_subscription(
   }
   inbound.state = Terminal
   self.note_request_local_fin(stream)
-  self.emit_notice(PeerNamespaceSubscriptionRejected(request, error))
+  self.emit_notice(
+    Namespace(PeerNamespaceSubscriptionRejectedNotice(request, error)),
+  )
   Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
@@ -634,7 +654,9 @@ fn Session::send_namespace_available(
   }
   inbound.active_namespaces.push(ns)
   self.emit_notice(
-    PeerNamespaceDiscovered(InboundRequest::new(request_id, stream), ns),
+    Namespace(
+      PeerNamespaceDiscoveredNotice(InboundRequest::new(request_id, stream), ns),
+    ),
   )
   Ok([SendChunk(stream, bytes)])
 }
@@ -663,9 +685,11 @@ fn Session::send_namespace_done(
   }
   ignore(inbound.active_namespaces.remove(index))
   self.emit_notice(
-    PeerNamespaceNoLongerAvailable(
-      InboundRequest::new(inbound.request_id, stream),
-      ns,
+    Namespace(
+      PeerNamespaceNoLongerAvailableNotice(
+        InboundRequest::new(inbound.request_id, stream),
+        ns,
+      ),
     ),
   )
   Ok([SendChunk(stream, bytes)])
@@ -750,7 +774,9 @@ fn Session::receive_namespace_subscription_response(
           (Pending, RequestOk(_)) => {
             request.state = Accepted
             self.emit_notice(
-              LocalNamespaceSubscriptionEstablished(request_id, stream),
+              Namespace(
+                LocalNamespaceSubscriptionEstablishedNotice(request_id, stream),
+              ),
             )
             []
           }
@@ -766,7 +792,11 @@ fn Session::receive_namespace_subscription_response(
               .unwrap(),
             )
             self.emit_notice(
-              LocalNamespaceSubscriptionRejected(request_id, stream, error),
+              Namespace(
+                LocalNamespaceSubscriptionRejectedNotice(
+                  request_id, stream, error,
+                ),
+              ),
             )
             [SendFin(stream, b"")]
           }
@@ -775,14 +805,18 @@ fn Session::receive_namespace_subscription_response(
             request.pending_update = None
             request.prefix = pending.prefix
             self.emit_notice(
-              LocalNamespaceSubscriptionUpdateAccepted(
-                request_id,
-                pending.request_id,
-                response,
+              Namespace(
+                LocalNamespaceSubscriptionUpdateAcceptedNotice(
+                  request_id,
+                  pending.request_id,
+                  response,
+                ),
               ),
             )
             for ns in request.active_namespaces {
-              self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
+              self.emit_notice(
+                Namespace(LocalNamespaceNoLongerAvailableNotice(request_id, ns)),
+              )
             }
             request.active_namespaces = []
             []
@@ -796,10 +830,12 @@ fn Session::receive_namespace_subscription_response(
               Cancel(1UL),
             )
             self.emit_notice(
-              LocalNamespaceSubscriptionUpdateRejected(
-                request_id,
-                pending.request_id,
-                error,
+              Namespace(
+                LocalNamespaceSubscriptionUpdateRejectedNotice(
+                  request_id,
+                  pending.request_id,
+                  error,
+                ),
               ),
             )
             actions
@@ -816,7 +852,9 @@ fn Session::receive_namespace_subscription_response(
               []
             } else {
               request.active_namespaces.push(ns)
-              self.emit_notice(LocalNamespaceDiscovered(request_id, ns))
+              self.emit_notice(
+                Namespace(LocalNamespaceDiscoveredNotice(request_id, ns)),
+              )
               []
             }
           }
@@ -830,7 +868,9 @@ fn Session::receive_namespace_subscription_response(
               return Err(UnexpectedMessage)
             }
             ignore(request.active_namespaces.remove(index))
-            self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
+            self.emit_notice(
+              Namespace(LocalNamespaceNoLongerAvailableNotice(request_id, ns)),
+            )
             []
           }
           (Accepted, GoAway(goaway)) =>
@@ -922,10 +962,14 @@ fn Session::end_namespace_subscription(
   }
   if effects.notify_end || fin_end {
     for ns in request.active_namespaces {
-      self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
+      self.emit_notice(
+        Namespace(LocalNamespaceNoLongerAvailableNotice(request_id, ns)),
+      )
     }
     request.active_namespaces = []
-    self.emit_notice(LocalNamespaceSubscriptionEnded(request_id, stream))
+    self.emit_notice(
+      Namespace(LocalNamespaceSubscriptionEndedNotice(request_id, stream)),
+    )
   }
   actions
 }
@@ -955,10 +999,14 @@ fn Session::cancel_namespace_subscription(
       actions.push(StopReceiving(stream, 1UL))
       self.refresh_request_stream_route(stream)
       for ns in request.active_namespaces {
-        self.emit_notice(LocalNamespaceNoLongerAvailable(request_id, ns))
+        self.emit_notice(
+          Namespace(LocalNamespaceNoLongerAvailableNotice(request_id, ns)),
+        )
       }
       request.active_namespaces = []
-      self.emit_notice(LocalNamespaceSubscriptionEnded(request_id, stream))
+      self.emit_notice(
+        Namespace(LocalNamespaceSubscriptionEndedNotice(request_id, stream)),
+      )
     }
     None => ()
   }
@@ -1026,16 +1074,20 @@ fn Session::end_inbound_namespace_subscription(
   if effects.notify_end || fin_end {
     for ns in inbound.active_namespaces {
       self.emit_notice(
-        PeerNamespaceNoLongerAvailable(
-          InboundRequest::new(inbound.request_id, stream),
-          ns,
+        Namespace(
+          PeerNamespaceNoLongerAvailableNotice(
+            InboundRequest::new(inbound.request_id, stream),
+            ns,
+          ),
         ),
       )
     }
     inbound.active_namespaces = []
     self.emit_notice(
-      PeerNamespaceSubscriptionEnded(
-        InboundRequest::new(inbound.request_id, stream),
+      Namespace(
+        PeerNamespaceSubscriptionEndedNotice(
+          InboundRequest::new(inbound.request_id, stream),
+        ),
       ),
     )
   }

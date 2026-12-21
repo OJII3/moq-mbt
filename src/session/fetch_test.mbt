@@ -69,7 +69,9 @@ test "Standalone FETCH accepts data before its response and finishes after FIN" 
     client.receive(StreamData(StreamId(30), data[2:].to_owned())),
     Ok([]),
   )
-  assert_eq(client.take_notices(), [FetchObjectReceived(request_id, object)])
+  assert_eq(client.take_notices(), [
+    Fetch(FetchObjectReceivedNotice(request_id, object)),
+  ])
 
   assert_eq(client.receive(InboundStreamFinished(StreamId(30))), Ok([]))
 
@@ -86,9 +88,9 @@ test "Standalone FETCH accepts data before its response and finishes after FIN" 
     Ok([SendFin(StreamId(20), b"")]),
   )
   assert_eq(client.take_notices(), [
-    LocalFetchAccepted(request_id, 20),
-    LocalFetchResponseAccepted(request_id, 20, response),
-    LocalFetchFinished(request_id),
+    Fetch(LocalFetchAcceptedNotice(request_id, 20)),
+    Fetch(LocalFetchResponseAcceptedNotice(request_id, 20, response)),
+    Fetch(LocalFetchFinishedNotice(request_id)),
   ])
 }
 
@@ -110,12 +112,14 @@ test "peer Standalone FETCH is accepted and served on one data stream" {
     Ok([]),
   )
   assert_eq(server.take_notices(), [
-    PeerFetchRequested(
-      @session.InboundRequest::new(1UL, 20),
-      track,
-      start,
-      end_location,
-      fetch_parameters(start, end_location),
+    Fetch(
+      PeerFetchRequestedNotice(
+        @session.InboundRequest::new(1UL, 20),
+        track,
+        start,
+        end_location,
+        fetch_parameters(start, end_location),
+      ),
     ),
   ])
 
@@ -136,7 +140,7 @@ test "peer Standalone FETCH is accepted and served on one data stream" {
     ]),
   )
   assert_eq(server.take_notices(), [
-    PeerFetchAccepted(@session.InboundRequest::new(1UL, 20)),
+    Fetch(PeerFetchAcceptedNotice(@session.InboundRequest::new(1UL, 20))),
   ])
 
   assert_eq(
@@ -209,10 +213,10 @@ test "empty successful FETCH requires an empty data stream and request errors fa
     Ok([SendFin(StreamId(20), b"")]),
   )
   assert_eq(client.take_notices(), [
-    LocalFetchAccepted(request_id, 20),
-    LocalFetchResponseAccepted(request_id, 20, response),
-    LocalFetchEndOfTrack(request_id),
-    LocalFetchFinished(request_id),
+    Fetch(LocalFetchAcceptedNotice(request_id, 20)),
+    Fetch(LocalFetchResponseAcceptedNotice(request_id, 20, response)),
+    Fetch(LocalFetchEndOfTrackNotice(request_id)),
+    Fetch(LocalFetchFinishedNotice(request_id)),
   ])
 
   let (failed_id, _) = client
@@ -232,7 +236,9 @@ test "empty successful FETCH requires an empty data stream and request errors fa
     ),
     Ok([SendFin(StreamId(21), b"")]),
   )
-  assert_eq(client.take_notices(), [LocalFetchFailed(failed_id, error)])
+  assert_eq(client.take_notices(), [
+    Fetch(LocalFetchFailedNotice(failed_id, error)),
+  ])
 
   assert_eq(client.receive(StreamData(StreamId(21), b"late")), Ok([]))
 }
@@ -281,9 +287,12 @@ test "FETCH priority updates are acknowledged, and rejected updates reset data" 
     Ok([]),
   )
   assert_eq(server.take_notices(), [
-    PeerFetchUpdateRequested(@session.InboundRequestUpdate::new(1UL, 3UL, 20), [
-      priority,
-    ]),
+    Fetch(
+      PeerFetchUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1UL, 3UL, 20),
+        [priority],
+      ),
+    ),
   ])
 
   assert_eq(
@@ -313,9 +322,12 @@ test "FETCH priority updates are acknowledged, and rejected updates reset data" 
     Ok([]),
   )
   assert_eq(server.take_notices(), [
-    PeerFetchUpdateRequested(@session.InboundRequestUpdate::new(1UL, 5UL, 20), [
-      priority,
-    ]),
+    Fetch(
+      PeerFetchUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1UL, 5UL, 20),
+        [priority],
+      ),
+    ),
   ])
 
   let error = @protocol.RequestErrorMessage::{
@@ -336,9 +348,11 @@ test "FETCH priority updates are acknowledged, and rejected updates reset data" 
     ]),
   )
   assert_eq(server.take_notices(), [
-    PeerFetchUpdateRejected(
-      @session.InboundRequestUpdate::new(1UL, 5UL, 20),
-      error,
+    Fetch(
+      PeerFetchUpdateRejectedNotice(
+        @session.InboundRequestUpdate::new(1UL, 5UL, 20),
+        error,
+      ),
     ),
   ])
 }
@@ -400,7 +414,7 @@ test "FETCH response batch keeps rejected update actions and processes leftover 
     ]),
   )
   assert_eq(server.take_notices(), [
-    RequestGoAwayReceived(1UL, StreamId(20), b"", 0UL),
+    Lifecycle(RequestGoAwayReceivedNotice(1UL, StreamId(20), b"", 0UL)),
   ])
 }
 
@@ -414,7 +428,9 @@ test "cancel before stream-open ignores a late FETCH data header and bytes" {
     .fetch_track(track, start, end_location, [])
     .unwrap()
   assert_eq(client.cancel_fetch(request_id), Ok([]))
-  assert_eq(client.take_notices(), [LocalFetchCancelled(request_id, 1UL)])
+  assert_eq(client.take_notices(), [
+    Fetch(LocalFetchCancelledNotice(request_id, 1UL)),
+  ])
 
   assert_eq(
     client.receive(StreamOpened(Request(request_id), StreamId(20))),
@@ -464,7 +480,9 @@ test "FETCH data reset and GOAWAY each terminate pending requests once" {
     client.receive(StreamReset(StreamId(30), 7UL)),
     Ok([SendFin(StreamId(20), b"")]),
   )
-  assert_eq(client.take_notices(), [LocalFetchReset(reset_id, 30, 7UL)])
+  assert_eq(client.take_notices(), [
+    Fetch(LocalFetchResetNotice(reset_id, 30, 7UL)),
+  ])
 
   assert_eq(client.receive(StreamReset(StreamId(30), 7UL)), Ok([]))
 
@@ -480,8 +498,10 @@ test "FETCH data reset and GOAWAY each terminate pending requests once" {
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, })),
-    ControlGoAwayReceived(b"", 0UL),
+    Control(
+      ControlMessageReceivedNotice(GoAway({ uri: b"", timeout_ms: 0UL, })),
+    ),
+    Control(ControlGoAwayReceivedNotice(b"", 0UL)),
   ])
 }
 
@@ -536,7 +556,9 @@ test "concurrent FETCH requests route independent data streams and local updates
     ),
     Ok([]),
   )
-  assert_eq(client.take_notices(), [FetchObjectReceived(first_id, first_object)])
+  assert_eq(client.take_notices(), [
+    Fetch(FetchObjectReceivedNotice(first_id, first_object)),
+  ])
 
   assert_eq(
     client.receive(
@@ -551,7 +573,7 @@ test "concurrent FETCH requests route independent data streams and local updates
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    FetchObjectReceived(second_id, second_object),
+    Fetch(FetchObjectReceivedNotice(second_id, second_object)),
   ])
 
   let response = @protocol.FetchOkMessage::{
@@ -609,7 +631,7 @@ test "concurrent FETCH requests route independent data streams and local updates
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalFetchUpdateAccepted(first_id, 4UL, update_ok),
+    Fetch(LocalFetchUpdateAcceptedNotice(first_id, 4UL, update_ok)),
   ])
 }
 
@@ -639,7 +661,7 @@ test "peer FETCH can be rejected before opening its data stream" {
     Ok([SendFin(StreamId(20), @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(server.take_notices(), [
-    PeerFetchRejected(@session.InboundRequest::new(1UL, 20), error),
+    Fetch(PeerFetchRejectedNotice(@session.InboundRequest::new(1UL, 20), error)),
   ])
 }
 
@@ -669,8 +691,8 @@ test "completed, failed, and peer FETCH close request stream local send once" {
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalFetchAccepted(completed_id, 20),
-    LocalFetchResponseAccepted(completed_id, 20, response),
+    Fetch(LocalFetchAcceptedNotice(completed_id, 20)),
+    Fetch(LocalFetchResponseAcceptedNotice(completed_id, 20, response)),
   ])
 
   ignore(client.receive(InboundStreamStarted(StreamId(30), Unidirectional)))
@@ -688,12 +710,14 @@ test "completed, failed, and peer FETCH close request stream local send once" {
     client.receive(InboundStreamFinished(StreamId(30))),
     Ok([SendFin(StreamId(20), b"")]),
   )
-  assert_eq(client.take_notices(), [LocalFetchFinished(completed_id)])
+  assert_eq(client.take_notices(), [
+    Fetch(LocalFetchFinishedNotice(completed_id)),
+  ])
 
   assert_eq(client.receive(InboundStreamFinished(StreamId(20))), Ok([]))
   assert_eq(client.cancel_fetch(completed_id), Ok([]))
   assert_eq(client.receive(SendCompleted(StreamId(20), Sent)), Ok([]))
-  assert_eq(client.take_notices(), [StreamSendFinished(20, Sent)])
+  assert_eq(client.take_notices(), [Stream(StreamSendFinishedNotice(20, Sent))])
 
   // Local FETCH failed via RequestError sends SendFin once.
   let (failed_id, _) = client
@@ -713,7 +737,9 @@ test "completed, failed, and peer FETCH close request stream local send once" {
     ),
     Ok([SendFin(StreamId(22), b"")]),
   )
-  assert_eq(client.take_notices(), [LocalFetchFailed(failed_id, error)])
+  assert_eq(client.take_notices(), [
+    Fetch(LocalFetchFailedNotice(failed_id, error)),
+  ])
 
   assert_eq(client.receive(InboundStreamFinished(StreamId(22))), Ok([]))
   assert_eq(client.cancel_fetch(failed_id), Ok([]))
@@ -728,7 +754,9 @@ test "completed, failed, and peer FETCH close request stream local send once" {
     client.cancel_fetch(cancelled_id),
     Ok([AbortSend(StreamId(24), 1UL), StopReceiving(StreamId(24), 1UL)]),
   )
-  assert_eq(client.take_notices(), [LocalFetchCancelled(cancelled_id, 1UL)])
+  assert_eq(client.take_notices(), [
+    Fetch(LocalFetchCancelledNotice(cancelled_id, 1UL)),
+  ])
 
   assert_eq(client.receive(SendCompleted(StreamId(24), Sent)), Ok([]))
 
@@ -752,17 +780,17 @@ test "completed, failed, and peer FETCH close request stream local send once" {
   ignore(server.receive(StreamOpened(FetchData(1UL), StreamId(50))))
   ignore(server.take_notices())
   assert_eq(server.receive(SendCompleted(StreamId(50), Sent)), Ok([]))
-  assert_eq(server.take_notices(), [StreamSendFinished(50, Sent)])
+  assert_eq(server.take_notices(), [Stream(StreamSendFinishedNotice(50, Sent))])
 
   assert_eq(server.finish_fetch(1UL), Ok([SendFin(StreamId(50), b"")]))
   assert_eq(
     server.receive(SendCompleted(StreamId(50), Sent)),
     Ok([SendFin(StreamId(40), b"")]),
   )
-  assert_eq(server.take_notices(), [StreamSendFinished(50, Sent)])
+  assert_eq(server.take_notices(), [Stream(StreamSendFinishedNotice(50, Sent))])
 
   assert_eq(server.receive(SendCompleted(StreamId(40), Sent)), Ok([]))
-  assert_eq(server.take_notices(), [StreamSendFinished(40, Sent)])
+  assert_eq(server.take_notices(), [Stream(StreamSendFinishedNotice(40, Sent))])
 }
 
 ///|
@@ -808,7 +836,7 @@ test "terminal standalone peer FETCH aborts a late data stream open" {
     Ok([AbortSend(StreamId(20), 7UL)]),
   )
   assert_eq(reset.take_notices(), [
-    PeerFetchCancelled(@session.InboundRequest::new(1UL, 20), 7UL),
+    Fetch(PeerFetchCancelledNotice(@session.InboundRequest::new(1UL, 20), 7UL)),
   ])
   assert_eq(
     reset.receive(StreamOpened(FetchData(1UL), StreamId(30))),
@@ -822,7 +850,7 @@ test "terminal standalone peer FETCH aborts a late data stream open" {
     Ok([AbortSend(StreamId(20), 1UL), StopReceiving(StreamId(20), 1UL)]),
   )
   assert_eq(cancelled.take_notices(), [
-    PeerFetchCancelled(@session.InboundRequest::new(1UL, 20), 1UL),
+    Fetch(PeerFetchCancelledNotice(@session.InboundRequest::new(1UL, 20), 1UL)),
   ])
   assert_eq(
     cancelled.receive(StreamOpened(FetchData(1UL), StreamId(30))),

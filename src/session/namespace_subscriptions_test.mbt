@@ -43,7 +43,7 @@ fn has_fin_send(
 fn has_namespace_rejection(notices : Array[@session.SessionNotice]) -> Bool {
   for notice in notices {
     match notice {
-      PeerNamespaceSubscriptionRejected(token, _) if token
+      Namespace(PeerNamespaceSubscriptionRejectedNotice(token, _)) if token
         .request_id()
         .to_uint64() ==
         3UL &&
@@ -81,7 +81,7 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
   ).unwrap()
   assert_eq(client.receive(StreamData(StreamId(30), ok)), Ok([]))
   assert_eq(client.take_notices(), [
-    LocalNamespaceSubscriptionEstablished(request_id, 30),
+    Namespace(LocalNamespaceSubscriptionEstablishedNotice(request_id, 30)),
   ])
 
   assert_eq(
@@ -95,7 +95,9 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
     ),
     Ok([]),
   )
-  assert_eq(client.take_notices(), [LocalNamespaceDiscovered(request_id, full)])
+  assert_eq(client.take_notices(), [
+    Namespace(LocalNamespaceDiscoveredNotice(request_id, full)),
+  ])
 
   assert_eq(
     client.receive(
@@ -118,7 +120,7 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalNamespaceDiscovered(request_id, prefix),
+    Namespace(LocalNamespaceDiscoveredNotice(request_id, prefix)),
   ])
 
   assert_eq(
@@ -131,7 +133,7 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalNamespaceNoLongerAvailable(request_id, prefix),
+    Namespace(LocalNamespaceNoLongerAvailableNotice(request_id, prefix)),
   ])
 
   assert_eq(
@@ -146,7 +148,7 @@ test "SUBSCRIBE_NAMESPACE restores full names, including empty suffixes, then wi
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalNamespaceNoLongerAvailable(request_id, full),
+    Namespace(LocalNamespaceNoLongerAvailableNotice(request_id, full)),
   ])
 }
 
@@ -196,8 +198,8 @@ test "namespace subscription rejects DONE before NAMESPACE and closes on FIN wit
     Ok([SendFin(StreamId(31), b"")]),
   )
   assert_eq(second.take_notices(), [
-    LocalNamespaceNoLongerAvailable(second_id, full),
-    LocalNamespaceSubscriptionEnded(second_id, 31),
+    Namespace(LocalNamespaceNoLongerAvailableNotice(second_id, full)),
+    Namespace(LocalNamespaceSubscriptionEndedNotice(second_id, 31)),
   ])
 
   let peer_cancel = client_session_ready()
@@ -227,7 +229,11 @@ test "namespace subscription rejects DONE before NAMESPACE and closes on FIN wit
     Ok([SendFin(StreamId(33), b"")]),
   )
   assert_eq(peer_cancel.take_notices(), [
-    PeerNamespaceSubscriptionEnded(@session.InboundRequest::new(1UL, 33)),
+    Namespace(
+      PeerNamespaceSubscriptionEndedNotice(
+        @session.InboundRequest::new(1UL, 33),
+      ),
+    ),
   ])
 
   let canceled = client_session_ready()
@@ -250,8 +256,8 @@ test "namespace subscription rejects DONE before NAMESPACE and closes on FIN wit
     Ok([SendFin(StreamId(32), b""), StopReceiving(StreamId(32), 1UL)]),
   )
   assert_eq(canceled.take_notices(), [
-    LocalNamespaceNoLongerAvailable(cancel_id, full),
-    LocalNamespaceSubscriptionEnded(cancel_id, 32),
+    Namespace(LocalNamespaceNoLongerAvailableNotice(cancel_id, full)),
+    Namespace(LocalNamespaceSubscriptionEndedNotice(cancel_id, 32)),
   ])
 
   assert_eq(canceled.cancel_request(cancel_id), Ok([]))
@@ -279,9 +285,11 @@ test "peer namespace subscriptions enumerate app names and reject tuple prefix o
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerNamespaceSubscriptionRequested(
-      @session.InboundRequest::new(1UL, 40),
-      prefix,
+    Namespace(
+      PeerNamespaceSubscriptionRequestedNotice(
+        @session.InboundRequest::new(1UL, 40),
+        prefix,
+      ),
     ),
   ])
 
@@ -306,8 +314,17 @@ test "peer namespace subscriptions enumerate app names and reject tuple prefix o
     ),
   ])
   assert_eq(publisher.take_notices(), [
-    PeerNamespaceSubscriptionAccepted(@session.InboundRequest::new(1UL, 40)),
-    PeerNamespaceDiscovered(@session.InboundRequest::new(1UL, 40), child),
+    Namespace(
+      PeerNamespaceSubscriptionAcceptedNotice(
+        @session.InboundRequest::new(1UL, 40),
+      ),
+    ),
+    Namespace(
+      PeerNamespaceDiscoveredNotice(
+        @session.InboundRequest::new(1UL, 40),
+        child,
+      ),
+    ),
   ])
 
   ignore(publisher.receive(InboundStreamStarted(StreamId(42), Bidirectional)))
@@ -367,13 +384,15 @@ test "namespace prefix update switches suffix interpretation at REQUEST_OK in on
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalNamespaceDiscovered(request_id, old_name),
-    LocalNamespaceSubscriptionUpdateAccepted(request_id, update_id, {
-      parameters: [],
-      properties: b"",
-    }),
-    LocalNamespaceNoLongerAvailable(request_id, old_name),
-    LocalNamespaceDiscovered(request_id, new_name),
+    Namespace(LocalNamespaceDiscoveredNotice(request_id, old_name)),
+    Namespace(
+      LocalNamespaceSubscriptionUpdateAcceptedNotice(request_id, update_id, {
+        parameters: [],
+        properties: b"",
+      }),
+    ),
+    Namespace(LocalNamespaceNoLongerAvailableNotice(request_id, old_name)),
+    Namespace(LocalNamespaceDiscoveredNotice(request_id, new_name)),
   ])
 }
 
@@ -423,11 +442,18 @@ test "namespace prefix update response split across chunks uses new prefix after
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalNamespaceSubscriptionUpdateAccepted(request_id, update_id, {
-      parameters: [],
-      properties: b"",
-    }),
-    LocalNamespaceDiscovered(request_id, test_namespace([b"after", b"child"])),
+    Namespace(
+      LocalNamespaceSubscriptionUpdateAcceptedNotice(request_id, update_id, {
+        parameters: [],
+        properties: b"",
+      }),
+    ),
+    Namespace(
+      LocalNamespaceDiscoveredNotice(
+        request_id,
+        test_namespace([b"after", b"child"]),
+      ),
+    ),
   ])
 }
 
@@ -467,9 +493,11 @@ test "peer namespace prefix update is accepted and re-enumerates under new prefi
   }).unwrap()
   assert_eq(publisher.receive(StreamData(StreamId(72), update)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    PeerNamespaceSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(1UL, update_id, 72),
-      new_prefix,
+    Namespace(
+      PeerNamespaceSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1UL, update_id, 72),
+        new_prefix,
+      ),
     ),
   ])
 
@@ -495,11 +523,18 @@ test "peer namespace prefix update is accepted and re-enumerates under new prefi
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerNamespaceSubscriptionUpdateAccepted(
-      @session.InboundRequestUpdate::new(1UL, update_id, 72),
-      { parameters: [], properties: b"", },
+    Namespace(
+      PeerNamespaceSubscriptionUpdateAcceptedNotice(
+        @session.InboundRequestUpdate::new(1UL, update_id, 72),
+        { parameters: [], properties: b"", },
+      ),
     ),
-    PeerNamespaceDiscovered(@session.InboundRequest::new(1UL, 72), current),
+    Namespace(
+      PeerNamespaceDiscoveredNotice(
+        @session.InboundRequest::new(1UL, 72),
+        current,
+      ),
+    ),
   ])
 }
 
@@ -619,23 +654,31 @@ test "namespace prefix updates reject overlap and rejection leaves other subscri
   let notices = publisher.take_notices()
   assert_true(
     notices.contains(
-      PeerNamespaceNoLongerAvailable(
-        @session.InboundRequest::new(1UL, 75),
-        active_name,
+      Namespace(
+        PeerNamespaceNoLongerAvailableNotice(
+          @session.InboundRequest::new(1UL, 75),
+          active_name,
+        ),
       ),
     ),
   )
   assert_true(
     notices.contains(
-      PeerNamespaceSubscriptionUpdateRejected(
-        @session.InboundRequestUpdate::new(1UL, update_id, 75),
-        error,
+      Namespace(
+        PeerNamespaceSubscriptionUpdateRejectedNotice(
+          @session.InboundRequestUpdate::new(1UL, update_id, 75),
+          error,
+        ),
       ),
     ),
   )
   assert_true(
     notices.contains(
-      PeerNamespaceSubscriptionEnded(@session.InboundRequest::new(1UL, 75)),
+      Namespace(
+        PeerNamespaceSubscriptionEndedNotice(
+          @session.InboundRequest::new(1UL, 75),
+        ),
+      ),
     ),
   )
   assert_true(
@@ -705,7 +748,9 @@ test "canceling namespace discovery leaves an independent track subscription act
   assert_true(
     client
     .take_notices()
-    .contains(LocalNamespaceSubscriptionEnded(namespace_id, 30)),
+    .contains(
+      Namespace(LocalNamespaceSubscriptionEndedNotice(namespace_id, 30)),
+    ),
   )
   let header = client_subgroup_header(10UL, 0UL)
   let frame = client_object(0UL, b"still-live")
@@ -727,7 +772,7 @@ test "canceling namespace discovery leaves an independent track subscription act
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    ObjectReceived(track_id, track, header, [frame]),
+    Object(ObjectReceivedNotice(track_id, track, header, [frame])),
   ])
 }
 
@@ -819,12 +864,22 @@ test "rejected namespace prefix update terminates only its request" {
     .unwrap()
   let notices = client.take_notices()
   assert_true(
-    notices.contains(LocalNamespaceNoLongerAvailable(request_id, active_name)),
+    notices.contains(
+      Namespace(LocalNamespaceNoLongerAvailableNotice(request_id, active_name)),
+    ),
   )
-  assert_true(notices.contains(LocalNamespaceSubscriptionEnded(request_id, 78)))
   assert_true(
     notices.contains(
-      LocalNamespaceSubscriptionUpdateRejected(request_id, update_id, error),
+      Namespace(LocalNamespaceSubscriptionEndedNotice(request_id, 78)),
+    ),
+  )
+  assert_true(
+    notices.contains(
+      Namespace(
+        LocalNamespaceSubscriptionUpdateRejectedNotice(
+          request_id, update_id, error,
+        ),
+      ),
     ),
   )
   assert_true(actions.contains(AbortSend(StreamId(78), 1UL)))
@@ -877,9 +932,11 @@ test "namespace prefix matching treats sibling tuple branches as disjoint" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerNamespaceSubscriptionRequested(
-      @session.InboundRequest::new(3UL, 52),
-      right,
+    Namespace(
+      PeerNamespaceSubscriptionRequestedNotice(
+        @session.InboundRequest::new(3UL, 52),
+        right,
+      ),
     ),
   ])
 
@@ -959,8 +1016,14 @@ test "accepted local namespace publications are enumerated and withdrawn to peer
     ],
   )
   assert_eq(publisher.take_notices(), [
-    PeerNamespaceSubscriptionAccepted(@session.InboundRequest::new(1UL, 40)),
-    PeerNamespaceDiscovered(@session.InboundRequest::new(1UL, 40), full),
+    Namespace(
+      PeerNamespaceSubscriptionAcceptedNotice(
+        @session.InboundRequest::new(1UL, 40),
+      ),
+    ),
+    Namespace(
+      PeerNamespaceDiscoveredNotice(@session.InboundRequest::new(1UL, 40), full),
+    ),
   ])
 
   assert_eq(
@@ -977,8 +1040,13 @@ test "accepted local namespace publications are enumerated and withdrawn to peer
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerNamespaceNoLongerAvailable(@session.InboundRequest::new(1UL, 40), full),
-    LocalNamespaceWithdrawn(publish_id, 30),
+    Namespace(
+      PeerNamespaceNoLongerAvailableNotice(
+        @session.InboundRequest::new(1UL, 40),
+        full,
+      ),
+    ),
+    Namespace(LocalNamespaceWithdrawnNotice(publish_id, 30)),
   ])
 }
 

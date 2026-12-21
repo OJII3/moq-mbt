@@ -293,13 +293,14 @@ fn handle_publisher_notices(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      LocalPublishAccepted(_, _, _) => {
+      Publish(LocalPublishAcceptedNotice(_, _, _)) => {
         eprintln("PUBLISH request accepted")
         state.publish_accepted = true
         state.publish_after = @env.now() + 1000UL
       }
-      LocalPublishRejected(_, error) => fail("PUBLISH rejected (\{error.code})")
-      PeerSubscriptionUpdateRequested(update, parameters, _) => {
+      Publish(LocalPublishRejectedNotice(_, error)) =>
+        fail("PUBLISH rejected (\{error.code})")
+      Subscribe(PeerSubscriptionUpdateRequestedNotice(update, parameters, _)) => {
         let request_id = update.request_id()
         let update_id = update.update_id()
         let stream = update.stream()
@@ -327,7 +328,7 @@ fn handle_publisher_notices(
         )
         for update_notice in update_notices {
           match update_notice {
-            PeerSubscriptionUpdateAccepted(accepted_update, _) =>
+            Subscribe(PeerSubscriptionUpdateAcceptedNotice(accepted_update, _)) =>
               eprintln(
                 "PUBLISH subscription update accepted (request \{accepted_update.update_id()})",
               )
@@ -335,20 +336,23 @@ fn handle_publisher_notices(
           }
         }
       }
-      PeerFetchRequested(request, track, start, end, _) =>
+      Fetch(PeerFetchRequestedNotice(request, track, start, end, _)) =>
         serve_publisher_fetch(
           operations, driver, state, request, track, start, end,
         )
-      ControlGoAwayReceived(uri, timeout_ms) =>
+      Control(ControlGoAwayReceivedNotice(uri, timeout_ms)) =>
         eprintln(
           "session GOAWAY received (URI \{uri.length()} bytes, timeout \{timeout_ms} ms)",
         )
-      RequestGoAwayReceived(request_id, stream, uri, timeout_ms) =>
+      Lifecycle(
+        RequestGoAwayReceivedNotice(request_id, stream, uri, timeout_ms),
+      ) =>
         eprintln(
           "request GOAWAY received (request \{request_id}, stream \{stream}, URI \{uri.length()} bytes, timeout \{timeout_ms} ms)",
         )
-      SessionEnded(end) => fail("session ended: \{end.to_repr()}")
-      ObjectStreamSendFinished(stream) =>
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("session ended: \{end.to_repr()}")
+      Stream(ObjectStreamSendFinishedNotice(stream)) =>
         match state.object_stream_groups.get(stream.to_int64()) {
           Some(group_id) => {
             guard state.finished_object_streams.get(stream.to_int64()) is None else {
@@ -360,7 +364,7 @@ fn handle_publisher_notices(
           }
           None => fail("unknown object stream finished")
         }
-      PublishDone(_, done) => {
+      Publish(PublishDoneNotice(_, done)) => {
         guard done.stream_count == state.group_count else {
           fail(
             "PUBLISH_DONE reported \{done.stream_count} streams; expected \{state.group_count}",

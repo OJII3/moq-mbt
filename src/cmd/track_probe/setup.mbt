@@ -117,7 +117,7 @@ fn setup_client(
         let (notices, _) = take_driver_events(driver)
         for notice in notices {
           match notice {
-            HandshakeComplete(setup) => {
+            Control(HandshakeCompleteNotice(setup)) => {
               eprintln(
                 "MoQT Draft 22 SETUP complete (\{setup.options.length()} options)",
               )

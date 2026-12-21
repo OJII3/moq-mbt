@@ -67,7 +67,9 @@ fn filtered_publisher(
     ),
     Ok([]),
   )
-  assert_eq(publisher.take_notices(), [LocalPublishAccepted(0, track, 1)])
+  assert_eq(publisher.take_notices(), [
+    Publish(LocalPublishAcceptedNotice(0, track, 1)),
+  ])
 
   ignore(
     publisher
@@ -85,7 +87,12 @@ fn filtered_publisher(
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionRequested(@session.InboundRequest::new(1, 40), track),
+    Subscribe(
+      PeerSubscriptionRequestedNotice(
+        @session.InboundRequest::new(1, 40),
+        track,
+      ),
+    ),
   ])
 
   ignore(
@@ -240,10 +247,12 @@ test "publisher offers track properties to SUBSCRIBE_TRACKS filters" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksRequested(
-      @session.InboundRequest::new(1, 40),
-      { fields: [b"demo"], },
-      [filter],
+    SubscribeTracks(
+      PeerSubscribeTracksRequestedNotice(
+        @session.InboundRequest::new(1, 40),
+        { fields: [b"demo"], },
+        [filter],
+      ),
     ),
   ])
 
@@ -322,7 +331,9 @@ test "publisher rejects invalid Range Filters with INVALID_FILTER" {
     _ => fail("expected REQUEST_ERROR and FIN")
   }
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionRejected(@session.InboundRequest::new(1, 40)),
+    Subscribe(
+      PeerSubscriptionRejectedNotice(@session.InboundRequest::new(1, 40)),
+    ),
   ])
   let too_many = [
     range_filter(0x26, 1, None, [
@@ -351,7 +362,9 @@ test "publisher rejects invalid Range Filters with INVALID_FILTER" {
     .unwrap()
   assert_eq(rejected.length(), 1)
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionRejected(@session.InboundRequest::new(3, 42)),
+    Subscribe(
+      PeerSubscriptionRejectedNotice(@session.InboundRequest::new(3, 42)),
+    ),
   ])
 }
 
@@ -405,7 +418,9 @@ test "publisher filters Object Datagrams by Range Filters" {
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0))])
+  assert_eq(publisher.take_notices(), [
+    Datagram(DatagramQueuedNotice(DatagramToken(0))),
+  ])
 }
 
 ///|
@@ -446,12 +461,14 @@ test "publisher filters FETCH Objects by Range Filters" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerFetchRequested(
-      @session.InboundRequest::new(1, 60),
-      track,
-      { group: 0, object: 0, },
-      { group: 0xffffffffffffffffUL, object: 0, },
-      [filter],
+    Fetch(
+      PeerFetchRequestedNotice(
+        @session.InboundRequest::new(1, 60),
+        track,
+        { group: 0, object: 0, },
+        { group: 0xffffffffffffffffUL, object: 0, },
+        [filter],
+      ),
     ),
   ])
 
@@ -509,10 +526,12 @@ test "publisher replaces Range Filters on REQUEST_UPDATE" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(1, 3, 40),
-      update.parameters,
-      update.parameters,
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1, 3, 40),
+        update.parameters,
+        update.parameters,
+      ),
     ),
   ])
 
@@ -628,9 +647,11 @@ fn accept_peer_filter_subscription(
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionRequested(
-      @session.InboundRequest::new(request_id, stream),
-      publisher_track(),
+    Subscribe(
+      PeerSubscriptionRequestedNotice(
+        @session.InboundRequest::new(request_id, stream),
+        publisher_track(),
+      ),
     ),
   ])
   let actions = publisher

@@ -15,7 +15,9 @@ test "receive_with_notices returns only notices emitted by the call" {
     )
     .unwrap()
   assert_eq(actions, [SendFin(StreamId(30), b"")])
-  assert_eq(notices, [PublishDone(RequestId(0UL), publisher_done)])
+  assert_eq(notices, [
+    Publish(PublishDoneNotice(RequestId(0UL), publisher_done)),
+  ])
   assert_eq(subscriber.take_notices(), [])
 }
 
@@ -30,8 +32,10 @@ test "receive_with_notices preserves pre-existing notices on success" {
   assert_eq(actions, [])
   assert_eq(notices, [])
   assert_eq(subscriber.take_notices(), [
-    ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, })),
-    ControlGoAwayReceived(b"", 0UL),
+    Control(
+      ControlMessageReceivedNotice(GoAway({ uri: b"", timeout_ms: 0UL, })),
+    ),
+    Control(ControlGoAwayReceivedNotice(b"", 0UL)),
   ])
   assert_eq(subscriber.take_notices(), [])
 }
@@ -46,8 +50,10 @@ test "receive_with_notices returns error without emitting notices" {
   )
   assert_eq(result, Err(UnexpectedMessage))
   assert_eq(subscriber.take_notices(), [
-    ControlMessageReceived(GoAway({ uri: b"", timeout_ms: 0UL, })),
-    ControlGoAwayReceived(b"", 0UL),
+    Control(
+      ControlMessageReceivedNotice(GoAway({ uri: b"", timeout_ms: 0UL, })),
+    ),
+    Control(ControlGoAwayReceivedNotice(b"", 0UL)),
   ])
   assert_eq(subscriber.take_notices(), [])
 }

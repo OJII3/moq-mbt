@@ -33,17 +33,21 @@ test "Session buffers interleaved fragmented PUBLISH and SUBSCRIBE responses ind
       session.receive(StreamData(StreamId(30), subscribe_ok[split:].to_owned())),
       Ok([]),
     )
-    assert_eq(session.take_notices(), [LocalSubscribeEstablished(2, 2)])
+    assert_eq(session.take_notices(), [
+      Subscribe(LocalSubscribeEstablishedNotice(2, 2)),
+    ])
 
     assert_eq(
       session.receive(StreamData(StreamId(20), publish_ok[split:].to_owned())),
       Ok([]),
     )
     assert_eq(session.take_notices(), [
-      LocalPublishAccepted(
-        0,
-        { namespace_fields: [b"demo"], name: b"video", },
-        1UL,
+      Publish(
+        LocalPublishAcceptedNotice(
+          0,
+          { namespace_fields: [b"demo"], name: b"video", },
+          1UL,
+        ),
       ),
     ])
   }
@@ -73,10 +77,12 @@ test "Session rejects a second initial response after either request is accepted
       Ok([AbortSend(StreamId(20), 3), StopReceiving(StreamId(20), 3)]),
     )
     assert_eq(session.take_notices(), [
-      LocalSubscriptionEnded(0, 20, {
-        namespace_fields: [b"demo"],
-        name: b"video",
-      }),
+      Subscribe(
+        LocalSubscriptionEndedNotice(0, 20, {
+          namespace_fields: [b"demo"],
+          name: b"video",
+        }),
+      ),
     ])
   }
   for response in [subscribe_ok, rejected] {
@@ -86,10 +92,12 @@ test "Session rejects a second initial response after either request is accepted
       Ok([AbortSend(StreamId(30), 3), StopReceiving(StreamId(30), 3)]),
     )
     assert_eq(session.take_notices(), [
-      LocalSubscriptionEnded(0, 30, {
-        namespace_fields: [b"demo"],
-        name: b"video",
-      }),
+      Subscribe(
+        LocalSubscriptionEndedNotice(0, 30, {
+          namespace_fields: [b"demo"],
+          name: b"video",
+        }),
+      ),
     ])
   }
 }
@@ -125,11 +133,15 @@ test "Session routes fragmented request rejections by request kind" {
     session.receive(StreamData(StreamId(20), wire[last:].to_owned())),
     Ok([SendFin(StreamId(20), b"")]),
   )
-  assert_eq(session.take_notices(), [LocalPublishRejected(0, error)])
+  assert_eq(session.take_notices(), [
+    Publish(LocalPublishRejectedNotice(0, error)),
+  ])
 
   assert_eq(
     session.receive(StreamData(StreamId(30), wire[last:].to_owned())),
     Ok([SendFin(StreamId(30), b"")]),
   )
-  assert_eq(session.take_notices(), [LocalSubscribeRejected(2, error)])
+  assert_eq(session.take_notices(), [
+    Subscribe(LocalSubscribeRejectedNotice(2, error)),
+  ])
 }

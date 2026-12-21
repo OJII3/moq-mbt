@@ -21,11 +21,12 @@ fn interop_wait_namespace_accepted(
   let mut accepted = false
   for notice in initial {
     match notice {
-      LocalNamespacePublicationAccepted(id, _) if id.to_uint64() == request_id =>
-        accepted = true
-      LocalNamespacePublicationRejected(_, _, error) =>
+      Namespace(LocalNamespacePublicationAcceptedNotice(id, _)) if id.to_uint64() ==
+        request_id => accepted = true
+      Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
         fail("PUBLISH_NAMESPACE rejected: \{error.to_repr()}")
-      SessionEnded(end) => fail("relay ended the session: \{end.to_repr()}")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("relay ended the session: \{end.to_repr()}")
       _ => ()
     }
   }
@@ -33,11 +34,12 @@ fn interop_wait_namespace_accepted(
   while !accepted && @env.now() < deadline {
     for notice in lifecycle_poll(peer, 20) {
       match notice {
-        LocalNamespacePublicationAccepted(id, _) if id.to_uint64() == request_id =>
-          accepted = true
-        LocalNamespacePublicationRejected(_, _, error) =>
+        Namespace(LocalNamespacePublicationAcceptedNotice(id, _)) if id.to_uint64() ==
+          request_id => accepted = true
+        Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
           fail("PUBLISH_NAMESPACE rejected: \{error.to_repr()}")
-        SessionEnded(end) => fail("relay ended the session: \{end.to_repr()}")
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("relay ended the session: \{end.to_repr()}")
         _ => ()
       }
     }
@@ -83,21 +85,22 @@ fn interop_service_publisher(
   let notices = lifecycle_poll(peer, timeout_ms)
   for notice in notices {
     match notice {
-      PeerSubscriptionRequested(request, _) =>
+      Subscribe(PeerSubscriptionRequestedNotice(request, _)) =>
         ignore(
           drive_session_result(
             peer.operations.accept_subscription(request),
             peer.driver,
           ),
         )
-      PeerNamespacePublicationRequested(request, _, _) =>
+      Namespace(PeerNamespacePublicationRequestedNotice(request, _, _)) =>
         ignore(
           drive_session_result(
             peer.operations.accept_namespace_publication(request),
             peer.driver,
           ),
         )
-      SessionEnded(end) => fail("publisher session ended: \{end.to_repr()}")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("publisher session ended: \{end.to_repr()}")
       _ => ()
     }
   }
@@ -146,11 +149,11 @@ fn interop_publish_namespace_done(context : InteropContext) -> Unit raise {
   while !withdrawn && !ended && @env.now() < deadline {
     for notice in lifecycle_poll(publisher, 20) {
       match notice {
-        LocalNamespaceWithdrawn(id, _) if id.to_uint64() == request_id =>
-          withdrawn = true
-        LocalNamespacePublicationRejected(_, _, error) =>
+        Namespace(LocalNamespaceWithdrawnNotice(id, _)) if id.to_uint64() ==
+          request_id => withdrawn = true
+        Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
           fail("PUBLISH_NAMESPACE withdrawal failed: \{error.to_repr()}")
-        SessionEnded(_) => ended = true
+        Lifecycle(SessionEndedNotice(_)) => ended = true
         _ => ()
       }
     }
@@ -179,11 +182,12 @@ fn interop_subscribe_error(context : InteropContext) -> Unit raise {
   let mut rejected = false
   for notice in notices {
     match notice {
-      LocalSubscribeRejected(id, _) if id.to_uint64() == request_id =>
-        rejected = true
-      LocalSubscribeEstablished(id, _) if id.to_uint64() == request_id =>
-        fail("SUBSCRIBE unexpectedly succeeded")
-      SessionEnded(end) => fail("relay ended the session: \{end.to_repr()}")
+      Subscribe(LocalSubscribeRejectedNotice(id, _)) if id.to_uint64() ==
+        request_id => rejected = true
+      Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+        request_id => fail("SUBSCRIBE unexpectedly succeeded")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("relay ended the session: \{end.to_repr()}")
       _ => ()
     }
   }
@@ -191,11 +195,12 @@ fn interop_subscribe_error(context : InteropContext) -> Unit raise {
   while !rejected && @env.now() < deadline {
     for notice in lifecycle_poll(subscriber, 20) {
       match notice {
-        LocalSubscribeRejected(id, _) if id.to_uint64() == request_id =>
-          rejected = true
-        LocalSubscribeEstablished(id, _) if id.to_uint64() == request_id =>
-          fail("SUBSCRIBE unexpectedly succeeded")
-        SessionEnded(end) => fail("relay ended the session: \{end.to_repr()}")
+        Subscribe(LocalSubscribeRejectedNotice(id, _)) if id.to_uint64() ==
+          request_id => rejected = true
+        Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+          request_id => fail("SUBSCRIBE unexpectedly succeeded")
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("relay ended the session: \{end.to_repr()}")
         _ => ()
       }
     }
@@ -221,15 +226,18 @@ fn interop_rendezvous_timeout(context : InteropContext) -> Unit raise {
   let mut timed_out = false
   for notice in notices {
     match notice {
-      LocalSubscribeRejected(id, error) if id.to_uint64() == request_id =>
+      Subscribe(LocalSubscribeRejectedNotice(id, error)) if id.to_uint64() ==
+        request_id =>
         if error.code == 0x02UL {
           timed_out = true
         } else {
           fail("SUBSCRIBE error code was not TIMEOUT: \{error.to_repr()}")
         }
-      LocalSubscribeEstablished(id, _) if id.to_uint64() == request_id =>
+      Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+        request_id =>
         fail("SUBSCRIBE unexpectedly succeeded during the rendezvous window")
-      SessionEnded(end) => fail("relay ended the session: \{end.to_repr()}")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("relay ended the session: \{end.to_repr()}")
       _ => ()
     }
   }
@@ -237,15 +245,18 @@ fn interop_rendezvous_timeout(context : InteropContext) -> Unit raise {
   while !timed_out && @env.now() < deadline {
     for notice in lifecycle_poll(subscriber, 20) {
       match notice {
-        LocalSubscribeRejected(id, error) if id.to_uint64() == request_id =>
+        Subscribe(LocalSubscribeRejectedNotice(id, error)) if id.to_uint64() ==
+          request_id =>
           if error.code == 0x02UL {
             timed_out = true
           } else {
             fail("SUBSCRIBE error code was not TIMEOUT: \{error.to_repr()}")
           }
-        LocalSubscribeEstablished(id, _) if id.to_uint64() == request_id =>
+        Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+          request_id =>
           fail("SUBSCRIBE unexpectedly succeeded during the rendezvous window")
-        SessionEnded(end) => fail("relay ended the session: \{end.to_repr()}")
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("relay ended the session: \{end.to_repr()}")
         _ => ()
       }
     }
@@ -273,11 +284,12 @@ fn interop_subscribe_namespace_lifecycle(
   let mut established = false
   for notice in notices {
     match notice {
-      LocalNamespaceSubscriptionEstablished(id, _) if id.to_uint64() ==
+      Namespace(LocalNamespaceSubscriptionEstablishedNotice(id, _)) if id.to_uint64() ==
         subscription => established = true
-      LocalNamespaceSubscriptionRejected(_, _, error) =>
+      Namespace(LocalNamespaceSubscriptionRejectedNotice(_, _, error)) =>
         fail("SUBSCRIBE_NAMESPACE rejected: \{error.to_repr()}")
-      SessionEnded(end) => fail("relay ended the session: \{end.to_repr()}")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("relay ended the session: \{end.to_repr()}")
       _ => ()
     }
   }
@@ -285,11 +297,12 @@ fn interop_subscribe_namespace_lifecycle(
   while !established && @env.now() < deadline {
     for notice in lifecycle_poll(subscriber, 20) {
       match notice {
-        LocalNamespaceSubscriptionEstablished(id, _) if id.to_uint64() ==
+        Namespace(LocalNamespaceSubscriptionEstablishedNotice(id, _)) if id.to_uint64() ==
           subscription => established = true
-        LocalNamespaceSubscriptionRejected(_, _, error) =>
+        Namespace(LocalNamespaceSubscriptionRejectedNotice(_, _, error)) =>
           fail("SUBSCRIBE_NAMESPACE rejected: \{error.to_repr()}")
-        SessionEnded(end) => fail("relay ended the session: \{end.to_repr()}")
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("relay ended the session: \{end.to_repr()}")
         _ => ()
       }
     }
@@ -310,25 +323,25 @@ fn interop_subscribe_namespace_lifecycle(
   while !discovered && @env.now() < deadline {
     for notice in lifecycle_poll(subscriber, 20) {
       match notice {
-        LocalNamespaceDiscovered(id, discovered_namespace) if id.to_uint64() ==
+        Namespace(LocalNamespaceDiscoveredNotice(id, discovered_namespace)) if id.to_uint64() ==
           subscription =>
           if discovered_namespace == target {
             discovered = true
           } else {
             fail("discovered an unexpected namespace")
           }
-        LocalNamespaceNoLongerAvailable(id, _) if id.to_uint64() == subscription =>
-          fail("namespace was withdrawn before cancellation")
-        SessionEnded(end) =>
+        Namespace(LocalNamespaceNoLongerAvailableNotice(id, _)) if id.to_uint64() ==
+          subscription => fail("namespace was withdrawn before cancellation")
+        Lifecycle(SessionEndedNotice(end)) =>
           fail("relay ended the subscriber session: \{end.to_repr()}")
         _ => ()
       }
     }
     for notice in lifecycle_poll(publisher, 10) {
       match notice {
-        SessionEnded(end) =>
+        Lifecycle(SessionEndedNotice(end)) =>
           fail("relay ended the publisher session: \{end.to_repr()}")
-        LocalNamespacePublicationRejected(_, _, error) =>
+        Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
           fail("PUBLISH_NAMESPACE rejected: \{error.to_repr()}")
         _ => ()
       }
@@ -344,14 +357,15 @@ fn interop_subscribe_namespace_lifecycle(
   while !unavailable && @env.now() < deadline {
     for notice in lifecycle_poll(subscriber, 20) {
       match notice {
-        LocalNamespaceNoLongerAvailable(id, discovered_namespace) if id.to_uint64() ==
-          subscription =>
+        Namespace(
+          LocalNamespaceNoLongerAvailableNotice(id, discovered_namespace),
+        ) if id.to_uint64() == subscription =>
           if discovered_namespace == target {
             unavailable = true
           } else {
             fail("withdrew an unexpected namespace")
           }
-        SessionEnded(end) =>
+        Lifecycle(SessionEndedNotice(end)) =>
           fail("relay ended the subscriber session: \{end.to_repr()}")
         _ => ()
       }
@@ -359,7 +373,7 @@ fn interop_subscribe_namespace_lifecycle(
     for notice in lifecycle_poll(publisher, 10) {
       match notice {
         // The fixed relay closes the publisher session after withdrawal.
-        SessionEnded(_) => ()
+        Lifecycle(SessionEndedNotice(_)) => ()
         _ => ()
       }
     }
@@ -389,9 +403,9 @@ fn InteropNamespaceWatch::observe(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      LocalNamespaceSubscriptionEstablished(id, _) if id.to_uint64() ==
+      Namespace(LocalNamespaceSubscriptionEstablishedNotice(id, _)) if id.to_uint64() ==
         self.request_id => self.established = true
-      LocalNamespaceDiscovered(id, discovered_namespace) if id.to_uint64() ==
+      Namespace(LocalNamespaceDiscoveredNotice(id, discovered_namespace)) if id.to_uint64() ==
         self.request_id =>
         if discovered_namespace == self.shared {
           self.shared_seen = true
@@ -400,7 +414,7 @@ fn InteropNamespaceWatch::observe(
         } else {
           fail("discovered an unexpected namespace")
         }
-      LocalNamespaceNoLongerAvailable(id, discovered_namespace) if id.to_uint64() ==
+      Namespace(LocalNamespaceNoLongerAvailableNotice(id, discovered_namespace)) if id.to_uint64() ==
         self.request_id =>
         if discovered_namespace == self.shared {
           guard self.expect_shared_done else {
@@ -414,9 +428,9 @@ fn InteropNamespaceWatch::observe(
         } else {
           fail("withdrew an unexpected namespace")
         }
-      LocalNamespaceSubscriptionRejected(_, _, error) =>
+      Namespace(LocalNamespaceSubscriptionRejectedNotice(_, _, error)) =>
         fail("SUBSCRIBE_NAMESPACE rejected: \{error.to_repr()}")
-      SessionEnded(end) =>
+      Lifecycle(SessionEndedNotice(end)) =>
         fail("relay ended the namespace subscriber session: \{end.to_repr()}")
       _ => ()
     }
@@ -478,7 +492,7 @@ fn interop_publish_namespace_multi_publisher_retention(
     observer_state.observe(lifecycle_poll(observer, 20))
     for notice in lifecycle_poll(publisher, 10) {
       match notice {
-        SessionEnded(end) =>
+        Lifecycle(SessionEndedNotice(end)) =>
           fail("relay ended the publisher session: \{end.to_repr()}")
         _ => ()
       }
@@ -496,7 +510,7 @@ fn interop_publish_namespace_multi_publisher_retention(
     observer_state.observe(lifecycle_poll(observer, 20))
     for notice in lifecycle_poll(publisher_2, 10) {
       match notice {
-        SessionEnded(end) =>
+        Lifecycle(SessionEndedNotice(end)) =>
           fail("relay ended the second publisher session: \{end.to_repr()}")
         _ => ()
       }
@@ -596,11 +610,11 @@ fn interop_announce_subscribe(context : InteropContext) -> Unit raise {
   let mut subscribed = false
   for notice in notices {
     match notice {
-      LocalSubscribeEstablished(id, _) if id.to_uint64() == subscription =>
-        subscribed = true
-      LocalSubscribeRejected(_, error) =>
+      Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+        subscription => subscribed = true
+      Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
         fail("SUBSCRIBE rejected: \{error.to_repr()}")
-      SessionEnded(end) =>
+      Lifecycle(SessionEndedNotice(end)) =>
         fail("relay ended the subscriber session: \{end.to_repr()}")
       _ => ()
     }
@@ -609,11 +623,11 @@ fn interop_announce_subscribe(context : InteropContext) -> Unit raise {
     ignore(interop_service_publisher(publisher, 10))
     for notice in lifecycle_poll(subscriber, 20) {
       match notice {
-        LocalSubscribeEstablished(id, _) if id.to_uint64() == subscription =>
-          subscribed = true
-        LocalSubscribeRejected(_, error) =>
+        Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+          subscription => subscribed = true
+        Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
           fail("SUBSCRIBE rejected: \{error.to_repr()}")
-        SessionEnded(end) =>
+        Lifecycle(SessionEndedNotice(end)) =>
           fail("relay ended the subscriber session: \{end.to_repr()}")
         _ => ()
       }
@@ -640,11 +654,11 @@ fn interop_subscribe_before_announce(context : InteropContext) -> Unit raise {
   let mut rejected = false
   for notice in notices {
     match notice {
-      LocalSubscribeEstablished(id, _) if id.to_uint64() == subscription =>
-        subscribed = true
-      LocalSubscribeRejected(id, _) if id.to_uint64() == subscription =>
-        rejected = true
-      SessionEnded(end) =>
+      Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+        subscription => subscribed = true
+      Subscribe(LocalSubscribeRejectedNotice(id, _)) if id.to_uint64() ==
+        subscription => rejected = true
+      Lifecycle(SessionEndedNotice(end)) =>
         fail("relay ended the subscriber session: \{end.to_repr()}")
       _ => ()
     }
@@ -653,11 +667,11 @@ fn interop_subscribe_before_announce(context : InteropContext) -> Unit raise {
   while !subscribed && !rejected && @env.now() < early_deadline {
     for notice in lifecycle_poll(subscriber, 20) {
       match notice {
-        LocalSubscribeEstablished(id, _) if id.to_uint64() == subscription =>
-          subscribed = true
-        LocalSubscribeRejected(id, _) if id.to_uint64() == subscription =>
-          rejected = true
-        SessionEnded(end) =>
+        Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+          subscription => subscribed = true
+        Subscribe(LocalSubscribeRejectedNotice(id, _)) if id.to_uint64() ==
+          subscription => rejected = true
+        Lifecycle(SessionEndedNotice(end)) =>
           fail("relay ended the subscriber session: \{end.to_repr()}")
         _ => ()
       }
@@ -677,11 +691,11 @@ fn interop_subscribe_before_announce(context : InteropContext) -> Unit raise {
   let mut accepted = false
   for notice in notices {
     match notice {
-      LocalNamespacePublicationAccepted(id, _) if id.to_uint64() == publication =>
-        accepted = true
-      LocalNamespacePublicationRejected(_, _, error) =>
+      Namespace(LocalNamespacePublicationAcceptedNotice(id, _)) if id.to_uint64() ==
+        publication => accepted = true
+      Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
         fail("PUBLISH_NAMESPACE rejected: \{error.to_repr()}")
-      SessionEnded(end) =>
+      Lifecycle(SessionEndedNotice(end)) =>
         fail("relay ended the publisher session: \{end.to_repr()}")
       _ => ()
     }
@@ -689,20 +703,20 @@ fn interop_subscribe_before_announce(context : InteropContext) -> Unit raise {
   while (!accepted || (!subscribed && !rejected)) && @env.now() < deadline {
     for notice in interop_service_publisher(publisher, 10) {
       match notice {
-        LocalNamespacePublicationAccepted(id, _) if id.to_uint64() ==
+        Namespace(LocalNamespacePublicationAcceptedNotice(id, _)) if id.to_uint64() ==
           publication => accepted = true
-        LocalNamespacePublicationRejected(_, _, error) =>
+        Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
           fail("PUBLISH_NAMESPACE rejected: \{error.to_repr()}")
         _ => ()
       }
     }
     for notice in lifecycle_poll(subscriber, 20) {
       match notice {
-        LocalSubscribeEstablished(id, _) if id.to_uint64() == subscription =>
-          subscribed = true
-        LocalSubscribeRejected(id, _) if id.to_uint64() == subscription =>
-          rejected = true
-        SessionEnded(end) =>
+        Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+          subscription => subscribed = true
+        Subscribe(LocalSubscribeRejectedNotice(id, _)) if id.to_uint64() ==
+          subscription => rejected = true
+        Lifecycle(SessionEndedNotice(end)) =>
           fail("relay ended the subscriber session: \{end.to_repr()}")
         _ => ()
       }

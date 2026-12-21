@@ -74,10 +74,12 @@ fn Session::receive_peer_namespace_publication(
   }
   self.set_request_stream_owner(stream, PeerNamespacePublication(request_id))
   self.emit_notice(
-    PeerNamespacePublicationRequested(
-      InboundRequest::new(request_id, stream),
-      message.track_namespace,
-      message.parameters,
+    Namespace(
+      PeerNamespacePublicationRequestedNotice(
+        InboundRequest::new(request_id, stream),
+        message.track_namespace,
+        message.parameters,
+      ),
     ),
   )
   Ok([])
@@ -315,7 +317,7 @@ pub fn Session::accept_namespace_publication(
     Err(error) => return Err(Encoding(error))
   }
   stored.state = Accepted
-  self.emit_notice(PeerNamespacePublicationAccepted(request))
+  self.emit_notice(Namespace(PeerNamespacePublicationAcceptedNotice(request)))
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
@@ -350,7 +352,9 @@ pub fn Session::reject_namespace_publication(
   stored.state = Terminal
   stored.ignore_late_bytes = true
   self.note_request_local_fin(stream)
-  self.emit_notice(PeerNamespacePublicationRejected(request, error))
+  self.emit_notice(
+    Namespace(PeerNamespacePublicationRejectedNotice(request, error)),
+  )
   Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
@@ -398,7 +402,9 @@ pub fn Session::accept_namespace_update(
     stored.parameters,
     update_parameters,
   )
-  self.emit_notice(PeerNamespaceUpdateAccepted(update, response))
+  self.emit_notice(
+    Namespace(PeerNamespaceUpdateAcceptedNotice(update, response)),
+  )
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
@@ -442,9 +448,11 @@ pub fn Session::reject_namespace_update(
   self.note_request_local_fin(stream)
   for rejected_id in rejected_updates {
     self.emit_notice(
-      PeerNamespaceUpdateRejected(
-        InboundRequestUpdate::new(request_id, rejected_id, stream),
-        error,
+      Namespace(
+        PeerNamespaceUpdateRejectedNotice(
+          InboundRequestUpdate::new(request_id, rejected_id, stream),
+          error,
+        ),
       ),
     )
   }
@@ -498,7 +506,9 @@ fn Session::receive_namespace_response(
           (Pending, RequestOk(_)) => {
             request.state = Accepted
             self.emit_notice(
-              LocalNamespacePublicationAccepted(request_id, stream),
+              Namespace(
+                LocalNamespacePublicationAcceptedNotice(request_id, stream),
+              ),
             )
             match self.broadcast_namespace_available(request.track_namespace) {
               Ok(extra) => extra
@@ -510,7 +520,11 @@ fn Session::receive_namespace_response(
             request.pending_updates = []
             let fin_actions = self.request_local_fin_actions(stream)
             self.emit_notice(
-              LocalNamespacePublicationRejected(request_id, stream, error),
+              Namespace(
+                LocalNamespacePublicationRejectedNotice(
+                  request_id, stream, error,
+                ),
+              ),
             )
             fin_actions
           }
@@ -523,7 +537,11 @@ fn Session::receive_namespace_response(
             )
             request.pending_local_update_parameters = []
             self.emit_notice(
-              LocalNamespaceUpdateAccepted(request_id, update_id, response),
+              Namespace(
+                LocalNamespaceUpdateAcceptedNotice(
+                  request_id, update_id, response,
+                ),
+              ),
             )
             []
           }
@@ -534,7 +552,9 @@ fn Session::receive_namespace_response(
             request.ignore_late_bytes = true
             let actions = self.end_request_stream(stream, Cancel(1UL))
             self.emit_notice(
-              LocalNamespaceUpdateRejected(request_id, update_id, error),
+              Namespace(
+                LocalNamespaceUpdateRejectedNotice(request_id, update_id, error),
+              ),
             )
             actions
           }
@@ -617,9 +637,11 @@ fn Session::receive_peer_namespace_update(
     )
     self.refresh_request_stream_route(stream)
     self.emit_notice(
-      PeerNamespaceUpdateRejected(
-        InboundRequestUpdate::new(request_id, update_id, stream),
-        error,
+      Namespace(
+        PeerNamespaceUpdateRejectedNotice(
+          InboundRequestUpdate::new(request_id, update_id, stream),
+          error,
+        ),
       ),
     )
     let actions = self.end_namespace_request(
@@ -631,9 +653,11 @@ fn Session::receive_peer_namespace_update(
   }
   request.pending_updates.push((update_id, update.parameters))
   self.emit_notice(
-    PeerNamespaceUpdateRequested(
-      InboundRequestUpdate::new(request_id, update_id, stream),
-      update.parameters,
+    Namespace(
+      PeerNamespaceUpdateRequestedNotice(
+        InboundRequestUpdate::new(request_id, update_id, stream),
+        update.parameters,
+      ),
     ),
   )
   Ok([])
@@ -705,16 +729,22 @@ fn Session::end_namespace_request(
       let publisher_withdrew = request.locally_initiated == local_cancel
       if request.locally_initiated {
         if publisher_withdrew {
-          self.emit_notice(LocalNamespaceWithdrawn(request_id, stream))
+          self.emit_notice(
+            Namespace(LocalNamespaceWithdrawnNotice(request_id, stream)),
+          )
         } else {
-          self.emit_notice(LocalNamespaceAcceptanceRevoked(request_id, stream))
+          self.emit_notice(
+            Namespace(LocalNamespaceAcceptanceRevokedNotice(request_id, stream)),
+          )
         }
       } else {
         let token = InboundRequest::new(request_id, stream)
         if publisher_withdrew {
-          self.emit_notice(PeerNamespaceWithdrawn(token))
+          self.emit_notice(Namespace(PeerNamespaceWithdrawnNotice(token)))
         } else {
-          self.emit_notice(PeerNamespaceAcceptanceRevoked(token))
+          self.emit_notice(
+            Namespace(PeerNamespaceAcceptanceRevokedNotice(token)),
+          )
         }
       }
     }

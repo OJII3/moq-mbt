@@ -18,7 +18,9 @@ test "driver operations route actions and notices while returning results" {
   assert_eq(driver.take_notices(), [])
   assert_eq(ops.close(1UL, b"bye"), Ok(()))
   assert_eq(transport.closes, [(1UL, b"bye")])
-  assert_eq(driver.take_notices(), [SessionEnded(Local(1UL, b"bye"))])
+  assert_eq(driver.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(1UL, b"bye"))),
+  ])
 }
 
 ///|
@@ -38,7 +40,7 @@ test "driver operations map session errors while preserving notices" {
   assert_eq(ops.start(), Err(Session(UnexpectedMessage)))
   assert_false(driver.failed())
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
   ])
 }
 
@@ -88,7 +90,9 @@ test "driver operations map pending queue overflow to driver failure" {
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(PendingOverflow))
   assert_eq(transport.closes, [(1UL, b"driver pending queue overflow")])
-  assert_eq(driver.take_notices(), [DatagramQueued(DatagramToken(0UL))])
+  assert_eq(driver.take_notices(), [
+    Datagram(DatagramQueuedNotice(DatagramToken(0UL))),
+  ])
 }
 
 ///|

@@ -453,7 +453,9 @@ fn Session::process_incoming_object_stream(
       Some(request) =>
         if request.can_receive_object_data() {
           self.emit_notice(
-            ObjectReceived(request_id, request.track, header, frames),
+            Object(
+              ObjectReceivedNotice(request_id, request.track, header, frames),
+            ),
           )
         }
       None => ()
@@ -493,7 +495,9 @@ fn Session::receive_object_datagram(
   if !request.can_receive_object_data() {
     return Ok([])
   }
-  self.emit_notice(ObjectDatagramReceived(request_id, request.track, datagram))
+  self.emit_notice(
+    Datagram(ObjectDatagramReceivedNotice(request_id, request.track, datagram)),
+  )
   Ok([])
 }
 
@@ -699,7 +703,7 @@ pub fn Session::send_object_datagram(
   )
   let token = DatagramToken(self.object_streams.next_datagram_token)
   self.object_streams.next_datagram_token = token.to_uint64() + 1UL
-  self.emit_notice(DatagramQueued(token))
+  self.emit_notice(Datagram(DatagramQueuedNotice(token)))
   Ok(
     (
       token,
@@ -809,7 +813,7 @@ pub fn Session::send_object_datagram_for_track(
     actions.push(
       self.object_datagram_action(token, subscription_stream, bytes, now_ms),
     )
-    queued_notices.push(DatagramQueued(token))
+    queued_notices.push(Datagram(DatagramQueuedNotice(token)))
   }
   self.note_published_location(
     publisher_request_id,
@@ -971,7 +975,7 @@ pub fn Session::publish_done(
     inbound.state = Terminal
   }
   self.note_request_local_fin(subscription_stream)
-  self.emit_notice(PublishDone(request_id, message))
+  self.emit_notice(Publish(PublishDoneNotice(request_id, message)))
   let fill_actions = self.remove_fill_fetches(subscription.request_id, 0UL)
   Ok(self.finish_actions(fill_actions + [SendFin(subscription_stream, bytes)]))
 }

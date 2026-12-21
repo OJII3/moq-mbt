@@ -44,7 +44,7 @@ fn namespace_service_publisher(
   let processed : Array[@session.SessionNotice] = []
   for notice in notices {
     match notice {
-      PeerSubscriptionRequested(request, _) => {
+      Subscribe(PeerSubscriptionRequestedNotice(request, _)) => {
         let (_, more, _) = drive_session_result(
           peer.operations.accept_subscription(request),
           peer.driver,
@@ -53,7 +53,7 @@ fn namespace_service_publisher(
           processed.push(item)
         }
       }
-      PeerSubscriptionUpdateRequested(update, _, _) => {
+      Subscribe(PeerSubscriptionUpdateRequestedNotice(update, _, _)) => {
         let response = @protocol.RequestOkMessage::{
           parameters: [],
           properties: [],
@@ -88,11 +88,11 @@ fn namespace_check_independent_publish(
   let mut accepted = false
   for notice in notices {
     match notice {
-      LocalPublishAccepted(id, _, _) if id.to_uint64() == independent_publish =>
-        accepted = true
-      LocalPublishRejected(_, error) =>
+      Publish(LocalPublishAcceptedNotice(id, _, _)) if id.to_uint64() ==
+        independent_publish => accepted = true
+      Publish(LocalPublishRejectedNotice(_, error)) =>
         fail("PUBLISH rejected (code \{error.code})")
-      SessionEnded(end) =>
+      Lifecycle(SessionEndedNotice(end)) =>
         fail("Namespace probe publisher session ended: \{end.to_repr()}")
       _ => ()
     }
@@ -108,15 +108,15 @@ fn NamespaceProbeState::observe(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      LocalPublishAccepted(id, _, _) if publisher &&
+      Publish(LocalPublishAcceptedNotice(id, _, _)) if publisher &&
         id.to_uint64() == self.independent_publish =>
         self.independent_published = true
-      LocalSubscribeEstablished(id, track_alias) if !publisher &&
+      Subscribe(LocalSubscribeEstablishedNotice(id, track_alias)) if !publisher &&
         Some(id.to_uint64()) == self.independent_subscribe => {
         self.independent_alias = Some(track_alias.to_uint64())
         self.independent_subscribed = true
       }
-      ObjectReceived(id, _, header, frames) if !publisher &&
+      Object(ObjectReceivedNotice(id, _, header, frames)) if !publisher &&
         Some(id.to_uint64()) == self.independent_subscribe => {
         guard Some(header.track_alias) == self.independent_alias &&
           header.group_id == 0UL &&
@@ -137,14 +137,14 @@ fn NamespaceProbeState::observe(
           "Received independent track group 0 after Namespace cancellation",
         )
       }
-      GroupFinished(id, group) if !publisher &&
+      Object(GroupFinishedNotice(id, group)) if !publisher &&
         Some(id.to_uint64()) == self.independent_subscribe => {
         guard group == 0UL && self.independent_object_received else {
           fail("independent track Group finished before its Object")
         }
         self.independent_group_finished = true
       }
-      LocalNamespaceSubscriptionEstablished(id, stream) if !publisher &&
+      Namespace(LocalNamespaceSubscriptionEstablishedNotice(id, stream)) if !publisher &&
         id.to_uint64() == self.subscription => {
         guard stream.to_int64() == self.subscription_stream && !self.established else {
           fail("unexpected Namespace subscription establishment")
@@ -152,7 +152,7 @@ fn NamespaceProbeState::observe(
         self.established = true
         println("SUBSCRIBE_NAMESPACE established")
       }
-      LocalNamespacePublicationAccepted(id, stream) if publisher &&
+      Namespace(LocalNamespacePublicationAcceptedNotice(id, stream)) if publisher &&
         Some(id.to_uint64()) == self.publication => {
         guard Some(stream.to_int64()) == self.publication_stream &&
           !self.accepted else {
@@ -161,7 +161,7 @@ fn NamespaceProbeState::observe(
         self.accepted = true
         println("PUBLISH_NAMESPACE accepted")
       }
-      LocalNamespaceDiscovered(id, track_namespace) if !publisher &&
+      Namespace(LocalNamespaceDiscoveredNotice(id, track_namespace)) if !publisher &&
         id.to_uint64() == self.subscription => {
         guard self.established &&
           track_namespace == self.track_namespace &&
@@ -171,7 +171,7 @@ fn NamespaceProbeState::observe(
         self.discovered = true
         println("NAMESPACE discovered with matching prefix and suffix")
       }
-      LocalNamespaceWithdrawn(id, stream) if publisher &&
+      Namespace(LocalNamespaceWithdrawnNotice(id, stream)) if publisher &&
         Some(id.to_uint64()) == self.publication => {
         guard self.cancelling_publication &&
           Some(stream.to_int64()) == self.publication_stream else {
@@ -180,7 +180,7 @@ fn NamespaceProbeState::observe(
         self.withdrawn = true
         println("Namespace publication cancelled")
       }
-      LocalNamespaceNoLongerAvailable(id, track_namespace) if !publisher &&
+      Namespace(LocalNamespaceNoLongerAvailableNotice(id, track_namespace)) if !publisher &&
         id.to_uint64() == self.subscription => {
         // Cancellation also clears discoveries locally. Require this notice
         // while discovery is still active, before cancelling the subscription.
@@ -194,7 +194,7 @@ fn NamespaceProbeState::observe(
         self.unavailable = true
         println("NAMESPACE_DONE received for withdrawn namespace")
       }
-      LocalNamespaceSubscriptionEnded(id, stream) if !publisher &&
+      Namespace(LocalNamespaceSubscriptionEndedNotice(id, stream)) if !publisher &&
         id.to_uint64() == self.subscription => {
         guard self.cancelling_subscription && stream == self.subscription_stream else {
           fail("Namespace subscription ended before cancellation")
@@ -202,19 +202,19 @@ fn NamespaceProbeState::observe(
         self.ended = true
         println("Namespace subscription cancelled")
       }
-      LocalNamespacePublicationRejected(_, _, error) =>
+      Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
         fail("PUBLISH_NAMESPACE rejected (code \{error.code})")
-      PeerNamespacePublicationRejected(_, error) =>
+      Namespace(PeerNamespacePublicationRejectedNotice(_, error)) =>
         fail("PUBLISH_NAMESPACE rejected (code \{error.code})")
-      LocalNamespaceSubscriptionRejected(_, _, error) =>
+      Namespace(LocalNamespaceSubscriptionRejectedNotice(_, _, error)) =>
         fail("SUBSCRIBE_NAMESPACE rejected (code \{error.code})")
-      PeerNamespaceSubscriptionRejected(_, error) =>
+      Namespace(PeerNamespaceSubscriptionRejectedNotice(_, error)) =>
         fail("SUBSCRIBE_NAMESPACE rejected (code \{error.code})")
-      LocalNamespaceAcceptanceRevoked(_, _) =>
+      Namespace(LocalNamespaceAcceptanceRevokedNotice(_, _)) =>
         fail("Namespace publication acceptance revoked")
-      PeerNamespaceAcceptanceRevoked(_) =>
+      Namespace(PeerNamespaceAcceptanceRevokedNotice(_)) =>
         fail("Namespace publication acceptance revoked")
-      SessionEnded(end) =>
+      Lifecycle(SessionEndedNotice(end)) =>
         if publisher && self.cancelling_publication && self.withdrawn {
           self.publisher_session_ended = true
           println(

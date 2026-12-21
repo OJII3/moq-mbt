@@ -64,7 +64,7 @@ fn tracks_send_update(
     Ok([]),
   )
   match session.take_notices() {
-    [PeerSubscribeTracksUpdateRequested(token, actual)] => {
+    [SubscribeTracks(PeerSubscribeTracksUpdateRequestedNotice(token, actual))] => {
       assert_eq(actual, prefix)
       token
     }
@@ -102,7 +102,9 @@ test "local SUBSCRIBE_TRACKS update switches to REQUEST_UPDATE context and prefi
     ),
     Ok([]),
   )
-  assert_eq(client.take_notices(), [LocalSubscribeTracksEstablished(request_id)])
+  assert_eq(client.take_notices(), [
+    SubscribeTracks(LocalSubscribeTracksEstablishedNotice(request_id)),
+  ])
 
   let (update_id, update_actions) = client
     .update_subscribe_tracks(request_id, new_prefix)
@@ -150,11 +152,15 @@ test "local SUBSCRIBE_TRACKS update switches to REQUEST_UPDATE context and prefi
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalSubscribeTracksUpdateAccepted(request_id, update_id, update_ok),
-    LocalPublishSkippedReceived(request_id, {
-      namespace_fields: [b"new", b"extra"],
-      name: b"cam",
-    }),
+    SubscribeTracks(
+      LocalSubscribeTracksUpdateAcceptedNotice(request_id, update_id, update_ok),
+    ),
+    Publish(
+      LocalPublishSkippedReceivedNotice(request_id, {
+        namespace_fields: [b"new", b"extra"],
+        name: b"cam",
+      }),
+    ),
   ])
 
   assert_eq(
@@ -204,7 +210,9 @@ test "local SUBSCRIBE_TRACKS update rejection, cancel, and reset end the request
     Ok([SendFin(StreamId(30), b"")]),
   )
   assert_eq(rejected.take_notices(), [
-    LocalSubscribeTracksUpdateRejected(request_id, update_id, error),
+    SubscribeTracks(
+      LocalSubscribeTracksUpdateRejectedNotice(request_id, update_id, error),
+    ),
   ])
   assert_eq(rejected.receive(InboundStreamFinished(StreamId(30))), Ok([]))
 
@@ -292,10 +300,12 @@ test "publisher accepts and rejects inbound SUBSCRIBE_TRACKS updates and rejects
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksRequested(
-      @session.InboundRequest::new(1UL, 40),
-      prefix,
-      [],
+    SubscribeTracks(
+      PeerSubscribeTracksRequestedNotice(
+        @session.InboundRequest::new(1UL, 40),
+        prefix,
+        [],
+      ),
     ),
   ])
   let response = @protocol.RequestOkMessage::{
@@ -315,7 +325,9 @@ test "publisher accepts and rejects inbound SUBSCRIBE_TRACKS updates and rejects
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksAccepted(@session.InboundRequest::new(1UL, 40)),
+    SubscribeTracks(
+      PeerSubscribeTracksAcceptedNotice(@session.InboundRequest::new(1UL, 40)),
+    ),
   ])
 
   let updated_prefix = tracks_prefix([b"root", b"child"])
@@ -334,7 +346,7 @@ test "publisher accepts and rejects inbound SUBSCRIBE_TRACKS updates and rejects
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksUpdateAccepted(update, update_ok),
+    SubscribeTracks(PeerSubscribeTracksUpdateAcceptedNotice(update, update_ok)),
   ])
   assert_eq(
     publisher.publish_skipped(RequestId(1UL), {
@@ -361,8 +373,8 @@ test "publisher accepts and rejects inbound SUBSCRIBE_TRACKS updates and rejects
     Ok([SendFin(StreamId(40), @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksUpdateRejected(first, error),
-    PeerSubscribeTracksUpdateRejected(second, error),
+    SubscribeTracks(PeerSubscribeTracksUpdateRejectedNotice(first, error)),
+    SubscribeTracks(PeerSubscribeTracksUpdateRejectedNotice(second, error)),
   ])
   assert_eq(
     publisher.publish_skipped(RequestId(1UL), {
@@ -389,8 +401,8 @@ test "accepting an inbound SUBSCRIBE_TRACKS update rejects prefix overlap and al
     Ok([SendFin(StreamId(42), @protocol.encode_request_error(overlap).unwrap())]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksUpdateRejected(first, overlap),
-    PeerSubscribeTracksUpdateRejected(second, overlap),
+    SubscribeTracks(PeerSubscribeTracksUpdateRejectedNotice(first, overlap)),
+    SubscribeTracks(PeerSubscribeTracksUpdateRejectedNotice(second, overlap)),
   ])
   assert_eq(
     publisher.accept_subscribe_tracks_update(second, tracks_ok()),
@@ -436,7 +448,9 @@ test "inbound SUBSCRIBE_TRACKS answers pending update after peer FIN and rejects
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksUpdateAccepted(update, tracks_ok()),
+    SubscribeTracks(
+      PeerSubscribeTracksUpdateAcceptedNotice(update, tracks_ok()),
+    ),
   ])
   assert_eq(
     publisher.cancel_request(RequestId(1UL)),
@@ -464,9 +478,11 @@ test "inbound SUBSCRIBE_TRACKS answers pending update after peer FIN and rejects
     Ok([SendFin(StreamId(42), @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(goaway.take_notices(), [
-    PeerSubscribeTracksUpdateRejected(
-      @session.InboundRequestUpdate::new(1UL, 3UL, 42),
-      error,
+    SubscribeTracks(
+      PeerSubscribeTracksUpdateRejectedNotice(
+        @session.InboundRequestUpdate::new(1UL, 3UL, 42),
+        error,
+      ),
     ),
   ])
 }
@@ -494,10 +510,12 @@ test "GOAWAY rejects a new inbound SUBSCRIBE_TRACKS update with earlier pending 
     Ok([SendFin(StreamId(40), @protocol.encode_request_error(error).unwrap())]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscribeTracksUpdateRejected(first, error),
-    PeerSubscribeTracksUpdateRejected(
-      @session.InboundRequestUpdate::new(1UL, 5UL, 40),
-      error,
+    SubscribeTracks(PeerSubscribeTracksUpdateRejectedNotice(first, error)),
+    SubscribeTracks(
+      PeerSubscribeTracksUpdateRejectedNotice(
+        @session.InboundRequestUpdate::new(1UL, 5UL, 40),
+        error,
+      ),
     ),
   ])
   assert_eq(publisher.receive(InboundStreamFinished(StreamId(40))), Ok([]))
