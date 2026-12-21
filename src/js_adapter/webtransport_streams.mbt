@@ -49,6 +49,8 @@ pub(all) enum WebTransportStreamEvent {
   SendStopped(Int64, WebTransportFailure)
   /// The adapter stopped this stream because a local limit was exceeded.
   StreamOverflow(Int64, WebTransportStreamOverflowReason)
+  /// The adapter stopped accepting incoming streams because the accept loop failed.
+  StreamAcceptFailed(WebTransportFailure)
   ConnectionClosed(WebTransportClose)
 }
 
@@ -107,6 +109,30 @@ let max_pending_stream_sends : Int32 = 256
 let max_pending_stream_send_bytes : Int32 = 1024 * 1024
 
 ///|
+fn release_reader_lock(reader : @streams.ReadableStreamDefaultReader) -> Unit {
+  ignore(
+    @js.throwable(fn() -> Result[Unit, @js.Any] {
+      reader.release_lock()
+      Ok(())
+    }) catch {
+      ThrowError(_) => Err(@js.undefined())
+    },
+  )
+}
+
+///|
+fn release_writer_lock(writer : @streams.WritableStreamDefaultWriter) -> Unit {
+  ignore(
+    @js.throwable(fn() -> Result[Unit, @js.Any] {
+      writer.release_lock()
+      Ok(())
+    }) catch {
+      ThrowError(_) => Err(@js.undefined())
+    },
+  )
+}
+
+///|
 fn WebTransportStreamManager::connection_closed(
   self : WebTransportStreamManager,
   outcome : WebTransportClose,
@@ -128,6 +154,7 @@ fn stream_event_stream(event : WebTransportStreamEvent) -> Int64 {
     | StreamReset(stream, _)
     | SendStopped(stream, _)
     | StreamOverflow(stream, _) => stream
+    StreamAcceptFailed(_) => 0L
     ConnectionClosed(_) => 0L
   }
 }
@@ -255,6 +282,7 @@ fn WebTransportStreamManager::enqueue_stream_event(
     None => ()
   }
   match event {
+    StreamAcceptFailed(_) => self.events.push_back(event)
     Data(stream, bytes) if bytes.length() >
       max_stream_event_bytes - self.pending_event_bytes.val =>
       self.drop_stream_for_overflow(stream, EventQueueBytes)
@@ -287,7 +315,7 @@ fn WebTransportStreamManager::stop_stream(
               reader.cancel() catch {
                 _ => ()
               }
-            }),
+            }).catch_(fn(_) { @js.Promise::resolve(()) }),
           )
         None => ()
       }
@@ -299,8 +327,8 @@ fn WebTransportStreamManager::stop_stream(
               writer.abort() catch {
                 _ => ()
               }
-              writer.release_lock()
-            }),
+              release_writer_lock(writer)
+            }).catch_(fn(_) { @js.Promise::resolve(()) }),
           )
         None => ()
       }
@@ -356,7 +384,7 @@ fn WebTransportStreamManager::shutdown_streams(
             reader.cancel() catch {
               _ => ()
             }
-          }),
+          }).catch_(fn(_) { @js.Promise::resolve(()) }),
         )
       None => ()
     }
@@ -368,8 +396,8 @@ fn WebTransportStreamManager::shutdown_streams(
             writer.abort() catch {
               _ => ()
             }
-            writer.release_lock()
-          }),
+            release_writer_lock(writer)
+          }).catch_(fn(_) { @js.Promise::resolve(()) }),
         )
       None => ()
     }
@@ -462,14 +490,21 @@ fn WebTransportStreamManager::register_stream(
         .closed()
         .catch_(fn(error) {
           if !state.write_aborted.val {
-            self.enqueue_stream_event(
-              SendStopped(id, webtransport_failure(@js.any(error))),
+            ignore(
+              @js.throwable(fn() {
+                self.enqueue_stream_event(
+                  SendStopped(id, webtransport_failure(@js.any(error))),
+                )
+              }) catch {
+                ThrowError(_) => ()
+              },
             )
-            writer.release_lock()
+            release_writer_lock(writer)
             self.release_writer(id)
           }
           @js.Promise::resolve(())
-        }),
+        })
+        .catch_(fn(_) { @js.Promise::resolve(()) }),
       )
     None => ()
   }
@@ -493,7 +528,7 @@ fn WebTransportStreamManager::start_reading(
           let result = reader.read()
           if result["done"].cast() {
             ended = true
-            reader.release_lock()
+            release_reader_lock(reader)
             match self.streams.get(stream) {
               Some(state) if !state.read_cancelled.val =>
                 self.enqueue_stream_event(StreamFinished(stream))
@@ -512,7 +547,7 @@ fn WebTransportStreamManager::start_reading(
         } catch {
           error => {
             ended = true
-            reader.release_lock()
+            release_reader_lock(reader)
             match self.streams.get(stream) {
               Some(state) if !state.read_cancelled.val =>
                 self.enqueue_stream_event(
@@ -524,7 +559,7 @@ fn WebTransportStreamManager::start_reading(
           }
         }
       }
-    }),
+    }).catch_(fn(_) { @js.Promise::resolve(()) }),
   )
 }
 
@@ -564,6 +599,13 @@ fn WebTransportStreamManager::start_accepting(
   direction : WebTransportStreamDirection,
 ) -> Unit {
   let reader = incoming.get_reader()
+  let failed = Ref(false)
+  let report_failure = fn(error : @js.Any) -> Unit {
+    if !failed.val {
+      failed.val = true
+      self.enqueue_stream_event(StreamAcceptFailed(webtransport_failure(error)))
+    }
+  }
   ignore(
     @js.from_async(async fn() {
       let mut ended = false
@@ -572,18 +614,23 @@ fn WebTransportStreamManager::start_accepting(
           let result = reader.read()
           if result["done"].cast() {
             ended = true
-            reader.release_lock()
+            release_reader_lock(reader)
           } else {
             let stream : @js.Any = result["value"]
             ignore(self.register_stream(stream, direction, false))
           }
         } catch {
-          _ => {
+          error => {
             ended = true
-            reader.release_lock()
+            release_reader_lock(reader)
+            report_failure(@js.any(error))
           }
         }
       }
+    }).catch_(fn(error) {
+      release_reader_lock(reader)
+      report_failure(@js.any(error))
+      @js.Promise::resolve(())
     }),
   )
 }
@@ -629,44 +676,101 @@ fn WebTransportStreamManager::open_stream(
     )
   }
   self.pending_stream_opens.val += 1
-  let result = ffi_webtransport_settle(self.raw._call(method_name, []))
-  result.then(fn(settled) {
-    self.pending_stream_opens.val -= 1
-    if !settled["ok"].cast() {
-      @js.Promise::resolve(Err(webtransport_failure(settled["error"])))
-    } else if self.locally_closed.val || self.connection_ended.val {
-      let stream : @js.Any = settled["value"]
-      ffi_webtransport_discard_stream(
-        stream,
-        direction is Bidirectional,
-        true,
-        direction is Unidirectional,
-      )
-      @js.Promise::resolve(
-        Err({
-          name: "AbortError",
-          message: "connection closed while opening stream",
-          source: Some("session"),
-          stream_error_code: None,
-        }),
-      )
-    } else {
-      let stream : @js.Any = settled["value"]
-      let id = self.register_stream(stream, direction, true)
-      if id == 0L {
-        @js.Promise::resolve(
-          Err({
-            name: "QuotaExceededError",
-            message: "active stream limit reached",
-            source: Some("stream"),
-            stream_error_code: None,
-          }),
-        )
-      } else {
-        @js.Promise::resolve(Ok(id))
-      }
+  let pending_released = Ref(false)
+  let release_pending = fn() -> Unit {
+    if !pending_released.val {
+      pending_released.val = true
+      self.pending_stream_opens.val -= 1
     }
-  })
+  }
+  let discard_stream = fn(stream : @js.Any) -> Unit {
+    if @js.is_nullish(stream) {
+      return
+    }
+    ignore(
+      @js.throwable(fn() -> Result[Unit, @js.Any] {
+        ffi_webtransport_discard_stream(
+          stream,
+          direction is Bidirectional,
+          true,
+          direction is Unidirectional,
+        )
+        Ok(())
+      }) catch {
+        ThrowError(_) => Err(@js.undefined())
+      },
+    )
+  }
+  let result = @js.throwable(fn() -> Result[@js.Promise[@js.Any], @js.Any] {
+    let settled = ffi_webtransport_settle(self.raw._call(method_name, []))
+    Ok(settled)
+  }) catch {
+    ThrowError(error) => Err(error)
+  }
+  match result {
+    Err(error) => {
+      release_pending()
+      @js.Promise::resolve(Err(webtransport_failure(error)))
+    }
+    Ok(settled_promise) =>
+      settled_promise
+      .then(fn(settled) {
+        release_pending()
+        let ok = @js.throwable(fn() -> Bool { settled["ok"].cast() }) catch {
+          ThrowError(_) => false
+        }
+        if !ok {
+          let error = @js.throwable(fn() -> @js.Any { settled["error"] }) catch {
+            ThrowError(_) => @js.undefined()
+          }
+          @js.Promise::resolve(Err(webtransport_failure(error)))
+        } else {
+          let stream = @js.throwable(fn() -> @js.Any { settled["value"] }) catch {
+            ThrowError(_) => @js.undefined()
+          }
+          if self.locally_closed.val || self.connection_ended.val {
+            discard_stream(stream)
+            @js.Promise::resolve(
+              Err({
+                name: "AbortError",
+                message: "connection closed while opening stream",
+                source: Some("session"),
+                stream_error_code: None,
+              }),
+            )
+          } else {
+            let register_result = @js.throwable(fn() -> Result[Int64, @js.Any] {
+              Ok(self.register_stream(stream, direction, true))
+            }) catch {
+              ThrowError(error) => Err(error)
+            }
+            match register_result {
+              Err(error) => {
+                discard_stream(stream)
+                @js.Promise::resolve(Err(webtransport_failure(error)))
+              }
+              Ok(id) =>
+                if id == 0L {
+                  @js.Promise::resolve(
+                    Err({
+                      name: "QuotaExceededError",
+                      message: "active stream limit reached",
+                      source: Some("stream"),
+                      stream_error_code: None,
+                    }),
+                  )
+                } else {
+                  @js.Promise::resolve(Ok(id))
+                }
+            }
+          }
+        }
+      })
+      .catch_(fn(error) {
+        release_pending()
+        @js.Promise::resolve(Err(webtransport_failure(@js.any(error))))
+      })
+  }
 }
 
 ///|
@@ -740,7 +844,7 @@ fn WebTransportStreamManager::write_stream(
     error : @js.Any,
   ) -> @js.Promise[Result[Unit, WebTransportFailure]] {
     state.write_aborted.val = true
-    writer.release_lock()
+    release_writer_lock(writer)
     self.release_writer(stream)
     complete(Err(webtransport_failure(error)))
   }
@@ -781,7 +885,7 @@ fn WebTransportStreamManager::write_stream(
               close
               .then(fn(_) {
                 self.enqueue_stream_event(StreamDataCommitted(stream))
-                writer.release_lock()
+                release_writer_lock(writer)
                 self.release_writer(stream)
                 complete(Ok(()))
               })
@@ -864,12 +968,12 @@ fn WebTransportStreamManager::abort_stream_write(
               state.write_aborted.val = true
               state.write_closed.val = true
               ffi_webtransport_writer_abort(writer.as_any(), error_code).wait()
-              writer.release_lock()
+              release_writer_lock(writer)
               self.release_writer(stream)
               Ok(())
             } catch {
               error => {
-                writer.release_lock()
+                release_writer_lock(writer)
                 self.release_writer(stream)
                 Err(webtransport_failure(@js.any(error)))
               }

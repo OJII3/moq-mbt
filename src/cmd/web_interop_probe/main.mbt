@@ -69,13 +69,18 @@ extern "js" fn ffi_set_status(value : String) -> Unit =
   #|(value) => globalThis.__moqE2EResult = { status: value }
 
 ///|
+extern "js" fn ffi_status_failed() -> Bool =
+  #|() => String(globalThis.__moqE2EResult?.status ?? "").startsWith("failed:")
+
+///|
 fn main {
   if ffi_mode() == "leak-runner" {
     register_leak_runner()
     return
   }
-  ignore(
-    @js.from_async(async fn() {
+  let client_ref : Ref[@js_adapter.BrowserClient?] = Ref(None)
+  let promise = @js.from_async(async fn() {
+    try {
       ffi_set_status("connecting")
       let setup = @protocol.Setup::{ options: [], }
       let client_result = if ffi_has_certificate_hash() {
@@ -85,30 +90,39 @@ fn main {
       } else {
         @js_adapter.BrowserClient::connect(ffi_moq_uri(), setup)
       }
-      let client = match client_result {
-        Ok(client) => client
-        Err(message) => {
-          ffi_set_status("failed: \{message}")
-          return
+      match client_result {
+        Ok(client) => {
+          client_ref.val = Some(client)
+          match client.start() {
+            Ok(_) => {
+              let track = @protocol.TrackName::{
+                namespace_fields: [@utf8.encode(ffi_namespace())],
+                name: @utf8.encode(ffi_track()),
+              }
+              ffi_set_status("waiting-handshake")
+              if ffi_mode() == "publish" {
+                run_publisher(client, track)
+              } else {
+                run_subscriber(client, track)
+              }
+            }
+            Err(error) => ffi_set_status("failed: \{error.to_repr()}")
+          }
         }
+        Err(message) => ffi_set_status("failed: \{message}")
       }
-      match client.start() {
-        Ok(_) => ()
-        Err(error) => {
-          ffi_set_status("failed: \{error.to_repr()}")
-          return
-        }
-      }
-      let track = @protocol.TrackName::{
-        namespace_fields: [@utf8.encode(ffi_namespace())],
-        name: @utf8.encode(ffi_track()),
-      }
-      ffi_set_status("waiting-handshake")
-      if ffi_mode() == "publish" {
-        run_publisher(client, track)
-      } else {
-        run_subscriber(client, track)
-      }
+    } catch {
+      error => ffi_set_status("failed: \{error.to_string()}")
+    }
+    match client_ref.val {
+      Some(client) => close_connection(client)
+      None => ()
+    }
+  })
+  ignore(
+    promise.catch_(fn(error) {
+      ffi_set_status("failed: \{error.to_string()}")
+      @js.Promise::resolve(())
     }),
   )
 }
@@ -306,7 +320,6 @@ async fn run_subscriber(
         }
         finished = true
         ffi_set_status("passed")
-        close_connection(client)
       }
       Some(Subscribe(LocalSubscribeRejectedNotice(id, error))) if id ==
         request_id => {
@@ -410,9 +423,14 @@ async fn close_connection(client : @js_adapter.BrowserClient) -> Unit {
     Ok(_) =>
       match client.closed().wait() {
         LocalClose => ()
-        PeerClose(_) => ffi_set_status("failed: connection closed by the peer")
+        PeerClose(_) =>
+          if !ffi_status_failed() {
+            ffi_set_status("failed: connection closed by the peer")
+          }
         Failed(error) =>
-          ffi_set_status("failed: connection close failed: \{error.message}")
+          if !ffi_status_failed() {
+            ffi_set_status("failed: connection close failed: \{error.message}")
+          }
       }
   }
 }
@@ -556,7 +574,6 @@ async fn run_publisher(
       ffi_wait_to_finish().wait()
       finished = true
       ffi_set_status("passed")
-      close_connection(client)
     }
   }
 }

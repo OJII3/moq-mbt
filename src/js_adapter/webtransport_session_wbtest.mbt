@@ -46,6 +46,7 @@ fn test_connection_with_send_budget() -> WebTransportConnection {
       ),
       pending_receive_bytes: Ref(0),
       receive_queue_full: Ref(false),
+      receive_failure: Ref(None),
       ended: Ref(false),
     },
   }
@@ -88,6 +89,57 @@ test "web transport write failure classification separates connection and stream
     stream_error_code: None,
   }
   assert_eq(write_failure_outcome(transport_fail), WriteFailed(Closed))
+}
+
+///|
+test "web transport failure normalizes nullish and primitive reasons" {
+  let nullish = webtransport_failure(@js.null())
+  assert_eq(nullish.name, "Error")
+  assert_eq(nullish.message, "unknown WebTransport error")
+  assert_eq(nullish.source, None)
+  assert_eq(nullish.stream_error_code, None)
+  let text = webtransport_failure(@js.any("boom"))
+  assert_eq(text.name, "Error")
+  assert_eq(text.message, "boom")
+  let number = webtransport_failure(@js.any(42))
+  assert_eq(number.name, "Error")
+  assert_eq(number.message, "42")
+  let moonbit_error = fail("moonbit boom") catch {
+    error => webtransport_failure(@js.any(error))
+  }
+  assert_eq(moonbit_error.name, "Error")
+  assert_true(moonbit_error.message.contains("moonbit boom"))
+}
+
+///|
+async test "web transport datagram close clears pending failure and queue state" {
+  let connection = test_connection_with_send_budget()
+  connection.datagram_manager.receive_failure.val = Some({
+    name: "NetworkError",
+    message: "read failed",
+    source: None,
+    stream_error_code: None,
+  })
+  connection.datagram_manager.receive_queue_full.val = true
+  connection.datagram_manager.connection_closed()
+  assert_true(connection.next_datagram().wait() is DatagramsClosed)
+}
+
+///|
+async test "web transport datagram receive failure is delivered to next reader" {
+  let connection = test_connection_with_send_budget()
+  let failure = WebTransportFailure::{
+    name: "NetworkError",
+    message: "read failed",
+    source: None,
+    stream_error_code: None,
+  }
+  connection.datagram_manager.receive_failure.val = Some(failure)
+  match connection.next_datagram().wait() {
+    DatagramReceiveFailed(actual) => assert_eq(actual.message, "read failed")
+    _ => fail("datagram receive failure was not delivered")
+  }
+  assert_true(connection.next_datagram().wait() is DatagramsClosed)
 }
 
 ///|

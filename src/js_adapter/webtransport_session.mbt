@@ -41,12 +41,28 @@ impl @driver.SessionTransport for WebTransportTransport with fn open_stream(
     Unidirectional => self.connection.open_unidirectional()
     Bidirectional => self.connection.open_bidirectional()
   }
+  let settled = Ref(false)
+  let settle = fn(outcome : @driver.TransportOpenOutcome) -> Unit {
+    if !settled.val {
+      settled.val = true
+      ignore(
+        @js.throwable(fn() { on_done(outcome) }) catch {
+          ThrowError(_) => ()
+        },
+      )
+    }
+  }
   ignore(
-    opening.then(fn(result) {
+    opening
+    .then(fn(result) {
       match result {
-        Ok(stream) => on_done(Opened(StreamId(stream)))
-        Err(failure) => on_done(OpenFailed(open_failure_outcome(failure)))
+        Ok(stream) => settle(Opened(StreamId(stream)))
+        Err(failure) => settle(OpenFailed(open_failure_outcome(failure)))
       }
+      @js.Promise::resolve(())
+    })
+    .catch_(fn(_) {
+      settle(OpenFailed(Internal))
       @js.Promise::resolve(())
     }),
   )
@@ -65,12 +81,28 @@ impl @driver.SessionTransport for WebTransportTransport with fn send(
     return Retry
   }
   let writing = self.connection.write_stream(stream.to_int64(), bytes, fin~)
+  let settled = Ref(false)
+  let settle = fn(outcome : @driver.TransportWriteOutcome) -> Unit {
+    if !settled.val {
+      settled.val = true
+      ignore(
+        @js.throwable(fn() { on_done(outcome) }) catch {
+          ThrowError(_) => ()
+        },
+      )
+    }
+  }
   ignore(
-    writing.then(fn(result) {
+    writing
+    .then(fn(result) {
       match result {
-        Ok(_) => on_done(Written)
-        Err(failure) => on_done(write_failure_outcome(failure))
+        Ok(_) => settle(Written)
+        Err(failure) => settle(write_failure_outcome(failure))
       }
+      @js.Promise::resolve(())
+    })
+    .catch_(fn(_) {
+      settle(WriteFailed(Internal))
       @js.Promise::resolve(())
     }),
   )
@@ -84,12 +116,28 @@ impl @driver.SessionTransport for WebTransportTransport with fn send_datagram(
   on_done,
 ) {
   let sending = self.connection.send_datagram(bytes)
+  let settled = Ref(false)
+  let settle = fn(outcome : @driver.TransportWriteOutcome) -> Unit {
+    if !settled.val {
+      settled.val = true
+      ignore(
+        @js.throwable(fn() { on_done(outcome) }) catch {
+          ThrowError(_) => ()
+        },
+      )
+    }
+  }
   ignore(
-    sending.then(fn(result) {
+    sending
+    .then(fn(result) {
       match result {
-        Ok(_) => on_done(Written)
-        Err(_) => on_done(WriteFailed(Unavailable))
+        Ok(_) => settle(Written)
+        Err(_) => settle(WriteFailed(Unavailable))
       }
+      @js.Promise::resolve(())
+    })
+    .catch_(fn(_) {
+      settle(WriteFailed(Internal))
       @js.Promise::resolve(())
     }),
   )
@@ -105,7 +153,8 @@ impl @driver.SessionTransport for WebTransportTransport with fn abort_send(
   ignore(
     self.connection
     .abort_stream_write(stream.to_int64(), code.reinterpret_as_int64())
-    .then(fn(_) { @js.Promise::resolve(()) }),
+    .then(fn(_) { @js.Promise::resolve(()) })
+    .catch_(fn(_) { @js.Promise::resolve(()) }),
   )
 }
 
@@ -118,7 +167,8 @@ impl @driver.SessionTransport for WebTransportTransport with fn stop_receiving(
   ignore(
     self.connection
     .cancel_stream_read(stream.to_int64(), code.reinterpret_as_int64())
-    .then(fn(_) { @js.Promise::resolve(()) }),
+    .then(fn(_) { @js.Promise::resolve(()) })
+    .catch_(fn(_) { @js.Promise::resolve(()) }),
   )
 }
 
@@ -128,8 +178,11 @@ impl @driver.SessionTransport for WebTransportTransport with fn close_connection
   code,
   reason,
 ) -> Unit {
-  let reason = @utf8.decode(reason) catch { _ => "" }
-  ignore(self.connection.close(code.reinterpret_as_int64(), reason))
+  let reason = @utf8.decode_lossy(reason)
+  match self.connection.close(code.reinterpret_as_int64(), reason) {
+    Ok(_) => ()
+    Err(_) => ignore(self.connection.close(0L, ""))
+  }
 }
 
 ///|
@@ -216,6 +269,16 @@ pub fn WebTransportSessionDriver::from_setup(
 }
 
 ///|
+fn WebTransportSessionDriver::fail_unavailable(
+  self : WebTransportSessionDriver,
+) -> Unit {
+  if self.active {
+    self.receive_event(TransportFailed(Unavailable))
+    self.fail_close()
+  }
+}
+
+///|
 /// Start the session, advertise Datagram capability, then process all
 /// transport events until the session or connection ends.
 pub fn WebTransportSessionDriver::start(
@@ -264,6 +327,10 @@ pub fn WebTransportSessionDriver::start(
           }
         }
       }
+      @js.Promise::resolve(())
+    })
+    .catch_(fn(_) {
+      self.fail_unavailable()
       @js.Promise::resolve(())
     }),
   )
@@ -383,7 +450,7 @@ fn WebTransportSessionDriver::read_stream_events(
     self.connection
     .next_stream_event()
     .then(fn(event) {
-      let mut connection_closed = false
+      let mut stop_reading = false
       match event {
         LocalStreamOpened(_, _) => ()
         StreamStarted(stream, direction) =>
@@ -425,13 +492,21 @@ fn WebTransportSessionDriver::read_stream_events(
               },
             ),
           )
+        StreamAcceptFailed(_) => {
+          stop_reading = true
+          self.fail_unavailable()
+        }
         // The connection.closed() promise carries the close cause into the
         // session state machine. Stop this reader while it is being handled.
-        ConnectionClosed(_) => connection_closed = true
+        ConnectionClosed(_) => stop_reading = true
       }
-      if !connection_closed {
+      if !stop_reading {
         self.read_stream_events()
       }
+      @js.Promise::resolve(())
+    })
+    .catch_(fn(_) {
+      self.fail_unavailable()
       @js.Promise::resolve(())
     }),
   )
@@ -461,10 +536,24 @@ fn WebTransportSessionDriver::read_datagrams(
             DatagramSendCapabilityChanged(enabled=false, max_length=0),
           )
         }
+        DatagramReceiveFailed(_) => {
+          continue_reading = false
+          self.datagram_read_ended = true
+          self.datagram_capability = Some({ enabled: false, max_length: 0, })
+          self.fail_unavailable()
+        }
       }
       if continue_reading {
         self.read_datagrams()
       }
+      @js.Promise::resolve(())
+    })
+    .catch_(fn(_) {
+      if self.active {
+        self.datagram_read_ended = true
+        self.datagram_capability = Some({ enabled: false, max_length: 0, })
+      }
+      self.fail_unavailable()
       @js.Promise::resolve(())
     }),
   )
@@ -507,10 +596,15 @@ fn WebTransportSessionDriver::read_close(
           self.receive_event(
             PeerClosed(info.close_code.reinterpret_as_uint64()),
           )
-        Failed(_) => self.receive_event(TransportFailed(Unavailable))
+        Failed(failure) =>
+          self.receive_event(TransportFailed(open_failure_outcome(failure)))
         LocalClose => self.finish()
       }
       self.finish()
+      @js.Promise::resolve(())
+    })
+    .catch_(fn(_) {
+      self.fail_unavailable()
       @js.Promise::resolve(())
     }),
   )

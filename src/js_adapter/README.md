@@ -34,7 +34,9 @@ whose UTF-8 encoding exceeds the WebTransport API's 1024-byte limit.
 `open_unidirectional()` and `open_bidirectional()` resolve to opaque `Int64`
 references. Peer streams use the same reference space. Consume
 `next_stream_event()` for `StreamStarted`, `LocalStreamOpened`, `Data`, `StreamFinished`,
-`StreamReset`, `SendStopped`, `StreamOverflow`, and `ConnectionClosed`.
+`StreamReset`, `SendStopped`, `StreamOverflow`, `StreamAcceptFailed`, and
+`ConnectionClosed`. `StreamAcceptFailed` reports a failed incoming stream accept
+loop instead of silently stopping acceptance.
 `StreamStarted` is queued before that stream's first data or finish event.
 `StreamStarted` identifies a peer-opened stream; `LocalStreamOpened` reports a
 stream already returned by a local open call.
@@ -77,8 +79,10 @@ and browser write rejection return distinct errors.
 `next_datagram()` yields one received payload per event, preserving datagram
 boundaries and copying the exact Uint8Array view range. The receive queue is
 limited to 256 datagrams and 1 MiB; reaching either limit emits
-`DatagramReceiveQueueFull` and stops the local datagram reader. Connection close
-releases the reader and writer and resolves waiting reads with `DatagramsClosed`.
+`DatagramReceiveQueueFull` and stops the local datagram reader. A failed
+datagram reader is reported as `DatagramReceiveFailed` instead of being treated
+as a clean close. Connection close releases the reader and writer and resolves
+waiting reads with `DatagramsClosed`.
 
 ## Session driver
 

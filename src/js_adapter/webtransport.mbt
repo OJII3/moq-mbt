@@ -52,6 +52,7 @@ pub fn WebTransportConnection::connect(
   certificate_hashes~ : Array[@arraybuffer.Uint8Array] = [],
 ) -> Result[WebTransportConnection, String] {
   let connection_box : Ref[WebTransportConnection?] = Ref(None)
+  let raw_box : Ref[@js.Any?] = Ref(None)
   let _result = @js.try_sync(fn() {
     let url = ffi_webtransport_url(moqt_uri)
     let raw = ffi_webtransport_new(
@@ -59,13 +60,13 @@ pub fn WebTransportConnection::connect(
       moqt_protocol,
       FixedArray::from_array(certificate_hashes),
     )
+    raw_box.val = Some(raw)
     let ready_raw : @js.Any = raw["ready"]
     let closed_raw : @js.Any = raw["closed"]
     let locally_closed_box = Ref(false)
     let ready_settled = ffi_webtransport_settle(ready_raw)
-    let ready : @js.Promise[Result[String, WebTransportFailure]] = ready_settled.then(fn(
-        settled,
-      ) {
+    let ready : @js.Promise[Result[String, WebTransportFailure]] = ready_settled
+      .then(fn(settled) {
         if !settled["ok"].cast() {
           @js.Promise::resolve(Err(webtransport_failure(settled["error"])))
         } else if locally_closed_box.val {
@@ -95,30 +96,64 @@ pub fn WebTransportConnection::connect(
             @js.Promise::resolve(Ok(selected))
           }
         }
-      },
-    )
+      })
+      .catch_(fn(error) {
+        @js.Promise::resolve(Err(webtransport_failure(@js.any(error))))
+      })
     let closed_settled = ffi_webtransport_settle(closed_raw)
     let closed : @js.Promise[WebTransportClose] = closed_settled.then(fn(
       settled,
     ) {
-      let outcome = if !settled["ok"].cast() {
-        Failed(webtransport_failure(settled["error"]))
-      } else {
-        let info = settled["value"]
-        let close_info = WebTransportCloseInfo::{
-          close_code: ffi_webtransport_close_code(info),
-          reason: info["reason"].cast(),
-        }
-        if locally_closed_box.val {
-          LocalClose
+      let outcome = @js.throwable(fn() -> WebTransportClose {
+        if !settled["ok"].cast() {
+          Failed(webtransport_failure(settled["error"]))
         } else {
-          PeerClose(close_info)
+          let info = settled["value"]
+          let close_code = if @js.is_nullish(info) {
+            0L
+          } else {
+            @js.throwable(fn() -> Int64 { ffi_webtransport_close_code(info) }) catch {
+              ThrowError(_) => 0L
+            }
+          }
+          let reason_value = if @js.is_nullish(info) {
+            @js.undefined()
+          } else {
+            @js.throwable(fn() -> @js.Any { info["reason"] }) catch {
+              ThrowError(_) => @js.undefined()
+            }
+          }
+          let reason = if @js.typeof_(reason_value) == "string" {
+            reason_value.cast()
+          } else {
+            ""
+          }
+          let close_info = WebTransportCloseInfo::{ close_code, reason, }
+          if locally_closed_box.val {
+            LocalClose
+          } else {
+            PeerClose(close_info)
+          }
         }
+      }) catch {
+        ThrowError(_) => Failed(webtransport_failure(@js.undefined()))
       }
       match connection_box.val {
         Some(connection) => {
-          connection.stream_manager.connection_closed(outcome)
-          connection.datagram_manager.connection_closed()
+          ignore(
+            @js.throwable(fn() {
+              connection.stream_manager.connection_closed(outcome)
+            }) catch {
+              ThrowError(_) => ()
+            },
+          )
+          ignore(
+            @js.throwable(fn() {
+              connection.datagram_manager.connection_closed()
+            }) catch {
+              ThrowError(_) => ()
+            },
+          )
         }
         None => ()
       }
@@ -157,7 +192,21 @@ pub fn WebTransportConnection::connect(
     connection.datagram_manager.start_reading()
     @js.undefined()
   }) catch {
-    JsError(message) => return Err(message)
+    JsError(message) => {
+      match raw_box.val {
+        Some(raw) =>
+          ignore(
+            @js.throwable(fn() -> Result[Unit, @js.Any] {
+              ffi_webtransport_close(raw, 0L, "")
+              Ok(())
+            }) catch {
+              ThrowError(_) => Err(@js.undefined())
+            },
+          )
+        None => ()
+      }
+      return Err(message)
+    }
   }
   match connection_box.val {
     Some(connection) => Ok(connection)
@@ -307,11 +356,15 @@ pub fn WebTransportConnection::wait_ready(
       ready, timeout,
     ],
   )
-  raced.then(fn(result) {
+  raced
+  .then(fn(result) {
     if result is Ok(false) {
       ignore(self.close(0L, ""))
     }
     @js.Promise::resolve(result)
+  })
+  .catch_(fn(error) {
+    @js.Promise::resolve(Err(webtransport_failure(@js.any(error))))
   })
 }
 
@@ -341,20 +394,56 @@ pub fn WebTransportConnection::protocol(
 
 ///|
 fn webtransport_failure(error : @js.Any) -> WebTransportFailure {
-  let source = error["source"]
-  let source = if @js.is_nullish(source) { None } else { Some(source.cast()) }
-  let code = error["streamErrorCode"]
-  let stream_error_code = if @js.is_nullish(code) {
+  let fallback_message = ffi_webtransport_fallback_message(error)
+  if @js.is_nullish(error) {
+    return {
+      name: "Error",
+      message: fallback_message,
+      source: None,
+      stream_error_code: None,
+    }
+  }
+  let name_value = @js.throwable(fn() -> @js.Any { error["name"] }) catch {
+    ThrowError(_) => @js.undefined()
+  }
+  let message_value = @js.throwable(fn() -> @js.Any { error["message"] }) catch {
+    ThrowError(_) => @js.undefined()
+  }
+  let source_value = @js.throwable(fn() -> @js.Any { error["source"] }) catch {
+    ThrowError(_) => @js.undefined()
+  }
+  let code_value = @js.throwable(fn() -> @js.Any { error["streamErrorCode"] }) catch {
+    ThrowError(_) => @js.undefined()
+  }
+  let name = if @js.typeof_(name_value) == "string" {
+    name_value.cast()
+  } else {
+    "Error"
+  }
+  let message = if @js.typeof_(message_value) == "string" {
+    message_value.cast()
+  } else {
+    fallback_message
+  }
+  let source = if @js.typeof_(source_value) == "string" {
+    Some(source_value.cast())
+  } else {
+    None
+  }
+  let stream_error_code = if @js.is_nullish(code_value) {
     None
   } else {
-    Some(ffi_webtransport_stream_error_code(code))
+    let code_result = @js.throwable(fn() -> Result[Int64, @js.Any] {
+      Ok(ffi_webtransport_stream_error_code(code_value))
+    }) catch {
+      ThrowError(_) => Err(@js.undefined())
+    }
+    match code_result {
+      Ok(code) => Some(code)
+      Err(_) => None
+    }
   }
-  {
-    name: error["name"].cast(),
-    message: error["message"].cast(),
-    source,
-    stream_error_code,
-  }
+  { name, message, source, stream_error_code, }
 }
 
 ///|
@@ -430,6 +519,23 @@ extern "js" fn ffi_webtransport_close_code(info : @js.Any) -> Int64 =
 ///|
 extern "js" fn ffi_webtransport_stream_error_code(code : @js.Any) -> Int64 =
   #| (code) => BigInt(code)
+
+///|
+extern "js" fn ffi_webtransport_fallback_message(error : @js.Any) -> String =
+  #| (error) => {
+  #|   try {
+  #|     if (error === null || error === undefined) return "unknown WebTransport error";
+  #|     if (typeof error === "string") return error;
+  #|     if (typeof error === "number" || typeof error === "boolean" || typeof error === "bigint") {
+  #|       return String(error);
+  #|     }
+  #|     if (typeof error === "object") {
+  #|       if (typeof error.message === "string") return error.message;
+  #|       if (typeof error._0 === "string") return error._0;
+  #|     }
+  #|   } catch (_) {}
+  #|   return "unknown WebTransport error";
+  #| }
 
 ///|
 extern "js" fn ffi_webtransport_settle(

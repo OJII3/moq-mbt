@@ -76,14 +76,20 @@ fn setup_client(
   } else {
     "\{host}:\{port}"
   }
-  let session = @session.Session::new(Draft22, {
-    options: [
-      { kind: 1, value: Data(@utf8.encode(path)), },
-      { kind: 5, value: Data(@utf8.encode(authority)), },
-      { kind: 7, value: Data(@utf8.encode("moq-mbt/\{moq_mbt_version}")), },
-    ],
-  }).unwrap()
+  let session = match
+    @session.Session::new(Draft22, {
+      options: [
+        { kind: 1, value: Data(@utf8.encode(path)), },
+        { kind: 5, value: Data(@utf8.encode(authority)), },
+        { kind: 7, value: Data(@utf8.encode("moq-mbt/\{moq_mbt_version}")), },
+      ],
+    }) {
+    Ok(session) => session
+    Err(error) => fail("failed to create client session: \{error.to_repr()}")
+  }
   let client = @transport.Client::connect(host, port, insecure~)
+  let mut handed_off = false
+  defer (if !handed_off { client.close() })
   let driver = @transport.QuicSessionDriver::new(client, session)
   let operations = driver.operations()
   let capability = client.datagram_send_capability()
@@ -171,9 +177,9 @@ fn setup_client(
       }
     }
     if setup_received && setup_acknowledged {
+      handed_off = true
       return (client, driver)
     }
   }
-  client.close()
   fail("timed out waiting for peer SETUP")
 }
