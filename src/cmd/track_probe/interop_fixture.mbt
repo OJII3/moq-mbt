@@ -596,7 +596,6 @@ fn InteropFixtureSender::new(
   track_alias : UInt64,
   publish_request : UInt64,
   publish_stream : Int64,
-  require_forward_update : Bool,
   forward_zero : Bool,
   tolerate_closed : Bool,
 ) -> InteropFixtureSender {
@@ -608,7 +607,7 @@ fn InteropFixtureSender::new(
     tolerate_closed,
     publish_request,
     publish_stream,
-    forward_enabled: !require_forward_update,
+    forward_enabled: !forward_zero,
     publish_accepted: false,
     active: false,
     stopped: false,
