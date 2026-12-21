@@ -56,6 +56,8 @@ typedef struct stream_ctx {
     uint64_t id;
 } stream_ctx;
 
+#define STREAM_ID_UNKNOWN UINT64_MAX
+
 static int get_stream_id(client *c, HQUIC s, uint64_t *id) {
     uint32_t len = sizeof(*id);
     return !QUIC_FAILED(c->api->GetParam(s, QUIC_PARAM_STREAM_ID, &len, id));
@@ -221,6 +223,10 @@ static QUIC_STATUS QUIC_API stream_cb(HQUIC s, void *ctx, QUIC_STREAM_EVENT *e) 
     if (!sc) return QUIC_STATUS_SUCCESS;
     client *c = sc->client;
     uint64_t id = sc->id;
+    if (id == STREAM_ID_UNKNOWN) {
+        if (!get_stream_id(c, s, &id)) return QUIC_STATUS_SUCCESS;
+        sc->id = id;
+    }
     switch (e->Type) {
     case QUIC_STREAM_EVENT_RECEIVE: {
         int result = push_receive_batch(c, id, e->RECEIVE.Buffers, e->RECEIVE.BufferCount);
@@ -451,22 +457,20 @@ static HQUIC open_stream(client *c, uint32_t flags) {
     stream_ctx *sc = malloc(sizeof(*sc));
     if (!sc) return NULL;
     sc->client = c;
-    sc->id = 0;
+    sc->id = STREAM_ID_UNKNOWN;
     HQUIC s = NULL;
     if (QUIC_FAILED(c->api->StreamOpen(c->connection, flags, stream_cb, sc, &s))) {
         free(sc);
         return NULL;
     }
-    if (!get_stream_id(c, s, &sc->id)) {
-        c->api->StreamClose(s);
-        free(sc);
-        return NULL;
-    }
     if (QUIC_FAILED(c->api->StreamStart(s, QUIC_STREAM_START_FLAG_IMMEDIATE))) {
+        // StreamClose may synchronously deliver SHUTDOWN_COMPLETE, which
+        // releases the stream context in stream_cb.
         c->api->StreamClose(s);
-        free(sc);
         return NULL;
     }
+    uint64_t id = STREAM_ID_UNKNOWN;
+    if (get_stream_id(c, s, &id)) sc->id = id;
     return s;
 }
 
