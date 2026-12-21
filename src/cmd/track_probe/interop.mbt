@@ -1,5 +1,5 @@
 ///|
-let moq_mbt_version : String = "0.6.0"
+let moq_mbt_version : String = "0.7.0"
 
 ///|
 let interop_test_cases : Array[String] = [

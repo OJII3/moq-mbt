@@ -74,7 +74,7 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 ```json
 {
   "import": {
-    "OJII3/moq-mbt": "0.6.0"
+    "OJII3/moq-mbt": "0.7.0"
   }
 }
 ```

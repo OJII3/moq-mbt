@@ -33,7 +33,7 @@ Playwright Chromium と WebTransport 実装も Nix flake で固定する。workf
 
 ## moq-interop-runner クライアント
 
-`track_probe` は [moq-interop-runner](https://github.com/englishm/moq-interop-runner) の test client interface を兼ねる。`--list` で対応する identifier を出力し、各 test case の結果を TAP version 14 と YAML diagnostics で書き出す。TAP header は実装名と version `0.6.0`、Relay URL、提示する ALPN `moqt-22` を示す。diagnostics には `duration_ms`、`implementation_version`、prose specification を持つ test の `test_spec_revision`、session role ごとの negotiated version、transport、交渉された `alpn`、QUIC Initial Destination Connection ID、失敗理由を含める。`test_spec_revision` は `subscribe-namespace-lifecycle` と `publish-namespace-multi-publisher-retention` が 1、`data-subgroup-basic` が 2 で、それ以外の old `TEST-CASES.md` の test では省略する。Initial Destination Connection ID は MsQuic の `QUIC_PARAM_CONN_ORIG_DEST_CID`、negotiated ALPN は `QUIC_PARAM_TLS_NEGOTIATED_ALPN` から取得し、取得できない場合は field を省略する。
+`track_probe` は [moq-interop-runner](https://github.com/englishm/moq-interop-runner) の test client interface を兼ねる。`--list` で対応する identifier を出力し、各 test case の結果を TAP version 14 と YAML diagnostics で書き出す。TAP header は実装名と version `0.7.0`、Relay URL、提示する ALPN `moqt-22` を示す。diagnostics には `duration_ms`、`implementation_version`、prose specification を持つ test の `test_spec_revision`、session role ごとの negotiated version、transport、交渉された `alpn`、QUIC Initial Destination Connection ID、失敗理由を含める。`test_spec_revision` は `subscribe-namespace-lifecycle` と `publish-namespace-multi-publisher-retention` が 1、`data-subgroup-basic` が 2 で、それ以外の old `TEST-CASES.md` の test では省略する。Initial Destination Connection ID は MsQuic の `QUIC_PARAM_CONN_ORIG_DEST_CID`、negotiated ALPN は `QUIC_PARAM_TLS_NEGOTIATED_ALPN` から取得し、取得できない場合は field を省略する。
 
 CLI は `--relay`、`--test`、`--tls-disable-verify`、`-v`/`--verbose` と、環境変数 `RELAY_URL`、`TESTCASE`、`TLS_DISABLE_VERIFY`、`VERBOSE` を受け付ける。`TLS_DISABLE_VERIFY` と `VERBOSE` は `1`、`true`、`yes` を大文字小文字を区別せず受け付ける。verbose の進捗は stderr にだけ書き、stdout の TAP を汚さない。空の `TESTCASE` と `RELAY_URL` は未設定として扱うため、runner が `TESTCASE=` を渡す full-suite run でも全 test を実行する。relay URL の欠落や不正、scheme の不一致は exit code 1、未対応 test の指定は TAP の `SKIP` を出して exit code 127 で終わる。
 
@@ -55,7 +55,7 @@ docker run --rm \
   moq-mbt-interop-client:latest
 ~~~
 
-image は `ghcr.io/ojii3/moq-mbt-interop-client` として `main` への push で `:latest`、release tag では対応する MOQT draft を接頭辞にした tag（例: `draft22-v0.6.0`）で公開される。relay の hostname は container の Docker network から到達できる必要がある。Native image は `docker/openssl.cnf` で TLS key share を `secp384r1` 優先にし、X25519 のみの ClientHello を拒否する relay（`cdn.moq.dev`）とも接続できるようにする。
+image は `ghcr.io/ojii3/moq-mbt-interop-client` として `main` への push で `:latest`、release tag では対応する MOQT draft を接頭辞にした tag（例: `draft22-v0.7.0`）で公開される。relay の hostname は container の Docker network から到達できる必要がある。Native image は `docker/openssl.cnf` で TLS key share を `secp384r1` 優先にし、X25519 のみの ClientHello を拒否する relay（`cdn.moq.dev`）とも接続できるようにする。
 
 ## ローカルで再現する
 
