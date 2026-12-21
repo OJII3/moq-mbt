@@ -134,6 +134,12 @@ priv struct PendingState {
 }
 
 ///|
+priv struct QueuedNotice {
+  notice : @session.SessionNotice
+  bytes : Int64
+}
+
+///|
 /// Monotonic clock shared by a driver and its session. The session reads the
 /// same boxed time source without capturing the driver itself.
 priv struct DriverClock {
@@ -169,13 +175,19 @@ struct SessionDriver[T] {
   transport : T
   session : @session.Session
   config : SessionDriverConfig
-  pending : @deque.Deque[PendingAction]
+  mut pending : @deque.Deque[PendingAction]
+  mut pending_scratch : @deque.Deque[PendingAction]
   mut pending_accounted_count : Int64
   mut pending_accounted_bytes : Int64
+  mut pending_timed_count : Int32
+  mut pending_abort_count : Int32
+  pending_deadline_counts : Map[UInt64, Int32]
+  mut pending_min_deadline : UInt64?
+  mut pending_min_deadline_count : Int32
   clock : DriverClock
   mut last_clock_ms : UInt64?
   events : @deque.Deque[@session.SessionEvent]
-  notices : @deque.Deque[@session.SessionNotice]
+  notices : @deque.Deque[QueuedNotice]
   mut notice_bytes : Int64
   opened_streams : @deque.Deque[(@session.StreamPurpose, @session.StreamId)]
   mut in_flight_opens : Int32
@@ -208,8 +220,14 @@ pub fn[T] SessionDriver::new(
     session,
     config,
     pending: @deque.from_array([]),
+    pending_scratch: @deque.from_array([]),
     pending_accounted_count: 0L,
     pending_accounted_bytes: 0L,
+    pending_timed_count: 0,
+    pending_abort_count: 0,
+    pending_deadline_counts: Map([]),
+    pending_min_deadline: None,
+    pending_min_deadline_count: 0,
     clock: DriverClock::new(),
     last_clock_ms: None,
     events: @deque.from_array([]),
@@ -283,9 +301,8 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
     self.notify_update()
     return DriverFailed
   }
-  match self.admit_actions(actions) {
+  match self.admit_and_append_actions(actions) {
     Accepted => {
-      self.append_actions(actions)
       self.pump()
       Accepted
     }
@@ -300,106 +317,235 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
 }
 
 ///|
-fn[T] SessionDriver::admit_actions(
+fn[T] SessionDriver::admit_and_append_actions(
   self : SessionDriver[T],
   actions : Array[@session.SessionAction],
 ) -> DriverDispatchResult {
-  let (count, bytes) = action_size(actions)
   let max_actions = self.config.max_pending_actions.to_int64()
   let max_bytes = self.config.max_pending_bytes
-  let within_batch = if max_actions < 0L || max_bytes < 0L {
-    false
-  } else {
-    @moq_core.pending_batch_fits_limits(count, bytes, max_actions, max_bytes)
-  }
-  if !within_batch {
+  if max_actions < 0L || max_bytes < 0L {
     return TooLarge
   }
-  if !@moq_core.pending_totals_fit_limits(
-      count,
-      bytes,
-      self.pending_accounted_count,
-      self.pending_accounted_bytes,
-      max_actions,
-      max_bytes,
+  let base_count = self.pending_accounted_count
+  let base_bytes = self.pending_accounted_bytes
+  let mut count = 0L
+  let mut bytes = 0L
+  let mut added_deadline = false
+  let mut appended = 0
+  for action in actions {
+    let (item_count, item_bytes, deadline, abort) = action_pending_metadata(
+      action,
+    )
+    count = count + item_count
+    bytes = bytes + item_bytes
+    self.pending.push_back({
+      action,
+      offset: 0,
+      state: { failed: false, },
+      accounted_count: item_count,
+      accounted_bytes: item_bytes,
+    })
+    self.pending_accounted_count = self.pending_accounted_count + item_count
+    self.pending_accounted_bytes = self.pending_accounted_bytes + item_bytes
+    self.pending_note_add(deadline, abort)
+    if deadline is Some(_) {
+      added_deadline = true
+    }
+    appended += 1
+  }
+  let result = if !@moq_core.pending_batch_fits_limits(
+      count, bytes, max_actions, max_bytes,
     ) {
-    return QueueFull
+    TooLarge
+  } else if !@moq_core.pending_totals_fit_limits(
+      count, bytes, base_count, base_bytes, max_actions, max_bytes,
+    ) {
+    QueueFull
+  } else {
+    Accepted
+  }
+  if result != Accepted {
+    while appended > 0 {
+      let item = self.pending.pop_back().unwrap()
+      self.pending_forget(item)
+      appended -= 1
+    }
+    return result
+  }
+  if added_deadline {
+    self.mark_update()
   }
   Accepted
 }
 
 ///|
-fn action_accounting(action : @session.SessionAction) -> (Int64, Int64) {
+fn action_pending_cache_info(
+  action : @session.SessionAction,
+) -> (UInt64?, Bool) {
   match action {
-    SendChunk(_, data)
-    | SendFin(_, data)
-    | SendObjectChunk(_, data, _)
-    | SendDatagram(_, data)
-    | SendObjectDatagram(_, data, _) => (1L, data.length().to_int64())
-    OpenStream(_, _) => (1L, 0L)
-    _ => (0L, 0L)
+    SendObjectChunk(_, _, deadline) | SendObjectDatagram(_, _, deadline) =>
+      (Some(deadline), false)
+    AbortSend(_, _) => (None, true)
+    _ => (None, false)
   }
 }
 
 ///|
-fn action_size(actions : Array[@session.SessionAction]) -> (Int64, Int64) {
-  let mut count = 0L
-  let mut bytes = 0L
-  for action in actions {
-    let (item_count, item_bytes) = action_accounting(action)
-    count = count + item_count
-    bytes = bytes + item_bytes
+fn action_pending_metadata(
+  action : @session.SessionAction,
+) -> (Int64, Int64, UInt64?, Bool) {
+  match action {
+    SendChunk(_, data) | SendFin(_, data) | SendDatagram(_, data) =>
+      (1L, data.length().to_int64(), None, false)
+    SendObjectChunk(_, data, deadline) =>
+      (1L, data.length().to_int64(), Some(deadline), false)
+    SendObjectDatagram(_, data, deadline) =>
+      (1L, data.length().to_int64(), Some(deadline), false)
+    OpenStream(_, _) => (1L, 0L, None, false)
+    AbortSend(_, _) => (0L, 0L, None, true)
+    _ => (0L, 0L, None, false)
   }
-  (count, bytes)
 }
 
 ///|
-fn[T] SessionDriver::pending_push_back(
+fn[T] SessionDriver::pending_advance_min_deadline(
+  self : SessionDriver[T],
+) -> Unit {
+  if self.pending_deadline_counts.is_empty() {
+    self.pending_min_deadline = None
+    self.pending_min_deadline_count = 0
+    return
+  }
+  let mut earliest : UInt64? = None
+  for (deadline, count) in self.pending_deadline_counts {
+    if count > 0 {
+      earliest = match earliest {
+        None => Some(deadline)
+        Some(current) =>
+          if deadline < current {
+            Some(deadline)
+          } else {
+            Some(current)
+          }
+      }
+    }
+  }
+  match earliest {
+    Some(deadline) => {
+      let count = self.pending_deadline_counts.get(deadline).unwrap_or(0)
+      self.pending_deadline_counts.remove(deadline)
+      self.pending_min_deadline = Some(deadline)
+      self.pending_min_deadline_count = count
+    }
+    None => {
+      self.pending_min_deadline = None
+      self.pending_min_deadline_count = 0
+    }
+  }
+}
+
+///|
+fn[T] SessionDriver::pending_note_add(
+  self : SessionDriver[T],
+  deadline : UInt64?,
+  abort : Bool,
+) -> Unit {
+  if abort {
+    self.pending_abort_count = self.pending_abort_count + 1
+  }
+  match deadline {
+    Some(deadline) => {
+      self.pending_timed_count = self.pending_timed_count + 1
+      match self.pending_min_deadline {
+        None => {
+          self.pending_min_deadline = Some(deadline)
+          self.pending_min_deadline_count = 1
+        }
+        Some(current) =>
+          if deadline == current {
+            self.pending_min_deadline_count = self.pending_min_deadline_count +
+              1
+          } else if deadline < current {
+            let previous_count = self.pending_min_deadline_count
+            self.pending_deadline_counts[current] = self.pending_deadline_counts
+              .get(current)
+              .unwrap_or(0) +
+              previous_count
+            self.pending_min_deadline = Some(deadline)
+            self.pending_min_deadline_count = 1
+          } else {
+            self.pending_deadline_counts[deadline] = self.pending_deadline_counts
+              .get(deadline)
+              .unwrap_or(0) +
+              1
+          }
+      }
+    }
+    None => ()
+  }
+}
+
+///|
+fn[T] SessionDriver::pending_note_remove(
+  self : SessionDriver[T],
+  deadline : UInt64?,
+  abort : Bool,
+) -> Unit {
+  if abort && self.pending_abort_count > 0 {
+    self.pending_abort_count = self.pending_abort_count - 1
+  }
+  match deadline {
+    Some(deadline) => {
+      if self.pending_timed_count > 0 {
+        self.pending_timed_count = self.pending_timed_count - 1
+      }
+      match self.pending_min_deadline {
+        Some(current) =>
+          if deadline == current {
+            self.pending_min_deadline_count = self.pending_min_deadline_count -
+              1
+            if self.pending_min_deadline_count <= 0 {
+              self.pending_advance_min_deadline()
+            }
+          } else {
+            match self.pending_deadline_counts.get(deadline) {
+              Some(count) if count > 1 =>
+                self.pending_deadline_counts[deadline] = count - 1
+              Some(_) => self.pending_deadline_counts.remove(deadline)
+              None => ()
+            }
+          }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+///|
+fn[T] SessionDriver::pending_forget(
   self : SessionDriver[T],
   item : PendingAction,
 ) -> Unit {
-  self.pending.push_back(item)
-  self.pending_accounted_count = self.pending_accounted_count +
+  self.pending_accounted_count = self.pending_accounted_count -
     item.accounted_count
-  self.pending_accounted_bytes = self.pending_accounted_bytes +
+  self.pending_accounted_bytes = self.pending_accounted_bytes -
     item.accounted_bytes
-}
-
-///|
-fn[T] SessionDriver::pending_pop_front(
-  self : SessionDriver[T],
-) -> PendingAction? {
-  match self.pending.pop_front() {
-    Some(item) => {
-      self.pending_accounted_count = self.pending_accounted_count -
-        item.accounted_count
-      self.pending_accounted_bytes = self.pending_accounted_bytes -
-        item.accounted_bytes
-      Some(item)
-    }
-    None => None
-  }
+  let (deadline, abort) = action_pending_cache_info(item.action)
+  self.pending_note_remove(deadline, abort)
 }
 
 ///|
 fn[T] SessionDriver::clear_pending(self : SessionDriver[T]) -> Unit {
   self.pending.clear()
+  self.pending_scratch.clear()
   self.pending_accounted_count = 0L
   self.pending_accounted_bytes = 0L
-}
-
-///|
-fn pending_remaining_push(
-  remaining : @deque.Deque[PendingAction]?,
-  item : PendingAction,
-) -> @deque.Deque[PendingAction]? {
-  match remaining {
-    Some(queue) => {
-      queue.push_back(item)
-      remaining
-    }
-    None => Some(@deque.from_array([item]))
-  }
+  self.pending_timed_count = 0
+  self.pending_abort_count = 0
+  self.pending_deadline_counts.clear()
+  self.pending_min_deadline = None
+  self.pending_min_deadline_count = 0
 }
 
 ///|
@@ -428,38 +574,6 @@ fn aborted_stream_mark(
       streams[stream] = true
       Some(streams)
     }
-  }
-}
-
-///|
-fn action_has_deadline(action : @session.SessionAction) -> Bool {
-  match action {
-    SendObjectChunk(_, _, _) | SendObjectDatagram(_, _, _) => true
-    _ => false
-  }
-}
-
-///|
-fn[T] SessionDriver::append_actions(
-  self : SessionDriver[T],
-  actions : Array[@session.SessionAction],
-) -> Unit {
-  let mut added_deadline = false
-  for action in actions {
-    if action_has_deadline(action) {
-      added_deadline = true
-    }
-    let (count, bytes) = action_accounting(action)
-    self.pending_push_back({
-      action,
-      offset: 0,
-      state: { failed: false, },
-      accounted_count: count,
-      accounted_bytes: bytes,
-    })
-  }
-  if added_deadline {
-    self.mark_update()
   }
 }
 
@@ -570,7 +684,10 @@ pub fn[T : SessionTransport] SessionDriver::take_notices(
   if self.failed {
     self.notify_update()
   }
-  let notices = self.notices.to_array()
+  let notices : Array[@session.SessionNotice] = []
+  for item in self.notices {
+    notices.push(item.notice)
+  }
   self.notices.clear()
   self.notice_bytes = 0L
   notices
@@ -586,9 +703,9 @@ pub fn[T : SessionTransport] SessionDriver::pop_notice(
     self.notify_update()
   }
   match self.notices.pop_front() {
-    Some(notice) => {
-      self.notice_bytes = self.notice_bytes - notice_size_bytes(notice)
-      Some(notice)
+    Some(item) => {
+      self.notice_bytes = self.notice_bytes - item.bytes
+      Some(item.notice)
     }
     None => None
   }
@@ -642,23 +759,13 @@ pub fn[T] SessionDriver::next_deadline_ms(self : SessionDriver[T]) -> UInt64? {
   if self.failed {
     return None
   }
-  let mut earliest = self.session.next_deadline_ms()
-  for item in self.pending {
-    let deadline = match item.action {
-      SendObjectChunk(_, _, deadline) | SendObjectDatagram(_, _, deadline) =>
-        Some(deadline)
-      _ => None
-    }
-    match (earliest, deadline) {
-      (None, value) => earliest = value
-      (Some(_), None) => ()
-      (Some(current), Some(value)) =>
-        if value < current {
-          earliest = Some(value)
-        }
-    }
+  let session_deadline = self.session.next_deadline_ms()
+  match (session_deadline, self.pending_min_deadline) {
+    (None, pending) => pending
+    (session, None) => session
+    (Some(session), Some(pending)) =>
+      Some(if pending < session { pending } else { session })
   }
-  earliest
 }
 
 ///|
@@ -946,7 +1053,7 @@ fn[T : SessionTransport] SessionDriver::queue_notice(
     self.fail_pending_overflow()
     return false
   }
-  self.notices.push_back(notice)
+  self.notices.push_back({ notice, bytes, })
   self.notice_bytes = self.notice_bytes + bytes
   true
 }
@@ -1024,6 +1131,43 @@ fn[T : SessionTransport] SessionDriver::enqueue_event(
 }
 
 ///|
+fn[T : SessionTransport] SessionDriver::pump_inner(
+  self : SessionDriver[T],
+  skip_idle : Bool,
+) -> Unit {
+  if self.failed || self.pumping {
+    return
+  }
+  self.pumping = true
+  self.blocked_streams.clear()
+  self.blocked_datagrams = false
+  self.blocked_opens = false
+  self.repump = false
+  self.chunk_blocked_streams.clear()
+  ignore(self.advance_session_clock())
+  if skip_idle &&
+    !self.failed &&
+    !self.repump &&
+    self.events.is_empty() &&
+    self.pending.is_empty() {
+    self.pumping = false
+    return
+  }
+  self.deliver_events()
+  if !self.failed {
+    self.attempt_pending()
+  }
+  while !self.failed && self.repump {
+    self.repump = false
+    self.chunk_blocked_streams.clear()
+    ignore(self.advance_session_clock())
+    self.deliver_events()
+    if !self.failed {
+      self.attempt_pending()
+    }
+  }
+  self.pumping = false
+}
 
 ///|
 /// Retry actions that were temporarily refused by the transport. Adapters
@@ -1036,23 +1180,7 @@ pub fn[T : SessionTransport] SessionDriver::pump(
     self.notify_update()
     return
   }
-  self.pumping = true
-  self.blocked_streams.clear()
-  self.blocked_datagrams = false
-  self.blocked_opens = false
-  while true {
-    self.repump = false
-    self.chunk_blocked_streams.clear()
-    ignore(self.advance_session_clock())
-    self.deliver_events()
-    if !self.failed {
-      self.attempt_pending()
-    }
-    if self.failed || !self.repump {
-      break
-    }
-  }
-  self.pumping = false
+  self.pump_inner(false)
   self.drain_session_notices()
   self.notify_update()
 }
@@ -1064,16 +1192,15 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
   if self.pending.is_empty() {
     return
   }
-  let mut remaining : @deque.Deque[PendingAction]? = None
-  let mut timed_before = 0
+  self.pending_scratch.clear()
+  let timed_before = self.pending_timed_count
   let mut aborted_streams : Map[@session.StreamId, Bool]? = None
   // Cancellation takes precedence over data already waiting in the queue.
-  for item in self.pending {
-    if action_has_deadline(item.action) {
-      timed_before += 1
-    }
-    if item.action is AbortSend(stream, _) {
-      aborted_streams = aborted_stream_mark(aborted_streams, stream)
+  if self.pending_abort_count > 0 {
+    for item in self.pending {
+      if item.action is AbortSend(stream, _) {
+        aborted_streams = aborted_stream_mark(aborted_streams, stream)
+      }
     }
   }
   while !self.pending.is_empty() && !self.failed {
@@ -1083,15 +1210,16 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
       self.repump = true
       break
     }
-    let item = self.pending_pop_front().unwrap()
+    let item = self.pending.pop_front().unwrap()
     let action = item.action
     if item.state.failed {
+      self.pending_forget(item)
       continue
     }
     match action {
       OpenStream(direction, purpose) =>
         if self.blocked_opens || self.at_open_limit() {
-          remaining = pending_remaining_push(remaining, item)
+          self.pending_scratch.push_back(item)
         } else {
           self.in_flight_opens = self.in_flight_opens + 1
           let in_flight_before = self.in_flight_opens
@@ -1101,15 +1229,17 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
             self.note_open(purpose, outcome)
           })
           match accepted {
-            Accepted =>
+            Accepted => {
+              self.pending_forget(item)
               if !self.events.is_empty() ||
                 self.in_flight_opens != in_flight_before {
                 self.repump = true
               }
+            }
             Retry => {
               self.in_flight_opens = self.in_flight_opens - 1
               self.blocked_opens = true
-              remaining = pending_remaining_push(remaining, item)
+              self.pending_scratch.push_back(item)
             }
             Fatal(status) => {
               self.in_flight_opens = self.in_flight_opens - 1
@@ -1121,9 +1251,11 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
       | SendFin(stream, bytes)
       | SendObjectChunk(stream, bytes, _) =>
         if aborted_stream_contains(aborted_streams, stream) {
+          self.pending_forget(item)
           self.repump = true
         } else if action is SendObjectChunk(_, _, deadline) &&
           @moq_core.deadline_reached(self.current_time(), deadline) {
+          self.pending_forget(item)
           aborted_streams = aborted_stream_mark(aborted_streams, stream)
           self.events.push_back(ActionDeadlineExpired(StreamSend(stream)))
           self.repump = true
@@ -1134,7 +1266,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
             bytes.length() > self.config.max_send_chunk_bytes &&
             self.has_pending_sends(stream)
           ) {
-          remaining = pending_remaining_push(remaining, item)
+          self.pending_scratch.push_back(item)
           self.chunk_blocked_streams[stream] = true
         } else {
           let fin = match action {
@@ -1173,7 +1305,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
           match accepted {
             Accepted => {
               if !last {
-                remaining = pending_remaining_push(remaining, {
+                self.pending_scratch.push_back({
                   action,
                   offset: end,
                   state: item.state,
@@ -1181,6 +1313,8 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
                   accounted_bytes: item.accounted_bytes,
                 })
                 self.chunk_blocked_streams[stream] = true
+              } else {
+                self.pending_forget(item)
               }
               if !last ||
                 !self.events.is_empty() ||
@@ -1192,7 +1326,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
               self.in_flight_sends = self.in_flight_sends - 1
               self.note_send_settled(stream)
               self.blocked_streams[stream] = true
-              remaining = pending_remaining_push(remaining, item)
+              self.pending_scratch.push_back(item)
             }
             Fatal(status) => {
               self.in_flight_sends = self.in_flight_sends - 1
@@ -1204,10 +1338,11 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
       SendDatagram(token, bytes) | SendObjectDatagram(token, bytes, _) =>
         if action is SendObjectDatagram(_, _, deadline) &&
           @moq_core.deadline_reached(self.current_time(), deadline) {
+          self.pending_forget(item)
           self.events.push_back(ActionDeadlineExpired(DatagramSend(token)))
           self.repump = true
         } else if self.blocked_datagrams || self.at_datagram_limit() {
-          remaining = pending_remaining_push(remaining, item)
+          self.pending_scratch.push_back(item)
         } else {
           self.in_flight_datagrams = self.in_flight_datagrams + 1
           let in_flight_before = self.in_flight_datagrams
@@ -1215,15 +1350,17 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
             self.note_datagram(token, outcome)
           })
           match accepted {
-            Accepted =>
+            Accepted => {
+              self.pending_forget(item)
               if !self.events.is_empty() ||
                 self.in_flight_datagrams != in_flight_before {
                 self.repump = true
               }
+            }
             Retry => {
               self.in_flight_datagrams = self.in_flight_datagrams - 1
               self.blocked_datagrams = true
-              remaining = pending_remaining_push(remaining, item)
+              self.pending_scratch.push_back(item)
             }
             Fatal(status) => {
               self.in_flight_datagrams = self.in_flight_datagrams - 1
@@ -1233,14 +1370,17 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
         }
       AbortSend(stream, code) => {
         aborted_streams = aborted_stream_mark(aborted_streams, stream)
+        self.pending_forget(item)
         self.transport.abort_send(stream, code)
         self.repump = true
       }
       StopReceiving(stream, code) => {
+        self.pending_forget(item)
         self.transport.stop_receiving(stream, code)
         self.repump = true
       }
       CloseConnection(code, reason) => {
+        self.pending_forget(item)
         self.transport.close_connection(code, reason)
         self.repump = true
       }
@@ -1252,35 +1392,34 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
   }
   while !self.pending.is_empty() {
     match self.pending.pop_front() {
-      Some(item) => remaining = pending_remaining_push(remaining, item)
+      Some(item) => self.pending_scratch.push_back(item)
       None => ()
     }
   }
-  self.pending_accounted_count = 0L
-  self.pending_accounted_bytes = 0L
-  let mut timed_after = 0
-  match remaining {
-    Some(queue) =>
-      for item in queue {
+  match aborted_streams {
+    Some(streams) =>
+      while !self.pending_scratch.is_empty() {
+        let item = self.pending_scratch.pop_front().unwrap()
         let drop = match item.action {
           SendChunk(stream, _)
           | SendFin(stream, _)
-          | SendObjectChunk(stream, _, _) =>
-            aborted_stream_contains(aborted_streams, stream)
+          | SendObjectChunk(stream, _, _) => streams.contains(stream)
           _ => false
         }
         if drop {
+          self.pending_forget(item)
           self.repump = true
         } else {
-          self.pending_push_back(item)
-          if action_has_deadline(item.action) {
-            timed_after += 1
-          }
+          self.pending.push_back(item)
         }
       }
-    None => ()
+    None => {
+      let previous = self.pending
+      self.pending = self.pending_scratch
+      self.pending_scratch = previous
+    }
   }
-  if timed_before != timed_after {
+  if timed_before != self.pending_timed_count {
     self.mark_update()
   }
 }
@@ -1294,11 +1433,8 @@ fn[T : SessionTransport] SessionDriver::route_session_actions(
   if actions.is_empty() {
     return
   }
-  match self.admit_actions(actions) {
-    Accepted => {
-      self.append_actions(actions)
-      self.mark_update()
-    }
+  match self.admit_and_append_actions(actions) {
+    Accepted => self.mark_update()
     _ => self.fail_pending_overflow()
   }
   self.repump = true

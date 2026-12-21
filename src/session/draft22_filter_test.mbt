@@ -208,6 +208,48 @@ test "publisher applies PRIORITY and OBJECT_PROPERTY Range Filters" {
 }
 
 ///|
+test "object property filters match duplicate varints and reject malformed properties" {
+  let publisher = filtered_publisher([
+    range_filter(0x28, 2, Some(0x02), [filter_range(10, Some(20))]),
+  ])
+  open_filtered_stream(publisher, 50, filter_subgroup_header(0, Some(7), true))
+  let duplicate_properties = @protocol.encode_vi64(0x02UL) +
+    @protocol.encode_vi64(5UL) +
+    @protocol.encode_vi64(0UL) +
+    @protocol.encode_vi64(15UL)
+  assert_true(
+    publisher.send_object(StreamId(50), {
+      object_id: 1,
+      status: Normal,
+      properties: duplicate_properties,
+      payload: b"ok",
+    })
+    is Ok([SendChunk(StreamId(50), _)]),
+  )
+  let blob_properties = @protocol.encode_vi64(0x03UL) +
+    @protocol.encode_vi64(1UL) +
+    b"x"
+  assert_eq(
+    publisher.send_object(StreamId(50), {
+      object_id: 2,
+      status: Normal,
+      properties: blob_properties,
+      payload: b"blob",
+    }),
+    Err(SubscriptionNotAccepted),
+  )
+  assert_eq(
+    publisher.send_object(StreamId(50), {
+      object_id: 3,
+      status: Normal,
+      properties: b"\x02",
+      payload: b"malformed",
+    }),
+    Err(SubscriptionNotAccepted),
+  )
+}
+
+///|
 test "publisher offers track properties to SUBSCRIBE_TRACKS filters" {
   let publisher = client_session_with_filter_budget()
   let track = client_track(b"filtered")
@@ -276,6 +318,25 @@ test "publisher offers track properties to SUBSCRIBE_TRACKS filters" {
   )
   assert_eq(
     publisher.subscribe_tracks_allows_track(RequestId(1), b""),
+    Ok(false),
+  )
+  let duplicate_pass = @protocol.encode_vi64(0x0eUL) +
+    @protocol.encode_vi64(90UL) +
+    @protocol.encode_vi64(0UL) +
+    @protocol.encode_vi64(150UL)
+  assert_eq(
+    publisher.subscribe_tracks_allows_track(RequestId(1), duplicate_pass),
+    Ok(true),
+  )
+  let blob_only = @protocol.encode_vi64(0x0dUL) +
+    @protocol.encode_vi64(1UL) +
+    b"x"
+  assert_eq(
+    publisher.subscribe_tracks_allows_track(RequestId(1), blob_only),
+    Ok(false),
+  )
+  assert_eq(
+    publisher.subscribe_tracks_allows_track(RequestId(1), b"\x0e"),
     Ok(false),
   )
 }

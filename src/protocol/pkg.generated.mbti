@@ -2,6 +2,7 @@
 package "OJII3/moq-mbt/protocol"
 
 import {
+  "OJII3/moq-mbt/moq_core",
   "moonbitlang/core/debug",
 }
 
@@ -21,6 +22,8 @@ pub fn decode_object_datagram(Bytes) -> DecodeResult[ObjectDatagram]
 pub fn decode_setup(Bytes) -> DecodeResult[Setup]
 
 pub fn decode_subgroup_header(Bytes) -> DecodeResult[SubgroupHeader]
+
+pub fn decode_subgroup_header_view(BytesView) -> DecodeResult[SubgroupHeader]
 
 pub fn decode_vi64(Bytes) -> DecodeResult[UInt64]
 
@@ -91,6 +94,8 @@ pub fn forward_requested(Array[MessageParameter]) -> Bool
 pub fn join_track_namespace(TrackNamespace, TrackNamespace) -> Result[TrackNamespace, CodecError]
 
 pub let location_filter_parameter_kind : UInt64
+
+pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[@moq_core.FilterSpan]) -> Result[Bool, CodecError]
 
 pub fn property_varint_values(Bytes, UInt64) -> Array[UInt64]?
 

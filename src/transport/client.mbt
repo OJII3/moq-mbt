@@ -36,12 +36,12 @@ fn validate_datagram_send(
 
 ///|
 fn Client::record_send_complete(self : Client, stream : Int64) -> Unit {
-  for i in 0..<self.send_sizes.length() {
-    if self.send_sizes[i].0 == stream {
-      self.pending_send_bytes -= self.send_sizes[i].1
-      ignore(self.send_sizes.remove(i))
-      break
-    }
+  guard self.send_sizes.get(stream) is Some(queue) else { return }
+  guard queue.pop_front() is Some(size) else { return }
+  self.pending_send_bytes -= size
+  self.pending_sends -= 1
+  if queue.is_empty() {
+    self.send_sizes.remove(stream)
   }
 }
 
@@ -68,9 +68,10 @@ fn Client::record_datagram_send_state(
 struct Client {
   mut raw : RawClient?
   streams : Map[Int64, RawStream]
-  send_sizes : Array[(Int64, Int32)]
+  send_sizes : Map[Int64, @deque.Deque[Int32]]
   datagram_send_sizes : Map[Int64, Int32]
   mut next_datagram_id : Int64
+  mut pending_sends : Int32
   mut pending_send_bytes : Int32
   mut pending_datagram_bytes : Int32
   mut pending_datagrams : Int32
@@ -111,9 +112,10 @@ pub fn Client::connect(
   {
     raw: Some(raw),
     streams: {},
-    send_sizes: [],
+    send_sizes: {},
     datagram_send_sizes: {},
     next_datagram_id: 1L,
+    pending_sends: 0,
     pending_send_bytes: 0,
     pending_datagram_bytes: 0,
     pending_datagrams: 0,
@@ -223,7 +225,7 @@ pub fn Client::send(
     raise SendTooLarge(length, max_bytes)
   }
   if length > max_bytes - self.pending_send_bytes ||
-    self.send_sizes.length() >= max_events {
+    self.pending_sends >= max_events {
     raise SendQueueFull
   }
   guard self.streams.get(stream) is Some(handle) else {
@@ -234,7 +236,15 @@ pub fn Client::send(
     raise TransportError("stream send failed (status \{status})")
   }
   self.pending_send_bytes += length
-  self.send_sizes.push((stream, length))
+  self.pending_sends += 1
+  match self.send_sizes.get(stream) {
+    Some(queue) => queue.push_back(length)
+    None => {
+      let queue = @deque.from_array([])
+      queue.push_back(length)
+      self.send_sizes[stream] = queue
+    }
+  }
 }
 
 ///|
@@ -318,70 +328,58 @@ pub fn Client::next_event(
     raise TransportError("negative event timeout")
   }
   let raw = self.handle()
-  let mut remaining = timeout_ms
-  for ;; {
-    match native_pop(raw) {
-      0 => {
-        if remaining <= 0 {
-          return Timeout
-        }
-        let step = if remaining < 5 { remaining } else { 5 }
-        native_sleep_ms(step)
-        remaining -= step
-      }
-      1 => return Connected
-      2 => return Data(native_event_id(raw), native_event_data(raw))
-      3 => return StreamFinished(native_event_id(raw))
-      4 => return Closed(native_event_code(raw))
-      5 => return TransportClosed(native_event_code(raw).to_int())
-      6 => return QueueOverflow
-      7 => return StreamReset(native_event_id(raw), native_event_code(raw))
-      8 => {
-        let id = native_event_id(raw)
-        self.record_send_complete(id)
-        return SendComplete(id, native_event_code(raw) != 0L)
-      }
-      9 => return SendStopped(native_event_id(raw), native_event_code(raw))
-      10 => {
-        let id = native_event_id(raw)
-        if self.streams.get(id) is Some(stream) {
-          self.streams.remove(id)
-          native_stream_close(raw, stream)
-        }
-        return StreamClosed(id)
-      }
-      11 => {
-        let id = native_event_id(raw)
-        self.streams[id] = native_event_stream(raw)
-        if self.streams.length() > max_streams {
-          native_shutdown(raw, 3L)
-          return QueueOverflow
-        }
-        // QUIC stream ID bit 1 distinguishes unidirectional streams.
-        let direction = if (id & 0x2L) != 0L {
-          Unidirectional
-        } else {
-          Bidirectional
-        }
-        return StreamStarted(id, direction)
-      }
-      12 => return Datagram(native_event_data(raw))
-      13 => {
-        let id = native_event_id(raw)
-        let state = datagram_send_state_from_code(
-          native_event_code(raw).to_int(),
-        )
-        self.record_datagram_send_state(id, state)
-        return DatagramSendStateChanged(id, state)
-      }
-      14 =>
-        return DatagramStateChanged({
-          enabled: native_event_id(raw) != 0L,
-          max_length: native_event_code(raw).to_int(),
-        })
-      15 => return StreamDataCommitted(native_event_id(raw))
-      _ => raise TransportError("event queue failed")
+  match native_pop_wait(raw, timeout_ms) {
+    0 => return Timeout
+    1 => return Connected
+    2 => return Data(native_event_id(raw), native_event_data(raw))
+    3 => return StreamFinished(native_event_id(raw))
+    4 => return Closed(native_event_code(raw))
+    5 => return TransportClosed(native_event_code(raw).to_int())
+    6 => return QueueOverflow
+    7 => return StreamReset(native_event_id(raw), native_event_code(raw))
+    8 => {
+      let id = native_event_id(raw)
+      self.record_send_complete(id)
+      return SendComplete(id, native_event_code(raw) != 0L)
     }
+    9 => return SendStopped(native_event_id(raw), native_event_code(raw))
+    10 => {
+      let id = native_event_id(raw)
+      if self.streams.get(id) is Some(stream) {
+        self.streams.remove(id)
+        native_stream_close(raw, stream)
+      }
+      return StreamClosed(id)
+    }
+    11 => {
+      let id = native_event_id(raw)
+      self.streams[id] = native_event_stream(raw)
+      if self.streams.length() > max_streams {
+        native_shutdown(raw, 3L)
+        return QueueOverflow
+      }
+      // QUIC stream ID bit 1 distinguishes unidirectional streams.
+      let direction = if (id & 0x2L) != 0L {
+        Unidirectional
+      } else {
+        Bidirectional
+      }
+      return StreamStarted(id, direction)
+    }
+    12 => return Datagram(native_event_data(raw))
+    13 => {
+      let id = native_event_id(raw)
+      let state = datagram_send_state_from_code(native_event_code(raw).to_int())
+      self.record_datagram_send_state(id, state)
+      return DatagramSendStateChanged(id, state)
+    }
+    14 =>
+      return DatagramStateChanged({
+        enabled: native_event_id(raw) != 0L,
+        max_length: native_event_code(raw).to_int(),
+      })
+    15 => return StreamDataCommitted(native_event_id(raw))
+    _ => raise TransportError("event queue failed")
   }
 }
 

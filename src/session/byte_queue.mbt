@@ -245,6 +245,27 @@ fn ByteQueue::peek_vi64(self : ByteQueue, offset : Int32) -> (UInt64, Int32)? {
   if remaining <= 0 {
     return None
   }
+  if offset >= 0 && self.head < self.chunks.length() {
+    let head_chunk = self.chunks[self.head]
+    let head_pos = self.head_offset + offset
+    if head_pos < head_chunk.length() {
+      let first = head_chunk[head_pos].to_int()
+      let width = vi64_width_from_first_byte(first)
+      if remaining < width {
+        return None
+      }
+      if head_pos + width <= head_chunk.length() {
+        let mut value = (first & (0xff >> width)).to_uint64()
+        let mut pos = head_pos + 1
+        let end = head_pos + width
+        while pos < end {
+          value = (value << 8) | head_chunk[pos].to_uint64()
+          pos += 1
+        }
+        return Some((value, width))
+      }
+    }
+  }
   let mut index = self.head
   let mut chunk_offset = self.head_offset + offset
   while index < self.chunks.length() {
@@ -281,30 +302,65 @@ fn ByteQueue::peek_vi64(self : ByteQueue, offset : Int32) -> (UInt64, Int32)? {
 }
 
 ///|
+fn ByteQueue::peek_byte(self : ByteQueue, offset : Int32) -> Byte? {
+  if offset < 0 || offset >= self.total_length {
+    return None
+  }
+  if self.head < self.chunks.length() {
+    let head_chunk = self.chunks[self.head]
+    let head_pos = self.head_offset + offset
+    if head_pos < head_chunk.length() {
+      return Some(head_chunk[head_pos])
+    }
+  }
+  let mut index = self.head
+  let mut chunk_offset = self.head_offset + offset
+  while index < self.chunks.length() {
+    let chunk = self.chunks[index]
+    if chunk_offset < chunk.length() {
+      return Some(chunk[chunk_offset])
+    }
+    chunk_offset -= chunk.length()
+    index += 1
+  }
+  None
+}
+
+///|
 /// Decode one complete framed control message from the queue. Incomplete
 /// frames are left untouched, and only a complete frame is materialized.
 fn decode_next_control_frame(
   buffer : ByteQueue,
   context : @protocol.ControlStreamContext,
 ) -> @protocol.DecodeResult[@protocol.ControlMessage] {
-  let header = buffer.peek_prefix(Int32::min(buffer.length(), 11))
-  match @protocol.control_frame_length(header) {
-    Complete(frame_length, _) =>
-      if buffer.length() < frame_length {
-        Incomplete
+  let frame_length = match buffer.peek_vi64(0) {
+    None => return Incomplete
+    Some((_, kind_width)) =>
+      if buffer.length() < kind_width + 2 {
+        return Incomplete
       } else {
-        let frame = buffer.peek_prefix(frame_length)
-        match @protocol.decode_control_with_context(frame, context) {
-          Complete(message, consumed) => {
-            buffer.consume(consumed)
-            Complete(message, consumed)
-          }
-          Invalid(error) => Invalid(error)
-          Incomplete => Incomplete
+        let high = match buffer.peek_byte(kind_width) {
+          Some(value) => value.to_int()
+          None => return Incomplete
         }
+        let low = match buffer.peek_byte(kind_width + 1) {
+          Some(value) => value.to_int()
+          None => return Incomplete
+        }
+        kind_width + 2 + ((high << 8) | low)
       }
-    Incomplete => Incomplete
+  }
+  if buffer.length() < frame_length {
+    return Incomplete
+  }
+  let frame = buffer.peek_prefix(frame_length)
+  match @protocol.decode_control_with_context(frame, context) {
+    Complete(message, consumed) => {
+      buffer.consume(consumed)
+      Complete(message, consumed)
+    }
     Invalid(error) => Invalid(error)
+    Incomplete => Incomplete
   }
 }
 
@@ -324,7 +380,66 @@ priv enum FrameScanResult {
 }
 
 ///|
-fn scan_subgroup_frame(
+fn read_vi64_from_view(view : BytesView, offset : Int32) -> (UInt64, Int32)? {
+  let end = view.length()
+  if offset >= end {
+    return None
+  }
+  let first = view[offset].to_int()
+  let width = vi64_width_from_first_byte(first)
+  if end - offset < width {
+    return None
+  }
+  let mut value = (first & (0xff >> width)).to_uint64()
+  for i = 1; i < width; i = i + 1 {
+    value = (value << 8) | view[offset + i].to_uint64()
+  }
+  Some((value, offset + width))
+}
+
+///|
+fn scan_subgroup_frame_view(
+  view : BytesView,
+  has_properties : Bool,
+) -> FrameScanResult {
+  guard read_vi64_from_view(view, 0) is Some((_, delta_end)) else {
+    return FrameScanIncomplete(0)
+  }
+  let validation_prefix = delta_end
+  let mut offset = delta_end
+  if has_properties {
+    guard read_vi64_from_view(view, offset)
+      is Some((properties_length, properties_start)) else {
+      return FrameScanIncomplete(validation_prefix)
+    }
+    offset = properties_start
+    let available = view.length().to_uint64() - offset.to_uint64()
+    if properties_length > available {
+      return FrameScanIncomplete(validation_prefix)
+    }
+    offset += properties_length.to_int()
+  }
+  guard read_vi64_from_view(view, offset)
+    is Some((payload_length, payload_start)) else {
+    return FrameScanIncomplete(validation_prefix)
+  }
+  if payload_length == 0UL {
+    guard read_vi64_from_view(view, payload_start) is Some((_, total)) else {
+      return FrameScanIncomplete(validation_prefix)
+    }
+    FrameScanReady({ header_length: total, total_length: total, })
+  } else {
+    let total = if payload_length > 2147483647UL - payload_start.to_uint64() {
+      2147483647
+    } else {
+      payload_start + payload_length.to_int()
+    }
+    FrameScanReady({ header_length: payload_start, total_length: total, })
+  }
+}
+
+///|
+fn scan_subgroup_frame_chunks(
   buffer : ByteQueue,
   has_properties : Bool,
 ) -> FrameScanResult {
@@ -365,7 +480,82 @@ fn scan_subgroup_frame(
 }
 
 ///|
-fn scan_fetch_data_frame(buffer : ByteQueue) -> FrameScanResult {
+fn scan_subgroup_frame(
+  buffer : ByteQueue,
+  has_properties : Bool,
+) -> FrameScanResult {
+  match buffer.peek_contiguous_view(0, buffer.length()) {
+    Some(view) => scan_subgroup_frame_view(view, has_properties)
+    None => scan_subgroup_frame_chunks(buffer, has_properties)
+  }
+}
+
+///|
+fn scan_fetch_data_frame_view(view : BytesView) -> FrameScanResult {
+  guard read_vi64_from_view(view, 0) is Some((flags, after_flags)) else {
+    return FrameScanIncomplete(0)
+  }
+  let is_range_end = flags == 0x8cUL || flags == 0x10cUL || flags == 0x20cUL
+  if (flags > 0x7fUL && !is_range_end) ||
+    (is_range_end && ((flags & 0x08UL) == 0UL || (flags & 0x04UL) == 0UL)) {
+    return FrameScanIncomplete(after_flags)
+  }
+  let has_group_delta = (flags & 0x08UL) != 0UL
+  let has_object_delta = (flags & 0x04UL) != 0UL
+  let subgroup_mode = flags & 0x03UL
+  let mut offset = after_flags
+  if has_group_delta {
+    guard read_vi64_from_view(view, offset) is Some((_, next)) else {
+      return FrameScanIncomplete(offset)
+    }
+    offset = next
+  }
+  if !is_range_end && (flags & 0x40UL) == 0UL && subgroup_mode == 3UL {
+    guard read_vi64_from_view(view, offset) is Some((_, next)) else {
+      return FrameScanIncomplete(offset)
+    }
+    offset = next
+  }
+  if has_object_delta {
+    guard read_vi64_from_view(view, offset) is Some((_, next)) else {
+      return FrameScanIncomplete(offset)
+    }
+    offset = next
+  }
+  if !is_range_end && (flags & 0x10UL) != 0UL {
+    if offset >= view.length() {
+      return FrameScanIncomplete(offset)
+    }
+    offset += 1
+  }
+  if !is_range_end && (flags & 0x20UL) != 0UL {
+    guard read_vi64_from_view(view, offset)
+      is Some((properties_length, properties_start)) else {
+      return FrameScanIncomplete(offset)
+    }
+    let available = view.length().to_uint64() - properties_start.to_uint64()
+    if properties_length > available {
+      return FrameScanIncomplete(properties_start)
+    }
+    offset = properties_start + properties_length.to_int()
+  }
+  if is_range_end {
+    return FrameScanReady({ header_length: offset, total_length: offset, })
+  }
+  guard read_vi64_from_view(view, offset)
+    is Some((payload_length, payload_start)) else {
+    return FrameScanIncomplete(offset)
+  }
+  let total = if payload_length > 2147483647UL - payload_start.to_uint64() {
+    2147483647
+  } else {
+    payload_start + payload_length.to_int()
+  }
+  FrameScanReady({ header_length: payload_start, total_length: total, })
+}
+
+///|
+fn scan_fetch_data_frame_chunks(buffer : ByteQueue) -> FrameScanResult {
   guard buffer.peek_vi64(0) is Some((flags, after_flags)) else {
     return FrameScanIncomplete(0)
   }
@@ -426,4 +616,12 @@ fn scan_fetch_data_frame(buffer : ByteQueue) -> FrameScanResult {
     payload_start + payload_length.to_int()
   }
   FrameScanReady({ header_length: payload_start, total_length: total, })
+}
+
+///|
+fn scan_fetch_data_frame(buffer : ByteQueue) -> FrameScanResult {
+  match buffer.peek_contiguous_view(0, buffer.length()) {
+    Some(view) => scan_fetch_data_frame_view(view)
+    None => scan_fetch_data_frame_chunks(buffer)
+  }
 }

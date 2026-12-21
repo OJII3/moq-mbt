@@ -79,12 +79,15 @@ fn[T : SessionTransport] SessionDriver::commit_session_operation(
   if !self.failed {
     self.route_session_actions(actions)
   }
-  self.pump()
-  if self.failed {
+  if self.failed || self.pumping {
     self.notify_update()
+  } else {
+    self.pump_inner(true)
+    self.notify_update()
+  }
+  if self.failed {
     Some(Driver(self.failure_reason.unwrap()))
   } else {
-    self.notify_update()
     None
   }
 }
@@ -95,8 +98,12 @@ fn[T : SessionTransport] SessionDriver::fail_session_operation(
   error : @session.SessionError,
 ) -> SessionOperationError {
   self.drain_session_notices()
-  self.pump()
-  self.notify_update()
+  if self.failed || self.pumping {
+    self.notify_update()
+  } else {
+    self.pump_inner(true)
+    self.notify_update()
+  }
   if self.failed {
     Driver(self.failure_reason.unwrap())
   } else {

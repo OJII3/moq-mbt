@@ -123,6 +123,27 @@ test "zero completed request bound retains records until close" {
 }
 
 ///|
+test "retention skips collection when total records fit the bound" {
+  let session = retention_session_ready(2UL)
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let (request_id, _) = session.track_status(track).unwrap()
+  ignore(
+    session.receive(StreamOpened(Request(request_id), StreamId(20))).unwrap(),
+  )
+  ignore(session.take_notices())
+  ignore(session.cancel_request(request_id))
+  ignore(session.take_notices())
+  assert_true(
+    session.track_status.track_status_requests.get(request_id) is Some(_),
+  )
+  assert_eq(session.completed_requests.length(), 0)
+  assert_false(session.retention_dirty)
+}
+
+///|
 test "completed records across families stay bounded and clean companions" {
   let session = retention_session_ready(1UL)
   let track = @protocol.TrackName::{

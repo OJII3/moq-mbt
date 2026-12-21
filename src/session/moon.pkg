@@ -4,3 +4,7 @@ import {
   "OJII3/moq-mbt/protocol",
   "moonbitlang/core/debug",
 }
+
+import {
+  "moonbitlang/core/bench",
+} for "test"

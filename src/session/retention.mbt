@@ -273,7 +273,8 @@ fn inbound_track_status_evictable(inbound : InboundTrackStatus) -> Bool {
 }
 
 ///|
-fn Session::collect_completed_requests(self : Session) -> Unit {
+fn Session::collect_completed_requests(self : Session) -> Bool {
+  let before = self.completed_requests.length()
   for (request_id, request) in self.track_requests.requests {
     if !request.completed_queued &&
       self.client_request_evictable(request_id, request) {
@@ -345,6 +346,7 @@ fn Session::collect_completed_requests(self : Session) -> Unit {
       self.completed_requests.push(InboundTrackStatusRecord(stream))
     }
   }
+  self.completed_requests.length() > before
 }
 
 ///|
@@ -552,6 +554,21 @@ fn Session::evict_completed_request(
 }
 
 ///|
+fn Session::completed_request_record_count(self : Session) -> UInt64 {
+  self.track_requests.requests.length().to_uint64() +
+  self.track_requests.inbound_subscriptions.length().to_uint64() +
+  self.track_requests.published_subscriptions.length().to_uint64() +
+  self.fetch.fetches.length().to_uint64() +
+  self.namespaces.namespace_requests.length().to_uint64() +
+  self.namespaces.namespace_subscriptions.length().to_uint64() +
+  self.namespaces.inbound_namespace_subscriptions.length().to_uint64() +
+  self.subscription_tracks.subscribe_tracks_requests.length().to_uint64() +
+  self.subscription_tracks.inbound_subscribe_tracks.length().to_uint64() +
+  self.track_status.track_status_requests.length().to_uint64() +
+  self.track_status.inbound_track_status.length().to_uint64()
+}
+
+///|
 fn Session::evict_completed_requests(self : Session) -> Unit {
   let limit = self.config.max_completed_requests
   if limit == 0UL {
@@ -561,8 +578,11 @@ fn Session::evict_completed_requests(self : Session) -> Unit {
     return
   }
   self.retention_dirty = false
+  if self.completed_request_record_count() <= limit {
+    return
+  }
+  ignore(self.collect_completed_requests())
   while true {
-    self.collect_completed_requests()
     let mut evicted = false
     let mut index = 0
     while self.completed_requests.length().to_uint64() > limit &&
@@ -576,6 +596,14 @@ fn Session::evict_completed_requests(self : Session) -> Unit {
       }
     }
     if !evicted {
+      break
+    }
+    if self.completed_requests.length().to_uint64() <= limit &&
+      self.completed_request_record_count() <= limit {
+      break
+    }
+    if !self.collect_completed_requests() &&
+      self.completed_requests.length().to_uint64() <= limit {
       break
     }
   }

@@ -1621,3 +1621,143 @@ test "driver update handler fires when an expired GOAWAY clears the session dead
   assert_eq(driver.next_deadline_ms(), None)
   assert_eq(updates.val, 2)
 }
+
+///|
+test "driver deadline cache handles duplicate removals and session fallback" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  driver.set_now_ms(100UL)
+  let ops = driver.operations()
+  assert_eq(ops.send_goaway(100UL), Ok(()))
+  assert_eq(driver.next_deadline_ms(), Some(200UL))
+  assert_eq(
+    driver.dispatch([
+      SendObjectChunk(StreamId(4L), b"a", 150UL),
+      SendObjectChunk(StreamId(5L), b"b", 150UL),
+      SendObjectChunk(StreamId(6L), b"c", 180UL),
+    ]),
+    Accepted,
+  )
+  assert_eq(driver.next_deadline_ms(), Some(150UL))
+  assert_eq(driver.dispatch([AbortSend(StreamId(4L), 1UL)]), Accepted)
+  assert_eq(driver.next_deadline_ms(), Some(150UL))
+  assert_eq(driver.dispatch([AbortSend(StreamId(5L), 1UL)]), Accepted)
+  assert_eq(driver.next_deadline_ms(), Some(180UL))
+  transport.send_acceptance = Accepted
+  driver.pump()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(driver.next_deadline_ms(), Some(200UL))
+}
+
+///|
+test "driver deadline cache drops expired pending actions" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  transport.datagram_acceptance = Retry
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 8, 8),
+  )
+  let now = Ref(10UL)
+  driver.set_clock(fn() { now.val })
+  assert_eq(
+    driver.dispatch([
+      SendObjectChunk(StreamId(4L), b"a", 20UL),
+      SendObjectDatagram(DatagramToken(1UL), b"d", 30UL),
+    ]),
+    Accepted,
+  )
+  assert_eq(driver.next_deadline_ms(), Some(20UL))
+  now.val = 20UL
+  driver.attempt_pending()
+  assert_eq(driver.events.to_array(), [
+    ActionDeadlineExpired(StreamSend(StreamId(4L))),
+  ])
+  assert_eq(driver.pending_action_count(), 1)
+  assert_eq(driver.next_deadline_ms(), Some(30UL))
+  driver.events.clear()
+  now.val = 30UL
+  driver.attempt_pending()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(driver.next_deadline_ms(), None)
+}
+
+///|
+test "driver deadline cache persists across send chunks" {
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(transport, driver_session(), {
+    ..driver_config(8, 8, 8),
+    max_send_chunk_bytes: 3,
+  })
+  assert_eq(
+    driver.dispatch([SendObjectChunk(StreamId(4L), b"1234567", 100UL)]),
+    Accepted,
+  )
+  assert_eq(driver.pending_action_count(), 1)
+  assert_eq(driver.next_deadline_ms(), Some(100UL))
+  transport.complete_send(StreamId(4L), Written)
+  assert_eq(driver.pending_action_count(), 1)
+  assert_eq(driver.next_deadline_ms(), Some(100UL))
+  transport.complete_send(StreamId(4L), Written)
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(driver.next_deadline_ms(), None)
+}
+
+///|
+test "driver pending accounting stays exact after abort filtering" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 8, 8),
+  )
+  driver.set_now_ms(0UL)
+  assert_eq(
+    driver.dispatch([
+      SendChunk(StreamId(4L), b"aa"),
+      SendObjectChunk(StreamId(5L), b"bbb", 50UL),
+      SendChunk(StreamId(4L), b"cc"),
+      AbortSend(StreamId(4L), 7UL),
+      SendChunk(StreamId(6L), b"dddd"),
+    ]),
+    Accepted,
+  )
+  assert_eq(transport.aborts, [(4L, 7UL)])
+  assert_eq(driver.pending_action_count(), 2)
+  assert_eq(driver.pending_accounted_count, 2L)
+  assert_eq(driver.pending_accounted_bytes, 7L)
+  assert_eq(driver.next_deadline_ms(), Some(50UL))
+  transport.send_acceptance = Accepted
+  driver.pump()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(driver.pending_accounted_count, 0L)
+  assert_eq(driver.pending_accounted_bytes, 0L)
+  assert_eq(driver.next_deadline_ms(), None)
+  assert_eq(transport.sends.length(), 4)
+  assert_eq(transport.sends[2].0, 5L)
+  assert_eq(transport.sends[3].0, 6L)
+}
+
+///|
+test "driver pop_notice releases stored notice bytes" {
+  let transport = FakeTransport::new()
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_notice_bytes: 5L,
+  })
+  let notice : @session.SessionNotice = Control(
+    ControlMessageReceivedNotice(GoAway({ uri: b"abcde", timeout_ms: 0UL, })),
+  )
+  driver.append_notices([notice])
+  assert_eq(driver.notice_bytes, 5L)
+  assert_eq(driver.pop_notice(), Some(notice))
+  assert_eq(driver.notice_bytes, 0L)
+  driver.append_notices([notice])
+  assert_eq(driver.take_notices(), [notice])
+  assert_eq(driver.notice_bytes, 0L)
+}
