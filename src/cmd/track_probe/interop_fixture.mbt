@@ -492,12 +492,12 @@ fn InteropObserver::observe_notices(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      LocalSubscribeEstablished(id, established_alias) if id.to_uint64() ==
+      Subscribe(LocalSubscribeEstablishedNotice(id, established_alias)) if id.to_uint64() ==
         self.subscription =>
         self.track_alias = Some(established_alias.to_uint64())
-      LocalSubscribeRejected(id, error) if id.to_uint64() == self.subscription =>
-        fail("SUBSCRIBE rejected: \{error.to_repr()}")
-      ObjectReceived(id, _, header, frames) if id.to_uint64() ==
+      Subscribe(LocalSubscribeRejectedNotice(id, error)) if id.to_uint64() ==
+        self.subscription => fail("SUBSCRIBE rejected: \{error.to_repr()}")
+      Object(ObjectReceivedNotice(id, _, header, frames)) if id.to_uint64() ==
         self.subscription => {
         guard !self.canceled else {
           self.post_cancel_objects += 1
@@ -508,7 +508,7 @@ fn InteropObserver::observe_notices(
         }
         self.observe_stream(header, frames)
       }
-      ObjectDatagramReceived(id, _, datagram) if id.to_uint64() ==
+      Datagram(ObjectDatagramReceivedNotice(id, _, datagram)) if id.to_uint64() ==
         self.subscription => {
         guard !self.canceled else {
           self.post_cancel_objects += 1
@@ -516,13 +516,15 @@ fn InteropObserver::observe_notices(
         }
         self.observe_datagram(datagram)
       }
-      PublishDone(id, done) if id.to_uint64() == self.subscription => {
+      Publish(PublishDoneNotice(id, done)) if id.to_uint64() ==
+        self.subscription => {
         guard done.code == 2UL else {
           fail("PUBLISH_DONE used code \{done.code}; expected TRACK_ENDED (2)")
         }
         self.done = true
       }
-      SessionEnded(end) => fail("subscriber session ended: \{end.to_repr()}")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("subscriber session ended: \{end.to_repr()}")
       _ => ()
     }
   }
@@ -904,15 +906,16 @@ fn InteropFixtureSender::observe_publisher_notices(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      LocalPublishAccepted(id, _, _) if id.to_uint64() == self.publish_request => {
+      Publish(LocalPublishAcceptedNotice(id, _, _)) if id.to_uint64() ==
+        self.publish_request => {
         self.publish_accepted = true
         if !self.started {
           self.start(self.publish_stream)
         }
       }
-      LocalPublishRejected(_, error) =>
+      Publish(LocalPublishRejectedNotice(_, error)) =>
         fail("PUBLISH rejected: \{error.to_repr()}")
-      PeerSubscriptionRequested(request, subscribed_track) => {
+      Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track)) => {
         guard subscribed_track == self.track else {
           fail(
             "upstream SUBSCRIBE used an unexpected track \{subscribed_track.to_display_string()}",
@@ -932,7 +935,9 @@ fn InteropFixtureSender::observe_publisher_notices(
           self.observe_publisher_notices(peer, more)
         }
       }
-      PeerSubscriptionUpdateRequested(update, _, effective_parameters) => {
+      Subscribe(
+        PeerSubscriptionUpdateRequestedNotice(update, _, effective_parameters),
+      ) => {
         self.forward_enabled = @protocol.forward_requested(effective_parameters)
         let response = @protocol.RequestOkMessage::{
           parameters: [],
@@ -946,7 +951,7 @@ fn InteropFixtureSender::observe_publisher_notices(
         }
         self.observe_publisher_notices(peer, more)
       }
-      ObjectStreamSendFinished(stream) => {
+      Stream(ObjectStreamSendFinishedNotice(stream)) => {
         let id = stream.to_int64()
         match self.open_stream_ids.get(id) {
           Some(false) => {
@@ -956,7 +961,7 @@ fn InteropFixtureSender::observe_publisher_notices(
           _ => ()
         }
       }
-      PublishDone(_, done) => {
+      Publish(PublishDoneNotice(_, done)) => {
         guard done.code == 2UL else {
           fail(
             "publisher PUBLISH_DONE used code \{done.code}; expected TRACK_ENDED (2)",
@@ -964,10 +969,10 @@ fn InteropFixtureSender::observe_publisher_notices(
         }
         self.done_observed = true
       }
-      PeerSubscriptionEnded(_, _) => self.stopped = true
-      DatagramLocalWriteFailed(DatagramToken(_), failure) =>
+      Subscribe(PeerSubscriptionEndedNotice(_, _)) => self.stopped = true
+      Datagram(DatagramLocalWriteFailedNotice(DatagramToken(_), failure)) =>
         fail("Object Datagram send failed: \{failure.to_repr()}")
-      SessionEnded(end) =>
+      Lifecycle(SessionEndedNotice(end)) =>
         if !self.stopped && !self.done_sent {
           fail("publisher session ended: \{end.to_repr()}")
         }

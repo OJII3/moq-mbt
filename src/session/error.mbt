@@ -71,17 +71,6 @@ pub extend SessionError with Show::{output}
 pub extend SessionError with Show::{to_string}
 
 ///|
-/// Return a connection-close code only when carried by a handshake error.
-/// Other errors may describe local API misuse or stream-level failures, so
-/// their disposition requires session and event context.
-pub fn SessionError::close_code(self : SessionError) -> UInt64? {
-  match self {
-    Handshake(error) => Some(error.close_code())
-    _ => None
-  }
-}
-
-///|
 /// `UnexpectedMessage` is classified as `State` because it reports a message
 /// or operation that is invalid for the current session or request state.
 #derive(Debug, Eq)
@@ -129,9 +118,7 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
 
 ///|
 /// Return the MoQT connection-close code to use when an error returned from
-/// `Session::receive` terminates the connection. Unlike `close_code`, this maps
-/// every session error to a protocol close code; `close_code` keeps its
-/// handshake-only compatibility behavior for local API errors.
+/// `Session::receive` terminates the connection.
 pub fn SessionError::protocol_close_code(self : SessionError) -> UInt64? {
   match self {
     Handshake(error) => Some(error.close_code())

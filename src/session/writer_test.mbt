@@ -151,7 +151,9 @@ test "object group writer aborts an open stream without FIN" {
   ignore(publisher.take_notices())
   ignore(group.send(b"payload"))
   assert_eq(group.abort(6UL), Ok([AbortSend(StreamId(50), 6UL)]))
-  assert_eq(publisher.take_notices(), [StreamSendFinished(50, Reset)])
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(50, Reset)),
+  ])
 
   assert_eq(group.send(b"late"), Err(UnexpectedMessage))
 }

@@ -373,10 +373,10 @@ fn Session::stream_finished(
       self.object_streams.incoming_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
       if group_finished {
-        self.emit_notice(GroupFinished(request_id, group_id))
+        self.emit_notice(Object(GroupFinishedNotice(request_id, group_id)))
       }
       if self.take_ready_publish_done(request_id) is Some(done) {
-        self.emit_notice(PublishDone(request_id, done))
+        self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
       }
       Ok([])
     }
@@ -435,9 +435,9 @@ fn Session::stream_reset(
       self.note_request_object_stream_closed(request_id)
       self.object_streams.incoming_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
-      self.emit_notice(ObjectStreamReset(request_id, stream))
+      self.emit_notice(Object(ObjectStreamResetNotice(request_id, stream)))
       if self.take_ready_publish_done(request_id) is Some(done) {
-        self.emit_notice(PublishDone(request_id, done))
+        self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
       }
       Ok([])
     }
@@ -465,7 +465,7 @@ fn Session::stream_dropped(
     self.inbound_stream_kinds.get(stream) is Some(Control) {
     return Err(Handshake(self.handshake.control_closed()))
   }
-  let notice = SessionNotice::StreamDropped(stream, reason)
+  let notice = SessionNotice::Stream(StreamDroppedNotice(stream, reason))
   if self.fetch.inbound_fetch_streams.get(stream) is Some(inbound) {
     let fetch = match self.fetch.fetches.get(inbound.request_id) {
       Some(value) => value
@@ -497,7 +497,7 @@ fn Session::stream_dropped(
       if state.request_id is Some(request_id) {
         self.note_request_object_stream_closed(request_id)
         if self.take_ready_publish_done(request_id) is Some(done) {
-          self.emit_notice(PublishDone(request_id, done))
+          self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
         }
       }
       self.object_streams.incoming_object_streams.remove(stream)
@@ -526,14 +526,14 @@ fn Session::send_complete(
     Some(outgoing) if completion == Reset => {
       let subscription_stream = outgoing.subscription_stream
       self.close_outgoing_object_stream(stream)
-      self.emit_notice(StreamSendFinished(stream, Reset))
+      self.emit_notice(Stream(StreamSendFinishedNotice(stream, Reset)))
       Ok(self.finish_failed_subscription(subscription_stream))
     }
     Some(outgoing) => {
       if outgoing.pending_send_count > 0UL {
         outgoing.pending_send_count = outgoing.pending_send_count - 1UL
       }
-      self.emit_notice(StreamSendFinished(stream, Sent))
+      self.emit_notice(Stream(StreamSendFinishedNotice(stream, Sent)))
       Ok([])
     }
     None =>
@@ -550,7 +550,7 @@ fn Session::send_complete(
             self.terminate_fetch(
               fetch,
               [],
-              Some(StreamSendFinished(stream, Reset)),
+              Some(Stream(StreamSendFinishedNotice(stream, Reset))),
               RemoveFetchData,
             ),
           )
@@ -571,12 +571,12 @@ fn Session::send_complete(
               self.terminate_fetch(
                 fetch,
                 [],
-                Some(StreamSendFinished(stream, Sent)),
+                Some(Stream(StreamSendFinishedNotice(stream, Sent))),
                 RemoveFetchData,
               ),
             )
           } else {
-            self.emit_notice(StreamSendFinished(stream, Sent))
+            self.emit_notice(Stream(StreamSendFinishedNotice(stream, Sent)))
             Ok([])
           }
         }
@@ -592,7 +592,9 @@ fn Session::send_complete(
           if suppressed {
             Ok([])
           } else {
-            self.emit_notice(StreamSendFinished(stream, completion))
+            self.emit_notice(
+              Stream(StreamSendFinishedNotice(stream, completion)),
+            )
             Ok([])
           }
         }

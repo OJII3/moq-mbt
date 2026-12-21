@@ -20,8 +20,12 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ControlMessageReceived(GoAway({ uri: b"moqt://next", timeout_ms: 100UL, })),
-    ControlGoAwayReceived(b"moqt://next", 100UL),
+    Control(
+      ControlMessageReceivedNotice(
+        GoAway({ uri: b"moqt://next", timeout_ms: 100UL, }),
+      ),
+    ),
+    Control(ControlGoAwayReceivedNotice(b"moqt://next", 100UL)),
   ])
 
   assert_eq(subscriber.state(), Draining)
@@ -34,10 +38,12 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ObjectDatagramReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      datagram,
+    Datagram(
+      ObjectDatagramReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        datagram,
+      ),
     ),
   ])
 
@@ -51,7 +57,7 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionUpdateAccepted(0, 2, update_ok()),
+    Subscribe(LocalSubscriptionUpdateAcceptedNotice(0, 2, update_ok())),
   ])
 
   assert_eq(
@@ -70,10 +76,12 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
     Ok([AbortSend(StreamId(30), 1UL), StopReceiving(StreamId(30), 1UL)]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionEnded(0, 30, {
-      namespace_fields: [b"demo"],
-      name: b"video",
-    }),
+    Subscribe(
+      LocalSubscriptionEndedNotice(0, 30, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
   ])
 
   assert_eq(
@@ -119,7 +127,9 @@ test "Datagram send completion is separate from peer Object delivery" {
       ),
     ),
   )
-  assert_eq(publisher.take_notices(), [DatagramQueued(DatagramToken(0UL))])
+  assert_eq(publisher.take_notices(), [
+    Datagram(DatagramQueuedNotice(DatagramToken(0UL))),
+  ])
 
   assert_eq(publisher.receive(DatagramSendComplete(DatagramToken(0UL))), Ok([]))
 
@@ -131,10 +141,12 @@ test "Datagram send completion is separate from peer Object delivery" {
     Ok([]),
   )
   assert_eq(peer.take_notices(), [
-    ObjectDatagramReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      object,
+    Datagram(
+      ObjectDatagramReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        object,
+      ),
     ),
   ])
 }

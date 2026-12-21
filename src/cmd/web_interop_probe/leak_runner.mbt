@@ -149,7 +149,7 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
   for ;; {
     match client.next_notice().wait() {
       None => return ffi_leak_error("WebTransport session ended")
-      Some(HandshakeComplete(_)) if !subscribed => {
+      Some(Control(HandshakeCompleteNotice(_))) if !subscribed => {
         ffi_notify_callback(config, "onReady")
         ffi_wait_callback_promise(config, "startPromise").wait()
         match client.next_opened_stream().wait() {
@@ -173,12 +173,14 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
             )
         }
       }
-      Some(LocalSubscribeEstablished(id, track_alias_value)) if id == request_id => {
+      Some(Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value))) if id ==
+        request_id => {
         track_alias = Some(track_alias_value.to_uint64())
         subscribed = true
         ffi_notify_callback(config, "onSubscribed")
       }
-      Some(ObjectReceived(id, _, header, frames)) if id == request_id => {
+      Some(Object(ObjectReceivedNotice(id, _, header, frames))) if id ==
+        request_id => {
         if Some(header.track_alias) != track_alias {
           return ffi_leak_error("Object Track Alias did not match SUBSCRIBE_OK")
         }
@@ -206,7 +208,8 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
           received_objects += 1
         }
       }
-      Some(ObjectDatagramReceived(id, _, datagram)) if id == request_id => {
+      Some(Datagram(ObjectDatagramReceivedNotice(id, _, datagram))) if id ==
+        request_id => {
         if !expect_datagrams {
           return ffi_leak_error("received unexpected Object Datagram")
         }
@@ -252,7 +255,7 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
             )
         }
       }
-      Some(GroupFinished(id, group_id)) if id == request_id => {
+      Some(Object(GroupFinishedNotice(id, group_id))) if id == request_id => {
         if group_id >= groups.to_uint64() {
           return ffi_leak_error("finished unexpected group \{group_id}")
         }
@@ -268,7 +271,7 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
         finished_group_ids[group_id] = true
         finished_groups += 1
       }
-      Some(PublishDone(id, done)) if id == request_id => {
+      Some(Publish(PublishDoneNotice(id, done))) if id == request_id => {
         let expected_objects = groups * objects_per_group
         if done.stream_count != groups.to_uint64() ||
           received_objects != expected_objects ||
@@ -285,9 +288,9 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
         }
         return leak_stats_result(stats)
       }
-      Some(LocalSubscribeRejected(id, error)) if id == request_id =>
-        return ffi_leak_error("SUBSCRIBE rejected \{error.code}")
-      Some(SessionEnded(end)) =>
+      Some(Subscribe(LocalSubscribeRejectedNotice(id, error))) if id ==
+        request_id => return ffi_leak_error("SUBSCRIBE rejected \{error.code}")
+      Some(Lifecycle(SessionEndedNotice(end))) =>
         return ffi_leak_error("session ended \{end.to_repr()}")
       _ => ()
     }
@@ -345,7 +348,7 @@ async fn run_leak_driver_subscribe(config : @js.Any) -> @js.Any {
   for ;; {
     match driver.next_notice().wait() {
       None => return ffi_leak_error("WebTransport session ended")
-      Some(HandshakeComplete(_)) if !subscribed => {
+      Some(Control(HandshakeCompleteNotice(_))) if !subscribed => {
         ffi_notify_callback(config, "onReady")
         ffi_wait_callback_promise(config, "startPromise").wait()
         match driver.next_opened_stream().wait() {
@@ -366,12 +369,14 @@ async fn run_leak_driver_subscribe(config : @js.Any) -> @js.Any {
             )
         }
       }
-      Some(LocalSubscribeEstablished(id, track_alias_value)) if id == request_id => {
+      Some(Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value))) if id ==
+        request_id => {
         track_alias = Some(track_alias_value.to_uint64())
         subscribed = true
         ffi_notify_callback(config, "onSubscribed")
       }
-      Some(ObjectReceived(id, _, header, frames)) if id == request_id => {
+      Some(Object(ObjectReceivedNotice(id, _, header, frames))) if id ==
+        request_id => {
         if Some(header.track_alias) != track_alias {
           return ffi_leak_error("Object Track Alias did not match")
         }
@@ -392,8 +397,9 @@ async fn run_leak_driver_subscribe(config : @js.Any) -> @js.Any {
           received_objects += 1
         }
       }
-      Some(GroupFinished(id, _)) if id == request_id => finished_groups += 1
-      Some(PublishDone(id, done)) if id == request_id => {
+      Some(Object(GroupFinishedNotice(id, _))) if id == request_id =>
+        finished_groups += 1
+      Some(Publish(PublishDoneNotice(id, done))) if id == request_id => {
         let expected_objects = groups * objects_per_group
         if done.stream_count != groups.to_uint64() ||
           received_objects != expected_objects ||
@@ -408,9 +414,9 @@ async fn run_leak_driver_subscribe(config : @js.Any) -> @js.Any {
         }
         return leak_stats_result(stats)
       }
-      Some(LocalSubscribeRejected(id, error)) if id == request_id =>
-        return ffi_leak_error("SUBSCRIBE rejected \{error.code}")
-      Some(SessionEnded(end)) =>
+      Some(Subscribe(LocalSubscribeRejectedNotice(id, error))) if id ==
+        request_id => return ffi_leak_error("SUBSCRIBE rejected \{error.code}")
+      Some(Lifecycle(SessionEndedNotice(end))) =>
         return ffi_leak_error("session ended \{end.to_repr()}")
       _ => ()
     }
@@ -458,7 +464,7 @@ async fn run_leak_publish(config : @js.Any) -> @js.Any {
   for ;; {
     match client.next_notice().wait() {
       None => return ffi_leak_error("WebTransport session ended")
-      Some(HandshakeComplete(_)) if publish_stream is None => {
+      Some(Control(HandshakeCompleteNotice(_))) if publish_stream is None => {
         match client.next_opened_stream().wait() {
           Some((Control, _)) => ()
           _ => return ffi_leak_error("expected control stream")
@@ -478,12 +484,14 @@ async fn run_leak_publish(config : @js.Any) -> @js.Any {
             )
         }
       }
-      Some(LocalPublishAccepted(id, _, _)) if id == publish_id => {
+      Some(Publish(LocalPublishAcceptedNotice(id, _, _))) if id == publish_id => {
         ffi_notify_callback(config, "onPublished")
         ffi_wait_callback_promise(config, "startPromise").wait()
         start_requested = true
       }
-      Some(PeerSubscriptionUpdateRequested(update, parameters, _)) => {
+      Some(
+        Subscribe(PeerSubscriptionUpdateRequestedNotice(update, parameters, _)),
+      ) => {
         let response = @protocol.RequestOkMessage::{
           parameters: [],
           properties: [],
@@ -499,9 +507,9 @@ async fn run_leak_publish(config : @js.Any) -> @js.Any {
           forward_enabled = true
         }
       }
-      Some(LocalPublishRejected(id, error)) if id == publish_id =>
+      Some(Publish(LocalPublishRejectedNotice(id, error))) if id == publish_id =>
         return ffi_leak_error("PUBLISH rejected \{error.code}")
-      Some(SessionEnded(end)) =>
+      Some(Lifecycle(SessionEndedNotice(end))) =>
         return ffi_leak_error("session ended \{end.to_repr()}")
       _ => ()
     }
@@ -525,9 +533,9 @@ async fn run_leak_publish(config : @js.Any) -> @js.Any {
       let mut done_sent = false
       while !done_sent {
         match client.next_notice().wait() {
-          Some(StreamSendFinished(sent_stream, Sent)) if sent_stream == stream =>
-            done_sent = true
-          Some(SessionEnded(end)) =>
+          Some(Stream(StreamSendFinishedNotice(sent_stream, Sent))) if sent_stream ==
+            stream => done_sent = true
+          Some(Lifecycle(SessionEndedNotice(end))) =>
             return ffi_leak_error("session ended \{end.to_repr()}")
           None => return ffi_leak_error("session ended before PUBLISH_DONE FIN")
           _ => ()
@@ -573,8 +581,8 @@ async fn run_leak_bad_hash(config : @js.Any) -> @js.Any {
   let mut saw_ended = false
   for ;; {
     match driver.next_notice().wait() {
-      Some(SessionEnded(Transport(_))) => saw_ended = true
-      Some(HandshakeComplete(_)) =>
+      Some(Lifecycle(SessionEndedNotice(Transport(_)))) => saw_ended = true
+      Some(Control(HandshakeCompleteNotice(_))) =>
         return ffi_leak_error(
           "incorrect certificate hash unexpectedly connected",
         )

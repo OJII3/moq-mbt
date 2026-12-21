@@ -18,7 +18,9 @@ test "unified stream index rejects a local stream reused by another request fami
     session.receive(StreamReset(StreamId(30), 7UL)),
     Ok([AbortSend(StreamId(30), 7UL)]),
   )
-  assert_eq(session.take_notices(), [LocalFetchCancelled(fetch_id, 7UL)])
+  assert_eq(session.take_notices(), [
+    Fetch(LocalFetchCancelledNotice(fetch_id, 7UL)),
+  ])
 }
 
 ///|
@@ -88,7 +90,7 @@ test "cancelled local TRACK_STATUS and SUBSCRIBE_TRACKS suppress late completes"
   )
   ignore(session.take_notices())
   assert_eq(session.receive(SendCompleted(StreamId(38), Sent)), Ok([]))
-  assert_eq(session.take_notices(), [StreamSendFinished(38, Sent)])
+  assert_eq(session.take_notices(), [Stream(StreamSendFinishedNotice(38, Sent))])
 
   let (normal_tracks_id, _) = session.subscribe_tracks(prefix).unwrap()
   ignore(
@@ -98,7 +100,7 @@ test "cancelled local TRACK_STATUS and SUBSCRIBE_TRACKS suppress late completes"
   )
   ignore(session.take_notices())
   assert_eq(session.receive(SendCompleted(StreamId(40), Sent)), Ok([]))
-  assert_eq(session.take_notices(), [StreamSendFinished(40, Sent)])
+  assert_eq(session.take_notices(), [Stream(StreamSendFinishedNotice(40, Sent))])
 }
 
 ///|
@@ -164,7 +166,9 @@ test "cancelled inbound TRACK_STATUS and SUBSCRIBE_TRACKS suppress late complete
   )
   ignore(publisher.take_notices())
   assert_eq(publisher.receive(SendCompleted(StreamId(44), Sent)), Ok([]))
-  assert_eq(publisher.take_notices(), [StreamSendFinished(44, Sent)])
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(44, Sent)),
+  ])
 }
 
 ///|
@@ -188,7 +192,9 @@ test "cancelled inbound SUBSCRIBE and SUBSCRIBE_NAMESPACE suppress late complete
     Ok([AbortSend(StreamId(40), 1UL), StopReceiving(StreamId(40), 1UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionEnded(@session.InboundRequest::new(1UL, 40), track),
+    Subscribe(
+      PeerSubscriptionEndedNotice(@session.InboundRequest::new(1UL, 40), track),
+    ),
   ])
   assert_eq(publisher.receive(SendCompleted(StreamId(40), Sent)), Ok([]))
   assert_eq(publisher.take_notices(), [])
@@ -207,7 +213,9 @@ test "cancelled inbound SUBSCRIBE and SUBSCRIBE_NAMESPACE suppress late complete
   )
   ignore(publisher.take_notices())
   assert_eq(publisher.receive(SendCompleted(StreamId(42), Sent)), Ok([]))
-  assert_eq(publisher.take_notices(), [StreamSendFinished(42, Sent)])
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(42, Sent)),
+  ])
 
   let namespace_publisher = client_session_ready()
   let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
@@ -236,7 +244,11 @@ test "cancelled inbound SUBSCRIBE and SUBSCRIBE_NAMESPACE suppress late complete
     Ok([AbortSend(StreamId(44), 1UL), StopReceiving(StreamId(44), 1UL)]),
   )
   assert_eq(namespace_publisher.take_notices(), [
-    PeerNamespaceSubscriptionEnded(@session.InboundRequest::new(1UL, 44)),
+    Namespace(
+      PeerNamespaceSubscriptionEndedNotice(
+        @session.InboundRequest::new(1UL, 44),
+      ),
+    ),
   ])
   assert_eq(
     namespace_publisher.receive(SendCompleted(StreamId(44), Sent)),
@@ -269,7 +281,9 @@ test "cancelled inbound SUBSCRIBE and SUBSCRIBE_NAMESPACE suppress late complete
     namespace_publisher.receive(SendCompleted(StreamId(46), Sent)),
     Ok([]),
   )
-  assert_eq(namespace_publisher.take_notices(), [StreamSendFinished(46, Sent)])
+  assert_eq(namespace_publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(46, Sent)),
+  ])
 }
 
 ///|
@@ -294,7 +308,9 @@ test "drain waits for routed request phase to terminate" {
       CloseConnection(0UL, b""),
     ]),
   )
-  assert_eq(session.take_notices(), [SessionEnded(Local(0UL, b""))])
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(0UL, b""))),
+  ])
 
   assert_eq(session.state(), Closed)
 }

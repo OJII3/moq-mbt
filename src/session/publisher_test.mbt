@@ -39,10 +39,12 @@ fn publisher_announced() -> @session.Session raise {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    LocalPublishAccepted(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      1UL,
+    Publish(
+      LocalPublishAcceptedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        1UL,
+      ),
     ),
   ])
 
@@ -88,7 +90,12 @@ test "inbound SUBSCRIBE under an accepted PUBLISH_NAMESPACE is published" {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionRequested(@session.InboundRequest::new(1, 40), track),
+    Subscribe(
+      PeerSubscriptionRequestedNotice(
+        @session.InboundRequest::new(1, 40),
+        track,
+      ),
+    ),
   ])
 
   assert_eq(
@@ -96,7 +103,9 @@ test "inbound SUBSCRIBE under an accepted PUBLISH_NAMESPACE is published" {
     Ok([SendChunk(StreamId(40), b"\x04\x00\x02\x01\x00")]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionAccepted(@session.InboundRequest::new(1, 40), 1),
+    Subscribe(
+      PeerSubscriptionAcceptedNotice(@session.InboundRequest::new(1, 40), 1),
+    ),
   ])
 
   let header = @protocol.SubgroupHeader::{
@@ -134,9 +143,11 @@ fn publisher_started() -> @session.Session raise {
     Ok([]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionRequested(
-      @session.InboundRequest::new(1, 40),
-      publisher_track(),
+    Subscribe(
+      PeerSubscriptionRequestedNotice(
+        @session.InboundRequest::new(1, 40),
+        publisher_track(),
+      ),
     ),
   ])
 
@@ -145,7 +156,9 @@ fn publisher_started() -> @session.Session raise {
     Ok([SendChunk(StreamId(40), b"\x04\x00\x02\x01\x00")]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionAccepted(@session.InboundRequest::new(1, 40), 1),
+    Subscribe(
+      PeerSubscriptionAcceptedNotice(@session.InboundRequest::new(1, 40), 1),
+    ),
   ])
 
   publisher
@@ -181,13 +194,19 @@ fn publisher_finish(
   // Header, Objects, then FIN each produce a send completion.
   for _ in 0..<(object_count + 1) {
     assert_eq(publisher.receive(SendCompleted(StreamId(stream), Sent)), Ok([]))
-    assert_eq(publisher.take_notices(), [StreamSendFinished(stream, Sent)])
+    assert_eq(publisher.take_notices(), [
+      Stream(StreamSendFinishedNotice(stream, Sent)),
+    ])
   }
   assert_eq(publisher.receive(SendCompleted(StreamId(stream), Sent)), Ok([]))
-  assert_eq(publisher.take_notices(), [StreamSendFinished(stream, Sent)])
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(stream, Sent)),
+  ])
 
   assert_eq(publisher.receive(StreamDataCommitted(StreamId(stream))), Ok([]))
-  assert_eq(publisher.take_notices(), [ObjectStreamSendFinished(stream)])
+  assert_eq(publisher.take_notices(), [
+    Stream(ObjectStreamSendFinishedNotice(stream)),
+  ])
 }
 
 ///|
@@ -201,7 +220,7 @@ fn publisher_done_message(
     _ => fail("expected FIN")
   }
   match publisher.take_notices() {
-    [PublishDone(_, _)] => ()
+    [Publish(PublishDoneNotice(_, _))] => ()
     _ => fail("expected PUBLISH_DONE notice")
   }
   match @protocol.decode_control(bytes) {
@@ -244,9 +263,11 @@ test "publisher encodes one header and increasing object deltas" {
       Ok([]),
     )
     assert_eq(publisher.take_notices(), [
-      PeerSubscriptionRequested(
-        @session.InboundRequest::new(1, 40),
-        publisher_track(),
+      Subscribe(
+        PeerSubscriptionRequestedNotice(
+          @session.InboundRequest::new(1, 40),
+          publisher_track(),
+        ),
       ),
     ])
   }
@@ -310,7 +331,9 @@ test "publisher counts empty and parallel streams per subscription" {
   )
   publisher_finish(publisher, 60, 2)
   assert_eq(publisher.receive(SendCompleted(StreamId(61), Reset)), Ok([]))
-  assert_eq(publisher.take_notices(), [StreamSendFinished(61, Reset)])
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(61, Reset)),
+  ])
 
   publisher_finish(publisher, 62, 0)
   assert_eq(publisher_done_message(publisher, 40), {
@@ -375,11 +398,13 @@ test "publisher keeps EndOfGroup status separate from header End of Group" {
   ignore(subscriber.take_notices())
   assert_eq(subscriber.receive(StreamData(StreamId(80), wire)), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    ObjectReceived(
-      0,
-      { namespace_fields: [b"demo"], name: b"video", },
-      header,
-      [frame],
+    Object(
+      ObjectReceivedNotice(
+        0,
+        { namespace_fields: [b"demo"], name: b"video", },
+        header,
+        [frame],
+      ),
     ),
   ])
 

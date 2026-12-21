@@ -50,7 +50,9 @@ test "SETUP handshake enforces a small control stream buffer limit at the bounda
     session.receive(StreamData(StreamId(11), frame[8:9].to_owned())),
     Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
 }
 
 ///|
@@ -69,7 +71,9 @@ test "SETUP handshake rejects an oversized frame under a small control stream bu
     session.receive(StreamData(StreamId(11), frame)),
     Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
 }
 
 ///|
@@ -84,7 +88,9 @@ test "SETUP handshake enforces a zero control stream buffer limit" {
       session.receive(StreamData(StreamId(11), bytes)),
       Ok([CloseConnection(3UL, b"")]),
     )
-    assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+    assert_eq(session.take_notices(), [
+      Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+    ])
   }
 }
 
@@ -106,7 +112,7 @@ test "SETUP handshake accepts a frame at the configured control stream buffer li
       ),
     )
   }
-  assert_eq(session.take_notices(), [HandshakeComplete(setup)])
+  assert_eq(session.take_notices(), [Control(HandshakeCompleteNotice(setup))])
 }
 
 ///|
@@ -117,7 +123,9 @@ test "SessionConfig overrides the control stream receive buffer limit" {
     session.receive(StreamData(StreamId(11), b"defg")),
     Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
 }
 
 ///|
@@ -132,7 +140,9 @@ test "SessionConfig overrides the unclassified inbound stream header limit" {
     session.receive(StreamData(StreamId(40), b"\x00\x00")),
     Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
 }
 
 ///|
@@ -159,7 +169,9 @@ test "SessionConfig overrides the fetch data receive buffer limit" {
     session.receive(StreamData(StreamId(30), Bytes::make(5, 0))),
     Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
 }
 
 ///|
@@ -187,7 +199,7 @@ test "SessionConfig overrides the request-stream receive buffer limit for respon
     Ok([AbortSend(StreamId(30), 3UL), StopReceiving(StreamId(30), 3UL)]),
   )
   assert_eq(session.take_notices(), [
-    LocalSubscriptionEnded(request_id, StreamId(30), track),
+    Subscribe(LocalSubscriptionEndedNotice(request_id, StreamId(30), track)),
   ])
 }
 

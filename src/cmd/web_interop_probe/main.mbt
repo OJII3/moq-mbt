@@ -137,7 +137,7 @@ async fn run_subscriber(
         ffi_set_status("failed: WebTransport session ended")
         return
       }
-      Some(HandshakeComplete(_)) if !subscribed => {
+      Some(Control(HandshakeCompleteNotice(_))) if !subscribed => {
         ffi_set_status("ready")
         ffi_wait_to_start().wait()
         match client.next_opened_stream().wait() {
@@ -173,12 +173,14 @@ async fn run_subscriber(
           }
         }
       }
-      Some(LocalSubscribeEstablished(id, track_alias_value)) if id == request_id => {
+      Some(Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value))) if id ==
+        request_id => {
         track_alias = Some(track_alias_value.to_uint64())
         subscribed = true
         ffi_set_status("subscribed")
       }
-      Some(ObjectReceived(id, _, header, frames)) if id == request_id => {
+      Some(Object(ObjectReceivedNotice(id, _, header, frames))) if id ==
+        request_id => {
         if Some(header.track_alias) != track_alias {
           ffi_set_status(
             "failed: Object Track Alias did not match SUBSCRIBE_OK",
@@ -215,7 +217,8 @@ async fn run_subscriber(
           ffi_set_status("objects-\{received_objects}")
         }
       }
-      Some(ObjectDatagramReceived(id, _, datagram)) if id == request_id => {
+      Some(Datagram(ObjectDatagramReceivedNotice(id, _, datagram))) if id ==
+        request_id => {
         if !expect_datagrams {
           ffi_set_status("failed: received an unexpected Object Datagram")
           return
@@ -270,7 +273,7 @@ async fn run_subscriber(
           }
         }
       }
-      Some(GroupFinished(id, group_id)) if id == request_id => {
+      Some(Object(GroupFinishedNotice(id, group_id))) if id == request_id => {
         if group_id >= groups.to_uint64() {
           ffi_set_status("failed: finished an unexpected group \{group_id}")
           return
@@ -290,7 +293,7 @@ async fn run_subscriber(
         finished_groups += 1
         ffi_set_status("groups-\{finished_groups}")
       }
-      Some(PublishDone(id, done)) if id == request_id => {
+      Some(Publish(PublishDoneNotice(id, done))) if id == request_id => {
         let expected_objects = groups * objects_per_group
         if done.stream_count != groups.to_uint64() ||
           received_objects != expected_objects ||
@@ -305,11 +308,12 @@ async fn run_subscriber(
         ffi_set_status("passed")
         close_connection(client)
       }
-      Some(LocalSubscribeRejected(id, error)) if id == request_id => {
+      Some(Subscribe(LocalSubscribeRejectedNotice(id, error))) if id ==
+        request_id => {
         ffi_set_status("failed: SUBSCRIBE rejected \{error.code}")
         return
       }
-      Some(SessionEnded(end)) => {
+      Some(Lifecycle(SessionEndedNotice(end))) => {
         ffi_set_status("failed: session ended \{end.to_repr()}")
         return
       }
@@ -380,9 +384,9 @@ async fn publish_group(
   let mut finished = false
   while !finished {
     match client.next_notice().wait() {
-      Some(ObjectStreamSendFinished(stream)) if stream == object_stream =>
-        finished = true
-      Some(SessionEnded(end)) => {
+      Some(Stream(ObjectStreamSendFinishedNotice(stream))) if stream ==
+        object_stream => finished = true
+      Some(Lifecycle(SessionEndedNotice(end))) => {
         ffi_set_status("failed: session ended \{end.to_repr()}")
         return false
       }
@@ -447,7 +451,7 @@ async fn run_publisher(
         ffi_set_status("failed: WebTransport session ended")
         return
       }
-      Some(HandshakeComplete(_)) if publish_stream is None => {
+      Some(Control(HandshakeCompleteNotice(_))) if publish_stream is None => {
         ffi_set_status("handshake")
         match client.next_opened_stream().wait() {
           Some((Control, _)) => ()
@@ -482,12 +486,14 @@ async fn run_publisher(
           }
         }
       }
-      Some(LocalPublishAccepted(id, _, _)) if id == publish_id => {
+      Some(Publish(LocalPublishAcceptedNotice(id, _, _))) if id == publish_id => {
         ffi_set_status("published")
         ffi_wait_to_start().wait()
         start_requested = true
       }
-      Some(PeerSubscriptionUpdateRequested(update, parameters, _)) => {
+      Some(
+        Subscribe(PeerSubscriptionUpdateRequestedNotice(update, parameters, _)),
+      ) => {
         let response = @protocol.RequestOkMessage::{
           parameters: [],
           properties: [],
@@ -503,11 +509,11 @@ async fn run_publisher(
           forward_enabled = true
         }
       }
-      Some(LocalPublishRejected(id, error)) if id == publish_id => {
+      Some(Publish(LocalPublishRejectedNotice(id, error))) if id == publish_id => {
         ffi_set_status("failed: PUBLISH rejected \{error.code}")
         return
       }
-      Some(SessionEnded(end)) => {
+      Some(Lifecycle(SessionEndedNotice(end))) => {
         ffi_set_status("failed: session ended \{end.to_repr()}")
         return
       }
@@ -533,9 +539,9 @@ async fn run_publisher(
       let mut done_sent = false
       while !done_sent {
         match client.next_notice().wait() {
-          Some(StreamSendFinished(sent_stream, Sent)) if sent_stream == stream =>
-            done_sent = true
-          Some(SessionEnded(end)) => {
+          Some(Stream(StreamSendFinishedNotice(sent_stream, Sent))) if sent_stream ==
+            stream => done_sent = true
+          Some(Lifecycle(SessionEndedNotice(end))) => {
             ffi_set_status("failed: session ended \{end.to_repr()}")
             return
           }

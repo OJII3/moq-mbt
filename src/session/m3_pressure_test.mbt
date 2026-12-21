@@ -57,15 +57,19 @@ test "M3 rejected update drains a near-full stream set across cancellation" {
     Ok([AbortSend(StreamId(40), 1UL), StopReceiving(StreamId(40), 1UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionEnded(@session.InboundRequest::new(1UL, 40), {
-      namespace_fields: [b"demo"],
-      name: b"video",
-    }),
+    Subscribe(
+      PeerSubscriptionEndedNotice(@session.InboundRequest::new(1UL, 40), {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
   ])
 
   for stream in active_streams {
     assert_eq(publisher.receive(SendCompleted(StreamId(stream), Reset)), Ok([]))
-    assert_eq(publisher.take_notices(), [StreamSendFinished(stream, Reset)])
+    assert_eq(publisher.take_notices(), [
+      Stream(StreamSendFinishedNotice(stream, Reset)),
+    ])
   }
   assert_eq(
     publisher.receive(StreamOpened(Object(delayed_token), StreamId(80))),

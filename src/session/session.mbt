@@ -241,232 +241,6 @@ pub(all) enum SessionEvent {
 }
 
 ///|
-/// A protocol event the session reports to the application.
-///
-/// Request lifecycle notices carry an explicit direction prefix: `Local`
-/// notices report outcomes or progress for a request this session started or
-/// sent, while `Peer` notices report requests or updates initiated by the peer.
-/// Peer request lifecycle notices carry opaque `InboundRequest` /
-/// `InboundRequestUpdate` tokens; pass them back to the matching accept/reject
-/// API instead of reconstructing raw IDs. `PeerFetchReset` is the exception:
-/// it reports a reset of an outgoing fetch data stream, so its `StreamId` is
-/// the data stream rather than the request stream and its `RequestId`
-/// identifies the owning fetch (including a fill fetch for a peer
-/// SUBSCRIBE). Data, object, stream, handshake, and control notices keep their
-/// direction-neutral names.
-#derive(Debug, Eq)
-pub(all) enum SessionNotice {
-  HandshakeComplete(@protocol.Setup)
-  ControlMessageReceived(@protocol.ControlMessage)
-  LocalPublishAccepted(RequestId, @protocol.TrackName, TrackAlias)
-  LocalPublishRejected(RequestId, @protocol.RequestErrorMessage)
-  LocalSubscribeEstablished(RequestId, TrackAlias)
-  LocalSubscribeRejected(RequestId, @protocol.RequestErrorMessage)
-  PeerSubscriptionRequested(InboundRequest, @protocol.TrackName)
-  PeerFetchRequested(
-    InboundRequest,
-    @protocol.TrackName,
-    @protocol.FetchLocation,
-    @protocol.FetchLocation,
-    Array[@protocol.MessageParameter],
-  )
-  LocalFetchAccepted(RequestId, StreamId)
-  PeerFetchAccepted(InboundRequest)
-  LocalFetchResponseAccepted(RequestId, StreamId, @protocol.FetchOkMessage)
-  PeerFetchRejected(InboundRequest, @protocol.RequestErrorMessage)
-  FetchObjectReceived(RequestId, @protocol.FetchObject)
-  FetchRangeEnded(RequestId, @protocol.FetchRangeEnd)
-  LocalFetchEndOfTrack(RequestId)
-  LocalFetchFinished(RequestId)
-  LocalFetchFailed(RequestId, @protocol.RequestErrorMessage)
-  LocalFetchCancelled(RequestId, UInt64)
-  LocalFetchReset(RequestId, StreamId, UInt64)
-  PeerFetchReset(RequestId, StreamId, UInt64)
-  PeerFetchCancelled(InboundRequest, UInt64)
-  PeerSubscriptionUpdateRequested(
-    InboundRequestUpdate,
-    Array[@protocol.MessageParameter],
-    Array[@protocol.MessageParameter],
-  )
-  PeerSubscriptionUpdateAccepted(
-    InboundRequestUpdate,
-    Array[@protocol.MessageParameter],
-  )
-  PeerSubscriptionUpdateRejected(
-    InboundRequestUpdate,
-    @protocol.RequestErrorMessage,
-  )
-  PeerFetchUpdateRequested(
-    InboundRequestUpdate,
-    Array[@protocol.MessageParameter],
-  )
-  LocalFetchUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  LocalFetchUpdateRejected(RequestId, RequestId, @protocol.RequestErrorMessage)
-  PeerFetchUpdateRejected(InboundRequestUpdate, @protocol.RequestErrorMessage)
-  PeerNamespacePublicationRequested(
-    InboundRequest,
-    @protocol.TrackNamespace,
-    Array[@protocol.MessageParameter],
-  )
-  LocalNamespacePublicationAccepted(RequestId, StreamId)
-  PeerNamespacePublicationAccepted(InboundRequest)
-  LocalNamespacePublicationRejected(
-    RequestId,
-    StreamId,
-    @protocol.RequestErrorMessage,
-  )
-  PeerNamespacePublicationRejected(
-    InboundRequest,
-    @protocol.RequestErrorMessage,
-  )
-  PeerNamespaceUpdateRequested(
-    InboundRequestUpdate,
-    Array[@protocol.MessageParameter],
-  )
-  LocalNamespaceUpdateAccepted(RequestId, RequestId, @protocol.RequestOkMessage)
-  PeerNamespaceUpdateAccepted(InboundRequestUpdate, @protocol.RequestOkMessage)
-  LocalNamespaceUpdateRejected(
-    RequestId,
-    RequestId,
-    @protocol.RequestErrorMessage,
-  )
-  PeerNamespaceUpdateRejected(
-    InboundRequestUpdate,
-    @protocol.RequestErrorMessage,
-  )
-  LocalNamespaceWithdrawn(RequestId, StreamId)
-  LocalNamespaceAcceptanceRevoked(RequestId, StreamId)
-  PeerNamespaceWithdrawn(InboundRequest)
-  PeerNamespaceAcceptanceRevoked(InboundRequest)
-  PeerNamespaceSubscriptionRequested(InboundRequest, @protocol.TrackNamespace)
-  LocalNamespaceSubscriptionEstablished(RequestId, StreamId)
-  PeerNamespaceSubscriptionAccepted(InboundRequest)
-  LocalNamespaceSubscriptionRejected(
-    RequestId,
-    StreamId,
-    @protocol.RequestErrorMessage,
-  )
-  PeerNamespaceSubscriptionRejected(
-    InboundRequest,
-    @protocol.RequestErrorMessage,
-  )
-  LocalNamespaceDiscovered(RequestId, @protocol.TrackNamespace)
-  PeerNamespaceDiscovered(InboundRequest, @protocol.TrackNamespace)
-  LocalNamespaceNoLongerAvailable(RequestId, @protocol.TrackNamespace)
-  PeerNamespaceNoLongerAvailable(InboundRequest, @protocol.TrackNamespace)
-  LocalNamespaceSubscriptionEnded(RequestId, StreamId)
-  PeerNamespaceSubscriptionEnded(InboundRequest)
-  PeerNamespaceSubscriptionUpdateRequested(
-    InboundRequestUpdate,
-    @protocol.TrackNamespace,
-  )
-  LocalNamespaceSubscriptionUpdateAccepted(
-    RequestId,
-    RequestId,
-    @protocol.RequestOkMessage,
-  )
-  PeerNamespaceSubscriptionUpdateAccepted(
-    InboundRequestUpdate,
-    @protocol.RequestOkMessage,
-  )
-  LocalNamespaceSubscriptionUpdateRejected(
-    RequestId,
-    RequestId,
-    @protocol.RequestErrorMessage,
-  )
-  PeerNamespaceSubscriptionUpdateRejected(
-    InboundRequestUpdate,
-    @protocol.RequestErrorMessage,
-  )
-  PeerTrackStatusRequested(
-    InboundRequest,
-    @protocol.TrackName,
-    Array[@protocol.MessageParameter],
-  )
-  PeerTrackStatusAccepted(InboundRequest)
-  PeerTrackStatusRejected(InboundRequest, @protocol.RequestErrorMessage)
-  LocalTrackStatusReceived(RequestId, @protocol.RequestOkMessage)
-  LocalTrackStatusRejected(RequestId, @protocol.RequestErrorMessage)
-  PeerSubscribeTracksRequested(
-    InboundRequest,
-    @protocol.TrackNamespace,
-    Array[@protocol.MessageParameter],
-  )
-  PeerSubscribeTracksAccepted(InboundRequest)
-  PeerSubscribeTracksRejected(InboundRequest, @protocol.RequestErrorMessage)
-  LocalSubscribeTracksEstablished(RequestId)
-  LocalSubscribeTracksRejected(RequestId, @protocol.RequestErrorMessage)
-  PeerSubscribeTracksUpdateRequested(
-    InboundRequestUpdate,
-    @protocol.TrackNamespace,
-  )
-  LocalSubscribeTracksUpdateAccepted(
-    RequestId,
-    RequestId,
-    @protocol.RequestOkMessage,
-  )
-  PeerSubscribeTracksUpdateAccepted(
-    InboundRequestUpdate,
-    @protocol.RequestOkMessage,
-  )
-  LocalSubscribeTracksUpdateRejected(
-    RequestId,
-    RequestId,
-    @protocol.RequestErrorMessage,
-  )
-  PeerSubscribeTracksUpdateRejected(
-    InboundRequestUpdate,
-    @protocol.RequestErrorMessage,
-  )
-  LocalPublishSkippedReceived(RequestId, @protocol.TrackName)
-  PeerPublicationRequested(
-    InboundRequest,
-    @protocol.TrackName,
-    Array[@protocol.MessageParameter],
-    Bytes,
-  )
-  PeerPublicationAccepted(InboundRequest)
-  PeerPublicationRejected(InboundRequest, @protocol.RequestErrorMessage)
-  PeerSubscriptionAccepted(InboundRequest, TrackAlias)
-  PeerSubscriptionRejected(InboundRequest)
-  LocalSubscriptionUpdateAccepted(
-    RequestId,
-    RequestId,
-    @protocol.RequestOkMessage,
-  )
-  LocalSubscriptionUpdateRejected(
-    RequestId,
-    RequestId,
-    @protocol.RequestErrorMessage,
-  )
-  LocalSubscriptionEnded(RequestId, StreamId, @protocol.TrackName)
-  PeerSubscriptionEnded(InboundRequest, @protocol.TrackName)
-  ObjectReceived(
-    RequestId,
-    @protocol.TrackName,
-    @protocol.SubgroupHeader,
-    Array[@protocol.SubgroupFrame],
-  )
-  ObjectDatagramReceived(
-    RequestId,
-    @protocol.TrackName,
-    @protocol.ObjectDatagram,
-  )
-  ObjectStreamReset(RequestId, StreamId)
-  StreamDropped(StreamId, StreamDropReason)
-  ObjectStreamSendFinished(StreamId)
-  GroupFinished(RequestId, UInt64)
-  PublishDone(RequestId, @protocol.PublishDoneMessage)
-  StreamSendFinished(StreamId, SendCompletion)
-  DatagramQueued(DatagramToken)
-  DatagramLocalWriteFailed(DatagramToken, TransportFailure)
-  ControlGoAwayReceived(Bytes, UInt64)
-  PublishStateNotifyReceived(RequestId, @protocol.PublishStateNotifyMessage)
-  RequestGoAwayReceived(RequestId, StreamId, Bytes, UInt64)
-  SessionEnded(SessionEnd)
-}
-
-///|
 /// A transport operation the session asks the adapter to perform.
 #derive(Debug, Eq)
 pub(all) enum SessionAction {
@@ -688,7 +462,7 @@ pub fn Session::receive(
     }
     DatagramSendFailed(token, status) => {
       self.pending_datagram_sends.remove(token)
-      self.emit_notice(DatagramLocalWriteFailed(token, status))
+      self.emit_notice(Datagram(DatagramLocalWriteFailedNotice(token, status)))
       Ok([])
     }
     ActionDeadlineExpired(StreamSend(stream)) =>
@@ -773,7 +547,7 @@ fn Session::receive_send_stopped(
               // inbound peer FETCH or a peer SUBSCRIBE fill fetch, so this
               // notice intentionally carries the fetch RequestId and data
               // StreamId rather than an InboundRequest token.
-              PeerFetchReset(request_id, stream, code),
+              Fetch(PeerFetchResetNotice(request_id, stream, code)),
             ),
             RemoveFetchData,
           ),
@@ -784,7 +558,7 @@ fn Session::receive_send_stopped(
           Some(outgoing) => {
             let subscription_stream = outgoing.subscription_stream
             self.close_outgoing_object_stream(stream)
-            self.emit_notice(StreamSendFinished(stream, Reset))
+            self.emit_notice(Stream(StreamSendFinishedNotice(stream, Reset)))
             Ok(
               [AbortSend(stream, code)] +
               self.finish_failed_subscription(subscription_stream),
@@ -844,7 +618,7 @@ fn Session::protocol_error_actions(
           if state.request_id is Some(request_id) {
             self.note_request_object_stream_closed(request_id)
             if self.take_ready_publish_done(request_id) is Some(done) {
-              self.emit_notice(PublishDone(request_id, done))
+              self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
             }
           }
           self.object_streams.incoming_object_streams.remove(stream)
@@ -912,7 +686,7 @@ fn Session::receive_control(
         self.control.peer_control_stream = Some(stream)
         self.peer_max_filter_ranges = setup_max_filter_ranges(setup)
         self.ready = true
-        self.emit_notice(HandshakeComplete(setup))
+        self.emit_notice(Control(HandshakeCompleteNotice(setup)))
         let mut actions : Array[SessionAction] = []
         if !trailing.is_empty() {
           match self.decode_control_messages(trailing) {
@@ -967,10 +741,10 @@ fn Session::decode_control_messages(
       Complete(message, _) => {
         match message {
           GoAway(goaway) => {
-            self.emit_notice(ControlMessageReceived(message))
+            self.emit_notice(Control(ControlMessageReceivedNotice(message)))
             actions.append(self.receive_control_goaway(goaway))
           }
-          _ => self.emit_notice(ControlMessageReceived(message))
+          _ => self.emit_notice(Control(ControlMessageReceivedNotice(message)))
         }
         if self.state == Closed {
           self.control.control_buffer.clear()
@@ -1023,12 +797,6 @@ pub extend SessionEvent with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
 pub extend SessionEvent with Eq::{equal, not_equal}
-
-///|
-pub extend SessionNotice with @moonbitlang/core/debug.Debug::{to_repr}
-
-///|
-pub extend SessionNotice with Eq::{equal, not_equal}
 
 ///|
 pub extend SessionAction with @moonbitlang/core/debug.Debug::{to_repr}

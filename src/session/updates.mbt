@@ -108,9 +108,11 @@ fn Session::receive_peer_subscription_update(
     for update_id in rejected_updates {
       actions.push(SendChunk(stream, bytes))
       self.emit_notice(
-        PeerSubscriptionUpdateRejected(
-          InboundRequestUpdate::new(request_id, update_id, stream),
-          error,
+        Subscribe(
+          PeerSubscriptionUpdateRejectedNotice(
+            InboundRequestUpdate::new(request_id, update_id, stream),
+            error,
+          ),
         ),
       )
     }
@@ -146,10 +148,12 @@ fn Session::receive_peer_subscription_update(
   }
   subscription.pending_updates.push(pending)
   self.emit_notice(
-    PeerSubscriptionUpdateRequested(
-      InboundRequestUpdate::new(request_id, update_id, stream),
-      message.parameters,
-      effective_parameters,
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        InboundRequestUpdate::new(request_id, update_id, stream),
+        message.parameters,
+        effective_parameters,
+      ),
     ),
   )
   Ok([])
@@ -340,9 +344,11 @@ pub fn Session::accept_subscription_update(
     }
   }
   self.emit_notice(
-    PeerSubscriptionUpdateAccepted(
-      InboundRequestUpdate::new(request_id, update_id, stream),
-      subscription.parameters,
+    Subscribe(
+      PeerSubscriptionUpdateAcceptedNotice(
+        InboundRequestUpdate::new(request_id, update_id, stream),
+        subscription.parameters,
+      ),
     ),
   )
   Ok(self.finish_actions(actions))
@@ -480,6 +486,6 @@ fn Session::finish_failed_subscription(
     Err(_) => return []
   }
   self.note_request_local_fin(stream)
-  self.emit_notice(PublishDone(subscription.request_id, done))
+  self.emit_notice(Publish(PublishDoneNotice(subscription.request_id, done)))
   [SendFin(stream, bytes)]
 }

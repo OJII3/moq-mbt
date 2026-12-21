@@ -19,10 +19,12 @@ test "session handshake and trailing control message survive byte fragments" {
   }
   assert_eq(last_actions, [CloseConnection(0UL, b"")])
   assert_eq(session.take_notices(), [
-    HandshakeComplete(setup),
-    ControlMessageReceived(GoAway({ uri: b"tail", timeout_ms: 0UL, })),
-    ControlGoAwayReceived(b"tail", 0UL),
-    SessionEnded(Local(0UL, b"")),
+    Control(HandshakeCompleteNotice(setup)),
+    Control(
+      ControlMessageReceivedNotice(GoAway({ uri: b"tail", timeout_ms: 0UL, })),
+    ),
+    Control(ControlGoAwayReceivedNotice(b"tail", 0UL)),
+    Lifecycle(SessionEndedNotice(Local(0UL, b""))),
   ])
 }
 
@@ -39,9 +41,9 @@ test "control stream decodes a large message fragmented byte by byte" {
   }
   assert_eq(last_actions, [CloseConnection(0UL, b"")])
   assert_eq(session.take_notices(), [
-    ControlMessageReceived(GoAway({ uri, timeout_ms: 7UL, })),
-    ControlGoAwayReceived(uri, 7UL),
-    SessionEnded(Local(0UL, b"")),
+    Control(ControlMessageReceivedNotice(GoAway({ uri, timeout_ms: 7UL, }))),
+    Control(ControlGoAwayReceivedNotice(uri, 7UL)),
+    Lifecycle(SessionEndedNotice(Local(0UL, b""))),
   ])
 }
 
@@ -62,7 +64,9 @@ test "fragmented control frame enforces the configured buffer limit at the bound
     session.receive(StreamData(StreamId(11), wire[16:17].to_owned())),
     Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(session.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
 }
 
 ///|
@@ -90,11 +94,14 @@ test "request stream decodes many concatenated responses fragmented byte by byte
   }
   let notices = session.take_notices()
   assert_eq(notices.length(), count + 1)
-  assert_eq(notices[0], LocalSubscribeEstablished(request_id, 1UL))
+  assert_eq(
+    notices[0],
+    Subscribe(LocalSubscribeEstablishedNotice(request_id, 1UL)),
+  )
   for i = 1; i < notices.length(); i = i + 1 {
     assert_eq(
       notices[i],
-      PublishStateNotifyReceived(request_id, { parameters: [], }),
+      Publish(PublishStateNotifyReceivedNotice(request_id, { parameters: [], })),
     )
   }
 }
@@ -148,8 +155,8 @@ test "fetch data stream decodes large fragmented payloads within bounds" {
     )
   }
   assert_eq(client.take_notices(), [
-    FetchObjectReceived(request_id, first),
-    FetchObjectReceived(request_id, second),
+    Fetch(FetchObjectReceivedNotice(request_id, first)),
+    Fetch(FetchObjectReceivedNotice(request_id, second)),
   ])
   assert_eq(client.receive(InboundStreamFinished(StreamId(30))), Ok([]))
 }

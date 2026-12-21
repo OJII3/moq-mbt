@@ -279,7 +279,9 @@ test "driver terminates on an asynchronous stream open failure" {
   transport.complete_open(OpenFailed(Backend(-10L)))
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(Transport(Backend(-10L))))
-  assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-10L)))])
+  assert_eq(driver.take_notices(), [
+    Lifecycle(SessionEndedNotice(Transport(Backend(-10L)))),
+  ])
 }
 
 ///|
@@ -294,7 +296,9 @@ test "driver terminates on an asynchronous stream write failure" {
   transport.complete_send(StreamId(4L), WriteFailed(Backend(-11L)))
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(Transport(Backend(-11L))))
-  assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-11L)))])
+  assert_eq(driver.take_notices(), [
+    Lifecycle(SessionEndedNotice(Transport(Backend(-11L)))),
+  ])
 }
 
 ///|
@@ -309,7 +313,9 @@ test "driver treats a transport failure event as terminal" {
   driver.receive(TransportFailed(Backend(-12L)))
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(Transport(Backend(-12L))))
-  assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-12L)))])
+  assert_eq(driver.take_notices(), [
+    Lifecycle(SessionEndedNotice(Transport(Backend(-12L)))),
+  ])
   assert_eq(updates.val, 1)
 }
 
@@ -345,7 +351,9 @@ test "driver turns a fatal transport result into a session end" {
   let _ = driver.dispatch([SendChunk(StreamId(4L), b"payload")])
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(Transport(Backend(-9L))))
-  assert_eq(driver.take_notices(), [SessionEnded(Transport(Backend(-9L)))])
+  assert_eq(driver.take_notices(), [
+    Lifecycle(SessionEndedNotice(Transport(Backend(-9L)))),
+  ])
 }
 
 ///|
@@ -399,7 +407,7 @@ test "driver reports datagram write failure without failing the session" {
   assert_false(driver.failed())
   assert_eq(driver.failure(), None)
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(7UL), Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(7UL), Unavailable)),
   ])
 }
 
@@ -415,7 +423,7 @@ test "driver reports a canceled datagram send as closed" {
   transport.datagram_callbacks[0](WriteCanceled)
   assert_false(driver.failed())
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(8UL), Closed),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(8UL), Closed)),
   ])
 }
 
@@ -833,7 +841,9 @@ test "driver set_now_ms anchors and expires session GOAWAY deadlines on tick" {
   assert_eq(driver.take_notices(), [])
   driver.set_now_ms(110UL)
   driver.tick()
-  assert_eq(driver.take_notices(), [SessionEnded(Local(0x10UL, b""))])
+  assert_eq(driver.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(0x10UL, b""))),
+  ])
   assert_eq(transport.closes, [(0x10UL, b"")])
 }
 
@@ -881,7 +891,9 @@ test "driver delivers queued object chunk expiry to the timed session" {
   driver.tick()
   assert_eq(driver.pending_action_count(), 0)
   assert_eq(transport.aborts, [(50L, 2UL)])
-  assert_eq(driver.take_notices(), [StreamSendFinished(StreamId(50L), Reset)])
+  assert_eq(driver.take_notices(), [
+    Stream(StreamSendFinishedNotice(StreamId(50L), Reset)),
+  ])
 }
 
 ///|
@@ -905,7 +917,7 @@ test "driver delivers queued datagram expiry to the timed session" {
       payload: b"payload",
     })
     .unwrap()
-  assert_eq(driver.take_notices(), [DatagramQueued(token)])
+  assert_eq(driver.take_notices(), [Datagram(DatagramQueuedNotice(token))])
   assert_eq(driver.pending_action_count(), 1)
   now.val = 109UL
   driver.tick()
@@ -953,9 +965,11 @@ test "driver delivers notices from rejected action batches without duplication" 
   assert_eq(driver.dispatch(actions), QueueFull)
   assert_eq(updates.val, 1)
   assert_eq(driver.take_notices(), [
-    PeerSubscriptionAccepted(
-      @session.InboundRequest::new(RequestId(3UL), StreamId(42)),
-      TrackAlias(1UL),
+    Subscribe(
+      PeerSubscriptionAcceptedNotice(
+        @session.InboundRequest::new(RequestId(3UL), StreamId(42)),
+        TrackAlias(1UL),
+      ),
     ),
   ])
   assert_eq(driver.pending_action_count(), 1)
@@ -982,7 +996,7 @@ test "driver update handler fires for too-large dispatches that drain notices" {
   assert_eq(session.receive(PeerClosed(1UL)), Ok([]))
   assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"12345")]), TooLarge)
   assert_eq(updates.val, 1)
-  assert_eq(driver.take_notices(), [SessionEnded(Peer(1UL))])
+  assert_eq(driver.take_notices(), [Lifecycle(SessionEndedNotice(Peer(1UL)))])
   assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"12345")]), TooLarge)
   assert_eq(updates.val, 1)
 }
@@ -1005,7 +1019,7 @@ test "driver update handler fires on failed event and dispatch boundaries" {
   driver.receive(DatagramSendCapabilityChanged(enabled=false, max_length=0))
   assert_eq(updates.val, 2)
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
   ])
 
   assert_eq(
@@ -1015,7 +1029,7 @@ test "driver update handler fires on failed event and dispatch boundaries" {
   assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"x")]), DriverFailed)
   assert_eq(updates.val, 3)
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(2UL), Closed),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(2UL), Closed)),
   ])
 
   assert_eq(
@@ -1026,7 +1040,7 @@ test "driver update handler fires on failed event and dispatch boundaries" {
   driver.pump()
   assert_eq(updates.val, 4)
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(3UL), Internal),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(3UL), Internal)),
   ])
   driver.pumping = false
 }
@@ -1046,7 +1060,7 @@ test "driver update handler fires when pump is called re-entrantly" {
   driver.pump()
   assert_eq(updates.val, 1)
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(4UL), Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(4UL), Unavailable)),
   ])
   driver.pumping = false
 }
@@ -1102,7 +1116,7 @@ test "driver notice count overflow fails terminally and preserves admitted notic
   assert_eq(driver.failure(), Some(PendingOverflow))
   assert_eq(transport.closes, [(1UL, b"driver pending queue overflow")])
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
   ])
 }
 
@@ -1124,16 +1138,16 @@ test "pending overflow preserves admitted notices and leaves session notices und
     Ok([]),
   )
   driver.append_notices([
-    DatagramLocalWriteFailed(DatagramToken(3UL), Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(3UL), Unavailable)),
   ])
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(PendingOverflow))
   assert_eq(transport.closes, [(1UL, b"driver pending queue overflow")])
   assert_eq(session.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(2UL), Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(2UL), Unavailable)),
   ])
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
   ])
 }
 
@@ -1152,7 +1166,9 @@ test "driver notice byte overflow fails terminally and preserves admitted notice
   assert_eq(driver.failure(), Some(PendingOverflow))
   assert_eq(transport.closes, [(1UL, b"driver pending queue overflow")])
   assert_eq(driver.take_notices(), [
-    ControlMessageReceived(GoAway({ uri: b"abcde", timeout_ms: 0UL, })),
+    Control(
+      ControlMessageReceivedNotice(GoAway({ uri: b"abcde", timeout_ms: 0UL, })),
+    ),
   ])
 }
 
@@ -1191,11 +1207,15 @@ test "driver notice and opened stream queues drain FIFO and clear" {
   )
   assert_eq(
     driver.pop_notice(),
-    Some(DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable)),
+    Some(
+      Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
+    ),
   )
   assert_eq(
     driver.pop_notice(),
-    Some(DatagramLocalWriteFailed(DatagramToken(2UL), Unavailable)),
+    Some(
+      Datagram(DatagramLocalWriteFailedNotice(DatagramToken(2UL), Unavailable)),
+    ),
   )
   assert_eq(driver.pop_notice(), None)
   assert_eq(
@@ -1207,8 +1227,8 @@ test "driver notice and opened stream queues drain FIFO and clear" {
     Ok([]),
   )
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(3UL), Unavailable),
-    DatagramLocalWriteFailed(DatagramToken(4UL), Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(3UL), Unavailable)),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(4UL), Unavailable)),
   ])
   assert_eq(driver.take_notices(), [])
 
@@ -1303,7 +1323,7 @@ test "driver update handler fires when take_notices overflows while draining" {
     Ok([]),
   )
   assert_eq(driver.take_notices(), [
-    DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable),
+    Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
   ])
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(PendingOverflow))
@@ -1326,88 +1346,70 @@ test "driver notice size counts variable-length payloads across notice kinds" {
   ]
   assert_eq(
     notice_size_bytes(
-      PublishDone(RequestId(0UL), {
-        code: 0UL,
-        stream_count: 0UL,
-        reason: b"12345",
-      }),
+      Publish(
+        PublishDoneNotice(RequestId(0UL), {
+          code: 0UL,
+          stream_count: 0UL,
+          reason: b"12345",
+        }),
+      ),
     ),
     5L,
   )
   assert_eq(
     notice_size_bytes(
-      PeerFetchRequested(
-        @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
-        track,
-        { group: 0UL, object: 0UL, },
-        { group: 1UL, object: 0UL, },
-        parameters,
+      Fetch(
+        PeerFetchRequestedNotice(
+          @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
+          track,
+          { group: 0UL, object: 0UL, },
+          { group: 1UL, object: 0UL, },
+          parameters,
+        ),
       ),
     ),
     19L,
   )
   assert_eq(
     notice_size_bytes(
-      LocalPublishAccepted(RequestId(0UL), track, TrackAlias(1UL)),
+      Publish(
+        LocalPublishAcceptedNotice(RequestId(0UL), track, TrackAlias(1UL)),
+      ),
     ),
     9L,
   )
   assert_eq(
     notice_size_bytes(
-      PeerPublicationRequested(
-        @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
-        track,
-        [{ kind: 0x03UL, value: Data(b"ab"), }],
-        b"prop",
+      Publish(
+        PeerPublicationRequestedNotice(
+          @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
+          track,
+          [{ kind: 0x03UL, value: Data(b"ab"), }],
+          b"prop",
+        ),
       ),
     ),
     15L,
   )
   assert_eq(
     notice_size_bytes(
-      LocalPublishRejected(RequestId(0UL), {
-        code: 1UL,
-        retry_interval: 0UL,
-        reason: b"no",
-        redirect: b"here",
-      }),
+      Publish(
+        LocalPublishRejectedNotice(RequestId(0UL), {
+          code: 1UL,
+          retry_interval: 0UL,
+          reason: b"no",
+          redirect: b"here",
+        }),
+      ),
     ),
     6L,
   )
   assert_eq(
     notice_size_bytes(
-      LocalTrackStatusReceived(RequestId(0UL), {
-        parameters: [{ kind: 0x09UL, value: Data(b"ok"), }],
-        properties: b"p",
-      }),
-    ),
-    3L,
-  )
-  assert_eq(
-    notice_size_bytes(
-      LocalFetchResponseAccepted(RequestId(0UL), StreamId(20), {
-        end_of_track: 0,
-        end_location: { group: 0UL, object: 0UL, },
-        parameters: [{ kind: 0x09UL, value: Data(b"x"), }],
-        track_properties: b"tp",
-      }),
-    ),
-    3L,
-  )
-  assert_eq(
-    notice_size_bytes(
-      PublishStateNotifyReceived(RequestId(0UL), {
-        parameters: [{ kind: 0x09UL, value: Data(b"notify"), }],
-      }),
-    ),
-    6L,
-  )
-  assert_eq(
-    notice_size_bytes(
-      ControlMessageReceived(
-        PublishSkipped({
-          track_namespace_suffix: { fields: [b"a"], },
-          track_name: b"bc",
+      TrackStatus(
+        LocalTrackStatusReceivedNotice(RequestId(0UL), {
+          parameters: [{ kind: 0x09UL, value: Data(b"ok"), }],
+          properties: b"p",
         }),
       ),
     ),
@@ -1415,26 +1417,75 @@ test "driver notice size counts variable-length payloads across notice kinds" {
   )
   assert_eq(
     notice_size_bytes(
-      ControlMessageReceived(GoAway({ uri: b"abcde", timeout_ms: 0UL, })),
+      Fetch(
+        LocalFetchResponseAcceptedNotice(RequestId(0UL), StreamId(20), {
+          end_of_track: 0,
+          end_location: { group: 0UL, object: 0UL, },
+          parameters: [{ kind: 0x09UL, value: Data(b"x"), }],
+          track_properties: b"tp",
+        }),
+      ),
     ),
-    5L,
+    3L,
   )
   assert_eq(
     notice_size_bytes(
-      HandshakeComplete({ options: [{ kind: 3UL, value: Data(b"token"), }], }),
+      Publish(
+        PublishStateNotifyReceivedNotice(RequestId(0UL), {
+          parameters: [{ kind: 0x09UL, value: Data(b"notify"), }],
+        }),
+      ),
     ),
-    5L,
+    6L,
   )
   assert_eq(
     notice_size_bytes(
-      PeerNamespaceSubscriptionRequested(
-        @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
-        { fields: [b"demo", b"x"], },
+      Control(
+        ControlMessageReceivedNotice(
+          PublishSkipped({
+            track_namespace_suffix: { fields: [b"a"], },
+            track_name: b"bc",
+          }),
+        ),
+      ),
+    ),
+    3L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      Control(
+        ControlMessageReceivedNotice(
+          GoAway({ uri: b"abcde", timeout_ms: 0UL, }),
+        ),
       ),
     ),
     5L,
   )
-  assert_eq(notice_size_bytes(SessionEnded(Local(0UL, b"bye"))), 3L)
+  assert_eq(
+    notice_size_bytes(
+      Control(
+        HandshakeCompleteNotice({
+          options: [{ kind: 3UL, value: Data(b"token"), }],
+        }),
+      ),
+    ),
+    5L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      Namespace(
+        PeerNamespaceSubscriptionRequestedNotice(
+          @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
+          { fields: [b"demo", b"x"], },
+        ),
+      ),
+    ),
+    5L,
+  )
+  assert_eq(
+    notice_size_bytes(Lifecycle(SessionEndedNotice(Local(0UL, b"bye")))),
+    3L,
+  )
 }
 
 ///|
@@ -1465,15 +1516,17 @@ test "driver notice byte accounting overflows on PeerFetchRequested parameters" 
   })
   let updates = Ref(0)
   driver.set_update_handler(fn() { updates.val = updates.val + 1 })
-  let notice : @session.SessionNotice = PeerFetchRequested(
-    @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
-    { namespace_fields: [b"demo"], name: b"video", },
-    { group: 0UL, object: 0UL, },
-    { group: 1UL, object: 0UL, },
-    [
-      { kind: 0x03UL, value: Data(b"12345"), },
-      { kind: 0x20UL, value: NamespacePrefix({ fields: [b"ns"], }), },
-    ],
+  let notice : @session.SessionNotice = Fetch(
+    PeerFetchRequestedNotice(
+      @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
+      { namespace_fields: [b"demo"], name: b"video", },
+      { group: 0UL, object: 0UL, },
+      { group: 1UL, object: 0UL, },
+      [
+        { kind: 0x03UL, value: Data(b"12345"), },
+        { kind: 0x20UL, value: NamespacePrefix({ fields: [b"ns"], }), },
+      ],
+    ),
   )
   driver.append_notices([notice])
   assert_true(driver.failed())

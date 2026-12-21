@@ -36,18 +36,22 @@ test "SUBSCRIBE PUBLISH_DONE closes its request direction once while objects dra
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ObjectReceived(
-      0UL,
-      { namespace_fields: [b"demo"], name: b"video", },
-      header,
-      [subscriber_frame(0UL, b"late")],
+    Object(
+      ObjectReceivedNotice(
+        0UL,
+        { namespace_fields: [b"demo"], name: b"video", },
+        header,
+        [subscriber_frame(0UL, b"late")],
+      ),
     ),
   ])
 
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    GroupFinished(0UL, 0UL),
-    PublishDone(0UL, { code: 0UL, stream_count: 1UL, reason: b"", }),
+    Object(GroupFinishedNotice(0UL, 0UL)),
+    Publish(
+      PublishDoneNotice(0UL, { code: 0UL, stream_count: 1UL, reason: b"", }),
+    ),
   ])
 }
 
@@ -84,7 +88,7 @@ test "PUBLISH_DONE received before malformed Object FIN reports once after strea
     subscriber.receive(InboundStreamFinished(StreamId(40))),
     Ok([StopReceiving(StreamId(40), 3UL)]),
   )
-  assert_eq(subscriber.take_notices(), [PublishDone(0UL, done)])
+  assert_eq(subscriber.take_notices(), [Publish(PublishDoneNotice(0UL, done))])
 
   assert_eq(subscriber.receive(StreamReset(StreamId(40), 1UL)), Ok([]))
 }
@@ -104,7 +108,9 @@ test "initial REQUEST_ERROR closes the request direction once" {
     ),
     Ok([SendFin(StreamId(30), b"")]),
   )
-  assert_eq(subscriber.take_notices(), [LocalSubscribeRejected(0UL, error)])
+  assert_eq(subscriber.take_notices(), [
+    Subscribe(LocalSubscribeRejectedNotice(0UL, error)),
+  ])
 
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
   assert_eq(subscriber.cancel_request(0UL), Ok([]))
@@ -147,7 +153,9 @@ test "NEW_GROUP_REQUEST requires DYNAMIC_GROUPS in SUBSCRIBE_OK properties" {
     subscriber.receive(StreamData(StreamId(30), response)),
     Ok([CloseConnection(3UL, b"")]),
   )
-  assert_eq(subscriber.take_notices(), [SessionEnded(Local(3UL, b""))])
+  assert_eq(subscriber.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
   let malformed_subscriber = subscriber_pending()
   let malformed = b"\x04\x00\x03\x01\x00\x30"
   assert_eq(
@@ -155,7 +163,9 @@ test "NEW_GROUP_REQUEST requires DYNAMIC_GROUPS in SUBSCRIBE_OK properties" {
     Ok([AbortSend(StreamId(30), 3UL), StopReceiving(StreamId(30), 3UL)]),
   )
   assert_eq(malformed_subscriber.take_notices(), [
-    LocalSubscriptionEnded(0UL, StreamId(30), subscriber_track()),
+    Subscribe(
+      LocalSubscriptionEndedNotice(0UL, StreamId(30), subscriber_track()),
+    ),
   ])
 }
 
@@ -173,7 +183,9 @@ test "SUBSCRIBE update FIN still accepts SUBSCRIBE_OK, late Objects, and PUBLISH
     properties: b"",
   }).unwrap()
   assert_eq(subscriber.receive(StreamData(StreamId(30), subscribe_ok)), Ok([]))
-  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(0UL, 1UL)])
+  assert_eq(subscriber.take_notices(), [
+    Subscribe(LocalSubscribeEstablishedNotice(0UL, 1UL)),
+  ])
 
   assert_eq(
     subscriber.update_subscription(0UL, []),
@@ -213,17 +225,19 @@ test "SUBSCRIBE update FIN still accepts SUBSCRIBE_OK, late Objects, and PUBLISH
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ObjectReceived(
-      0UL,
-      { namespace_fields: [b"demo"], name: b"video", },
-      header,
-      [frame],
+    Object(
+      ObjectReceivedNotice(
+        0UL,
+        { namespace_fields: [b"demo"], name: b"video", },
+        header,
+        [frame],
+      ),
     ),
   ])
 
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    GroupFinished(0UL, 0UL),
-    PublishDone(0UL, done),
+    Object(GroupFinishedNotice(0UL, 0UL)),
+    Publish(PublishDoneNotice(0UL, done)),
   ])
 }

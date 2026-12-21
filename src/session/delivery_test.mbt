@@ -178,7 +178,9 @@ test "deadline expiry event aborts a queued object chunk like a local send stop"
     .receive(ActionDeadlineExpired(StreamSend(StreamId(50))))
     .unwrap()
   assert_eq(expired, [AbortSend(StreamId(50), 2UL)])
-  assert_eq(publisher.take_notices(), [StreamSendFinished(StreamId(50), Reset)])
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(StreamId(50), Reset)),
+  ])
 }
 
 ///|
@@ -193,7 +195,7 @@ test "deadline expiry event clears a pending object datagram without a notice" {
     [SendObjectDatagram(sent_token, _, 110UL)] => assert_eq(sent_token, token)
     _ => fail("expected one timed datagram")
   }
-  assert_eq(publisher.take_notices(), [DatagramQueued(token)])
+  assert_eq(publisher.take_notices(), [Datagram(DatagramQueuedNotice(token))])
   assert_eq(
     publisher.receive(ActionDeadlineExpired(DatagramSend(token))),
     Ok([]),

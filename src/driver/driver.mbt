@@ -725,78 +725,91 @@ fn control_message_size_bytes(message : @protocol.ControlMessage) -> Int64 {
 ///|
 fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
   match notice {
-    HandshakeComplete(setup) => setup_size_bytes(setup)
-    ControlMessageReceived(message) => control_message_size_bytes(message)
-    LocalPublishAccepted(_, track, _) => track_name_size_bytes(track)
-    LocalPublishRejected(_, error)
-    | LocalSubscribeRejected(_, error)
-    | PeerFetchRejected(_, error)
-    | LocalFetchFailed(_, error)
-    | LocalFetchUpdateRejected(_, _, error)
-    | PeerFetchUpdateRejected(_, error)
-    | LocalNamespacePublicationRejected(_, _, error)
-    | PeerNamespacePublicationRejected(_, error)
-    | LocalNamespaceUpdateRejected(_, _, error)
-    | PeerNamespaceUpdateRejected(_, error)
-    | LocalNamespaceSubscriptionRejected(_, _, error)
-    | PeerNamespaceSubscriptionRejected(_, error)
-    | LocalNamespaceSubscriptionUpdateRejected(_, _, error)
-    | PeerNamespaceSubscriptionUpdateRejected(_, error)
-    | PeerTrackStatusRejected(_, error)
-    | LocalTrackStatusRejected(_, error)
-    | PeerSubscribeTracksRejected(_, error)
-    | LocalSubscribeTracksRejected(_, error)
-    | LocalSubscribeTracksUpdateRejected(_, _, error)
-    | PeerSubscribeTracksUpdateRejected(_, error)
-    | LocalSubscriptionUpdateRejected(_, _, error)
-    | PeerSubscriptionUpdateRejected(_, error)
-    | PeerPublicationRejected(_, error) => request_error_size_bytes(error)
-    PeerSubscriptionRequested(_, track)
-    | LocalPublishSkippedReceived(_, track)
-    | LocalSubscriptionEnded(_, _, track)
-    | PeerSubscriptionEnded(_, track) => track_name_size_bytes(track)
-    PeerFetchRequested(_, track, _, _, parameters) =>
+    Control(HandshakeCompleteNotice(setup)) => setup_size_bytes(setup)
+    Control(ControlMessageReceivedNotice(message)) =>
+      control_message_size_bytes(message)
+    Publish(LocalPublishAcceptedNotice(_, track, _)) =>
+      track_name_size_bytes(track)
+    Publish(LocalPublishRejectedNotice(_, error))
+    | Subscribe(LocalSubscribeRejectedNotice(_, error))
+    | Fetch(PeerFetchRejectedNotice(_, error))
+    | Fetch(LocalFetchFailedNotice(_, error))
+    | Fetch(LocalFetchUpdateRejectedNotice(_, _, error))
+    | Fetch(PeerFetchUpdateRejectedNotice(_, error))
+    | Namespace(LocalNamespacePublicationRejectedNotice(_, _, error))
+    | Namespace(PeerNamespacePublicationRejectedNotice(_, error))
+    | Namespace(LocalNamespaceUpdateRejectedNotice(_, _, error))
+    | Namespace(PeerNamespaceUpdateRejectedNotice(_, error))
+    | Namespace(LocalNamespaceSubscriptionRejectedNotice(_, _, error))
+    | Namespace(PeerNamespaceSubscriptionRejectedNotice(_, error))
+    | Namespace(LocalNamespaceSubscriptionUpdateRejectedNotice(_, _, error))
+    | Namespace(PeerNamespaceSubscriptionUpdateRejectedNotice(_, error))
+    | TrackStatus(PeerTrackStatusRejectedNotice(_, error))
+    | TrackStatus(LocalTrackStatusRejectedNotice(_, error))
+    | SubscribeTracks(PeerSubscribeTracksRejectedNotice(_, error))
+    | SubscribeTracks(LocalSubscribeTracksRejectedNotice(_, error))
+    | SubscribeTracks(LocalSubscribeTracksUpdateRejectedNotice(_, _, error))
+    | SubscribeTracks(PeerSubscribeTracksUpdateRejectedNotice(_, error))
+    | Subscribe(LocalSubscriptionUpdateRejectedNotice(_, _, error))
+    | Subscribe(PeerSubscriptionUpdateRejectedNotice(_, error))
+    | Publish(PeerPublicationRejectedNotice(_, error)) =>
+      request_error_size_bytes(error)
+    Subscribe(PeerSubscriptionRequestedNotice(_, track))
+    | Publish(LocalPublishSkippedReceivedNotice(_, track))
+    | Subscribe(LocalSubscriptionEndedNotice(_, _, track))
+    | Subscribe(PeerSubscriptionEndedNotice(_, track)) =>
+      track_name_size_bytes(track)
+    Fetch(PeerFetchRequestedNotice(_, track, _, _, parameters)) =>
       track_name_size_bytes(track) + parameters_size_bytes(parameters)
-    LocalFetchResponseAccepted(_, _, response) => fetch_ok_size_bytes(response)
-    FetchObjectReceived(_, object) =>
+    Fetch(LocalFetchResponseAcceptedNotice(_, _, response)) =>
+      fetch_ok_size_bytes(response)
+    Fetch(FetchObjectReceivedNotice(_, object)) =>
       object.properties.length().to_int64() + object.payload.length().to_int64()
-    PeerSubscriptionUpdateRequested(_, first, second) =>
+    Subscribe(PeerSubscriptionUpdateRequestedNotice(_, first, second)) =>
       parameters_size_bytes(first) + parameters_size_bytes(second)
-    PeerSubscriptionUpdateAccepted(_, parameters)
-    | PeerFetchUpdateRequested(_, parameters)
-    | PeerNamespaceUpdateRequested(_, parameters) =>
+    Subscribe(PeerSubscriptionUpdateAcceptedNotice(_, parameters))
+    | Fetch(PeerFetchUpdateRequestedNotice(_, parameters))
+    | Namespace(PeerNamespaceUpdateRequestedNotice(_, parameters)) =>
       parameters_size_bytes(parameters)
-    LocalFetchUpdateAccepted(_, _, response)
-    | LocalNamespaceUpdateAccepted(_, _, response)
-    | PeerNamespaceUpdateAccepted(_, response)
-    | LocalNamespaceSubscriptionUpdateAccepted(_, _, response)
-    | PeerNamespaceSubscriptionUpdateAccepted(_, response)
-    | LocalSubscribeTracksUpdateAccepted(_, _, response)
-    | PeerSubscribeTracksUpdateAccepted(_, response)
-    | LocalTrackStatusReceived(_, response)
-    | LocalSubscriptionUpdateAccepted(_, _, response) =>
+    Fetch(LocalFetchUpdateAcceptedNotice(_, _, response))
+    | Namespace(LocalNamespaceUpdateAcceptedNotice(_, _, response))
+    | Namespace(PeerNamespaceUpdateAcceptedNotice(_, response))
+    | Namespace(LocalNamespaceSubscriptionUpdateAcceptedNotice(_, _, response))
+    | Namespace(PeerNamespaceSubscriptionUpdateAcceptedNotice(_, response))
+    | SubscribeTracks(LocalSubscribeTracksUpdateAcceptedNotice(_, _, response))
+    | SubscribeTracks(PeerSubscribeTracksUpdateAcceptedNotice(_, response))
+    | TrackStatus(LocalTrackStatusReceivedNotice(_, response))
+    | Subscribe(LocalSubscriptionUpdateAcceptedNotice(_, _, response)) =>
       request_ok_size_bytes(response)
-    PeerNamespacePublicationRequested(_, track_namespace, parameters) =>
+    Namespace(
+      PeerNamespacePublicationRequestedNotice(_, track_namespace, parameters),
+    ) =>
       track_namespace_size_bytes(track_namespace) +
       parameters_size_bytes(parameters)
-    PeerNamespaceSubscriptionRequested(_, track_namespace)
-    | PeerNamespaceSubscriptionUpdateRequested(_, track_namespace)
-    | PeerSubscribeTracksUpdateRequested(_, track_namespace)
-    | LocalNamespaceDiscovered(_, track_namespace)
-    | PeerNamespaceDiscovered(_, track_namespace)
-    | LocalNamespaceNoLongerAvailable(_, track_namespace)
-    | PeerNamespaceNoLongerAvailable(_, track_namespace) =>
+    Namespace(PeerNamespaceSubscriptionRequestedNotice(_, track_namespace))
+    | Namespace(
+      PeerNamespaceSubscriptionUpdateRequestedNotice(_, track_namespace),
+    )
+    | SubscribeTracks(
+      PeerSubscribeTracksUpdateRequestedNotice(_, track_namespace),
+    )
+    | Namespace(LocalNamespaceDiscoveredNotice(_, track_namespace))
+    | Namespace(PeerNamespaceDiscoveredNotice(_, track_namespace))
+    | Namespace(LocalNamespaceNoLongerAvailableNotice(_, track_namespace))
+    | Namespace(PeerNamespaceNoLongerAvailableNotice(_, track_namespace)) =>
       track_namespace_size_bytes(track_namespace)
-    PeerSubscribeTracksRequested(_, track_namespace, parameters) =>
+    SubscribeTracks(
+      PeerSubscribeTracksRequestedNotice(_, track_namespace, parameters),
+    ) =>
       track_namespace_size_bytes(track_namespace) +
       parameters_size_bytes(parameters)
-    PeerTrackStatusRequested(_, track, parameters) =>
+    TrackStatus(PeerTrackStatusRequestedNotice(_, track, parameters)) =>
       track_name_size_bytes(track) + parameters_size_bytes(parameters)
-    PeerPublicationRequested(_, track, parameters, properties) =>
+    Publish(PeerPublicationRequestedNotice(_, track, parameters, properties)) =>
       track_name_size_bytes(track) +
       parameters_size_bytes(parameters) +
       properties.length().to_int64()
-    ObjectReceived(_, track, _, frames) => {
+    Object(ObjectReceivedNotice(_, track, _, frames)) => {
       let mut bytes = track_name_size_bytes(track)
       for frame in frames {
         bytes = bytes +
@@ -805,53 +818,54 @@ fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
       }
       bytes
     }
-    ObjectDatagramReceived(_, track, datagram) =>
+    Datagram(ObjectDatagramReceivedNotice(_, track, datagram)) =>
       track_name_size_bytes(track) +
       datagram.properties.length().to_int64() +
       datagram.payload.length().to_int64()
-    PublishDone(_, message) => publish_done_size_bytes(message)
-    ControlGoAwayReceived(uri, _) | RequestGoAwayReceived(_, _, uri, _) =>
+    Publish(PublishDoneNotice(_, message)) => publish_done_size_bytes(message)
+    Control(ControlGoAwayReceivedNotice(uri, _))
+    | Lifecycle(RequestGoAwayReceivedNotice(_, _, uri, _)) =>
       uri.length().to_int64()
-    PublishStateNotifyReceived(_, message) =>
+    Publish(PublishStateNotifyReceivedNotice(_, message)) =>
       parameters_size_bytes(message.parameters)
-    SessionEnded(end) =>
+    Lifecycle(SessionEndedNotice(end)) =>
       match end {
         Local(_, reason) => reason.length().to_int64()
         _ => 0L
       }
-    LocalSubscribeEstablished(_, _)
-    | LocalFetchAccepted(_, _)
-    | PeerFetchAccepted(_)
-    | FetchRangeEnded(_, _)
-    | LocalFetchEndOfTrack(_)
-    | LocalFetchFinished(_)
-    | LocalFetchCancelled(_, _)
-    | LocalFetchReset(_, _, _)
-    | PeerFetchReset(_, _, _)
-    | PeerFetchCancelled(_, _)
-    | LocalNamespacePublicationAccepted(_, _)
-    | PeerNamespacePublicationAccepted(_)
-    | LocalNamespaceWithdrawn(_, _)
-    | LocalNamespaceAcceptanceRevoked(_, _)
-    | PeerNamespaceWithdrawn(_)
-    | PeerNamespaceAcceptanceRevoked(_)
-    | LocalNamespaceSubscriptionEstablished(_, _)
-    | PeerNamespaceSubscriptionAccepted(_)
-    | LocalNamespaceSubscriptionEnded(_, _)
-    | PeerNamespaceSubscriptionEnded(_)
-    | PeerTrackStatusAccepted(_)
-    | PeerSubscribeTracksAccepted(_)
-    | LocalSubscribeTracksEstablished(_)
-    | PeerPublicationAccepted(_)
-    | PeerSubscriptionAccepted(_, _)
-    | PeerSubscriptionRejected(_)
-    | ObjectStreamReset(_, _)
-    | StreamDropped(_, _)
-    | ObjectStreamSendFinished(_)
-    | GroupFinished(_, _)
-    | StreamSendFinished(_, _)
-    | DatagramQueued(_)
-    | DatagramLocalWriteFailed(_, _) => 0L
+    Subscribe(LocalSubscribeEstablishedNotice(_, _))
+    | Fetch(LocalFetchAcceptedNotice(_, _))
+    | Fetch(PeerFetchAcceptedNotice(_))
+    | Fetch(FetchRangeEndedNotice(_, _))
+    | Fetch(LocalFetchEndOfTrackNotice(_))
+    | Fetch(LocalFetchFinishedNotice(_))
+    | Fetch(LocalFetchCancelledNotice(_, _))
+    | Fetch(LocalFetchResetNotice(_, _, _))
+    | Fetch(PeerFetchResetNotice(_, _, _))
+    | Fetch(PeerFetchCancelledNotice(_, _))
+    | Namespace(LocalNamespacePublicationAcceptedNotice(_, _))
+    | Namespace(PeerNamespacePublicationAcceptedNotice(_))
+    | Namespace(LocalNamespaceWithdrawnNotice(_, _))
+    | Namespace(LocalNamespaceAcceptanceRevokedNotice(_, _))
+    | Namespace(PeerNamespaceWithdrawnNotice(_))
+    | Namespace(PeerNamespaceAcceptanceRevokedNotice(_))
+    | Namespace(LocalNamespaceSubscriptionEstablishedNotice(_, _))
+    | Namespace(PeerNamespaceSubscriptionAcceptedNotice(_))
+    | Namespace(LocalNamespaceSubscriptionEndedNotice(_, _))
+    | Namespace(PeerNamespaceSubscriptionEndedNotice(_))
+    | TrackStatus(PeerTrackStatusAcceptedNotice(_))
+    | SubscribeTracks(PeerSubscribeTracksAcceptedNotice(_))
+    | SubscribeTracks(LocalSubscribeTracksEstablishedNotice(_))
+    | Publish(PeerPublicationAcceptedNotice(_))
+    | Subscribe(PeerSubscriptionAcceptedNotice(_, _))
+    | Subscribe(PeerSubscriptionRejectedNotice(_))
+    | Object(ObjectStreamResetNotice(_, _))
+    | Stream(StreamDroppedNotice(_, _))
+    | Stream(ObjectStreamSendFinishedNotice(_))
+    | Object(GroupFinishedNotice(_, _))
+    | Stream(StreamSendFinishedNotice(_, _))
+    | Datagram(DatagramQueuedNotice(_))
+    | Datagram(DatagramLocalWriteFailedNotice(_, _)) => 0L
   }
 }
 

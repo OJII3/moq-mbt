@@ -15,7 +15,7 @@ test "inbound request tokens reject cross-family and stale operations" {
     Ok([]),
   )
   let fetch_token = match publisher.take_notices() {
-    [PeerFetchRequested(token, _, _, _, _)] => token
+    [Fetch(PeerFetchRequestedNotice(token, _, _, _, _))] => token
     _ => fail("expected peer FETCH notice")
   }
   assert_eq(fetch_token.request_id(), RequestId(1UL))
@@ -35,7 +35,7 @@ test "inbound request tokens reject cross-family and stale operations" {
     Ok([]),
   )
   let subscribe_token = match publisher.take_notices() {
-    [PeerSubscriptionRequested(token, _)] => token
+    [Subscribe(PeerSubscriptionRequestedNotice(token, _))] => token
     _ => fail("expected peer SUBSCRIBE notice")
   }
   assert_eq(subscribe_token.request_id(), RequestId(3UL))
@@ -72,7 +72,7 @@ test "inbound request tokens reject cross-family and stale operations" {
 
   ignore(publisher.accept_subscription(subscribe_token).unwrap())
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionAccepted(subscribe_token, TrackAlias(1UL)),
+    Subscribe(PeerSubscriptionAcceptedNotice(subscribe_token, TrackAlias(1UL))),
   ])
   assert_eq(
     publisher.accept_subscription(subscribe_token),
@@ -83,7 +83,9 @@ test "inbound request tokens reject cross-family and stale operations" {
     publisher.reject_fetch(fetch_token, error),
     Ok([SendFin(StreamId(60), @protocol.encode_request_error(error).unwrap())]),
   )
-  assert_eq(publisher.take_notices(), [PeerFetchRejected(fetch_token, error)])
+  assert_eq(publisher.take_notices(), [
+    Fetch(PeerFetchRejectedNotice(fetch_token, error)),
+  ])
   assert_eq(publisher.reject_fetch(fetch_token, error), Err(UnknownRequest))
 }
 
@@ -101,7 +103,7 @@ test "inbound update tokens validate against pending updates and stay usable" {
     Ok([]),
   )
   let update_token = match publisher.take_notices() {
-    [PeerSubscriptionUpdateRequested(token, [], [])] => token
+    [Subscribe(PeerSubscriptionUpdateRequestedNotice(token, [], []))] => token
     _ => fail("expected peer REQUEST_UPDATE notice")
   }
   assert_eq(update_token.request_id(), RequestId(1UL))
@@ -157,7 +159,7 @@ test "inbound update tokens validate against pending updates and stay usable" {
 
   ignore(publisher.accept_subscription_update(update_token, ok).unwrap())
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateAccepted(update_token, []),
+    Subscribe(PeerSubscriptionUpdateAcceptedNotice(update_token, [])),
   ])
   assert_eq(
     publisher.accept_subscription_update(update_token, ok),

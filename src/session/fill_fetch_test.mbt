@@ -37,7 +37,7 @@ test "SUBSCRIBE with FILL_PARAMETERS accepts a fill fetch stream" {
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    LocalSubscribeEstablished(subscription_id, 1UL),
+    Subscribe(LocalSubscribeEstablishedNotice(subscription_id, 1UL)),
   ])
 
   let object = @protocol.FetchObject::{
@@ -61,11 +61,13 @@ test "SUBSCRIBE with FILL_PARAMETERS accepts a fill fetch stream" {
   )
   assert_eq(client.receive(StreamData(StreamId(30), wire)), Ok([]))
   assert_eq(client.take_notices(), [
-    FetchObjectReceived(subscription_id, object),
+    Fetch(FetchObjectReceivedNotice(subscription_id, object)),
   ])
 
   assert_eq(client.receive(InboundStreamFinished(StreamId(30))), Ok([]))
-  assert_eq(client.take_notices(), [LocalFetchFinished(subscription_id)])
+  assert_eq(client.take_notices(), [
+    Fetch(LocalFetchFinishedNotice(subscription_id)),
+  ])
 }
 
 ///|
@@ -97,9 +99,11 @@ test "publisher opens a fill fetch stream for a subscription with FILL_PARAMETER
   ignore(publisher.take_notices())
   assert_eq(publisher.receive(StreamData(StreamId(42), subscribe)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionRequested(
-      @session.InboundRequest::new(3UL, 42),
-      publisher_track(),
+    Subscribe(
+      PeerSubscriptionRequestedNotice(
+        @session.InboundRequest::new(3UL, 42),
+        publisher_track(),
+      ),
     ),
   ])
 
@@ -116,7 +120,9 @@ test "publisher opens a fill fetch stream for a subscription with FILL_PARAMETER
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionAccepted(@session.InboundRequest::new(3UL, 42), 1UL),
+    Subscribe(
+      PeerSubscriptionAcceptedNotice(@session.InboundRequest::new(3UL, 42), 1UL),
+    ),
   ])
 
   assert_eq(
@@ -191,7 +197,7 @@ fn fill_test_local_update_subscription() -> (
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscribeEstablished(subscription_id, 1UL),
+    Subscribe(LocalSubscribeEstablishedNotice(subscription_id, 1UL)),
   ])
   let (update_id, _) = subscriber
     .update_subscription(subscription_id, fill_test_parameters())
@@ -210,7 +216,11 @@ fn fill_test_local_update_subscription() -> (
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionUpdateAccepted(subscription_id, update_id, update_ok),
+    Subscribe(
+      LocalSubscriptionUpdateAcceptedNotice(
+        subscription_id, update_id, update_ok,
+      ),
+    ),
   ])
   assert_eq(
     subscriber.receive(InboundStreamStarted(StreamId(30), Unidirectional)),
@@ -276,10 +286,12 @@ fn fill_test_peer_update_fill_subscription() -> @session.Session raise {
   }).unwrap()
   assert_eq(publisher.receive(StreamData(StreamId(40), update)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
-      fill,
-      [],
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+        fill,
+        [],
+      ),
     ),
   ])
   let update_ok = @protocol.RequestOkMessage::{
@@ -300,9 +312,11 @@ fn fill_test_peer_update_fill_subscription() -> @session.Session raise {
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateAccepted(
-      @session.InboundRequestUpdate::new(1UL, 3UL, 40),
-      [],
+    Subscribe(
+      PeerSubscriptionUpdateAcceptedNotice(
+        @session.InboundRequestUpdate::new(1UL, 3UL, 40),
+        [],
+      ),
     ),
   ])
   publisher
@@ -338,7 +352,7 @@ test "rejected SUBSCRIBE with FILL_PARAMETERS releases fill fetch and allows dra
     Ok([SendFin(StreamId(20), b"")]),
   )
   assert_eq(client.take_notices(), [
-    LocalSubscribeRejected(subscription_id, error),
+    Subscribe(LocalSubscribeRejectedNotice(subscription_id, error)),
   ])
 
   // A late fill data stream for the terminated subscription is discarded.
@@ -384,7 +398,13 @@ test "local update-created fill fetch is stopped when the subscription is cancel
     ]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionEnded(subscription_id, 20, client_track(b"archive")),
+    Subscribe(
+      LocalSubscriptionEndedNotice(
+        subscription_id,
+        20,
+        client_track(b"archive"),
+      ),
+    ),
   ])
   assert_eq(subscriber.receive(StreamData(StreamId(30), b"late")), Ok([]))
   assert_eq(
@@ -426,7 +446,9 @@ test "local update-created fill fetch stops on PUBLISH_DONE" {
     ),
     Ok([StopReceiving(StreamId(30), 0UL), SendFin(StreamId(20), b"")]),
   )
-  assert_eq(subscriber.take_notices(), [PublishDone(subscription_id, done)])
+  assert_eq(subscriber.take_notices(), [
+    Publish(PublishDoneNotice(subscription_id, done)),
+  ])
 }
 
 ///|
@@ -491,7 +513,13 @@ test "peer PUBLISH update-created fill fetch counts toward PUBLISH_DONE drain" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionUpdateAccepted(RequestId(1UL), update_id, update_ok),
+    Subscribe(
+      LocalSubscriptionUpdateAcceptedNotice(
+        RequestId(1UL),
+        update_id,
+        update_ok,
+      ),
+    ),
   ])
 
   assert_eq(
@@ -518,7 +546,9 @@ test "peer PUBLISH update-created fill fetch counts toward PUBLISH_DONE drain" {
     ),
     Ok([StopReceiving(StreamId(34), 0UL), SendFin(StreamId(40), b"")]),
   )
-  assert_eq(subscriber.take_notices(), [PublishDone(RequestId(1UL), done)])
+  assert_eq(subscriber.take_notices(), [
+    Publish(PublishDoneNotice(RequestId(1UL), done)),
+  ])
   assert_eq(subscriber.state(), Active)
 }
 
@@ -530,7 +560,13 @@ test "local update-created fill fetch stops on parent peer reset and stop" {
     Ok([AbortSend(StreamId(20), 4UL), StopReceiving(StreamId(30), 4UL)]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionEnded(subscription_id, 20, client_track(b"archive")),
+    Subscribe(
+      LocalSubscriptionEndedNotice(
+        subscription_id,
+        20,
+        client_track(b"archive"),
+      ),
+    ),
   ])
 
   let (stopped, stopped_id, _) = fill_test_local_update_subscription()
@@ -543,7 +579,9 @@ test "local update-created fill fetch stops on parent peer reset and stop" {
     ]),
   )
   assert_eq(stopped.take_notices(), [
-    LocalSubscriptionEnded(stopped_id, 20, client_track(b"archive")),
+    Subscribe(
+      LocalSubscriptionEndedNotice(stopped_id, 20, client_track(b"archive")),
+    ),
   ])
 }
 
@@ -564,9 +602,11 @@ test "peer initial fill fetch cleanup aborts its stream and late StreamOpened" {
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionEnded(
-      @session.InboundRequest::new(3UL, 42),
-      publisher_track(),
+    Subscribe(
+      PeerSubscriptionEndedNotice(
+        @session.InboundRequest::new(3UL, 42),
+        publisher_track(),
+      ),
     ),
   ])
   assert_eq(publisher.state(), Active)
@@ -594,9 +634,11 @@ test "peer update-created fill fetch blocks PUBLISH_DONE and aborts on reset" {
     Ok([AbortSend(StreamId(60), 7UL), AbortSend(StreamId(40), 7UL)]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionEnded(
-      @session.InboundRequest::new(1UL, 40),
-      publisher_track(),
+    Subscribe(
+      PeerSubscriptionEndedNotice(
+        @session.InboundRequest::new(1UL, 40),
+        publisher_track(),
+      ),
     ),
   ])
 }
@@ -622,7 +664,7 @@ test "peer update-created fill fetch cleanup allows PUBLISH_DONE after FIN" {
     publisher.publish_done(StreamId(40), 3UL, b""),
     Ok([SendFin(StreamId(40), @protocol.encode_publish_done(done).unwrap())]),
   )
-  assert_eq(publisher.take_notices(), [PublishDone(1UL, done)])
+  assert_eq(publisher.take_notices(), [Publish(PublishDoneNotice(1UL, done))])
   assert_eq(
     publisher.receive(StreamOpened(FetchData(3UL), StreamId(62))),
     Ok([AbortSend(StreamId(62), 0UL)]),
@@ -660,7 +702,7 @@ test "rejected peer update clears an earlier update-created fill fetch" {
       SendFin(StreamId(40), @protocol.encode_publish_done(done).unwrap()),
     ]),
   )
-  assert_eq(publisher.take_notices(), [PublishDone(1UL, done)])
+  assert_eq(publisher.take_notices(), [Publish(PublishDoneNotice(1UL, done))])
   assert_eq(
     publisher.receive(StreamOpened(FetchData(3UL), StreamId(60))),
     Ok([AbortSend(StreamId(60), 0x20UL)]),
@@ -853,7 +895,7 @@ test "local SUBSCRIBE with RelativeStart(0) fill range at UInt64 maximum accepts
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscribeEstablished(subscription_id, 1UL),
+    Subscribe(LocalSubscribeEstablishedNotice(subscription_id, 1UL)),
   ])
 
   // RelativeStart(0) clamps Largest.Object.Group + 1 to the UInt64 maximum,
@@ -872,8 +914,8 @@ test "local SUBSCRIBE with RelativeStart(0) fill range at UInt64 maximum accepts
   assert_eq(subscriber.receive(StreamData(StreamId(30), wire)), Ok([]))
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    FetchObjectReceived(subscription_id, fill_object),
-    LocalFetchFinished(subscription_id),
+    Fetch(FetchObjectReceivedNotice(subscription_id, fill_object)),
+    Fetch(LocalFetchFinishedNotice(subscription_id)),
   ])
 
   let done = @protocol.PublishDoneMessage::{
@@ -887,7 +929,9 @@ test "local SUBSCRIBE with RelativeStart(0) fill range at UInt64 maximum accepts
     ),
     Ok([SendFin(StreamId(20), b"")]),
   )
-  assert_eq(subscriber.take_notices(), [PublishDone(subscription_id, done)])
+  assert_eq(subscriber.take_notices(), [
+    Publish(PublishDoneNotice(subscription_id, done)),
+  ])
   assert_eq(subscriber.receive(SendCompleted(StreamId(20), Sent)), Ok([]))
   ignore(subscriber.take_notices())
 
@@ -941,7 +985,7 @@ test "local SUBSCRIBE with valid RelativeStart fill range accepts fill objects" 
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscribeEstablished(subscription_id, 1UL),
+    Subscribe(LocalSubscribeEstablishedNotice(subscription_id, 1UL)),
   ])
 
   let object = fill_relative_object(0xffffffffffffffffUL - 1UL, 0UL)
@@ -957,10 +1001,12 @@ test "local SUBSCRIBE with valid RelativeStart fill range accepts fill objects" 
   )
   assert_eq(subscriber.receive(StreamData(StreamId(30), wire)), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    FetchObjectReceived(subscription_id, object),
+    Fetch(FetchObjectReceivedNotice(subscription_id, object)),
   ])
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
-  assert_eq(subscriber.take_notices(), [LocalFetchFinished(subscription_id)])
+  assert_eq(subscriber.take_notices(), [
+    Fetch(LocalFetchFinishedNotice(subscription_id)),
+  ])
 }
 
 ///|
@@ -973,10 +1019,12 @@ fn fill_test_local_publish_update() -> @session.Session raise {
   }).unwrap()
   assert_eq(publisher.receive(StreamData(StreamId(20), update)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateRequested(
-      @session.InboundRequestUpdate::new(0UL, 3UL, 20),
-      fill,
-      [],
+    Subscribe(
+      PeerSubscriptionUpdateRequestedNotice(
+        @session.InboundRequestUpdate::new(0UL, 3UL, 20),
+        fill,
+        [],
+      ),
     ),
   ])
   let update_ok = @protocol.RequestOkMessage::{
@@ -997,9 +1045,11 @@ fn fill_test_local_publish_update() -> @session.Session raise {
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    PeerSubscriptionUpdateAccepted(
-      @session.InboundRequestUpdate::new(0UL, 3UL, 20),
-      [],
+    Subscribe(
+      PeerSubscriptionUpdateAcceptedNotice(
+        @session.InboundRequestUpdate::new(0UL, 3UL, 20),
+        [],
+      ),
     ),
   ])
   let header = @protocol.encode_fetch_header({ request_id: 3UL, })
@@ -1022,7 +1072,7 @@ test "cancelling local PUBLISH stops its update-created fill fetch and releases 
     ]),
   )
   assert_eq(publisher.take_notices(), [
-    LocalSubscriptionEnded(0UL, 20, publisher_track()),
+    Subscribe(LocalSubscriptionEndedNotice(0UL, 20, publisher_track())),
   ])
   assert_eq(
     publisher.receive(StreamOpened(FetchData(3UL), StreamId(62))),
@@ -1052,7 +1102,7 @@ test "resetting or stopping local PUBLISH aborts its update-created fill fetch" 
     Ok([AbortSend(StreamId(20), 7UL), AbortSend(StreamId(60), 7UL)]),
   )
   assert_eq(reset.take_notices(), [
-    LocalSubscriptionEnded(0UL, 20, publisher_track()),
+    Subscribe(LocalSubscriptionEndedNotice(0UL, 20, publisher_track())),
   ])
   assert_eq(
     reset.receive(StreamOpened(FetchData(3UL), StreamId(62))),
@@ -1069,7 +1119,7 @@ test "resetting or stopping local PUBLISH aborts its update-created fill fetch" 
     ]),
   )
   assert_eq(stopped.take_notices(), [
-    LocalSubscriptionEnded(0UL, 20, publisher_track()),
+    Subscribe(LocalSubscriptionEndedNotice(0UL, 20, publisher_track())),
   ])
   assert_eq(
     stopped.receive(StreamOpened(FetchData(3UL), StreamId(62))),
@@ -1096,7 +1146,9 @@ test "GOAWAY timeout on local PUBLISH removes update-created fill fetch and allo
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
   assert_eq(publisher.receive(StreamData(StreamId(20), goaway)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    RequestGoAwayReceived(RequestId(0UL), StreamId(20), b"", 5UL),
+    Lifecycle(
+      RequestGoAwayReceivedNotice(RequestId(0UL), StreamId(20), b"", 5UL),
+    ),
   ])
   assert_eq(
     publisher.receive(Clock(5UL)),
@@ -1163,7 +1215,7 @@ test "PUBLISH_DONE before initial fill FetchHeader completes drain and releases 
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscribeEstablished(subscription_id, 1UL),
+    Subscribe(LocalSubscribeEstablishedNotice(subscription_id, 1UL)),
   ])
 
   let done = @protocol.PublishDoneMessage::{
@@ -1187,12 +1239,12 @@ test "PUBLISH_DONE before initial fill FetchHeader completes drain and releases 
   )
   assert_eq(subscriber.receive(StreamData(StreamId(30), wire)), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    FetchObjectReceived(subscription_id, object),
+    Fetch(FetchObjectReceivedNotice(subscription_id, object)),
   ])
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    LocalFetchFinished(subscription_id),
-    PublishDone(subscription_id, done),
+    Fetch(LocalFetchFinishedNotice(subscription_id)),
+    Publish(PublishDoneNotice(subscription_id, done)),
   ])
   assert_eq(subscriber.state(), Active)
 
@@ -1207,7 +1259,9 @@ test "PUBLISH_DONE before initial fill FetchHeader completes drain and releases 
     properties: b"",
   }).unwrap()
   assert_eq(subscriber.receive(StreamData(StreamId(32), ok)), Ok([]))
-  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(next_id, 1UL)])
+  assert_eq(subscriber.take_notices(), [
+    Subscribe(LocalSubscribeEstablishedNotice(next_id, 1UL)),
+  ])
 }
 
 ///|
@@ -1239,7 +1293,7 @@ test "PUBLISH_DONE before update fill FetchHeader completes completion and drain
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscribeEstablished(subscription_id, 1UL),
+    Subscribe(LocalSubscribeEstablishedNotice(subscription_id, 1UL)),
   ])
   let (update_id, _) = subscriber
     .update_subscription(subscription_id, fill_test_parameters())
@@ -1258,7 +1312,11 @@ test "PUBLISH_DONE before update fill FetchHeader completes completion and drain
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionUpdateAccepted(subscription_id, update_id, update_ok),
+    Subscribe(
+      LocalSubscriptionUpdateAcceptedNotice(
+        subscription_id, update_id, update_ok,
+      ),
+    ),
   ])
 
   let done = @protocol.PublishDoneMessage::{
@@ -1281,11 +1339,13 @@ test "PUBLISH_DONE before update fill FetchHeader completes completion and drain
     Ok([]),
   )
   assert_eq(subscriber.receive(StreamData(StreamId(30), wire)), Ok([]))
-  assert_eq(subscriber.take_notices(), [FetchObjectReceived(update_id, object)])
+  assert_eq(subscriber.take_notices(), [
+    Fetch(FetchObjectReceivedNotice(update_id, object)),
+  ])
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    LocalFetchFinished(update_id),
-    PublishDone(subscription_id, done),
+    Fetch(LocalFetchFinishedNotice(update_id)),
+    Publish(PublishDoneNotice(subscription_id, done)),
   ])
 
   ignore(subscriber.receive(SendCompleted(StreamId(20), Sent)))
@@ -1368,7 +1428,13 @@ test "PUBLISH_DONE before peer PUBLISH update fill FetchHeader completes drain" 
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    LocalSubscriptionUpdateAccepted(RequestId(1UL), update_id, update_ok),
+    Subscribe(
+      LocalSubscriptionUpdateAcceptedNotice(
+        RequestId(1UL),
+        update_id,
+        update_ok,
+      ),
+    ),
   ])
   let done = @protocol.PublishDoneMessage::{
     code: 0UL,
@@ -1390,11 +1456,13 @@ test "PUBLISH_DONE before peer PUBLISH update fill FetchHeader completes drain" 
     Ok([]),
   )
   assert_eq(subscriber.receive(StreamData(StreamId(34), wire)), Ok([]))
-  assert_eq(subscriber.take_notices(), [FetchObjectReceived(update_id, object)])
+  assert_eq(subscriber.take_notices(), [
+    Fetch(FetchObjectReceivedNotice(update_id, object)),
+  ])
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(34))), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    LocalFetchFinished(update_id),
-    PublishDone(RequestId(1UL), done),
+    Fetch(LocalFetchFinishedNotice(update_id)),
+    Publish(PublishDoneNotice(RequestId(1UL), done)),
   ])
   assert_eq(subscriber.state(), Active)
 }
@@ -1456,8 +1524,8 @@ test "PUBLISH_DONE before fill stream reset or drop completes drain" {
     if kind == 0UL {
       assert_eq(subscriber.receive(StreamReset(StreamId(30), 7UL)), Ok([]))
       assert_eq(subscriber.take_notices(), [
-        LocalFetchReset(subscription_id, 30, 7UL),
-        PublishDone(subscription_id, done),
+        Fetch(LocalFetchResetNotice(subscription_id, 30, 7UL)),
+        Publish(PublishDoneNotice(subscription_id, done)),
       ])
     } else {
       assert_eq(
@@ -1465,8 +1533,8 @@ test "PUBLISH_DONE before fill stream reset or drop completes drain" {
         Ok([]),
       )
       assert_eq(subscriber.take_notices(), [
-        StreamDropped(StreamId(30), EventQueueCount),
-        PublishDone(subscription_id, done),
+        Stream(StreamDroppedNotice(StreamId(30), EventQueueCount)),
+        Publish(PublishDoneNotice(subscription_id, done)),
       ])
     }
     assert_eq(subscriber.state(), Active)
@@ -1524,7 +1592,7 @@ test "PUBLISH_DONE rejects a late fill FetchHeader beyond the announced stream c
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    ObjectReceived(subscription_id, track, subgroup, [frame]),
+    Object(ObjectReceivedNotice(subscription_id, track, subgroup, [frame])),
   ])
 
   let done = @protocol.PublishDoneMessage::{
@@ -1563,8 +1631,8 @@ test "PUBLISH_DONE rejects a late fill FetchHeader beyond the announced stream c
 
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    GroupFinished(subscription_id, 0UL),
-    PublishDone(subscription_id, done),
+    Object(GroupFinishedNotice(subscription_id, 0UL)),
+    Publish(PublishDoneNotice(subscription_id, done)),
   ])
   assert_eq(subscriber.state(), Active)
 
@@ -1579,7 +1647,9 @@ test "PUBLISH_DONE rejects a late fill FetchHeader beyond the announced stream c
     properties: b"",
   }).unwrap()
   assert_eq(subscriber.receive(StreamData(StreamId(34), next_ok)), Ok([]))
-  assert_eq(subscriber.take_notices(), [LocalSubscribeEstablished(next_id, 1UL)])
+  assert_eq(subscriber.take_notices(), [
+    Subscribe(LocalSubscribeEstablishedNotice(next_id, 1UL)),
+  ])
 }
 
 ///|
@@ -1619,7 +1689,9 @@ test "PUBLISH_DONE discards a fill fetch that arrives after drain completion" {
     ),
     Ok([SendFin(StreamId(20), b"")]),
   )
-  assert_eq(subscriber.take_notices(), [PublishDone(subscription_id, done)])
+  assert_eq(subscriber.take_notices(), [
+    Publish(PublishDoneNotice(subscription_id, done)),
+  ])
 
   let object = fill_test_object()
   let wire = fill_test_wire(subscription_id.to_uint64(), object)

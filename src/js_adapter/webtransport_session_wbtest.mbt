@@ -134,7 +134,9 @@ async test "web transport driver retries after local send budget frees without f
   @js.sleep(1)
   assert_eq(driver.pending_action_count(), 0)
   assert_false(driver.failed())
-  assert_eq(driver.take_notices(), [StreamSendFinished(StreamId(4L), Reset)])
+  assert_eq(driver.take_notices(), [
+    Stream(StreamSendFinishedNotice(StreamId(4L), Reset)),
+  ])
 }
 
 ///|
@@ -151,7 +153,9 @@ async test "web transport stream-local write errors stay stream-scoped" {
   assert_false(driver.failed())
   assert_eq(driver.failure(), None)
   assert_eq(driver.pending_action_count(), 0)
-  assert_eq(driver.take_notices(), [StreamSendFinished(StreamId(4L), Reset)])
+  assert_eq(driver.take_notices(), [
+    Stream(StreamSendFinishedNotice(StreamId(4L), Reset)),
+  ])
 }
 
 ///|
@@ -172,12 +176,16 @@ async test "web transport session driver drains notices FIFO before none" {
     Ok([]),
   )
   match driver.next_notice().wait() {
-    Some(DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable)) => ()
+    Some(
+      Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
+    ) => ()
     Some(_) => fail("unexpected first notice")
     None => fail("missing first notice")
   }
   match driver.next_notice().wait() {
-    Some(DatagramLocalWriteFailed(DatagramToken(2UL), Unavailable)) => ()
+    Some(
+      Datagram(DatagramLocalWriteFailedNotice(DatagramToken(2UL), Unavailable)),
+    ) => ()
     Some(_) => fail("unexpected second notice")
     None => fail("missing second notice")
   }
@@ -201,7 +209,9 @@ async test "web transport session driver fails on bounded notice overflow" {
     Ok([]),
   )
   match driver.next_notice().wait() {
-    Some(DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable)) => ()
+    Some(
+      Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
+    ) => ()
     Some(_) => fail("unexpected first notice")
     None => fail("missing admitted notice")
   }

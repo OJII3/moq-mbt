@@ -30,7 +30,7 @@ pub fn Session::accept_publication(
     Err(error) => return Err(Encoding(error))
   }
   stored.mark_accepted()
-  self.emit_notice(PeerPublicationAccepted(request))
+  self.emit_notice(Publish(PeerPublicationAcceptedNotice(request)))
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
@@ -70,7 +70,7 @@ pub fn Session::reject_publication(
     .unwrap(),
   )
   self.note_request_local_fin(stream)
-  self.emit_notice(PeerPublicationRejected(request, error))
+  self.emit_notice(Publish(PeerPublicationRejectedNotice(request, error)))
   Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
@@ -143,11 +143,13 @@ fn Session::receive_peer_publication(
   }
   self.set_request_stream_owner(stream, PublicationResponse(request_id))
   self.emit_notice(
-    PeerPublicationRequested(
-      InboundRequest::new(request_id, stream),
-      message.track,
-      message.parameters,
-      message.properties,
+    Publish(
+      PeerPublicationRequestedNotice(
+        InboundRequest::new(request_id, stream),
+        message.track,
+        message.parameters,
+        message.properties,
+      ),
     ),
   )
   Ok([])
@@ -196,7 +198,9 @@ fn Session::receive_publication_message(
               request.parameters,
               notify.parameters,
             )
-            self.emit_notice(PublishStateNotifyReceived(request_id, notify))
+            self.emit_notice(
+              Publish(PublishStateNotifyReceivedNotice(request_id, notify)),
+            )
             []
           }
           PublishDone(done) if request.is_accepted() =>
@@ -243,10 +247,12 @@ fn Session::receive_publication_message(
             }
             request.pending_local_update = None
             self.emit_notice(
-              LocalSubscriptionUpdateAccepted(
-                request_id,
-                pending.request_id,
-                response,
+              Subscribe(
+                LocalSubscriptionUpdateAcceptedNotice(
+                  request_id,
+                  pending.request_id,
+                  response,
+                ),
               ),
             )
             []
@@ -255,10 +261,12 @@ fn Session::receive_publication_message(
             request.pending_local_update = None
             request.update_failed = true
             self.emit_notice(
-              LocalSubscriptionUpdateRejected(
-                request_id,
-                pending.request_id,
-                error,
+              Subscribe(
+                LocalSubscriptionUpdateRejectedNotice(
+                  request_id,
+                  pending.request_id,
+                  error,
+                ),
               ),
             )
             []

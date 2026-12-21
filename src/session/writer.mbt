@@ -264,7 +264,7 @@ fn Session::abort_outgoing_object_stream(
   }
   let subscription_stream = outgoing.subscription_stream
   self.close_outgoing_object_stream(stream)
-  self.emit_notice(StreamSendFinished(stream, Reset))
+  self.emit_notice(Stream(StreamSendFinishedNotice(stream, Reset)))
   let extra = self.finish_failed_subscription(subscription_stream)
   Ok(self.finish_actions([AbortSend(stream, code)] + extra))
 }

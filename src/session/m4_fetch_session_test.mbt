@@ -113,8 +113,8 @@ test "peer FETCH GROUP_ORDER Byte selects descending object order" {
   ignore(client.take_notices())
   assert_eq(client.receive(StreamData(StreamId(30), data)), Ok([]))
   assert_eq(client.take_notices(), [
-    FetchObjectReceived(local_id, object),
-    FetchObjectReceived(local_id, { ..object, group_id: 1UL, }),
+    Fetch(FetchObjectReceivedNotice(local_id, object)),
+    Fetch(FetchObjectReceivedNotice(local_id, { ..object, group_id: 1UL, })),
   ])
 }
 

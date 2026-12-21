@@ -131,13 +131,17 @@ fn Session::receive_track_status_response(
           RequestOk(response) => {
             request.state = Terminal
             let actions = self.request_local_fin_actions(stream)
-            self.emit_notice(LocalTrackStatusReceived(request_id, response))
+            self.emit_notice(
+              TrackStatus(LocalTrackStatusReceivedNotice(request_id, response)),
+            )
             actions
           }
           RequestError(error) => {
             request.state = Terminal
             let actions = self.request_local_fin_actions(stream)
-            self.emit_notice(LocalTrackStatusRejected(request_id, error))
+            self.emit_notice(
+              TrackStatus(LocalTrackStatusRejectedNotice(request_id, error)),
+            )
             actions
           }
           _ => return Err(UnexpectedMessage)
@@ -198,7 +202,7 @@ pub fn Session::accept_track_status(
   }
   inbound.state = Terminal
   self.note_request_local_fin(stream)
-  self.emit_notice(PeerTrackStatusAccepted(request))
+  self.emit_notice(TrackStatus(PeerTrackStatusAcceptedNotice(request)))
   Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
@@ -231,7 +235,7 @@ pub fn Session::reject_track_status(
   }
   inbound.state = Terminal
   self.note_request_local_fin(stream)
-  self.emit_notice(PeerTrackStatusRejected(request, error))
+  self.emit_notice(TrackStatus(PeerTrackStatusRejectedNotice(request, error)))
   Ok(self.finish_actions([SendFin(stream, bytes)]))
 }
 
@@ -273,10 +277,12 @@ fn Session::receive_peer_track_status(
   self.track_status.inbound_track_status[stream] = inbound
   self.set_request_stream_owner(stream, InboundTrackStatus(inbound.request_id))
   self.emit_notice(
-    PeerTrackStatusRequested(
-      InboundRequest::new(inbound.request_id, stream),
-      inbound.track,
-      inbound.parameters,
+    TrackStatus(
+      PeerTrackStatusRequestedNotice(
+        InboundRequest::new(inbound.request_id, stream),
+        inbound.track,
+        inbound.parameters,
+      ),
     ),
   )
   Ok([])

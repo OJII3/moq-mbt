@@ -54,8 +54,8 @@ fn interop_finished_streams(
   let mut finished = 0
   for notice in notices {
     match notice {
-      ObjectStreamSendFinished(_) => finished += 1
-      SessionEnded(end) =>
+      Stream(ObjectStreamSendFinishedNotice(_)) => finished += 1
+      Lifecycle(SessionEndedNotice(end)) =>
         fail("relay ended the publisher session: \{end.to_repr()}")
       _ => ()
     }
@@ -84,21 +84,21 @@ fn DataSubgroupObservation::observe_notices(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      LocalSubscribeEstablished(id, _) if id.to_uint64() == subscription =>
-        self.established = true
-      LocalSubscribeRejected(id, error) if id.to_uint64() == subscription =>
-        fail("SUBSCRIBE rejected: \{error.to_repr()}")
-      ObjectReceived(id, _, header, frames) if id.to_uint64() == subscription =>
-        self.observe(header, frames)
-      ObjectDatagramReceived(id, _, _) if id.to_uint64() == subscription =>
-        fail("received an unexpected object datagram")
-      PublishDone(id, done) if id.to_uint64() == subscription => {
+      Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+        subscription => self.established = true
+      Subscribe(LocalSubscribeRejectedNotice(id, error)) if id.to_uint64() ==
+        subscription => fail("SUBSCRIBE rejected: \{error.to_repr()}")
+      Object(ObjectReceivedNotice(id, _, header, frames)) if id.to_uint64() ==
+        subscription => self.observe(header, frames)
+      Datagram(ObjectDatagramReceivedNotice(id, _, _)) if id.to_uint64() ==
+        subscription => fail("received an unexpected object datagram")
+      Publish(PublishDoneNotice(id, done)) if id.to_uint64() == subscription => {
         guard done.code == 2UL else {
           fail("PUBLISH_DONE used code \{done.code}; expected TRACK_ENDED (2)")
         }
         self.done = Some(done)
       }
-      SessionEnded(end) =>
+      Lifecycle(SessionEndedNotice(end)) =>
         fail("relay ended the subscriber session: \{end.to_repr()}")
       _ => ()
     }
@@ -164,7 +164,7 @@ fn interop_accept_data_subscription(
   )
   for notice in notices {
     match notice {
-      SessionEnded(end) =>
+      Lifecycle(SessionEndedNotice(end)) =>
         fail("relay ended the publisher session: \{end.to_repr()}")
       _ => ()
     }
@@ -219,7 +219,7 @@ fn interop_publish_data_subgroup(
   )
   for notice in notices {
     match notice {
-      PublishDone(_, done) => {
+      Publish(PublishDoneNotice(_, done)) => {
         guard done.code == 2UL else {
           fail("PUBLISH_DONE used code \{done.code}; expected TRACK_ENDED (2)")
         }
@@ -227,7 +227,7 @@ fn interop_publish_data_subgroup(
           fail("PUBLISH_DONE reported \{done.stream_count} streams; expected 3")
         }
       }
-      SessionEnded(end) =>
+      Lifecycle(SessionEndedNotice(end)) =>
         fail("relay ended the publisher session: \{end.to_repr()}")
       _ => ()
     }
@@ -277,7 +277,7 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
     if subscription_stream is None {
       for notice in lifecycle_poll(publisher, 10) {
         match notice {
-          PeerSubscriptionRequested(request, subscribed_track) => {
+          Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track)) => {
             guard subscribed_track == track else {
               fail(
                 "upstream SUBSCRIBE used \{subscribed_track.to_display_string()}; expected the 19-field namespace",
@@ -286,7 +286,7 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
             interop_accept_data_subscription(publisher, request)
             subscription_stream = Some(request.stream())
           }
-          SessionEnded(end) =>
+          Lifecycle(SessionEndedNotice(end)) =>
             fail("relay ended the publisher session: \{end.to_repr()}")
           _ => ()
         }

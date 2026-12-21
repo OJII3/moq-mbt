@@ -387,7 +387,7 @@ fn HistoryPublisher::observe_publisher_notices(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      PeerSubscriptionRequested(request, subscribed_track) => {
+      Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track)) => {
         guard subscribed_track == self.track else {
           fail("upstream SUBSCRIBE requested an unexpected track")
         }
@@ -417,7 +417,7 @@ fn HistoryPublisher::observe_publisher_notices(
         }
         self.observe_publisher_notices(peer, more)
       }
-      PeerSubscriptionUpdateRequested(update, _, _) => {
+      Subscribe(PeerSubscriptionUpdateRequestedNotice(update, _, _)) => {
         let response = @protocol.RequestOkMessage::{
           parameters: [],
           properties: b"",
@@ -429,9 +429,9 @@ fn HistoryPublisher::observe_publisher_notices(
         )
         self.observe_publisher_notices(peer, more)
       }
-      PeerFetchRequested(request, track, start, end, parameters) =>
+      Fetch(PeerFetchRequestedNotice(request, track, start, end, parameters)) =>
         self.serve_fetch(peer, request, track, start, end, parameters)
-      ObjectStreamSendFinished(stream) => {
+      Stream(ObjectStreamSendFinishedNotice(stream)) => {
         let stream_id = stream.to_int64()
         match self.stream_owners.get(stream_id) {
           Some(owner) => {
@@ -441,16 +441,16 @@ fn HistoryPublisher::observe_publisher_notices(
           None => ()
         }
       }
-      PublishDone(_, done) => {
+      Publish(PublishDoneNotice(_, done)) => {
         guard done.code == 2UL else {
           fail("publisher PUBLISH_DONE used code \{done.code}; expected 2")
         }
       }
-      LocalPublishRejected(_, error) =>
+      Publish(LocalPublishRejectedNotice(_, error)) =>
         fail("PUBLISH rejected: \{error.to_repr()}")
-      LocalNamespacePublicationRejected(_, _, error) =>
+      Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
         fail("PUBLISH_NAMESPACE rejected: \{error.to_repr()}")
-      SessionEnded(end) =>
+      Lifecycle(SessionEndedNotice(end)) =>
         fail("history publisher session ended: \{end.to_repr()}")
       _ => ()
     }
@@ -602,7 +602,7 @@ fn HistoryFetchReader::observe(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      LocalFetchResponseAccepted(id, _, response) if !self.invalid_phase &&
+      Fetch(LocalFetchResponseAcceptedNotice(id, _, response)) if !self.invalid_phase &&
         id.to_uint64() == self.active_request => {
         guard response.end_location.group == self.expected_end.0 &&
           response.end_location.object == self.expected_end.1 else {
@@ -613,7 +613,7 @@ fn HistoryFetchReader::observe(
         }
         self.accepted = true
       }
-      FetchObjectReceived(id, object) if !self.invalid_phase &&
+      Fetch(FetchObjectReceivedNotice(id, object)) if !self.invalid_phase &&
         id.to_uint64() == self.active_request => {
         guard self.accepted else {
           fail("FETCH Object arrived before FETCH_OK")
@@ -633,7 +633,7 @@ fn HistoryFetchReader::observe(
         }
         self.expected_position += 1
       }
-      LocalFetchFinished(id) if !self.invalid_phase &&
+      Fetch(LocalFetchFinishedNotice(id)) if !self.invalid_phase &&
         id.to_uint64() == self.active_request => {
         guard self.expected_position == self.expected.length() else {
           fail(
@@ -642,7 +642,8 @@ fn HistoryFetchReader::observe(
         }
         self.finished = true
       }
-      LocalFetchFailed(id, error) if id.to_uint64() == self.active_request =>
+      Fetch(LocalFetchFailedNotice(id, error)) if id.to_uint64() ==
+        self.active_request =>
         if self.invalid_phase && !self.invalid_rejected {
           guard error.code == 0x11UL else {
             fail(
@@ -655,7 +656,8 @@ fn HistoryFetchReader::observe(
         } else {
           fail("valid FETCH failed with code \{error.code}")
         }
-      SessionEnded(end) => fail("FETCH reader session ended: \{end.to_repr()}")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("FETCH reader session ended: \{end.to_repr()}")
       _ => ()
     }
   }
@@ -699,11 +701,12 @@ fn HistoryJoinReader::observe(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      LocalSubscribeEstablished(id, _) if id.to_uint64() == self.subscription =>
-        self.established = true
-      LocalSubscribeRejected(id, error) if id.to_uint64() == self.subscription =>
-        fail("join SUBSCRIBE rejected: \{error.to_repr()}")
-      FetchObjectReceived(id, object) if id.to_uint64() == self.subscription => {
+      Subscribe(LocalSubscribeEstablishedNotice(id, _)) if id.to_uint64() ==
+        self.subscription => self.established = true
+      Subscribe(LocalSubscribeRejectedNotice(id, error)) if id.to_uint64() ==
+        self.subscription => fail("join SUBSCRIBE rejected: \{error.to_repr()}")
+      Fetch(FetchObjectReceivedNotice(id, object)) if id.to_uint64() ==
+        self.subscription => {
         let index = match
           self.fixture.location_index(object.group_id, object.object_id) {
           Some(value) => value
@@ -722,9 +725,9 @@ fn HistoryJoinReader::observe(
         self.fill_seen[index] = true
         self.fill_objects += 1
       }
-      LocalFetchFinished(id) if id.to_uint64() == self.subscription =>
+      Fetch(LocalFetchFinishedNotice(id)) if id.to_uint64() == self.subscription =>
         self.fill_finished = true
-      ObjectReceived(id, _, header, frames) if id.to_uint64() ==
+      Object(ObjectReceivedNotice(id, _, header, frames)) if id.to_uint64() ==
         self.subscription =>
         for frame in frames {
           let index = match
@@ -746,13 +749,15 @@ fn HistoryJoinReader::observe(
           self.live_seen[index] = true
           self.live_objects += 1
         }
-      PublishDone(id, done) if id.to_uint64() == self.subscription => {
+      Publish(PublishDoneNotice(id, done)) if id.to_uint64() ==
+        self.subscription => {
         guard done.code == 2UL else {
           fail("join PUBLISH_DONE used code \{done.code}; expected 2")
         }
         self.done = true
       }
-      SessionEnded(end) => fail("join reader session ended: \{end.to_repr()}")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("join reader session ended: \{end.to_repr()}")
       _ => ()
     }
   }
