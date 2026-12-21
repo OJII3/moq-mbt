@@ -35,26 +35,145 @@ pub(all) enum DecodeResult[T] {
 }
 
 ///|
-/// Encode a non-negative integer with the Draft 22 variable-length prefix form.
-pub fn encode_vi64(value : UInt64) -> Bytes {
-  let width = @vi64.encoded_width(value)
-  let bytes : Array[Byte] = Array::make(width, 0)
+fn vi64_width(value : UInt64) -> Int32 {
+  @vi64.encoded_width(value)
+}
+
+///|
+fn write_vi64_at(
+  data : FixedArray[Byte],
+  offset : Int32,
+  width : Int32,
+  value : UInt64,
+) -> Unit {
   for i = width - 1; i > 0; i = i - 1 {
-    bytes[i] = (value >> (8 * (width - 1 - i))).to_byte()
+    data[offset + i] = (value >> (8 * (width - 1 - i))).to_byte()
   }
-  bytes[0] = if width == 9 {
+  data[offset] = if width == 9 {
     0xff
   } else {
     let prefix = (0xff << (9 - width)) & 0xff
     (prefix | (value >> (8 * (width - 1))).to_int()).to_byte()
   }
-  Bytes::from_array(bytes)
 }
 
 ///|
-fn append_vi64s(values : Array[Byte], value : UInt64) -> Unit {
-  for byte in encode_vi64(value) {
-    values.push(byte)
+/// Encode a non-negative integer with the Draft 22 variable-length prefix form.
+#trust_unsafe
+pub fn encode_vi64(value : UInt64) -> Bytes {
+  let width = vi64_width(value)
+  let data = FixedArray::make(width, b'\x00')
+  write_vi64_at(data, 0, width, value)
+  data.unsafe_reinterpret_as_bytes()
+}
+
+///|
+/// Growable byte output used by protocol encoders. Writes are bulk copies and
+/// finishing reuses the backing storage when it is exactly sized.
+priv struct ByteWriter {
+  mut data : FixedArray[Byte]
+  mut len : Int32
+}
+
+///|
+fn ByteWriter::new(capacity~ : Int32) -> ByteWriter {
+  { data: FixedArray::make(capacity, b'\x00'), len: 0, }
+}
+
+///|
+fn ByteWriter::length(self : ByteWriter) -> Int32 {
+  self.len
+}
+
+///|
+fn ByteWriter::ensure(self : ByteWriter, extra : Int32) -> Unit {
+  let required = self.len + extra
+  if required <= self.data.length() {
+    return
+  }
+  let current = self.data.length()
+  let mut capacity = if current == 0 { 8 } else { current }
+  while capacity < required {
+    let next = capacity * 2
+    capacity = if next <= capacity { required } else { next }
+  }
+  self.data = FixedArray::make_and_blit(
+    self.data,
+    allocate_len=capacity,
+    init=b'\x00',
+    len=self.len,
+  )
+}
+
+///|
+fn ByteWriter::write_byte(self : ByteWriter, value : Byte) -> Unit {
+  let offset = self.len
+  if offset == self.data.length() {
+    self.ensure(1)
+  }
+  self.data[offset] = value
+  self.len = offset + 1
+}
+
+///|
+fn ByteWriter::write_vi64(self : ByteWriter, value : UInt64) -> Unit {
+  let width = vi64_width(value)
+  self.ensure(width)
+  let offset = self.len
+  write_vi64_at(self.data, offset, width, value)
+  self.len = offset + width
+}
+
+///|
+fn ByteWriter::write_bytes(self : ByteWriter, value : Bytes) -> Unit {
+  let length = value.length()
+  if length == 0 {
+    return
+  }
+  self.ensure(length)
+  let offset = self.len
+  self.data.blit_from_bytes(offset, value, 0, length)
+  self.len = offset + length
+}
+
+///|
+fn ByteWriter::write_writer(self : ByteWriter, other : ByteWriter) -> Unit {
+  let length = other.len
+  if length == 0 {
+    return
+  }
+  self.ensure(length)
+  let offset = self.len
+  other.data.blit_to(self.data, len=length, dst_offset=offset)
+  self.len = offset + length
+}
+
+///|
+fn ByteWriter::set_u16_be(
+  self : ByteWriter,
+  offset : Int32,
+  value : Int32,
+) -> Unit {
+  self.data[offset] = (value >> 8).to_byte()
+  self.data[offset + 1] = value.to_byte()
+}
+
+///|
+#trust_unsafe
+fn ByteWriter::finish(self : ByteWriter) -> Bytes {
+  let length = self.len
+  if length == 0 {
+    return b""
+  }
+  if length == self.data.length() {
+    self.data.unsafe_reinterpret_as_bytes()
+  } else {
+    FixedArray::make_and_blit(
+      self.data,
+      allocate_len=length,
+      init=b'\x00',
+      len=length,
+    ).unsafe_reinterpret_as_bytes()
   }
 }
 

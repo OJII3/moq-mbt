@@ -70,6 +70,7 @@ priv struct TrackRequestsState {
   published_subscriptions : Map[StreamId, PublishedSubscription]
   aliases : Map[TrackAlias, RequestId]
   largest_published_locations : Map[RequestId, (UInt64, UInt64)]
+  pending_joining_locations : Map[RequestId, Array[StreamId]]
   mut next_track_alias : UInt64
 }
 
@@ -81,6 +82,7 @@ fn TrackRequestsState::new() -> TrackRequestsState {
     published_subscriptions: {},
     aliases: {},
     largest_published_locations: {},
+    pending_joining_locations: {},
     next_track_alias: 1UL,
   }
 }
@@ -92,6 +94,7 @@ fn TrackRequestsState::clear(self : TrackRequestsState) -> Unit {
   self.published_subscriptions.clear()
   self.aliases.clear()
   self.largest_published_locations.clear()
+  self.pending_joining_locations.clear()
 }
 
 ///|

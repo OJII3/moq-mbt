@@ -18,6 +18,7 @@ priv struct ClientRequest {
   mut lifetime : @lifecycle.RequestLifetime
   object_drain : ObjectDrain
   mut parameters : Array[@protocol.MessageParameter]
+  mut forward : Bool
   properties : Bytes
   mut joining_location : @protocol.FetchLocation?
   mut pending_local_update : PendingSubscriptionUpdate?
@@ -59,8 +60,12 @@ fn ClientRequest::mark_accepted(self : ClientRequest) -> Unit {
 }
 
 ///|
-fn ClientRequest::mark_terminal(self : ClientRequest) -> Unit {
+fn ClientRequest::mark_terminal(
+  self : ClientRequest,
+  session : Session,
+) -> Unit {
   self.state = Terminal
+  session.retention_dirty = true
 }
 
 ///|
@@ -79,7 +84,7 @@ fn ClientRequest::can_receive_object_data(self : ClientRequest) -> Bool {
   ) &&
   !self.lifetime.cancelled &&
   !self.update_failed &&
-  subscription_forward(self.parameters)
+  self.forward
 }
 
 ///|
@@ -295,7 +300,7 @@ fn Session::subscription_is_active(self : Session, stream : StreamId) -> Bool {
     return false
   }
   match self.track_requests.published_subscriptions.get(stream) {
-    Some(subscription) => subscription_forward(subscription.parameters)
+    Some(subscription) => subscription.forward
     None => true
   }
 }
@@ -383,6 +388,16 @@ fn Session::receive_response(
                 response.parameters,
               ),
             )
+            request.forward = subscription_forward(request.parameters)
+            let joining_location : @protocol.FetchLocation? = if request.forward {
+              match subscription_largest_location(request.parameters) {
+                Some((group_id, object_id)) =>
+                  Some({ group: group_id, object: object_id, })
+                None => None
+              }
+            } else {
+              None
+            }
             self.track_requests.published_subscriptions[stream] = {
               opened_stream_count: 0UL,
               open_stream_count: 0UL,
@@ -398,16 +413,23 @@ fn Session::receive_response(
                 request.properties,
               ),
               request_id,
+              publisher_request_id: request_id,
               completed_queued: false,
-              joining_location: if subscription_forward(request.parameters) {
-                match subscription_largest_location(request.parameters) {
-                  Some((group_id, object_id)) =>
-                    Some({ group: group_id, object: object_id, })
-                  None => None
-                }
-              } else {
-                None
-              },
+              joining_location,
+              forward: request.forward,
+              object_timeout: resolve_delivery_timeout(
+                request.properties,
+                request.parameters,
+                0x02UL,
+              ),
+              subgroup_timeout: resolve_delivery_timeout(
+                request.properties,
+                request.parameters,
+                0x06UL,
+              ),
+            }
+            if request.forward && joining_location is None {
+              self.add_pending_joining_location(request_id, stream)
             }
             self.emit_notice(
               Publish(
@@ -440,6 +462,7 @@ fn Session::receive_response(
                 request.dynamic_groups = dynamic_groups
                 let old_parameters = request.parameters
                 request.parameters = response.parameters
+                request.forward = subscription_forward(request.parameters)
                 self.update_desired_subscription_parameters(
                   request.track,
                   old_parameters,
@@ -469,7 +492,7 @@ fn Session::receive_response(
               }
             }
           (Publishing, RequestError(error)) if !request.is_accepted() => {
-            request.mark_terminal()
+            request.mark_terminal(self)
             let fin_actions = self.request_local_fin_actions(stream)
             self.emit_notice(
               Publish(LocalPublishRejectedNotice(request_id, error)),
@@ -477,7 +500,7 @@ fn Session::receive_response(
             fin_actions
           }
           (Subscribing, RequestError(error)) if !request.is_accepted() => {
-            request.mark_terminal()
+            request.mark_terminal(self)
             let fill_actions = self.remove_fill_fetches(request_id, error.code)
             let fin_actions = self.request_local_fin_actions(stream)
             self.emit_notice(
@@ -495,6 +518,7 @@ fn Session::receive_response(
               request.parameters,
               notify.parameters,
             )
+            request.forward = subscription_forward(request.parameters)
             self.emit_notice(
               Publish(PublishStateNotifyReceivedNotice(request_id, notify)),
             )
@@ -502,10 +526,11 @@ fn Session::receive_response(
           }
           (Subscribing, RequestOk(response)) if request.pending_local_update
             is Some(pending) => {
-            let was_forwarding = subscription_forward(request.parameters)
+            let was_forwarding = request.forward
             let forwarding = subscription_forward(pending.effective_parameters)
             let old_parameters = request.parameters
             request.parameters = pending.effective_parameters
+            request.forward = forwarding
             self.update_desired_subscription_parameters(
               request.track,
               old_parameters,
@@ -664,7 +689,7 @@ fn Session::receive_publish_done(
     (!request.update_failed && message.code == 8UL) {
     return Err(UnexpectedMessage)
   }
-  request.mark_terminal()
+  request.mark_terminal(self)
   request.pending_local_update = None
   request.object_drain.begin(message)
   let fill_actions = self.stop_open_fill_fetches_on_publish_done(request_id)
@@ -707,6 +732,7 @@ fn Session::note_request_object_stream_closed(
   self : Session,
   request_id : RequestId,
 ) -> Unit {
+  self.retention_dirty = true
   match self.track_requests.requests.get(request_id) {
     Some(request) => request.object_drain.note_stream_closed()
     None => ()
@@ -724,6 +750,7 @@ fn Session::take_ready_publish_done(
   }
   match request.object_drain.take_ready_done() {
     Some(message) => {
+      self.retention_dirty = true
       match request.track_alias {
         Some(track_alias_value) if self.track_requests.aliases.get(
             track_alias_value,
@@ -789,6 +816,7 @@ pub fn Session::publish_track(
       pending_done: None,
     },
     parameters,
+    forward: subscription_forward(parameters),
     joining_location: None,
     pending_local_update: None,
     update_failed: false,
@@ -853,6 +881,7 @@ fn Session::start_subscription_request(
       pending_done: None,
     },
     parameters,
+    forward: subscription_forward(parameters),
     joining_location: None,
     pending_local_update: None,
     update_failed: false,
@@ -973,6 +1002,7 @@ fn Session::cancel_track_request(
     None => false
   }
   let fill_actions = self.remove_fill_fetches(request_id, 1UL)
+  self.retention_dirty = true
   if request.lifetime.cancelled ||
     (request.is_fully_terminal() && !publisher_pending_publish_done) {
     if fill_actions.is_empty() {
@@ -988,7 +1018,7 @@ fn Session::cancel_track_request(
         ),
       )
     None => {
-      request.mark_terminal()
+      request.mark_terminal(self)
       request.lifetime = request.lifetime.advance(Cancel(1UL), false)
       request.response_buffer.clear()
       request.pending_local_update = None
@@ -1194,7 +1224,7 @@ fn Session::end_track_request_stream(
     return []
   }
   let error_code = request.lifetime.cancel_error_code.unwrap()
-  request.mark_terminal()
+  request.mark_terminal(self)
   if request.kind != Subscribing ||
     request.is_accepted() ||
     request.lifetime.peer_send_closed {
@@ -1271,6 +1301,10 @@ fn Session::cancel_outgoing_object_streams(
     Some(subscription) => {
       subscription.pending_updates = []
       subscription.pending_failure = None
+      self.remove_pending_joining_location(
+        subscription.publisher_request_id,
+        subscription_stream,
+      )
     }
     None => ()
   }
@@ -1279,6 +1313,10 @@ fn Session::cancel_outgoing_object_streams(
   )
   for stream in streams {
     self.close_outgoing_object_stream(stream)
+  }
+  if self.track_requests.published_subscriptions.get(subscription_stream)
+    is Some(_) {
+    self.retention_dirty = true
   }
   self.track_requests.published_subscriptions.remove(subscription_stream)
   actions

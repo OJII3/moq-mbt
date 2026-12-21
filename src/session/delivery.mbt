@@ -3,32 +3,46 @@
 let delivery_timeout_error_code : UInt64 = 2UL
 
 ///|
+fn resolve_delivery_timeout(
+  properties : Bytes,
+  parameters : Array[@protocol.MessageParameter],
+  kind : UInt64,
+) -> UInt64 {
+  let publisher_timeout = track_property_timeout(properties, kind)
+  for parameter in parameters {
+    if parameter.kind == kind {
+      if parameter.value is VarInt(value) {
+        return @moq_core.min_nonzero_timeout(publisher_timeout, value)
+      }
+    }
+  }
+  publisher_timeout
+}
+
+///|
 fn Session::delivery_timeout(
   self : Session,
   subscription_stream : StreamId,
   kind : UInt64,
 ) -> UInt64 {
   match self.track_requests.published_subscriptions.get(subscription_stream) {
-    Some(subscription) => {
-      let publisher_timeout = match
-        self.subscription_stream_publisher(subscription_stream) {
-        Some(publisher) =>
-          match
-            self.track_requests.requests.get(publisher.publisher_request_id) {
-            Some(request) => track_property_timeout(request.properties, kind)
-            None => 0UL
-          }
-        None => 0UL
-      }
-      for parameter in subscription.parameters {
-        if parameter.kind == kind {
-          if parameter.value is VarInt(value) {
-            return @moq_core.min_nonzero_timeout(publisher_timeout, value)
-          }
+    Some(subscription) =>
+      if kind == 0x02UL {
+        subscription.object_timeout
+      } else if kind == 0x06UL {
+        subscription.subgroup_timeout
+      } else {
+        match
+          self.track_requests.requests.get(subscription.publisher_request_id) {
+          Some(request) =>
+            resolve_delivery_timeout(
+              request.properties,
+              subscription.parameters,
+              kind,
+            )
+          None => 0UL
         }
       }
-      publisher_timeout
-    }
     None => 0UL
   }
 }
@@ -87,38 +101,45 @@ fn Session::object_datagram_action(
 
 ///|
 fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
-  let expired = self.object_streams.outgoing_object_streams
-    .iter()
-    .filter_map(fn(entry) {
-      let (stream, outgoing) = entry
+  let mut expired : Array[StreamId]? = None
+  if !self.object_streams.outgoing_object_streams.is_empty() {
+    let streams : Array[StreamId] = []
+    for (stream, outgoing) in self.object_streams.outgoing_object_streams {
       if outgoing.delivery_deadline_ms is Some(deadline) &&
         @moq_core.deadline_reached(self.now_ms, deadline) {
-        Some(stream)
-      } else {
-        None
+        streams.push(stream)
       }
-    })
-    .to_array()
-  for (_, pending) in self.object_streams.pending_object_streams {
-    if pending.cancelled_error_code is None {
-      match pending.finish_time_ms {
-        Some(time) =>
-          if self.subgroup_deadline(pending.subscription_stream, time)
-            is Some(deadline) &&
-            @moq_core.deadline_reached(self.now_ms, deadline) {
-            pending.cancelled_error_code = Some(delivery_timeout_error_code)
-          }
-        None => ()
+    }
+    if !streams.is_empty() {
+      expired = Some(streams)
+    }
+  }
+  if !self.object_streams.pending_object_streams.is_empty() {
+    for (_, pending) in self.object_streams.pending_object_streams {
+      if pending.cancelled_error_code is None {
+        match pending.finish_time_ms {
+          Some(time) =>
+            if self.subgroup_deadline(pending.subscription_stream, time)
+              is Some(deadline) &&
+              @moq_core.deadline_reached(self.now_ms, deadline) {
+              pending.cancelled_error_code = Some(delivery_timeout_error_code)
+            }
+          None => ()
+        }
       }
     }
   }
   let actions : Array[SessionAction] = []
-  for stream in expired {
-    match
-      self.abort_outgoing_object_stream(stream, delivery_timeout_error_code) {
-      Ok(extra) => actions.append(extra)
-      Err(_) => ()
-    }
+  match expired {
+    Some(streams) =>
+      for stream in streams {
+        match
+          self.abort_outgoing_object_stream(stream, delivery_timeout_error_code) {
+          Ok(extra) => actions.append(extra)
+          Err(_) => ()
+        }
+      }
+    None => ()
   }
   actions
 }

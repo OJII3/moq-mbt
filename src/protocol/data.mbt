@@ -42,8 +42,7 @@ pub(all) struct SubgroupFrame {
 }
 
 ///|
-/// Encode a Subgroup stream header according to Draft 22.
-pub fn encode_subgroup_header(header : SubgroupHeader) -> Bytes {
+fn write_subgroup_header(writer : ByteWriter, header : SubgroupHeader) -> Unit {
   let mode = match header.subgroup_id_mode {
     Zero => 0UL
     FirstObject => 1UL
@@ -62,20 +61,64 @@ pub fn encode_subgroup_header(header : SubgroupHeader) -> Bytes {
   if header.first_object {
     stream_type = stream_type | 0x40UL
   }
-  let bytes : Array[Byte] = Array(capacity=40)
-  for byte in encode_vi64(stream_type) {
-    bytes.push(byte)
-  }
-  append_vi64s(bytes, header.track_alias)
-  append_vi64s(bytes, header.group_id)
+  writer.write_vi64(stream_type)
+  writer.write_vi64(header.track_alias)
+  writer.write_vi64(header.group_id)
   match header.subgroup_id_mode {
-    Explicit(subgroup_id) => append_vi64s(bytes, subgroup_id)
+    Explicit(subgroup_id) => writer.write_vi64(subgroup_id)
     _ => ()
   }
   if header.publisher_priority is Some(priority) {
-    bytes.push(priority)
+    writer.write_byte(priority)
   }
-  Bytes::from_array(bytes)
+}
+
+///|
+/// Encode a Subgroup stream header according to Draft 22.
+pub fn encode_subgroup_header(header : SubgroupHeader) -> Bytes {
+  let writer = ByteWriter::new(capacity=40)
+  write_subgroup_header(writer, header)
+  writer.finish()
+}
+
+///|
+/// Read one variable-length integer from a byte view without materializing
+/// the input.
+fn read_vi64_view(
+  input : BytesView,
+  offset : Int32,
+  end : Int32,
+) -> (UInt64, Int32)? {
+  if offset >= end {
+    return None
+  }
+  let first = input[offset].to_int()
+  let width = @vi64.decoded_width(first)
+  if end - offset < width {
+    return None
+  }
+  let mut value = (first & (0xff >> width)).to_uint64()
+  for i = 1; i < width; i = i + 1 {
+    value = (value << 8) | input[offset + i].to_uint64()
+  }
+  Some((value, offset + width))
+}
+
+///|
+/// Read a length-prefixed byte field from a view, copying only that field.
+fn read_bytes_view(
+  input : BytesView,
+  offset : Int32,
+  end : Int32,
+) -> (Bytes, Int32)? {
+  guard read_vi64_view(input, offset, end) is Some((length, next)) else {
+    return None
+  }
+  if length > (end - next).to_uint64() {
+    return None
+  }
+  let value_end = next + length.to_int()
+  Some((input[next:value_end].to_owned(), value_end))
 }
 
 ///|
@@ -168,7 +211,38 @@ pub fn SubgroupDecoder::decode_next(
   self : SubgroupDecoder,
   input : Bytes,
 ) -> DecodeResult[SubgroupFrame] {
-  guard read_vi64(input, 0, input.length())
+  self.decode_next_view(input.exact_view())
+}
+
+///|
+/// Decode the next complete Object frame from a byte view. Only the frame's
+/// properties and payload are copied out.
+pub fn SubgroupDecoder::decode_next_view(
+  self : SubgroupDecoder,
+  input : BytesView,
+) -> DecodeResult[SubgroupFrame] {
+  self.decode_next_inner(input, None)
+}
+
+///|
+/// Decode the next Object frame from its header view and an already-owned
+/// payload. The header must end immediately before the payload, or include
+/// the status varint for zero-length payloads.
+pub fn SubgroupDecoder::decode_next_with_payload(
+  self : SubgroupDecoder,
+  header : BytesView,
+  payload : Bytes,
+) -> DecodeResult[SubgroupFrame] {
+  self.decode_next_inner(header, Some(payload))
+}
+
+///|
+fn SubgroupDecoder::decode_next_inner(
+  self : SubgroupDecoder,
+  input : BytesView,
+  payload_override : Bytes?,
+) -> DecodeResult[SubgroupFrame] {
+  guard read_vi64_view(input, 0, input.length())
     is Some((object_id_delta, after_delta)) else {
     return Incomplete
   }
@@ -184,7 +258,7 @@ pub fn SubgroupDecoder::decode_next(
   }
   let mut next = after_delta
   let properties = if self.header.has_properties {
-    guard read_vi64(input, next, input.length())
+    guard read_vi64_view(input, next, input.length())
       is Some((properties_length, after_properties_length)) else {
       return Incomplete
     }
@@ -199,13 +273,13 @@ pub fn SubgroupDecoder::decode_next(
   } else {
     b""
   }
-  guard read_vi64(input, next, input.length())
+  guard read_vi64_view(input, next, input.length())
     is Some((payload_length, after_payload_length)) else {
     return Incomplete
   }
   next = after_payload_length
   let status = if payload_length == 0UL {
-    guard read_vi64(input, next, input.length())
+    guard read_vi64_view(input, next, input.length())
       is Some((status_value, after_status)) else {
       return Incomplete
     }
@@ -222,16 +296,23 @@ pub fn SubgroupDecoder::decode_next(
   if status != Normal && !properties.is_empty() {
     return Invalid(InvalidSubgroup)
   }
-  if payload_length > (input.length() - next).to_uint64() {
-    return Incomplete
+  let payload = match payload_override {
+    None => {
+      if payload_length > (input.length() - next).to_uint64() {
+        return Incomplete
+      }
+      let end = next + payload_length.to_int()
+      input[next:end].to_owned()
+    }
+    Some(value) => {
+      if payload_length != value.length().to_uint64() || next != input.length() {
+        return Invalid(InvalidSubgroup)
+      }
+      value
+    }
   }
   let end = next + payload_length.to_int()
-  let frame = SubgroupFrame::{
-    object_id,
-    status,
-    properties,
-    payload: input[next:end].to_owned(),
-  }
+  let frame = SubgroupFrame::{ object_id, status, properties, payload, }
   self.previous_object_id = Some(object_id)
   if self.resolved_subgroup_id is None {
     self.resolved_subgroup_id = Some(object_id)
@@ -243,7 +324,7 @@ pub fn SubgroupDecoder::decode_next(
 /// Append one Object frame after a Subgroup header. Object IDs are absolute in
 /// memory and encoded as Draft 22 deltas on the wire.
 fn append_subgroup_frame(
-  bytes : Array[Byte],
+  writer : ByteWriter,
   header : SubgroupHeader,
   previous_object_id : UInt64?,
   frame : SubgroupFrame,
@@ -264,25 +345,21 @@ fn append_subgroup_frame(
       frame.object_id - previous - 1UL
     }
   }
-  append_vi64s(bytes, object_id_delta)
+  writer.write_vi64(object_id_delta)
   if header.has_properties {
-    append_vi64s(bytes, frame.properties.length().to_uint64())
-    for byte in frame.properties {
-      bytes.push(byte)
-    }
+    writer.write_vi64(frame.properties.length().to_uint64())
+    writer.write_bytes(frame.properties)
   }
-  append_vi64s(bytes, frame.payload.length().to_uint64())
+  writer.write_vi64(frame.payload.length().to_uint64())
   if frame.payload.is_empty() {
     let status_value = match frame.status {
       Normal => 0UL
       EndOfGroup => 3UL
       EndOfTrack => 4UL
     }
-    append_vi64s(bytes, status_value)
+    writer.write_vi64(status_value)
   }
-  for byte in frame.payload {
-    bytes.push(byte)
-  }
+  writer.write_bytes(frame.payload)
   Ok(())
 }
 
@@ -294,12 +371,12 @@ pub fn encode_subgroup_frame(
   previous_object_id : UInt64?,
   frame : SubgroupFrame,
 ) -> Result[Bytes, CodecError] {
-  let bytes : Array[Byte] = []
-  match append_subgroup_frame(bytes, header, previous_object_id, frame) {
+  let writer = ByteWriter::new(capacity=0)
+  match append_subgroup_frame(writer, header, previous_object_id, frame) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  Ok(Bytes::from_array(bytes))
+  Ok(writer.finish())
 }
 
 ///|
@@ -324,19 +401,17 @@ pub fn encode_subgroup_object_header(
       object_id - previous - 1UL
     }
   }
-  let bytes : Array[Byte] = []
-  append_vi64s(bytes, delta)
+  let writer = ByteWriter::new(capacity=0)
+  writer.write_vi64(delta)
   if header.has_properties {
-    append_vi64s(bytes, properties.length().to_uint64())
-    for byte in properties {
-      bytes.push(byte)
-    }
+    writer.write_vi64(properties.length().to_uint64())
+    writer.write_bytes(properties)
   }
-  append_vi64s(bytes, payload_length)
+  writer.write_vi64(payload_length)
   if payload_length == 0UL {
-    append_vi64s(bytes, 0UL)
+    writer.write_vi64(0UL)
   }
-  Ok(Bytes::from_array(bytes))
+  Ok(writer.finish())
 }
 
 ///|
@@ -346,23 +421,20 @@ pub fn encode_subgroup_stream(
   header : SubgroupHeader,
   frames : Array[SubgroupFrame],
 ) -> Result[Bytes, CodecError] {
-  let header_bytes = encode_subgroup_header(header)
-  let mut capacity = header_bytes.length()
+  let mut capacity = 40
   for frame in frames {
     capacity += 36 + frame.properties.length() + frame.payload.length()
   }
-  let bytes : Array[Byte] = Array(capacity~)
-  for byte in header_bytes {
-    bytes.push(byte)
-  }
+  let writer = ByteWriter::new(capacity~)
+  write_subgroup_header(writer, header)
   let mut previous_object_id : UInt64? = None
   for frame in frames {
-    match append_subgroup_frame(bytes, header, previous_object_id, frame) {
+    match append_subgroup_frame(writer, header, previous_object_id, frame) {
       Ok(_) => previous_object_id = Some(frame.object_id)
       Err(error) => return Err(error)
     }
   }
-  Ok(Bytes::from_array(bytes))
+  Ok(writer.finish())
 }
 
 ///|

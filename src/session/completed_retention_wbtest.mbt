@@ -217,6 +217,39 @@ test "evicted fetch still discards late fill headers safely" {
 }
 
 ///|
+test "cancelling streamless fill fetches triggers retention collection" {
+  let session = retention_session_ready(1UL)
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"archive",
+  }
+  let fill : Array[@protocol.MessageParameter] = [
+    {
+      kind: 0x23UL,
+      value: FillParameters([
+        { kind: 0x21UL, value: LocationFilter(AbsoluteStart(0UL, 0UL)), },
+      ]),
+    },
+  ]
+  let (first_id, _) = session.subscribe_track(track, parameters=fill).unwrap()
+  let (second_id, _) = session.subscribe_track(track, parameters=fill).unwrap()
+  ignore(session.take_notices())
+  assert_true(session.fetch.fetches.get(first_id) is Some(_))
+  assert_true(session.fetch.fetches.get(second_id) is Some(_))
+
+  ignore(session.cancel_fetch(first_id))
+  assert_true(session.fetch.fetches.get(first_id) is Some(_))
+  assert_eq(session.completed_requests.length(), 1)
+
+  ignore(session.cancel_fetch(second_id))
+  assert_true(session.fetch.fetches.get(first_id) is None)
+  assert_true(session.fetch.fetches.get(second_id) is Some(_))
+  assert_eq(session.fetch.evicted_fetches.length(), 1)
+  assert_eq(session.completed_requests.length(), 1)
+  assert_eq(session.state(), Active)
+}
+
+///|
 test "evicting publisher record removes published subscription and largest location" {
   let session = retention_session_ready(1UL)
   let track = @protocol.TrackName::{

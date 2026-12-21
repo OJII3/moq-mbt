@@ -1,14 +1,24 @@
 ///|
-fn control_frame(kind : UInt64, payload : Bytes) -> Result[Bytes, CodecError] {
-  if payload.length() > 65535 {
+fn begin_control_frame(kind : UInt64) -> (ByteWriter, Int32) {
+  let writer = ByteWriter::new(capacity=64)
+  writer.write_vi64(kind)
+  let length_offset = writer.length()
+  writer.write_byte(b'\x00')
+  writer.write_byte(b'\x00')
+  (writer, length_offset)
+}
+
+///|
+fn finish_control_frame(
+  writer : ByteWriter,
+  length_offset : Int32,
+) -> Result[Bytes, CodecError] {
+  let payload_length = writer.length() - length_offset - 2
+  if payload_length > 65535 {
     return Err(MessageTooLarge)
   }
-  let length = payload.length()
-  Ok(
-    encode_vi64(kind) +
-    Bytes::from_array([(length >> 8).to_byte(), length.to_byte()]) +
-    payload,
-  )
+  writer.set_u16_be(length_offset, payload_length)
+  Ok(writer.finish())
 }
 
 ///|
@@ -20,15 +30,17 @@ pub fn encode_subscribe(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let track = match encode_track_name(message.track) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(3)
+  writer.write_vi64(message.request_id)
+  match write_track_name(writer, message.track) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(3, encode_vi64(message.request_id) + track + parameters)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -41,15 +53,17 @@ pub fn encode_track_status(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let track = match encode_track_name(message.track) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(0xd)
+  writer.write_vi64(message.request_id)
+  match write_track_name(writer, message.track) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(0xd, encode_vi64(message.request_id) + track + parameters)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -59,25 +73,22 @@ pub fn encode_publish(message : PublishMessage) -> Result[Bytes, CodecError] {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let track = match encode_track_name(message.track) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(0x1d)
+  writer.write_vi64(message.request_id)
+  match write_track_name(writer, message.track) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
   if !valid_object_properties(message.properties) {
     return Err(InvalidTrackProperties)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  writer.write_vi64(message.track_alias)
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(
-    0x1d,
-    encode_vi64(message.request_id) +
-    track +
-    encode_vi64(message.track_alias) +
-    parameters +
-    message.properties,
-  )
+  writer.write_bytes(message.properties)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -92,14 +103,14 @@ pub fn encode_subscribe_ok(
   if !valid_object_properties(message.properties) {
     return Err(InvalidTrackProperties)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(4)
+  writer.write_vi64(message.track_alias)
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(
-    4,
-    encode_vi64(message.track_alias) + parameters + message.properties,
-  )
+  writer.write_bytes(message.properties)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -122,11 +133,13 @@ pub fn encode_request_ok_for(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(7)
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(7, parameters + message.properties)
+  writer.write_bytes(message.properties)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -156,11 +169,13 @@ pub fn encode_request_update_for(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(2)
+  writer.write_vi64(message.request_id)
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(2, encode_vi64(message.request_id) + parameters)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -171,18 +186,17 @@ pub fn encode_fetch(message : FetchMessage) -> Result[Bytes, CodecError] {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let track_bytes = match encode_track_name(message.track) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(0x16)
+  writer.write_vi64(message.request_id)
+  match write_track_name(writer, message.track) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(
-    0x16,
-    encode_vi64(message.request_id) + track_bytes + parameters,
-  )
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -198,18 +212,16 @@ pub fn encode_fetch_ok(message : FetchOkMessage) -> Result[Bytes, CodecError] {
   if !valid_object_properties(message.track_properties) {
     return Err(InvalidTrackProperties)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(0x18)
+  writer.write_byte(message.end_of_track)
+  writer.write_vi64(message.end_location.group)
+  writer.write_vi64(message.end_location.object)
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(
-    0x18,
-    Bytes::from_array([message.end_of_track]) +
-    encode_vi64(message.end_location.group) +
-    encode_vi64(message.end_location.object) +
-    parameters +
-    message.track_properties,
-  )
+  writer.write_bytes(message.track_properties)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -218,12 +230,11 @@ pub fn encode_goaway(message : GoAwayMessage) -> Result[Bytes, CodecError] {
   if message.uri.length() > 8192 {
     return Err(InvalidGoAwayUri)
   }
-  control_frame(
-    0x10,
-    encode_vi64(message.uri.length().to_uint64()) +
-    message.uri +
-    encode_vi64(message.timeout_ms),
-  )
+  let (writer, length_offset) = begin_control_frame(0x10)
+  writer.write_vi64(message.uri.length().to_uint64())
+  writer.write_bytes(message.uri)
+  writer.write_vi64(message.timeout_ms)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -251,15 +262,17 @@ pub fn encode_subscribe_tracks(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let ns_bytes = match encode_track_namespace(message.track_namespace) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(0x51)
+  writer.write_vi64(message.request_id)
+  match write_namespace(writer, message.track_namespace) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(0x51, encode_vi64(message.request_id) + ns_bytes + parameters)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -271,15 +284,17 @@ fn encode_namespace_request(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let ns_bytes = match encode_track_namespace(message.track_namespace) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(kind)
+  writer.write_vi64(message.request_id)
+  match write_namespace(writer, message.track_namespace) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(kind, encode_vi64(message.request_id) + ns_bytes + parameters)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -303,11 +318,12 @@ fn encode_namespace_suffix(
   kind : UInt64,
   message : NamespaceSuffixMessage,
 ) -> Result[Bytes, CodecError] {
-  let ns_bytes = match encode_track_namespace(message.track_namespace) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(kind)
+  match write_namespace(writer, message.track_namespace) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(kind, ns_bytes)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -315,16 +331,14 @@ fn encode_namespace_suffix(
 pub fn encode_publish_skipped(
   message : PublishSkippedMessage,
 ) -> Result[Bytes, CodecError] {
-  let ns_bytes = match encode_track_namespace(message.track_namespace_suffix) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(0xf)
+  match write_namespace(writer, message.track_namespace_suffix) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(
-    0xf,
-    ns_bytes +
-    encode_vi64(message.track_name.length().to_uint64()) +
-    message.track_name,
-  )
+  writer.write_vi64(message.track_name.length().to_uint64())
+  writer.write_bytes(message.track_name)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -336,11 +350,12 @@ pub fn encode_publish_state_notify(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match encode_parameters(message.parameters) {
-    Ok(bytes) => bytes
+  let (writer, length_offset) = begin_control_frame(0x22)
+  match write_parameters(writer, message.parameters) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
-  control_frame(0x22, parameters)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -354,12 +369,13 @@ pub fn encode_request_error(
   if message.code != 0x34 && !message.redirect.is_empty() {
     return Err(MalformedControlMessage)
   }
-  let payload = encode_vi64(message.code) +
-    encode_vi64(message.retry_interval) +
-    encode_vi64(message.reason.length().to_uint64()) +
-    message.reason +
-    message.redirect
-  control_frame(5, payload)
+  let (writer, length_offset) = begin_control_frame(5)
+  writer.write_vi64(message.code)
+  writer.write_vi64(message.retry_interval)
+  writer.write_vi64(message.reason.length().to_uint64())
+  writer.write_bytes(message.reason)
+  writer.write_bytes(message.redirect)
+  finish_control_frame(writer, length_offset)
 }
 
 ///|
@@ -370,9 +386,10 @@ pub fn encode_publish_done(
   if message.reason.length() > 1024 {
     return Err(MalformedControlMessage)
   }
-  let payload = encode_vi64(message.code) +
-    encode_vi64(message.stream_count) +
-    encode_vi64(message.reason.length().to_uint64()) +
-    message.reason
-  control_frame(0x0b, payload)
+  let (writer, length_offset) = begin_control_frame(0x0b)
+  writer.write_vi64(message.code)
+  writer.write_vi64(message.stream_count)
+  writer.write_vi64(message.reason.length().to_uint64())
+  writer.write_bytes(message.reason)
+  finish_control_frame(writer, length_offset)
 }

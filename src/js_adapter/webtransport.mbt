@@ -133,8 +133,10 @@ pub fn WebTransportConnection::connect(
         raw,
         locally_closed: locally_closed_box,
         streams: {},
-        events: [],
-        event_waiters: [],
+        active_incoming: 0,
+        active_outgoing: 0,
+        events: @deque.from_array([]),
+        event_waiters: @deque.from_array([]),
         next_stream_ref: Ref(1L),
         pending_stream_opens: Ref(0),
         send_budget: SendQueueBudget::new(

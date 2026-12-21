@@ -51,9 +51,6 @@ pub fn encode_object_datagram(
     (!datagram.payload.is_empty() || has_properties) {
     return Err(InvalidDatagram)
   }
-  let bytes : Array[Byte] = Array(
-    capacity=64 + datagram.properties.length() + datagram.payload.length(),
-  )
   let mut kind = 0UL
   if has_properties {
     kind = kind | 0x01UL
@@ -70,34 +67,49 @@ pub fn encode_object_datagram(
   if has_status {
     kind = kind | 0x20UL
   }
-  append_vi64s(bytes, kind)
-  append_vi64s(bytes, datagram.track_alias)
-  append_vi64s(bytes, datagram.group_id)
-  if datagram.object_id != 0UL {
-    append_vi64s(bytes, datagram.object_id)
+  let status_value = match datagram.status {
+    Normal => 0UL
+    EndOfGroup => 3UL
+    EndOfTrack => 4UL
   }
-  if datagram.publisher_priority is Some(priority) {
-    bytes.push(priority)
+  let mut capacity = vi64_width(kind) +
+    vi64_width(datagram.track_alias) +
+    vi64_width(datagram.group_id)
+  if datagram.object_id != 0UL {
+    capacity += vi64_width(datagram.object_id)
+  }
+  if datagram.publisher_priority is Some(_) {
+    capacity += 1
   }
   if has_properties {
-    append_vi64s(bytes, datagram.properties.length().to_uint64())
-    for byte in datagram.properties {
-      bytes.push(byte)
-    }
+    capacity += vi64_width(datagram.properties.length().to_uint64()) +
+      datagram.properties.length()
   }
   if has_status {
-    let status = match datagram.status {
-      Normal => 0UL
-      EndOfGroup => 3UL
-      EndOfTrack => 4UL
-    }
-    append_vi64s(bytes, status)
+    capacity += vi64_width(status_value)
   } else {
-    for byte in datagram.payload {
-      bytes.push(byte)
-    }
+    capacity += datagram.payload.length()
   }
-  Ok(Bytes::from_array(bytes))
+  let writer = ByteWriter::new(capacity~)
+  writer.write_vi64(kind)
+  writer.write_vi64(datagram.track_alias)
+  writer.write_vi64(datagram.group_id)
+  if datagram.object_id != 0UL {
+    writer.write_vi64(datagram.object_id)
+  }
+  if datagram.publisher_priority is Some(priority) {
+    writer.write_byte(priority)
+  }
+  if has_properties {
+    writer.write_vi64(datagram.properties.length().to_uint64())
+    writer.write_bytes(datagram.properties)
+  }
+  if has_status {
+    writer.write_vi64(status_value)
+  } else {
+    writer.write_bytes(datagram.payload)
+  }
+  Ok(writer.finish())
 }
 
 ///|

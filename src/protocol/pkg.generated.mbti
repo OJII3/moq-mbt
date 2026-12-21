@@ -181,6 +181,8 @@ pub struct FetchDataDecoder {
   // private fields
 }
 pub fn FetchDataDecoder::decode_next(Self, Bytes) -> DecodeResult[FetchDataFrame]
+pub fn FetchDataDecoder::decode_next_view(Self, BytesView) -> DecodeResult[FetchDataFrame]
+pub fn FetchDataDecoder::decode_next_with_payload(Self, BytesView, Bytes) -> DecodeResult[FetchDataFrame]
 pub fn FetchDataDecoder::finish(Self, Bytes) -> Result[Unit, CodecError]
 pub fn FetchDataDecoder::new(FetchGroupOrder) -> Self
 
@@ -511,6 +513,8 @@ pub struct SubgroupDecoder {
   // private fields
 }
 pub fn SubgroupDecoder::decode_next(Self, Bytes) -> DecodeResult[SubgroupFrame]
+pub fn SubgroupDecoder::decode_next_view(Self, BytesView) -> DecodeResult[SubgroupFrame]
+pub fn SubgroupDecoder::decode_next_with_payload(Self, BytesView, Bytes) -> DecodeResult[SubgroupFrame]
 pub fn SubgroupDecoder::new(SubgroupHeader) -> Self
 pub fn SubgroupDecoder::subgroup_id(Self) -> UInt64?
 

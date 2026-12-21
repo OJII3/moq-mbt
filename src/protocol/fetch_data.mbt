@@ -9,10 +9,12 @@ pub(all) struct FetchHeader {
 ///|
 /// Encode the FETCH_HEADER that starts a FETCH data stream.
 pub fn encode_fetch_header(header : FetchHeader) -> Bytes {
-  let bytes : Array[Byte] = Array(capacity=24)
-  append_vi64s(bytes, 0x05UL)
-  append_vi64s(bytes, header.request_id)
-  Bytes::from_array(bytes)
+  let writer = ByteWriter::new(
+    capacity=vi64_width(0x05UL) + vi64_width(header.request_id),
+  )
+  writer.write_vi64(0x05UL)
+  writer.write_vi64(header.request_id)
+  writer.finish()
 }
 
 ///|
@@ -109,7 +111,37 @@ pub fn FetchDataDecoder::decode_next(
   self : FetchDataDecoder,
   input : Bytes,
 ) -> DecodeResult[FetchDataFrame] {
-  guard read_vi64(input, 0, input.length()) is Some((flags, after_flags)) else {
+  self.decode_next_view(input.exact_view())
+}
+
+///|
+/// Decode the next complete frame from a byte view. Only the frame's
+/// properties and payload are copied out.
+pub fn FetchDataDecoder::decode_next_view(
+  self : FetchDataDecoder,
+  input : BytesView,
+) -> DecodeResult[FetchDataFrame] {
+  self.decode_next_inner(input, None)
+}
+
+///|
+/// Decode the next frame from its header view and an already-owned payload.
+/// The header must end immediately before the payload.
+pub fn FetchDataDecoder::decode_next_with_payload(
+  self : FetchDataDecoder,
+  header : BytesView,
+  payload : Bytes,
+) -> DecodeResult[FetchDataFrame] {
+  self.decode_next_inner(header, Some(payload))
+}
+
+///|
+fn FetchDataDecoder::decode_next_inner(
+  self : FetchDataDecoder,
+  input : BytesView,
+  payload_override : Bytes?,
+) -> DecodeResult[FetchDataFrame] {
+  guard read_vi64_view(input, 0, input.length()) is Some((flags, after_flags)) else {
     return Incomplete
   }
   let range_kind = if flags == 0x8cUL {
@@ -147,7 +179,7 @@ pub fn FetchDataDecoder::decode_next(
   }
   let mut next = after_flags
   let group_value = if has_group_delta {
-    guard read_vi64(input, next, input.length()) is Some((value, end)) else {
+    guard read_vi64_view(input, next, input.length()) is Some((value, end)) else {
       return Incomplete
     }
     next = end
@@ -158,7 +190,7 @@ pub fn FetchDataDecoder::decode_next(
   let explicit_subgroup = if !is_range_end &&
     (flags & 0x40UL) == 0UL &&
     subgroup_mode == 3UL {
-    guard read_vi64(input, next, input.length()) is Some((value, end)) else {
+    guard read_vi64_view(input, next, input.length()) is Some((value, end)) else {
       return Incomplete
     }
     next = end
@@ -167,7 +199,7 @@ pub fn FetchDataDecoder::decode_next(
     None
   }
   let object_delta = if has_object_delta {
-    guard read_vi64(input, next, input.length()) is Some((value, end)) else {
+    guard read_vi64_view(input, next, input.length()) is Some((value, end)) else {
       return Incomplete
     }
     next = end
@@ -186,7 +218,7 @@ pub fn FetchDataDecoder::decode_next(
     None
   }
   let properties = if !is_range_end && (flags & 0x20UL) != 0UL {
-    match read_bytes_at(input, next, input.length()) {
+    match read_bytes_view(input, next, input.length()) {
       Some((value, end)) => {
         if !valid_object_properties(value) {
           return Invalid(InvalidFetchObject)
@@ -247,6 +279,9 @@ pub fn FetchDataDecoder::decode_next(
     return Invalid(InvalidFetchObject)
   }
   if is_range_end {
+    if payload_override is Some(_) || next != input.length() {
+      return Invalid(InvalidFetchObject)
+    }
     let range = FetchDataRangeEnd({
       group_id,
       object_id,
@@ -283,13 +318,25 @@ pub fn FetchDataDecoder::decode_next(
   guard publisher_priority is Some(publisher_priority) else {
     return Invalid(InvalidFetchObject)
   }
-  guard read_vi64(input, next, input.length())
+  guard read_vi64_view(input, next, input.length())
     is Some((payload_length, after_payload_length)) else {
     return Incomplete
   }
   next = after_payload_length
-  if payload_length > (input.length() - next).to_uint64() {
-    return Incomplete
+  let payload = match payload_override {
+    None => {
+      if payload_length > (input.length() - next).to_uint64() {
+        return Incomplete
+      }
+      let end = next + payload_length.to_int()
+      input[next:end].to_owned()
+    }
+    Some(value) => {
+      if payload_length != value.length().to_uint64() || next != input.length() {
+        return Invalid(InvalidFetchObject)
+      }
+      value
+    }
   }
   let end = next + payload_length.to_int()
   let frame = FetchDataObject({
@@ -299,7 +346,7 @@ pub fn FetchDataDecoder::decode_next(
     publisher_priority,
     datagram_forwarding,
     properties,
-    payload: input[next:end].to_owned(),
+    payload,
   })
   self.previous_group_id = Some(group_id)
   self.previous_object_id = Some(object_id)
@@ -325,7 +372,7 @@ pub fn FetchDataDecoder::finish(
   }
   let mut offset = 0
   while offset < trailing.length() {
-    match check.decode_next(trailing[offset:].to_owned()) {
+    match check.decode_next_view(trailing[offset:]) {
       Incomplete => return Err(InvalidFetchObject)
       Invalid(error) => return Err(error)
       Complete(_, consumed) => offset += consumed
@@ -362,11 +409,6 @@ pub fn FetchDataEncoder::encode(
   self : FetchDataEncoder,
   frame : FetchDataFrame,
 ) -> Result[Bytes, CodecError] {
-  let capacity = match frame {
-    FetchDataObject(object) =>
-      64 + object.properties.length() + object.payload.length()
-    FetchDataRangeEnd(_) => 64
-  }
   match frame {
     FetchDataObject(object) =>
       if !valid_object_properties(object.properties) {
@@ -374,7 +416,6 @@ pub fn FetchDataEncoder::encode(
       }
     FetchDataRangeEnd(_) => ()
   }
-  let bytes : Array[Byte] = Array(capacity~)
   let mut flags = 0UL
   let group_id = match frame {
     FetchDataObject(object) => object.group_id
@@ -425,13 +466,16 @@ pub fn FetchDataEncoder::encode(
         0x20cUL
       }
       // Range end fields are always explicit, even if the group is unchanged.
-      let fields : Array[Byte] = Array(capacity=32)
-      append_vi64s(fields, group_delta)
-      append_vi64s(fields, object_id)
-      append_vi64s(bytes, flags)
-      for byte in fields {
-        bytes.push(byte)
-      }
+      let capacity = vi64_width(flags) +
+        vi64_width(group_delta) +
+        vi64_width(object_id)
+      let writer = ByteWriter::new(capacity~)
+      writer.write_vi64(flags)
+      writer.write_vi64(group_delta)
+      writer.write_vi64(object_id)
+      self.previous_group_id = Some(group_id)
+      self.previous_object_id = Some(object_id)
+      Ok(writer.finish())
     }
     FetchDataObject(object) => {
       let subgroup_mode = if object.datagram_forwarding {
@@ -477,57 +521,65 @@ pub fn FetchDataEncoder::encode(
       if include_priority {
         flags = flags | 0x10UL
       }
-      if !object.properties.is_empty() {
+      let has_properties = !object.properties.is_empty()
+      if has_properties {
         flags = flags | 0x20UL
       }
-      // Flags precede all optional fields; stage the remaining encoding first.
-      let fields : Array[Byte] = Array(
-        capacity=48 + object.properties.length() + object.payload.length(),
-      )
-      if group_changed || self.previous_group_id is None {
-        append_vi64s(fields, group_delta)
-      }
-      if subgroup_mode == 3UL && !object.datagram_forwarding {
-        append_vi64s(fields, object.subgroup_id.unwrap())
-      }
-      if (flags & 0x04UL) != 0UL {
-        append_vi64s(fields, object_delta)
-      } else if object_delta != 1UL {
+      if (flags & 0x04UL) == 0UL && object_delta != 1UL {
         flags = flags | 0x04UL
-        append_vi64s(fields, object_delta)
+      }
+      let include_group_delta = group_changed || self.previous_group_id is None
+      let include_explicit_subgroup = subgroup_mode == 3UL &&
+        !object.datagram_forwarding
+      let include_object_delta = (flags & 0x04UL) != 0UL
+      let mut capacity = vi64_width(flags)
+      if include_group_delta {
+        capacity += vi64_width(group_delta)
+      }
+      if include_explicit_subgroup {
+        capacity += vi64_width(object.subgroup_id.unwrap())
+      }
+      if include_object_delta {
+        capacity += vi64_width(object_delta)
       }
       if include_priority {
-        fields.push(object.publisher_priority)
+        capacity += 1
       }
-      if !object.properties.is_empty() {
-        append_vi64s(fields, object.properties.length().to_uint64())
-        for byte in object.properties {
-          fields.push(byte)
-        }
+      if has_properties {
+        capacity += vi64_width(object.properties.length().to_uint64()) +
+          object.properties.length()
       }
-      append_vi64s(fields, object.payload.length().to_uint64())
-      for byte in object.payload {
-        fields.push(byte)
+      capacity += vi64_width(object.payload.length().to_uint64()) +
+        object.payload.length()
+      let writer = ByteWriter::new(capacity~)
+      writer.write_vi64(flags)
+      if include_group_delta {
+        writer.write_vi64(group_delta)
       }
-      append_vi64s(bytes, flags)
-      for byte in fields {
-        bytes.push(byte)
+      if include_explicit_subgroup {
+        writer.write_vi64(object.subgroup_id.unwrap())
       }
+      if include_object_delta {
+        writer.write_vi64(object_delta)
+      }
+      if include_priority {
+        writer.write_byte(object.publisher_priority)
+      }
+      if has_properties {
+        writer.write_vi64(object.properties.length().to_uint64())
+        writer.write_bytes(object.properties)
+      }
+      writer.write_vi64(object.payload.length().to_uint64())
+      writer.write_bytes(object.payload)
       self.previous_group_id = Some(group_id)
       self.previous_object_id = Some(object_id)
       if !object.datagram_forwarding {
         self.previous_subgroup_id = object.subgroup_id
       }
       self.previous_priority = Some(object.publisher_priority)
-      return Ok(Bytes::from_array(bytes))
+      Ok(writer.finish())
     }
   }
-  if is_range_end {
-    self.previous_group_id = Some(group_id)
-    self.previous_object_id = Some(object_id)
-    return Ok(Bytes::from_array(bytes))
-  }
-  Err(InvalidFetchObject)
 }
 
 ///|

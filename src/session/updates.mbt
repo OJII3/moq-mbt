@@ -93,7 +93,7 @@ fn Session::receive_peer_subscription_update(
     subscription.pending_updates = []
     if owner.local_publish() {
       if self.track_requests.requests.get(request_id) is Some(request) {
-        request.mark_terminal()
+        request.mark_terminal(self)
       }
     } else if self.track_requests.inbound_subscriptions.get(stream)
       is Some(inbound) {
@@ -259,8 +259,13 @@ pub fn Session::accept_subscription_update(
     None =>
       self.track_requests.largest_published_locations.get(publisher_request_id)
   }
+  let track_properties = match
+    self.track_requests.requests.get(publisher_request_id) {
+    Some(request) => request.properties
+    None => b""
+  }
   let mut response_parameters = response.parameters
-  let was_forwarding = subscription_forward(subscription.parameters)
+  let was_forwarding = subscription.forward
   let forwarding = subscription_forward(pending.effective_parameters)
   if !was_forwarding &&
     forwarding &&
@@ -296,13 +301,30 @@ pub fn Session::accept_subscription_update(
     Err(error) => return Err(Encoding(error))
   }
   ignore(subscription.pending_updates.remove(0))
+  self.retention_dirty = true
   subscription.parameters = pending.effective_parameters
+  subscription.forward = forwarding
+  subscription.object_timeout = resolve_delivery_timeout(
+    track_properties,
+    subscription.parameters,
+    0x02UL,
+  )
+  subscription.subgroup_timeout = resolve_delivery_timeout(
+    track_properties,
+    subscription.parameters,
+    0x06UL,
+  )
   if !was_forwarding && forwarding {
     subscription.joining_location = match response_largest {
       Some((group_id, object_id)) =>
         Some({ group: group_id, object: object_id, })
       None => None
     }
+  }
+  if forwarding && subscription.joining_location is None {
+    self.add_pending_joining_location(publisher_request_id, stream)
+  } else {
+    self.remove_pending_joining_location(publisher_request_id, stream)
   }
   if location_filter_was_updated {
     subscription.resolved_filter = resolve_subscription_filter(
@@ -311,11 +333,6 @@ pub fn Session::accept_subscription_update(
     )
   }
   if range_filter_was_updated {
-    let track_properties = match
-      self.track_requests.requests.get(publisher_request_id) {
-      Some(request) => request.properties
-      None => b""
-    }
     subscription.resolved_range_filters = resolve_range_filters(
       subscription.parameters,
       track_properties,
@@ -387,6 +404,7 @@ pub fn Session::reject_subscription_update(
     Err(error) => return Err(Encoding(error))
   }
   subscription.pending_updates = []
+  self.retention_dirty = true
   match self.subscription_stream_publisher(stream) {
     Some(owner) if !owner.local_publish() =>
       match self.track_requests.inbound_subscriptions.get(stream) {
@@ -396,7 +414,7 @@ pub fn Session::reject_subscription_update(
     _ =>
       if self.track_requests.requests.get(subscription.request_id)
         is Some(request) {
-        request.mark_terminal()
+        request.mark_terminal(self)
       }
   }
   let failure = @protocol.PublishDoneMessage::{

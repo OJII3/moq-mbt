@@ -42,6 +42,55 @@ test "ByteQueue keeps compaction and chunk handoff consistent" {
 }
 
 ///|
+test "ByteQueue peek_vi64 decodes across chunks and rejects truncation" {
+  let values = [
+    0UL, 127UL, 128UL, 16384UL, 72057594037927936UL, 18446744073709551615UL,
+  ]
+  for value in values {
+    let encoded = @protocol.encode_vi64(value)
+    let queue = ByteQueue::new()
+    for i = 0; i < encoded.length(); i = i + 1 {
+      queue.append(encoded[i:i + 1].to_owned())
+    }
+    assert_eq(queue.peek_vi64(0), Some((value, encoded.length())))
+    assert_eq(queue.length(), encoded.length())
+
+    let truncated = ByteQueue::new()
+    for i = 0; i + 1 < encoded.length(); i = i + 1 {
+      truncated.append(encoded[i:i + 1].to_owned())
+    }
+    assert_eq(truncated.peek_vi64(0), None)
+
+    let prefixed = ByteQueue::new()
+    prefixed.append(b"\x00")
+    for i = 0; i < encoded.length(); i = i + 1 {
+      prefixed.append(encoded[i:i + 1].to_owned())
+    }
+    assert_eq(prefixed.peek_vi64(1), Some((value, encoded.length())))
+    assert_eq(prefixed.peek_vi64(prefixed.length()), None)
+    assert_eq(prefixed.peek_vi64(prefixed.length() + 1), None)
+  }
+}
+
+///|
+test "ByteQueue views fall back when a range spans chunks" {
+  let queue = ByteQueue::new()
+  queue.append(b"abc")
+  queue.append(b"def")
+  assert_true(
+    queue.peek_contiguous_view(0, 3) is Some(view) && view.to_owned() == b"abc",
+  )
+  assert_true(queue.peek_contiguous_view(1, 3) is None)
+  assert_eq(queue.peek_prefix_view(4).to_owned(), b"abcd")
+  assert_eq(queue.peek_prefix_view(3).to_owned(), b"abc")
+  queue.consume(1)
+  assert_true(
+    queue.peek_contiguous_view(0, 2) is Some(view) && view.to_owned() == b"bc",
+  )
+  assert_eq(queue.peek_prefix_view(5).to_owned(), b"bcdef")
+}
+
+///|
 test "ByteQueue handles many one-byte appends and partial consumes" {
   let expected = Bytes::makei(1024, fn(i) { (i % 251).to_byte() })
   let queue = ByteQueue::new()

@@ -418,6 +418,10 @@ fn Session::evict_completed_request(
           if !self.published_subscription_evictable(stream, subscription) {
             false
           } else {
+            self.remove_pending_joining_location(
+              subscription.publisher_request_id,
+              stream,
+            )
             self.track_requests.published_subscriptions.remove(stream)
             true
           }
@@ -553,6 +557,10 @@ fn Session::evict_completed_requests(self : Session) -> Unit {
   if limit == 0UL {
     return
   }
+  if !self.retention_dirty {
+    return
+  }
+  self.retention_dirty = false
   while true {
     self.collect_completed_requests()
     let mut evicted = false
@@ -571,6 +579,7 @@ fn Session::evict_completed_requests(self : Session) -> Unit {
       break
     }
   }
+  self.retention_dirty = false
 }
 
 ///|

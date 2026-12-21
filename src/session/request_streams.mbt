@@ -294,7 +294,11 @@ fn Session::update_request_stream_route_lifetime_for_stream(
   guard self.request_routing.request_stream_routes.get(stream) is Some(owner) else {
     return None
   }
-  self.update_request_stream_route_lifetime(stream, owner, update)
+  let result = self.update_request_stream_route_lifetime(stream, owner, update)
+  if result is Some(_) {
+    self.retention_dirty = true
+  }
+  result
 }
 
 ///|
@@ -328,6 +332,7 @@ fn Session::transition_request_stream_route_lifetime(
       update.state
     }),
   )
+  self.retention_dirty = true
   Some(update)
 }
 
@@ -532,7 +537,7 @@ fn Session::note_request_local_fin(self : Session, stream : StreamId) -> Unit {
     self.update_request_stream_route_lifetime(stream, owner, fn(lifetime) {
       lifetime.advance(LocalFin, true)
     }) {
-    Some(_) => ()
+    Some(_) => self.retention_dirty = true
     None => return
   }
   self.refresh_request_stream_route(stream)
@@ -568,7 +573,7 @@ fn Session::request_local_fin_actions(
     self.update_request_stream_route_lifetime(stream, owner, fn(lifetime) {
       lifetime.advance(LocalFin, true)
     }) {
-    Some(_) => ()
+    Some(_) => self.retention_dirty = true
     None => return []
   }
   self.refresh_request_stream_route(stream)

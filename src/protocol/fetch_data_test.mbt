@@ -202,6 +202,55 @@ test "FETCH range marker fields are absolute and retain actual object state" {
 }
 
 ///|
+test "FETCH decode_next_with_payload rejects trailing header bytes" {
+  let object = @protocol.FetchObject::{
+    group_id: 10,
+    subgroup_id: Some(3),
+    object_id: 7,
+    publisher_priority: 0x20,
+    datagram_forwarding: false,
+    properties: b"\x02\x2a",
+    payload: b"first",
+  }
+  let wire = @protocol.FetchDataEncoder::new(Ascending)
+    .encode(FetchDataObject(object))
+    .unwrap()
+  let frame_header = wire[:wire.length() - 5]
+  let decoder = @protocol.FetchDataDecoder::new(Ascending)
+  assert_eq(
+    decoder.decode_next_with_payload(frame_header, b"first"),
+    Complete(FetchDataObject(object), wire.length()),
+  )
+  let trailing_decoder = @protocol.FetchDataDecoder::new(Ascending)
+  assert_eq(
+    trailing_decoder.decode_next_with_payload(
+      (frame_header.to_owned() + b"\x00").exact_view(),
+      b"first",
+    ),
+    Invalid(InvalidFetchObject),
+  )
+}
+
+///|
+test "FETCH range end rejects payload override and trailing header bytes" {
+  let marker = @protocol.FetchRangeEnd::{
+    group_id: 5,
+    object_id: 9,
+    kind: EndOfUnknownRange,
+  }
+  let wire = @protocol.FetchDataEncoder::new(Ascending)
+    .encode(FetchDataRangeEnd(marker))
+    .unwrap()
+  let decoder = @protocol.FetchDataDecoder::new(Ascending)
+  assert_eq(decoder.decode_next(wire + b"\x00"), Invalid(InvalidFetchObject))
+  let override_decoder = @protocol.FetchDataDecoder::new(Ascending)
+  assert_eq(
+    override_decoder.decode_next_with_payload(wire.exact_view(), b""),
+    Invalid(InvalidFetchObject),
+  )
+}
+
+///|
 test "FETCH datagram bit ignores subgroup mode bits" {
   let object = @protocol.FetchObject::{
     group_id: 3,

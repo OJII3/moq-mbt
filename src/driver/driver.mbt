@@ -389,6 +389,49 @@ fn[T] SessionDriver::clear_pending(self : SessionDriver[T]) -> Unit {
 }
 
 ///|
+fn pending_remaining_push(
+  remaining : @deque.Deque[PendingAction]?,
+  item : PendingAction,
+) -> @deque.Deque[PendingAction]? {
+  match remaining {
+    Some(queue) => {
+      queue.push_back(item)
+      remaining
+    }
+    None => Some(@deque.from_array([item]))
+  }
+}
+
+///|
+fn aborted_stream_contains(
+  aborted : Map[@session.StreamId, Bool]?,
+  stream : @session.StreamId,
+) -> Bool {
+  match aborted {
+    Some(streams) => streams.contains(stream)
+    None => false
+  }
+}
+
+///|
+fn aborted_stream_mark(
+  aborted : Map[@session.StreamId, Bool]?,
+  stream : @session.StreamId,
+) -> Map[@session.StreamId, Bool]? {
+  match aborted {
+    Some(streams) => {
+      streams[stream] = true
+      Some(streams)
+    }
+    None => {
+      let streams : Map[@session.StreamId, Bool] = Map([])
+      streams[stream] = true
+      Some(streams)
+    }
+  }
+}
+
+///|
 fn action_has_deadline(action : @session.SessionAction) -> Bool {
   match action {
     SendObjectChunk(_, _, _) | SendObjectDatagram(_, _, _) => true
@@ -1018,16 +1061,19 @@ pub fn[T : SessionTransport] SessionDriver::pump(
 fn[T : SessionTransport] SessionDriver::attempt_pending(
   self : SessionDriver[T],
 ) -> Unit {
-  let remaining : @deque.Deque[PendingAction] = @deque.from_array([])
-  let aborted_streams : Map[@session.StreamId, Bool] = Map([])
+  if self.pending.is_empty() {
+    return
+  }
+  let mut remaining : @deque.Deque[PendingAction]? = None
   let mut timed_before = 0
+  let mut aborted_streams : Map[@session.StreamId, Bool]? = None
   // Cancellation takes precedence over data already waiting in the queue.
   for item in self.pending {
     if action_has_deadline(item.action) {
       timed_before += 1
     }
     if item.action is AbortSend(stream, _) {
-      aborted_streams[stream] = true
+      aborted_streams = aborted_stream_mark(aborted_streams, stream)
     }
   }
   while !self.pending.is_empty() && !self.failed {
@@ -1045,20 +1091,25 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
     match action {
       OpenStream(direction, purpose) =>
         if self.blocked_opens || self.at_open_limit() {
-          remaining.push_back(item)
+          remaining = pending_remaining_push(remaining, item)
         } else {
           self.in_flight_opens = self.in_flight_opens + 1
+          let in_flight_before = self.in_flight_opens
           let accepted = self.transport.open_stream(direction, purpose, fn(
             outcome,
           ) {
             self.note_open(purpose, outcome)
           })
           match accepted {
-            Accepted => self.repump = true
+            Accepted =>
+              if !self.events.is_empty() ||
+                self.in_flight_opens != in_flight_before {
+                self.repump = true
+              }
             Retry => {
               self.in_flight_opens = self.in_flight_opens - 1
               self.blocked_opens = true
-              remaining.push_back(item)
+              remaining = pending_remaining_push(remaining, item)
             }
             Fatal(status) => {
               self.in_flight_opens = self.in_flight_opens - 1
@@ -1069,11 +1120,11 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
       SendChunk(stream, bytes)
       | SendFin(stream, bytes)
       | SendObjectChunk(stream, bytes, _) =>
-        if aborted_streams.contains(stream) {
+        if aborted_stream_contains(aborted_streams, stream) {
           self.repump = true
         } else if action is SendObjectChunk(_, _, deadline) &&
           @moq_core.deadline_reached(self.current_time(), deadline) {
-          aborted_streams[stream] = true
+          aborted_streams = aborted_stream_mark(aborted_streams, stream)
           self.events.push_back(ActionDeadlineExpired(StreamSend(stream)))
           self.repump = true
         } else if self.blocked_streams.contains(stream) ||
@@ -1083,7 +1134,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
             bytes.length() > self.config.max_send_chunk_bytes &&
             self.has_pending_sends(stream)
           ) {
-          remaining.push_back(item)
+          remaining = pending_remaining_push(remaining, item)
           self.chunk_blocked_streams[stream] = true
         } else {
           let fin = match action {
@@ -1096,8 +1147,13 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
             self.config.max_send_chunk_bytes,
           )
           let last = end == bytes.length()
-          let chunk = bytes[item.offset:end].to_owned()
+          let chunk = if item.offset == 0 && last {
+            bytes
+          } else {
+            bytes[item.offset:end].to_owned()
+          }
           self.in_flight_sends = self.in_flight_sends + 1
+          let in_flight_before = self.in_flight_sends
           self.note_send_started(stream)
           let accepted = self.transport.send(stream, chunk, fin && last, fn(
             outcome,
@@ -1117,7 +1173,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
           match accepted {
             Accepted => {
               if !last {
-                remaining.push_back({
+                remaining = pending_remaining_push(remaining, {
                   action,
                   offset: end,
                   state: item.state,
@@ -1126,13 +1182,17 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
                 })
                 self.chunk_blocked_streams[stream] = true
               }
-              self.repump = true
+              if !last ||
+                !self.events.is_empty() ||
+                self.in_flight_sends != in_flight_before {
+                self.repump = true
+              }
             }
             Retry => {
               self.in_flight_sends = self.in_flight_sends - 1
               self.note_send_settled(stream)
               self.blocked_streams[stream] = true
-              remaining.push_back(item)
+              remaining = pending_remaining_push(remaining, item)
             }
             Fatal(status) => {
               self.in_flight_sends = self.in_flight_sends - 1
@@ -1147,18 +1207,23 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
           self.events.push_back(ActionDeadlineExpired(DatagramSend(token)))
           self.repump = true
         } else if self.blocked_datagrams || self.at_datagram_limit() {
-          remaining.push_back(item)
+          remaining = pending_remaining_push(remaining, item)
         } else {
           self.in_flight_datagrams = self.in_flight_datagrams + 1
+          let in_flight_before = self.in_flight_datagrams
           let accepted = self.transport.send_datagram(bytes, fn(outcome) {
             self.note_datagram(token, outcome)
           })
           match accepted {
-            Accepted => self.repump = true
+            Accepted =>
+              if !self.events.is_empty() ||
+                self.in_flight_datagrams != in_flight_before {
+                self.repump = true
+              }
             Retry => {
               self.in_flight_datagrams = self.in_flight_datagrams - 1
               self.blocked_datagrams = true
-              remaining.push_back(item)
+              remaining = pending_remaining_push(remaining, item)
             }
             Fatal(status) => {
               self.in_flight_datagrams = self.in_flight_datagrams - 1
@@ -1167,7 +1232,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
           }
         }
       AbortSend(stream, code) => {
-        aborted_streams[stream] = true
+        aborted_streams = aborted_stream_mark(aborted_streams, stream)
         self.transport.abort_send(stream, code)
         self.repump = true
       }
@@ -1187,26 +1252,33 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
   }
   while !self.pending.is_empty() {
     match self.pending.pop_front() {
-      Some(item) => remaining.push_back(item)
+      Some(item) => remaining = pending_remaining_push(remaining, item)
       None => ()
     }
   }
   self.pending_accounted_count = 0L
   self.pending_accounted_bytes = 0L
-  for item in remaining {
-    match item.action {
-      SendChunk(stream, _)
-      | SendFin(stream, _)
-      | SendObjectChunk(stream, _, _) if aborted_streams.contains(stream) =>
-        self.repump = true
-      _ => self.pending_push_back(item)
-    }
-  }
   let mut timed_after = 0
-  for item in self.pending {
-    if action_has_deadline(item.action) {
-      timed_after += 1
-    }
+  match remaining {
+    Some(queue) =>
+      for item in queue {
+        let drop = match item.action {
+          SendChunk(stream, _)
+          | SendFin(stream, _)
+          | SendObjectChunk(stream, _, _) =>
+            aborted_stream_contains(aborted_streams, stream)
+          _ => false
+        }
+        if drop {
+          self.repump = true
+        } else {
+          self.pending_push_back(item)
+          if action_has_deadline(item.action) {
+            timed_after += 1
+          }
+        }
+      }
+    None => ()
   }
   if timed_before != timed_after {
     self.mark_update()

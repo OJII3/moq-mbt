@@ -43,7 +43,7 @@ fn unique_option(kind : UInt64) -> Bool {
 /// The caller supplies options in ascending type order for delta encoding.
 /// AUTHORIZATION TOKEN (type 3) and unknown options may be repeated.
 pub fn encode_setup(setup : Setup) -> Result[Bytes, CodecError] {
-  let mut capacity = 0
+  let mut capacity = 4
   for option in setup.options {
     capacity += 18
     match option.value {
@@ -51,7 +51,11 @@ pub fn encode_setup(setup : Setup) -> Result[Bytes, CodecError] {
       Data(value) => capacity += value.length()
     }
   }
-  let payload : Array[Byte] = Array(capacity~)
+  let writer = ByteWriter::new(capacity~)
+  writer.write_bytes(b"\xaf\x00")
+  let length_offset = writer.length()
+  writer.write_byte(b'\x00')
+  writer.write_byte(b'\x00')
   let mut previous = 0UL
   let mut first = true
   for option in setup.options {
@@ -61,13 +65,18 @@ pub fn encode_setup(setup : Setup) -> Result[Bytes, CodecError] {
     if !first && option.kind == previous && unique_option(option.kind) {
       return Err(DuplicateOption(option.kind))
     }
-    let delta = encode_vi64(option.kind - previous)
-    let value = match option.value {
+    let delta = option.kind - previous
+    match option.value {
       Integer(value) => {
         if (option.kind & 1) != 0 {
           return Err(InvalidOptionValue(option.kind))
         }
-        encode_vi64(value)
+        let option_size = vi64_width(delta) + vi64_width(value)
+        if writer.length() - length_offset - 2 + option_size > 65535 {
+          return Err(MessageTooLarge)
+        }
+        writer.write_vi64(delta)
+        writer.write_vi64(value)
       }
       Data(value) => {
         if (option.kind & 1) == 0 {
@@ -76,27 +85,22 @@ pub fn encode_setup(setup : Setup) -> Result[Bytes, CodecError] {
         if value.length() > 65535 {
           return Err(MessageTooLarge)
         }
-        encode_vi64(value.length().to_uint64()) + value
+        let option_size = vi64_width(delta) +
+          vi64_width(value.length().to_uint64()) +
+          value.length()
+        if writer.length() - length_offset - 2 + option_size > 65535 {
+          return Err(MessageTooLarge)
+        }
+        writer.write_vi64(delta)
+        writer.write_vi64(value.length().to_uint64())
+        writer.write_bytes(value)
       }
-    }
-    if payload.length() + delta.length() + value.length() > 65535 {
-      return Err(MessageTooLarge)
-    }
-    for byte in delta {
-      payload.push(byte)
-    }
-    for byte in value {
-      payload.push(byte)
     }
     previous = option.kind
     first = false
   }
-  let length = payload.length()
-  Ok(
-    b"\xaf\x00" +
-    Bytes::from_array([(length >> 8).to_byte(), length.to_byte()]) +
-    Bytes::from_array(payload),
-  )
+  writer.set_u16_be(length_offset, writer.length() - length_offset - 2)
+  Ok(writer.finish())
 }
 
 ///|

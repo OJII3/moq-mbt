@@ -82,15 +82,6 @@ fn fixed_clause_specs(
 }
 
 ///|
-fn fixed_varint_values(values : Array[UInt64]) -> FixedArray[UInt64] {
-  let result = FixedArray::make(values.length(), 0UL)
-  for i = 0; i < values.length(); i = i + 1 {
-    result[i] = values[i]
-  }
-  result
-}
-
-///|
 fn filter_range_budget(max_ranges : UInt64) -> Int32 {
   if max_ranges > 2147483647UL {
     2147483647
@@ -154,12 +145,17 @@ fn property_values_match(
   property_type : UInt64,
   ranges : FixedArray[@moq_core.FilterSpan],
 ) -> Bool {
-  let values = match
-    @protocol.property_varint_values(properties, property_type) {
-    Some(values) => Some(fixed_varint_values(values))
-    None => None
+  match @protocol.property_varint_values(properties, property_type) {
+    Some(values) => {
+      for i = 0; i < values.length(); i = i + 1 {
+        if @moq_core.value_in_filter_spans(values[i], ranges) {
+          return true
+        }
+      }
+      false
+    }
+    None => false
   }
-  @moq_core.property_values_match_spans(values, ranges)
 }
 
 ///|
@@ -180,12 +176,9 @@ fn ResolvedRangeFilters::allows_object(
     },
     self.default_publisher_priority.to_uint64(),
   )
-  let set_matches = FixedArray::make(self.object_sets.length(), false)
-  for i = 0; i < self.object_sets.length(); i = i + 1 {
-    let clauses = self.object_sets[i].clauses
-    let clause_matches = FixedArray::make(clauses.length(), false)
-    for j = 0; j < clauses.length(); j = j + 1 {
-      let clause = clauses[j]
+  for set in self.object_sets {
+    let mut set_matches = true
+    for clause in set.clauses {
       let matches = match clause.kind {
         0x25UL =>
           @moq_core.optional_value_in_filter_spans(subgroup_id, clause.ranges)
@@ -199,11 +192,16 @@ fn ResolvedRangeFilters::allows_object(
           }
         _ => true
       }
-      clause_matches[j] = matches
+      if !matches {
+        set_matches = false
+        break
+      }
     }
-    set_matches[i] = @moq_core.clauses_match(clause_matches)
+    if set_matches {
+      return true
+    }
   }
-  @moq_core.any_set_matches(set_matches)
+  false
 }
 
 ///|
@@ -214,22 +212,24 @@ fn ResolvedRangeFilters::allows_track(
   if self.track_sets.is_empty() {
     return true
   }
-  let set_matches = FixedArray::make(self.track_sets.length(), false)
-  for i = 0; i < self.track_sets.length(); i = i + 1 {
-    let clauses = self.track_sets[i].clauses
-    let clause_matches = FixedArray::make(clauses.length(), false)
-    for j = 0; j < clauses.length(); j = j + 1 {
-      let clause = clauses[j]
+  for set in self.track_sets {
+    let mut set_matches = true
+    for clause in set.clauses {
       let matches = match clause.property_type {
         Some(property_type) =>
           property_values_match(track_properties, property_type, clause.ranges)
         None => false
       }
-      clause_matches[j] = matches
+      if !matches {
+        set_matches = false
+        break
+      }
     }
-    set_matches[i] = @moq_core.clauses_match(clause_matches)
+    if set_matches {
+      return true
+    }
   }
-  @moq_core.any_set_matches(set_matches)
+  false
 }
 
 ///|

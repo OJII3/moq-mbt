@@ -75,6 +75,7 @@ fn Session::terminate_fetch(
   data_disposition : FetchDataDisposition,
 ) -> Array[SessionAction] {
   fetch.state = Terminal
+  self.retention_dirty = true
   let should_notify = !fetch.terminal_notified
   fetch.terminal_notified = true
   match fetch.data_stream {
@@ -278,6 +279,7 @@ priv struct InboundFetchDataStream {
   request_id : RequestId
   buffer : ByteQueue
   mut pending_frame_length : Int32?
+  mut pending_header_length : Int32?
   decoder : @protocol.FetchDataDecoder?
 }
 
@@ -688,6 +690,7 @@ fn Session::start_inbound_fetch_data(
     request_id,
     buffer: ByteQueue::new(),
     pending_frame_length: None,
+    pending_header_length: None,
     decoder: Some(decoder),
   }
   Ok([])
@@ -882,27 +885,31 @@ fn Session::process_inbound_fetch_data(
     if data.buffer.is_empty() {
       return Ok(actions)
     }
-    let frame_length = match data.pending_frame_length {
+    let (frame_length, frame_header_length) : (Int32, Int32) = match
+      data.pending_frame_length {
       Some(length) => {
         if data.buffer.length() < length {
           return Ok(actions)
         }
-        length
+        (length, data.pending_header_length.unwrap_or(length))
       }
       None =>
         match scan_fetch_data_frame(data.buffer) {
           FrameScanReady(scan) =>
             if data.buffer.length() >= scan.total_length {
-              scan.total_length
+              (scan.total_length, scan.header_length)
             } else {
               match
                 data.decoder
                 .unwrap()
-                .decode_next(data.buffer.peek_prefix(scan.header_length)) {
+                .decode_next_view(
+                  data.buffer.peek_prefix_view(scan.header_length),
+                ) {
                 Invalid(_) => return Err(Track(InvalidControlMessage))
                 Complete(_, _) => return Err(Track(InvalidControlMessage))
                 Incomplete => {
                   data.pending_frame_length = Some(scan.total_length)
+                  data.pending_header_length = Some(scan.header_length)
                   return Ok(actions)
                 }
               }
@@ -912,7 +919,9 @@ fn Session::process_inbound_fetch_data(
               match
                 data.decoder
                 .unwrap()
-                .decode_next(data.buffer.peek_prefix(validation_length)) {
+                .decode_next_view(
+                  data.buffer.peek_prefix_view(validation_length),
+                ) {
                 Invalid(_) => return Err(Track(InvalidControlMessage))
                 Complete(_, _) => return Err(Track(InvalidControlMessage))
                 Incomplete => ()
@@ -922,13 +931,28 @@ fn Session::process_inbound_fetch_data(
           }
         }
     }
-    let frame_bytes = data.buffer.peek_prefix(frame_length)
-    match data.decoder.unwrap().decode_next(frame_bytes) {
+    let decoder = data.decoder.unwrap()
+    let decoded = match data.buffer.peek_contiguous_view(0, frame_length) {
+      Some(view) => decoder.decode_next_view(view)
+      None =>
+        if frame_header_length < frame_length {
+          let header_view = data.buffer.peek_prefix_view(frame_header_length)
+          let payload = data.buffer.peek_range(
+            frame_header_length,
+            frame_length - frame_header_length,
+          )
+          decoder.decode_next_with_payload(header_view, payload)
+        } else {
+          decoder.decode_next_view(data.buffer.peek_prefix_view(frame_length))
+        }
+    }
+    match decoded {
       Incomplete => return Ok(actions)
       Invalid(_) => return Err(Track(InvalidControlMessage))
       Complete(frame, consumed) => {
         data.buffer.consume(consumed)
         data.pending_frame_length = None
+        data.pending_header_length = None
         match frame {
           FetchDataObject(object) => {
             if !fetch_object_in_range(fetch, object) {
@@ -1482,6 +1506,7 @@ fn Session::discard_unopened_fill_fetches(
       !fetch.state.is_terminal() {
       fetch.state = Terminal
       fetch.lifetime = fetch.lifetime.advance(Cancel(0UL), false)
+      self.retention_dirty = true
     }
   }
 }
@@ -1513,6 +1538,7 @@ fn Session::remove_fill_fetches(
     }
     fetch.state = Terminal
     fetch.lifetime = fetch.lifetime.advance(Cancel(error_code), false)
+    self.retention_dirty = true
   }
   actions
 }

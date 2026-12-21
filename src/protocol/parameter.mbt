@@ -149,17 +149,14 @@ pub fn rendezvous_timeout_parameter(milliseconds : UInt64) -> MessageParameter {
 }
 
 ///|
-fn encode_track_name(track : TrackName) -> Result[Bytes, CodecError] {
+fn write_track_name(
+  writer : ByteWriter,
+  track : TrackName,
+) -> Result[Unit, CodecError] {
   if track.namespace_fields.length() > 32 {
     return Err(InvalidTrackName)
   }
-  let capacity = 9 +
-    track.namespace_fields.fold(
-      fn(acc, field) { acc + 9 + field.length() },
-      init=track.name.length(),
-    )
-  let encoded : Array[Byte] = Array(capacity~)
-  append_vi64s(encoded, track.namespace_fields.length().to_uint64())
+  writer.write_vi64(track.namespace_fields.length().to_uint64())
   let mut total = track.name.length()
   for field in track.namespace_fields {
     if field.is_empty() {
@@ -169,24 +166,20 @@ fn encode_track_name(track : TrackName) -> Result[Bytes, CodecError] {
     if total > 4096 {
       return Err(InvalidTrackName)
     }
-    append_vi64s(encoded, field.length().to_uint64())
-    for byte in field {
-      encoded.push(byte)
-    }
+    writer.write_vi64(field.length().to_uint64())
+    writer.write_bytes(field)
   }
   if total > 4096 {
     return Err(InvalidTrackName)
   }
-  append_vi64s(encoded, track.name.length().to_uint64())
-  for byte in track.name {
-    encoded.push(byte)
-  }
-  Ok(Bytes::from_array(encoded))
+  writer.write_vi64(track.name.length().to_uint64())
+  writer.write_bytes(track.name)
+  Ok(())
 }
 
 ///|
-fn append_namespace(
-  encoded : Array[Byte],
+fn write_namespace(
+  writer : ByteWriter,
   track_namespace : TrackNamespace,
 ) -> Result[Unit, CodecError] {
   if track_namespace.fields.length() > 32 {
@@ -202,12 +195,10 @@ fn append_namespace(
       return Err(InvalidTrackName)
     }
   }
-  append_vi64s(encoded, track_namespace.fields.length().to_uint64())
+  writer.write_vi64(track_namespace.fields.length().to_uint64())
   for field in track_namespace.fields {
-    append_vi64s(encoded, field.length().to_uint64())
-    for byte in field {
-      encoded.push(byte)
-    }
+    writer.write_vi64(field.length().to_uint64())
+    writer.write_bytes(field)
   }
   Ok(())
 }
@@ -216,9 +207,9 @@ fn append_namespace(
 fn encode_track_namespace(
   track_namespace : TrackNamespace,
 ) -> Result[Bytes, CodecError] {
-  let encoded : Array[Byte] = Array(capacity=64)
-  match append_namespace(encoded, track_namespace) {
-    Ok(_) => Ok(Bytes::from_array(encoded))
+  let writer = ByteWriter::new(capacity=64)
+  match write_namespace(writer, track_namespace) {
+    Ok(_) => Ok(writer.finish())
     Err(error) => Err(error)
   }
 }
@@ -243,41 +234,41 @@ pub fn join_track_namespace(
 }
 
 ///|
-fn append_location_filter(
-  encoded : Array[Byte],
+fn write_location_filter(
+  writer : ByteWriter,
   filter : LocationFilter,
 ) -> Result[Unit, CodecError] {
   match filter {
-    Unfiltered => append_vi64s(encoded, 0UL)
+    Unfiltered => writer.write_vi64(0UL)
     RelativeStart(start_group) => {
-      append_vi64s(encoded, 1UL)
-      append_vi64s(encoded, start_group)
+      writer.write_vi64(1UL)
+      writer.write_vi64(start_group)
     }
     AbsoluteStart(start_group, start_object) => {
-      append_vi64s(encoded, 2UL)
-      append_vi64s(encoded, start_group)
-      append_vi64s(encoded, start_object)
+      writer.write_vi64(2UL)
+      writer.write_vi64(start_group)
+      writer.write_vi64(start_object)
     }
     AbsoluteGroupRange(start_group, start_object, end_group) => {
       if end_group < start_group {
         return Err(InvalidParameterValue(location_filter_parameter_kind))
       }
-      append_vi64s(encoded, 3UL)
-      append_vi64s(encoded, start_group)
-      append_vi64s(encoded, start_object)
-      append_vi64s(encoded, end_group - start_group)
+      writer.write_vi64(3UL)
+      writer.write_vi64(start_group)
+      writer.write_vi64(start_object)
+      writer.write_vi64(end_group - start_group)
     }
     AbsoluteRange(start_group, start_object, end_group, end_object) => {
       if end_group < start_group {
         return Err(InvalidParameterValue(location_filter_parameter_kind))
       }
-      append_vi64s(encoded, 4UL)
-      append_vi64s(encoded, start_group)
-      append_vi64s(encoded, start_object)
-      append_vi64s(encoded, end_group - start_group)
-      append_vi64s(encoded, end_object)
+      writer.write_vi64(4UL)
+      writer.write_vi64(start_group)
+      writer.write_vi64(start_object)
+      writer.write_vi64(end_group - start_group)
+      writer.write_vi64(end_object)
     }
-    NextObject => append_vi64s(encoded, 5UL)
+    NextObject => writer.write_vi64(5UL)
   }
   Ok(())
 }
@@ -366,29 +357,14 @@ fn read_location_filter(
 }
 
 ///|
-fn append_range_filter(
-  encoded : Array[Byte],
+fn range_filter_body_length(
   kind : UInt64,
   filter : RangeFilter,
-) -> Result[Unit, CodecError] {
-  match filter.set_id {
-    None => {
-      if !filter.ranges.is_empty() || filter.property_type is Some(_) {
-        return Err(InvalidParameterValue(kind))
-      }
-      append_vi64s(encoded, 0UL)
-      return Ok(())
-    }
-    Some(_) => ()
-  }
-  let body : Array[Byte] = Array(capacity=32)
-  match filter.set_id {
-    Some(set_id) => body.push(set_id)
-    None => return Ok(())
-  }
+) -> Result[Int32, CodecError] {
+  let mut length = 1
   if kind == 0x28 || kind == 0x29 {
     match filter.property_type {
-      Some(property_type) => append_vi64s(body, property_type)
+      Some(property_type) => length += vi64_width(property_type)
       None => return Err(InvalidParameterValue(kind))
     }
   } else if filter.property_type is Some(_) {
@@ -400,13 +376,13 @@ fn append_range_filter(
     if range.start < previous {
       return Err(InvalidParameterValue(kind))
     }
-    append_vi64s(body, range.start - previous)
+    length += vi64_width(range.start - previous)
     match range.end {
       Some(value) => {
         if value < range.start {
           return Err(InvalidParameterValue(kind))
         }
-        append_vi64s(body, value - range.start)
+        length += vi64_width(value - range.start)
         previous = value
       }
       None =>
@@ -415,9 +391,45 @@ fn append_range_filter(
         }
     }
   }
-  append_vi64s(encoded, body.length().to_uint64())
-  for byte in body {
-    encoded.push(byte)
+  Ok(length)
+}
+
+///|
+fn write_range_filter(
+  writer : ByteWriter,
+  kind : UInt64,
+  filter : RangeFilter,
+) -> Result[Unit, CodecError] {
+  let set_id = match filter.set_id {
+    None => {
+      if !filter.ranges.is_empty() || filter.property_type is Some(_) {
+        return Err(InvalidParameterValue(kind))
+      }
+      writer.write_vi64(0UL)
+      return Ok(())
+    }
+    Some(set_id) => set_id
+  }
+  let body_length = match range_filter_body_length(kind, filter) {
+    Ok(length) => length
+    Err(error) => return Err(error)
+  }
+  writer.write_vi64(body_length.to_uint64())
+  writer.write_byte(set_id)
+  if kind == 0x28 || kind == 0x29 {
+    writer.write_vi64(filter.property_type.unwrap())
+  }
+  let mut previous = 0UL
+  for i in 0..<filter.ranges.length() {
+    let range = filter.ranges[i]
+    writer.write_vi64(range.start - previous)
+    match range.end {
+      Some(value) => {
+        writer.write_vi64(value - range.start)
+        previous = value
+      }
+      None => ()
+    }
   }
   Ok(())
 }
@@ -484,11 +496,11 @@ fn read_range_filter(
 }
 
 ///|
-fn encode_parameters(
+fn write_parameters(
+  writer : ByteWriter,
   parameters : Array[MessageParameter],
-) -> Result[Bytes, CodecError] {
-  let encoded : Array[Byte] = []
-  append_vi64s(encoded, parameters.length().to_uint64())
+) -> Result[Unit, CodecError] {
+  writer.write_vi64(parameters.length().to_uint64())
   let mut previous = 0UL
   let mut first = true
   for parameter in parameters {
@@ -500,41 +512,39 @@ fn encode_parameters(
       ) {
       return Err(OptionsOutOfOrder)
     }
-    append_vi64s(encoded, parameter.kind - previous)
+    writer.write_vi64(parameter.kind - previous)
     match (parameter.kind, parameter.value) {
       (0x10, Byte(value)) => {
         if value > 1 {
           return Err(InvalidParameterValue(parameter.kind))
         }
-        encoded.push(value)
+        writer.write_byte(value)
       }
-      (0x20, Byte(value)) => encoded.push(value)
+      (0x20, Byte(value)) => writer.write_byte(value)
       (0x35, Byte(value)) => {
         if value > 1 {
           return Err(InvalidParameterValue(parameter.kind))
         }
-        encoded.push(value)
+        writer.write_byte(value)
       }
       (0x22, Byte(value)) => {
         if value < 1 || value > 2 {
           return Err(InvalidParameterValue(parameter.kind))
         }
-        encoded.push(value)
+        writer.write_byte(value)
       }
       (0x09, Location(group, object)) => {
-        append_vi64s(encoded, group)
-        append_vi64s(encoded, object)
+        writer.write_vi64(group)
+        writer.write_vi64(object)
       }
       (0x02 | 0x04 | 0x06 | 0x08 | 0x0a | 0x32, VarInt(value)) =>
-        append_vi64s(encoded, value)
+        writer.write_vi64(value)
       (0x03, Data(value)) => {
-        append_vi64s(encoded, value.length().to_uint64())
-        for byte in value {
-          encoded.push(byte)
-        }
+        writer.write_vi64(value.length().to_uint64())
+        writer.write_bytes(value)
       }
       (0x21, LocationFilter(filter)) =>
-        match append_location_filter(encoded, filter) {
+        match write_location_filter(writer, filter) {
           Ok(_) => ()
           Err(error) => return Err(error)
         }
@@ -543,22 +553,21 @@ fn encode_parameters(
           Ok(_) => ()
           Err(error) => return Err(error)
         }
-        let body = match encode_parameters(inner) {
-          Ok(bytes) => bytes
+        let body = ByteWriter::new(capacity=0)
+        match write_parameters(body, inner) {
+          Ok(_) => ()
           Err(error) => return Err(error)
         }
-        append_vi64s(encoded, body.length().to_uint64())
-        for byte in body {
-          encoded.push(byte)
-        }
+        writer.write_vi64(body.length().to_uint64())
+        writer.write_writer(body)
       }
       (0x25 | 0x26 | 0x27 | 0x28 | 0x29, RangeFilter(filter)) =>
-        match append_range_filter(encoded, parameter.kind, filter) {
+        match write_range_filter(writer, parameter.kind, filter) {
           Ok(_) => ()
           Err(error) => return Err(error)
         }
       (0x34, NamespacePrefix(value)) =>
-        match append_namespace(encoded, value) {
+        match write_namespace(writer, value) {
           Ok(_) => ()
           Err(error) => return Err(error)
         }
@@ -567,7 +576,7 @@ fn encode_parameters(
     previous = parameter.kind
     first = false
   }
-  Ok(Bytes::from_array(encoded))
+  Ok(())
 }
 
 ///|

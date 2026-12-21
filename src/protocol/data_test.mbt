@@ -163,6 +163,39 @@ test "subgroup header encodes all optional fields and id modes" {
 }
 
 ///|
+test "subgroup decode_next_with_payload rejects trailing header bytes" {
+  let header = @protocol.SubgroupHeader::{
+    track_alias: 1,
+    group_id: 0,
+    subgroup_id_mode: Zero,
+    publisher_priority: None,
+    end_of_group: false,
+    first_object: true,
+    has_properties: false,
+  }
+  let frame = @protocol.SubgroupFrame::{
+    object_id: 0,
+    status: Normal,
+    properties: b"",
+    payload: b"abc",
+  }
+  let frame_header = b"\x00\x03"
+  let decoder = @protocol.SubgroupDecoder::new(header)
+  assert_eq(
+    decoder.decode_next_with_payload(frame_header.exact_view(), b"abc"),
+    Complete(frame, 5),
+  )
+  let trailing_decoder = @protocol.SubgroupDecoder::new(header)
+  assert_eq(
+    trailing_decoder.decode_next_with_payload(
+      b"\x00\x03\x00".exact_view(),
+      b"abc",
+    ),
+    Invalid(InvalidSubgroup),
+  )
+}
+
+///|
 test "subgroup frame encoder accepts the previous object ID" {
   let header = @protocol.SubgroupHeader::{
     track_alias: 1,
