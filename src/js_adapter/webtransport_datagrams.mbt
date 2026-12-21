@@ -21,6 +21,8 @@ pub(all) enum WebTransportDatagramEvent {
   DatagramReceived(Bytes)
   DatagramReceiveQueueFull
   DatagramsClosed
+  /// The adapter stopped reading datagrams because the receive loop failed.
+  DatagramReceiveFailed(WebTransportFailure)
 }
 
 ///|
@@ -33,6 +35,7 @@ struct WebTransportDatagramManager {
   send_budget : SendQueueBudget
   pending_receive_bytes : Ref[Int32]
   receive_queue_full : Ref[Bool]
+  receive_failure : Ref[WebTransportFailure?]
   ended : Ref[Bool]
 }
 
@@ -79,6 +82,7 @@ fn WebTransportDatagramManager::new(
     ),
     pending_receive_bytes: Ref(0),
     receive_queue_full: Ref(false),
+    receive_failure: Ref(None),
     ended: Ref(false),
   }
 }
@@ -109,7 +113,10 @@ fn WebTransportDatagramManager::start_reading(
           while !done && !self.ended.val {
             try {
               let result = reader.read()
-              if result["done"].cast() {
+              if self.ended.val {
+                done = true
+                release_reader_lock(reader)
+              } else if result["done"].cast() {
                 done = true
                 self.finish_reading(reader)
               } else {
@@ -134,12 +141,29 @@ fn WebTransportDatagramManager::start_reading(
                 }
               }
             } catch {
-              _ => {
+              error => {
                 done = true
-                self.finish_reading(reader)
+                if self.ended.val {
+                  release_reader_lock(reader)
+                } else {
+                  self.receive_failure.val = Some(
+                    webtransport_failure(@js.any(error)),
+                  )
+                  self.finish_reading(reader)
+                }
               }
             }
           }
+        }).catch_(fn(error) {
+          if self.ended.val {
+            release_reader_lock(reader)
+          } else {
+            self.receive_failure.val = Some(
+              webtransport_failure(@js.any(error)),
+            )
+            self.finish_reading(reader)
+          }
+          @js.Promise::resolve(())
         }),
       )
     None => ()
@@ -151,15 +175,25 @@ fn WebTransportDatagramManager::finish_reading(
   self : WebTransportDatagramManager,
   reader : @streams.ReadableStreamDefaultReader,
 ) -> Unit {
-  reader.release_lock()
+  release_reader_lock(reader)
   self.reader = None
-  self.notify_closed()
+  match self.receive_failure.val {
+    Some(failure) if !self.ended.val =>
+      if !self.waiters.is_empty() {
+        self.receive_failure.val = None
+        self.notify_waiters(DatagramReceiveFailed(failure))
+      }
+    _ => self.notify_closed()
+  }
 }
 
 ///|
 fn WebTransportDatagramManager::next_datagram(
   self : WebTransportDatagramManager,
 ) -> @js.Promise[WebTransportDatagramEvent] {
+  if self.ended.val {
+    return @js.Promise::resolve(DatagramsClosed)
+  }
   match self.queue.pop_front() {
     Some(bytes) => {
       self.pending_receive_bytes.val -= bytes.length()
@@ -171,7 +205,14 @@ fn WebTransportDatagramManager::next_datagram(
     self.receive_queue_full.val = false
     return @js.Promise::resolve(DatagramReceiveQueueFull)
   }
-  if self.ended.val || self.reader is None {
+  match self.receive_failure.val {
+    Some(failure) => {
+      self.receive_failure.val = None
+      return @js.Promise::resolve(DatagramReceiveFailed(failure))
+    }
+    None => ()
+  }
+  if self.reader is None {
     return @js.Promise::resolve(DatagramsClosed)
   }
   Promise(fn(resolve, _reject) { self.waiters.push_back(resolve) })
@@ -196,7 +237,19 @@ fn WebTransportDatagramManager::send_datagram(
   if self.ended.val {
     return @js.Promise::resolve(Err(DatagramConnectionClosed))
   }
-  let max_length : Int32 = self.datagrams["maxDatagramSize"].cast()
+  let max_result = @js.throwable(fn() -> Result[Int32, @js.Any] {
+    let max_length : Int32 = self.datagrams["maxDatagramSize"].cast()
+    Ok(max_length)
+  }) catch {
+    ThrowError(error) => Err(error)
+  }
+  let max_length = match max_result {
+    Ok(max_length) => max_length
+    Err(error) =>
+      return @js.Promise::resolve(
+        Err(DatagramWriteFailed(webtransport_failure(error))),
+      )
+  }
   if bytes.length() > max_length {
     return @js.Promise::resolve(
       Err(DatagramTooLarge(bytes.length(), max_length)),
@@ -206,51 +259,79 @@ fn WebTransportDatagramManager::send_datagram(
     return @js.Promise::resolve(Err(DatagramQueueFull))
   }
   self.send_budget.acquire(bytes.length())
+  let released = Ref(false)
+  let release_budget = fn() -> Unit {
+    if !released.val {
+      released.val = true
+      self.send_budget.release(bytes.length())
+    }
+  }
+  let complete = fn(
+    result : Result[Unit, WebTransportDatagramError],
+  ) -> @js.Promise[Result[Unit, WebTransportDatagramError]] {
+    release_budget()
+    @js.Promise::resolve(result)
+  }
+  let fail_send = fn(
+    error : @js.Any,
+  ) -> @js.Promise[Result[Unit, WebTransportDatagramError]] {
+    release_budget()
+    @js.Promise::resolve(Err(DatagramWriteFailed(webtransport_failure(error))))
+  }
   let start_write = fn() -> @js.Promise[Result[Unit, WebTransportDatagramError]] {
     if self.ended.val {
-      self.send_budget.release(bytes.length())
-      return @js.Promise::resolve(Err(DatagramConnectionClosed))
+      return complete(Err(DatagramConnectionClosed))
     }
-    let current_max_length : Int32 = self.datagrams["maxDatagramSize"].cast()
-    if bytes.length() > current_max_length {
-      self.send_budget.release(bytes.length())
-      return @js.Promise::resolve(
-        Err(DatagramTooLarge(bytes.length(), current_max_length)),
-      )
+    let max_result = @js.throwable(fn() -> Result[Int32, @js.Any] {
+      let current_max_length : Int32 = self.datagrams["maxDatagramSize"].cast()
+      Ok(current_max_length)
+    }) catch {
+      ThrowError(error) => Err(error)
     }
-    let data = bytes_to_uint8array(bytes)
-    // Call the browser's write directly instead of the async wrapper, which
-    // awaits the write promise and serializes datagram sends.
-    let write : @js.Promise[Unit] = @js.any(writer)
-      ._call("write", [data.as_any()])
-      .cast()
-    let ok : Result[Unit, WebTransportDatagramError] = Ok(())
-    let written = write.then(fn(_) {
-      self.send_budget.release(bytes.length())
-      @js.Promise::resolve(ok)
-    })
-    written.catch_(fn(error) {
-      self.send_budget.release(bytes.length())
-      @js.Promise::resolve(
-        Err(DatagramWriteFailed(webtransport_failure(@js.any(error)))),
-      )
-    })
+    match max_result {
+      Err(error) => fail_send(error)
+      Ok(current_max_length) =>
+        if bytes.length() > current_max_length {
+          complete(Err(DatagramTooLarge(bytes.length(), current_max_length)))
+        } else {
+          let write_result = @js.throwable(fn() -> Result[
+            @js.Promise[Unit],
+            @js.Any,
+          ] {
+            let data = bytes_to_uint8array(bytes)
+            // Call the browser's write directly instead of the async wrapper,
+            // which awaits the write promise and serializes datagram sends.
+            let write : @js.Promise[Unit] = @js.any(writer)
+              ._call("write", [data.as_any()])
+              .cast()
+            Ok(write)
+          }) catch {
+            ThrowError(error) => Err(error)
+          }
+          match write_result {
+            Err(error) => fail_send(error)
+            Ok(write) =>
+              write
+              .then(fn(_) { complete(Ok(())) })
+              .catch_(fn(error) { fail_send(@js.any(error)) })
+          }
+        }
+    }
   }
-  // `writer.ready` is only needed when the stream has no capacity. Waiting for
-  // it unconditionally costs a promise round trip per datagram.
-  let desired_size : Int32 = writer.desiredSize().cast()
-  if desired_size > 0 {
-    start_write()
-  } else {
-    writer
-    .ready()
-    .then(fn(_) { start_write() })
-    .catch_(fn(error) {
-      self.send_budget.release(bytes.length())
-      @js.Promise::resolve(
-        Err(DatagramWriteFailed(webtransport_failure(@js.any(error)))),
-      )
-    })
+  @js.throwable(fn() -> @js.Promise[Result[Unit, WebTransportDatagramError]] {
+    // `writer.ready` is only needed when the stream has no capacity. Waiting
+    // for it unconditionally costs a promise round trip per datagram.
+    let desired_size : Int32 = writer.desiredSize().cast()
+    if desired_size > 0 {
+      start_write()
+    } else {
+      writer
+      .ready()
+      .then(fn(_) { start_write() })
+      .catch_(fn(error) { fail_send(@js.any(error)) })
+    }
+  }) catch {
+    ThrowError(error) => fail_send(error)
   }
 }
 
@@ -264,31 +345,41 @@ fn WebTransportDatagramManager::connection_closed(
   self.ended.val = true
   self.queue.clear()
   self.pending_receive_bytes.val = 0
+  self.receive_queue_full.val = false
+  self.receive_failure.val = None
   match self.reader {
-    Some(reader) =>
+    Some(reader) => {
+      self.reader = None
+      self.notify_closed()
       ignore(
         @js.from_async(async fn() {
           reader.cancel() catch {
             _ => ()
           }
-          reader.release_lock()
-          self.reader = None
-          self.notify_closed()
+          release_reader_lock(reader)
+        }).catch_(fn(_) {
+          release_reader_lock(reader)
+          @js.Promise::resolve(())
         }),
       )
+    }
     None => self.notify_closed()
   }
   match self.writer {
-    Some(writer) =>
+    Some(writer) => {
+      self.writer = None
       ignore(
         @js.from_async(async fn() {
           ffi_webtransport_abort_datagram_writer(writer.as_any()).wait() catch {
             _ => ()
           }
-          writer.release_lock()
-          self.writer = None
+          release_writer_lock(writer)
+        }).catch_(fn(_) {
+          release_writer_lock(writer)
+          @js.Promise::resolve(())
         }),
       )
+    }
     None => ()
   }
 }
@@ -300,13 +391,21 @@ extern "js" fn ffi_webtransport_abort_datagram_writer(
   #| writer => writer.abort(new Error("datagram connection closed"))
 
 ///|
-fn WebTransportDatagramManager::notify_closed(
+fn WebTransportDatagramManager::notify_waiters(
   self : WebTransportDatagramManager,
+  event : WebTransportDatagramEvent,
 ) -> Unit {
   while !self.waiters.is_empty() {
     match self.waiters.pop_front() {
-      Some(waiter) => waiter(DatagramsClosed)
+      Some(waiter) => waiter(event)
       None => ()
     }
   }
+}
+
+///|
+fn WebTransportDatagramManager::notify_closed(
+  self : WebTransportDatagramManager,
+) -> Unit {
+  self.notify_waiters(DatagramsClosed)
 }

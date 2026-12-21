@@ -13,13 +13,17 @@ fn probe(
   } else {
     "\{host}:\{port}"
   }
-  let handshake = @session.ClientHandshake::new(Draft22, {
-    options: [
-      { kind: 1, value: Data(@utf8.encode(path)), },
-      { kind: 5, value: Data(@utf8.encode(authority)), },
-      { kind: 7, value: Data(b"moq-mbt/0.1.0"), },
-    ],
-  }).unwrap()
+  let handshake = match
+    @session.ClientHandshake::new(Draft22, {
+      options: [
+        { kind: 1, value: Data(@utf8.encode(path)), },
+        { kind: 5, value: Data(@utf8.encode(authority)), },
+        { kind: 7, value: Data(b"moq-mbt/0.1.0"), },
+      ],
+    }) {
+    Ok(handshake) => handshake
+    Err(error) => fail("failed to create client handshake: \{error.to_repr()}")
+  }
   let client = @transport.Client::connect(host, port, insecure~)
   let mut close_code = 0L
   defer client.close(error_code=close_code)

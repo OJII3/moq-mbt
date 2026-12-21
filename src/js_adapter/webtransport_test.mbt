@@ -415,6 +415,8 @@ async test "WebTransport connection and session lifecycle" {
     DatagramReceived(bytes) => bytes
     DatagramReceiveQueueFull => fail("datagram receive queue overflowed")
     DatagramsClosed => fail("datagram reader closed unexpectedly")
+    DatagramReceiveFailed(error) =>
+      fail("datagram reader failed: " + error.message)
   }
   ffi_fake_mutate_view(view)
   assert_eq(first, b"one")
@@ -423,6 +425,8 @@ async test "WebTransport connection and session lifecycle" {
     DatagramReceived(bytes) => assert_eq(bytes, b"two")
     DatagramReceiveQueueFull => fail("datagram receive queue overflowed")
     DatagramsClosed => fail("datagram reader closed unexpectedly")
+    DatagramReceiveFailed(error) =>
+      fail("datagram reader failed: " + error.message)
   }
 
   // The byte limit must reject overflow and recover after completion.

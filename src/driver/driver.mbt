@@ -1449,9 +1449,8 @@ fn[T : SessionTransport] SessionDriver::fail_session(
     Some(code) => code
     None => close_driver_session_error
   }
-  self.failure_reason = Some(SessionError(error))
   self.transport.close_connection(code, b"session error")
-  self.abort()
+  self.abort(SessionError(error))
 }
 
 ///|
@@ -1604,7 +1603,11 @@ fn[T] SessionDriver::at_datagram_limit(self : SessionDriver[T]) -> Bool {
 
 ///|
 /// Stop without a transport event. Used when the session rejects an event.
-fn[T] SessionDriver::abort(self : SessionDriver[T]) -> Unit {
+fn[T] SessionDriver::abort(
+  self : SessionDriver[T],
+  reason : SessionDriverFailureReason,
+) -> Unit {
+  self.failure_reason = Some(reason)
   self.failed = true
   self.clear_pending()
   self.events.clear()
@@ -1618,9 +1621,8 @@ fn[T : SessionTransport] SessionDriver::fail_pending_overflow(
   if self.failed {
     return
   }
-  self.failure_reason = Some(PendingOverflow)
   self.transport.close_connection(1UL, b"driver pending queue overflow")
-  self.abort()
+  self.abort(PendingOverflow)
 }
 
 ///|
