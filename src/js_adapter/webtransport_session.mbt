@@ -175,6 +175,8 @@ fn WebTransportSessionDriver::with_config(
 }
 
 ///|
+/// Create an inactive driver for an established connection; call `start` to
+/// begin I/O and advertise datagram capability.
 pub fn WebTransportSessionDriver::new(
   connection : WebTransportConnection,
   session : @session.Session,
