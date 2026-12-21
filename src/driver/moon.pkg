@@ -3,4 +3,5 @@ import {
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/moq_core",
   "moonbitlang/core/debug",
+  "moonbitlang/core/deque",
 }

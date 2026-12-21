@@ -170,6 +170,14 @@ fn WebTransportStreamManager::has_outgoing_stream_capacity(
 }
 
 ///|
+fn WebTransportStreamManager::has_send_capacity(
+  self : WebTransportStreamManager,
+  bytes_len : Int32,
+) -> Bool {
+  self.send_budget.has_capacity(bytes_len)
+}
+
+///|
 fn WebTransportStreamManager::record_stream_overflow(
   self : WebTransportStreamManager,
   stream : Int64,
@@ -590,7 +598,7 @@ fn WebTransportStreamManager::open_stream(
       Err({
         name: "QuotaExceededError",
         message: "stream open queue is full",
-        source: Some("session"),
+        source: Some("stream"),
         stream_error_code: None,
       }),
     )
@@ -625,7 +633,7 @@ fn WebTransportStreamManager::open_stream(
           Err({
             name: "QuotaExceededError",
             message: "active stream limit reached",
-            source: Some("session"),
+            source: Some("stream"),
             stream_error_code: None,
           }),
         )
@@ -658,7 +666,7 @@ fn WebTransportStreamManager::write_stream(
       Err({
         name: "QuotaExceededError",
         message: "stream send queue is full",
-        source: Some("session"),
+        source: Some("stream"),
         stream_error_code: None,
       }),
     )
@@ -668,7 +676,7 @@ fn WebTransportStreamManager::write_stream(
       Err({
         name: "InvalidStateError",
         message: "unknown stream",
-        source: Some("session"),
+        source: Some("stream"),
         stream_error_code: None,
       }),
     )
@@ -678,7 +686,7 @@ fn WebTransportStreamManager::write_stream(
       Err({
         name: "InvalidStateError",
         message: "stream has no send side",
-        source: Some("session"),
+        source: Some("stream"),
         stream_error_code: None,
       }),
     )
@@ -688,7 +696,7 @@ fn WebTransportStreamManager::write_stream(
       Err({
         name: "InvalidStateError",
         message: "stream send side is already closed",
-        source: Some("session"),
+        source: Some("stream"),
         stream_error_code: None,
       }),
     )

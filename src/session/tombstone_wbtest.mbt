@@ -9,6 +9,7 @@ fn tombstone_session_config(
     unclassified_stream_buffer_limit: 1024UL * 1024UL,
     max_object_buffer_bytes: 16UL * 1024UL * 1024UL,
     max_closed_request_stream_routes,
+    max_completed_requests: 1024UL,
   }
 }
 

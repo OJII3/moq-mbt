@@ -4,6 +4,36 @@ priv struct WebTransportTransport {
 }
 
 ///|
+/// Classify an asynchronous stream-open failure. The driver has already
+/// accepted `open_stream` when this outcome arrives, so there is no retry
+/// path: local quota or stream-state rejections from the browser API also
+/// become `OpenFailed` and terminate the session. Synchronous capacity checks
+/// cover the adapter's own pending and active stream limits; see the README
+/// for this WebTransport API limitation.
+fn open_failure_outcome(
+  failure : WebTransportFailure,
+) -> @session.TransportFailure {
+  match failure.source {
+    Some("session") => Closed
+    _ => Unavailable
+  }
+}
+
+///|
+fn write_failure_outcome(
+  failure : WebTransportFailure,
+) -> @driver.TransportWriteOutcome {
+  match failure.stream_error_code {
+    Some(code) => WriteReset(code.reinterpret_as_uint64())
+    None =>
+      match failure.source {
+        Some("session") => WriteFailed(Closed)
+        _ => WriteCanceled
+      }
+  }
+}
+
+///|
 impl @driver.SessionTransport for WebTransportTransport with fn open_stream(
   self,
   direction,
@@ -21,7 +51,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn open_stream(
     opening.then(fn(result) {
       match result {
         Ok(stream) => on_done(Opened(StreamId(stream)))
-        Err(_) => on_done(OpenFailed(Unavailable))
+        Err(failure) => on_done(OpenFailed(open_failure_outcome(failure)))
       }
       @js.Promise::resolve(())
     }),
@@ -37,21 +67,17 @@ impl @driver.SessionTransport for WebTransportTransport with fn send(
   fin,
   on_done,
 ) {
+  // The send budget is checked and acquired on the same JS turn, so a full
+  // local queue becomes Retry instead of a fatal completion failure.
+  if !self.connection.has_stream_send_capacity(bytes.length()) {
+    return Retry
+  }
   let writing = self.connection.write_stream(stream.to_int64(), bytes, fin~)
   ignore(
     writing.then(fn(result) {
       match result {
         Ok(_) => on_done(Written)
-        Err(failure) =>
-          match failure.stream_error_code {
-            Some(code) => on_done(WriteReset(code.reinterpret_as_uint64()))
-            None =>
-              if failure.source == Some("session") {
-                on_done(WriteFailed(Closed))
-              } else {
-                on_done(WriteCanceled)
-              }
-          }
+        Err(failure) => on_done(write_failure_outcome(failure))
       }
       @js.Promise::resolve(())
     }),
@@ -121,10 +147,8 @@ impl @driver.SessionTransport for WebTransportTransport with fn close_connection
 pub struct WebTransportSessionDriver {
   connection : WebTransportConnection
   priv driver : @driver.SessionDriver[WebTransportTransport]
-  notices : Array[@session.SessionNotice]
-  notice_waiters : Array[(@session.SessionNotice?) -> Unit]
-  opened_streams : Array[(@session.StreamPurpose, @session.StreamId)]
-  opened_stream_waiters : Array[
+  notice_waiters : @deque.Deque[(@session.SessionNotice?) -> Unit]
+  opened_stream_waiters : @deque.Deque[
     ((@session.StreamPurpose, @session.StreamId)?) -> Unit,
   ]
   mut active : Bool
@@ -133,16 +157,29 @@ pub struct WebTransportSessionDriver {
 }
 
 ///|
-/// Bounded pending actions and transport operations for browser backpressure.
-fn WebTransportSessionDriver::config() -> @driver.SessionDriverConfig {
-  {
-    max_in_flight_opens: 8,
-    max_in_flight_sends: 128,
-    max_in_flight_datagrams: 32,
-    max_pending_actions: 1024,
-    max_pending_bytes: 16777216L,
-    max_send_chunk_bytes: 65536,
+fn WebTransportSessionDriver::with_config(
+  connection : WebTransportConnection,
+  session : @session.Session,
+  config : @driver.SessionDriverConfig,
+) -> WebTransportSessionDriver {
+  session.set_stream_delivery_capability(committed=true, abort_after_fin=false)
+  let driver = @driver.SessionDriver::new(
+    WebTransportTransport::{ connection, },
+    session,
+    config,
+  )
+  driver.set_clock(fn() { ffi_webtransport_monotonic_now().to_uint64() })
+  let result = WebTransportSessionDriver::{
+    connection,
+    driver,
+    notice_waiters: @deque.from_array([]),
+    opened_stream_waiters: @deque.from_array([]),
+    active: false,
+    clock_timer: None,
+    datagram_read_ended: false,
   }
+  result.driver.set_update_handler(fn() { result.flush() })
+  result
 }
 
 ///|
@@ -151,26 +188,11 @@ pub fn WebTransportSessionDriver::new(
   connection : WebTransportConnection,
   session : @session.Session,
 ) -> WebTransportSessionDriver {
-  session.set_stream_delivery_capability(committed=true, abort_after_fin=false)
-  let driver = @driver.SessionDriver::new(
-    WebTransportTransport::{ connection, },
-    session,
-    WebTransportSessionDriver::config(),
-  )
-  driver.set_clock(fn() { ffi_webtransport_monotonic_now().to_uint64() })
-  let result = WebTransportSessionDriver::{
+  WebTransportSessionDriver::with_config(
     connection,
-    driver,
-    notices: [],
-    notice_waiters: [],
-    opened_streams: [],
-    opened_stream_waiters: [],
-    active: false,
-    clock_timer: None,
-    datagram_read_ended: false,
-  }
-  result.driver.set_update_handler(fn() { result.flush() })
-  result
+    session,
+    @driver.SessionDriverConfig::default(),
+  )
 }
 
 ///|
@@ -277,21 +299,22 @@ pub fn WebTransportSessionDriver::operations(
 }
 
 ///|
-/// Receive the next session notice. The returned Promise remains pending
-/// until a notice arrives or the driver ends.
+/// Receive the next session notice from the driver's bounded queue. The
+/// returned Promise remains pending until a notice arrives or the driver ends.
+/// Queued notices are delivered before `None` after the session ends.
 pub fn WebTransportSessionDriver::next_notice(
   self : WebTransportSessionDriver,
 ) -> @js.Promise[@session.SessionNotice?] {
   self.flush()
-  if !self.notices.is_empty() {
-    let notice = self.notices[0]
-    ignore(self.notices.remove(0))
-    return @js.Promise::resolve(Some(notice))
+  match self.driver.pop_notice() {
+    Some(notice) => @js.Promise::resolve(Some(notice))
+    None =>
+      if !self.active {
+        @js.Promise::resolve(None)
+      } else {
+        Promise(fn(resolve, _reject) { self.notice_waiters.push_back(resolve) })
+      }
   }
-  if !self.active {
-    return @js.Promise::resolve(None)
-  }
-  Promise(fn(resolve, _reject) { self.notice_waiters.push(resolve) })
 }
 
 ///|
@@ -301,42 +324,45 @@ pub fn WebTransportSessionDriver::next_opened_stream(
   self : WebTransportSessionDriver,
 ) -> @js.Promise[(@session.StreamPurpose, @session.StreamId)?] {
   self.flush()
-  if !self.opened_streams.is_empty() {
-    let stream = self.opened_streams[0]
-    ignore(self.opened_streams.remove(0))
-    return @js.Promise::resolve(Some(stream))
+  match self.driver.pop_opened_stream() {
+    Some(stream) => @js.Promise::resolve(Some(stream))
+    None =>
+      if !self.active {
+        @js.Promise::resolve(None)
+      } else {
+        Promise(fn(resolve, _reject) {
+          self.opened_stream_waiters.push_back(resolve)
+        })
+      }
   }
-  if !self.active {
-    return @js.Promise::resolve(None)
-  }
-  Promise(fn(resolve, _reject) { self.opened_stream_waiters.push(resolve) })
 }
 
 ///|
 fn WebTransportSessionDriver::flush(self : WebTransportSessionDriver) -> Unit {
-  for notice in self.driver.take_notices() {
-    self.enqueue_notice(notice)
+  while !self.notice_waiters.is_empty() {
+    match self.driver.pop_notice() {
+      Some(notice) =>
+        match self.notice_waiters.pop_front() {
+          Some(waiter) => waiter(Some(notice))
+          None => ()
+        }
+      None => break
+    }
   }
-  for (purpose, stream) in self.driver.take_opened_streams() {
-    self.notify_opened_stream(purpose, stream)
+  while !self.opened_stream_waiters.is_empty() {
+    match self.driver.pop_opened_stream() {
+      Some(stream) =>
+        match self.opened_stream_waiters.pop_front() {
+          Some(waiter) => waiter(Some(stream))
+          None => ()
+        }
+      None => break
+    }
   }
   if self.driver.failed() {
     self.finish()
-  }
-}
-
-///|
-fn WebTransportSessionDriver::notify_opened_stream(
-  self : WebTransportSessionDriver,
-  purpose : @session.StreamPurpose,
-  stream : @session.StreamId,
-) -> Unit {
-  if !self.opened_stream_waiters.is_empty() {
-    let waiter = self.opened_stream_waiters[0]
-    ignore(self.opened_stream_waiters.remove(0))
-    waiter(Some((purpose, stream)))
   } else {
-    self.opened_streams.push((purpose, stream))
+    self.schedule_clock()
   }
 }
 
@@ -352,21 +378,7 @@ fn WebTransportSessionDriver::receive_event(
   self.flush()
   match event {
     PeerClosed(_) => self.finish()
-    _ => ()
-  }
-}
-
-///|
-fn WebTransportSessionDriver::enqueue_notice(
-  self : WebTransportSessionDriver,
-  notice : @session.SessionNotice,
-) -> Unit {
-  if !self.notice_waiters.is_empty() {
-    let waiter = self.notice_waiters[0]
-    ignore(self.notice_waiters.remove(0))
-    waiter(Some(notice))
-  } else {
-    self.notices.push(notice)
+    _ => self.refresh_datagram_capability()
   }
 }
 
@@ -473,14 +485,15 @@ fn WebTransportSessionDriver::read_datagrams(
 fn WebTransportSessionDriver::refresh_datagram_capability(
   self : WebTransportSessionDriver,
 ) -> Unit {
-  if !self.datagram_read_ended {
+  if self.active && !self.datagram_read_ended {
     let capability = self.connection.datagram_capability()
-    self.receive_event(
+    self.driver.receive(
       DatagramSendCapabilityChanged(
         enabled=capability.enabled,
         max_length=capability.max_length,
       ),
     )
+    self.flush()
   }
 }
 
@@ -514,22 +527,50 @@ fn WebTransportSessionDriver::run_clock(
 }
 
 ///|
+let fallback_clock_interval_ms : Int32 = 1000
+
+///|
+let max_clock_timer_delay_ms : UInt64 = 2147483647UL
+
+///|
+fn WebTransportSessionDriver::next_clock_delay_ms(
+  self : WebTransportSessionDriver,
+) -> Int32 {
+  match self.driver.next_deadline_ms() {
+    Some(deadline) => {
+      let now = ffi_webtransport_monotonic_now().to_uint64()
+      let delay = if deadline <= now { 0UL } else { deadline - now }
+      if delay > max_clock_timer_delay_ms {
+        max_clock_timer_delay_ms.to_int()
+      } else {
+        delay.to_int()
+      }
+    }
+    None => fallback_clock_interval_ms
+  }
+}
+
+///|
 fn WebTransportSessionDriver::schedule_clock(
   self : WebTransportSessionDriver,
 ) -> Unit {
+  if self.clock_timer is Some(timer) {
+    ffi_webtransport_clear_timeout(timer)
+  }
+  self.clock_timer = None
   if self.active {
+    let delay = self.next_clock_delay_ms()
     self.clock_timer = Some(
       ffi_webtransport_set_timeout(
         fn() {
           self.clock_timer = None
           if self.active {
-            self.refresh_datagram_capability()
             self.driver.tick()
+            self.refresh_datagram_capability()
             self.flush()
-            self.schedule_clock()
           }
         },
-        25,
+        delay,
       ),
     )
   }
@@ -546,14 +587,16 @@ fn WebTransportSessionDriver::finish(self : WebTransportSessionDriver) -> Unit {
   }
   self.clock_timer = None
   while !self.notice_waiters.is_empty() {
-    let waiter = self.notice_waiters[0]
-    ignore(self.notice_waiters.remove(0))
-    waiter(None)
+    match self.notice_waiters.pop_front() {
+      Some(waiter) => waiter(None)
+      None => ()
+    }
   }
   while !self.opened_stream_waiters.is_empty() {
-    let waiter = self.opened_stream_waiters[0]
-    ignore(self.opened_stream_waiters.remove(0))
-    waiter(None)
+    match self.opened_stream_waiters.pop_front() {
+      Some(waiter) => waiter(None)
+      None => ()
+    }
   }
 }
 

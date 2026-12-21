@@ -18,6 +18,7 @@ priv struct PublishedSubscription {
   mut resolved_range_filters : ResolvedRangeFilters?
   request_id : RequestId
   mut joining_location : @protocol.FetchLocation?
+  mut completed_queued : Bool
 }
 
 ///|
@@ -355,10 +356,21 @@ fn Session::process_incoming_object_stream(
             is Some(request_id) else {
             return Err(UnknownRequest)
           }
-          let request = self.track_requests.requests.get(request_id).unwrap()
+          let request = match self.track_requests.requests.get(request_id) {
+            Some(value) => value
+            None => {
+              self.object_streams.incoming_object_streams.remove(stream)
+              self.object_streams.ignored_object_streams[stream] = {
+                request_id,
+                counted_active: false,
+              }
+              return Ok([StopReceiving(stream, 1UL)])
+            }
+          }
           if request.lifetime.cancelled {
-            // Cancellation retains the alias so delayed Object streams can be
-            // attributed to this request and discarded.
+            // While the cancelled request record is retained, keep its alias
+            // so delayed Object streams can be attributed and discarded.
+            // Eviction removes the alias and late streams stop as unknown.
             self.object_streams.incoming_object_streams.remove(stream)
             self.object_streams.ignored_object_streams[stream] = {
               request_id,
@@ -440,11 +452,14 @@ fn Session::process_incoming_object_stream(
   if frames.is_empty() {
     Ok([])
   } else {
-    let request = self.track_requests.requests.get(request_id).unwrap()
-    if request.can_receive_object_data() {
-      self.emit_notice(
-        ObjectReceived(request_id, request.track, header, frames),
-      )
+    match self.track_requests.requests.get(request_id) {
+      Some(request) =>
+        if request.can_receive_object_data() {
+          self.emit_notice(
+            ObjectReceived(request_id, request.track, header, frames),
+          )
+        }
+      None => ()
     }
     Ok([])
   }
@@ -474,7 +489,10 @@ fn Session::receive_object_datagram(
     is Some(request_id) else {
     return Ok([])
   }
-  let request = self.track_requests.requests.get(request_id).unwrap()
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) => value
+    None => return Ok([])
+  }
   if !request.can_receive_object_data() {
     return Ok([])
   }
@@ -499,13 +517,19 @@ pub fn Session::open_object_stream(
     Ok(publisher) => publisher.publisher_request_id
     Err(error) => return Err(error)
   }
-  let publisher_request = self.track_requests.requests
-    .get(publisher_request_id)
-    .unwrap()
+  let publisher_request = match
+    self.track_requests.requests.get(publisher_request_id) {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
   if !self.subscription_is_active(subscription_stream) {
     return Err(SubscriptionNotAccepted)
   }
-  if TrackAlias(header.track_alias) != publisher_request.track_alias.unwrap() {
+  let publisher_alias = match publisher_request.track_alias {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
+  if TrackAlias(header.track_alias) != publisher_alias {
     return Err(Track(AliasMismatch))
   }
   if !self.stream_committed_supported {
@@ -550,9 +574,13 @@ pub fn Session::send_object(
   if outgoing.finishing || outgoing.partial_object is Some(_) {
     return Err(UnexpectedMessage)
   }
-  let subscription = self.track_requests.published_subscriptions
-    .get(outgoing.subscription_stream)
-    .unwrap()
+  let subscription = match
+    self.track_requests.published_subscriptions.get(
+      outgoing.subscription_stream,
+    ) {
+    Some(value) => value
+    None => return Err(SubscriptionNotAccepted)
+  }
   let subgroup_id = outgoing_subgroup_id(
     outgoing.header,
     outgoing.resolved_subgroup_id,
@@ -625,15 +653,22 @@ pub fn Session::send_object_datagram(
     Ok(publisher) => publisher.publisher_request_id
     Err(error) => return Err(error)
   }
-  let publisher = self.track_requests.requests
-    .get(publisher_request_id)
-    .unwrap()
-  if TrackAlias(datagram.track_alias) != publisher.track_alias.unwrap() {
+  let publisher = match self.track_requests.requests.get(publisher_request_id) {
+    Some(value) => value
+    None => return Err(UnknownStream)
+  }
+  let publisher_alias = match publisher.track_alias {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
+  if TrackAlias(datagram.track_alias) != publisher_alias {
     return Err(Track(AliasMismatch))
   }
-  let subscription = self.track_requests.published_subscriptions
-    .get(subscription_stream)
-    .unwrap()
+  let subscription = match
+    self.track_requests.published_subscriptions.get(subscription_stream) {
+    Some(value) => value
+    None => return Err(SubscriptionNotAccepted)
+  }
   if !subscription_allows_object(
       subscription.resolved_filter,
       subscription.resolved_range_filters,
@@ -705,9 +740,10 @@ pub fn Session::send_object_datagram_for_track(
   guard publisher_request_id is Some(publisher_request_id) else {
     return Err(UnknownRequest)
   }
-  let publisher = self.track_requests.requests
-    .get(publisher_request_id)
-    .unwrap()
+  let publisher = match self.track_requests.requests.get(publisher_request_id) {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
   guard publisher.track_alias is Some(base_alias) else {
     return Err(UnknownRequest)
   }
@@ -924,12 +960,17 @@ pub fn Session::publish_done(
     Err(error) => return Err(Encoding(error))
   }
   if local_publish {
-    let request = self.track_requests.requests.get(request_id).unwrap()
+    let request = match self.track_requests.requests.get(request_id) {
+      Some(value) => value
+      None => return Err(UnknownRequest)
+    }
     request.mark_terminal()
   } else {
-    let inbound = self.track_requests.inbound_subscriptions
-      .get(subscription_stream)
-      .unwrap()
+    let inbound = match
+      self.track_requests.inbound_subscriptions.get(subscription_stream) {
+      Some(value) => value
+      None => return Err(UnknownRequest)
+    }
     inbound.state = Terminal
   }
   self.note_request_local_fin(subscription_stream)

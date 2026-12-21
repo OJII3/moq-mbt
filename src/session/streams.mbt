@@ -313,16 +313,21 @@ fn Session::stream_finished(
   }
   match self.request_routing.request_stream_routes.get(stream) {
     Some(FetchResponse(request_id)) => {
-      let fetch = self.fetch.fetches.get(request_id).unwrap()
+      let fetch = match self.fetch.fetches.get(request_id) {
+        Some(value) => value
+        None => {
+          self.request_routing.inbound_buffers.remove(stream)
+          return Ok([])
+        }
+      }
       if fetch.locally_initiated &&
         (fetch.state.is_pending() || !fetch.response_buffer.is_empty()) {
         return Err(UnexpectedMessage)
       }
-      ignore(
-        self
-        .advance_request_stream_route_lifetime(stream, PeerFin, true)
-        .unwrap(),
-      )
+      guard self.advance_request_stream_route_lifetime(stream, PeerFin, true)
+        is Some(_) else {
+        return Ok([])
+      }
       fetch.response_buffer.clear()
       self.request_routing.inbound_buffers.remove(stream)
       self.refresh_request_stream_route(stream)
@@ -462,7 +467,16 @@ fn Session::stream_dropped(
   }
   let notice = SessionNotice::StreamDropped(stream, reason)
   if self.fetch.inbound_fetch_streams.get(stream) is Some(inbound) {
-    let fetch = self.fetch.fetches.get(inbound.request_id).unwrap()
+    let fetch = match self.fetch.fetches.get(inbound.request_id) {
+      Some(value) => value
+      None => {
+        self.fetch.inbound_fetch_streams.remove(stream)
+        self.fetch.inbound_fetch_request_ids.remove(inbound.request_id)
+        self.inbound_stream_kinds.remove(stream)
+        self.emit_notice(notice)
+        return Ok([])
+      }
+    }
     return Ok(self.terminate_fetch(fetch, [], Some(notice), RemoveFetchData))
   }
   match self.object_streams.ignored_object_streams.get(stream) {
@@ -525,7 +539,13 @@ fn Session::send_complete(
     None =>
       match self.fetch.outgoing_fetch_streams.get(stream) {
         Some(outgoing) if completion == Reset => {
-          let fetch = self.fetch.fetches.get(outgoing.request_id).unwrap()
+          let fetch = match self.fetch.fetches.get(outgoing.request_id) {
+            Some(value) => value
+            None => {
+              self.fetch.outgoing_fetch_streams.remove(stream)
+              return Ok([])
+            }
+          }
           Ok(
             self.terminate_fetch(
               fetch,
@@ -540,7 +560,13 @@ fn Session::send_complete(
             outgoing.pending_send_count = outgoing.pending_send_count - 1UL
           }
           if outgoing.finishing && outgoing.pending_send_count == 0UL {
-            let fetch = self.fetch.fetches.get(outgoing.request_id).unwrap()
+            let fetch = match self.fetch.fetches.get(outgoing.request_id) {
+              Some(value) => value
+              None => {
+                self.fetch.outgoing_fetch_streams.remove(stream)
+                return Ok([])
+              }
+            }
             Ok(
               self.terminate_fetch(
                 fetch,

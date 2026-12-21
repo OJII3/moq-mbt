@@ -23,6 +23,7 @@ priv struct ClientRequest {
   mut pending_local_update : PendingSubscriptionUpdate?
   mut update_failed : Bool
   namespace_publisher : Bool
+  mut completed_queued : Bool
 }
 
 ///|
@@ -170,6 +171,7 @@ priv struct InboundSubscription {
   mut state : RequestPhase
   parameters : Array[@protocol.MessageParameter]
   mut lifetime : @lifecycle.RequestLifetime
+  mut completed_queued : Bool
 }
 
 ///|
@@ -207,16 +209,16 @@ fn Session::subscription_stream_publisher(
   subscription_stream : StreamId,
 ) -> SubscriptionPublisher? {
   match self.request_routing.request_stream_routes.get(subscription_stream) {
-    Some(InboundSubscription(_)) => {
-      let inbound = self.track_requests.inbound_subscriptions
-        .get(subscription_stream)
-        .unwrap()
-      Some({
-        subscription_request_id: inbound.request_id,
-        publisher_request_id: inbound.publisher_request_id,
-        kind: InboundSubscription,
-      })
-    }
+    Some(InboundSubscription(_)) =>
+      match self.track_requests.inbound_subscriptions.get(subscription_stream) {
+        Some(inbound) =>
+          Some({
+            subscription_request_id: inbound.request_id,
+            publisher_request_id: inbound.publisher_request_id,
+            kind: InboundSubscription,
+          })
+        None => None
+      }
     Some(TrackResponse(request_id)) =>
       Some({
         subscription_request_id: request_id,
@@ -245,17 +247,21 @@ fn Session::active_subscription_publisher(
   }
   match publisher.kind {
     InboundSubscription => {
-      let inbound = self.track_requests.inbound_subscriptions
-        .get(subscription_stream)
-        .unwrap()
+      let inbound = match
+        self.track_requests.inbound_subscriptions.get(subscription_stream) {
+        Some(value) => value
+        None => return Err(UnknownStream)
+      }
       if !inbound.state.is_accepted() {
         return Err(SubscriptionNotAccepted)
       }
     }
     LocalPublish | PeerPublication => {
-      let request = self.track_requests.requests
-        .get(publisher.publisher_request_id)
-        .unwrap()
+      let request = match
+        self.track_requests.requests.get(publisher.publisher_request_id) {
+        Some(value) => value
+        None => return Err(UnknownStream)
+      }
       if request.kind != Publishing ||
         !request.is_accepted() ||
         request.is_terminal() {
@@ -274,13 +280,15 @@ fn Session::subscription_is_active(self : Session, stream : StreamId) -> Bool {
   }
   let active = match publisher.kind {
     InboundSubscription =>
-      self.track_requests.inbound_subscriptions.get(stream).unwrap().state.is_accepted()
-    LocalPublish => {
-      let request = self.track_requests.requests
-        .get(publisher.publisher_request_id)
-        .unwrap()
-      request.kind == Publishing && request.is_active()
-    }
+      match self.track_requests.inbound_subscriptions.get(stream) {
+        Some(inbound) => inbound.state.is_accepted()
+        None => false
+      }
+    LocalPublish =>
+      match self.track_requests.requests.get(publisher.publisher_request_id) {
+        Some(request) => request.kind == Publishing && request.is_active()
+        None => false
+      }
     PeerPublication => false
   }
   if !active {
@@ -329,7 +337,10 @@ fn Session::receive_response(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.track_requests.requests.get(request_id).unwrap()
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) => value
+    None => return Ok([])
+  }
   if request.lifetime.cancelled {
     if request.kind == Subscribing && request.track_alias is None {
       self.remember_cancelled_subscribe_alias(request_id, request, bytes)
@@ -387,6 +398,7 @@ fn Session::receive_response(
                 request.properties,
               ),
               request_id,
+              completed_queued: false,
               joining_location: if subscription_forward(request.parameters) {
                 match subscription_largest_location(request.parameters) {
                   Some((group_id, object_id)) =>
@@ -627,7 +639,10 @@ fn Session::receive_publish_done(
   request_id : RequestId,
   message : @protocol.PublishDoneMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.track_requests.requests.get(request_id).unwrap()
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) => value
+    None => return Ok([])
+  }
   if !request.is_accepted() ||
     request.is_terminal() ||
     !request.object_drain.can_begin(message) ||
@@ -667,8 +682,10 @@ fn Session::note_request_object_stream_opened(
   self : Session,
   request_id : RequestId,
 ) -> Unit {
-  let request = self.track_requests.requests.get(request_id).unwrap()
-  request.object_drain.note_stream_open()
+  match self.track_requests.requests.get(request_id) {
+    Some(request) => request.object_drain.note_stream_open()
+    None => ()
+  }
 }
 
 ///|
@@ -676,8 +693,10 @@ fn Session::note_request_object_stream_closed(
   self : Session,
   request_id : RequestId,
 ) -> Unit {
-  let request = self.track_requests.requests.get(request_id).unwrap()
-  request.object_drain.note_stream_closed()
+  match self.track_requests.requests.get(request_id) {
+    Some(request) => request.object_drain.note_stream_closed()
+    None => ()
+  }
 }
 
 ///|
@@ -685,7 +704,10 @@ fn Session::take_ready_publish_done(
   self : Session,
   request_id : RequestId,
 ) -> @protocol.PublishDoneMessage? {
-  let request = self.track_requests.requests.get(request_id).unwrap()
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) => value
+    None => return None
+  }
   match request.object_drain.take_ready_done() {
     Some(message) => {
       match request.track_alias {
@@ -757,6 +779,7 @@ pub fn Session::publish_track(
     pending_local_update: None,
     update_failed: false,
     namespace_publisher: false,
+    completed_queued: false,
   }
   Ok(
     (
@@ -820,6 +843,7 @@ fn Session::start_subscription_request(
     pending_local_update: None,
     update_failed: false,
     namespace_publisher: false,
+    completed_queued: false,
   }
   if fill_parameter_list(parameters) is Some(fill) {
     self.register_fill_fetch(
@@ -1090,10 +1114,15 @@ fn Session::end_fetch_request_stream(
   request_id : RequestId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  let fetch = self.fetch.fetches.get(request_id).unwrap()
-  let update = self
-    .transition_request_stream_route_lifetime(stream, event, true)
-    .unwrap()
+  let fetch = match self.fetch.fetches.get(request_id) {
+    Some(value) => value
+    None => return []
+  }
+  let update = match
+    self.transition_request_stream_route_lifetime(stream, event, true) {
+    Some(value) => value
+    None => return []
+  }
   let effects = update.actions
   if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
     return []
@@ -1124,20 +1153,26 @@ fn Session::end_track_request_stream(
   request_id : RequestId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  let request = self.track_requests.requests.get(request_id).unwrap()
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) => value
+    None => return []
+  }
   let publisher_pending_publish_done = self.has_pending_publish_done(stream)
   if request.is_fully_terminal() &&
     !publisher_pending_publish_done &&
     !request.lifetime.cancelled {
-    ignore(
-      self.advance_request_stream_route_lifetime(stream, event, true).unwrap(),
-    )
+    guard self.advance_request_stream_route_lifetime(stream, event, true)
+      is Some(_) else {
+      return []
+    }
     self.refresh_request_stream_route(stream)
     return self.remove_fill_fetches(request_id, 1UL)
   }
-  let update = self
-    .transition_request_stream_route_lifetime(stream, event, true)
-    .unwrap()
+  let update = match
+    self.transition_request_stream_route_lifetime(stream, event, true) {
+    Some(value) => value
+    None => return []
+  }
   let effects = update.actions
   if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
     return []

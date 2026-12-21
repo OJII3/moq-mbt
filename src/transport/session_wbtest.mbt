@@ -175,3 +175,10 @@ test "abandoning datagrams releases every pending waiter once" {
   transport.complete_datagram(1L, Acknowledged)
   assert_eq(first, [Abandoned])
 }
+
+///|
+test "QuicSessionDriver forwards next_deadline_ms" {
+  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let driver = QuicSessionDriver::new(closed_test_client(), session)
+  assert_eq(driver.next_deadline_ms(), None)
+}

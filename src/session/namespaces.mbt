@@ -12,6 +12,7 @@ priv struct NamespaceRequest {
   mut pending_updates : Array[(RequestId, Array[@protocol.MessageParameter])]
   mut pending_local_update_id : RequestId?
   mut pending_local_update_parameters : Array[@protocol.MessageParameter]
+  mut completed_queued : Bool
 }
 
 ///|
@@ -69,6 +70,7 @@ fn Session::receive_peer_namespace_publication(
     pending_updates: [],
     pending_local_update_id: None,
     pending_local_update_parameters: [],
+    completed_queued: false,
   }
   self.set_request_stream_owner(stream, PeerNamespacePublication(request_id))
   self.emit_notice(
@@ -87,26 +89,30 @@ fn Session::ignore_late_namespace_peer_request(
   stream : StreamId,
 ) -> Bool {
   match self.request_routing.request_stream_routes.get(stream) {
-    Some(NamespacePublicationResponse(request_id)) => {
-      let request = self.namespaces.namespace_requests.get(request_id).unwrap()
-      request.lifetime.cancelled ||
-      request.lifetime.peer_send_closed ||
-      request.state.is_terminal()
-    }
-    Some(PeerNamespacePublication(request_id)) => {
-      let request = self.namespaces.namespace_requests.get(request_id).unwrap()
-      request.lifetime.cancelled ||
-      request.lifetime.peer_send_closed ||
-      request.state.is_terminal()
-    }
-    Some(InboundNamespaceSubscription(_)) => {
-      let inbound = self.namespaces.inbound_namespace_subscriptions
-        .get(stream)
-        .unwrap()
-      inbound.lifetime.cancelled ||
-      inbound.lifetime.peer_send_closed ||
-      inbound.state.is_terminal()
-    }
+    Some(NamespacePublicationResponse(request_id)) =>
+      match self.namespaces.namespace_requests.get(request_id) {
+        Some(request) =>
+          request.lifetime.cancelled ||
+          request.lifetime.peer_send_closed ||
+          request.state.is_terminal()
+        None => true
+      }
+    Some(PeerNamespacePublication(request_id)) =>
+      match self.namespaces.namespace_requests.get(request_id) {
+        Some(request) =>
+          request.lifetime.cancelled ||
+          request.lifetime.peer_send_closed ||
+          request.state.is_terminal()
+        None => true
+      }
+    Some(InboundNamespaceSubscription(_)) =>
+      match self.namespaces.inbound_namespace_subscriptions.get(stream) {
+        Some(inbound) =>
+          inbound.lifetime.cancelled ||
+          inbound.lifetime.peer_send_closed ||
+          inbound.state.is_terminal()
+        None => true
+      }
     _ => false
   }
 }
@@ -228,6 +234,7 @@ pub fn Session::publish_namespace(
     pending_updates: [],
     pending_local_update_id: None,
     pending_local_update_parameters: [],
+    completed_queued: false,
   }
   Ok(
     (
@@ -292,7 +299,10 @@ pub fn Session::accept_namespace_publication(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let stored = self.namespaces.namespace_requests.get(request_id).unwrap()
+  let stored = match self.namespaces.namespace_requests.get(request_id) {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
   if stored.locally_initiated || !stored.state.is_pending() {
     return Err(UnexpectedMessage)
   }
@@ -326,7 +336,10 @@ pub fn Session::reject_namespace_publication(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let stored = self.namespaces.namespace_requests.get(request_id).unwrap()
+  let stored = match self.namespaces.namespace_requests.get(request_id) {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
   if stored.locally_initiated || !stored.state.is_pending() {
     return Err(UnexpectedMessage)
   }
@@ -360,7 +373,10 @@ pub fn Session::accept_namespace_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let stored = self.namespaces.namespace_requests.get(request_id).unwrap()
+  let stored = match self.namespaces.namespace_requests.get(request_id) {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
   if stored.locally_initiated ||
     !stored.state.is_accepted() ||
     stored.pending_updates.is_empty() ||
@@ -405,7 +421,10 @@ pub fn Session::reject_namespace_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let stored = self.namespaces.namespace_requests.get(request_id).unwrap()
+  let stored = match self.namespaces.namespace_requests.get(request_id) {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
   if stored.locally_initiated ||
     !stored.state.is_accepted() ||
     stored.pending_updates.is_empty() ||
@@ -440,7 +459,10 @@ fn Session::receive_namespace_response(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.namespaces.namespace_requests.get(request_id).unwrap()
+  let request = match self.namespaces.namespace_requests.get(request_id) {
+    Some(value) => value
+    None => return Ok([])
+  }
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
   }
@@ -560,7 +582,10 @@ fn Session::receive_peer_namespace_update(
     Some(request_id) => request_id
     None => return Err(UnknownStream)
   }
-  let request = self.namespaces.namespace_requests.get(request_id).unwrap()
+  let request = match self.namespaces.namespace_requests.get(request_id) {
+    Some(value) => value
+    None => return Ok([])
+  }
   if (update.request_id & 1UL) != 1UL {
     return Err(InvalidRequestId)
   }
@@ -640,11 +665,16 @@ fn Session::end_namespace_request(
   request_id : RequestId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  let request = self.namespaces.namespace_requests.get(request_id).unwrap()
+  let request = match self.namespaces.namespace_requests.get(request_id) {
+    Some(value) => value
+    None => return []
+  }
   let was_active = request.locally_initiated && request.state.is_accepted()
-  let update = self
-    .transition_request_stream_route_lifetime(stream, event, true)
-    .unwrap()
+  let update = match
+    self.transition_request_stream_route_lifetime(stream, event, true) {
+    Some(value) => value
+    None => return []
+  }
   self.refresh_request_stream_route(stream)
   let effects = update.actions
   if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
@@ -698,16 +728,20 @@ fn Session::finish_namespace_request_stream(
   stream : StreamId,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.namespaces.namespace_requests.get(request_id).unwrap()
+  let request = match self.namespaces.namespace_requests.get(request_id) {
+    Some(value) => value
+    None => return Ok([])
+  }
   if (request.locally_initiated && request.state.is_pending()) ||
     !request.response_buffer.is_empty() ||
     (request.locally_initiated && request.pending_local_update_id is Some(_)) ||
     self.has_inbound_buffer(stream) {
     return Err(UnexpectedMessage)
   }
-  ignore(
-    self.advance_request_stream_route_lifetime(stream, PeerFin, true).unwrap(),
-  )
+  guard self.advance_request_stream_route_lifetime(stream, PeerFin, true)
+    is Some(_) else {
+    return Ok([])
+  }
   request.response_buffer.clear()
   self.request_routing.inbound_buffers.remove(stream)
   Ok([])

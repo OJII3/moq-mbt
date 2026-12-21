@@ -39,8 +39,11 @@ pub fn Session::open_object_group(
     Some(publisher) => publisher.publisher_request_id
     None => return Err(UnknownStream)
   }
-  guard self.track_requests.requests.get(publisher_request_id).unwrap().track_alias
-    is Some(track_alias) else {
+  let publisher = match self.track_requests.requests.get(publisher_request_id) {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
+  guard publisher.track_alias is Some(track_alias) else {
     return Err(UnknownRequest)
   }
   let header = @protocol.SubgroupHeader::{

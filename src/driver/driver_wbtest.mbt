@@ -161,11 +161,10 @@ fn driver_config(
   datagrams : Int32,
 ) -> SessionDriverConfig {
   {
+    ..SessionDriverConfig::default(),
     max_in_flight_opens: opens,
     max_in_flight_sends: sends,
     max_in_flight_datagrams: datagrams,
-    max_pending_actions: 1024,
-    max_pending_bytes: 16777216L,
     max_send_chunk_bytes: 1048576,
   }
 }
@@ -599,11 +598,13 @@ test "driver expires queued object writes using the latest clock value" {
   assert_eq(transport.sends.length(), 1)
   driver.set_clock(fn() { 19UL })
   driver.attempt_pending()
-  assert_eq(driver.events, [])
+  assert_eq(driver.events.to_array(), [])
   assert_eq(driver.pending_action_count(), 1)
   driver.set_clock(fn() { 20UL })
   driver.attempt_pending()
-  assert_eq(driver.events, [ActionDeadlineExpired(StreamSend(StreamId(4L)))])
+  assert_eq(driver.events.to_array(), [
+    ActionDeadlineExpired(StreamSend(StreamId(4L))),
+  ])
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.pending_action_count(), 0)
 }
@@ -626,11 +627,11 @@ test "driver reports queued object datagram expiry as a neutral deadline event" 
   assert_eq(driver.pending_action_count(), 1)
   driver.set_now_ms(19UL)
   driver.attempt_pending()
-  assert_eq(driver.events, [])
+  assert_eq(driver.events.to_array(), [])
   assert_eq(driver.pending_action_count(), 1)
   driver.set_now_ms(20UL)
   driver.attempt_pending()
-  assert_eq(driver.events, [
+  assert_eq(driver.events.to_array(), [
     ActionDeadlineExpired(DatagramSend(DatagramToken(7UL))),
   ])
   assert_eq(transport.datagrams.length(), 1)
@@ -660,7 +661,7 @@ test "driver keeps untimed and unexpired queued actions when the clock advances"
   driver.set_now_ms(400UL)
   driver.pump()
   assert_eq(driver.pending_action_count(), 3)
-  assert_eq(driver.events, [])
+  assert_eq(driver.events.to_array(), [])
   assert_eq(transport.aborts, [])
 }
 
@@ -698,7 +699,7 @@ test "driver closes the transport when the session rejects an event with an erro
   driver.receive(StreamOpened(Control, StreamId(4L)))
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(SessionError(UnexpectedMessage)))
-  assert_eq(transport.closes, [(1UL, b"session error")])
+  assert_eq(transport.closes, [(3UL, b"session error")])
 }
 
 ///|
@@ -1048,4 +1049,425 @@ test "driver update handler fires when pump is called re-entrantly" {
     DatagramLocalWriteFailed(DatagramToken(4UL), Unavailable),
   ])
   driver.pumping = false
+}
+
+///|
+test "driver next_deadline_ms combines session and pending object deadlines" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  transport.datagram_acceptance = Retry
+  let driver = SessionDriver::new(
+    transport,
+    driver_ready_session(),
+    driver_config(8, 8, 8),
+  )
+  driver.set_now_ms(100UL)
+  let ops = driver.operations()
+  assert_eq(ops.send_goaway(100UL), Ok(()))
+  assert_eq(driver.next_deadline_ms(), Some(200UL))
+  assert_eq(
+    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 150UL)]),
+    Accepted,
+  )
+  assert_eq(driver.next_deadline_ms(), Some(150UL))
+  assert_eq(
+    driver.dispatch([SendObjectDatagram(DatagramToken(1UL), b"d", 130UL)]),
+    Accepted,
+  )
+  assert_eq(driver.next_deadline_ms(), Some(130UL))
+  driver.set_now_ms(300UL)
+  assert_eq(driver.next_deadline_ms(), Some(130UL))
+  driver.receive(TransportFailed(Backend(-1L)))
+  assert_eq(driver.next_deadline_ms(), None)
+}
+
+///|
+test "driver notice count overflow fails terminally and preserves admitted notices" {
+  let transport = FakeTransport::new()
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_notices: 1,
+  })
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(driver.dispatch([]), DriverFailed)
+  assert_true(driver.failed())
+  assert_eq(driver.failure(), Some(PendingOverflow))
+  assert_eq(transport.closes, [(1UL, b"driver pending queue overflow")])
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable),
+  ])
+}
+
+///|
+test "driver notice byte overflow fails terminally and preserves admitted notices" {
+  let transport = FakeTransport::new()
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_notice_bytes: 5L,
+  })
+  let goaway = @protocol.encode_goaway({ uri: b"abcde", timeout_ms: 0UL, }).unwrap()
+  ignore(session.receive(StreamData(StreamId(11), goaway)))
+  assert_eq(driver.dispatch([]), DriverFailed)
+  assert_true(driver.failed())
+  assert_eq(driver.failure(), Some(PendingOverflow))
+  assert_eq(transport.closes, [(1UL, b"driver pending queue overflow")])
+  assert_eq(driver.take_notices(), [
+    ControlMessageReceived(GoAway({ uri: b"abcde", timeout_ms: 0UL, })),
+  ])
+}
+
+///|
+test "driver opened stream overflow fails terminally and preserves admitted streams" {
+  let transport = FakeTransport::new()
+  let session = driver_session()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_opened_streams: 1,
+  })
+  assert_eq(driver.dispatch(session.start().unwrap()), Accepted)
+  assert_eq(transport.opens.length(), 1)
+  transport.complete_open(Opened(StreamId(10L)))
+  assert_eq(driver.dispatch([OpenStream(Unidirectional, Control)]), Accepted)
+  assert_eq(transport.opens.length(), 2)
+  transport.complete_open(Opened(StreamId(11L)))
+  assert_true(driver.failed())
+  assert_eq(driver.failure(), Some(PendingOverflow))
+  assert_eq(transport.closes, [(1UL, b"driver pending queue overflow")])
+  assert_eq(driver.take_opened_streams(), [(Control, 10L)])
+}
+
+///|
+test "driver notice and opened stream queues drain FIFO and clear" {
+  let transport = FakeTransport::new()
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(
+    driver.pop_notice(),
+    Some(DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable)),
+  )
+  assert_eq(
+    driver.pop_notice(),
+    Some(DatagramLocalWriteFailed(DatagramToken(2UL), Unavailable)),
+  )
+  assert_eq(driver.pop_notice(), None)
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(3UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(4UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(3UL), Unavailable),
+    DatagramLocalWriteFailed(DatagramToken(4UL), Unavailable),
+  ])
+  assert_eq(driver.take_notices(), [])
+
+  let opened_session = driver_ready_session()
+  let (_, first) = opened_session
+    .subscribe_track({ namespace_fields: [b"demo"], name: b"first", })
+    .unwrap()
+  let (_, second) = opened_session
+    .subscribe_track({ namespace_fields: [b"demo"], name: b"second", })
+    .unwrap()
+  let opened_transport = FakeTransport::new()
+  opened_transport.sync_opens = true
+  let opened_driver = SessionDriver::new(
+    opened_transport,
+    opened_session,
+    driver_config(8, 8, 8),
+  )
+  assert_eq(opened_driver.dispatch(first + second), Accepted)
+  assert_eq(
+    opened_driver.pop_opened_stream(),
+    Some((Request(RequestId(0UL)), 101L)),
+  )
+  assert_eq(opened_driver.take_opened_streams(), [
+    (Request(RequestId(2UL)), 102L),
+  ])
+  assert_eq(opened_driver.pop_opened_stream(), None)
+}
+
+///|
+test "driver update handler fires when direct dispatch adds and removes a timed action" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 8, 8),
+  )
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
+  assert_eq(
+    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
+    Accepted,
+  )
+  assert_eq(updates.val, 1)
+  assert_eq(driver.pending_action_count(), 1)
+  transport.send_acceptance = Accepted
+  driver.pump()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(updates.val, 2)
+}
+
+///|
+test "driver update handler fires when a queued timed action expires" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  let driver = SessionDriver::new(
+    transport,
+    driver_session(),
+    driver_config(8, 8, 8),
+  )
+  let now = Ref(10UL)
+  driver.set_clock(fn() { now.val })
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
+  assert_eq(
+    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
+    Accepted,
+  )
+  assert_eq(updates.val, 1)
+  now.val = 20UL
+  driver.tick()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(updates.val, 2)
+}
+
+///|
+test "driver update handler fires when take_notices overflows while draining" {
+  let transport = FakeTransport::new()
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_notices: 1,
+  })
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable),
+  ])
+  assert_true(driver.failed())
+  assert_eq(driver.failure(), Some(PendingOverflow))
+  assert_eq(updates.val, 1)
+}
+
+///|
+test "driver notice size counts variable-length payloads across notice kinds" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let parameters : Array[@protocol.MessageParameter] = [
+    { kind: 0x03UL, value: Data(b"abc"), },
+    { kind: 0x20UL, value: NamespacePrefix({ fields: [b"xy", b"z"], }), },
+    {
+      kind: 0x23UL,
+      value: FillParameters([{ kind: 0x03UL, value: Data(b"defg"), }]),
+    },
+  ]
+  assert_eq(
+    notice_size_bytes(
+      PublishDone(RequestId(0UL), {
+        code: 0UL,
+        stream_count: 0UL,
+        reason: b"12345",
+      }),
+    ),
+    5L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      PeerFetchRequested(
+        @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
+        track,
+        { group: 0UL, object: 0UL, },
+        { group: 1UL, object: 0UL, },
+        parameters,
+      ),
+    ),
+    19L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      LocalPublishAccepted(RequestId(0UL), track, TrackAlias(1UL)),
+    ),
+    9L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      PeerPublicationRequested(
+        @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
+        track,
+        [{ kind: 0x03UL, value: Data(b"ab"), }],
+        b"prop",
+      ),
+    ),
+    15L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      LocalPublishRejected(RequestId(0UL), {
+        code: 1UL,
+        retry_interval: 0UL,
+        reason: b"no",
+        redirect: b"here",
+      }),
+    ),
+    6L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      LocalTrackStatusReceived(RequestId(0UL), {
+        parameters: [{ kind: 0x09UL, value: Data(b"ok"), }],
+        properties: b"p",
+      }),
+    ),
+    3L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      LocalFetchResponseAccepted(RequestId(0UL), StreamId(20), {
+        end_of_track: 0,
+        end_location: { group: 0UL, object: 0UL, },
+        parameters: [{ kind: 0x09UL, value: Data(b"x"), }],
+        track_properties: b"tp",
+      }),
+    ),
+    3L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      PublishStateNotifyReceived(RequestId(0UL), {
+        parameters: [{ kind: 0x09UL, value: Data(b"notify"), }],
+      }),
+    ),
+    6L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      ControlMessageReceived(
+        PublishSkipped({
+          track_namespace_suffix: { fields: [b"a"], },
+          track_name: b"bc",
+        }),
+      ),
+    ),
+    3L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      ControlMessageReceived(GoAway({ uri: b"abcde", timeout_ms: 0UL, })),
+    ),
+    5L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      HandshakeComplete({ options: [{ kind: 3UL, value: Data(b"token"), }], }),
+    ),
+    5L,
+  )
+  assert_eq(
+    notice_size_bytes(
+      PeerNamespaceSubscriptionRequested(
+        @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
+        { fields: [b"demo", b"x"], },
+      ),
+    ),
+    5L,
+  )
+  assert_eq(notice_size_bytes(SessionEnded(Local(0UL, b"bye"))), 3L)
+}
+
+///|
+test "driver notice byte accounting overflows on PublishDone reason" {
+  let transport = FakeTransport::new()
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_notice_bytes: 4L,
+  })
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
+  let actions = session.publish_done(StreamId(40L), 0UL, b"12345").unwrap()
+  assert_eq(driver.dispatch(actions), DriverFailed)
+  assert_true(driver.failed())
+  assert_eq(driver.failure(), Some(PendingOverflow))
+  assert_eq(updates.val, 1)
+  assert_eq(driver.take_notices(), [])
+}
+
+///|
+test "driver notice byte accounting overflows on PeerFetchRequested parameters" {
+  let transport = FakeTransport::new()
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_notice_bytes: 4L,
+  })
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
+  let notice : @session.SessionNotice = PeerFetchRequested(
+    @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
+    { namespace_fields: [b"demo"], name: b"video", },
+    { group: 0UL, object: 0UL, },
+    { group: 1UL, object: 0UL, },
+    [
+      { kind: 0x03UL, value: Data(b"12345"), },
+      { kind: 0x20UL, value: NamespacePrefix({ fields: [b"ns"], }), },
+    ],
+  )
+  driver.append_notices([notice])
+  assert_true(driver.failed())
+  assert_eq(driver.failure(), Some(PendingOverflow))
+  assert_eq(updates.val, 0)
+  driver.pump()
+  assert_eq(updates.val, 1)
+  assert_eq(driver.take_notices(), [])
+}
+
+///|
+test "driver update handler fires when an expired GOAWAY clears the session deadline" {
+  let transport = FakeTransport::new()
+  transport.send_acceptance = Retry
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let now = Ref(100UL)
+  driver.set_clock(fn() { now.val })
+  let updates = Ref(0)
+  driver.set_update_handler(fn() { updates.val = updates.val + 1 })
+  assert_true(driver.operations().send_goaway(5UL) is Ok(_))
+  assert_eq(driver.next_deadline_ms(), Some(105UL))
+  assert_eq(updates.val, 1)
+  now.val = 110UL
+  driver.tick()
+  assert_eq(driver.next_deadline_ms(), None)
+  assert_eq(updates.val, 2)
 }

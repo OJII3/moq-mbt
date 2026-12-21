@@ -44,6 +44,7 @@ fn Session::finish_actions(
   self : Session,
   actions : Array[SessionAction],
 ) -> Array[SessionAction] {
+  self.evict_completed_requests()
   for action in actions {
     match action {
       SendChunk(stream, _)
@@ -125,6 +126,7 @@ fn Session::end_session(
   self.track_status.clear()
   self.subscription_tracks.clear()
   self.object_streams.clear()
+  self.completed_requests.clear()
   // Retain desired_subscriptions so reconnect snapshots remain available after
   // the session closes.
   let actions : Array[SessionAction] = []
@@ -177,16 +179,64 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
   // GOAWAY_TIMEOUT only while open requests remain. Outstanding sends alone
   // are allowed to drain to a normal NO_ERROR close via maybe_finish_drain.
   match self.control.control_goaway_deadline {
-    Some(deadline) if self.now_ms >= deadline && self.has_active_requests() =>
-      return actions +
-        self.end_session(
-          Local(close_goaway_timeout, b""),
-          Some(close_goaway_timeout),
-          b"",
-        )
+    Some(deadline) if self.now_ms >= deadline =>
+      if self.has_active_requests() {
+        return actions +
+          self.end_session(
+            Local(close_goaway_timeout, b""),
+            Some(close_goaway_timeout),
+            b"",
+          )
+      } else {
+        // Only pending sends or datagrams remain to drain. Clear the expired
+        // deadline so next_deadline_ms does not keep returning a past time.
+        self.control.control_goaway_deadline = None
+      }
     _ => ()
   }
   actions
+}
+
+///|
+fn min_deadline(left : UInt64?, right : UInt64?) -> UInt64? {
+  match (left, right) {
+    (None, value) => value
+    (value, None) => value
+    (Some(a), Some(b)) => Some(if a < b { a } else { b })
+  }
+}
+
+///|
+/// Return the earliest absolute deadline in the session clock domain, or None
+/// when the session is closed or has no pending deadlines. Past deadlines are
+/// returned unchanged so callers can process them immediately.
+pub fn Session::next_deadline_ms(self : Session) -> UInt64? {
+  if self.state == Closed {
+    return None
+  }
+  let mut earliest = self.control.control_goaway_deadline
+  for (_, deadline) in self.request_routing.request_goaway_deadlines {
+    earliest = min_deadline(earliest, Some(deadline))
+  }
+  for (_, outgoing) in self.object_streams.outgoing_object_streams {
+    match outgoing.delivery_deadline_ms {
+      Some(deadline) => earliest = min_deadline(earliest, Some(deadline))
+      None => ()
+    }
+  }
+  for (_, pending) in self.object_streams.pending_object_streams {
+    if pending.cancelled_error_code is None {
+      match pending.finish_time_ms {
+        Some(time) =>
+          match self.subgroup_deadline(pending.subscription_stream, time) {
+            Some(deadline) => earliest = min_deadline(earliest, Some(deadline))
+            None => ()
+          }
+        None => ()
+      }
+    }
+  }
+  earliest
 }
 
 ///|

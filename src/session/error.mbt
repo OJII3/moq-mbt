@@ -80,3 +80,64 @@ pub fn SessionError::close_code(self : SessionError) -> UInt64? {
     _ => None
   }
 }
+
+///|
+/// Coarse category of a `SessionError` for application error handling.
+///
+/// `UnexpectedMessage` is classified as `State` because it reports a message
+/// or operation that is invalid for the current session or request state.
+#derive(Debug, Eq)
+pub(all) enum SessionErrorCategory {
+  Handshake
+  Track
+  Encoding
+  State
+  Request
+  Limit
+}
+
+///|
+/// Return the coarse category of a session error.
+pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
+  match self {
+    Handshake(_) => Handshake
+    Track(_) => Track
+    Encoding(_) => Encoding
+    HandshakeNotComplete
+    | SessionDraining
+    | SessionClosed
+    | RequestUpdatePending
+    | ClockNotInitialized
+    | DeliveryTimeoutUnsupported
+    | ObjectStreamNotReady
+    | UnexpectedMessage => State
+    InvalidRequestId
+    | DuplicateRequestId
+    | DuplicateStream
+    | UnknownStream
+    | UnknownRequest
+    | InvalidFetchRange
+    | TrackNotPublished
+    | AliasInUse
+    | SubscriptionNotAccepted
+    | PrefixOverlap
+    | InvalidFilter => Request
+    BufferLimitExceeded
+    | ObjectPayloadLengthMismatch
+    | DatagramSendUnavailable
+    | DatagramTooLarge(_, _) => Limit
+  }
+}
+
+///|
+/// Return the MoQT connection-close code to use when an error returned from
+/// `Session::receive` terminates the connection. Unlike `close_code`, this maps
+/// every session error to a protocol close code; `close_code` keeps its
+/// handshake-only compatibility behavior for local API errors.
+pub fn SessionError::protocol_close_code(self : SessionError) -> UInt64? {
+  match self {
+    Handshake(error) => Some(error.close_code())
+    InvalidRequestId | DuplicateRequestId => Some(close_invalid_request_id)
+    _ => Some(close_protocol_violation)
+  }
+}

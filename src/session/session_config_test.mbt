@@ -12,6 +12,7 @@ fn configured_test_session(
     unclassified_stream_buffer_limit,
     max_object_buffer_bytes: 16UL * 1024UL * 1024UL,
     max_closed_request_stream_routes: 1024UL,
+    max_completed_requests: 1024UL,
   }
   client_session_ready(config~)
 }
@@ -25,6 +26,7 @@ fn setup_only_session(control_stream_buffer_limit : UInt64) -> @session.Session 
     unclassified_stream_buffer_limit: 1024UL * 1024UL,
     max_object_buffer_bytes: 16UL * 1024UL * 1024UL,
     max_closed_request_stream_routes: 1024UL,
+    max_completed_requests: 1024UL,
   }).unwrap()
 }
 

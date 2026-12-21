@@ -292,25 +292,14 @@ struct QuicSessionDriver {
 }
 
 ///|
-fn QuicSessionDriver::config() -> @driver.SessionDriverConfig {
-  {
-    max_in_flight_opens: 8,
-    max_in_flight_sends: 128,
-    max_in_flight_datagrams: 32,
-    max_pending_actions: 1024,
-    max_pending_bytes: 16777216L,
-    max_send_chunk_bytes: 65536,
-  }
-}
-
-///|
 /// Create a session driver for `session` over `client`.
 ///
-/// The driver uses the same bounded queue configuration as the browser
-/// adapter: 8 in-flight opens, 128 in-flight sends, 32 in-flight datagrams,
-/// 1024 pending actions, 16 MiB pending bytes, and 64 KiB send chunks.
-/// `clock` defaults to `@env.now()` and is shared with the session through the
-/// driver's single monotonic clock.
+/// The driver uses the shared `SessionDriverConfig::default()` limits: 8
+/// in-flight opens, 128 in-flight sends, 32 in-flight datagrams, 1024 pending
+/// actions, 16 MiB pending bytes, 64 KiB send chunks, 1024 pending notices
+/// (16 MiB payload bytes), and 1024 pending opened streams. `clock` defaults
+/// to `@env.now()` and is shared with the session through the driver's single
+/// monotonic clock.
 pub fn QuicSessionDriver::new(
   client : Client,
   session : @session.Session,
@@ -321,7 +310,7 @@ pub fn QuicSessionDriver::new(
   let driver = @driver.SessionDriver::new(
     transport,
     session,
-    QuicSessionDriver::config(),
+    @driver.SessionDriverConfig::default(),
   )
   driver.set_clock(clock)
   { transport, driver, }
@@ -348,6 +337,13 @@ pub fn QuicSessionDriver::pump(self : QuicSessionDriver) -> Unit {
 /// pending actions.
 pub fn QuicSessionDriver::tick(self : QuicSessionDriver) -> Unit {
   self.driver.tick()
+}
+
+///|
+/// Earliest absolute deadline in the shared monotonic clock domain, or None
+/// when the driver has failed or has no pending deadlines.
+pub fn QuicSessionDriver::next_deadline_ms(self : QuicSessionDriver) -> UInt64? {
+  self.driver.next_deadline_ms()
 }
 
 ///|

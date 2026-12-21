@@ -516,6 +516,7 @@ async test "WebTransport connection and session lifecycle" {
   webtransport_session_driver_drops_only_overflowed_stream()
   webtransport_reports_event_byte_overflow()
   webtransport_session_driver_cleans_up_timers_and_streams()
+  webtransport_session_driver_timer_follows_earliest_deadline()
 }
 
 ///|
@@ -856,6 +857,55 @@ async fn webtransport_session_driver_drops_only_overflowed_stream() -> Unit {
 }
 
 ///|
+async fn webtransport_session_driver_timer_follows_earliest_deadline() -> Unit {
+  ffi_install_timer_tracker()
+  errdefer ffi_uninstall_timer_tracker()
+  ffi_install_fake_webtransport("moqt-22", false, false)
+  let connection = match
+    @js_adapter.WebTransportConnection::connect(
+      "moqt://example.test/timer-deadline",
+    ) {
+    Ok(connection) => connection
+    Err(message) => fail(message)
+  }
+  let session = match @session.Session::new(Draft22, { options: [], }) {
+    Ok(session) => session
+    Err(_) => fail("session creation failed")
+  }
+  let driver = @js_adapter.WebTransportSessionDriver::new(connection, session)
+  assert_true(driver.start() is Ok(_))
+  let peer_setup = match @protocol.encode_setup({ options: [], }) {
+    Ok(bytes) => bytes
+    Err(_) => fail("SETUP encoding failed")
+  }
+  ffi_fake_push_peer_unidirectional_open(
+    @js_adapter.bytes_to_uint8array(peer_setup),
+  )
+  match driver.next_notice().wait() {
+    Some(HandshakeComplete(_)) => ()
+    Some(_) => fail("unexpected notice before handshake")
+    None => fail("session driver stopped before SETUP completed")
+  }
+  match driver.next_opened_stream().wait() {
+    Some((Control, _)) => ()
+    Some(_) => fail("expected control stream before GOAWAY")
+    None => fail("session driver stopped before control stream opened")
+  }
+  assert_eq(ffi_last_timer_delay(), 1000)
+  match driver.operations().send_goaway(5000UL) {
+    Ok(_) => ()
+    Err(error) => fail(error.message())
+  }
+  let delay = ffi_last_timer_delay()
+  assert_true(delay > 1000 && delay <= 5000)
+  ignore(connection.close(0L, "done"))
+  ignore(connection.closed().wait())
+  drain_driver_notices(driver)
+  assert_eq(ffi_active_timer_count(), 0)
+  ffi_uninstall_timer_tracker()
+}
+
+///|
 async fn drain_driver_notices(
   driver : @js_adapter.WebTransportSessionDriver,
 ) -> Unit {
@@ -884,6 +934,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   )
   assert_true(clean_driver.start() is Ok(_))
   assert_true(ffi_active_timer_count() > 0)
+  assert_eq(ffi_last_timer_delay(), 1000)
   ignore(clean_conn.close(0L, "done"))
   ignore(clean_conn.closed().wait())
   drain_driver_notices(clean_driver)
@@ -1267,8 +1318,10 @@ extern "js" fn ffi_install_timer_tracker() -> Unit =
   #|   const origClearTimeout = globalThis.clearTimeout;
   #|   const active = new Map();
   #|   let nextId = 1;
+  #|   let lastDelay = -1;
   #|   globalThis.setTimeout = (fn, delay, ...args) => {
   #|     const id = nextId++;
+  #|     lastDelay = delay;
   #|     const handle = origSetTimeout((...cbArgs) => {
   #|       active.delete(id);
   #|       return fn(...cbArgs);
@@ -1286,6 +1339,7 @@ extern "js" fn ffi_install_timer_tracker() -> Unit =
   #|   };
   #|   globalThis.__moqTimerTracker = {
   #|     activeCount: () => active.size,
+  #|     lastDelay: () => lastDelay,
   #|     uninstall: () => {
   #|       for (const handle of active.values()) {
   #|         origClearTimeout(handle);
@@ -1305,5 +1359,9 @@ extern "js" fn ffi_uninstall_timer_tracker() -> Unit =
 ///|
 extern "js" fn ffi_active_timer_count() -> Int32 =
   #| () => globalThis.__moqTimerTracker ? globalThis.__moqTimerTracker.activeCount() : -1
+
+///|
+extern "js" fn ffi_last_timer_delay() -> Int32 =
+  #| () => globalThis.__moqTimerTracker ? globalThis.__moqTimerTracker.lastDelay() : -1
 
 ///|

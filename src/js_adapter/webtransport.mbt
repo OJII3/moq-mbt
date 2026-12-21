@@ -191,6 +191,18 @@ pub fn WebTransportConnection::has_outgoing_stream_capacity(
 }
 
 ///|
+/// Synchronously report whether a stream write of `bytes_len` bytes fits the
+/// local pending-send budget. Callers on the JS thread can check this before
+/// `write_stream` so a full local queue becomes backpressure instead of a
+/// stream failure.
+pub fn WebTransportConnection::has_stream_send_capacity(
+  self : WebTransportConnection,
+  bytes_len : Int32,
+) -> Bool {
+  self.stream_manager.has_send_capacity(bytes_len)
+}
+
+///|
 /// Report whether unreliable datagrams are available and the largest payload
 /// accepted by this WebTransport session.
 pub fn WebTransportConnection::datagram_capability(

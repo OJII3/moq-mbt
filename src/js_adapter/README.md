@@ -47,6 +47,9 @@ write. A successful result means the browser accepted the write; WebTransport
 does not expose QUIC acknowledgement for this operation. Call
 `cancel_stream_read(reference, error_code)` to stop the receive side or
 `abort_stream_write(reference, error_code)` to reset the send side.
+`has_stream_send_capacity(bytes_len)` synchronously reports whether a write
+fits the local pending-send budget so callers can apply backpressure before
+calling `write_stream`.
 
 The adapter bounds active incoming streams and active outgoing streams
 independently (64 each) and pending local stream opens (64). Separating the
@@ -103,15 +106,40 @@ automatic action routing. Callers using a raw Sans-I/O `Session` without the
 driver must call `session.take_notices()` themselves and dispatch returned
 actions. The adapter implements
 `SessionTransport` from the shared `driver` package; action queueing,
-per-stream ordering, and retry live there, with
-in-flight limits (8 opens / 128 sends / 32 datagrams) passed as
-`SessionDriverConfig`. These limits count transport-accepted operations whose
-completion callback has not run. The adapter also bounds pending actions to
-1024, pending payload bytes to 16 MiB, and each send chunk to 64 KiB. The
-driver starts the session after WebTransport
-negotiation succeeds and continues to poll its monotonic clock while active.
-I/O promises feed completion or failure events back into the session without
-pausing the stream and datagram readers.
+per-stream ordering, and retry live there, using
+`SessionDriverConfig::default()`: 8 in-flight opens, 128 in-flight sends, 32
+in-flight datagrams, 1024 pending actions, 16 MiB pending action bytes, 64 KiB
+send chunks, 1024 pending notices (16 MiB payload bytes), and 1024 pending
+opened streams. In-flight limits count transport-accepted operations whose
+completion callback has not run. Exceeding a pending queue bound enters the
+terminal `PendingOverflow` failure, closes the connection, and preserves
+already-admitted notices. The transport returns `Retry` before writing when
+the local browser send budget is full; stream-local and queue-full write
+failures map to stream outcomes (`WriteCanceled` or `WriteReset`) instead of
+terminating the session, while connection-level failures remain `WriteFailed`.
+The driver starts the session after WebTransport negotiation succeeds. Its
+timer follows the earliest `SessionDriver::next_deadline_ms()` deadline using
+the shared monotonic clock (clamped to the maximum `Int32` timeout), with a
+1000 ms fallback only when no deadline is pending to refresh datagram
+capability; capability is also refreshed on start, ready, and transport
+events. Pending notice byte limits count variable-length payloads across all
+session notices, not just object payloads. Expired control GOAWAY deadlines
+are cleared once only pending sends or datagrams remain, so the timer falls
+back instead of rescheduling at 0 ms. I/O promises feed completion or failure
+events back into the session without pausing the stream and datagram readers.
+
+Stream opens check the adapter's pending-open and active-outgoing limits
+synchronously before returning `Accepted`, and `open_stream` increments its
+pending count on the same JS turn. The browser's `createUnidirectionalStream`
+/ `createBidirectionalStream` can still reject asynchronously with a local
+quota or stream-state error (for example `QuotaExceededError`). Because
+`SessionTransport::open_stream` has already returned `Accepted` and its
+completion callback has no retry outcome, such an asynchronous failure maps
+to `OpenFailed` and terminates the session through `TransportFailed` rather
+than retrying. Callers should keep concurrent stream opens within the
+adapter's limit; avoiding this terminal path for browser-level quota errors
+would require extending the transport open contract with a retryable
+completion outcome.
 
 `SendCompleted` represents the backend's completion point and reports `Sent`
 or `Reset`. In this adapter it means the browser accepted each write and, for
