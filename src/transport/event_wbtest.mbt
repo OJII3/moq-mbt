@@ -46,23 +46,39 @@ test "datagram send preflight reports disabled, size, and queue limits" {
 
 ///|
 test "stream send completion releases only its matching queued buffer" {
+  let send_sizes : Map[Int64, @deque.Deque[Int32]] = Map([])
+  send_sizes[7L] = @deque.from_array([4, 5])
+  send_sizes[11L] = @deque.from_array([6])
   let client = Client::{
     raw: None,
     streams: {},
-    send_sizes: [(7L, 4), (11L, 6)],
+    send_sizes,
     datagram_send_sizes: {},
     next_datagram_id: 1L,
-    pending_send_bytes: 10,
+    pending_sends: 3,
+    pending_send_bytes: 15,
     pending_datagram_bytes: 0,
     pending_datagrams: 0,
   }
   client.record_send_complete(11L)
-  assert_eq(client.pending_send_bytes, 4)
-  assert_eq(client.send_sizes, [(7L, 4)])
+  assert_eq(client.pending_send_bytes, 9)
+  assert_eq(client.pending_sends, 2)
+  assert_true(client.send_sizes.get(11L) is None)
+  assert_eq(client.send_sizes.get(7L).unwrap().to_array(), [4, 5])
+
+  client.record_send_complete(7L)
+  assert_eq(client.pending_send_bytes, 5)
+  assert_eq(client.pending_sends, 1)
+  assert_eq(client.send_sizes.get(7L).unwrap().to_array(), [5])
+
+  client.record_send_complete(7L)
+  assert_eq(client.pending_send_bytes, 0)
+  assert_eq(client.pending_sends, 0)
+  assert_true(client.send_sizes.get(7L) is None)
 
   client.record_send_complete(99L)
-  assert_eq(client.pending_send_bytes, 4)
-  assert_eq(client.send_sizes, [(7L, 4)])
+  assert_eq(client.pending_send_bytes, 0)
+  assert_eq(client.pending_sends, 0)
 }
 
 ///|
@@ -70,9 +86,10 @@ test "interim datagram states retain buffers and final states release them" {
   let client = Client::{
     raw: None,
     streams: {},
-    send_sizes: [],
+    send_sizes: {},
     datagram_send_sizes: {},
     next_datagram_id: 3L,
+    pending_sends: 0,
     pending_send_bytes: 0,
     pending_datagram_bytes: 9,
     pending_datagrams: 2,

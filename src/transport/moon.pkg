@@ -9,5 +9,6 @@ import {
   "OJII3/moq-mbt/driver",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/debug",
+  "moonbitlang/core/deque",
   "moonbitlang/core/env",
 }

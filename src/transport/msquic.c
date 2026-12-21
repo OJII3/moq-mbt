@@ -3,10 +3,16 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+
+typedef struct event_batch {
+    unsigned remaining;
+} event_batch;
 
 typedef struct event {
     struct event *next;
+    event_batch *batch;
     int type;
     uint64_t id, code;
     HQUIC stream;
@@ -31,6 +37,7 @@ typedef struct client {
     HQUIC registration, configuration, connection;
     pthread_mutex_t mutex;
     pthread_cond_t shutdown_complete;
+    pthread_cond_t event_ready;
     event *head, *tail, *current;
     datagram_send *pending_datagrams;
     paused_stream *paused;
@@ -44,6 +51,16 @@ typedef struct client {
     int failed, closed;
 } client;
 
+typedef struct stream_ctx {
+    client *client;
+    uint64_t id;
+} stream_ctx;
+
+static int get_stream_id(client *c, HQUIC s, uint64_t *id) {
+    uint32_t len = sizeof(*id);
+    return !QUIC_FAILED(c->api->GetParam(s, QUIC_PARAM_STREAM_ID, &len, id));
+}
+
 static int unlink_datagram_locked(client *c, datagram_send *send) {
     datagram_send **link = &c->pending_datagrams;
     while (*link) {
@@ -56,17 +73,27 @@ static int unlink_datagram_locked(client *c, datagram_send *send) {
     return 0;
 }
 
+static void release_event(event *e) {
+    if (!e) return;
+    if (e->batch) {
+        if (--e->batch->remaining == 0) free(e->batch);
+    } else {
+        free(e);
+    }
+}
+
 static int push(client *c, int type, uint64_t id, uint64_t code, HQUIC stream, const uint8_t *data, size_t size) {
     pthread_mutex_lock(&c->mutex);
     event *e = c->failed ? NULL : malloc(sizeof(*e) + size);
     if (!e) {
         c->failed = 1;
+        pthread_cond_broadcast(&c->event_ready);
         pthread_mutex_unlock(&c->mutex);
         if (c->connection)
             c->api->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 1);
         return -1;
     }
-    *e = (event){ .type = type, .id = id, .code = code, .stream = stream, .size = size };
+    *e = (event){ .batch = NULL, .type = type, .id = id, .code = code, .stream = stream, .size = size };
     if (size) memcpy(e->data, data, size);
     if (c->tail) c->tail->next = e; else c->head = e;
     c->tail = e;
@@ -74,6 +101,60 @@ static int push(client *c, int type, uint64_t id, uint64_t code, HQUIC stream, c
     c->queued_events++;
     int over = c->queued_bytes >= c->max_queued_bytes ||
         c->queued_events >= c->max_queued_events;
+    pthread_cond_broadcast(&c->event_ready);
+    pthread_mutex_unlock(&c->mutex);
+    return over;
+}
+
+static int push_receive_batch(client *c, uint64_t id, const QUIC_BUFFER *buffers, uint32_t count) {
+    if (count == 0) return 0;
+    size_t align = _Alignof(event);
+    size_t header = (sizeof(event_batch) + align - 1) & ~(align - 1);
+    size_t total = header;
+    size_t bytes = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        size_t len = buffers[i].Length;
+        size_t sz = sizeof(event) + len;
+        total += (sz + align - 1) & ~(align - 1);
+        bytes += len;
+    }
+    uint8_t *block = malloc(total);
+    if (!block) {
+        pthread_mutex_lock(&c->mutex);
+        c->failed = 1;
+        pthread_cond_broadcast(&c->event_ready);
+        pthread_mutex_unlock(&c->mutex);
+        if (c->connection)
+            c->api->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 1);
+        return -1;
+    }
+    event_batch *batch = (event_batch *)block;
+    batch->remaining = count;
+    event *head = NULL, *tail = NULL;
+    uint8_t *p = block + header;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t len = buffers[i].Length;
+        event *e = (event *)p;
+        *e = (event){ .next = NULL, .batch = batch, .type = 2, .id = id, .code = 0, .stream = NULL, .size = len };
+        if (len) memcpy(e->data, buffers[i].Buffer, len);
+        if (tail) tail->next = e; else head = e;
+        tail = e;
+        size_t sz = sizeof(event) + len;
+        p += (sz + align - 1) & ~(align - 1);
+    }
+    pthread_mutex_lock(&c->mutex);
+    if (c->failed) {
+        pthread_mutex_unlock(&c->mutex);
+        free(block);
+        return -1;
+    }
+    if (c->tail) c->tail->next = head; else c->head = head;
+    c->tail = tail;
+    c->queued_bytes += bytes;
+    c->queued_events += count;
+    int over = c->queued_bytes >= c->max_queued_bytes ||
+        c->queued_events >= c->max_queued_events;
+    pthread_cond_broadcast(&c->event_ready);
     pthread_mutex_unlock(&c->mutex);
     return over;
 }
@@ -136,19 +217,15 @@ static void resume_streams(client *c, paused_stream *paused) {
 }
 
 static QUIC_STATUS QUIC_API stream_cb(HQUIC s, void *ctx, QUIC_STREAM_EVENT *e) {
-    client *c = ctx;
-    uint64_t id = 0;
-    uint32_t len = sizeof(id);
-    c->api->GetParam(s, QUIC_PARAM_STREAM_ID, &len, &id);
+    stream_ctx *sc = ctx;
+    if (!sc) return QUIC_STATUS_SUCCESS;
+    client *c = sc->client;
+    uint64_t id = sc->id;
     switch (e->Type) {
     case QUIC_STREAM_EVENT_RECEIVE: {
-        int over = 0;
-        for (uint32_t i = 0; i < e->RECEIVE.BufferCount; i++) {
-            int result = push(c, 2, id, 0, NULL, e->RECEIVE.Buffers[i].Buffer, e->RECEIVE.Buffers[i].Length);
-            if (result < 0) return QUIC_STATUS_SUCCESS;
-            if (result > 0) over = 1;
-        }
-        if (over) pause_stream(c, s);
+        int result = push_receive_batch(c, id, e->RECEIVE.Buffers, e->RECEIVE.BufferCount);
+        if (result < 0) return QUIC_STATUS_SUCCESS;
+        if (result > 0) pause_stream(c, s);
         break;
     }
     case QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN:
@@ -171,6 +248,7 @@ static QUIC_STATUS QUIC_API stream_cb(HQUIC s, void *ctx, QUIC_STREAM_EVENT *e) 
     case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
         forget_paused_stream(c, s);
         push(c, 10, id, 0, NULL, NULL, 0);
+        free(sc);
         break;
     default:
         break;
@@ -235,16 +313,28 @@ static QUIC_STATUS QUIC_API conn_cb(HQUIC conn, void *ctx, QUIC_CONNECTION_EVENT
         pthread_mutex_lock(&c->mutex);
         c->closed = 1;
         pthread_cond_broadcast(&c->shutdown_complete);
+        pthread_cond_broadcast(&c->event_ready);
         pthread_mutex_unlock(&c->mutex);
         break;
     }
     case QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED: {
         HQUIC stream = e->PEER_STREAM_STARTED.Stream;
-        uint64_t id = 0;
-        uint32_t len = sizeof(id);
-        c->api->SetCallbackHandler(stream, (void *)stream_cb, c);
-        c->api->GetParam(stream, QUIC_PARAM_STREAM_ID, &len, &id);
-        push(c, 11, id, 0, stream, NULL, 0);
+        stream_ctx *sc = malloc(sizeof(*sc));
+        if (!sc) {
+            pthread_mutex_lock(&c->mutex);
+            c->failed = 1;
+            pthread_cond_broadcast(&c->event_ready);
+            pthread_mutex_unlock(&c->mutex);
+            c->api->SetCallbackHandler(stream, (void *)stream_cb, NULL);
+            if (c->connection)
+                c->api->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 1);
+            break;
+        }
+        sc->client = c;
+        sc->id = 0;
+        get_stream_id(c, stream, &sc->id);
+        c->api->SetCallbackHandler(stream, (void *)stream_cb, sc);
+        push(c, 11, sc->id, 0, stream, NULL, 0);
         break;
     }
     default:
@@ -307,8 +397,8 @@ void moq_client_free(client *c) {
     if (c->configuration) c->api->ConfigurationClose(c->configuration);
     if (c->registration) c->api->RegistrationClose(c->registration);
     if (c->api) MsQuicClose(c->api);
-    for (event *e = c->head, *next; e; e = next) { next = e->next; free(e); }
-    free(c->current);
+    for (event *e = c->head, *next; e; e = next) { next = e->next; release_event(e); }
+    release_event(c->current);
     for (paused_stream *p = c->paused, *next; p; p = next) {
         next = p->next;
         free(p);
@@ -318,6 +408,7 @@ void moq_client_free(client *c) {
         free(send);
     }
     pthread_cond_destroy(&c->shutdown_complete);
+    pthread_cond_destroy(&c->event_ready);
     pthread_mutex_destroy(&c->mutex);
     free(c);
 }
@@ -331,6 +422,7 @@ client *moq_client_connect(moonbit_bytes_t host, int32_t port, moonbit_bytes_t a
     c->max_queued_events = (unsigned)max_queued_events;
     pthread_mutex_init(&c->mutex, NULL);
     pthread_cond_init(&c->shutdown_complete, NULL);
+    pthread_cond_init(&c->event_ready, NULL);
     QUIC_REGISTRATION_CONFIG reg = { "moq-mbt", QUIC_EXECUTION_PROFILE_LOW_LATENCY };
     QUIC_BUFFER alpn_buf = { (uint32_t)alpn_len, alpn };
     QUIC_SETTINGS settings = {
@@ -355,24 +447,40 @@ client *moq_client_connect(moonbit_bytes_t host, int32_t port, moonbit_bytes_t a
     return c;
 }
 
-HQUIC moq_client_open_uni(client *c) {
+static HQUIC open_stream(client *c, uint32_t flags) {
+    stream_ctx *sc = malloc(sizeof(*sc));
+    if (!sc) return NULL;
+    sc->client = c;
+    sc->id = 0;
     HQUIC s = NULL;
-    if (QUIC_FAILED(c->api->StreamOpen(c->connection, QUIC_STREAM_OPEN_FLAG_UNIDIRECTIONAL, stream_cb, c, &s))) return NULL;
-    if (QUIC_FAILED(c->api->StreamStart(s, QUIC_STREAM_START_FLAG_IMMEDIATE))) { c->api->StreamClose(s); return NULL; }
+    if (QUIC_FAILED(c->api->StreamOpen(c->connection, flags, stream_cb, sc, &s))) {
+        free(sc);
+        return NULL;
+    }
+    if (!get_stream_id(c, s, &sc->id)) {
+        c->api->StreamClose(s);
+        free(sc);
+        return NULL;
+    }
+    if (QUIC_FAILED(c->api->StreamStart(s, QUIC_STREAM_START_FLAG_IMMEDIATE))) {
+        c->api->StreamClose(s);
+        free(sc);
+        return NULL;
+    }
     return s;
 }
 
+HQUIC moq_client_open_uni(client *c) {
+    return open_stream(c, QUIC_STREAM_OPEN_FLAG_UNIDIRECTIONAL);
+}
+
 HQUIC moq_client_open_bidi(client *c) {
-    HQUIC s = NULL;
-    if (QUIC_FAILED(c->api->StreamOpen(c->connection, QUIC_STREAM_OPEN_FLAG_NONE, stream_cb, c, &s))) return NULL;
-    if (QUIC_FAILED(c->api->StreamStart(s, QUIC_STREAM_START_FLAG_IMMEDIATE))) { c->api->StreamClose(s); return NULL; }
-    return s;
+    return open_stream(c, QUIC_STREAM_OPEN_FLAG_NONE);
 }
 
 int64_t moq_client_stream_id(client *c, HQUIC s) {
     uint64_t id = 0;
-    uint32_t len = sizeof(id);
-    return (!s || QUIC_FAILED(c->api->GetParam(s, QUIC_PARAM_STREAM_ID, &len, &id))) ? -1 : (int64_t)id;
+    return (!c || !s || !get_stream_id(c, s, &id)) ? -1 : (int64_t)id;
 }
 
 int32_t moq_client_send(client *c, HQUIC s, moonbit_bytes_t data, int32_t len, int32_t fin) {
@@ -434,10 +542,24 @@ int64_t moq_client_datagram_state(client *c) {
     return state;
 }
 
-int32_t moq_client_pop(client *c) {
-    free(c->current);
+int32_t moq_client_pop_wait(client *c, int32_t timeout_ms) {
+    release_event(c->current);
     c->current = NULL;
     pthread_mutex_lock(&c->mutex);
+    if (!c->failed && !c->head && !c->closed && timeout_ms > 0) {
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += timeout_ms / 1000;
+        deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec++;
+            deadline.tv_nsec -= 1000000000L;
+        }
+        while (!c->failed && !c->head && !c->closed) {
+            if (pthread_cond_timedwait(&c->event_ready, &c->mutex, &deadline) != 0)
+                break;
+        }
+    }
     if (c->failed) { pthread_mutex_unlock(&c->mutex); return 6; }
     event *e = c->head;
     if (e) {
@@ -452,6 +574,10 @@ int32_t moq_client_pop(client *c) {
     pthread_mutex_unlock(&c->mutex);
     resume_streams(c, paused);
     return type;
+}
+
+int32_t moq_client_pop(client *c) {
+    return moq_client_pop_wait(c, 0);
 }
 
 int64_t moq_client_event_id(client *c) { return c->current ? (int64_t)c->current->id : 0; }

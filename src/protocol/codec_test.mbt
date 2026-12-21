@@ -63,3 +63,43 @@ test "property_varint_values collects repeated and mixed property kinds" {
   assert_eq(@protocol.property_varint_values(properties, 99UL), Some([]))
   assert_eq(@protocol.property_varint_values(b"\x02", 2UL), None)
 }
+
+///|
+test "property_varint_matches_spans matches, misses, and rejects malformed" {
+  let properties = b"\x02\x0f\x00\x14\x03\x01x"
+  let spans = FixedArray::from_array([
+    @moq_core.FilterSpan::{ start: 10UL, end: Some(15UL), },
+    { start: 30UL, end: None, },
+  ])
+  assert_eq(
+    @protocol.property_varint_matches_spans(properties, 2UL, spans),
+    Ok(true),
+  )
+  let miss_spans = FixedArray::from_array([
+    @moq_core.FilterSpan::{ start: 16UL, end: Some(19UL), },
+  ])
+  assert_eq(
+    @protocol.property_varint_matches_spans(properties, 2UL, miss_spans),
+    Ok(false),
+  )
+  assert_eq(
+    @protocol.property_varint_matches_spans(properties, 3UL, spans),
+    Ok(false),
+  )
+  assert_eq(
+    @protocol.property_varint_matches_spans(properties, 99UL, spans),
+    Ok(false),
+  )
+  assert_eq(
+    @protocol.property_varint_matches_spans(b"\x02", 2UL, spans),
+    Err(InvalidTrackProperties),
+  )
+  assert_eq(
+    @protocol.property_varint_matches_spans(b"\x02\x0f\x01", 2UL, spans),
+    Err(InvalidTrackProperties),
+  )
+  assert_eq(
+    @protocol.property_varint_matches_spans(b"\x01\x02x", 2UL, spans),
+    Err(InvalidTrackProperties),
+  )
+}

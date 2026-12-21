@@ -4,21 +4,21 @@ fn Session::receive_stream_data(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  let may_change_retention = match
-    self.inbound_unclassified_buffers.get(stream) {
-    Some(_) => true
-    None =>
-      match self.inbound_stream_kinds.get(stream) {
-        Some(Control) | Some(Subgroup) | Some(Padding) | Some(Discarded) =>
-          false
-        Some(Request) | Some(FetchData) => true
-        None => true
-      }
+  let unclassified = self.inbound_unclassified_buffers.get(stream)
+  let kind = self.inbound_stream_kinds.get(stream)
+  let may_change_retention = match (unclassified, kind) {
+    (Some(_), _) => true
+    (None, Some(Control))
+    | (None, Some(Subgroup))
+    | (None, Some(Padding))
+    | (None, Some(Discarded)) => false
+    (None, Some(Request)) | (None, Some(FetchData)) => true
+    (None, None) => true
   }
   if may_change_retention {
     self.retention_dirty = true
   }
-  match self.inbound_unclassified_buffers.get(stream) {
+  match unclassified {
     Some(buffer) => {
       if buffer_limit_exceeded(
           buffer.length(),
@@ -31,7 +31,7 @@ fn Session::receive_stream_data(
       self.classify_unclassified_stream(stream, buffer)
     }
     None =>
-      match self.inbound_stream_kinds.get(stream) {
+      match kind {
         Some(Control) => self.receive_control(stream, bytes)
         Some(Request) => self.receive_request(stream, bytes)
         Some(Subgroup) => self.receive_subgroup(stream, bytes)
@@ -182,6 +182,10 @@ fn Session::stream_opened(
       subscription.opened_stream_count = subscription.opened_stream_count + 1UL
       subscription.open_stream_count = subscription.open_stream_count + 1UL
       self.object_streams.pending_object_streams.remove(token)
+      let delivery_deadline_ms = match pending.finish_time_ms {
+        Some(time) => self.subgroup_deadline(pending.subscription_stream, time)
+        None => None
+      }
       let outgoing = OutgoingObjectStream::{
         subscription_stream: pending.subscription_stream,
         header: pending.header,
@@ -196,11 +200,11 @@ fn Session::stream_opened(
         finishing: pending.finish_requested,
         abort_sent: false,
         pending_send_count: 1UL,
-        delivery_deadline_ms: match pending.finish_time_ms {
-          Some(time) =>
-            self.subgroup_deadline(pending.subscription_stream, time)
-          None => None
-        },
+        delivery_deadline_ms,
+      }
+      if delivery_deadline_ms is Some(_) {
+        self.object_streams.timed_outgoing_streams = self.object_streams.timed_outgoing_streams +
+          1
       }
       let actions : Array[SessionAction] = [
         SendChunk(stream, @protocol.encode_subgroup_header(pending.header)),

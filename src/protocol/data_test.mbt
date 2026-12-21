@@ -374,3 +374,59 @@ test "draft 22 rejects undefined subgroup object statuses" {
     is Invalid(_),
   )
 }
+
+///|
+test "decode_subgroup_header_view matches owned decoding" {
+  let header = @protocol.SubgroupHeader::{
+    track_alias: 300,
+    group_id: 70000,
+    subgroup_id_mode: Explicit(12),
+    publisher_priority: Some(9),
+    end_of_group: true,
+    first_object: true,
+    has_properties: true,
+  }
+  let wire = @protocol.encode_subgroup_header(header)
+  assert_eq(
+    @protocol.decode_subgroup_header_view(wire.exact_view()),
+    @protocol.decode_subgroup_header(wire),
+  )
+  for split = 0; split < wire.length(); split = split + 1 {
+    let partial = wire[:split]
+    assert_eq(
+      @protocol.decode_subgroup_header_view(partial),
+      @protocol.decode_subgroup_header(partial.to_owned()),
+    )
+  }
+}
+
+///|
+test "subgroup frame encoders produce exact minimal wire bytes" {
+  let header = @protocol.SubgroupHeader::{
+    track_alias: 1,
+    group_id: 0,
+    subgroup_id_mode: Zero,
+    publisher_priority: None,
+    end_of_group: false,
+    first_object: false,
+    has_properties: true,
+  }
+  let frame = @protocol.SubgroupFrame::{
+    object_id: 5,
+    status: Normal,
+    properties: b"\x02\x0f",
+    payload: b"abc",
+  }
+  let frame_wire = @protocol.encode_subgroup_frame(header, None, frame).unwrap()
+  assert_eq(frame_wire, b"\x05\x02\x02\x0f\x03abc")
+  let object_header = @protocol.encode_subgroup_object_header(
+    header,
+    None,
+    5UL,
+    b"\x02\x0f",
+    3UL,
+  ).unwrap()
+  assert_eq(object_header, b"\x05\x02\x02\x0f\x03")
+  let stream_wire = @protocol.encode_subgroup_stream(header, [frame]).unwrap()
+  assert_eq(stream_wire, b"\x31\x01\x00" + frame_wire)
+}

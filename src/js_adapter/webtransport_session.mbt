@@ -145,7 +145,9 @@ pub struct WebTransportSessionDriver {
   ]
   mut active : Bool
   mut clock_timer : Int32?
+  mut clock_scheduled_deadline : UInt64?
   mut datagram_read_ended : Bool
+  mut datagram_capability : WebTransportDatagramCapability?
 }
 
 ///|
@@ -168,7 +170,9 @@ fn WebTransportSessionDriver::with_config(
     opened_stream_waiters: @deque.from_array([]),
     active: false,
     clock_timer: None,
+    clock_scheduled_deadline: None,
     datagram_read_ended: false,
+    datagram_capability: None,
   }
   result.driver.set_update_handler(fn() { result.flush() })
   result
@@ -221,13 +225,7 @@ pub fn WebTransportSessionDriver::start(
     return Ok(())
   }
   self.active = true
-  let capability = self.connection.datagram_capability()
-  self.driver.receive(
-    DatagramSendCapabilityChanged(
-      enabled=capability.enabled,
-      max_length=capability.max_length,
-    ),
-  )
+  self.refresh_datagram_capability()
   match self.driver.failure() {
     Some(error) => {
       self.fail_close()
@@ -259,7 +257,6 @@ pub fn WebTransportSessionDriver::start(
                 self.fail_close()
               }
             }
-            self.flush()
           }
           Err(_) => {
             self.receive_event(TransportFailed(Unavailable))
@@ -368,9 +365,9 @@ fn WebTransportSessionDriver::receive_event(
     return
   }
   self.driver.receive(event)
-  self.flush()
   match event {
     PeerClosed(_) => self.finish()
+    StreamData(_, _) | DatagramReceived(_) => ()
     _ => self.refresh_datagram_capability()
   }
 }
@@ -403,10 +400,8 @@ fn WebTransportSessionDriver::read_stream_events(
           self.receive_event(StreamData(StreamId(stream), bytes))
         StreamFinished(stream) =>
           self.receive_event(InboundStreamFinished(StreamId(stream)))
-        StreamDataCommitted(stream) => {
+        StreamDataCommitted(stream) =>
           self.driver.receive(StreamDataCommitted(StreamId(stream)))
-          self.flush()
-        }
         StreamReset(stream, failure) => {
           let code = failure.stream_error_code
             .map(fn(c) { c.reinterpret_as_uint64() })
@@ -461,6 +456,7 @@ fn WebTransportSessionDriver::read_datagrams(
         DatagramsClosed => {
           continue_reading = false
           self.datagram_read_ended = true
+          self.datagram_capability = Some({ enabled: false, max_length: 0, })
           self.receive_event(
             DatagramSendCapabilityChanged(enabled=false, max_length=0),
           )
@@ -480,13 +476,21 @@ fn WebTransportSessionDriver::refresh_datagram_capability(
 ) -> Unit {
   if self.active && !self.datagram_read_ended {
     let capability = self.connection.datagram_capability()
-    self.driver.receive(
-      DatagramSendCapabilityChanged(
-        enabled=capability.enabled,
-        max_length=capability.max_length,
-      ),
-    )
-    self.flush()
+    let changed = match self.datagram_capability {
+      Some(last) =>
+        last.enabled != capability.enabled ||
+        last.max_length != capability.max_length
+      None => true
+    }
+    if changed {
+      self.datagram_capability = Some(capability)
+      self.driver.receive(
+        DatagramSendCapabilityChanged(
+          enabled=capability.enabled,
+          max_length=capability.max_length,
+        ),
+      )
+    }
   }
 }
 
@@ -547,26 +551,44 @@ fn WebTransportSessionDriver::next_clock_delay_ms(
 fn WebTransportSessionDriver::schedule_clock(
   self : WebTransportSessionDriver,
 ) -> Unit {
+  if !self.active {
+    if self.clock_timer is Some(timer) {
+      ffi_webtransport_clear_timeout(timer)
+    }
+    self.clock_timer = None
+    self.clock_scheduled_deadline = None
+    return
+  }
+  let deadline = self.driver.next_deadline_ms()
+  let unchanged = self.clock_timer is Some(_) &&
+    (match (self.clock_scheduled_deadline, deadline) {
+      (None, None) => true
+      (Some(scheduled), Some(next)) => scheduled == next
+      _ => false
+    })
+  if unchanged {
+    return
+  }
   if self.clock_timer is Some(timer) {
     ffi_webtransport_clear_timeout(timer)
   }
   self.clock_timer = None
-  if self.active {
-    let delay = self.next_clock_delay_ms()
-    self.clock_timer = Some(
-      ffi_webtransport_set_timeout(
-        fn() {
-          self.clock_timer = None
-          if self.active {
-            self.driver.tick()
-            self.refresh_datagram_capability()
-            self.flush()
-          }
-        },
-        delay,
-      ),
-    )
-  }
+  self.clock_scheduled_deadline = deadline
+  let delay = self.next_clock_delay_ms()
+  self.clock_timer = Some(
+    ffi_webtransport_set_timeout(
+      fn() {
+        self.clock_timer = None
+        self.clock_scheduled_deadline = None
+        if self.active {
+          self.driver.tick()
+          self.refresh_datagram_capability()
+          self.flush()
+        }
+      },
+      delay,
+    ),
+  )
 }
 
 ///|
@@ -579,6 +601,7 @@ fn WebTransportSessionDriver::finish(self : WebTransportSessionDriver) -> Unit {
     ffi_webtransport_clear_timeout(timer)
   }
   self.clock_timer = None
+  self.clock_scheduled_deadline = None
   while !self.notice_waiters.is_empty() {
     match self.notice_waiters.pop_front() {
       Some(waiter) => waiter(None)

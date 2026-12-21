@@ -95,6 +95,9 @@ extern "C" fn native_datagram_state(client : RawClient) -> Int64 = "moq_client_d
 extern "C" fn native_pop(client : RawClient) -> Int32 = "moq_client_pop"
 
 ///|
+extern "C" fn native_pop_wait(client : RawClient, timeout_ms : Int32) -> Int32 = "moq_client_pop_wait"
+
+///|
 extern "C" fn native_event_id(client : RawClient) -> Int64 = "moq_client_event_id"
 
 ///|

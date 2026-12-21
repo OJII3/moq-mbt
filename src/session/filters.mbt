@@ -145,16 +145,10 @@ fn property_values_match(
   property_type : UInt64,
   ranges : FixedArray[@moq_core.FilterSpan],
 ) -> Bool {
-  match @protocol.property_varint_values(properties, property_type) {
-    Some(values) => {
-      for i = 0; i < values.length(); i = i + 1 {
-        if @moq_core.value_in_filter_spans(values[i], ranges) {
-          return true
-        }
-      }
-      false
-    }
-    None => false
+  match
+    @protocol.property_varint_matches_spans(properties, property_type, ranges) {
+    Ok(matched) => matched
+    Err(_) => false
   }
 }
 

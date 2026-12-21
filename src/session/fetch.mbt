@@ -834,7 +834,7 @@ fn Session::receive_fetch_data(
     return Err(BufferLimitExceeded)
   }
   data.buffer.append(bytes)
-  self.process_inbound_fetch_data(data)
+  self.process_inbound_fetch_data(data, fetch)
 }
 
 ///|
@@ -868,23 +868,21 @@ fn Session::receive_fetch_data_buffer(
     return Err(BufferLimitExceeded)
   }
   data.buffer.append_queue(incoming)
-  self.process_inbound_fetch_data(data)
+  self.process_inbound_fetch_data(data, fetch)
 }
 
 ///|
 fn Session::process_inbound_fetch_data(
   self : Session,
   data : InboundFetchDataStream,
+  fetch : ClientFetch,
 ) -> Result[Array[SessionAction], SessionError] {
-  let fetch = match self.fetch.fetches.get(data.request_id) {
-    Some(value) => value
-    None => return Ok([])
-  }
   let actions : Array[SessionAction] = []
   while true {
     if data.buffer.is_empty() {
       return Ok(actions)
     }
+    let decoder = data.decoder.unwrap()
     let (frame_length, frame_header_length) : (Int32, Int32) = match
       data.pending_frame_length {
       Some(length) => {
@@ -900,9 +898,7 @@ fn Session::process_inbound_fetch_data(
               (scan.total_length, scan.header_length)
             } else {
               match
-                data.decoder
-                .unwrap()
-                .decode_next_view(
+                decoder.decode_next_view(
                   data.buffer.peek_prefix_view(scan.header_length),
                 ) {
                 Invalid(_) => return Err(Track(InvalidControlMessage))
@@ -917,9 +913,7 @@ fn Session::process_inbound_fetch_data(
           FrameScanIncomplete(validation_length) => {
             if validation_length > 0 {
               match
-                data.decoder
-                .unwrap()
-                .decode_next_view(
+                decoder.decode_next_view(
                   data.buffer.peek_prefix_view(validation_length),
                 ) {
                 Invalid(_) => return Err(Track(InvalidControlMessage))
@@ -931,7 +925,6 @@ fn Session::process_inbound_fetch_data(
           }
         }
     }
-    let decoder = data.decoder.unwrap()
     let decoded = match data.buffer.peek_contiguous_view(0, frame_length) {
       Some(view) => decoder.decode_next_view(view)
       None =>

@@ -58,14 +58,12 @@ fn Session::subgroup_deadline(
 }
 
 ///|
-fn Session::object_chunk_action(
-  self : Session,
+fn object_chunk_action_with_timeout(
   stream : StreamId,
-  subscription_stream : StreamId,
   bytes : Bytes,
   first_byte_ms : UInt64,
+  duration : UInt64,
 ) -> SessionAction {
-  let duration = self.delivery_timeout(subscription_stream, 0x02UL)
   if duration == 0UL {
     SendChunk(stream, bytes)
   } else {
@@ -78,15 +76,13 @@ fn Session::object_chunk_action(
 }
 
 ///|
-fn Session::object_datagram_action(
-  self : Session,
+fn object_datagram_action_with_timeout(
   token : DatagramToken,
-  subscription_stream : StreamId,
   bytes : Bytes,
   first_byte_ms : UInt64,
+  object_timeout : UInt64,
+  subgroup_timeout : UInt64,
 ) -> SessionAction {
-  let object_timeout = self.delivery_timeout(subscription_stream, 0x02UL)
-  let subgroup_timeout = self.delivery_timeout(subscription_stream, 0x06UL)
   let duration = @moq_core.min_nonzero_timeout(object_timeout, subgroup_timeout)
   if duration == 0UL {
     SendDatagram(token, bytes)
@@ -102,7 +98,7 @@ fn Session::object_datagram_action(
 ///|
 fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
   let mut expired : Array[StreamId]? = None
-  if !self.object_streams.outgoing_object_streams.is_empty() {
+  if self.object_streams.timed_outgoing_streams > 0 {
     let streams : Array[StreamId] = []
     for (stream, outgoing) in self.object_streams.outgoing_object_streams {
       if outgoing.delivery_deadline_ms is Some(deadline) &&
@@ -174,18 +170,62 @@ pub fn Session::set_stream_delivery_capability(
 }
 
 ///|
+fn Session::ensure_delivery_clock_timeouts(
+  self : Session,
+  object_timeout : UInt64,
+  subgroup_timeout : UInt64,
+) -> Result[Unit, SessionError] {
+  if !self.clock_initialized &&
+    (object_timeout != 0UL || subgroup_timeout != 0UL) {
+    Err(ClockNotInitialized)
+  } else {
+    Ok(())
+  }
+}
+
+///|
 fn Session::ensure_delivery_clock(
   self : Session,
   subscription_stream : StreamId,
 ) -> Result[Unit, SessionError] {
-  if !self.clock_initialized &&
-    (
-      self.delivery_timeout(subscription_stream, 0x02UL) != 0UL ||
-      self.delivery_timeout(subscription_stream, 0x06UL) != 0UL
-    ) {
-    Err(ClockNotInitialized)
-  } else {
-    Ok(())
+  if self.clock_initialized {
+    return Ok(())
+  }
+  let object_timeout = self.delivery_timeout(subscription_stream, 0x02UL)
+  let subgroup_timeout = self.delivery_timeout(subscription_stream, 0x06UL)
+  self.ensure_delivery_clock_timeouts(object_timeout, subgroup_timeout)
+}
+
+///|
+fn Session::active_published_subscription(
+  self : Session,
+  subscription_stream : StreamId,
+) -> PublishedSubscription? {
+  let active = match
+    self.request_routing.request_stream_routes.get(subscription_stream) {
+    Some(InboundSubscription(_)) =>
+      match self.track_requests.inbound_subscriptions.get(subscription_stream) {
+        Some(inbound) => inbound.state.is_accepted()
+        None => false
+      }
+    Some(TrackResponse(request_id)) =>
+      match self.track_requests.requests.get(request_id) {
+        Some(request) => request.kind == Publishing && request.is_active()
+        None => false
+      }
+    _ => false
+  }
+  if !active {
+    return None
+  }
+  match self.track_requests.published_subscriptions.get(subscription_stream) {
+    Some(subscription) =>
+      if subscription.forward {
+        Some(subscription)
+      } else {
+        None
+      }
+    None => None
   }
 }
 

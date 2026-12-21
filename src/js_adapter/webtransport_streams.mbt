@@ -730,30 +730,82 @@ fn WebTransportStreamManager::write_stream(
     state.write_closed.val = true
   }
   self.send_budget.acquire(bytes.length())
-  @js.from_async(async fn() {
-    try {
-      writer.ready().wait()
-      let data = bytes_to_uint8array(bytes)
-      writer.write(data.as_any())
-      if fin {
-        writer.close()
-        self.enqueue_stream_event(StreamDataCommitted(stream))
-        writer.release_lock()
-        self.release_writer(stream)
-      }
-      Ok(())
-    } catch {
-      error => {
-        state.write_aborted.val = true
-        writer.release_lock()
-        self.release_writer(stream)
-        Err(webtransport_failure(@js.any(error)))
-      }
-    }
-  }).then(fn(result) {
+  let complete = fn(
+    result : Result[Unit, WebTransportFailure],
+  ) -> @js.Promise[Result[Unit, WebTransportFailure]] {
     self.send_budget.release(bytes.length())
     @js.Promise::resolve(result)
-  })
+  }
+  let fail_write = fn(
+    error : @js.Any,
+  ) -> @js.Promise[Result[Unit, WebTransportFailure]] {
+    state.write_aborted.val = true
+    writer.release_lock()
+    self.release_writer(stream)
+    complete(Err(webtransport_failure(error)))
+  }
+  let start_write = fn() -> @js.Promise[Result[Unit, WebTransportFailure]] {
+    let write_result = @js.throwable(fn() -> Result[@js.Promise[Unit], @js.Any] {
+      let data = bytes_to_uint8array(bytes)
+      // Call the browser's write directly instead of the async wrapper, which
+      // awaits the write promise and serializes stream writes.
+      let write : @js.Promise[Unit] = @js.any(writer)
+        ._call("write", [data.as_any()])
+        .cast()
+      Ok(write)
+    }) catch {
+      ThrowError(error) => Err(error)
+    }
+    match write_result {
+      Err(error) => fail_write(error)
+      Ok(write) =>
+        write
+        .then(fn(_) {
+          if !fin {
+            return complete(Ok(()))
+          }
+          let close_result = @js.throwable(fn() -> Result[
+            @js.Promise[Unit],
+            @js.Any,
+          ] {
+            let close : @js.Promise[Unit] = @js.any(writer)
+              ._call("close", [])
+              .cast()
+            Ok(close)
+          }) catch {
+            ThrowError(error) => Err(error)
+          }
+          match close_result {
+            Err(error) => fail_write(error)
+            Ok(close) =>
+              close
+              .then(fn(_) {
+                self.enqueue_stream_event(StreamDataCommitted(stream))
+                writer.release_lock()
+                self.release_writer(stream)
+                complete(Ok(()))
+              })
+              .catch_(fn(error) { fail_write(@js.any(error)) })
+          }
+        })
+        .catch_(fn(error) { fail_write(@js.any(error)) })
+    }
+  }
+  @js.throwable(fn() -> @js.Promise[Result[Unit, WebTransportFailure]] {
+    // `writer.ready` is only needed when the stream has no capacity. Waiting
+    // for it unconditionally costs a promise round trip per write.
+    let desired_size : Int32 = writer.desiredSize().cast()
+    if desired_size > 0 {
+      start_write()
+    } else {
+      writer
+      .ready()
+      .then(fn(_) { start_write() })
+      .catch_(fn(error) { fail_write(@js.any(error)) })
+    }
+  }) catch {
+    ThrowError(error) => fail_write(error)
+  }
 }
 
 ///|

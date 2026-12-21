@@ -11,21 +11,21 @@ fn bench_driver_timed_publisher() -> @session.Session {
     first_object: true,
     has_properties: false,
   }
-  let token = match
-    session.open_object_stream(StreamId(40), header).unwrap() {
+  let token = match session.open_object_stream(StreamId(40), header).unwrap() {
     [OpenStream(Unidirectional, Object(token))] => token
     _ => abort("expected object stream open")
   }
-  ignore(
-    session.receive(StreamOpened(Object(token), StreamId(50))).unwrap(),
-  )
+  ignore(session.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(session.take_notices())
   session
 }
 
 ///|
-fn bench_driver_frame(object_id : UInt64, payload : Bytes) -> @protocol.SubgroupFrame {
-  { object_id, status: Normal, properties: b"", payload }
+fn bench_driver_frame(
+  object_id : UInt64,
+  payload : Bytes,
+) -> @protocol.SubgroupFrame {
+  { object_id, status: Normal, properties: b"", payload, }
 }
 
 ///|

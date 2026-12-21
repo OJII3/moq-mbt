@@ -279,6 +279,7 @@ priv struct ObjectStreamsState {
   group_streams : Map[ObjectStreamToken, StreamId]
   mut next_object_token : UInt64
   mut next_datagram_token : UInt64
+  mut timed_outgoing_streams : Int32
 }
 
 ///|
@@ -291,6 +292,7 @@ fn ObjectStreamsState::new() -> ObjectStreamsState {
     group_streams: {},
     next_object_token: 0UL,
     next_datagram_token: 0UL,
+    timed_outgoing_streams: 0,
   }
 }
 
@@ -301,4 +303,5 @@ fn ObjectStreamsState::clear(self : ObjectStreamsState) -> Unit {
   self.pending_object_streams.clear()
   self.outgoing_object_streams.clear()
   self.group_streams.clear()
+  self.timed_outgoing_streams = 0
 }

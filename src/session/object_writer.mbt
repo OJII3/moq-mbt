@@ -121,8 +121,10 @@ pub fn ObjectWriter::write(
     is Some(outgoing) else {
     return Err(UnknownStream)
   }
-  if !self.session.subscription_is_active(outgoing.subscription_stream) {
-    return Err(SubscriptionNotAccepted)
+  let subscription = match
+    self.session.active_published_subscription(outgoing.subscription_stream) {
+    Some(value) => value
+    None => return Err(SubscriptionNotAccepted)
   }
   let partial = match outgoing.partial_object {
     Some(value) if value.object_id == self.object_id => value
@@ -135,7 +137,11 @@ pub fn ObjectWriter::write(
   if chunk.is_empty() {
     return Ok([])
   }
-  match self.session.ensure_delivery_clock(outgoing.subscription_stream) {
+  match
+    self.session.ensure_delivery_clock_timeouts(
+      subscription.object_timeout,
+      subscription.subgroup_timeout,
+    ) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
@@ -150,11 +156,11 @@ pub fn ObjectWriter::write(
   outgoing.pending_send_count = outgoing.pending_send_count + 1UL
   Ok(
     self.session.finish_actions([
-      self.session.object_chunk_action(
+      object_chunk_action_with_timeout(
         self.stream,
-        outgoing.subscription_stream,
         chunk,
         partial.first_byte_ms.unwrap(),
+        subscription.object_timeout,
       ),
     ]),
   )

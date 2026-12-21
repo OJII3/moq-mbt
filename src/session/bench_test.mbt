@@ -12,11 +12,8 @@ fn bench_header() -> @protocol.SubgroupHeader {
 }
 
 ///|
-fn bench_frame(
-  object_id : UInt64,
-  payload : Bytes,
-) -> @protocol.SubgroupFrame {
-  { object_id, status: Normal, properties: b"", payload }
+fn bench_frame(object_id : UInt64, payload : Bytes) -> @protocol.SubgroupFrame {
+  { object_id, status: Normal, properties: b"", payload, }
 }
 
 ///|
@@ -24,28 +21,16 @@ fn bench_publisher_with_subscriptions(
   subscription_count : Int32,
 ) -> @session.Session raise {
   let publisher = client_session_ready()
-  ignore(
-    publisher
-    .publish_track(publisher_track(), TrackAlias(1))
-    .unwrap(),
-  )
+  ignore(publisher.publish_track(publisher_track(), TrackAlias(1)).unwrap())
   ignore(publisher.take_notices())
-  ignore(
-    publisher
-    .receive(StreamOpened(Request(0), StreamId(20)))
-    .unwrap(),
-  )
+  ignore(publisher.receive(StreamOpened(Request(0), StreamId(20))).unwrap())
   ignore(publisher.take_notices())
-  ignore(
-    publisher.receive(StreamData(StreamId(20), b"\x07\x00\x01\x00")),
-  )
+  ignore(publisher.receive(StreamData(StreamId(20), b"\x07\x00\x01\x00")))
   ignore(publisher.take_notices())
   for i in 0..<subscription_count {
     let stream = @session.StreamId(40L + i.to_int64())
     ignore(
-      publisher
-      .receive(InboundStreamStarted(stream, Bidirectional))
-      .unwrap(),
+      publisher.receive(InboundStreamStarted(stream, Bidirectional)).unwrap(),
     )
     ignore(publisher.take_notices())
     let request_id = (i * 2 + 1).to_uint64()
@@ -77,17 +62,11 @@ fn bench_publisher_with_subscriptions(
 ///|
 test "bench session send_object 1KiB" (b : @bench.T) {
   let publisher = bench_publisher_with_subscriptions(1)
-  ignore(
-    publisher
-    .open_object_stream(StreamId(40), bench_header())
-    .unwrap(),
-  )
+  ignore(publisher.open_object_stream(StreamId(40), bench_header()).unwrap())
   ignore(publisher.take_notices())
   ignore(
     publisher
-    .receive(
-      StreamOpened(Object(ObjectStreamToken(0UL)), StreamId(50)),
-    )
+    .receive(StreamOpened(Object(ObjectStreamToken(0UL)), StreamId(50)))
     .unwrap(),
   )
   ignore(publisher.take_notices())
@@ -111,9 +90,7 @@ test "bench session receive_subgroup 1KiB" (b : @bench.T) {
   let header = bench_header()
   ignore(
     subscriber
-    .receive(
-      StreamData(StreamId(9), @protocol.encode_subgroup_header(header)),
-    )
+    .receive(StreamData(StreamId(9), @protocol.encode_subgroup_header(header)))
     .unwrap(),
   )
   let frame = bench_frame(0UL, Bytes::make(1024, 0x62))
@@ -153,22 +130,14 @@ test "bench session datagram fanout 8 subscriptions" (b : @bench.T) {
 ///|
 test "bench session object writer write 1KiB" (b : @bench.T) {
   let publisher = bench_publisher_with_subscriptions(1)
-  let (group, actions) = publisher
-    .open_object_group(StreamId(40), 0UL)
-    .unwrap()
+  let (group, actions) = publisher.open_object_group(StreamId(40), 0UL).unwrap()
   let token = match actions {
     [OpenStream(Unidirectional, Object(token))] => token
     _ => fail("expected object stream open")
   }
-  ignore(
-    publisher
-    .receive(StreamOpened(Object(token), StreamId(50)))
-    .unwrap(),
-  )
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
-  let (writer, _) = group
-    .begin_object(1024UL * 1000000000UL)
-    .unwrap()
+  let (writer, _) = group.begin_object(1024UL * 1000000000UL).unwrap()
   let payload = Bytes::make(1024, 0x64)
   b.bench(fn() {
     for _ in 0..<256 {

@@ -99,6 +99,7 @@ let client_result = @js_adapter.BrowserClient::connect(
 
 ```sh
 moon test                              # unit tests
+moon bench --target native --release   # protocol / session / driver benchmarks
 bash scripts/check-interop.sh          # protocol / relay interop (Docker)
 bash scripts/check-interop-dual.sh     # Native ↔ Browser dual interop
 bash scripts/check-native-leaks.sh     # Valgrind leak check (Linux)

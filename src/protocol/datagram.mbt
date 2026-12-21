@@ -162,11 +162,12 @@ pub fn decode_datagram(input : Bytes) -> DecodeResult[ReceivedDatagram] {
       return Invalid(InvalidDatagram)
     }
     let end = after_length + length.to_int()
-    if !valid_object_properties(input[after_length:end].to_owned()) {
+    let value = input[after_length:end].to_owned()
+    if !valid_object_properties(value) {
       return Invalid(InvalidDatagram)
     }
     next = end
-    input[after_length:end].to_owned()
+    value
   } else {
     b""
   }

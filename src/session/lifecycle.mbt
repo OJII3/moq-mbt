@@ -227,7 +227,7 @@ pub fn Session::next_deadline_ms(self : Session) -> UInt64? {
       earliest = min_deadline(earliest, Some(deadline))
     }
   }
-  if !self.object_streams.outgoing_object_streams.is_empty() {
+  if self.object_streams.timed_outgoing_streams > 0 {
     for (_, outgoing) in self.object_streams.outgoing_object_streams {
       match outgoing.delivery_deadline_ms {
         Some(deadline) => earliest = min_deadline(earliest, Some(deadline))

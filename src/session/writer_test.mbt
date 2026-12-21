@@ -195,6 +195,41 @@ test "send_object_datagram_for_track fans out to every subscription" {
 }
 
 ///|
+test "send_object_datagram_for_track preserves fanout token and notice order" {
+  let publisher = publisher_announced()
+  let track = publisher_track()
+  cancellation_accept_peer_subscription(publisher, 1UL, 40, track, 1UL)
+  cancellation_accept_peer_subscription(publisher, 3UL, 42, track, 1UL)
+  let (tokens, actions) = publisher
+    .send_object_datagram_for_track(
+      track,
+      update_datagram(1UL, 0UL, b"payload"),
+    )
+    .unwrap()
+  assert_eq(tokens.length(), 2)
+  assert_true(tokens[0] != tokens[1])
+  assert_eq(publisher.take_notices(), [
+    Datagram(DatagramQueuedNotice(tokens[0])),
+    Datagram(DatagramQueuedNotice(tokens[1])),
+  ])
+  match actions {
+    [SendDatagram(t0, bytes0), SendDatagram(t1, bytes1)] => {
+      assert_eq(t0, tokens[0])
+      assert_eq(t1, tokens[1])
+      assert_eq(bytes0, bytes1)
+      match @protocol.decode_datagram(bytes0) {
+        Complete(Object(datagram), _) => {
+          assert_eq(datagram.track_alias, 1UL)
+          assert_eq(datagram.payload, b"payload")
+        }
+        _ => fail("expected an Object Datagram")
+      }
+    }
+    _ => fail("expected two datagram actions")
+  }
+}
+
+///|
 test "send_object_datagram_for_track reports an unknown track" {
   let publisher = publisher_started()
   assert_eq(

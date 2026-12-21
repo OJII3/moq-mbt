@@ -517,6 +517,7 @@ async test "WebTransport connection and session lifecycle" {
   webtransport_reports_event_byte_overflow()
   webtransport_session_driver_cleans_up_timers_and_streams()
   webtransport_session_driver_timer_follows_earliest_deadline()
+  webtransport_stream_write_starts_without_waiting_for_ready()
 }
 
 ///|
@@ -1038,6 +1039,32 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   assert_eq(stats.active_stream_limit_overflows, 0)
   ignore(stream_conn.close(0L, "done"))
   ignore(stream_conn.closed().wait())
+}
+
+///|
+async fn webtransport_stream_write_starts_without_waiting_for_ready() -> Unit {
+  ffi_install_fake_webtransport("moqt-22", false, false)
+  let connection = match
+    @js_adapter.WebTransportConnection::connect(
+      "moqt://example.test/stream-write",
+    ) {
+    Ok(connection) => connection
+    Err(message) => fail(message)
+  }
+  let stream = match connection.open_bidirectional().wait() {
+    Ok(stream) => stream
+    Err(error) => fail(error.message)
+  }
+  match connection.next_stream_event().wait() {
+    LocalStreamOpened(id, Bidirectional) => assert_eq(id, stream)
+    _ => fail("local stream start was not announced first")
+  }
+  let pending = connection.write_stream(stream, b"sync")
+  assert_eq(ffi_fake_created_write_count(), 1)
+  assert_eq(ffi_fake_created_write_bytes(), "sync")
+  assert_true(pending.wait() is Ok(_))
+  ignore(connection.close(0L, "done"))
+  ignore(connection.closed().wait())
 }
 
 ///|

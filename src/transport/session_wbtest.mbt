@@ -83,9 +83,10 @@ fn closed_test_client() -> Client {
   {
     raw: None,
     streams: {},
-    send_sizes: [],
+    send_sizes: {},
     datagram_send_sizes: {},
     next_datagram_id: 1L,
+    pending_sends: 0,
     pending_send_bytes: 0,
     pending_datagram_bytes: 0,
     pending_datagrams: 0,

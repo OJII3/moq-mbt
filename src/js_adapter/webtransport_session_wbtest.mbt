@@ -258,6 +258,29 @@ fn test_ready_session_for_timer() -> @session.Session {
 }
 
 ///|
+test "web transport clock timer is rescheduled only when the deadline changes" {
+  let connection = test_connection_with_send_budget()
+  let session = test_ready_session_for_timer()
+  let driver = WebTransportSessionDriver::with_config(
+    connection,
+    session,
+    @driver.SessionDriverConfig::default(),
+  )
+  driver.active = true
+  driver.schedule_clock()
+  let fallback_timer = driver.clock_timer.unwrap()
+  assert_eq(driver.clock_scheduled_deadline, None)
+  driver.schedule_clock()
+  assert_eq(driver.clock_timer, Some(fallback_timer))
+  assert_true(driver.driver.operations().send_goaway(5000UL) is Ok(_))
+  assert_true(driver.clock_timer != Some(fallback_timer))
+  assert_true(driver.clock_scheduled_deadline is Some(_))
+  driver.finish()
+  assert_eq(driver.clock_timer, None)
+  assert_eq(driver.clock_scheduled_deadline, None)
+}
+
+///|
 test "web transport timer falls back after expired GOAWAY with only pending sends" {
   let connection = test_connection_with_send_budget()
   connection.stream_manager.send_budget.acquire(1024 * 1024)

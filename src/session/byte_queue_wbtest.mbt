@@ -73,6 +73,111 @@ test "ByteQueue peek_vi64 decodes across chunks and rejects truncation" {
 }
 
 ///|
+fn assert_frame_scan_matches(
+  actual : FrameScanResult,
+  expected : FrameScanResult,
+) -> Unit raise {
+  match actual {
+    FrameScanIncomplete(actual_length) =>
+      match expected {
+        FrameScanIncomplete(expected_length) =>
+          assert_eq(actual_length, expected_length)
+        _ => fail("frame scan mismatch")
+      }
+    FrameScanReady(actual_scan) =>
+      match expected {
+        FrameScanReady(expected_scan) => {
+          assert_eq(actual_scan.header_length, expected_scan.header_length)
+          assert_eq(actual_scan.total_length, expected_scan.total_length)
+        }
+        _ => fail("frame scan mismatch")
+      }
+  }
+}
+
+///|
+test "ByteQueue subgroup frame scans agree across chunk splits" {
+  let header = @protocol.SubgroupHeader::{
+    track_alias: 1UL,
+    group_id: 2UL,
+    subgroup_id_mode: Explicit(3UL),
+    publisher_priority: Some(7),
+    end_of_group: false,
+    first_object: true,
+    has_properties: true,
+  }
+  let frame = @protocol.SubgroupFrame::{
+    object_id: 4UL,
+    status: Normal,
+    properties: @protocol.encode_vi64(1UL) + @protocol.encode_vi64(150UL),
+    payload: b"payload",
+  }
+  let wire = @protocol.encode_subgroup_frame(header, None, frame).unwrap()
+  for cut = 0; cut <= wire.length(); cut = cut + 1 {
+    let contiguous = ByteQueue::new()
+    contiguous.append(wire[:cut].to_owned())
+    let split = ByteQueue::new()
+    for i = 0; i < cut; i = i + 1 {
+      split.append(wire[i:i + 1].to_owned())
+    }
+    assert_frame_scan_matches(
+      scan_subgroup_frame(contiguous, true),
+      scan_subgroup_frame(split, true),
+    )
+  }
+  let full = ByteQueue::new()
+  full.append(wire)
+  match scan_subgroup_frame(full, true) {
+    FrameScanReady(scan) => assert_eq(scan.total_length, wire.length())
+    _ => fail("expected ready subgroup frame scan")
+  }
+}
+
+///|
+test "ByteQueue fetch frame scans agree across chunk splits" {
+  let object = @protocol.FetchObject::{
+    group_id: 5UL,
+    subgroup_id: Some(2UL),
+    object_id: 4UL,
+    publisher_priority: 7,
+    datagram_forwarding: false,
+    properties: b"\x02\x0f",
+    payload: b"fetch",
+  }
+  let encoder = @protocol.FetchDataEncoder::new(Ascending)
+  let object_wire = encoder.encode(FetchDataObject(object)).unwrap()
+  let range_wire = @protocol.FetchDataEncoder::new(Ascending)
+    .encode(
+      FetchDataRangeEnd({
+        group_id: 0UL,
+        object_id: 0UL,
+        kind: EndOfNonExistentRange,
+      }),
+    )
+    .unwrap()
+  for wire in [object_wire, range_wire] {
+    for cut = 0; cut <= wire.length(); cut = cut + 1 {
+      let contiguous = ByteQueue::new()
+      contiguous.append(wire[:cut].to_owned())
+      let split = ByteQueue::new()
+      for i = 0; i < cut; i = i + 1 {
+        split.append(wire[i:i + 1].to_owned())
+      }
+      assert_frame_scan_matches(
+        scan_fetch_data_frame(contiguous),
+        scan_fetch_data_frame(split),
+      )
+    }
+    let full = ByteQueue::new()
+    full.append(wire)
+    match scan_fetch_data_frame(full) {
+      FrameScanReady(scan) => assert_eq(scan.total_length, wire.length())
+      _ => fail("expected ready fetch frame scan")
+    }
+  }
+}
+
+///|
 test "ByteQueue views fall back when a range spans chunks" {
   let queue = ByteQueue::new()
   queue.append(b"abc")

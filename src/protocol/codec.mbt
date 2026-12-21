@@ -36,7 +36,16 @@ pub(all) enum DecodeResult[T] {
 
 ///|
 fn vi64_width(value : UInt64) -> Int32 {
-  @vi64.encoded_width(value)
+  if value == 0UL {
+    1
+  } else {
+    let bits = 64 - value.clz()
+    if bits <= 56 {
+      (bits + 6) / 7
+    } else {
+      9
+    }
+  }
 }
 
 ///|
@@ -46,14 +55,34 @@ fn write_vi64_at(
   width : Int32,
   value : UInt64,
 ) -> Unit {
-  for i = width - 1; i > 0; i = i - 1 {
-    data[offset + i] = (value >> (8 * (width - 1 - i))).to_byte()
-  }
-  data[offset] = if width == 9 {
-    0xff
-  } else {
-    let prefix = (0xff << (9 - width)) & 0xff
-    (prefix | (value >> (8 * (width - 1))).to_int()).to_byte()
+  match width {
+    1 => data[offset] = value.to_byte()
+    2 => {
+      data[offset] = (0x80UL | (value >> 8)).to_byte()
+      data[offset + 1] = value.to_byte()
+    }
+    3 => {
+      data[offset] = (0xc0UL | (value >> 16)).to_byte()
+      data[offset + 1] = (value >> 8).to_byte()
+      data[offset + 2] = value.to_byte()
+    }
+    4 => {
+      data[offset] = (0xe0UL | (value >> 24)).to_byte()
+      data[offset + 1] = (value >> 16).to_byte()
+      data[offset + 2] = (value >> 8).to_byte()
+      data[offset + 3] = value.to_byte()
+    }
+    _ => {
+      for i = width - 1; i > 0; i = i - 1 {
+        data[offset + i] = (value >> (8 * (width - 1 - i))).to_byte()
+      }
+      data[offset] = if width == 9 {
+        0xff
+      } else {
+        let prefix = (0xff << (9 - width)) & 0xff
+        (prefix | (value >> (8 * (width - 1))).to_int()).to_byte()
+      }
+    }
   }
 }
 
@@ -281,6 +310,38 @@ pub fn property_varint_values(
     }
   }
   Some(values)
+}
+
+///|
+/// Return whether any varint property with kind `wanted` falls in any span.
+/// `Err` reports a malformed list; odd property kinds carry bytes and do not
+/// match a varint lookup.
+pub fn property_varint_matches_spans(
+  properties : Bytes,
+  wanted : UInt64,
+  spans : FixedArray[@moq_core.FilterSpan],
+) -> Result[Bool, CodecError] {
+  let mut matched = false
+  let mut next = 0
+  let mut previous = 0UL
+  while next < properties.length() {
+    guard read_key_value_at(properties, next, properties.length(), previous)
+      is Some((kind, value, after)) else {
+      return Err(InvalidTrackProperties)
+    }
+    next = after
+    previous = kind
+    if kind == wanted {
+      match value {
+        VarInt(number) =>
+          if !matched && @moq_core.value_in_filter_spans(number, spans) {
+            matched = true
+          }
+        Blob => ()
+      }
+    }
+  }
+  Ok(matched)
 }
 
 ///|

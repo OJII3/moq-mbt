@@ -13,7 +13,7 @@ fn bench_header() -> @protocol.SubgroupHeader {
 
 ///|
 fn bench_frame(object_id : UInt64, payload : Bytes) -> @protocol.SubgroupFrame {
-  { object_id, status: Normal, properties: b"", payload }
+  { object_id, status: Normal, properties: b"", payload, }
 }
 
 ///|
