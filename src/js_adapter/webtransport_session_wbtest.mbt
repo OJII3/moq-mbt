@@ -1,0 +1,267 @@
+///|
+extern "js" fn test_fake_transport_raw() -> @js.Any =
+  #| () => ({ close() {} })
+
+///|
+fn test_connection_with_send_budget() -> WebTransportConnection {
+  let locally_closed = Ref(false)
+  let ready : @js.Promise[Result[String, WebTransportFailure]] = @js.Promise::resolve(
+    Ok("moqt-22"),
+  )
+  let closed : @js.Promise[WebTransportClose] = @js.Promise::resolve(LocalClose)
+  {
+    raw: test_fake_transport_raw(),
+    ready,
+    closed,
+    locally_closed,
+    stream_manager: {
+      raw: @js.undefined(),
+      locally_closed,
+      streams: Map([]),
+      events: [],
+      event_waiters: [],
+      next_stream_ref: Ref(1L),
+      pending_stream_opens: Ref(0),
+      send_budget: SendQueueBudget::new(
+        max_pending_stream_sends, max_pending_stream_send_bytes,
+      ),
+      pending_event_bytes: Ref(0),
+      connection_ended: Ref(false),
+      final_close: Ref(None),
+      event_queue_count_overflows: 0,
+      event_queue_byte_overflows: 0,
+      active_stream_limit_overflows: 0,
+      last_overflow: None,
+    },
+    datagram_manager: {
+      reader: None,
+      writer: None,
+      datagrams: @js.undefined(),
+      queue: [],
+      waiters: [],
+      send_budget: SendQueueBudget::new(
+        max_pending_datagram_sends, max_pending_datagram_send_bytes,
+      ),
+      pending_receive_bytes: Ref(0),
+      receive_queue_full: Ref(false),
+      ended: Ref(false),
+    },
+  }
+}
+
+///|
+test "web transport write failure classification separates connection and stream errors" {
+  let reset = WebTransportFailure::{
+    name: "WebTransportError",
+    message: "reset",
+    source: Some("stream"),
+    stream_error_code: Some(7L),
+  }
+  assert_eq(write_failure_outcome(reset), WriteReset(7UL))
+  let queue_full = WebTransportFailure::{
+    name: "QuotaExceededError",
+    message: "stream send queue is full",
+    source: Some("stream"),
+    stream_error_code: None,
+  }
+  assert_eq(write_failure_outcome(queue_full), WriteCanceled)
+  let stream_local = WebTransportFailure::{
+    name: "InvalidStateError",
+    message: "unknown stream",
+    source: Some("stream"),
+    stream_error_code: None,
+  }
+  assert_eq(write_failure_outcome(stream_local), WriteCanceled)
+  let closed = WebTransportFailure::{
+    name: "InvalidStateError",
+    message: "connection is closed",
+    source: Some("session"),
+    stream_error_code: None,
+  }
+  assert_eq(write_failure_outcome(closed), WriteFailed(Closed))
+  let transport_fail = WebTransportFailure::{
+    name: "NetworkError",
+    message: "connection failed",
+    source: Some("session"),
+    stream_error_code: None,
+  }
+  assert_eq(write_failure_outcome(transport_fail), WriteFailed(Closed))
+}
+
+///|
+async test "web transport send returns retry when local send budget is full" {
+  let connection = test_connection_with_send_budget()
+  connection.stream_manager.send_budget.acquire(1024 * 1024)
+  let transport = WebTransportTransport::{ connection, }
+  let outcomes : Array[@driver.TransportWriteOutcome] = []
+  assert_eq(
+    @driver.SessionTransport::send(transport, StreamId(4L), b"x", false, fn(
+      outcome,
+    ) {
+      outcomes.push(outcome)
+    }),
+    Retry,
+  )
+  assert_true(outcomes.is_empty())
+  connection.stream_manager.send_budget.release(1024 * 1024)
+  assert_eq(
+    @driver.SessionTransport::send(transport, StreamId(4L), b"x", false, fn(
+      outcome,
+    ) {
+      outcomes.push(outcome)
+    }),
+    Accepted,
+  )
+  @js.sleep(1)
+  assert_eq(outcomes, [WriteCanceled])
+}
+
+///|
+async test "web transport driver retries after local send budget frees without failing" {
+  let connection = test_connection_with_send_budget()
+  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let driver = @driver.SessionDriver::new(
+    WebTransportTransport::{ connection, },
+    session,
+    @driver.SessionDriverConfig::default(),
+  )
+  connection.stream_manager.send_budget.acquire(1024 * 1024)
+  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"x")]), Accepted)
+  assert_eq(driver.pending_action_count(), 1)
+  assert_false(driver.failed())
+  connection.stream_manager.send_budget.release(1024 * 1024)
+  driver.pump()
+  @js.sleep(1)
+  assert_eq(driver.pending_action_count(), 0)
+  assert_false(driver.failed())
+  assert_eq(driver.take_notices(), [StreamSendFinished(StreamId(4L), Reset)])
+}
+
+///|
+async test "web transport stream-local write errors stay stream-scoped" {
+  let connection = test_connection_with_send_budget()
+  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let driver = @driver.SessionDriver::new(
+    WebTransportTransport::{ connection, },
+    session,
+    @driver.SessionDriverConfig::default(),
+  )
+  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"x")]), Accepted)
+  @js.sleep(1)
+  assert_false(driver.failed())
+  assert_eq(driver.failure(), None)
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(driver.take_notices(), [StreamSendFinished(StreamId(4L), Reset)])
+}
+
+///|
+async test "web transport session driver drains notices FIFO before none" {
+  let connection = test_connection_with_send_budget()
+  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let driver = WebTransportSessionDriver::with_config(
+    connection,
+    session,
+    @driver.SessionDriverConfig::default(),
+  )
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
+    Ok([]),
+  )
+  match driver.next_notice().wait() {
+    Some(DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable)) => ()
+    Some(_) => fail("unexpected first notice")
+    None => fail("missing first notice")
+  }
+  match driver.next_notice().wait() {
+    Some(DatagramLocalWriteFailed(DatagramToken(2UL), Unavailable)) => ()
+    Some(_) => fail("unexpected second notice")
+    None => fail("missing second notice")
+  }
+  assert_true(driver.next_notice().wait() is None)
+}
+
+///|
+async test "web transport session driver fails on bounded notice overflow" {
+  let connection = test_connection_with_send_budget()
+  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let driver = WebTransportSessionDriver::with_config(connection, session, {
+    ..@driver.SessionDriverConfig::default(),
+    max_pending_notices: 1,
+  })
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
+    Ok([]),
+  )
+  match driver.next_notice().wait() {
+    Some(DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable)) => ()
+    Some(_) => fail("unexpected first notice")
+    None => fail("missing admitted notice")
+  }
+  assert_true(driver.driver.failed())
+  assert_eq(driver.driver.failure(), Some(PendingOverflow))
+  assert_true(connection.locally_closed.val)
+  assert_true(driver.next_notice().wait() is None)
+}
+
+///|
+test "web transport open stream returns retry when local stream capacity is full" {
+  let connection = test_connection_with_send_budget()
+  connection.stream_manager.pending_stream_opens.val = max_pending_stream_opens
+  let transport = WebTransportTransport::{ connection, }
+  let outcomes : Array[@driver.TransportOpenOutcome] = []
+  assert_eq(
+    @driver.SessionTransport::open_stream(transport, Unidirectional, Control, fn(
+      outcome,
+    ) {
+      outcomes.push(outcome)
+    }),
+    Retry,
+  )
+  assert_true(outcomes.is_empty())
+}
+
+///|
+fn test_ready_session_for_timer() -> @session.Session {
+  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  ignore(
+    session.receive(
+      DatagramSendCapabilityChanged(enabled=true, max_length=65535),
+    ),
+  )
+  ignore(session.start())
+  ignore(session.receive(StreamOpened(Control, StreamId(10))))
+  ignore(session.receive(InboundStreamStarted(StreamId(11), Unidirectional)))
+  ignore(session.receive(StreamData(StreamId(11), b"\xaf\x00\x00\x00")))
+  ignore(session.receive(SendCompleted(StreamId(10), Sent)))
+  ignore(session.take_notices())
+  session
+}
+
+///|
+test "web transport timer falls back after expired GOAWAY with only pending sends" {
+  let connection = test_connection_with_send_budget()
+  connection.stream_manager.send_budget.acquire(1024 * 1024)
+  let session = test_ready_session_for_timer()
+  let driver = WebTransportSessionDriver::with_config(
+    connection,
+    session,
+    @driver.SessionDriverConfig::default(),
+  )
+  let now = Ref(100UL)
+  driver.driver.set_clock(fn() { now.val })
+  assert_true(driver.driver.operations().send_goaway(5UL) is Ok(_))
+  assert_eq(driver.driver.next_deadline_ms(), Some(105UL))
+  now.val = 110UL
+  driver.driver.tick()
+  assert_eq(driver.driver.next_deadline_ms(), None)
+  assert_eq(driver.next_clock_delay_ms(), fallback_clock_interval_ms)
+  assert_eq(driver.driver.operations().state(), Draining)
+}

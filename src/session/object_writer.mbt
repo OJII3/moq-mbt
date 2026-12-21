@@ -47,9 +47,13 @@ pub fn ObjectGroupWriter::begin_object(
   if !self.session.subscription_is_active(outgoing.subscription_stream) {
     return Err(SubscriptionNotAccepted)
   }
-  let subscription = self.session.track_requests.published_subscriptions
-    .get(outgoing.subscription_stream)
-    .unwrap()
+  let subscription = match
+    self.session.track_requests.published_subscriptions.get(
+      outgoing.subscription_stream,
+    ) {
+    Some(value) => value
+    None => return Err(SubscriptionNotAccepted)
+  }
   let subgroup_id = outgoing_subgroup_id(
     outgoing.header,
     outgoing.resolved_subgroup_id,

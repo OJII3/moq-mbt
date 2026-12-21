@@ -110,11 +110,19 @@ fn TrackRequestsState::has_active_work(self : TrackRequestsState) -> Bool {
 }
 
 ///|
+priv struct EvictedFetchTombstone {
+  request_id : RequestId
+  locally_initiated : Bool
+  error_code : UInt64
+}
+
+///|
 priv struct FetchState {
   fetches : Map[RequestId, ClientFetch]
   inbound_fetch_streams : Map[StreamId, InboundFetchDataStream]
   inbound_fetch_request_ids : Map[RequestId, StreamId]
   outgoing_fetch_streams : Map[StreamId, OutgoingFetchDataStream]
+  evicted_fetches : Array[EvictedFetchTombstone]
 }
 
 ///|
@@ -124,6 +132,7 @@ fn FetchState::new() -> FetchState {
     inbound_fetch_streams: {},
     inbound_fetch_request_ids: {},
     outgoing_fetch_streams: {},
+    evicted_fetches: [],
   }
 }
 
@@ -133,6 +142,7 @@ fn FetchState::clear(self : FetchState) -> Unit {
   self.inbound_fetch_streams.clear()
   self.inbound_fetch_request_ids.clear()
   self.outgoing_fetch_streams.clear()
+  self.evicted_fetches.clear()
 }
 
 ///|

@@ -551,6 +551,7 @@ struct Session {
   mut stream_committed_supported : Bool
   mut abort_after_fin_supported : Bool
   mut notices : Array[SessionNotice]
+  completed_requests : Array[CompletedRequestKey]
   control : ControlState
   request_routing : RequestRoutingState
   track_requests : TrackRequestsState
@@ -587,6 +588,7 @@ pub fn Session::new(
         stream_committed_supported: false,
         abort_after_fin_supported: false,
         notices: [],
+        completed_requests: [],
         started: false,
         ready: false,
         state: Active,
@@ -714,6 +716,33 @@ pub fn Session::receive(
 }
 
 ///|
+/// Apply one transport event and return both the transport actions and exactly
+/// the notices emitted by this call. Pre-existing queued notices stay in the
+/// session queue for `take_notices`. On error no notices from this call are
+/// retained and the session keeps `receive`'s rollback semantics.
+pub fn Session::receive_with_notices(
+  self : Session,
+  event : SessionEvent,
+) -> Result[(Array[SessionAction], Array[SessionNotice]), SessionError] {
+  let notice_start = self.notices.length()
+  match self.receive(event) {
+    Ok(actions) => {
+      let emitted = self.notices[notice_start:].to_owned()
+      if notice_start == 0 {
+        self.notices = []
+      } else {
+        self.notices = self.notices[0:notice_start].to_owned()
+      }
+      Ok((actions, emitted))
+    }
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
 /// Apply a local stream send stop. A peer STOP_SENDING and a delivery-timeout
 /// expiry share this stream-scoped transition; the session owns the timeout
 /// error code and resulting actions and notices.
@@ -728,7 +757,13 @@ fn Session::receive_send_stopped(
     match self.fetch.outgoing_fetch_streams.get(stream) {
       Some(outgoing) => {
         let request_id = outgoing.request_id
-        let fetch = self.fetch.fetches.get(request_id).unwrap()
+        let fetch = match self.fetch.fetches.get(request_id) {
+          Some(value) => value
+          None => {
+            self.fetch.outgoing_fetch_streams.remove(stream)
+            return Ok([AbortSend(stream, code)])
+          }
+        }
         Ok(
           self.terminate_fetch(
             fetch,

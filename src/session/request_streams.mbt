@@ -96,10 +96,10 @@ fn Session::request_stream_error_disposition(
     Some(NamespaceSubscriptionResponse(_))
     | Some(InboundNamespaceSubscription(_)) => CloseSession
     Some(NamespacePublicationResponse(request_id)) =>
-      if self.namespaces.namespace_requests.get(request_id).unwrap().locally_initiated {
-        CloseSession
-      } else {
-        CancelRequest
+      match self.namespaces.namespace_requests.get(request_id) {
+        Some(request) if request.locally_initiated => CloseSession
+        Some(_) => CancelRequest
+        None => StopStreamOnly
       }
     Some(FetchResponse(_)) => StopStreamOnly
     Some(_) => CancelRequest
@@ -497,10 +497,14 @@ fn Session::finish_track_request_stream(
   stream : StreamId,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.track_requests.requests.get(request_id).unwrap()
-  ignore(
-    self.advance_request_stream_route_lifetime(stream, PeerFin, true).unwrap(),
-  )
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) => value
+    None => return Ok([])
+  }
+  guard self.advance_request_stream_route_lifetime(stream, PeerFin, true)
+    is Some(_) else {
+    return Ok([])
+  }
   request.response_buffer.clear()
   self.request_routing.inbound_buffers.remove(stream)
   Ok([])
@@ -511,9 +515,10 @@ fn Session::finish_inbound_subscription_stream(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
-  ignore(
-    self.advance_request_stream_route_lifetime(stream, PeerFin, true).unwrap(),
-  )
+  guard self.advance_request_stream_route_lifetime(stream, PeerFin, true)
+    is Some(_) else {
+    return Ok([])
+  }
   self.request_routing.inbound_buffers.remove(stream)
   Ok([])
 }
@@ -523,13 +528,13 @@ fn Session::note_request_local_fin(self : Session, stream : StreamId) -> Unit {
   guard self.request_routing.request_stream_routes.get(stream) is Some(owner) else {
     return
   }
-  ignore(
-    self
-    .update_request_stream_route_lifetime(stream, owner, fn(lifetime) {
+  match
+    self.update_request_stream_route_lifetime(stream, owner, fn(lifetime) {
       lifetime.advance(LocalFin, true)
-    })
-    .unwrap(),
-  )
+    }) {
+    Some(_) => ()
+    None => return
+  }
   self.refresh_request_stream_route(stream)
 }
 
@@ -539,7 +544,10 @@ fn Session::request_route_cancelled(
   stream : StreamId,
   owner : RequestStreamOwner,
 ) -> Bool {
-  self.request_stream_route_lifetime(stream, owner).unwrap().cancelled
+  match self.request_stream_route_lifetime(stream, owner) {
+    Some(lifetime) => lifetime.cancelled
+    None => true
+  }
 }
 
 ///|
@@ -551,16 +559,18 @@ fn Session::request_local_fin_actions(
   guard self.request_routing.request_stream_routes.get(stream) is Some(owner) else {
     return []
   }
-  if self.request_stream_route_lifetime(stream, owner).unwrap().local_send_closed {
-    return []
+  match self.request_stream_route_lifetime(stream, owner) {
+    Some(lifetime) if lifetime.local_send_closed => return []
+    Some(_) => ()
+    None => return []
   }
-  ignore(
-    self
-    .update_request_stream_route_lifetime(stream, owner, fn(lifetime) {
+  match
+    self.update_request_stream_route_lifetime(stream, owner, fn(lifetime) {
       lifetime.advance(LocalFin, true)
-    })
-    .unwrap(),
-  )
+    }) {
+    Some(_) => ()
+    None => return []
+  }
   self.refresh_request_stream_route(stream)
   [SendFin(stream, b"")]
 }

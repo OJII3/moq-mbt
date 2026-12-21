@@ -43,6 +43,9 @@ jobs:
       - name: Check MoonBit packages
         run: moon check --target native --deny-warn
 
+      - name: Check generated driver operations
+        run: python3 scripts/generate_driver_operations.py --check
+
       - name: Check JavaScript adapter
         run: |
           moon check --target js --deny-warn src/js_adapter

@@ -103,15 +103,27 @@ automatic action routing. Callers using a raw Sans-I/O `Session` without the
 driver must call `session.take_notices()` themselves and dispatch returned
 actions. The adapter implements
 `SessionTransport` from the shared `driver` package; action queueing,
-per-stream ordering, and retry live there, with
-in-flight limits (8 opens / 128 sends / 32 datagrams) passed as
-`SessionDriverConfig`. These limits count transport-accepted operations whose
-completion callback has not run. The adapter also bounds pending actions to
-1024, pending payload bytes to 16 MiB, and each send chunk to 64 KiB. The
-driver starts the session after WebTransport
-negotiation succeeds and continues to poll its monotonic clock while active.
-I/O promises feed completion or failure events back into the session without
-pausing the stream and datagram readers.
+per-stream ordering, and retry live there, using
+`SessionDriverConfig::default()`. Exceeding a pending queue bound enters the
+terminal `PendingOverflow` failure, closes the connection, and preserves
+already-admitted notices. The transport returns `Retry` before writing when
+the local browser send budget is full; stream-local and queue-full write
+failures map to stream outcomes (`WriteCanceled` or `WriteReset`) instead of
+terminating the session, while connection-level failures remain `WriteFailed`.
+The driver starts the session after WebTransport negotiation succeeds.
+Pending notice byte limits count variable-length payloads across all session
+notices, not just object payloads. I/O promises feed completion or failure
+events back into the session without pausing the stream and datagram readers.
+
+Stream opens check the adapter's pending-open and active-outgoing limits
+synchronously before returning `Accepted`. The browser's
+[`createUnidirectionalStream` / `createBidirectionalStream`](https://www.w3.org/TR/webtransport/)
+can still reject asynchronously with a local quota or stream-state error (for
+example `QuotaExceededError`). Because `SessionTransport::open_stream` has
+already returned `Accepted` and its completion callback has no retry outcome,
+such an asynchronous failure maps to `OpenFailed` and terminates the session
+through `TransportFailed` rather than retrying. Callers should keep
+concurrent stream opens within the adapter's limit.
 
 `SendCompleted` represents the backend's completion point and reports `Sent`
 or `Reset`. In this adapter it means the browser accepted each write and, for

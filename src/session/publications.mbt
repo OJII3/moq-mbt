@@ -139,6 +139,7 @@ fn Session::receive_peer_publication(
     pending_local_update: None,
     update_failed: false,
     namespace_publisher: false,
+    completed_queued: false,
   }
   self.set_request_stream_owner(stream, PublicationResponse(request_id))
   self.emit_notice(
@@ -159,7 +160,10 @@ fn Session::receive_publication_message(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = self.track_requests.requests.get(request_id).unwrap()
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) => value
+    None => return Ok([])
+  }
   if request.lifetime.cancelled || request.lifetime.peer_send_closed {
     return Ok([])
   }

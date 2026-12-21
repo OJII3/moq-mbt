@@ -4,6 +4,7 @@ import {
   "mizchi/js_builtin/arraybuffer",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/debug",
+  "moonbitlang/core/deque",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "OJII3/moq-mbt/driver",
@@ -13,6 +14,10 @@ import {
 import {
   "moonbitlang/core/async",
 } for "test"
+
+import {
+  "moonbitlang/core/async",
+} for "wbtest"
 
 supported_targets = "js"
 

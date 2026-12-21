@@ -95,8 +95,9 @@ fn Session::receive_peer_subscription_update(
       if self.track_requests.requests.get(request_id) is Some(request) {
         request.mark_terminal()
       }
-    } else {
-      self.track_requests.inbound_subscriptions.get(stream).unwrap().state = Terminal
+    } else if self.track_requests.inbound_subscriptions.get(stream)
+      is Some(inbound) {
+      inbound.state = Terminal
     }
     subscription.pending_failure = Some({
       code: 8UL,
@@ -321,7 +322,10 @@ pub fn Session::accept_subscription_update(
     actions.append(self.stop_subscription_object_sends(stream, 0UL))
   }
   if pending.fill is Some(fill) {
-    let track = self.track_requests.requests.get(publisher_request_id).unwrap().track
+    let track = match self.track_requests.requests.get(publisher_request_id) {
+      Some(request) => request.track
+      None => return Err(UnknownRequest)
+    }
     let filter = fill_location_filter(fill, subscription.parameters)
     match resolve_fill_range(filter, response_largest) {
       Some((start, end)) => {
@@ -379,7 +383,10 @@ pub fn Session::reject_subscription_update(
   subscription.pending_updates = []
   match self.subscription_stream_publisher(stream) {
     Some(owner) if !owner.local_publish() =>
-      self.track_requests.inbound_subscriptions.get(stream).unwrap().state = Terminal
+      match self.track_requests.inbound_subscriptions.get(stream) {
+        Some(inbound) => inbound.state = Terminal
+        None => ()
+      }
     _ =>
       if self.track_requests.requests.get(subscription.request_id)
         is Some(request) {
