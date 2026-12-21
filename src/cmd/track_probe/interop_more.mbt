@@ -40,7 +40,6 @@ fn interop_start_direct_publish(
   context : InteropContext,
   fixture : InteropFixture,
   track : @protocol.TrackName,
-  require_forward_update : Bool,
   forward_zero : Bool,
   tolerate_closed : Bool,
 ) -> (LifecyclePeer, InteropFixtureSender) raise {
@@ -53,8 +52,7 @@ fn interop_start_direct_publish(
   let request_id = request_id.to_uint64()
   let stream = lifecycle_request_stream(opened, request_id)
   let sender = InteropFixtureSender::new(
-    fixture, track, 1UL, request_id, stream, require_forward_update, forward_zero,
-    tolerate_closed,
+    fixture, track, 1UL, request_id, stream, forward_zero, tolerate_closed,
   )
   sender.observe_publisher_notices(peer, notices)
   (peer, sender)
@@ -99,12 +97,12 @@ fn interop_run_direct_fixture(
       observer_state.observe_notices(lifecycle_poll(subscriber_peer, 10))
     }
     let (publisher_peer, sender_state) = interop_start_direct_publish(
-      context, fixture, track, false, forward_zero, false,
+      context, fixture, track, forward_zero, false,
     )
     (subscriber_peer, observer_state, publisher_peer, sender_state)
   } else {
     let (publisher_peer, sender_state) = interop_start_direct_publish(
-      context, fixture, track, false, forward_zero, false,
+      context, fixture, track, forward_zero, false,
     )
     interop_wait_publish_accepted(publisher_peer, sender_state, 5000UL)
     let (subscriber_peer, _, observer_state) = interop_start_subscription(
@@ -276,7 +274,7 @@ fn interop_subscribe_cancel_live(context : InteropContext) -> Unit raise {
     name: b"test-track",
   }
   let (publisher, sender) = interop_start_direct_publish(
-    context, fixture, track, true, false, true,
+    context, fixture, track, false, true,
   )
   defer publisher.client.close()
   interop_wait_publish_accepted(publisher, sender, 5000UL)
@@ -367,7 +365,7 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
   let mut observer_removed = false
 
   let mut track_accepted = false
-  let mut track_forwarding = false
+  let mut track_forwarding = true
   let mut track_subscribe_started = false
   let mut forward_ready_at = 0UL
   let mut track_id = 0UL

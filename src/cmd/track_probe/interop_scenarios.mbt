@@ -68,13 +68,12 @@ fn interop_publish_namespace(
 fn interop_cancel_request(
   peer : LifecyclePeer,
   request_id : UInt64,
-) -> Unit raise {
-  ignore(
-    drive_session_result(
-      peer.operations.cancel_request(RequestId(request_id)),
-      peer.driver,
-    ),
+) -> Array[@session.SessionNotice] raise {
+  let (_, notices, _) = drive_session_result(
+    peer.operations.cancel_request(RequestId(request_id)),
+    peer.driver,
   )
+  notices
 }
 
 ///|
@@ -142,12 +141,14 @@ fn interop_publish_namespace_done(context : InteropContext) -> Unit raise {
   let request_id = request_id.to_uint64()
   let stream = lifecycle_request_stream(opened, request_id)
   interop_wait_namespace_accepted(publisher, request_id, notices, 2000UL)
-  interop_cancel_request(publisher, request_id)
+  let mut pending = interop_cancel_request(publisher, request_id)
   let mut withdrawn = false
   let mut ended = false
   let deadline = @env.now() + 2000UL
   while !withdrawn && !ended && @env.now() < deadline {
-    for notice in lifecycle_poll(publisher, 20) {
+    let batch = pending
+    pending = []
+    for notice in batch {
       match notice {
         Namespace(LocalNamespaceWithdrawnNotice(id, _)) if id.to_uint64() ==
           request_id => withdrawn = true
@@ -159,6 +160,9 @@ fn interop_publish_namespace_done(context : InteropContext) -> Unit raise {
     }
     if publisher.closed_streams.get(stream) is Some(_) {
       withdrawn = true
+    }
+    if !withdrawn && !ended {
+      pending = lifecycle_poll(publisher, 20)
     }
   }
   guard withdrawn || ended else {
@@ -351,7 +355,7 @@ fn interop_subscribe_namespace_lifecycle(
     fail("timed out waiting for the subscriber to discover the namespace")
   }
 
-  interop_cancel_request(publisher, publication)
+  ignore(interop_cancel_request(publisher, publication))
   let mut unavailable = false
   let deadline = @env.now() + 2000UL
   while !unavailable && @env.now() < deadline {
@@ -520,8 +524,8 @@ fn interop_publish_namespace_multi_publisher_retention(
     fail("the observer did not discover the synchronization namespace")
   }
 
-  interop_cancel_request(publisher_2, shared_publication_2)
-  interop_cancel_request(publisher_2, sync_publication_2)
+  ignore(interop_cancel_request(publisher_2, shared_publication_2))
+  ignore(interop_cancel_request(publisher_2, sync_publication_2))
   while !observer_state.sync_done && @env.now() < deadline {
     observer_state.observe(lifecycle_poll(observer, 20))
   }
@@ -563,7 +567,7 @@ fn interop_publish_namespace_multi_publisher_retention(
   observer_state.expect_shared_done = true
   subscriber_1_state.expect_shared_done = true
   subscriber_2_state.expect_shared_done = true
-  interop_cancel_request(publisher, shared_publication)
+  ignore(interop_cancel_request(publisher, shared_publication))
   while (
           !observer_state.shared_done ||
           !subscriber_1_state.shared_done ||
