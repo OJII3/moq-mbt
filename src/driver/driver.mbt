@@ -1390,8 +1390,6 @@ fn[T] SessionDriver::abort(self : SessionDriver[T]) -> Unit {
 }
 
 ///|
-/// Fail terminally because a driver-facing bounded queue overflowed. Preserves
-/// already-admitted notices and does not drain the session again.
 fn[T : SessionTransport] SessionDriver::fail_pending_overflow(
   self : SessionDriver[T],
 ) -> Unit {

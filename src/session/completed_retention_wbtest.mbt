@@ -80,7 +80,6 @@ test "completed request records evict past bound while active requests remain" {
   assert_eq(session.track_status.track_status_requests.length(), 3)
   assert_eq(session.completed_requests.length(), 2)
 
-  // Late events for evicted records are ignored safely instead of panicking.
   let evicted_stream = completed_streams[0]
   assert_eq(session.receive(StreamData(evicted_stream, b"late")), Ok([]))
   assert_eq(session.receive(InboundStreamFinished(evicted_stream)), Ok([]))
@@ -333,7 +332,6 @@ test "cancelled request before StreamOpened is retained until the delayed stream
   assert_true(session.track_requests.requests.get(subscribe_id) is None)
   assert_true(session.track_requests.requests.get(publish_id) is Some(_))
 
-  // Another completed request evicts the remaining cancelled publish record.
   let (status_id, _) = session.track_status(track).unwrap()
   ignore(
     session.receive(StreamOpened(Request(status_id), StreamId(24))).unwrap(),
@@ -406,7 +404,6 @@ test "fetch data streams accept only explicit evicted tombstones, not ID parity"
   let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
   let end = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
 
-  // Assign even request ID 0 to another request family.
   let (other_id, _) = session.track_status(track).unwrap()
   assert_eq(other_id, RequestId(0UL))
 
@@ -444,7 +441,6 @@ test "fetch data streams accept only explicit evicted tombstones, not ID parity"
   assert_true(session.fetch.fetches.get(first_id) is None)
   assert_eq(session.fetch.evicted_fetches.length(), 1)
 
-  // The retained tombstone handles late inbound and outbound data streams.
   assert_eq(session.start_inbound_fetch_data(StreamId(74), first_id), Ok([]))
   assert_true(session.inbound_stream_kinds.get(StreamId(74)) is Some(Discarded))
   assert_eq(
@@ -452,7 +448,6 @@ test "fetch data streams accept only explicit evicted tombstones, not ID parity"
     Ok([StopReceiving(StreamId(75), 1UL)]),
   )
 
-  // A further eviction drops the oldest tombstone past the bound.
   let (third_id, _) = session.fetch_track(track, start, end, []).unwrap()
   ignore(
     session.receive(StreamOpened(Request(third_id), StreamId(24))).unwrap(),

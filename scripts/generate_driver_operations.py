@@ -27,7 +27,6 @@ SESSION_MBTI = ROOT / "src/session/pkg.generated.mbti"
 SESSION_SRC_DIR = ROOT / "src/session"
 OUTPUT = ROOT / "src/driver/operations_generated.mbt"
 
-# Public Session methods that are not driver operations-handle methods.
 SESSION_EXCLUSIONS = {
     "new": "constructs a raw Session; SessionDriver::new owns construction",
     "receive": "driver feeds events through SessionDriver::receive",
@@ -52,7 +51,6 @@ SESSION_SPECIAL_CASES = {
     "subscribe_tracks_allows_track": "query",
 }
 
-# Public writer methods that should not be exposed through a driver wrapper.
 WRITER_EXCLUSIONS: dict[tuple[str, str], str] = {}
 
 WRITER_SPECIAL_CASES = {
@@ -86,7 +84,6 @@ class SourceParam:
 
 
 def split_top_level(text: str, separator: str = ",") -> list[str]:
-    """Split text on a separator outside nested brackets and string literals."""
     parts: list[str] = []
     start = 0
     depth = 0
@@ -117,7 +114,6 @@ def split_top_level(text: str, separator: str = ",") -> list[str]:
 
 
 def find_top_level(text: str, needle: str) -> int:
-    """Return the index of a character outside nested brackets and strings."""
     depth = 0
     quote: str | None = None
     escaped = False
@@ -294,7 +290,6 @@ def split_tuple_type(type_text: str) -> tuple[str, ...] | None:
 def classify_session_method(
     method: MbtiMethod, qualify
 ) -> tuple[str, str]:
-    """Return (template kind, output return type)."""
     name = method.name
     return_type = method.return_type
 
@@ -453,7 +448,6 @@ def build_params(
     source_params: tuple[SourceParam, ...],
     qualify,
 ) -> tuple[list[str], list[str]]:
-    """Return (declaration lines, call args) for non-self params."""
     if len(method.param_types) != len(source_params):
         raise ValueError(
             f"parameter count mismatch for {method.receiver}::{method.name}: "
@@ -564,7 +558,6 @@ def generate_session_method(
         else:
             lines.append("      match")
             lines.append("        (self.commit)(")
-            # Re-indent the call inside the commit argument.
             lines.extend("  " + line for line in format_call("session", name, args, 4))
             lines.append("        ) {")
         lines.append("        None => Ok(())")

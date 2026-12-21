@@ -82,8 +82,6 @@ pub fn SessionError::close_code(self : SessionError) -> UInt64? {
 }
 
 ///|
-/// Coarse category of a `SessionError` for application error handling.
-///
 /// `UnexpectedMessage` is classified as `State` because it reports a message
 /// or operation that is invalid for the current session or request state.
 #derive(Debug, Eq)
@@ -97,7 +95,7 @@ pub(all) enum SessionErrorCategory {
 }
 
 ///|
-/// Return the coarse category of a session error.
+#warnings("-missing_doc")
 pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
   match self {
     Handshake(_) => Handshake

@@ -1,5 +1,5 @@
 ///|
-/// Notices emitted on the control stream and during the SETUP handshake.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum ControlNotice {
   HandshakeCompleteNotice(@protocol.Setup)
@@ -8,7 +8,7 @@ pub(all) enum ControlNotice {
 }
 
 ///|
-/// Notices for PUBLISH and publication state.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum PublishNotice {
   LocalPublishAcceptedNotice(RequestId, @protocol.TrackName, TrackAlias)
@@ -30,7 +30,7 @@ pub(all) enum PublishNotice {
 }
 
 ///|
-/// Notices for SUBSCRIBE requests and updates.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum SubscribeNotice {
   LocalSubscribeEstablishedNotice(RequestId, TrackAlias)
@@ -66,7 +66,7 @@ pub(all) enum SubscribeNotice {
 }
 
 ///|
-/// Notices for SUBSCRIBE_TRACKS requests and updates.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum SubscribeTracksNotice {
   PeerSubscribeTracksRequestedNotice(
@@ -106,7 +106,7 @@ pub(all) enum SubscribeTracksNotice {
 }
 
 ///|
-/// Notices for FETCH requests, responses, data, and updates.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum FetchNotice {
   PeerFetchRequestedNotice(
@@ -154,8 +154,7 @@ pub(all) enum FetchNotice {
 }
 
 ///|
-/// Notices for namespace publication, namespace subscription, and their
-/// updates.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum NamespaceNotice {
   PeerNamespacePublicationRequestedNotice(
@@ -246,7 +245,7 @@ pub(all) enum NamespaceNotice {
 }
 
 ///|
-/// Notices for TRACK_STATUS requests and responses.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum TrackStatusNotice {
   PeerTrackStatusRequestedNotice(
@@ -261,7 +260,7 @@ pub(all) enum TrackStatusNotice {
 }
 
 ///|
-/// Notices for received objects and object group progress.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum ObjectNotice {
   ObjectReceivedNotice(
@@ -275,7 +274,7 @@ pub(all) enum ObjectNotice {
 }
 
 ///|
-/// Notices for object datagrams and datagram send outcomes.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum DatagramNotice {
   ObjectDatagramReceivedNotice(
@@ -288,7 +287,7 @@ pub(all) enum DatagramNotice {
 }
 
 ///|
-/// Notices for transport stream lifecycle and send completion.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum StreamNotice {
   StreamDroppedNotice(StreamId, StreamDropReason)
@@ -297,7 +296,7 @@ pub(all) enum StreamNotice {
 }
 
 ///|
-/// Notices for session-level lifecycle events.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum LifecycleNotice {
   RequestGoAwayReceivedNotice(RequestId, StreamId, Bytes, UInt64)
@@ -305,11 +304,8 @@ pub(all) enum LifecycleNotice {
 }
 
 ///|
-/// Typed domain view of `SessionNotice`.
-///
-/// Applications can call `SessionNotice::domain` to classify a notice, then
-/// match only the smaller sub-enum they care about. `SessionNotice` remains the
-/// flat wire-compatible enum for existing code.
+/// Typed domain view of `SessionNotice`; the flat `SessionNotice` remains for
+/// compatibility.
 #derive(Debug, Eq)
 pub(all) enum SessionNoticeDomain {
   Control(ControlNotice)
@@ -326,7 +322,7 @@ pub(all) enum SessionNoticeDomain {
 }
 
 ///|
-/// Classify a session notice into its domain.
+#warnings("-missing_doc")
 pub fn SessionNotice::domain(self : SessionNotice) -> SessionNoticeDomain {
   match self {
     HandshakeComplete(v0) => Control(HandshakeCompleteNotice(v0))

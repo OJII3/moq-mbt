@@ -188,8 +188,6 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
             b"",
           )
       } else {
-        // Only pending sends or datagrams remain to drain. Clear the expired
-        // deadline so next_deadline_ms does not keep returning a past time.
         self.control.control_goaway_deadline = None
       }
     _ => ()

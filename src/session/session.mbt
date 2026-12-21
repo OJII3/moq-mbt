@@ -880,8 +880,6 @@ pub fn Session::close(
 /// public request APIs, and close/session-end transitions); `SessionDriver`
 /// drains them automatically at its boundaries. Notices are not part of
 /// `SessionAction` batches and are never subject to driver admission or retry.
-/// Use `receive_with_notices` when one call's notices must be isolated from
-/// notices already queued by earlier operations.
 pub fn Session::take_notices(self : Session) -> Array[SessionNotice] {
   let notices = self.notices
   self.notices = []

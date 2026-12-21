@@ -1,5 +1,4 @@
 ///|
-/// Completed request records tracked by the session-wide retention FIFO.
 priv enum CompletedRequestKey {
   TrackRequestRecord(RequestId)
   InboundSubscriptionRecord(StreamId)
@@ -15,13 +14,11 @@ priv enum CompletedRequestKey {
 }
 
 ///|
-fn request_stream_lifetime_closed(
+fn opened_request_stream_fully_closed(
   stream : StreamId?,
   lifetime : @lifecycle.RequestLifetime,
 ) -> Bool {
   match stream {
-    // A request whose stream has not opened yet can still receive a delayed
-    // StreamOpened event. Keep its record until that stream opens and closes.
     None => false
     Some(_) => lifetime.local_send_closed && lifetime.peer_send_closed
   }
@@ -107,7 +104,7 @@ fn Session::client_request_evictable(
   if !request.state.is_terminal() ||
     request.has_active_work() ||
     request.pending_local_update is Some(_) ||
-    !request_stream_lifetime_closed(request.stream, request.lifetime) {
+    !opened_request_stream_fully_closed(request.stream, request.lifetime) {
     return false
   }
   if self.has_incoming_object_stream_for(request_id) {
@@ -190,14 +187,14 @@ fn Session::published_subscription_evictable(
 }
 
 ///|
+fn fill_fetch_is_streamless(fetch : ClientFetch) -> Bool {
+  fetch.fill && fetch.stream is None
+}
+
+///|
 fn Session::fetch_evictable(self : Session, fetch : ClientFetch) -> Bool {
-  let stream_closed = if fetch.fill && fetch.stream is None {
-    // Fill fetches are genuinely streamless: they have no request stream and
-    // no FETCH_OK exchange.
-    true
-  } else {
-    request_stream_lifetime_closed(fetch.stream, fetch.lifetime)
-  }
+  let stream_closed = fill_fetch_is_streamless(fetch) ||
+    opened_request_stream_fully_closed(fetch.stream, fetch.lifetime)
   if !fetch.state.is_terminal() ||
     fetch.pending_update_id is Some(_) ||
     fetch.data_stream is Some(_) ||
@@ -225,7 +222,7 @@ fn namespace_request_evictable(request : NamespaceRequest) -> Bool {
   request.state.is_terminal() &&
   request.pending_updates.is_empty() &&
   request.pending_local_update_id is None &&
-  request_stream_lifetime_closed(request.stream, request.lifetime)
+  opened_request_stream_fully_closed(request.stream, request.lifetime)
 }
 
 ///|
@@ -233,7 +230,7 @@ fn namespace_subscription_evictable(request : NamespaceSubscription) -> Bool {
   request.state.is_terminal() &&
   request.pending_update is None &&
   request.active_namespaces.is_empty() &&
-  request_stream_lifetime_closed(request.stream, request.lifetime)
+  opened_request_stream_fully_closed(request.stream, request.lifetime)
 }
 
 ///|
@@ -251,7 +248,7 @@ fn inbound_namespace_subscription_evictable(
 fn subscribe_tracks_request_evictable(request : SubscribeTracksRequest) -> Bool {
   request.state.is_terminal() &&
   request.pending_update is None &&
-  request_stream_lifetime_closed(request.stream, request.lifetime)
+  opened_request_stream_fully_closed(request.stream, request.lifetime)
 }
 
 ///|
@@ -265,7 +262,7 @@ fn inbound_subscribe_tracks_evictable(inbound : InboundSubscribeTracks) -> Bool 
 ///|
 fn track_status_request_evictable(request : TrackStatusRequest) -> Bool {
   request.state.is_terminal() &&
-  request_stream_lifetime_closed(request.stream, request.lifetime)
+  opened_request_stream_fully_closed(request.stream, request.lifetime)
 }
 
 ///|
@@ -551,9 +548,6 @@ fn Session::evict_completed_request(
 }
 
 ///|
-/// Queue newly completed request records and evict the oldest safe entries
-/// beyond `max_completed_requests`. A zero limit keeps completed records until
-/// the session closes.
 fn Session::evict_completed_requests(self : Session) -> Unit {
   let limit = self.config.max_completed_requests
   if limit == 0UL {

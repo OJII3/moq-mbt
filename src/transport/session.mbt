@@ -294,12 +294,9 @@ struct QuicSessionDriver {
 ///|
 /// Create a session driver for `session` over `client`.
 ///
-/// The driver uses the shared `SessionDriverConfig::default()` limits: 8
-/// in-flight opens, 128 in-flight sends, 32 in-flight datagrams, 1024 pending
-/// actions, 16 MiB pending bytes, 64 KiB send chunks, 1024 pending notices
-/// (16 MiB payload bytes), and 1024 pending opened streams. `clock` defaults
-/// to `@env.now()` and is shared with the session through the driver's single
-/// monotonic clock.
+/// The driver uses the shared `SessionDriverConfig::default()` limits. `clock`
+/// defaults to `@env.now()` and is shared with the session through the driver's
+/// single monotonic clock.
 pub fn QuicSessionDriver::new(
   client : Client,
   session : @session.Session,

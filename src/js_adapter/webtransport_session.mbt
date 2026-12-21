@@ -4,12 +4,6 @@ priv struct WebTransportTransport {
 }
 
 ///|
-/// Classify an asynchronous stream-open failure. The driver has already
-/// accepted `open_stream` when this outcome arrives, so there is no retry
-/// path: local quota or stream-state rejections from the browser API also
-/// become `OpenFailed` and terminate the session. Synchronous capacity checks
-/// cover the adapter's own pending and active stream limits; see the README
-/// for this WebTransport API limitation.
 fn open_failure_outcome(
   failure : WebTransportFailure,
 ) -> @session.TransportFailure {
@@ -67,8 +61,6 @@ impl @driver.SessionTransport for WebTransportTransport with fn send(
   fin,
   on_done,
 ) {
-  // The send budget is checked and acquired on the same JS turn, so a full
-  // local queue becomes Retry instead of a fatal completion failure.
   if !self.connection.has_stream_send_capacity(bytes.length()) {
     return Retry
   }
@@ -183,7 +175,6 @@ fn WebTransportSessionDriver::with_config(
 }
 
 ///|
-/// Create a session driver for an established WebTransport connection.
 pub fn WebTransportSessionDriver::new(
   connection : WebTransportConnection,
   session : @session.Session,

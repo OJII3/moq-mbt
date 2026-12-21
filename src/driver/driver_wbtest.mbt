@@ -1107,6 +1107,37 @@ test "driver notice count overflow fails terminally and preserves admitted notic
 }
 
 ///|
+test "pending overflow preserves admitted notices and leaves session notices undrained" {
+  let transport = FakeTransport::new()
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_notices: 1,
+  })
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
+    Ok([]),
+  )
+  assert_eq(driver.dispatch([]), Accepted)
+  assert_eq(
+    session.receive(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
+    Ok([]),
+  )
+  driver.append_notices([
+    DatagramLocalWriteFailed(DatagramToken(3UL), Unavailable),
+  ])
+  assert_true(driver.failed())
+  assert_eq(driver.failure(), Some(PendingOverflow))
+  assert_eq(transport.closes, [(1UL, b"driver pending queue overflow")])
+  assert_eq(session.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(2UL), Unavailable),
+  ])
+  assert_eq(driver.take_notices(), [
+    DatagramLocalWriteFailed(DatagramToken(1UL), Unavailable),
+  ])
+}
+
+///|
 test "driver notice byte overflow fails terminally and preserves admitted notices" {
   let transport = FakeTransport::new()
   let session = driver_ready_session()

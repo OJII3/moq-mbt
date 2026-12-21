@@ -368,9 +368,6 @@ fn Session::process_incoming_object_stream(
             }
           }
           if request.lifetime.cancelled {
-            // While the cancelled request record is retained, keep its alias
-            // so delayed Object streams can be attributed and discarded.
-            // Eviction removes the alias and late streams stop as unknown.
             self.object_streams.incoming_object_streams.remove(stream)
             self.object_streams.ignored_object_streams[stream] = {
               request_id,

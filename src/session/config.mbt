@@ -9,9 +9,7 @@
 /// route tombstones and the lightweight discarded markers kept for evicted
 /// routes in separate FIFOs of that size; zero means unlimited retention.
 /// `max_completed_requests` bounds completed request records across request
-/// families; zero means unlimited retention. Defaults match the historical
-/// hardcoded limits, with bounded defaults for closed request routes and
-/// completed request records.
+/// families; zero means unlimited retention.
 #derive(Debug, Eq)
 pub(all) struct SessionConfig {
   /// Maximum buffered bytes on the peer control stream, including the SETUP
