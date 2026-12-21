@@ -27,6 +27,8 @@ RUN nix --extra-experimental-features 'nix-command flakes' develop .#interop-cli
 
 FROM scratch
 COPY --from=build /rootfs /
+COPY docker/openssl.cnf /etc/ssl/openssl.cnf
 
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+ENV OPENSSL_CONF=/etc/ssl/openssl.cnf
 ENTRYPOINT ["/usr/local/bin/moq-test-client"]
