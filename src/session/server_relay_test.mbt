@@ -724,3 +724,85 @@ test "server accepts duplicate local publications with distinct aliases and expl
     Err(TrackNotPublished),
   )
 }
+
+///|
+test "duplicate direct subscriptions retain independent registrations" {
+  let server = server_session_ready()
+  let track = client_track(b"video")
+  let (pub_a, alias_a) = server.register_published_track(track).unwrap()
+  let (pub_b, alias_b) = server.register_published_track(track).unwrap()
+  assert_eq(alias_a, TrackAlias(1UL))
+  assert_eq(alias_b, TrackAlias(2UL))
+  ignore(server.take_notices())
+
+  for
+    (request_id, stream, publisher, expected_alias) in [
+      (2UL, 40L, pub_a, 1UL),
+      (4UL, 42L, pub_b, 2UL),
+    ] {
+    ignore(
+      server.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+    )
+    ignore(
+      server.receive(
+        StreamData(
+          StreamId(stream),
+          @protocol.encode_subscribe({ request_id, track, parameters: [], }).unwrap(),
+        ),
+      ),
+    )
+    ignore(server.take_notices())
+    assert_eq(
+      server.accept_subscription(
+        @session.InboundRequest::new(request_id, stream),
+        publisher=Some(publisher),
+      ),
+      Ok([
+        SendChunk(
+          StreamId(stream),
+          @protocol.encode_subscribe_ok({
+            track_alias: expected_alias,
+            parameters: [],
+            properties: b"",
+          }).unwrap(),
+        ),
+      ]),
+    )
+    ignore(server.take_notices())
+  }
+
+  assert_eq(
+    server.receive(StreamReset(StreamId(40), 1UL)),
+    Ok([AbortSend(StreamId(40), 1UL)]),
+  )
+  assert_eq(server.take_notices(), [
+    Subscribe(
+      PeerSubscriptionEndedNotice(@session.InboundRequest::new(2UL, 40), track),
+    ),
+  ])
+  assert_eq(server.remove_published_track(pub_a), Ok(()))
+  assert_eq(server.track_alias_for_request(pub_a), None)
+  assert_eq(server.track_alias_for_request(pub_b), Some(alias_b))
+
+  let header = @protocol.SubgroupHeader::{
+    track_alias: 2UL,
+    group_id: 0UL,
+    subgroup_id_mode: Zero,
+    publisher_priority: None,
+    end_of_group: true,
+    first_object: true,
+    has_properties: false,
+  }
+  assert_true(server.open_object_stream(StreamId(42), header) is Ok(_))
+
+  assert_eq(
+    server.receive(StreamReset(StreamId(42), 1UL)),
+    Ok([AbortSend(StreamId(42), 1UL)]),
+  )
+  assert_eq(server.take_notices(), [
+    Subscribe(
+      PeerSubscriptionEndedNotice(@session.InboundRequest::new(4UL, 42), track),
+    ),
+  ])
+  assert_eq(server.remove_published_track(pub_b), Ok(()))
+}

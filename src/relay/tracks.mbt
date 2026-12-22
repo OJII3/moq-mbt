@@ -274,35 +274,27 @@ fn RelayServer::accept_subscription_for(
     self.reject_subscription(conn, token, 0x10UL)
     return
   }
-  let mut created_registration = false
-  let reg = match conn.registrations.get(key) {
-    Some(value) => value
-    None =>
-      match
-        conn.operations.register_published_track(
-          track,
-          properties=hub.properties,
-        ) {
-        Ok(pair) => {
-          let created = LocalTrackRegistration::{
-            request_id: pair.0,
-            track_alias: pair.1,
-            refcount: 0,
-          }
-          conn.registrations[key] = created
-          created_registration = true
-          created
-        }
-        Err(Driver(_)) => {
-          self.queue_cleanup(conn.id)
-          return
-        }
-        Err(Session(_)) => {
-          self.reject_subscription(conn, token, 0x1UL)
-          return
-        }
+  let reg = match
+    conn.operations.register_published_track(track, properties=hub.properties) {
+    Ok(pair) => {
+      let created = LocalTrackRegistration::{
+        request_id: pair.0,
+        track_alias: pair.1,
       }
+      created
+    }
+    Err(Driver(_)) => {
+      self.queue_cleanup(conn.id)
+      return
+    }
+    Err(Session(_)) => {
+      self.reject_subscription(conn, token, 0x1UL)
+      return
+    }
   }
+  let link_id = self.next_link_id
+  self.next_link_id = link_id + 1L
+  conn.registrations[link_id] = reg
   match hub.cache.tail {
     Some((group_id, object_id)) =>
       match
@@ -318,9 +310,7 @@ fn RelayServer::accept_subscription_for(
         }
         Err(Session(_)) => {
           self.reject_subscription(conn, token, 0x1UL)
-          if created_registration {
-            self.try_remove_registration(conn, key)
-          }
+          self.try_remove_registration(conn, link_id)
           return
         }
       }
@@ -335,14 +325,10 @@ fn RelayServer::accept_subscription_for(
     }
     Err(Session(_)) => {
       self.reject_subscription(conn, token, 0x1UL)
-      if created_registration {
-        self.try_remove_registration(conn, key)
-      }
+      self.try_remove_registration(conn, link_id)
       return
     }
   }
-  let link_id = self.next_link_id
-  self.next_link_id = link_id + 1L
   let link = SubscriberLink::{
     id: link_id,
     connection_id: conn.id,
@@ -361,7 +347,6 @@ fn RelayServer::accept_subscription_for(
   hub.links.push(link)
   conn.links_by_stream[link.subscription_stream] = link
   conn.links_by_id[link.id] = link
-  reg.refcount = reg.refcount + 1
   match conn.operations.fill_fetch_bounds(token.request_id()) {
     Some((start, end)) => {
       link.fill_pending = link.fill_pending + 1
@@ -413,7 +398,20 @@ fn RelayServer::handle_subscription_update(
       self.queue_cleanup(conn.id)
       return
     }
-    Err(Session(_)) => return
+    Err(Session(_)) => {
+      let error = @protocol.RequestErrorMessage::{
+        code: 0x0UL,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      }
+      match conn.operations.reject_subscription_update(update, error) {
+        Ok(_) => self.retire_subscription_link(conn, link)
+        Err(Driver(_)) => self.queue_cleanup(conn.id)
+        Err(Session(_)) => self.retire_subscription_link(conn, link)
+      }
+      return
+    }
   }
   let update_id = update.update_id()
   match conn.operations.fill_fetch_bounds(update_id) {
@@ -460,19 +458,44 @@ fn RelayServer::remove_pending_subscription(
 }
 
 ///|
+fn hub_track_is_removable(track : HubTrack) -> Bool {
+  track.publishers.is_empty() &&
+  track.links.is_empty() &&
+  track.cache.objects.is_empty() &&
+  track.cache.tail is None
+}
+
+///|
 fn RelayServer::maybe_remove_empty_track(
   self : RelayServer,
   key : String,
 ) -> Unit {
   match self.tracks.get(key) {
-    Some(track) =>
-      if track.publishers.is_empty() &&
-        track.links.is_empty() &&
-        track.cache.objects.is_empty() {
-        self.tracks.remove(key)
-      }
+    Some(track) => if hub_track_is_removable(track) { self.tracks.remove(key) }
     None => ()
   }
+}
+
+///|
+fn RelayServer::retire_subscription_link(
+  self : RelayServer,
+  conn : RelayConnection,
+  link : SubscriberLink,
+) -> Unit {
+  link.active = false
+  link.done_sent = true
+  link.pending_done = None
+  link.retry_on_timer = false
+  self.drop_link_targets(conn, link)
+  self.remove_link_from_track_and_conn(conn, link)
+  remove_fill_mappings_for_link(conn, link.id)
+  link.fill_pending = 0
+  match link.kind {
+    RegisteredSubscription => self.release_local_track(conn, link.id)
+    OutgoingPublishSubscription(request_id) =>
+      conn.outgoing_publishes.remove(request_id)
+  }
+  self.maybe_remove_empty_track(link.track_key)
 }
 
 ///|
@@ -486,36 +509,7 @@ fn RelayServer::handle_subscription_ended(
     Some(value) => value
     None => return
   }
-  if !link.active {
-    remove_link_maps(conn, link)
-    return
-  }
-  link.active = false
-  link.done_sent = true
-  link.pending_done = None
-  link.retry_on_timer = false
-  self.drop_link_targets(conn, link)
-  match self.tracks.get(link.track_key) {
-    Some(track) => {
-      let kept : Array[SubscriberLink] = []
-      for entry in track.links {
-        if entry.id != link.id {
-          kept.push(entry)
-        }
-      }
-      track.links = kept
-    }
-    None => ()
-  }
-  remove_link_maps(conn, link)
-  remove_fill_mappings_for_link(conn, link.id)
-  link.fill_pending = 0
-  match link.kind {
-    RegisteredSubscription => self.release_local_track(conn, link.track_key)
-    OutgoingPublishSubscription(request_id) =>
-      conn.outgoing_publishes.remove(request_id)
-  }
-  self.maybe_remove_empty_track(link.track_key)
+  self.retire_subscription_link(conn, link)
 }
 
 ///|
@@ -621,35 +615,27 @@ fn RelayServer::finish_fill_for_link(
 fn RelayServer::release_local_track(
   self : RelayServer,
   conn : RelayConnection,
-  key : String,
+  link_id : Int64,
 ) -> Unit {
-  match conn.registrations.get(key) {
-    Some(reg) => {
-      if reg.refcount > 0 {
-        reg.refcount = reg.refcount - 1
-      }
-      if reg.refcount <= 0 {
-        self.try_remove_registration(conn, key)
-      }
-    }
-    None => ()
-  }
+  self.try_remove_registration(conn, link_id)
 }
 
 ///|
 fn RelayServer::try_remove_registration(
   self : RelayServer,
   conn : RelayConnection,
-  key : String,
+  link_id : Int64,
 ) -> Unit {
-  match conn.registrations.get(key) {
+  match conn.registrations.get(link_id) {
     Some(reg) => {
-      if reg.refcount > 0 || conn.closing || conn.driver.failed() {
+      if conn.closing ||
+        conn.driver.failed() ||
+        conn.links_by_id.get(link_id) is Some(_) {
         return
       }
       match conn.operations.remove_published_track(reg.request_id) {
-        Ok(_) => conn.registrations.remove(key)
-        Err(Session(UnknownRequest)) => conn.registrations.remove(key)
+        Ok(_) => conn.registrations.remove(link_id)
+        Err(Session(UnknownRequest)) => conn.registrations.remove(link_id)
         Err(Session(_)) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
       }
@@ -665,15 +651,15 @@ fn RelayServer::try_release_registrations(self : RelayServer) -> Unit {
     if conn.closing || conn.driver.failed() {
       continue
     }
-    let keys : Array[String] = []
-    for (key, _) in conn.registrations {
-      keys.push(key)
+    let link_ids : Array[Int64] = []
+    for (link_id, _) in conn.registrations {
+      link_ids.push(link_id)
     }
-    for key in keys {
+    for link_id in link_ids {
       if conn.closing || conn.driver.failed() {
         break
       }
-      self.try_remove_registration(conn, key)
+      self.try_remove_registration(conn, link_id)
     }
   }
 }
@@ -770,21 +756,7 @@ fn RelayServer::try_complete_link(
       done.code,
       done.reason,
     ) {
-    Ok(_) => {
-      link.done_sent = true
-      link.active = false
-      link.pending_done = None
-      link.retry_on_timer = false
-      self.remove_link_from_track_and_conn(conn, link)
-      remove_fill_mappings_for_link(conn, link.id)
-      link.fill_pending = 0
-      match link.kind {
-        RegisteredSubscription => self.release_local_track(conn, link.track_key)
-        OutgoingPublishSubscription(request_id) =>
-          conn.outgoing_publishes.remove(request_id)
-      }
-      self.maybe_remove_empty_track(link.track_key)
-    }
+    Ok(_) => self.retire_subscription_link(conn, link)
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) =>
       match error {
@@ -793,23 +765,7 @@ fn RelayServer::try_complete_link(
         SubscriptionNotAccepted
         | UnknownStream
         | UnknownRequest
-        | UnexpectedMessage => {
-          link.done_sent = true
-          link.active = false
-          link.pending_done = None
-          link.retry_on_timer = false
-          self.remove_link_from_track_and_conn(conn, link)
-          self.drop_link_targets(conn, link)
-          remove_fill_mappings_for_link(conn, link.id)
-          link.fill_pending = 0
-          match link.kind {
-            RegisteredSubscription =>
-              self.release_local_track(conn, link.track_key)
-            OutgoingPublishSubscription(request_id) =>
-              conn.outgoing_publishes.remove(request_id)
-          }
-          self.maybe_remove_empty_track(link.track_key)
-        }
+        | UnexpectedMessage => self.retire_subscription_link(conn, link)
         _ => link.retry_on_timer = false
       }
   }

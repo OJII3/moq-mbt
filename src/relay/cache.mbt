@@ -77,6 +77,14 @@ fn TrackCache::remove_oldest(self : TrackCache) -> Unit {
 }
 
 ///|
+fn TrackCache::remove_order_key(self : TrackCache, key : String) -> Unit {
+  match self.order.search(key) {
+    Some(index) => ignore(self.order.remove(index))
+    None => ()
+  }
+}
+
+///|
 fn TrackCache::evict_over_limit(self : TrackCache) -> Unit {
   while (
           self.bytes > self.max_bytes ||
@@ -102,9 +110,11 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
         } else {
           self.bytes = self.bytes - old_size
         }
+        self.remove_order_key(key)
       }
-      None => self.order.push(key)
+      None => ()
     }
+    self.order.push(key)
     self.objects[key] = object
     self.bytes = self.bytes + size
     self.evict_over_limit()
@@ -118,10 +128,7 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
           self.bytes = self.bytes - old_size
         }
         self.objects.remove(key)
-        match self.order.search(key) {
-          Some(index) => ignore(self.order.remove(index))
-          None => ()
-        }
+        self.remove_order_key(key)
       }
       None => ()
     }

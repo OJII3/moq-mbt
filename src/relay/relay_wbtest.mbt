@@ -321,3 +321,45 @@ test "relay config defaults and bounded cache limits" {
   assert_true(oversized.objects.get(cache_object_key(0UL, 1UL)) is None)
   assert_eq(oversized.tail, Some((0UL, 1UL)))
 }
+
+///|
+test "track cache treats an overwrite as the newest fifo entry" {
+  let cache = TrackCache::with_limits(200UL, 100UL)
+  cache.put(cached_test_object(0UL, 0UL, b"1234"))
+  cache.put(cached_test_object(0UL, 1UL, b"1234"))
+  assert_eq(cache.bytes, 136UL)
+  cache.put(cached_test_object(0UL, 0UL, Bytes::make(100, b'x')))
+  assert_eq(cache.objects.length(), 1)
+  assert_true(cache.objects.get(cache_object_key(0UL, 0UL)) is Some(_))
+  assert_true(cache.objects.get(cache_object_key(0UL, 1UL)) is None)
+  assert_eq(cache.bytes, 164UL)
+  assert_true(cache.bytes <= cache.max_bytes)
+}
+
+///|
+test "hub track with a retained tail is not removable when empty" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let empty = HubTrack::{
+    track,
+    properties: b"",
+    publishers: [],
+    links: [],
+    cache: TrackCache::new(),
+  }
+  assert_true(hub_track_is_removable(empty))
+
+  let with_tail = HubTrack::{
+    track,
+    properties: b"",
+    publishers: [],
+    links: [],
+    cache: TrackCache::with_limits(0UL, 10UL),
+  }
+  with_tail.cache.put(cached_test_object(0UL, 0UL, b"latest"))
+  assert_true(with_tail.cache.objects.is_empty())
+  assert_eq(with_tail.cache.tail, Some((0UL, 0UL)))
+  assert_false(hub_track_is_removable(with_tail))
+}

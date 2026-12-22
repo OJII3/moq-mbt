@@ -761,11 +761,12 @@ pub fn Session::send_object_datagram(
 }
 
 ///|
-/// Send one Object Datagram to every active forwarding subscription of a
-/// published track. The Track Alias is rewritten for each subscription; a
-/// subscription that does not forward or whose filter excludes the Object is
-/// skipped. Returns the tokens for the Datagrams that were queued; the token
-/// list is empty when every subscription is skipped.
+/// Send one Object Datagram to every active forwarding subscription of every
+/// active local Publishing request for a track. Each Datagram carries the Track
+/// Alias of its matching Publishing request; subscriptions that do not forward
+/// or whose filter excludes the Object are skipped. Returns the tokens for the
+/// Datagrams that were queued; the token list is empty when every subscription
+/// is skipped.
 pub fn Session::send_object_datagram_for_track(
   self : Session,
   track : @protocol.TrackName,
@@ -775,25 +776,26 @@ pub fn Session::send_object_datagram_for_track(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let mut publisher_request_id : RequestId? = None
+  let publishers : Map[RequestId, TrackAlias] = Map([])
+  let mut base_alias : TrackAlias? = None
   for (request_id, request) in self.track_requests.requests {
-    if request.kind == Publishing &&
+    if request.locally_initiated &&
+      request.kind == Publishing &&
       request.is_accepted() &&
       !request.is_terminal() &&
       request.track == track {
-      publisher_request_id = Some(request_id)
+      match request.track_alias {
+        Some(track_alias_value) => {
+          publishers[request_id] = track_alias_value
+          if base_alias is None {
+            base_alias = Some(track_alias_value)
+          }
+        }
+        None => ()
+      }
     }
   }
-  guard publisher_request_id is Some(publisher_request_id) else {
-    return Err(UnknownRequest)
-  }
-  let publisher = match self.track_requests.requests.get(publisher_request_id) {
-    Some(value) => value
-    None => return Err(UnknownRequest)
-  }
-  guard publisher.track_alias is Some(base_alias) else {
-    return Err(UnknownRequest)
-  }
+  guard base_alias is Some(base_alias) else { return Err(UnknownRequest) }
   if !self.datagram_send_enabled {
     return Err(DatagramSendUnavailable)
   }
@@ -826,9 +828,15 @@ pub fn Session::send_object_datagram_for_track(
         }
       _ => continue
     }
-    if inbound.publisher_request_id != Some(publisher_request_id) ||
-      !inbound.state.is_accepted() ||
-      !subscription.forward {
+    let publisher_request_id = match inbound.publisher_request_id {
+      Some(value) => value
+      None => continue
+    }
+    let track_alias = match publishers.get(publisher_request_id) {
+      Some(value) => value
+      None => continue
+    }
+    if !inbound.state.is_accepted() || !subscription.forward {
       continue
     }
     if !subscription_allows_object(
@@ -849,11 +857,6 @@ pub fn Session::send_object_datagram_for_track(
       ) {
       Ok(_) => ()
       Err(error) => return Err(error)
-    }
-    let track_alias = match
-      self.track_requests.requests.get(publisher_request_id) {
-      Some(request) => request.track_alias.unwrap_or(base_alias)
-      None => base_alias
     }
     let bytes = if track_alias == base_alias {
       probe
@@ -884,11 +887,13 @@ pub fn Session::send_object_datagram_for_track(
     )
     queued_notices.push(Datagram(DatagramQueuedNotice(token)))
   }
-  self.note_published_location(
-    publisher_request_id,
-    datagram.group_id,
-    datagram.object_id,
-  )
+  for (publisher_request_id, _) in publishers {
+    self.note_published_location(
+      publisher_request_id,
+      datagram.group_id,
+      datagram.object_id,
+    )
+  }
   for notice in queued_notices {
     self.emit_notice(notice)
   }

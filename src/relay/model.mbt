@@ -46,7 +46,7 @@ priv struct RelayConnection {
   operations : @driver.SessionOperations
   mut closing : Bool
   mut started : Bool
-  registrations : Map[String, LocalTrackRegistration]
+  registrations : Map[Int64, LocalTrackRegistration]
   publishers : Map[@session.RequestId, PublisherRef]
   namespace_publishers : Map[@session.RequestId, String]
   subscribe_tracks : Map[@session.RequestId, SubscribeTracksRegistration]
@@ -160,7 +160,6 @@ priv struct PublisherRef {
 priv struct LocalTrackRegistration {
   request_id : @session.RequestId
   track_alias : @session.TrackAlias
-  mut refcount : Int32
 }
 
 ///|
