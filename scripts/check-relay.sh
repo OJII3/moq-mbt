@@ -132,11 +132,15 @@ run_publish_subscribe() {
   local groups=$2
   local objects=$3
   shift 3
+  local fifo="$task_tmp/$name.stdin"
+  mkfifo "$fifo"
+  exec 3<>"$fifo"
   local pub_log="$task_tmp/$name-publisher.log"
   local sub_log="$task_tmp/$name-subscriber.log"
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$track_probe" publish 127.0.0.1 "$port" /interop interop \
-    "$name" "$groups" "$objects" "$@" >"$pub_log" 2>&1 &
+    "$name" "$groups" "$objects" "$@" --wait-for-start \
+    <&3 >"$pub_log" 2>&1 &
   local pub_pid=$!
   background_pids+=("$pub_pid")
   wait_for_log 'PUBLISH request accepted' "$pub_log" "$pub_pid" \
@@ -146,6 +150,10 @@ run_publish_subscribe() {
     "$name" "$groups" "$objects" "$@" >"$sub_log" 2>&1 &
   local sub_pid=$!
   background_pids+=("$sub_pid")
+  wait_for_log 'SUBSCRIBE_OK received' "$sub_log" "$sub_pid" \
+    "$name subscriber did not subscribe"
+  printf '\n' >&3
+  exec 3>&-
   if ! wait "$sub_pid"; then
     fail "$name subscriber" "$pub_log" "$sub_log"
   fi
