@@ -1006,6 +1006,43 @@ fn Session::note_published_location(
 }
 
 ///|
+/// Seed or advance the largest published location of a locally initiated,
+/// accepted, nonterminal publishing request. The location advances
+/// monotonically and pending joining subscriptions are resolved from the new
+/// tail. A location at or before the existing tail leaves all state unchanged.
+pub fn Session::set_largest_published_location(
+  self : Session,
+  request_id : RequestId,
+  group_id : UInt64,
+  object_id : UInt64,
+) -> Result[Unit, SessionError] {
+  match self.ensure_open() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
+  if request.kind != Publishing ||
+    !request.locally_initiated ||
+    !request.is_accepted() ||
+    request.is_terminal() {
+    return Err(UnexpectedMessage)
+  }
+  let advances = match
+    self.track_requests.largest_published_locations.get(request_id) {
+    None => true
+    Some((group, object)) =>
+      group_id > group || (group_id == group && object_id > object)
+  }
+  if advances {
+    self.note_published_location(request_id, group_id, object_id)
+  }
+  Ok(())
+}
+
+///|
 /// Finish an outgoing Subgroup stream after all of its Objects have been sent.
 /// The Subgroup timer starts at the latest Clock event; raw Sans-I/O sessions
 /// need a fresh Clock immediately beforehand.

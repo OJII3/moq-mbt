@@ -439,3 +439,151 @@ test "remove_published_track rejects pending and active inbound subscriptions" {
   ignore(server.take_notices())
   assert_eq(server.remove_published_track(request_id), Ok(()))
 }
+
+///|
+test "set_largest_published_location seeds cache tail for peer subscriptions" {
+  let server = server_session_ready()
+  let track = client_track(b"video")
+  let (publisher_id, track_alias) = server
+    .register_published_track(track)
+    .unwrap()
+  assert_eq(
+    server.set_largest_published_location(publisher_id, 5UL, 9UL),
+    Ok(()),
+  )
+  assert_eq(
+    server.set_largest_published_location(publisher_id, 5UL, 8UL),
+    Ok(()),
+  )
+  assert_eq(
+    server.set_largest_published_location(publisher_id, 4UL, 100UL),
+    Ok(()),
+  )
+  assert_eq(
+    server.set_largest_published_location(publisher_id, 5UL, 9UL),
+    Ok(()),
+  )
+  assert_eq(
+    server.set_largest_published_location(RequestId(99UL), 0UL, 0UL),
+    Err(UnknownRequest),
+  )
+
+  let fill = @protocol.MessageParameter::{
+    kind: 0x23UL,
+    value: FillParameters([
+      { kind: 0x21UL, value: LocationFilter(AbsoluteStart(5UL, 0UL)), },
+    ]),
+  }
+  let peer_request = @session.InboundRequest::new(2UL, 40)
+  assert_eq(
+    server.receive(InboundStreamStarted(StreamId(40), Bidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    server.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subscribe({
+          request_id: 2UL,
+          track,
+          parameters: [fill],
+        }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(server.take_notices(), [
+    Subscribe(PeerSubscriptionRequestedNotice(peer_request, track, [fill])),
+  ])
+  let ok = @protocol.encode_subscribe_ok({
+    track_alias: track_alias.to_uint64(),
+    parameters: [{ kind: 0x09UL, value: Location(5UL, 9UL), }],
+    properties: b"",
+  }).unwrap()
+  assert_eq(
+    server.accept_subscription(peer_request),
+    Ok([SendChunk(StreamId(40), ok), OpenStream(Unidirectional, FetchData(2UL))]),
+  )
+  assert_eq(
+    server.fill_fetch_bounds(RequestId(2UL)),
+    Some(({ group: 5UL, object: 0UL, }, { group: 5UL, object: 10UL, })),
+  )
+}
+
+///|
+test "set_largest_published_location validates local accepted publishing request" {
+  let server = server_session_ready()
+  let track = client_track(b"video")
+  assert_eq(
+    server.set_largest_published_location(RequestId(1UL), 0UL, 0UL),
+    Err(UnknownRequest),
+  )
+  let (subscribe_id, _) = server.subscribe_track(track).unwrap()
+  assert_eq(
+    server.set_largest_published_location(subscribe_id, 0UL, 0UL),
+    Err(UnexpectedMessage),
+  )
+  let other = client_track(b"audio")
+  let (publish_id, _) = server.publish_track(other, TrackAlias(1UL)).unwrap()
+  assert_eq(
+    server.set_largest_published_location(publish_id, 1UL, 2UL),
+    Err(UnexpectedMessage),
+  )
+  let publish_bytes = @protocol.encode_publish({
+    request_id: publish_id.to_uint64(),
+    track: other,
+    track_alias: 1UL,
+    parameters: [],
+    properties: b"",
+  }).unwrap()
+  assert_eq(
+    server.receive(StreamOpened(Request(publish_id), StreamId(20))),
+    Ok([SendChunk(StreamId(20), publish_bytes)]),
+  )
+  assert_eq(
+    server.receive(
+      StreamData(
+        StreamId(20),
+        @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(server.take_notices())
+  assert_eq(server.set_largest_published_location(publish_id, 1UL, 2UL), Ok(()))
+  assert_eq(server.set_largest_published_location(publish_id, 1UL, 1UL), Ok(()))
+  ignore(server.close(0UL, b""))
+  assert_eq(
+    server.set_largest_published_location(publish_id, 2UL, 0UL),
+    Err(SessionClosed),
+  )
+}
+
+///|
+test "allocate_track_alias returns distinct aliases usable by publish_track" {
+  let not_ready = @session.Session::new(Server, Draft22, { options: [], }).unwrap()
+  assert_eq(not_ready.allocate_track_alias(), Err(HandshakeNotComplete))
+
+  let server = server_session_ready()
+  let first = server.allocate_track_alias().unwrap()
+  let second = server.allocate_track_alias().unwrap()
+  assert_eq(first, TrackAlias(1UL))
+  assert_eq(second, TrackAlias(2UL))
+  assert_true(first != second)
+
+  let track_a = client_track(b"video")
+  let track_b = client_track(b"audio")
+  let (first_id, first_actions) = server.publish_track(track_a, first).unwrap()
+  assert_eq(first_id, RequestId(1UL))
+  assert_eq(first_actions, [OpenStream(Bidirectional, Request(1))])
+  let (second_id, second_actions) = server
+    .publish_track(track_b, second)
+    .unwrap()
+  assert_eq(second_id, RequestId(3UL))
+  assert_eq(second_actions, [OpenStream(Bidirectional, Request(3))])
+
+  let third = server.allocate_track_alias().unwrap()
+  assert_eq(third, TrackAlias(3UL))
+  ignore(server.close(0UL, b""))
+  assert_eq(server.allocate_track_alias(), Err(SessionClosed))
+}

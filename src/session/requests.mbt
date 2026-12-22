@@ -773,6 +773,28 @@ fn Session::take_ready_publish_done(
 }
 
 ///|
+/// Allocate the next unused Track Alias for a future local PUBLISH without
+/// creating a request record. The returned alias can be passed to
+/// `publish_track` later.
+pub fn Session::allocate_track_alias(
+  self : Session,
+) -> Result[TrackAlias, SessionError] {
+  match self.ensure_new_request_allowed() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  if !self.ready {
+    return Err(HandshakeNotComplete)
+  }
+  let allocation = @lifecycle.allocate_track_alias(
+    self.track_requests.next_track_alias,
+    self.track_aliases_in_use(),
+  )
+  self.track_requests.next_track_alias = allocation.next
+  Ok(TrackAlias(allocation.track_alias))
+}
+
+///|
 /// Start a local PUBLISH request. IDs are shared across request families and
 /// increase by two, preserving the session role's parity (even for clients,
 /// odd for servers).

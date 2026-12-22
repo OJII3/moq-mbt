@@ -248,6 +248,7 @@ pub fn Session::accept_subscribe_tracks_update(Self, InboundRequestUpdate, @prot
 pub fn Session::accept_subscription(Self, InboundRequest) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_subscription_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_track_status(Self, InboundRequest, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::allocate_track_alias(Self) -> Result[TrackAlias, SessionError]
 pub fn Session::cancel_fetch(Self, RequestId) -> Result[Array[SessionAction], SessionError]
 pub fn Session::cancel_request(Self, RequestId) -> Result[Array[SessionAction], SessionError]
 pub fn Session::close(Self, UInt64, Bytes) -> Array[SessionAction]
@@ -290,6 +291,7 @@ pub fn Session::send_goaway(Self, UInt64) -> Result[Array[SessionAction], Sessio
 pub fn Session::send_object(Self, StreamId, @protocol.SubgroupFrame) -> Result[Array[SessionAction], SessionError]
 pub fn Session::send_object_datagram(Self, StreamId, @protocol.ObjectDatagram) -> Result[(DatagramToken, Array[SessionAction]), SessionError]
 pub fn Session::send_object_datagram_for_track(Self, @protocol.TrackName, @protocol.ObjectDatagram) -> Result[(Array[DatagramToken], Array[SessionAction]), SessionError]
+pub fn Session::set_largest_published_location(Self, RequestId, UInt64, UInt64) -> Result[Unit, SessionError]
 pub fn Session::set_stream_delivery_capability(Self, committed~ : Bool, abort_after_fin~ : Bool) -> Unit
 pub fn Session::start(Self) -> Result[Array[SessionAction], SessionError]
 pub fn Session::state(Self) -> SessionState

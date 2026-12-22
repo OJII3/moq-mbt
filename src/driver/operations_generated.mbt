@@ -148,6 +148,15 @@ pub fn SessionOperations::accept_track_status(
 }
 
 ///|
+/// Run the session operation through the driver without routing emitted actions.
+pub fn SessionOperations::allocate_track_alias(
+  self : SessionOperations,
+) -> Result[@session.TrackAlias, SessionOperationError] {
+  let session = self.session
+  self.run_query(fn() { session.allocate_track_alias() })
+}
+
+///|
 /// Run `Session::cancel_fetch` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::cancel_fetch(
   self : SessionOperations,
@@ -596,6 +605,20 @@ pub fn SessionOperations::send_object_datagram_for_track(
   let session = self.session
   self.run_with_actions(fn() {
     session.send_object_datagram_for_track(track, datagram)
+  })
+}
+
+///|
+/// Run the session operation through the driver without routing emitted actions.
+pub fn SessionOperations::set_largest_published_location(
+  self : SessionOperations,
+  request_id : @session.RequestId,
+  group_id : UInt64,
+  object_id : UInt64,
+) -> Result[Unit, SessionOperationError] {
+  let session = self.session
+  self.run_query(fn() {
+    session.set_largest_published_location(request_id, group_id, object_id)
   })
 }
 
