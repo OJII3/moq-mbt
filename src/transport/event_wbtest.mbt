@@ -49,7 +49,7 @@ test "stream send completion releases only its matching queued buffer" {
   let send_sizes : Map[Int64, @deque.Deque[Int32]] = Map([])
   send_sizes[7L] = @deque.from_array([4, 5])
   send_sizes[11L] = @deque.from_array([6])
-  let client = Client::{
+  let connection = Connection::{
     raw: None,
     streams: {},
     send_sizes,
@@ -60,30 +60,30 @@ test "stream send completion releases only its matching queued buffer" {
     pending_datagram_bytes: 0,
     pending_datagrams: 0,
   }
-  client.record_send_complete(11L)
-  assert_eq(client.pending_send_bytes, 9)
-  assert_eq(client.pending_sends, 2)
-  assert_true(client.send_sizes.get(11L) is None)
-  assert_eq(client.send_sizes.get(7L).unwrap().to_array(), [4, 5])
+  connection.record_send_complete(11L)
+  assert_eq(connection.pending_send_bytes, 9)
+  assert_eq(connection.pending_sends, 2)
+  assert_true(connection.send_sizes.get(11L) is None)
+  assert_eq(connection.send_sizes.get(7L).unwrap().to_array(), [4, 5])
 
-  client.record_send_complete(7L)
-  assert_eq(client.pending_send_bytes, 5)
-  assert_eq(client.pending_sends, 1)
-  assert_eq(client.send_sizes.get(7L).unwrap().to_array(), [5])
+  connection.record_send_complete(7L)
+  assert_eq(connection.pending_send_bytes, 5)
+  assert_eq(connection.pending_sends, 1)
+  assert_eq(connection.send_sizes.get(7L).unwrap().to_array(), [5])
 
-  client.record_send_complete(7L)
-  assert_eq(client.pending_send_bytes, 0)
-  assert_eq(client.pending_sends, 0)
-  assert_true(client.send_sizes.get(7L) is None)
+  connection.record_send_complete(7L)
+  assert_eq(connection.pending_send_bytes, 0)
+  assert_eq(connection.pending_sends, 0)
+  assert_true(connection.send_sizes.get(7L) is None)
 
-  client.record_send_complete(99L)
-  assert_eq(client.pending_send_bytes, 0)
-  assert_eq(client.pending_sends, 0)
+  connection.record_send_complete(99L)
+  assert_eq(connection.pending_send_bytes, 0)
+  assert_eq(connection.pending_sends, 0)
 }
 
 ///|
 test "interim datagram states retain buffers and final states release them" {
-  let client = Client::{
+  let connection = Connection::{
     raw: None,
     streams: {},
     send_sizes: {},
@@ -94,21 +94,21 @@ test "interim datagram states retain buffers and final states release them" {
     pending_datagram_bytes: 9,
     pending_datagrams: 2,
   }
-  client.datagram_send_sizes[1L] = 5
-  client.datagram_send_sizes[2L] = 4
+  connection.datagram_send_sizes[1L] = 5
+  connection.datagram_send_sizes[2L] = 4
 
-  client.record_datagram_send_state(1L, LostSuspect)
-  assert_eq(client.pending_datagram_bytes, 9)
-  assert_eq(client.pending_datagrams, 2)
+  connection.record_datagram_send_state(1L, LostSuspect)
+  assert_eq(connection.pending_datagram_bytes, 9)
+  assert_eq(connection.pending_datagrams, 2)
 
-  client.record_datagram_send_state(1L, Acknowledged)
-  assert_eq(client.pending_datagram_bytes, 4)
-  assert_eq(client.pending_datagrams, 1)
-  assert_true(client.datagram_send_sizes.get(1L) is None)
-  assert_eq(client.datagram_send_sizes.get(2L), Some(4))
+  connection.record_datagram_send_state(1L, Acknowledged)
+  assert_eq(connection.pending_datagram_bytes, 4)
+  assert_eq(connection.pending_datagrams, 1)
+  assert_true(connection.datagram_send_sizes.get(1L) is None)
+  assert_eq(connection.datagram_send_sizes.get(2L), Some(4))
 
   let unknown_final = try {
-    client.record_datagram_send_state(99L, Canceled)
+    connection.record_datagram_send_state(99L, Canceled)
     false
   } catch {
     TransportError(_) => true

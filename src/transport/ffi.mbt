@@ -1,6 +1,6 @@
 ///|
 #external
-priv type RawClient
+priv type RawConnection
 
 ///|
 #external
@@ -19,104 +19,160 @@ extern "C" fn native_connect(
   max_streams : Int32,
   handshake_timeout_ms : Int32,
   idle_timeout_ms : Int32,
-) -> RawClient = "moq_client_connect"
+) -> RawConnection = "moq_connection_connect"
 
 ///|
-extern "C" fn native_valid(client : RawClient) -> Bool = "moq_client_valid"
+extern "C" fn native_connection_valid(connection : RawConnection) -> Bool = "moq_connection_valid"
 
 ///|
-extern "C" fn native_open_uni(client : RawClient) -> RawStream = "moq_client_open_uni"
+extern "C" fn native_open_uni(connection : RawConnection) -> RawStream = "moq_connection_open_uni"
 
 ///|
-extern "C" fn native_open_bidi(client : RawClient) -> RawStream = "moq_client_open_bidi"
+extern "C" fn native_open_bidi(connection : RawConnection) -> RawStream = "moq_connection_open_bidi"
 
 ///|
-extern "C" fn native_stream_id(client : RawClient, stream : RawStream) -> Int64 = "moq_client_stream_id"
+extern "C" fn native_stream_id(
+  connection : RawConnection,
+  stream : RawStream,
+) -> Int64 = "moq_connection_stream_id"
 
 ///|
 #borrow(out)
 extern "C" fn native_orig_dest_cid(
-  client : RawClient,
+  connection : RawConnection,
   out : Bytes,
   capacity : Int32,
-) -> Int32 = "moq_client_orig_dest_cid"
+) -> Int32 = "moq_connection_orig_dest_cid"
 
 ///|
 #borrow(out)
 extern "C" fn native_negotiated_alpn(
-  client : RawClient,
+  connection : RawConnection,
   out : Bytes,
   capacity : Int32,
-) -> Int32 = "moq_client_negotiated_alpn"
+) -> Int32 = "moq_connection_negotiated_alpn"
 
 ///|
 extern "C" fn native_stream_close(
-  client : RawClient,
+  connection : RawConnection,
   stream : RawStream,
-) -> Unit = "moq_client_stream_close"
+) -> Unit = "moq_connection_stream_close"
 
 ///|
 #borrow(data)
 extern "C" fn native_send(
-  client : RawClient,
+  connection : RawConnection,
   stream : RawStream,
   data : Bytes,
   length : Int32,
   fin : Bool,
-) -> Int32 = "moq_client_send"
+) -> Int32 = "moq_connection_send"
 
 ///|
 extern "C" fn native_abort_send(
-  client : RawClient,
+  connection : RawConnection,
   stream : RawStream,
   error_code : Int64,
-) -> Int32 = "moq_client_abort_send"
+) -> Int32 = "moq_connection_abort_send"
 
 ///|
 extern "C" fn native_stop_receiving(
-  client : RawClient,
+  connection : RawConnection,
   stream : RawStream,
   error_code : Int64,
-) -> Int32 = "moq_client_stop_receiving"
+) -> Int32 = "moq_connection_stop_receiving"
 
 ///|
 #borrow(data)
 extern "C" fn native_send_datagram(
-  client : RawClient,
+  connection : RawConnection,
   data : Bytes,
   length : Int32,
   id : Int64,
-) -> Int32 = "moq_client_send_datagram"
+) -> Int32 = "moq_connection_send_datagram"
 
 ///|
-extern "C" fn native_datagram_state(client : RawClient) -> Int64 = "moq_client_datagram_state"
+extern "C" fn native_datagram_state(connection : RawConnection) -> Int64 = "moq_connection_datagram_state"
 
 ///|
-extern "C" fn native_pop(client : RawClient) -> Int32 = "moq_client_pop"
+extern "C" fn native_pop(connection : RawConnection) -> Int32 = "moq_connection_pop"
 
 ///|
-extern "C" fn native_pop_wait(client : RawClient, timeout_ms : Int32) -> Int32 = "moq_client_pop_wait"
+extern "C" fn native_pop_wait(
+  connection : RawConnection,
+  timeout_ms : Int32,
+) -> Int32 = "moq_connection_pop_wait"
 
 ///|
-extern "C" fn native_event_id(client : RawClient) -> Int64 = "moq_client_event_id"
+extern "C" fn native_event_id(connection : RawConnection) -> Int64 = "moq_connection_event_id"
 
 ///|
-extern "C" fn native_event_code(client : RawClient) -> Int64 = "moq_client_event_code"
+extern "C" fn native_event_code(connection : RawConnection) -> Int64 = "moq_connection_event_code"
 
 ///|
-extern "C" fn native_event_data(client : RawClient) -> Bytes = "moq_client_event_data"
+extern "C" fn native_event_data(connection : RawConnection) -> Bytes = "moq_connection_event_data"
 
 ///|
-extern "C" fn native_event_stream(client : RawClient) -> RawStream = "moq_client_event_stream"
+extern "C" fn native_event_stream(connection : RawConnection) -> RawStream = "moq_connection_event_stream"
 
 ///|
-extern "C" fn native_shutdown(client : RawClient, error_code : Int64) -> Unit = "moq_client_shutdown"
+extern "C" fn native_shutdown(
+  connection : RawConnection,
+  error_code : Int64,
+) -> Unit = "moq_connection_shutdown"
 
 ///|
-extern "C" fn native_shutdown_complete(client : RawClient) -> Bool = "moq_client_shutdown_complete"
+extern "C" fn native_shutdown_complete(connection : RawConnection) -> Bool = "moq_connection_shutdown_complete"
 
 ///|
-extern "C" fn native_free(client : RawClient) -> Unit = "moq_client_free"
+extern "C" fn native_free(connection : RawConnection) -> Unit = "moq_connection_free"
 
 ///|
 extern "C" fn native_sleep_ms(ms : Int32) -> Unit = "moq_sleep_ms"
+
+///|
+#external
+priv type RawServer
+
+///|
+#borrow(cert_path, key_path, host, alpn, err_buf)
+extern "C" fn native_server_listen(
+  cert_path : Bytes,
+  key_path : Bytes,
+  host : Bytes,
+  port : Int32,
+  alpn : Bytes,
+  alpn_len : Int32,
+  max_queued_bytes : Int32,
+  max_queued_events : Int32,
+  max_streams : Int32,
+  handshake_timeout_ms : Int32,
+  idle_timeout_ms : Int32,
+  err_buf : Bytes,
+  err_cap : Int32,
+) -> RawServer = "moq_server_listen"
+
+///|
+extern "C" fn native_server_valid(server : RawServer) -> Bool = "moq_server_valid"
+
+///|
+extern "C" fn native_server_accept(
+  server : RawServer,
+  timeout_ms : Int32,
+) -> RawConnection = "moq_server_accept"
+
+///|
+extern "C" fn native_server_activity(server : RawServer) -> Int64 = "moq_server_activity"
+
+///|
+extern "C" fn native_server_wait(
+  server : RawServer,
+  activity : Int64,
+  timeout_ms : Int32,
+) -> Int64 = "moq_server_wait"
+
+///|
+extern "C" fn native_server_port(server : RawServer) -> Int32 = "moq_server_port"
+
+///|
+extern "C" fn native_server_close(server : RawServer) -> Unit = "moq_server_close"

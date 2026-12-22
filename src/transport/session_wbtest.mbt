@@ -1,7 +1,8 @@
 ///|
 test "transport errors map to typed session failures" {
   assert_eq(transport_failure_from_error(DatagramSendFailed(-7)), Backend(-7L))
-  assert_eq(transport_failure_from_error(ClientClosed), Closed)
+  assert_eq(transport_failure_from_error(ConnectionClosed), Closed)
+  assert_eq(transport_failure_from_error(ServerClosed), Closed)
   assert_eq(transport_failure_from_error(SendQueueFull), Unavailable)
   assert_eq(transport_failure_from_error(DatagramSendUnavailable), Unavailable)
   assert_eq(
@@ -79,7 +80,7 @@ test "completion and timeout events are handled by the driver facade" {
 }
 
 ///|
-fn closed_test_client() -> Client {
+fn closed_test_connection() -> Connection {
   {
     raw: None,
     streams: {},
@@ -95,7 +96,7 @@ fn closed_test_client() -> Client {
 
 ///|
 test "session transport pairs stream completions in order" {
-  let transport = QuicSessionTransport::new(closed_test_client())
+  let transport = QuicSessionTransport::new(closed_test_connection())
   let outcomes : Array[@driver.TransportWriteOutcome] = []
   transport.send_waiters[4L] = [
     fn(outcome) { outcomes.push(outcome) },
@@ -130,7 +131,7 @@ test "datagram send states map to transport write outcomes" {
 
 ///|
 test "datagram completions are keyed by send ID and released once" {
-  let transport = QuicSessionTransport::new(closed_test_client())
+  let transport = QuicSessionTransport::new(closed_test_connection())
   let outcomes : Array[(Int64, @driver.TransportWriteOutcome)] = []
   transport.datagram_waiters[10L] = fn(outcome) {
     outcomes.push((10L, outcome))
@@ -163,7 +164,7 @@ test "datagram completions are keyed by send ID and released once" {
 
 ///|
 test "abandoning datagrams releases every pending waiter once" {
-  let transport = QuicSessionTransport::new(closed_test_client())
+  let transport = QuicSessionTransport::new(closed_test_connection())
   let first : Array[@driver.TransportWriteOutcome] = []
   let second : Array[@driver.TransportWriteOutcome] = []
   transport.datagram_waiters[1L] = fn(outcome) { first.push(outcome) }
@@ -180,6 +181,6 @@ test "abandoning datagrams releases every pending waiter once" {
 ///|
 test "QuicSessionDriver forwards next_deadline_ms" {
   let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
-  let driver = QuicSessionDriver::new(closed_test_client(), session)
+  let driver = QuicSessionDriver::new(closed_test_connection(), session)
   assert_eq(driver.next_deadline_ms(), None)
 }

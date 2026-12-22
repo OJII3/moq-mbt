@@ -1,9 +1,10 @@
 ///|
-/// An error raised by the transport client for stream and datagram operations.
+/// An error raised by the transport connection or server lifecycle for stream and datagram operations.
 #derive(Debug)
 pub(all) suberror TransportError {
   TransportError(String)
-  ClientClosed
+  ConnectionClosed
+  ServerClosed
   SendQueueFull
   SendTooLarge(Int32, Int32)
   DatagramSendUnavailable
@@ -86,7 +87,7 @@ fn datagram_send_state_from_code(code : Int32) -> DatagramSendState {
 }
 
 ///|
-/// An event produced by the transport client for connection, stream, and
+/// An event produced by the transport connection for connection, stream, and
 /// datagram activity.
 #derive(Debug)
 pub(all) enum Event {

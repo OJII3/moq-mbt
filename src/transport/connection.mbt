@@ -35,7 +35,7 @@ fn validate_datagram_send(
 }
 
 ///|
-fn Client::record_send_complete(self : Client, stream : Int64) -> Unit {
+fn Connection::record_send_complete(self : Connection, stream : Int64) -> Unit {
   guard self.send_sizes.get(stream) is Some(queue) else { return }
   guard queue.pop_front() is Some(size) else { return }
   self.pending_send_bytes -= size
@@ -46,8 +46,8 @@ fn Client::record_send_complete(self : Client, stream : Int64) -> Unit {
 }
 
 ///|
-fn Client::record_datagram_send_state(
-  self : Client,
+fn Connection::record_datagram_send_state(
+  self : Connection,
   id : Int64,
   state : DatagramSendState,
 ) -> Unit raise TransportError {
@@ -64,9 +64,10 @@ fn Client::record_datagram_send_state(
 }
 
 ///|
-/// Native QUIC client. Call `close` when finished; methods run on the calling thread.
-struct Client {
-  mut raw : RawClient?
+/// Native QUIC connection, created by `Connection::connect` or `Server::accept`.
+/// Call `close` when finished; methods run on the calling thread.
+struct Connection {
+  mut raw : RawConnection?
   streams : Map[Int64, RawStream]
   send_sizes : Map[Int64, @deque.Deque[Int32]]
   datagram_send_sizes : Map[Int64, Int32]
@@ -80,11 +81,11 @@ struct Client {
 ///|
 /// Start a QUIC connection using ALPN `moqt-22`. Wait for `Connected` before sending.
 /// Certificate validation is enabled unless `insecure=true` is explicitly supplied.
-pub fn Client::connect(
+pub fn Connection::connect(
   host : String,
   port : Int32,
   insecure~ : Bool = false,
-) -> Client raise TransportError {
+) -> Connection raise TransportError {
   if port <= 0 ||
     port > 65535 ||
     host.is_empty() ||
@@ -106,9 +107,14 @@ pub fn Client::connect(
     handshake_timeout_ms,
     idle_timeout_ms,
   )
-  if !native_valid(raw) {
+  if !native_connection_valid(raw) {
     raise TransportError("MsQuic connection initialization failed")
   }
+  Connection::from_raw(raw)
+}
+
+///|
+fn Connection::from_raw(raw : RawConnection) -> Connection {
   {
     raw: Some(raw),
     streams: {},
@@ -123,22 +129,24 @@ pub fn Client::connect(
 }
 
 ///|
-fn Client::handle(self : Client) -> RawClient raise TransportError {
-  guard self.raw is Some(raw) else { raise ClientClosed }
+fn Connection::handle(self : Connection) -> RawConnection raise TransportError {
+  guard self.raw is Some(raw) else { raise ConnectionClosed }
   raw
 }
 
 ///|
 /// Whether the local stream table has room for another stream.
-pub fn Client::has_stream_capacity(self : Client) -> Bool raise TransportError {
+pub fn Connection::has_stream_capacity(
+  self : Connection,
+) -> Bool raise TransportError {
   ignore(self.handle())
   self.streams.length() < max_streams
 }
 
 ///|
 /// Current peer datagram-send capability and the maximum size of one datagram.
-pub fn Client::datagram_send_capability(
-  self : Client,
+pub fn Connection::datagram_send_capability(
+  self : Connection,
 ) -> DatagramSendCapability raise TransportError {
   let raw = self.handle()
   let state = native_datagram_state(raw)
@@ -148,8 +156,8 @@ pub fn Client::datagram_send_capability(
 ///|
 /// The QUIC Initial Destination Connection ID chosen for this connection.
 /// Returns `None` when the transport has no value yet or MsQuic does not expose it.
-pub fn Client::initial_destination_connection_id(
-  self : Client,
+pub fn Connection::initial_destination_connection_id(
+  self : Connection,
 ) -> Bytes? raise TransportError {
   let raw = self.handle()
   let out = Bytes::make(64, 0)
@@ -164,7 +172,9 @@ pub fn Client::initial_destination_connection_id(
 ///|
 /// The ALPN selected by TLS for this connection.
 /// Returns `None` when the transport has no value yet or MsQuic does not expose it.
-pub fn Client::negotiated_alpn(self : Client) -> Bytes? raise TransportError {
+pub fn Connection::negotiated_alpn(
+  self : Connection,
+) -> Bytes? raise TransportError {
   let raw = self.handle()
   let out = Bytes::make(255, 0)
   let length = native_negotiated_alpn(raw, out, out.length())
@@ -177,7 +187,7 @@ pub fn Client::negotiated_alpn(self : Client) -> Bytes? raise TransportError {
 
 ///|
 /// Open a unidirectional stream. The returned value is the QUIC stream ID.
-pub fn Client::open_uni(self : Client) -> Int64 raise TransportError {
+pub fn Connection::open_uni(self : Connection) -> Int64 raise TransportError {
   let raw = self.handle()
   if self.streams.length() >= max_streams {
     raise TransportError("cannot open unidirectional stream")
@@ -194,7 +204,7 @@ pub fn Client::open_uni(self : Client) -> Int64 raise TransportError {
 
 ///|
 /// Open a bidirectional request stream. The returned value is the QUIC stream ID.
-pub fn Client::open_bidi(self : Client) -> Int64 raise TransportError {
+pub fn Connection::open_bidi(self : Connection) -> Int64 raise TransportError {
   let raw = self.handle()
   if self.streams.length() >= max_streams {
     raise TransportError("cannot open bidirectional stream")
@@ -213,8 +223,8 @@ pub fn Client::open_bidi(self : Client) -> Int64 raise TransportError {
 /// Copy bytes into a send buffer retained until MsQuic completes the send.
 /// `SendComplete(stream, false)` releases the local send buffer; `true` means
 /// the send was canceled. Only `StreamDataCommitted` confirms QUIC commitment.
-pub fn Client::send(
-  self : Client,
+pub fn Connection::send(
+  self : Connection,
   stream : Int64,
   data : Bytes,
   fin~ : Bool = false,
@@ -251,8 +261,8 @@ pub fn Client::send(
 /// Copy one unreliable datagram into a buffer retained until MsQuic reports a final state.
 /// The returned ID is included in each `DatagramSendStateChanged` event. An
 /// acknowledged state confirms QUIC acknowledgement only, not application delivery.
-pub fn Client::send_datagram(
-  self : Client,
+pub fn Connection::send_datagram(
+  self : Connection,
   data : Bytes,
 ) -> Int64 raise TransportError {
   let raw = self.handle()
@@ -285,8 +295,8 @@ pub fn Client::send_datagram(
 
 ///|
 /// Abort the local send side of a stream.
-pub fn Client::abort_send(
-  self : Client,
+pub fn Connection::abort_send(
+  self : Connection,
   stream : Int64,
   error_code : Int64,
 ) -> Unit raise TransportError {
@@ -302,8 +312,8 @@ pub fn Client::abort_send(
 
 ///|
 /// Stop receiving data on a stream.
-pub fn Client::stop_receiving(
-  self : Client,
+pub fn Connection::stop_receiving(
+  self : Connection,
   stream : Int64,
   error_code : Int64,
 ) -> Unit raise TransportError {
@@ -320,8 +330,8 @@ pub fn Client::stop_receiving(
 ///|
 /// Wait at most `timeout_ms` for an event. Stream data may arrive in arbitrary chunks.
 /// A connection buffers at most 1 MiB and 256 queued events; overflow closes it.
-pub fn Client::next_event(
-  self : Client,
+pub fn Connection::next_event(
+  self : Connection,
   timeout_ms : Int32,
 ) -> Event raise TransportError {
   if timeout_ms < 0 {
@@ -386,7 +396,7 @@ pub fn Client::next_event(
 ///|
 /// Close streams and the connection, waiting for `SHUTDOWN_COMPLETE` before freeing memory.
 /// Calling this method more than once is harmless.
-pub fn Client::close(self : Client, error_code~ : Int64 = 0) -> Unit {
+pub fn Connection::close(self : Connection, error_code~ : Int64 = 0) -> Unit {
   if self.raw is Some(raw) {
     self.raw = None
     native_shutdown(raw, error_code)
