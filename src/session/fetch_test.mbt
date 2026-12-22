@@ -787,7 +787,10 @@ test "completed, failed, and peer FETCH close request stream local send once" {
     server.receive(SendCompleted(StreamId(50), Sent)),
     Ok([SendFin(StreamId(40), b"")]),
   )
-  assert_eq(server.take_notices(), [Stream(StreamSendFinishedNotice(50, Sent))])
+  assert_eq(server.take_notices(), [
+    Stream(StreamSendFinishedNotice(50, Sent)),
+    Fetch(PeerFetchFinishedNotice(RequestId(1UL))),
+  ])
 
   assert_eq(server.receive(SendCompleted(StreamId(40), Sent)), Ok([]))
   assert_eq(server.take_notices(), [Stream(StreamSendFinishedNotice(40, Sent))])

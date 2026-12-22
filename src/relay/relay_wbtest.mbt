@@ -189,10 +189,13 @@ test "outgoing publish tracking deduplicates active publishes per track" {
   let publishes : Map[@session.RequestId, OutgoingPublish] = Map([])
   let state = OutgoingPublish::{
     track_key: "track-a",
+    track: { namespace_fields: [b"demo"], name: b"video", },
     track_alias: TrackAlias(1UL),
+    subscribe_tracks_request_id: RequestId(0UL),
     request_stream: None,
     accepted: false,
     link_created: false,
+    link_id: None,
   }
   publishes[RequestId(1UL)] = state
   assert_true(outgoing_publish_map_has_track(publishes, "track-a"))
@@ -250,4 +253,30 @@ test "track status response reports track properties and cached tail" {
   let response = track_status_response(hub)
   assert_eq(response.parameters, [{ kind: 0x09UL, value: Location(2UL, 5UL), }])
   assert_eq(response.properties, b"\x01\x02")
+}
+
+///|
+test "accepted outgoing publish lookup ignores pending publishes" {
+  let publishes : Map[@session.RequestId, OutgoingPublish] = Map([])
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  publishes[RequestId(1UL)] = {
+    track_key: "track-a",
+    track,
+    track_alias: TrackAlias(1UL),
+    subscribe_tracks_request_id: RequestId(0UL),
+    request_stream: None,
+    accepted: false,
+    link_created: false,
+    link_id: None,
+  }
+  assert_true(outgoing_publish_map_accepted(publishes, "track-a") is None)
+  publishes[RequestId(1UL)].accepted = true
+  assert_eq(
+    outgoing_publish_map_accepted(publishes, "track-a"),
+    Some((RequestId(1UL), TrackAlias(1UL))),
+  )
+  assert_true(outgoing_publish_map_accepted(publishes, "track-b") is None)
 }

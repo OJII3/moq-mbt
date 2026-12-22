@@ -50,21 +50,30 @@ openssl req -x509 -new -key "$task_tmp/key.pem" -sha256 -days 1 \
   -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
   -out "$task_tmp/cert.pem" >>"$task_tmp/openssl.log" 2>&1
 
-port=${MOQ_RELAY_PORT:-4443}
-scenario_timeout=${MOQ_RELAY_SCENARIO_TIMEOUT:-60}s
+port_arg=${MOQ_RELAY_PORT:-0}
+port=
+scenario_timeout=${MOQ_RELAY_SCENARIO_TIMEOUT:-60s}
 "$relay_bin" "$task_tmp/cert.pem" "$task_tmp/key.pem" \
-  --bind=127.0.0.1 --port="$port" >"$task_tmp/relay.log" 2>&1 &
+  --bind=127.0.0.1 --port="$port_arg" >"$task_tmp/relay.log" 2>&1 &
 relay_pid=$!
 
 for ((attempt = 0; attempt < 100; attempt++)); do
   if grep -Fq 'Listening on' "$task_tmp/relay.log"; then
-    break
+    listening_line=$(grep -Fm1 'Listening on' "$task_tmp/relay.log" || true)
+    parsed_port=${listening_line##*:}
+    if [[ "$parsed_port" =~ ^[0-9]+$ ]] && ((parsed_port > 0)); then
+      port=$parsed_port
+      break
+    fi
   fi
   if ! kill -0 "$relay_pid" 2>/dev/null || ((attempt == 99)); then
     fail "relay startup" "$task_tmp/relay.log"
   fi
   sleep 0.1
 done
+if [[ -z "$port" ]]; then
+  fail "relay startup port" "$task_tmp/relay.log"
+fi
 
 wait_for_log() {
   local pattern=$1
@@ -91,6 +100,29 @@ run_probe() {
     fail "$name" "$log"
   fi
   echo "ok - $name"
+}
+
+run_retry_probe() {
+  local name=$1
+  local timeout_seconds=$2
+  local probe_timeout=$3
+  shift 3
+  local log="$task_tmp/$name.log"
+  local deadline=$((SECONDS + timeout_seconds))
+  while true; do
+    if timeout --signal=TERM --kill-after=5s "$probe_timeout" "$@" \
+      >"$log" 2>&1; then
+      echo "ok - $name"
+      return 0
+    fi
+    if ! kill -0 "$relay_pid" 2>/dev/null; then
+      fail "$name" "$log"
+    fi
+    if ((SECONDS >= deadline)); then
+      fail "$name" "$log"
+    fi
+    sleep 0.1
+  done
 }
 
 run_probe "setup" "$setup_probe" 127.0.0.1 "$port" /interop --insecure
@@ -128,6 +160,16 @@ run_publish_subscribe() {
 
 run_publish_subscribe "basic" 2 2 --insecure
 run_publish_subscribe "datagrams" 2 2 --datagrams --insecure
+datagram_sub_log="$task_tmp/datagrams-subscriber.log"
+for pattern in \
+  'Received Object Datagram (normal payload)' \
+  'Received Object Datagram (last object in Group)' \
+  'Received Object Datagram (EndOfGroup status)' \
+  'Received Object Datagram (EndOfTrack status)'; do
+  if ! grep -Fq "$pattern" "$datagram_sub_log"; then
+    fail "datagrams verification" "$datagram_sub_log"
+  fi
+done
 run_publish_subscribe "large-object" 1 1 --object-bytes=2097152 --insecure
 
 run_fanout() {
@@ -197,9 +239,8 @@ run_fetch_live() {
   background_pids+=("$pub_pid")
   wait_for_log 'Waiting for relay FETCH before sending the remaining groups' \
     "$pub_log" "$pub_pid" "fetch publisher did not cache group 0"
-  sleep 0.5
-  run_probe "fetch" "$track_probe" fetch 127.0.0.1 "$port" /interop interop \
-    "$track" 0 0 0 2 2 --insecure
+  run_retry_probe "fetch" 10 10s "$track_probe" fetch 127.0.0.1 "$port" \
+    /interop interop "$track" 0 0 0 2 2 --insecure
   kill "$pub_pid" 2>/dev/null || true
   wait "$pub_pid" 2>/dev/null || true
 }
@@ -217,8 +258,7 @@ run_late_join() {
   background_pids+=("$pub_pid")
   wait_for_log 'Waiting for relay FETCH before sending the remaining groups' \
     "$pub_log" "$pub_pid" "late-join publisher did not cache group 0"
-  sleep 0.5
-  run_probe "late-join" "$track_probe" late-join 127.0.0.1 "$port" \
+  run_retry_probe "late-join" 25 20s "$track_probe" late-join 127.0.0.1 "$port" \
     /interop interop "$track" --insecure
   if ! wait "$pub_pid"; then
     fail "late-join publisher" "$pub_log"
@@ -257,6 +297,8 @@ run_interop_scenario() {
   echo "ok - interop $name"
 }
 
+run_interop_scenario "subscribe-error"
+run_interop_scenario "rendezvous-timeout"
 run_interop_scenario "subscribe-namespace-lifecycle"
 run_interop_scenario "publish-namespace-multi-publisher-retention"
 run_interop_scenario "namespace-discovery"

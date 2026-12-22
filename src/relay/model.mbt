@@ -98,10 +98,13 @@ priv struct SubscribeTracksRegistration {
 ///|
 priv struct OutgoingPublish {
   track_key : String
+  track : @protocol.TrackName
   track_alias : @session.TrackAlias
+  subscribe_tracks_request_id : @session.RequestId
   mut request_stream : @session.StreamId?
   mut accepted : Bool
   mut link_created : Bool
+  mut link_id : Int64?
 }
 
 ///|
@@ -115,6 +118,19 @@ fn outgoing_publish_map_has_track(
     }
   }
   false
+}
+
+///|
+fn outgoing_publish_map_accepted(
+  publishes : Map[@session.RequestId, OutgoingPublish],
+  track_key : String,
+) -> (@session.RequestId, @session.TrackAlias)? {
+  for (request_id, state) in publishes {
+    if state.track_key == track_key && state.accepted {
+      return Some((request_id, state.track_alias))
+    }
+  }
+  None
 }
 
 ///|
@@ -142,18 +158,27 @@ priv struct PendingDone {
 }
 
 ///|
+priv enum SubscriberLinkKind {
+  RegisteredSubscription
+  SharedPublishSubscription
+  OutgoingPublishSubscription(@session.RequestId)
+}
+
+///|
 priv struct SubscriberLink {
   id : Int64
   connection_id : Int64
   subscription_stream : @session.StreamId
   track_key : String
   track_alias : @session.TrackAlias
+  kind : SubscriberLinkKind
+  mut stopping : Bool
+  mut retry_on_timer : Bool
   mut active : Bool
   mut done_sent : Bool
   active_targets : Map[Int64, Bool]
   mut fill_pending : Int32
   mut pending_done : PendingDone?
-  outgoing_request_id : @session.RequestId?
 }
 
 ///|

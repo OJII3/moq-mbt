@@ -792,12 +792,21 @@ static QUIC_STATUS QUIC_API listener_cb(HQUIC listener, void *ctx,
                                         QUIC_LISTENER_EVENT *event) {
     (void)listener;
     server_state *s = ctx;
-    if (event->Type != QUIC_LISTENER_EVENT_NEW_CONNECTION)
+    /* Keep the server state alive while this callback runs. Concurrent
+     * moq_server_close drops the owner's reference after ListenerClose, so the
+     * callback must not touch s->api or s->configuration without its own ref.
+     * ListenerClose completes before close drains the accept queue, so a
+     * connection admitted before this callback returns is still reclaimed. */
+    server_retain(s);
+    if (event->Type != QUIC_LISTENER_EVENT_NEW_CONNECTION) {
+        server_release(s);
         return QUIC_STATUS_SUCCESS;
+    }
 
     pthread_mutex_lock(&s->mutex);
     if (s->closed) {
         pthread_mutex_unlock(&s->mutex);
+        server_release(s);
         return QUIC_STATUS_ABORTED;
     }
     server_activity_locked(s);
@@ -806,7 +815,10 @@ static QUIC_STATUS QUIC_API listener_cb(HQUIC listener, void *ctx,
     pthread_mutex_unlock(&s->mutex);
 
     connection *c = connection_alloc();
-    if (!c) return QUIC_STATUS_OUT_OF_MEMORY;
+    if (!c) {
+        server_release(s);
+        return QUIC_STATUS_OUT_OF_MEMORY;
+    }
     server_retain(s);
     c->api = s->api;
     c->server = s;
@@ -822,6 +834,7 @@ static QUIC_STATUS QUIC_API listener_cb(HQUIC listener, void *ctx,
         /* Returning failure rejects the connection and MsQuic frees the handle. */
         c->connection = NULL;
         connection_free(c);
+        server_release(s);
         return status;
     }
     c->connection_started = 1;
@@ -833,6 +846,7 @@ static QUIC_STATUS QUIC_API listener_cb(HQUIC listener, void *ctx,
     s->accept_tail = c;
     server_activity_locked(s);
     pthread_mutex_unlock(&s->mutex);
+    server_release(s);
     return QUIC_STATUS_SUCCESS;
 }
 

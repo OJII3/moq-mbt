@@ -782,3 +782,69 @@ test "peer FIN alone still lets a publisher answer inbound TRACK_STATUS" {
     ),
   ])
 }
+
+///|
+fn accepted_peer_publication_for_ended_test() -> (
+  @session.Session,
+  @protocol.TrackName,
+) raise {
+  let subscriber = client_session_with_filter_budget()
+  let track = client_track(b"video")
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
+  ignore(subscriber.take_notices())
+  ignore(
+    subscriber.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_publish({
+          request_id: 1,
+          track,
+          track_alias: 1,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    ),
+  )
+  ignore(subscriber.take_notices())
+  assert_eq(
+    subscriber.accept_publication(@session.InboundRequest::new(1, 40)),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_request_ok_for(
+          { parameters: [], properties: b"", },
+          Publish,
+        ).unwrap(),
+      ),
+    ]),
+  )
+  ignore(subscriber.take_notices())
+  (subscriber, track)
+}
+
+///|
+test "peer PUBLISH FIN without PUBLISH_DONE ends the publication" {
+  let (subscriber, _track) = accepted_peer_publication_for_ended_test()
+  assert_eq(
+    subscriber.receive(InboundStreamFinished(StreamId(40))),
+    Ok([SendFin(StreamId(40), b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    Publish(PeerPublicationEndedNotice(@session.InboundRequest::new(1, 40))),
+  ])
+  assert_eq(subscriber.state(), Active)
+}
+
+///|
+test "peer PUBLISH reset emits publication ended instead of subscription ended" {
+  let (subscriber, _track) = accepted_peer_publication_for_ended_test()
+  assert_eq(
+    subscriber.receive(StreamReset(StreamId(40), 7UL)),
+    Ok([AbortSend(StreamId(40), 7UL)]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    Publish(PeerPublicationEndedNotice(@session.InboundRequest::new(1, 40))),
+  ])
+  assert_eq(subscriber.state(), Active)
+}

@@ -174,10 +174,33 @@ fn RelayServer::serve_fill_objects(
   match conn.operations.finish_fetch(request_id) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) =>
-      match conn.fill_request_links.remove_and_get(request_id) {
-        Some(_) => self.finish_fill_for_link(conn, link.id)
-        None => ()
-      }
+    Err(Session(_)) => self.finish_fill_for_request(conn, request_id)
+  }
+}
+
+///|
+fn RelayServer::finish_fill_for_request(
+  self : RelayServer,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+) -> Unit {
+  let streams : Array[@session.StreamId] = []
+  let mut link_id : Int64? = None
+  for (stream, entry) in conn.fill_stream_refs {
+    if entry.request_id == request_id {
+      streams.push(stream)
+      link_id = Some(entry.link_id)
+    }
+  }
+  for stream in streams {
+    conn.fill_stream_refs.remove(stream)
+  }
+  match conn.fill_request_links.remove_and_get(request_id) {
+    Some(value) => link_id = Some(value)
+    None => ()
+  }
+  match link_id {
+    Some(id) => self.finish_fill_for_link(conn, id)
+    None => ()
   }
 }

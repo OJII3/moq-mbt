@@ -148,7 +148,11 @@ test "cancelled inbound TRACK_STATUS and SUBSCRIBE_TRACKS suppress late complete
     publisher.cancel_request(RequestId(3UL)),
     Ok([AbortSend(StreamId(42), 1UL), StopReceiving(StreamId(42), 1UL)]),
   )
-  assert_eq(publisher.take_notices(), [])
+  assert_eq(publisher.take_notices(), [
+    SubscribeTracks(
+      PeerSubscribeTracksEndedNotice(@session.InboundRequest::new(3UL, 42)),
+    ),
+  ])
   assert_eq(publisher.receive(SendCompleted(StreamId(42), Sent)), Ok([]))
   assert_eq(publisher.take_notices(), [])
 

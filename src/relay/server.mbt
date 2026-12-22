@@ -583,6 +583,9 @@ fn RelayServer::abort_downstream_target(
     None => ()
   }
   self.retire_target(target)
+  if target.link.pending_done is Some(_) {
+    self.try_complete_link(target.link)
+  }
 }
 
 ///|

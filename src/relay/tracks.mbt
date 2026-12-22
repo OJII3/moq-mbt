@@ -7,6 +7,8 @@ fn RelayServer::handle_publish_notice(
   match notice {
     PeerPublicationRequestedNotice(token, track, _parameters, properties) =>
       self.handle_publication(conn, token, track, properties)
+    PeerPublicationEndedNotice(token) =>
+      self.handle_publication_ended(conn, token)
     PublishDoneNotice(request_id, message) =>
       self.handle_publication_done(conn, request_id, message)
     LocalPublishAcceptedNotice(request_id, track, track_alias) =>
@@ -57,8 +59,9 @@ fn RelayServer::handle_publication(
   })
   conn.publishers[token.request_id()] = { track_key: key, }
   for link in hub.links {
-    if link.active && !link.done_sent {
+    if link.active && !link.done_sent && !link.stopping {
       link.pending_done = None
+      link.retry_on_timer = false
     }
   }
   self.fulfill_pending_for_track(key)
@@ -145,11 +148,20 @@ fn RelayServer::handle_subscription(
   }
   match rendezvous_timeout_ms(parameters) {
     Some(milliseconds) if milliseconds > 0UL => {
+      if self.pending_subscriptions.length() >= max_pending_subscriptions {
+        self.reject_subscription(conn, token, 0x9UL)
+        return
+      }
+      let capped = if milliseconds > max_pending_rendezvous_ms {
+        max_pending_rendezvous_ms
+      } else {
+        milliseconds
+      }
       let now = now_ms()
-      let deadline = if milliseconds > 0xffffffffffffffffUL - now {
+      let deadline = if capped > 0xffffffffffffffffUL - now {
         0xffffffffffffffffUL
       } else {
-        now + milliseconds
+        now + capped
       }
       self.pending_subscriptions.push({
         connection_id: conn.id,
@@ -215,6 +227,14 @@ fn RelayServer::expire_pending_subscriptions(self : RelayServer) -> Unit {
 }
 
 ///|
+fn connection_accepted_outgoing_publish(
+  conn : RelayConnection,
+  track_key : String,
+) -> (@session.RequestId, @session.TrackAlias)? {
+  outgoing_publish_map_accepted(conn.outgoing_publishes, track_key)
+}
+
+///|
 fn RelayServer::accept_subscription_for(
   self : RelayServer,
   conn : RelayConnection,
@@ -234,40 +254,57 @@ fn RelayServer::accept_subscription_for(
     self.reject_subscription(conn, token, 0x10UL)
     return
   }
-  let reg = match conn.registrations.get(key) {
-    Some(value) => value
+  let mut created_registration = false
+  let mut publisher_request_id : @session.RequestId? = None
+  let mut track_alias : @session.TrackAlias? = None
+  let mut link_kind = RegisteredSubscription
+  match conn.registrations.get(key) {
+    Some(reg) => {
+      publisher_request_id = Some(reg.request_id)
+      track_alias = Some(reg.track_alias)
+    }
     None =>
-      match
-        conn.operations.register_published_track(
-          track,
-          properties=hub.properties,
-        ) {
-        Ok(pair) => {
-          let created = LocalTrackRegistration::{
-            request_id: pair.0,
-            track_alias: pair.1,
-            refcount: 0,
+      match connection_accepted_outgoing_publish(conn, key) {
+        Some(pair) => {
+          publisher_request_id = Some(pair.0)
+          track_alias = Some(pair.1)
+          link_kind = SharedPublishSubscription
+        }
+        None =>
+          match
+            conn.operations.register_published_track(
+              track,
+              properties=hub.properties,
+            ) {
+            Ok(pair) => {
+              let created = LocalTrackRegistration::{
+                request_id: pair.0,
+                track_alias: pair.1,
+                refcount: 0,
+              }
+              conn.registrations[key] = created
+              created_registration = true
+              publisher_request_id = Some(pair.0)
+              track_alias = Some(pair.1)
+            }
+            Err(Driver(_)) => {
+              self.queue_cleanup(conn.id)
+              return
+            }
+            Err(Session(_)) => {
+              self.reject_subscription(conn, token, 0x1UL)
+              return
+            }
           }
-          conn.registrations[key] = created
-          created
-        }
-        Err(Driver(_)) => {
-          self.queue_cleanup(conn.id)
-          return
-        }
-        Err(Session(_)) => {
-          self.reject_subscription(conn, token, 0x1UL)
-          return
-        }
       }
   }
+  let publisher_request_id = publisher_request_id.unwrap()
+  let link_track_alias = track_alias.unwrap()
   match hub.cache.tail {
     Some((group_id, object_id)) =>
       match
         conn.operations.set_largest_published_location(
-          reg.request_id,
-          group_id,
-          object_id,
+          publisher_request_id, group_id, object_id,
         ) {
         Ok(_) => ()
         Err(Driver(_)) => {
@@ -276,6 +313,9 @@ fn RelayServer::accept_subscription_for(
         }
         Err(Session(_)) => {
           self.reject_subscription(conn, token, 0x1UL)
+          if created_registration {
+            self.try_remove_registration(conn, key)
+          }
           return
         }
       }
@@ -289,6 +329,9 @@ fn RelayServer::accept_subscription_for(
     }
     Err(Session(_)) => {
       self.reject_subscription(conn, token, 0x1UL)
+      if created_registration {
+        self.try_remove_registration(conn, key)
+      }
       return
     }
   }
@@ -299,18 +342,27 @@ fn RelayServer::accept_subscription_for(
     connection_id: conn.id,
     subscription_stream: token.stream(),
     track_key: key,
-    track_alias: reg.track_alias,
+    track_alias: link_track_alias,
+    kind: link_kind,
+    stopping: false,
+    retry_on_timer: false,
     active: true,
     done_sent: false,
     active_targets: {},
     fill_pending: 0,
     pending_done: None,
-    outgoing_request_id: None,
   }
   hub.links.push(link)
   conn.links_by_stream[link.subscription_stream] = link
   conn.links_by_id[link.id] = link
-  reg.refcount = reg.refcount + 1
+  match link.kind {
+    RegisteredSubscription =>
+      match conn.registrations.get(key) {
+        Some(reg) => reg.refcount = reg.refcount + 1
+        None => ()
+      }
+    SharedPublishSubscription | OutgoingPublishSubscription(_) => ()
+  }
   match conn.operations.fill_fetch_bounds(token.request_id()) {
     Some((start, end)) => {
       link.fill_pending = link.fill_pending + 1
@@ -386,11 +438,39 @@ fn RelayServer::handle_subscription_update(
 }
 
 ///|
+fn RelayServer::remove_pending_subscription(
+  self : RelayServer,
+  connection_id : Int64,
+  token : @session.InboundRequest,
+) -> Unit {
+  if self.pending_subscriptions.is_empty() {
+    return
+  }
+  let remaining : Array[PendingSubscription] = []
+  for pending in self.pending_subscriptions {
+    if pending.connection_id == connection_id &&
+      (
+        pending.token.request_id() == token.request_id() ||
+        pending.token.stream() == token.stream()
+      ) {
+      continue
+    }
+    remaining.push(pending)
+  }
+  self.pending_subscriptions = remaining
+}
+
+///|
 fn RelayServer::handle_subscription_ended(
   self : RelayServer,
   conn : RelayConnection,
   token : @session.InboundRequest,
 ) -> Unit {
+  self.remove_pending_subscription(conn.id, token)
+  if conn.publishers.get(token.request_id()) is Some(_) {
+    self.handle_publication_ended(conn, token)
+    return
+  }
   let link = match conn.links_by_stream.get(token.stream()) {
     Some(value) => value
     None => return
@@ -402,6 +482,7 @@ fn RelayServer::handle_subscription_ended(
   link.active = false
   link.done_sent = true
   link.pending_done = None
+  link.retry_on_timer = false
   self.drop_link_targets(conn, link)
   match self.tracks.get(link.track_key) {
     Some(track) => {
@@ -418,8 +499,11 @@ fn RelayServer::handle_subscription_ended(
   remove_link_maps(conn, link)
   remove_fill_mappings_for_link(conn, link.id)
   link.fill_pending = 0
-  if link.outgoing_request_id is None {
-    self.release_local_track(conn, link.track_key)
+  match link.kind {
+    RegisteredSubscription => self.release_local_track(conn, link.track_key)
+    OutgoingPublishSubscription(request_id) =>
+      conn.outgoing_publishes.remove(request_id)
+    SharedPublishSubscription => ()
   }
 }
 
@@ -471,7 +555,7 @@ fn RelayServer::drop_link_targets(
   }
   for id in ids {
     match conn.targets.get(id) {
-      Some(target) => self.retire_target(target)
+      Some(target) => self.abort_downstream_target(target)
       None => ()
     }
   }
@@ -584,11 +668,12 @@ fn RelayServer::try_release_registrations(self : RelayServer) -> Unit {
 }
 
 ///|
-fn RelayServer::handle_publication_done(
+fn RelayServer::remove_publisher_ref(
   self : RelayServer,
   conn : RelayConnection,
   request_id : @session.RequestId,
-  message : @protocol.PublishDoneMessage,
+  code : UInt64,
+  reason : Bytes,
 ) -> Unit {
   let publisher = match conn.publishers.remove_and_get(request_id) {
     Some(value) => value
@@ -605,11 +690,30 @@ fn RelayServer::handle_publication_done(
       let had_publishers = !track.publishers.is_empty()
       track.publishers = kept
       if had_publishers && track.publishers.is_empty() {
-        self.end_track_links(track, message.code, message.reason)
+        self.end_track_links(track, code, reason)
       }
     }
     None => ()
   }
+}
+
+///|
+fn RelayServer::handle_publication_done(
+  self : RelayServer,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+  message : @protocol.PublishDoneMessage,
+) -> Unit {
+  self.remove_publisher_ref(conn, request_id, message.code, message.reason)
+}
+
+///|
+fn RelayServer::handle_publication_ended(
+  self : RelayServer,
+  conn : RelayConnection,
+  token : @session.InboundRequest,
+) -> Unit {
+  self.remove_publisher_ref(conn, token.request_id(), 2UL, b"")
 }
 
 ///|
@@ -658,18 +762,22 @@ fn RelayServer::try_complete_link(
       link.done_sent = true
       link.active = false
       link.pending_done = None
+      link.retry_on_timer = false
       self.remove_link_from_track_and_conn(conn, link)
       remove_fill_mappings_for_link(conn, link.id)
       link.fill_pending = 0
-      match link.outgoing_request_id {
-        Some(request_id) => conn.outgoing_publishes.remove(request_id)
-        None => self.release_local_track(conn, link.track_key)
+      match link.kind {
+        RegisteredSubscription => self.release_local_track(conn, link.track_key)
+        OutgoingPublishSubscription(request_id) =>
+          conn.outgoing_publishes.remove(request_id)
+        SharedPublishSubscription => ()
       }
     }
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) =>
       match error {
-        Track(ObjectStreamsStillOpen) | RequestUpdatePending => ()
+        Track(ObjectStreamsStillOpen) => link.retry_on_timer = true
+        RequestUpdatePending => link.retry_on_timer = false
         SubscriptionNotAccepted
         | UnknownStream
         | UnknownRequest
@@ -677,16 +785,20 @@ fn RelayServer::try_complete_link(
           link.done_sent = true
           link.active = false
           link.pending_done = None
+          link.retry_on_timer = false
           self.remove_link_from_track_and_conn(conn, link)
           self.drop_link_targets(conn, link)
           remove_fill_mappings_for_link(conn, link.id)
           link.fill_pending = 0
-          match link.outgoing_request_id {
-            Some(request_id) => conn.outgoing_publishes.remove(request_id)
-            None => self.release_local_track(conn, link.track_key)
+          match link.kind {
+            RegisteredSubscription =>
+              self.release_local_track(conn, link.track_key)
+            OutgoingPublishSubscription(request_id) =>
+              conn.outgoing_publishes.remove(request_id)
+            SharedPublishSubscription => ()
           }
         }
-        _ => ()
+        _ => link.retry_on_timer = false
       }
   }
 }
@@ -704,10 +816,7 @@ fn RelayServer::retry_pending_done(self : RelayServer) -> Unit {
     for link in links {
       if link.active && !link.done_sent && link.pending_done is Some(_) {
         self.try_complete_link(link)
-        if link.active &&
-          !link.done_sent &&
-          link.active_targets.is_empty() &&
-          link.fill_pending == 0 {
+        if link.active && !link.done_sent && link.retry_on_timer {
           retry_needed = true
         }
       }
@@ -880,7 +989,7 @@ fn RelayServer::forward_frame_to_target(
         return
       }
       guard self.connections.get(target.connection_id) is Some(conn) else {
-        self.retire_target(target)
+        self.abort_downstream_target(target)
         return
       }
       if conn.closing || conn.driver.failed() {
@@ -890,12 +999,12 @@ fn RelayServer::forward_frame_to_target(
         Ok(_) => ()
         Err(Driver(_)) => {
           self.queue_cleanup(conn.id)
-          self.retire_target(target)
+          self.abort_downstream_target(target)
         }
         Err(Session(error)) =>
           match error {
             SubscriptionNotAccepted => ()
-            _ => self.retire_target(target)
+            _ => self.abort_downstream_target(target)
           }
       }
     }
@@ -924,12 +1033,12 @@ fn RelayServer::finish_target_stream(
                 Ok(_) => ()
                 Err(Driver(_)) => {
                   self.queue_cleanup(conn.id)
-                  self.retire_target(target)
+                  self.abort_downstream_target(target)
                 }
-                Err(Session(_)) => self.retire_target(target)
+                Err(Session(_)) => self.abort_downstream_target(target)
               }
             }
-          None => self.retire_target(target)
+          None => self.abort_downstream_target(target)
         }
       }
   }
@@ -968,25 +1077,7 @@ fn RelayServer::handle_object_stream_reset(
     if target.retired {
       continue
     }
-    match target.stream {
-      Some(stream) =>
-        match self.connections.get(target.connection_id) {
-          Some(target_conn) =>
-            if !target_conn.closing && !target_conn.driver.failed() {
-              match target_conn.operations.abort_object_stream(stream, 0UL) {
-                Ok(_) => ()
-                Err(Driver(_)) => self.queue_cleanup(target_conn.id)
-                Err(Session(_)) => ()
-              }
-            }
-          None => ()
-        }
-      None => ()
-    }
-    self.retire_target(target)
-    if target.link.pending_done is Some(_) {
-      self.try_complete_link(target.link)
-    }
+    self.abort_downstream_target(target)
   }
 }
 
@@ -1062,6 +1153,27 @@ fn RelayServer::complete_target_for_stream(
 }
 
 ///|
+fn RelayServer::finish_fill_stream(
+  self : RelayServer,
+  conn : RelayConnection,
+  stream : @session.StreamId,
+) -> Unit {
+  match conn.fill_stream_refs.remove_and_get(stream) {
+    Some(entry) => {
+      match conn.fill_request_links.get(entry.request_id) {
+        Some(owner) =>
+          if owner == entry.link_id {
+            conn.fill_request_links.remove(entry.request_id)
+          }
+        None => ()
+      }
+      self.finish_fill_for_link(conn, entry.link_id)
+    }
+    None => ()
+  }
+}
+
+///|
 fn RelayServer::handle_stream_notice(
   self : RelayServer,
   conn : RelayConnection,
@@ -1070,39 +1182,16 @@ fn RelayServer::handle_stream_notice(
   match notice {
     ObjectStreamSendFinishedNotice(stream) =>
       self.complete_target_for_stream(conn, stream)
-    StreamSendFinishedNotice(stream, completion) => {
-      match conn.fill_stream_refs.remove_and_get(stream) {
-        Some(entry) => {
-          match conn.fill_request_links.get(entry.request_id) {
-            Some(owner) =>
-              if owner == entry.link_id {
-                conn.fill_request_links.remove(entry.request_id)
-              }
-            None => ()
-          }
-          self.finish_fill_for_link(conn, entry.link_id)
-        }
-        None => ()
-      }
+    StreamSendFinishedNotice(stream, completion) =>
       match completion {
-        Reset => self.complete_target_for_stream(conn, stream)
+        Reset => {
+          self.finish_fill_stream(conn, stream)
+          self.complete_target_for_stream(conn, stream)
+        }
         _ => ()
       }
-    }
     StreamDroppedNotice(stream, _reason) => {
-      match conn.fill_stream_refs.remove_and_get(stream) {
-        Some(entry) => {
-          match conn.fill_request_links.get(entry.request_id) {
-            Some(owner) =>
-              if owner == entry.link_id {
-                conn.fill_request_links.remove(entry.request_id)
-              }
-            None => ()
-          }
-          self.finish_fill_for_link(conn, entry.link_id)
-        }
-        None => ()
-      }
+      self.finish_fill_stream(conn, stream)
       self.complete_target_for_stream(conn, stream)
     }
   }
@@ -1117,6 +1206,8 @@ fn RelayServer::handle_fetch_notice(
   match notice {
     PeerFetchRequestedNotice(token, track, start, end, parameters) =>
       self.handle_peer_fetch(conn, token, track, start, end, parameters)
+    PeerFetchFinishedNotice(request_id) =>
+      self.finish_fill_for_request(conn, request_id)
     PeerFetchResetNotice(request_id, stream, _code) =>
       self.handle_peer_fetch_reset(conn, request_id, stream)
     _ => ()

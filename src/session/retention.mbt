@@ -394,10 +394,9 @@ fn Session::evict_completed_request(
             self.track_requests.requests.remove(request_id)
             self.track_requests.largest_published_locations.remove(request_id)
             match request.track_alias {
-              Some(track_alias) if self.track_requests.aliases.get(track_alias) ==
-                Some(request_id) =>
-                self.track_requests.aliases.remove(track_alias)
-              _ => ()
+              Some(track_alias) =>
+                self.release_track_alias_for_request(request_id, track_alias)
+              None => ()
             }
             match request.stream {
               Some(stream) => self.clear_request_stream_companions(stream)

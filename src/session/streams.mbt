@@ -586,14 +586,18 @@ fn Session::send_complete(
                 return Ok([])
               }
             }
-            Ok(
-              self.terminate_fetch(
-                fetch,
-                [],
-                Some(Stream(StreamSendFinishedNotice(stream, Sent))),
-                RemoveFetchData,
-              ),
+            let request_id = fetch.request_id
+            let should_notify = !fetch.terminal_notified
+            let actions = self.terminate_fetch(
+              fetch,
+              [],
+              Some(Stream(StreamSendFinishedNotice(stream, Sent))),
+              RemoveFetchData,
             )
+            if should_notify {
+              self.emit_notice(Fetch(PeerFetchFinishedNotice(request_id)))
+            }
+            Ok(actions)
           } else {
             self.emit_notice(Stream(StreamSendFinishedNotice(stream, Sent)))
             Ok([])

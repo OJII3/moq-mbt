@@ -1215,3 +1215,79 @@ test "dropping the control stream ends the session locally" {
   )
   assert_eq(client.state(), Closed)
 }
+
+///|
+test "multiple subscriptions to the same track may share a track alias" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"shared")
+  let (first, _) = subscriber.subscribe_track(track).unwrap()
+  let (second, _) = subscriber.subscribe_track(track).unwrap()
+  ignore(subscriber.receive(StreamOpened(Request(first), StreamId(20))))
+  ignore(subscriber.receive(StreamOpened(Request(second), StreamId(22))))
+  ignore(subscriber.take_notices())
+  let ok = @protocol.encode_subscribe_ok({
+    track_alias: 1UL,
+    parameters: [],
+    properties: b"",
+  }).unwrap()
+  assert_eq(subscriber.receive(StreamData(StreamId(20), ok)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    Subscribe(LocalSubscribeEstablishedNotice(first, 1UL)),
+  ])
+  assert_eq(subscriber.receive(StreamData(StreamId(22), ok)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    Subscribe(LocalSubscribeEstablishedNotice(second, 1UL)),
+  ])
+
+  let header = client_subgroup_header(1UL, 0UL)
+  let wire = @protocol.encode_subgroup_stream(header, [
+    client_object(0UL, b"first"),
+  ]).unwrap()
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(30), Unidirectional)))
+  ignore(subscriber.take_notices())
+  assert_eq(subscriber.receive(StreamData(StreamId(30), wire)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
+  let first_notices = subscriber.take_notices()
+  let mut first_request_id : UInt64? = None
+  for notice in first_notices {
+    match notice {
+      Object(ObjectReceivedNotice(id, _, _, _, frames)) =>
+        if frames.length() == 1 && frames[0].payload == b"first" {
+          first_request_id = Some(id.to_uint64())
+        }
+      _ => ()
+    }
+  }
+  let first_request_id = first_request_id.unwrap()
+  assert_true(
+    first_request_id == first.to_uint64() ||
+    first_request_id == second.to_uint64(),
+  )
+
+  let header = client_subgroup_header(1UL, 1UL)
+  let wire = @protocol.encode_subgroup_stream(header, [
+    client_object(0UL, b"second"),
+  ]).unwrap()
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(32), Unidirectional)))
+  ignore(subscriber.take_notices())
+  assert_eq(subscriber.receive(StreamData(StreamId(32), wire)), Ok([]))
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(32))), Ok([]))
+  let second_request_id = subscriber
+    .take_notices()
+    .filter_map(fn(notice) {
+      match notice {
+        Object(ObjectReceivedNotice(id, _, _, _, frames)) =>
+          if frames.length() == 1 && frames[0].payload == b"second" {
+            Some(id.to_uint64())
+          } else {
+            None
+          }
+        _ => None
+      }
+    })[0]
+  assert_true(second_request_id != first_request_id)
+  assert_true(
+    second_request_id == first.to_uint64() ||
+    second_request_id == second.to_uint64(),
+  )
+}

@@ -27,6 +27,11 @@ fn connection_other_subscription_overlaps(
 }
 
 ///|
+fn prefix_overlap_error() -> @protocol.RequestErrorMessage {
+  { code: 0x30UL, retry_interval: 0UL, reason: b"", redirect: b"", }
+}
+
+///|
 fn RelayServer::handle_subscribe_tracks_notice(
   self : RelayServer,
   conn : RelayConnection,
@@ -37,6 +42,12 @@ fn RelayServer::handle_subscribe_tracks_notice(
       self.handle_subscribe_tracks_requested(conn, token, prefix, parameters)
     PeerSubscribeTracksUpdateRequestedNotice(update, prefix) =>
       self.handle_subscribe_tracks_update_requested(conn, update, prefix)
+    PeerSubscribeTracksRejectedNotice(token, _error) =>
+      self.remove_subscribe_tracks_registration(conn, token.request_id())
+    PeerSubscribeTracksUpdateRejectedNotice(update, _error) =>
+      self.remove_subscribe_tracks_registration(conn, update.request_id())
+    PeerSubscribeTracksEndedNotice(token) =>
+      self.remove_subscribe_tracks_registration(conn, token.request_id())
     _ => ()
   }
 }
@@ -49,6 +60,15 @@ fn RelayServer::handle_subscribe_tracks_requested(
   prefix : @protocol.TrackNamespace,
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
+  if connection_other_subscription_overlaps(conn, token.request_id(), prefix) {
+    match
+      conn.operations.reject_subscribe_tracks(token, prefix_overlap_error()) {
+      Ok(_) => ()
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(_)) => ()
+    }
+    return
+  }
   match conn.operations.accept_subscribe_tracks(token) {
     Ok(_) => ()
     Err(Driver(_)) => {
@@ -77,27 +97,37 @@ fn RelayServer::handle_subscribe_tracks_update_requested(
   prefix : @protocol.TrackNamespace,
 ) -> Unit {
   let request_id = update.request_id()
-  let overlaps = connection_other_subscription_overlaps(
-    conn, request_id, prefix,
-  )
+  if connection_other_subscription_overlaps(conn, request_id, prefix) {
+    match
+      conn.operations.reject_subscribe_tracks_update(
+        update,
+        prefix_overlap_error(),
+      ) {
+      Ok(_) => self.remove_subscribe_tracks_registration(conn, request_id)
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(_)) => ()
+    }
+    return
+  }
   let response = @protocol.RequestOkMessage::{
     parameters: [],
     properties: b"",
   }
   match conn.operations.accept_subscribe_tracks_update(update, response) {
-    Ok(_) => {
-      if overlaps {
-        conn.subscribe_tracks.remove(request_id)
-        return
-      }
+    Ok(_) =>
       match conn.subscribe_tracks.get(request_id) {
         Some(registration) if registration.stream == update.stream() => {
           registration.prefix = prefix
+          registration.skipped.clear()
+          self.stop_outgoing_publishes_for_registration(
+            conn,
+            request_id,
+            Some(prefix),
+          )
           self.push_matching_tracks_to_registration(conn, registration)
         }
         _ => ()
       }
-    }
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(_)) => {
       let error = @protocol.RequestErrorMessage::{
@@ -107,11 +137,82 @@ fn RelayServer::handle_subscribe_tracks_update_requested(
         redirect: b"",
       }
       match conn.operations.reject_subscribe_tracks_update(update, error) {
-        Ok(_) => ()
+        Ok(_) => self.remove_subscribe_tracks_registration(conn, request_id)
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(_)) => ()
       }
     }
+  }
+}
+
+///|
+fn RelayServer::remove_subscribe_tracks_registration(
+  self : RelayServer,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+) -> Unit {
+  conn.subscribe_tracks.remove(request_id)
+  self.stop_outgoing_publishes_for_registration(conn, request_id, None)
+}
+
+///|
+fn RelayServer::stop_outgoing_publishes_for_registration(
+  self : RelayServer,
+  conn : RelayConnection,
+  subscribe_tracks_request_id : @session.RequestId,
+  keep_prefix : @protocol.TrackNamespace?,
+) -> Unit {
+  let request_ids : Array[@session.RequestId] = []
+  for (request_id, state) in conn.outgoing_publishes {
+    if state.subscribe_tracks_request_id != subscribe_tracks_request_id {
+      continue
+    }
+    let keep = match keep_prefix {
+      Some(prefix) => track_has_namespace_prefix(state.track, prefix)
+      None => false
+    }
+    if !keep {
+      request_ids.push(request_id)
+    }
+  }
+  for request_id in request_ids {
+    if conn.closing || conn.driver.failed() {
+      break
+    }
+    self.stop_outgoing_publish(conn, request_id)
+  }
+}
+
+///|
+fn RelayServer::stop_outgoing_publish(
+  self : RelayServer,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+) -> Unit {
+  let state = match conn.outgoing_publishes.get(request_id) {
+    Some(value) => value
+    None => return
+  }
+  if !state.accepted || !state.link_created {
+    conn.outgoing_publishes.remove(request_id)
+    match conn.operations.cancel_request(request_id) {
+      Ok(_) => ()
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(_)) => ()
+    }
+    return
+  }
+  let link = match state.link_id {
+    Some(link_id) => conn.links_by_id.get(link_id)
+    None => None
+  }
+  match link {
+    Some(value) if value.active && !value.done_sent => {
+      value.stopping = true
+      value.pending_done = Some({ code: 2UL, reason: b"", })
+      self.try_complete_link(value)
+    }
+    _ => conn.outgoing_publishes.remove(request_id)
   }
 }
 
@@ -153,6 +254,10 @@ fn RelayServer::push_track_to_subscribe_tracks_registration(
   if outgoing_publish_map_has_track(conn.outgoing_publishes, key) {
     return
   }
+  if conn.registrations.get(key) is Some(_) {
+    self.send_publish_skipped(conn, registration, key, hub.track)
+    return
+  }
   let allows = if registration.parameters.is_empty() {
     true
   } else {
@@ -170,7 +275,7 @@ fn RelayServer::push_track_to_subscribe_tracks_registration(
     }
   }
   if allows {
-    self.start_outgoing_publish(conn, key, hub)
+    self.start_outgoing_publish(conn, registration.request_id, key, hub)
   } else {
     self.send_publish_skipped(conn, registration, key, hub.track)
   }
@@ -198,6 +303,7 @@ fn RelayServer::send_publish_skipped(
 fn RelayServer::start_outgoing_publish(
   self : RelayServer,
   conn : RelayConnection,
+  subscribe_tracks_request_id : @session.RequestId,
   key : String,
   hub : HubTrack,
 ) -> Unit {
@@ -224,10 +330,13 @@ fn RelayServer::start_outgoing_publish(
   }
   conn.outgoing_publishes[request_id] = {
     track_key: key,
+    track: hub.track,
     track_alias,
+    subscribe_tracks_request_id,
     request_stream: None,
     accepted: false,
     link_created: false,
+    link_id: None,
   }
 }
 
@@ -342,18 +451,21 @@ fn RelayServer::maybe_create_outgoing_publish_link(
   state.link_created = true
   let link_id = self.next_link_id
   self.next_link_id = link_id + 1L
+  state.link_id = Some(link_id)
   let link = SubscriberLink::{
     id: link_id,
     connection_id: conn.id,
     subscription_stream: stream,
     track_key: state.track_key,
     track_alias: state.track_alias,
+    kind: OutgoingPublishSubscription(request_id),
+    stopping: false,
+    retry_on_timer: false,
     active: true,
     done_sent: false,
     active_targets: {},
     fill_pending: 0,
     pending_done: None,
-    outgoing_request_id: Some(request_id),
   }
   hub.links.push(link)
   conn.links_by_stream[stream] = link
@@ -372,13 +484,19 @@ fn RelayServer::handle_local_subscription_ended(
     None => return
   }
   guard conn.links_by_stream.get(stream) is Some(link) else { return }
-  if link.outgoing_request_id != Some(request_id) {
+  let matches = match link.kind {
+    OutgoingPublishSubscription(link_request_id) =>
+      link_request_id == request_id
+    _ => false
+  }
+  if !matches {
     return
   }
   if link.active {
     link.active = false
     link.done_sent = true
     link.pending_done = None
+    link.retry_on_timer = false
     self.drop_link_targets(conn, link)
     match self.tracks.get(link.track_key) {
       Some(track) => {

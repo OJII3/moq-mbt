@@ -22,6 +22,7 @@ pub(all) enum PublishNotice {
   )
   PeerPublicationAcceptedNotice(InboundRequest)
   PeerPublicationRejectedNotice(InboundRequest, @protocol.RequestErrorMessage)
+  PeerPublicationEndedNotice(InboundRequest)
   PublishDoneNotice(RequestId, @protocol.PublishDoneMessage)
   PublishStateNotifyReceivedNotice(
     RequestId,
@@ -83,6 +84,7 @@ pub(all) enum SubscribeTracksNotice {
     InboundRequest,
     @protocol.RequestErrorMessage,
   )
+  PeerSubscribeTracksEndedNotice(InboundRequest)
   LocalSubscribeTracksEstablishedNotice(RequestId)
   LocalSubscribeTracksRejectedNotice(RequestId, @protocol.RequestErrorMessage)
   PeerSubscribeTracksUpdateRequestedNotice(
@@ -132,6 +134,7 @@ pub(all) enum FetchNotice {
   FetchRangeEndedNotice(RequestId, @protocol.FetchRangeEnd)
   LocalFetchEndOfTrackNotice(RequestId)
   LocalFetchFinishedNotice(RequestId)
+  PeerFetchFinishedNotice(RequestId)
   LocalFetchFailedNotice(RequestId, @protocol.RequestErrorMessage)
   LocalFetchCancelledNotice(RequestId, UInt64)
   LocalFetchResetNotice(RequestId, StreamId, UInt64)

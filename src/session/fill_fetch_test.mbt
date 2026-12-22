@@ -654,8 +654,14 @@ test "peer update-created fill fetch cleanup allows PUBLISH_DONE after FIN" {
   )
   assert_eq(publisher.finish_fetch(3UL), Ok([SendFin(StreamId(60), b"")]))
   assert_eq(publisher.receive(SendCompleted(StreamId(60), Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(StreamId(60), Sent)),
+  ])
   assert_eq(publisher.receive(SendCompleted(StreamId(60), Sent)), Ok([]))
-  ignore(publisher.take_notices())
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(StreamId(60), Sent)),
+    Fetch(PeerFetchFinishedNotice(RequestId(3UL))),
+  ])
   let done = @protocol.PublishDoneMessage::{
     code: 3UL,
     stream_count: 2UL,

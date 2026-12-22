@@ -204,9 +204,9 @@ pub fn Session::remove_published_track(
     }
   }
   match request.track_alias {
-    Some(track_alias) if self.track_requests.aliases.get(track_alias) ==
-      Some(request_id) => self.track_requests.aliases.remove(track_alias)
-    _ => ()
+    Some(track_alias) =>
+      self.release_track_alias_for_request(request_id, track_alias)
+    None => ()
   }
   self.track_requests.largest_published_locations.remove(request_id)
   self.track_requests.pending_joining_locations.remove(request_id)
@@ -243,14 +243,14 @@ fn Session::receive_peer_publication(
     return Ok([SendFin(stream, error)])
   }
   let track_alias = TrackAlias(message.track_alias)
-  if self.track_requests.aliases.get(track_alias) is Some(_) {
+  if !self.can_bind_track_alias(request_id, track_alias, message.track) {
     return Err(AliasInUse)
   }
   let dynamic_groups = match track_supports_dynamic_groups(message.properties) {
     Some(value) => value
     None => return Err(UnexpectedMessage)
   }
-  self.track_requests.aliases[track_alias] = request_id
+  self.bind_track_alias(request_id, track_alias)
   let forward = subscription_forward(message.parameters)
   self.track_requests.requests[request_id] = {
     kind: Subscribing,
