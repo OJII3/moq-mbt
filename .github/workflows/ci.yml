@@ -59,6 +59,9 @@ jobs:
       - name: Run MoonBit tests
         run: moon test
 
+      - name: Run native relay server checks
+        run: bash scripts/check-relay.sh
+
       - name: Run protocol and session tests on JavaScript and WebAssembly
         run: |
           moon test --target js src/protocol src/lifecycle src/vi64 src/session src/js_adapter

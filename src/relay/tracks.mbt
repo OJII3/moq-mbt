@@ -9,6 +9,10 @@ fn RelayServer::handle_publish_notice(
       self.handle_publication(conn, token, track, properties)
     PublishDoneNotice(request_id, message) =>
       self.handle_publication_done(conn, request_id, message)
+    LocalPublishAcceptedNotice(request_id, track, track_alias) =>
+      self.handle_local_publish_accepted(conn, request_id, track, track_alias)
+    LocalPublishRejectedNotice(request_id, _error) =>
+      conn.outgoing_publishes.remove(request_id)
     _ => ()
   }
 }
@@ -34,6 +38,7 @@ fn RelayServer::handle_publication(
     Some(existing) => existing
     None => {
       let created = HubTrack::{
+        track,
         properties,
         publishers: [],
         links: [],
@@ -57,6 +62,7 @@ fn RelayServer::handle_publication(
     }
   }
   self.fulfill_pending_for_track(key)
+  self.publish_track_to_subscribe_tracks(key)
 }
 
 ///|
@@ -113,6 +119,8 @@ fn RelayServer::handle_subscribe_notice(
     ) => self.handle_subscription_update(conn, update, new_parameters)
     PeerSubscriptionEndedNotice(token, _track) =>
       self.handle_subscription_ended(conn, token)
+    LocalSubscriptionEndedNotice(request_id, stream, _track) =>
+      self.handle_local_subscription_ended(conn, request_id, stream)
     _ => ()
   }
 }
@@ -297,6 +305,7 @@ fn RelayServer::accept_subscription_for(
     active_targets: {},
     fill_pending: 0,
     pending_done: None,
+    outgoing_request_id: None,
   }
   hub.links.push(link)
   conn.links_by_stream[link.subscription_stream] = link
@@ -409,7 +418,9 @@ fn RelayServer::handle_subscription_ended(
   remove_link_maps(conn, link)
   remove_fill_mappings_for_link(conn, link.id)
   link.fill_pending = 0
-  self.release_local_track(conn, link.track_key)
+  if link.outgoing_request_id is None {
+    self.release_local_track(conn, link.track_key)
+  }
 }
 
 ///|
@@ -650,7 +661,10 @@ fn RelayServer::try_complete_link(
       self.remove_link_from_track_and_conn(conn, link)
       remove_fill_mappings_for_link(conn, link.id)
       link.fill_pending = 0
-      self.release_local_track(conn, link.track_key)
+      match link.outgoing_request_id {
+        Some(request_id) => conn.outgoing_publishes.remove(request_id)
+        None => self.release_local_track(conn, link.track_key)
+      }
     }
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) =>
@@ -667,7 +681,10 @@ fn RelayServer::try_complete_link(
           self.drop_link_targets(conn, link)
           remove_fill_mappings_for_link(conn, link.id)
           link.fill_pending = 0
-          self.release_local_track(conn, link.track_key)
+          match link.outgoing_request_id {
+            Some(request_id) => conn.outgoing_publishes.remove(request_id)
+            None => self.release_local_track(conn, link.track_key)
+          }
         }
         _ => ()
       }

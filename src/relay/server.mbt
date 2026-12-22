@@ -25,6 +25,7 @@ pub fn RelayServer::listen(
     next_target_id: 1L,
     connections: {},
     tracks: {},
+    namespaces: {},
     pending_subscriptions: [],
     cleanup_queue: [],
     retry_deadline_ms: None,
@@ -104,6 +105,7 @@ pub fn RelayServer::close(self : RelayServer) -> Unit {
     }
   }
   self.tracks.clear()
+  self.namespaces.clear()
   self.pending_subscriptions = []
   self.cleanup_queue.clear()
   self.retry_deadline_ms = None
@@ -170,6 +172,9 @@ fn RelayServer::add_connection(
     started: false,
     registrations: {},
     publishers: {},
+    namespace_publishers: {},
+    subscribe_tracks: {},
+    outgoing_publishes: {},
     links_by_stream: {},
     links_by_id: {},
     targets: {},
@@ -387,6 +392,8 @@ fn RelayServer::handle_opened_stream(
           conn.fill_stream_refs[stream] = { link_id, request_id, }
         None => ()
       }
+    Request(request_id) =>
+      self.handle_outgoing_request_opened(conn, request_id, stream)
     _ => ()
   }
 }
@@ -403,6 +410,16 @@ fn RelayServer::process_cleanup_queue(self : RelayServer) -> Unit {
 fn RelayServer::cleanup_connection(self : RelayServer, id : Int64) -> Unit {
   guard self.connections.remove_and_get(id) is Some(conn) else { return }
   conn.closing = true
+  let namespace_request_ids : Array[@session.RequestId] = []
+  for (request_id, _) in conn.namespace_publishers {
+    namespace_request_ids.push(request_id)
+  }
+  for request_id in namespace_request_ids {
+    match conn.namespace_publishers.remove_and_get(request_id) {
+      Some(key) => self.remove_namespace_publisher_ref(id, request_id, key)
+      None => ()
+    }
+  }
   let target_ids : Array[Int64] = []
   for (target_id, _) in conn.targets {
     target_ids.push(target_id)
@@ -485,6 +502,9 @@ fn RelayServer::cleanup_connection(self : RelayServer, id : Int64) -> Unit {
   }
   conn.registrations.clear()
   conn.publishers.clear()
+  conn.namespace_publishers.clear()
+  conn.subscribe_tracks.clear()
+  conn.outgoing_publishes.clear()
   conn.links_by_stream.clear()
   conn.links_by_id.clear()
   conn.fill_request_links.clear()
@@ -595,10 +615,17 @@ fn RelayServer::handle_notice(
   notice : @session.SessionNotice,
 ) -> Unit {
   match notice {
+    Control(control_notice) => self.handle_control_notice(conn, control_notice)
     Publish(publish_notice) => self.handle_publish_notice(conn, publish_notice)
     Subscribe(subscribe_notice) =>
       self.handle_subscribe_notice(conn, subscribe_notice)
+    SubscribeTracks(subscribe_tracks_notice) =>
+      self.handle_subscribe_tracks_notice(conn, subscribe_tracks_notice)
     Fetch(fetch_notice) => self.handle_fetch_notice(conn, fetch_notice)
+    Namespace(namespace_notice) =>
+      self.handle_namespace_notice(conn, namespace_notice)
+    TrackStatus(track_status_notice) =>
+      self.handle_track_status_notice(conn, track_status_notice)
     Object(object_notice) => self.handle_object_notice(conn, object_notice)
     Datagram(datagram_notice) =>
       self.handle_datagram_notice(conn, datagram_notice)
@@ -608,6 +635,5 @@ fn RelayServer::handle_notice(
         SessionEndedNotice(_) => self.queue_cleanup(conn.id)
         _ => ()
       }
-    _ => ()
   }
 }

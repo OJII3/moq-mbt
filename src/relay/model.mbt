@@ -7,6 +7,7 @@ struct RelayServer {
   mut next_target_id : Int64
   connections : Map[Int64, RelayConnection]
   tracks : Map[String, HubTrack]
+  namespaces : Map[String, HubNamespace]
   mut pending_subscriptions : Array[PendingSubscription]
   cleanup_queue : Array[Int64]
   mut retry_deadline_ms : UInt64?
@@ -22,6 +23,9 @@ priv struct RelayConnection {
   mut started : Bool
   registrations : Map[String, LocalTrackRegistration]
   publishers : Map[@session.RequestId, PublisherRef]
+  namespace_publishers : Map[@session.RequestId, String]
+  subscribe_tracks : Map[@session.RequestId, SubscribeTracksRegistration]
+  outgoing_publishes : Map[@session.RequestId, OutgoingPublish]
   links_by_stream : Map[@session.StreamId, SubscriberLink]
   links_by_id : Map[Int64, SubscriberLink]
   targets : Map[Int64, OutgoingTarget]
@@ -34,10 +38,83 @@ priv struct RelayConnection {
 
 ///|
 priv struct HubTrack {
+  track : @protocol.TrackName
   mut properties : Bytes
   mut publishers : Array[PublisherSource]
   mut links : Array[SubscriberLink]
   cache : TrackCache
+}
+
+///|
+priv struct HubNamespace {
+  track_namespace : @protocol.TrackNamespace
+  mut publishers : Array[PublisherSource]
+}
+
+///|
+fn HubNamespace::add_publisher(
+  self : HubNamespace,
+  connection_id : Int64,
+  request_id : @session.RequestId,
+) -> Unit {
+  for source in self.publishers {
+    if source.connection_id == connection_id && source.request_id == request_id {
+      return
+    }
+  }
+  self.publishers.push({ connection_id, request_id, })
+}
+
+///|
+fn HubNamespace::remove_publisher(
+  self : HubNamespace,
+  connection_id : Int64,
+  request_id : @session.RequestId,
+) -> Bool {
+  let kept : Array[PublisherSource] = []
+  let mut removed = false
+  for source in self.publishers {
+    if source.connection_id == connection_id && source.request_id == request_id {
+      removed = true
+    } else {
+      kept.push(source)
+    }
+  }
+  if removed {
+    self.publishers = kept
+  }
+  removed
+}
+
+///|
+priv struct SubscribeTracksRegistration {
+  request_id : @session.RequestId
+  stream : @session.StreamId
+  mut prefix : @protocol.TrackNamespace
+  parameters : Array[@protocol.MessageParameter]
+  skipped : Map[String, Bool]
+}
+
+///|
+priv struct OutgoingPublish {
+  track_key : String
+  track_alias : @session.TrackAlias
+  mut request_stream : @session.StreamId?
+  mut accepted : Bool
+  mut link_created : Bool
+}
+
+///|
+fn outgoing_publish_map_has_track(
+  publishes : Map[@session.RequestId, OutgoingPublish],
+  track_key : String,
+) -> Bool {
+  for (_, state) in publishes {
+    if state.track_key == track_key {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -76,6 +153,7 @@ priv struct SubscriberLink {
   active_targets : Map[Int64, Bool]
   mut fill_pending : Int32
   mut pending_done : PendingDone?
+  outgoing_request_id : @session.RequestId?
 }
 
 ///|
