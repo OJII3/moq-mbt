@@ -80,7 +80,8 @@ pub fn RelayServer::poll(
 }
 
 ///|
-/// Run the relay loop until the server is closed.
+/// Block until `close` is called while driving acceptance, timers, and IO;
+/// transport failures are raised.
 pub fn RelayServer::run(
   self : RelayServer,
 ) -> Unit raise @transport.TransportError {

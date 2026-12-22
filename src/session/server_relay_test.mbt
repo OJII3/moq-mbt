@@ -699,9 +699,6 @@ test "server accepts duplicate local publications with distinct aliases and expl
     server.open_object_stream(StreamId(40), header_b),
     Err(Track(AliasMismatch)),
   )
-
-  // Supplied publisher must be a valid locally initiated Publishing record for
-  // the same track.
   let other_track = client_track(b"other")
   let (other_id, _) = server.register_published_track(other_track).unwrap()
   let req_wrong = @session.InboundRequest::new(6UL, 44)

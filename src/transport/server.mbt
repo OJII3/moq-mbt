@@ -1,5 +1,4 @@
 ///|
-/// Native MsQuic server listener. Accepted connections are `Connection` values.
 /// Call `close` when finished; methods run on the calling thread.
 struct Server {
   mut raw : RawServer?

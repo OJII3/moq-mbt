@@ -15,7 +15,8 @@ struct QuicSessionTransport {
 }
 
 ///|
-/// Create a session transport that sends through `connection`.
+/// Completion events for the wrapped connection must be forwarded through
+/// `complete_send` / `complete_datagram` until they reach a final state.
 pub fn QuicSessionTransport::new(
   connection : Connection,
 ) -> QuicSessionTransport {
@@ -294,8 +295,6 @@ struct QuicSessionDriver {
 }
 
 ///|
-/// Create a session driver for `session` over `connection`.
-///
 /// The driver uses the shared `SessionDriverConfig::default()` limits. `clock`
 /// defaults to `@env.now()` and is shared with the session through the driver's
 /// single monotonic clock.

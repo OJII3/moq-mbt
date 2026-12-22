@@ -1,5 +1,6 @@
 ///|
-/// Operational limits for one relay server.
+/// Limits enforced by one relay server. Cache byte/object limits apply per
+/// track; `max_rendezvous_timeout_ms` is in milliseconds.
 #derive(Debug, Eq)
 pub(all) struct RelayConfig {
   max_cache_bytes_per_track : UInt64

@@ -51,7 +51,8 @@ pub fn DatagramToken::to_uint64(self : DatagramToken) -> UInt64 {
 }
 
 ///|
-/// One endpoint of a MoQ session.
+/// Transport role fixed for the session: selects Request ID parity (client
+/// even, server odd) and SETUP direction.
 #derive(Debug, Eq)
 pub(all) enum SessionRole {
   Client
@@ -65,7 +66,6 @@ pub extend SessionRole with @moonbitlang/core/debug.Debug::{to_repr}
 pub extend SessionRole with Eq::{equal, not_equal}
 
 ///|
-/// The handshake direction selected by the session role.
 priv enum SessionHandshake {
   ClientSide(ClientHandshake)
   ServerSide(ServerHandshake)

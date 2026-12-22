@@ -25,7 +25,7 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 
 ## リレーサーバー
 
-`relay` パッケージの `RelayServer` は `transport.Server` で raw QUIC 接続を受け付け、各接続に `SessionRole::Server` の `Session` と `QuicSessionDriver` を割り当てる。単一スレッドのイベントループが transport イベントと driver の期限を処理し、`Server::activity` / `wait` で接続イベントを多重化する。再接続待ちのないプレーンなドラフト 22 リレーであり、track と namespace のハブ、複数 publisher の保持、subscriber への Object / Datagram fan-out、track alias のセッションごとの書換、上限付きのメモリ内 Object キャッシュからの `FETCH` と fill fetch、`TRACK_STATUS`、`SUBSCRIBE_TRACKS` からの `PUBLISH` 押し出し、`RENDEZVOUS_TIMEOUT` を扱う。WebTransport サーバーと upstream publisher への `SUBSCRIBE` / `FETCH` 中継は対象外とする。
+`relay` パッケージの `RelayServer` は `transport.Server` で raw QUIC 接続を受け付け、各接続に `SessionRole::Server` の `Session` と `QuicSessionDriver` を割り当てる。単一スレッドのイベントループが transport イベントと driver の期限を処理し、`Server::activity` / `wait` で接続イベントを多重化する。track と namespace のハブおよび上限付きキャッシュを `Session` の外側に置くことで、各接続のプロトコル状態とリレー全体の状態を分離する。対応機能と制約は [relay notes](relay.md) を参照する。
 
 ## セッションとトランスポートの境界
 

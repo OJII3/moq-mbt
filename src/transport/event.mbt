@@ -1,5 +1,6 @@
 ///|
-/// An error raised by the transport connection or server lifecycle for stream and datagram operations.
+/// Errors from connection and server operations, distinguishing closed state,
+/// queue/stream capacity, datagram limits, and backend failures.
 #derive(Debug)
 pub(all) suberror TransportError {
   TransportError(String)
@@ -87,8 +88,8 @@ fn datagram_send_state_from_code(code : Int32) -> DatagramSendState {
 }
 
 ///|
-/// An event produced by the transport connection for connection, stream, and
-/// datagram activity.
+/// Events drained from one connection's queue; `Timeout` means no event was
+/// available within the requested timeout.
 #derive(Debug)
 pub(all) enum Event {
   Connected

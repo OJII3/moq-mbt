@@ -216,9 +216,6 @@ fn validate_client_peer_setup(setup : @protocol.Setup) -> HandshakeError? {
 }
 
 ///|
-/// Implements the client SETUP exchange. No sockets, clocks, or transport
-/// stream IDs are interpreted here. Stream references are opaque caller-provided
-/// values.
 struct ClientHandshake {
   state : SetupHandshakeState
 }
@@ -239,7 +236,8 @@ pub fn ClientHandshake::new(
 }
 
 ///|
-/// Return the negotiated protocol version.
+/// The version fixed when the handshake was constructed, not inferred from
+/// received bytes.
 pub fn ClientHandshake::version(self : ClientHandshake) -> Version {
   self.state.version()
 }

@@ -1,8 +1,4 @@
 ///|
-/// Implements the server SETUP exchange. A server's local SETUP must not
-/// carry the client-only PATH or AUTHORITY options; a received client SETUP
-/// may carry them with basic syntax validation. No sockets, clocks, or
-/// transport stream IDs are interpreted here.
 struct ServerHandshake {
   state : SetupHandshakeState
 }
@@ -27,7 +23,8 @@ pub fn ServerHandshake::new(
 }
 
 ///|
-/// Return the negotiated protocol version.
+/// The version fixed when the handshake was constructed, not inferred from
+/// received bytes.
 pub fn ServerHandshake::version(self : ServerHandshake) -> Version {
   self.state.version()
 }

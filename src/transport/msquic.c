@@ -661,8 +661,6 @@ moonbit_bytes_t moq_connection_event_data(connection *c) {
     return data;
 }
 
-/* Server */
-
 static void server_set_error(moonbit_bytes_t err, int32_t cap, const char *fmt, ...) {
     if (!err || cap <= 0) return;
     char *out = (char *)err;
@@ -788,25 +786,14 @@ static void server_release(server_state *s) {
     if (atomic_fetch_sub(&s->refs, 1) == 1) server_state_destroy(s);
 }
 
-static QUIC_STATUS QUIC_API listener_cb(HQUIC listener, void *ctx,
-                                        QUIC_LISTENER_EVENT *event) {
-    (void)listener;
-    server_state *s = ctx;
-    /* Keep the server state alive while this callback runs. Concurrent
-     * moq_server_close drops the owner's reference after ListenerClose, so the
-     * callback must not touch s->api or s->configuration without its own ref.
-     * ListenerClose completes before close drains the accept queue, so a
-     * connection admitted before this callback returns is still reclaimed. */
-    server_retain(s);
-    if (event->Type != QUIC_LISTENER_EVENT_NEW_CONNECTION) {
-        server_release(s);
+static QUIC_STATUS handle_listener_event(server_state *s,
+                                         QUIC_LISTENER_EVENT *event) {
+    if (event->Type != QUIC_LISTENER_EVENT_NEW_CONNECTION)
         return QUIC_STATUS_SUCCESS;
-    }
 
     pthread_mutex_lock(&s->mutex);
     if (s->closed) {
         pthread_mutex_unlock(&s->mutex);
-        server_release(s);
         return QUIC_STATUS_ABORTED;
     }
     server_activity_locked(s);
@@ -815,10 +802,7 @@ static QUIC_STATUS QUIC_API listener_cb(HQUIC listener, void *ctx,
     pthread_mutex_unlock(&s->mutex);
 
     connection *c = connection_alloc();
-    if (!c) {
-        server_release(s);
-        return QUIC_STATUS_OUT_OF_MEMORY;
-    }
+    if (!c) return QUIC_STATUS_OUT_OF_MEMORY;
     server_retain(s);
     c->api = s->api;
     c->server = s;
@@ -831,10 +815,10 @@ static QUIC_STATUS QUIC_API listener_cb(HQUIC listener, void *ctx,
     s->api->SetCallbackHandler(conn, (void *)conn_cb, c);
     QUIC_STATUS status = s->api->ConnectionSetConfiguration(conn, s->configuration);
     if (QUIC_FAILED(status)) {
-        /* Returning failure rejects the connection and MsQuic frees the handle. */
+        /* QUIC_LISTENER_CALLBACK in msquic.h: a failed status rejects the
+         * connection and MsQuic owns the event's Connection handle. */
         c->connection = NULL;
         connection_free(c);
-        server_release(s);
         return status;
     }
     c->connection_started = 1;
@@ -846,8 +830,17 @@ static QUIC_STATUS QUIC_API listener_cb(HQUIC listener, void *ctx,
     s->accept_tail = c;
     server_activity_locked(s);
     pthread_mutex_unlock(&s->mutex);
-    server_release(s);
     return QUIC_STATUS_SUCCESS;
+}
+
+static QUIC_STATUS QUIC_API listener_cb(HQUIC listener, void *ctx,
+                                        QUIC_LISTENER_EVENT *event) {
+    (void)listener;
+    server_state *s = ctx;
+    server_retain(s);
+    QUIC_STATUS status = handle_listener_event(s, event);
+    server_release(s);
+    return status;
 }
 
 server_state *moq_server_listen(

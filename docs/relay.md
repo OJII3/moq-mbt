@@ -4,12 +4,7 @@
 
 ## 起動
 
-~~~sh
-moon run --release --target native src/cmd/moq_relay -- \
-  CERT KEY [--bind=HOST] [--port=PORT]
-~~~
-
-既定は `--bind=0.0.0.0`、`--port=4443`。起動すると実際の待受アドレスを含む `Listening on HOST:PORT` を stdout に出力する。`CERT` と `KEY` は MsQuic が読む PEM 証明書と秘密鍵で、loopback 試験には `scripts/check-relay.sh` と同じ一時 ECDSA P-256 証明書を使える。
+起動コマンドと証明書生成例は [README](../README.mbt.md#native-relay-server) を参照する。既定は `--bind=0.0.0.0`、`--port=4443`。起動すると実際の待受アドレスを含む `Listening on HOST:PORT` を stdout に出力する。`CERT` と `KEY` は MsQuic が読む PEM 証明書と秘密鍵で、loopback 試験には `scripts/check-relay.sh` と同じ一時 ECDSA P-256 証明書を使える。
 
 ## 動作
 

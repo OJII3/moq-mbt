@@ -17,7 +17,7 @@ CI の実 relay checks は Native QUIC の複数 Group/Object publish/subscribe�
 
 このため `publish-namespace-multi-publisher-retention` と `rendezvous-timeout` を含む、対応する 37 個の moq-interop-runner client scenario をすべて CI で実行する。
 
-この repo の native `moq_relay` は raw QUIC の Draft 22 リレーとして publish/subscribe、cache/FETCH、namespace、`SUBSCRIBE_TRACKS` を提供する。Browser WebTransport と upstream FETCH を含む固定 interop は引き続き aiomoqt relay を使い、native relay 単体は `scripts/check-relay.sh` で確認する。詳細は [relay notes](relay.md) を参照する。
+この repo の native `moq_relay` は raw QUIC 向けに同じ Draft 22 リレーの一部機能を提供する。Browser WebTransport と upstream FETCH を含む固定 interop は引き続き aiomoqt relay を使い、native relay 単体は `scripts/check-relay.sh` で確認する。対応範囲は [relay notes](relay.md) を参照する。
 
 ## シナリオ
 
