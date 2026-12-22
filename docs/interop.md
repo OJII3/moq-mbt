@@ -17,6 +17,8 @@ CI の実 relay checks は Native QUIC の複数 Group/Object publish/subscribe�
 
 このため `publish-namespace-multi-publisher-retention` と `rendezvous-timeout` を含む、対応する 37 個の moq-interop-runner client scenario をすべて CI で実行する。
 
+この repo の native `moq_relay` は raw QUIC の Draft 22 リレーとして publish/subscribe、cache/FETCH、namespace、`SUBSCRIBE_TRACKS` を提供する。Browser WebTransport と upstream FETCH を含む固定 interop は引き続き aiomoqt relay を使い、native relay 単体は `scripts/check-relay.sh` で確認する。詳細は [relay notes](relay.md) を参照する。
+
 ## シナリオ
 
 standalone FETCH は publisher が live PUBLISH 中に relay からの upstream FETCH request へ応答し、Group 0–1 の Object を返す。`track_probe fetch` は group と object の範囲を指定できる。relay は要求された object offset を保持し、client は要求範囲の外にある Object を `InvalidFetchRange` として拒否する。CI は group 0 object 1 から group 1 object 1 までを取得し、2 Objects を確認する。
@@ -65,6 +67,7 @@ nix develop -c moon check --target js --deny-warn src/js_adapter
 nix develop -c moon check --target wasm-gc --deny-warn src/protocol src/session
 nix develop -c moon test --target wasm-gc src/protocol src/session
 nix develop -c moon test --target js src/protocol src/session src/js_adapter
+nix develop -c bash scripts/check-relay.sh
 nix develop -c bash scripts/check-interop.sh
 nix develop -c npm ci
 nix develop -c bash scripts/check-interop-dual.sh
@@ -167,4 +170,4 @@ MsQuic の callback は C のメモリだけを操作し、受信データをキ
 
 受信イベントは 1 MiB / 256 件を目安に保持する。この上限に達すると adapter は該当 stream の受信 callback を停止し、アプリケーションが event を取り出して半分以下になった時点で再開する。接続全体は停止しない。単一の receive callback が上限を超える分は、その callback の範囲で一時的に保持する。stream 送信は 1 MiB / 256 件、Datagram 送信は 1 MiB / 64 件まで保持する。ストリーム上限は同時 64 本。上限超過を暗黙のデータ破棄として扱わない。
 
-track_probe は一度に一つの track を publish または subscribe し、各 Group に一つの Subgroup stream を開く。session API は複数の track request と複数の Object stream を管理する。transport.Client の操作は単一の呼び出し元から直列に行い、終了時には close() を呼ぶ。自動 finalizer はない。Native executable は -lmsquic -lpthread を link する。
+track_probe は一度に一つの track を publish または subscribe し、各 Group に一つの Subgroup stream を開く。session API は複数の track request と複数の Object stream を管理する。transport.Connection の操作は単一の呼び出し元から直列に行い、終了時には close() を呼ぶ。自動 finalizer はない。Native executable は -lmsquic -lpthread を link する。

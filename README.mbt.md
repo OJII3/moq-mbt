@@ -4,6 +4,7 @@ Media over QUIC (MoQ) Transport implementation in [MoonBit](https://www.moonbitl
 
 - **Native**: raw QUIC via [`libmsquic`](https://github.com/microsoft/msquic)
 - **Browser**: JavaScript / WebAssembly via WebTransport
+- **Relay**: native Draft 22 relay server for raw QUIC clients
 - **Sans-I/O**: protocol codec and session state machine are decoupled from network I/O, timers, and platform runtimes
 - **Interop**: verified against a pinned aiomoqt relay, including Native ↔ relay ↔ Browser paths
 
@@ -15,7 +16,8 @@ Media over QUIC (MoQ) Transport implementation in [MoonBit](https://www.moonbitl
 | `OJII3/moq-mbt/protocol` | Framing and message serialization | Native, JS |
 | `OJII3/moq-mbt/session` | Session state machine and request lifecycles | Native, JS |
 | `OJII3/moq-mbt/driver` | Portable session action pump shared by native and browser adapters | Native, JS |
-| `OJII3/moq-mbt/transport` | Native QUIC client, `SessionTransport`, and `QuicSessionDriver` | Native |
+| `OJII3/moq-mbt/transport` | Native QUIC `Connection`, `Server` listener, `SessionTransport`, and `QuicSessionDriver` | Native |
+| `OJII3/moq-mbt/relay` | Native Draft 22 relay server over raw QUIC | Native |
 | `OJII3/moq-mbt/test_support` | Scripted transport for tests | Native, JS |
 | `OJII3/moq-mbt/js_adapter` | WebTransport adapter and browser session facade | JS (Browser) |
 
@@ -46,6 +48,21 @@ RELAY_URL=moqt://127.0.0.1:4443/interop TLS_DISABLE_VERIFY=1 \
 ```
 
 See [interop notes](docs/interop.md) for the remaining probe commands, runner interface, relay setup, and Docker image.
+
+### Native relay server
+
+Generate a short-lived self-signed EC certificate for loopback use, then start the relay:
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out key.pem
+openssl req -x509 -new -key key.pem -sha256 -days 1 \
+  -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+  -out cert.pem
+moon run --release --target native src/cmd/moq_relay -- \
+  cert.pem key.pem --bind=127.0.0.1 --port=4443
+```
+
+Use the publish/subscribe commands above with `--insecure` (loopback only). See [relay notes](docs/relay.md) for behavior and scope.
 
 ### Browser sample
 
@@ -81,7 +98,7 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 
 ### Native session driver
 
-Create a `@transport.Client` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@transport.QuicSessionDriver::new(client, session)`. Use `operations()` for MoQ operations and object writers, feed raw transport events to `handle_transport_event`, and drain `take_notices` / `take_opened_streams`; `pump` / `tick` advance pending work, and `failure` reports terminal driver errors. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
+Create a `@transport.Connection` with `@transport.Connection::connect` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@transport.QuicSessionDriver::new(connection, session)`. Server connections come from `@transport.Server::listen` and `accept` and use a `Server`-role session. Use `operations()` for MoQ operations and object writers, feed raw transport events to `handle_transport_event`, and drain `take_notices` / `take_opened_streams`; `pump` / `tick` advance pending work, and `failure` reports terminal driver errors. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
 
 ### Browser client
 
@@ -100,6 +117,7 @@ let client_result = @js_adapter.BrowserClient::connect(
 ```sh
 moon test                              # unit tests
 moon bench --target native --release   # protocol / session / driver benchmarks
+bash scripts/check-relay.sh            # native relay server checks (no Docker)
 bash scripts/check-interop.sh          # protocol / relay interop (Docker)
 bash scripts/check-interop-dual.sh     # Native ↔ Browser dual interop
 bash scripts/check-native-leaks.sh     # Valgrind leak check (Linux)
@@ -109,6 +127,7 @@ bash scripts/check-browser-leaks.sh    # Playwright Chromium leak check
 ## Documentation
 
 - [Architecture notes](docs/architecture.md)
+- [Relay notes](docs/relay.md)
 - [Interop notes](docs/interop.md)
 - [JavaScript adapter](docs/js-adapter.md)
 - [WebTransport adapter](src/js_adapter/README.md)
