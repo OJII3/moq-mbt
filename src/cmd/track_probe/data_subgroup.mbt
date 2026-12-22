@@ -88,7 +88,7 @@ fn DataSubgroupObservation::observe_notices(
         subscription => self.established = true
       Subscribe(LocalSubscribeRejectedNotice(id, error)) if id.to_uint64() ==
         subscription => fail("SUBSCRIBE rejected: \{error.to_repr()}")
-      Object(ObjectReceivedNotice(id, _, header, frames)) if id.to_uint64() ==
+      Object(ObjectReceivedNotice(id, _, _, header, frames)) if id.to_uint64() ==
         subscription => self.observe(header, frames)
       Datagram(ObjectDatagramReceivedNotice(id, _, _)) if id.to_uint64() ==
         subscription => fail("received an unexpected object datagram")
@@ -277,7 +277,9 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
     if subscription_stream is None {
       for notice in lifecycle_poll(publisher, 10) {
         match notice {
-          Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track)) => {
+          Subscribe(
+            PeerSubscriptionRequestedNotice(request, subscribed_track, _),
+          ) => {
             guard subscribed_track == track else {
               fail(
                 "upstream SUBSCRIBE used \{subscribed_track.to_display_string()}; expected the 19-field namespace",

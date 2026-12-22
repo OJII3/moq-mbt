@@ -159,6 +159,124 @@ test "object group writer aborts an open stream without FIN" {
 }
 
 ///|
+fn accept_datagram_subscription(
+  publisher : @session.Session,
+  request_id : UInt64,
+  stream : Int64,
+  track : @protocol.TrackName,
+  track_alias : UInt64,
+  publisher_request_id : @session.RequestId,
+  response_parameters~ : Array[@protocol.MessageParameter] = [],
+) -> Unit raise {
+  assert_eq(
+    publisher.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_subscribe({ request_id, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(publisher.take_notices(), [
+    Subscribe(
+      PeerSubscriptionRequestedNotice(
+        @session.InboundRequest::new(request_id, stream),
+        track,
+        [],
+      ),
+    ),
+  ])
+  assert_eq(
+    publisher.accept_subscription(
+      @session.InboundRequest::new(request_id, stream),
+      publisher=Some(publisher_request_id),
+    ),
+    Ok([
+      SendChunk(
+        StreamId(stream),
+        @protocol.encode_subscribe_ok({
+          track_alias,
+          parameters: response_parameters,
+          properties: b"",
+        }).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(publisher.take_notices(), [
+    Subscribe(
+      PeerSubscriptionAcceptedNotice(
+        @session.InboundRequest::new(request_id, stream),
+        track_alias,
+      ),
+    ),
+  ])
+}
+
+///|
+test "send_object_datagram_for_track fans out across duplicate local publications" {
+  let publisher = client_session_ready()
+  let track = publisher_track()
+  let pub_a = cancellation_publish_track(publisher, track, 1UL, 20)
+  let pub_b = cancellation_publish_track(publisher, track, 2UL, 22)
+  accept_datagram_subscription(publisher, 1UL, 40, track, 1UL, RequestId(pub_a))
+  accept_datagram_subscription(publisher, 3UL, 42, track, 2UL, RequestId(pub_b))
+  let (tokens, actions) = publisher
+    .send_object_datagram_for_track(
+      track,
+      update_datagram(0UL, 0UL, b"payload"),
+    )
+    .unwrap()
+  assert_eq(tokens.length(), 2)
+  let aliases : Array[UInt64] = []
+  for action in actions {
+    match action {
+      SendDatagram(_, bytes) =>
+        match @protocol.decode_datagram(bytes) {
+          Complete(Object(datagram), _) => {
+            assert_eq(datagram.payload, b"payload")
+            aliases.push(datagram.track_alias)
+          }
+          _ => fail("expected an Object Datagram")
+        }
+      _ => fail("expected only datagrams")
+    }
+  }
+  assert_eq(aliases.length(), 2)
+  assert_true(aliases.contains(1UL))
+  assert_true(aliases.contains(2UL))
+  assert_eq(publisher.take_notices(), [
+    Datagram(DatagramQueuedNotice(tokens[0])),
+    Datagram(DatagramQueuedNotice(tokens[1])),
+  ])
+
+  let location : Array[@protocol.MessageParameter] = [
+    { kind: 0x09UL, value: Location(1UL, 0UL), },
+  ]
+  accept_datagram_subscription(
+    publisher,
+    5UL,
+    44,
+    track,
+    1UL,
+    RequestId(pub_a),
+    response_parameters=location,
+  )
+  accept_datagram_subscription(
+    publisher,
+    7UL,
+    46,
+    track,
+    2UL,
+    RequestId(pub_b),
+    response_parameters=location,
+  )
+}
+
+///|
 test "send_object_datagram_for_track fans out to every subscription" {
   let publisher = publisher_announced()
   let track = publisher_track()

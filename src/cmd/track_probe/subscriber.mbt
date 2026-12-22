@@ -40,7 +40,7 @@ fn handle_subscriber_notices(
         )
       Lifecycle(SessionEndedNotice(end)) =>
         fail("session ended: \{end.to_repr()}")
-      Object(ObjectReceivedNotice(_, _, header, frames)) => {
+      Object(ObjectReceivedNotice(_, _, _, header, frames)) => {
         guard header.group_id < state.group_count else {
           fail("received unexpected group \{header.group_id}")
         }

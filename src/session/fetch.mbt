@@ -292,6 +292,22 @@ priv struct OutgoingFetchDataStream {
 }
 
 ///|
+/// Return the `[start, end)` bounds of a peer-initiated fill fetch. The end
+/// location is exclusive, matching `send_fetch_object` range checks.
+/// `request_id` is the fill fetch Request ID: the initial SUBSCRIBE Request ID
+/// or the REQUEST_UPDATE Request ID that opened it.
+pub fn Session::fill_fetch_bounds(
+  self : Session,
+  request_id : RequestId,
+) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
+  match self.fetch.fetches.get(request_id) {
+    Some(fetch) if fetch.fill && !fetch.locally_initiated =>
+      Some((fetch.start, fetch.end_location.unwrap_or(fetch.end)))
+    _ => None
+  }
+}
+
+///|
 /// Start an independent request for a historical Object range.
 pub fn Session::fetch_track(
   self : Session,
@@ -1083,7 +1099,7 @@ fn Session::receive_fetch_response(
           RequestUpdate(update) if !fetch.locally_initiated &&
             fetch.state.is_accepted() &&
             !fetch.lifetime.peer_send_closed => {
-            if (update.request_id & 1UL) != 1UL {
+            if !self.peer_request_id_valid(update.request_id) {
               return Err(InvalidRequestId)
             }
             let update_request_id = RequestId(update.request_id)
@@ -1127,7 +1143,7 @@ fn Session::receive_fetch_response(
           }
           RequestOk(response) if fetch.locally_initiated &&
             fetch.pending_update_id is Some(update_id) => {
-            if (update_id.to_uint64() & 1UL) != 0UL {
+            if !self.local_request_id_valid(update_id.to_uint64()) {
               return Err(UnexpectedMessage)
             }
             fetch.pending_update_id = None
@@ -1202,7 +1218,7 @@ pub fn Session::accept_fetch_update(
   if fetch.stream != Some(stream) {
     return Err(UnknownStream)
   }
-  if (update_id.to_uint64() & 1UL) == 0UL ||
+  if !self.peer_request_id_valid(update_id.to_uint64()) ||
     fetch.stream is None ||
     fetch.pending_update_id != Some(update_id) {
     return Err(InvalidRequestId)

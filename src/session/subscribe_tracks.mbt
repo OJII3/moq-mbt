@@ -20,6 +20,7 @@ priv struct InboundSubscribeTracks {
   skipped : Array[@protocol.TrackName]
   mut lifetime : @lifecycle.RequestLifetime
   mut completed_queued : Bool
+  mut end_notified : Bool
 }
 
 ///|
@@ -52,7 +53,7 @@ fn Session::receive_peer_subscribe_tracks(
   stream : StreamId,
   message : @protocol.NamespaceRequestMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if (message.request_id & 1UL) != 1UL {
+  if !self.peer_request_id_valid(message.request_id) {
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)
@@ -125,6 +126,7 @@ fn Session::receive_peer_subscribe_tracks(
     skipped: [],
     lifetime: @lifecycle.RequestLifetime::new(),
     completed_queued: false,
+    end_notified: false,
   }
   self.subscription_tracks.inbound_subscribe_tracks[stream] = inbound
   self.set_request_stream_owner(
@@ -173,7 +175,27 @@ fn Session::reject_inbound_subscribe_tracks_updates(
       ),
     )
   }
+  self.notify_inbound_subscribe_tracks_ended(stream, inbound)
   Ok(self.finish_actions([SendFin(stream, bytes)]))
+}
+
+///|
+fn Session::notify_inbound_subscribe_tracks_ended(
+  self : Session,
+  stream : StreamId,
+  inbound : InboundSubscribeTracks,
+) -> Unit {
+  if inbound.end_notified {
+    return
+  }
+  inbound.end_notified = true
+  self.emit_notice(
+    SubscribeTracks(
+      PeerSubscribeTracksEndedNotice(
+        InboundRequest::new(inbound.request_id, stream),
+      ),
+    ),
+  )
 }
 
 ///|
@@ -182,7 +204,7 @@ fn Session::receive_peer_subscribe_tracks_update(
   stream : StreamId,
   update : @protocol.RequestUpdateMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if (update.request_id & 1UL) != 1UL {
+  if !self.peer_request_id_valid(update.request_id) {
     return Err(InvalidRequestId)
   }
   let update_id = RequestId(update.request_id)
@@ -840,8 +862,13 @@ fn Session::end_inbound_subscribe_tracks_request(
     Some(value) => value
     None => return []
   }
+  let was_terminal = inbound.state.is_terminal()
   inbound.state = Terminal
   inbound.pending_updates = []
   self.request_routing.inbound_buffers.remove(stream)
-  lifetime_transition_actions(stream, update)
+  let actions = lifetime_transition_actions(stream, update)
+  if !was_terminal {
+    self.notify_inbound_subscribe_tracks_ended(stream, inbound)
+  }
+  actions
 }

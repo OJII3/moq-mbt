@@ -13,7 +13,8 @@ import {
 #derive(@debug.Debug)
 pub(all) suberror TransportError {
   TransportError(String)
-  ClientClosed
+  ConnectionClosed
+  ServerClosed
   SendQueueFull
   SendTooLarge(Int32, Int32)
   DatagramSendUnavailable
@@ -25,20 +26,20 @@ pub(all) suberror TransportError {
 pub fn TransportError::to_repr(Self) -> @debug.Repr
 
 // Types and methods
-type Client
-pub fn Client::abort_send(Self, Int64, Int64) -> Unit raise TransportError
-pub fn Client::close(Self, error_code? : Int64) -> Unit
-pub fn Client::connect(String, Int32, insecure? : Bool) -> Self raise TransportError
-pub fn Client::datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
-pub fn Client::has_stream_capacity(Self) -> Bool raise TransportError
-pub fn Client::initial_destination_connection_id(Self) -> Bytes? raise TransportError
-pub fn Client::negotiated_alpn(Self) -> Bytes? raise TransportError
-pub fn Client::next_event(Self, Int32) -> Event raise TransportError
-pub fn Client::open_bidi(Self) -> Int64 raise TransportError
-pub fn Client::open_uni(Self) -> Int64 raise TransportError
-pub fn Client::send(Self, Int64, Bytes, fin? : Bool) -> Unit raise TransportError
-pub fn Client::send_datagram(Self, Bytes) -> Int64 raise TransportError
-pub fn Client::stop_receiving(Self, Int64, Int64) -> Unit raise TransportError
+type Connection
+pub fn Connection::abort_send(Self, Int64, Int64) -> Unit raise TransportError
+pub fn Connection::close(Self, error_code? : Int64) -> Unit
+pub fn Connection::connect(String, Int32, insecure? : Bool) -> Self raise TransportError
+pub fn Connection::datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
+pub fn Connection::has_stream_capacity(Self) -> Bool raise TransportError
+pub fn Connection::initial_destination_connection_id(Self) -> Bytes? raise TransportError
+pub fn Connection::negotiated_alpn(Self) -> Bytes? raise TransportError
+pub fn Connection::next_event(Self, Int32) -> Event raise TransportError
+pub fn Connection::open_bidi(Self) -> Int64 raise TransportError
+pub fn Connection::open_uni(Self) -> Int64 raise TransportError
+pub fn Connection::send(Self, Int64, Bytes, fin? : Bool) -> Unit raise TransportError
+pub fn Connection::send_datagram(Self, Bytes) -> Int64 raise TransportError
+pub fn Connection::stop_receiving(Self, Int64, Int64) -> Unit raise TransportError
 
 #derive(Eq, @debug.Debug)
 pub(all) struct DatagramSendCapability {
@@ -93,7 +94,7 @@ pub fn QuicSessionDriver::failed(Self) -> Bool
 pub fn QuicSessionDriver::failure(Self) -> @driver.SessionDriverFailureReason?
 pub fn QuicSessionDriver::handle_transport_event(Self, Event) -> Unit
 pub fn QuicSessionDriver::has_pending_sends(Self, @session.StreamId) -> Bool
-pub fn QuicSessionDriver::new(Client, @session.Session, clock? : () -> UInt64) -> Self
+pub fn QuicSessionDriver::new(Connection, @session.Session, clock? : () -> UInt64) -> Self
 pub fn QuicSessionDriver::next_deadline_ms(Self) -> UInt64?
 pub fn QuicSessionDriver::operations(Self) -> @driver.SessionOperations
 pub fn QuicSessionDriver::pump(Self) -> Unit
@@ -105,7 +106,15 @@ pub fn QuicSessionDriver::tick(Self) -> Unit
 type QuicSessionTransport
 pub fn QuicSessionTransport::complete_datagram(Self, Int64, DatagramSendState) -> Unit
 pub fn QuicSessionTransport::complete_send(Self, @session.StreamId, Bool) -> Unit
-pub fn QuicSessionTransport::new(Client) -> Self
+pub fn QuicSessionTransport::new(Connection) -> Self
+
+type Server
+pub fn Server::accept(Self, Int32) -> Connection? raise TransportError
+pub fn Server::activity(Self) -> UInt64 raise TransportError
+pub fn Server::close(Self) -> Unit
+pub fn Server::listen(String, String, String, Int32) -> Self raise TransportError
+pub fn Server::port(Self) -> Int32 raise TransportError
+pub fn Server::wait(Self, UInt64, Int32) -> UInt64 raise TransportError
 
 #derive(Eq, @debug.Debug)
 pub(all) enum StreamDirection {

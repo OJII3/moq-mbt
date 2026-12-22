@@ -125,7 +125,7 @@ fn Session::end_session(
   }
   self.state = Closed
   self.control.clear()
-  self.handshake.buffer.clear()
+  self.handshake.clear_buffer()
   self.pending_sends.clear()
   self.pending_datagram_sends.clear()
   self.request_routing.clear()

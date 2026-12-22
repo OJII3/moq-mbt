@@ -245,7 +245,7 @@ fn Session::receive_peer_track_status(
   stream : StreamId,
   message : @protocol.SubscribeMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if (message.request_id & 1UL) != 1UL {
+  if !self.peer_request_id_valid(message.request_id) {
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)

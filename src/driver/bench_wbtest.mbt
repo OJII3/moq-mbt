@@ -11,10 +11,7 @@ fn bench_driver_timed_publisher() -> @session.Session {
     first_object: true,
     has_properties: false,
   }
-  let token = match session.open_object_stream(StreamId(40), header).unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => abort("expected object stream open")
-  }
+  let token = session.open_object_stream(StreamId(40), header).unwrap().0
   ignore(session.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(session.take_notices())
   session

@@ -3,6 +3,7 @@ fn resubscribe_start_session(
   desired : Array[@session.DesiredSubscription],
 ) -> @session.Session {
   let session = @session.Session::new(
+    Client,
     Draft22,
     { options: [], },
     desired_subscriptions=desired,
@@ -94,6 +95,7 @@ test "desired subscription snapshots are independent copies" {
     },
   ]
   let session = @session.Session::new(
+    Client,
     Draft22,
     { options: [], },
     desired_subscriptions=source,

@@ -39,6 +39,7 @@ test "SUBSCRIBE PUBLISH_DONE closes its request direction once while objects dra
     Object(
       ObjectReceivedNotice(
         0UL,
+        40,
         { namespace_fields: [b"demo"], name: b"video", },
         header,
         [subscriber_frame(0UL, b"late")],
@@ -49,6 +50,7 @@ test "SUBSCRIBE PUBLISH_DONE closes its request direction once while objects dra
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(subscriber.take_notices(), [
     Object(GroupFinishedNotice(0UL, 0UL)),
+    Object(ObjectStreamFinishedNotice(0UL, 40)),
     Publish(
       PublishDoneNotice(0UL, { code: 0UL, stream_count: 1UL, reason: b"", }),
     ),
@@ -228,6 +230,7 @@ test "SUBSCRIBE update FIN still accepts SUBSCRIBE_OK, late Objects, and PUBLISH
     Object(
       ObjectReceivedNotice(
         0UL,
+        40,
         { namespace_fields: [b"demo"], name: b"video", },
         header,
         [frame],
@@ -238,6 +241,7 @@ test "SUBSCRIBE update FIN still accepts SUBSCRIBE_OK, late Objects, and PUBLISH
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(subscriber.take_notices(), [
     Object(GroupFinishedNotice(0UL, 0UL)),
+    Object(ObjectStreamFinishedNotice(0UL, 40)),
     Publish(PublishDoneNotice(0UL, done)),
   ])
 }

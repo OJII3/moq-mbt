@@ -24,7 +24,7 @@ fn probe(
     Ok(handshake) => handshake
     Err(error) => fail("failed to create client handshake: \{error.to_repr()}")
   }
-  let client = @transport.Client::connect(host, port, insecure~)
+  let client = @transport.Connection::connect(host, port, insecure~)
   let mut close_code = 0L
   defer client.close(error_code=close_code)
   let mut outbound_stream : Int64? = None

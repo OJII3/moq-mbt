@@ -398,7 +398,7 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
           0UL &&
           id.to_uint64() == track_subscription =>
           observer_track_established = true
-        Object(ObjectReceivedNotice(id, _, header, frames)) if track_subscription !=
+        Object(ObjectReceivedNotice(id, _, _, header, frames)) if track_subscription !=
           0UL &&
           id.to_uint64() == track_subscription => {
           guard header.group_id == 0UL && frames.length() == 1 else {
@@ -444,7 +444,7 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
       match notice {
         Publish(LocalPublishAcceptedNotice(id, _, _)) if id.to_uint64() ==
           track_id => track_accepted = true
-        Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track)) => {
+        Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track, _)) => {
           guard subscribed_track == track else {
             fail("upstream SUBSCRIBE requested an unexpected track")
           }

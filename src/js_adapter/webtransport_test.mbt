@@ -532,7 +532,7 @@ async fn webtransport_session_driver_routes_setup() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.Session::new(Draft22, { options: [], }) {
+  let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -563,7 +563,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.Session::new(Draft22, { options: [], }) {
+  let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -596,7 +596,8 @@ async fn webtransport_session_driver_reports_close() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let failed_session = match @session.Session::new(Draft22, { options: [], }) {
+  let failed_session = match
+    @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -639,7 +640,7 @@ async fn webtransport_session_driver_finishes_after_callback_failure() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.Session::new(Draft22, { options: [], }) {
+  let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -664,7 +665,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.Session::new(Draft22, { options: [], }) {
+  let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -819,7 +820,7 @@ async fn webtransport_session_driver_drops_only_overflowed_stream() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.Session::new(Draft22, { options: [], }) {
+  let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -876,7 +877,7 @@ async fn webtransport_session_driver_timer_follows_earliest_deadline() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let session = match @session.Session::new(Draft22, { options: [], }) {
+  let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -933,7 +934,8 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let clean_session = match @session.Session::new(Draft22, { options: [], }) {
+  let clean_session = match
+    @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -957,7 +959,8 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let peer_session = match @session.Session::new(Draft22, { options: [], }) {
+  let peer_session = match
+    @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }
@@ -980,7 +983,8 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
     Ok(connection) => connection
     Err(message) => fail(message)
   }
-  let fail_session = match @session.Session::new(Draft22, { options: [], }) {
+  let fail_session = match
+    @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
     Err(_) => fail("session creation failed")
   }

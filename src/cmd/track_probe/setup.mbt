@@ -70,14 +70,14 @@ fn setup_client(
   path : String,
   insecure : Bool,
   timeout_ms~ : UInt64 = 10000UL,
-) -> (@transport.Client, @transport.QuicSessionDriver) raise {
+) -> (@transport.Connection, @transport.QuicSessionDriver) raise {
   let authority = if host.contains(":") {
     "[\{host}]:\{port}"
   } else {
     "\{host}:\{port}"
   }
   let session = match
-    @session.Session::new(Draft22, {
+    @session.Session::new(Client, Draft22, {
       options: [
         { kind: 1, value: Data(@utf8.encode(path)), },
         { kind: 5, value: Data(@utf8.encode(authority)), },
@@ -87,7 +87,7 @@ fn setup_client(
     Ok(session) => session
     Err(error) => fail("failed to create client session: \{error.to_repr()}")
   }
-  let client = @transport.Client::connect(host, port, insecure~)
+  let client = @transport.Connection::connect(host, port, insecure~)
   let mut handed_off = false
   defer (if !handed_off { client.close() })
   let driver = @transport.QuicSessionDriver::new(client, session)

@@ -167,7 +167,7 @@ fn FakeTransport::complete_send(
 
 ///|
 fn driver_session() -> @session.Session {
-  @session.Session::new(Draft22, { options: [], }).unwrap()
+  @session.Session::new(Client, Draft22, { options: [], }).unwrap()
 }
 
 ///|
@@ -795,7 +795,7 @@ test "driver handles terminal transport event before retrying queued data" {
 
 ///|
 fn driver_ready_session() -> @session.Session {
-  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   ignore(
     session.receive(

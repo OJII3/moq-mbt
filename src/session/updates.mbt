@@ -58,7 +58,7 @@ fn Session::receive_peer_subscription_update(
   stream : StreamId,
   message : @protocol.RequestUpdateMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if (message.request_id & 1UL) != 1UL {
+  if !self.peer_request_id_valid(message.request_id) {
     return Err(InvalidRequestId)
   }
   let update_id = RequestId(message.request_id)

@@ -1,6 +1,6 @@
 ///|
 test "session handshake and trailing control message survive byte fragments" {
-  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
   assert_eq(
     session.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
     Ok([]),

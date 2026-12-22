@@ -172,7 +172,8 @@ priv struct PendingSubscriptionUpdate {
 ///|
 priv struct InboundSubscription {
   request_id : RequestId
-  publisher_request_id : RequestId
+  track : @protocol.TrackName
+  mut publisher_request_id : RequestId?
   mut state : RequestPhase
   parameters : Array[@protocol.MessageParameter]
   mut lifetime : @lifecycle.RequestLifetime
@@ -217,11 +218,15 @@ fn Session::subscription_stream_publisher(
     Some(InboundSubscription(_)) =>
       match self.track_requests.inbound_subscriptions.get(subscription_stream) {
         Some(inbound) =>
-          Some({
-            subscription_request_id: inbound.request_id,
-            publisher_request_id: inbound.publisher_request_id,
-            kind: InboundSubscription,
-          })
+          match inbound.publisher_request_id {
+            Some(publisher_request_id) =>
+              Some({
+                subscription_request_id: inbound.request_id,
+                publisher_request_id,
+                kind: InboundSubscription,
+              })
+            None => None
+          }
         None => None
       }
     Some(TrackResponse(request_id)) =>
@@ -768,8 +773,31 @@ fn Session::take_ready_publish_done(
 }
 
 ///|
-/// Start a local PUBLISH request. IDs are shared with SUBSCRIBE and increase by
-/// two, starting at the client-reserved even ID 0.
+/// Allocate the next unused Track Alias for a future local PUBLISH without
+/// creating a request record. The returned alias can be passed to
+/// `publish_track` later.
+pub fn Session::allocate_track_alias(
+  self : Session,
+) -> Result[TrackAlias, SessionError] {
+  match self.ensure_new_request_allowed() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  if !self.ready {
+    return Err(HandshakeNotComplete)
+  }
+  let allocation = @lifecycle.allocate_track_alias(
+    self.track_requests.next_track_alias,
+    self.track_aliases_in_use(),
+  )
+  self.track_requests.next_track_alias = allocation.next
+  Ok(TrackAlias(allocation.track_alias))
+}
+
+///|
+/// Start a local PUBLISH request. IDs are shared across request families and
+/// increase by two, preserving the session role's parity (even for clients,
+/// odd for servers).
 pub fn Session::publish_track(
   self : Session,
   track : @protocol.TrackName,
@@ -787,7 +815,7 @@ pub fn Session::publish_track(
   for (_, request) in self.track_requests.requests {
     if request.kind == Publishing &&
       !request.is_terminal() &&
-      (request.track == track || request.track_alias == Some(track_alias)) {
+      request.track_alias == Some(track_alias) {
       return Err(AliasInUse)
     }
   }
@@ -1244,7 +1272,7 @@ fn Session::end_track_request_stream(
       .iter()
       .filter_map(fn(entry) {
         let (child_stream, inbound) = entry
-        if inbound.publisher_request_id == request_id &&
+        if inbound.publisher_request_id == Some(request_id) &&
           (
             !inbound.state.is_terminal() ||
             self.has_pending_publish_done(child_stream)
@@ -1275,6 +1303,13 @@ fn Session::end_track_request_stream(
       self.emit_notice(
         Subscribe(
           LocalSubscriptionEndedNotice(request_id, stream, request.track),
+        ),
+      )
+    } else if self.request_routing.request_stream_routes.get(stream)
+      is Some(PublicationResponse(_)) {
+      self.emit_notice(
+        Publish(
+          PeerPublicationEndedNotice(InboundRequest::new(request_id, stream)),
         ),
       )
     } else {

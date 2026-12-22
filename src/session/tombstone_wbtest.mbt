@@ -18,6 +18,7 @@ fn tombstone_session_ready(
   max_closed_request_stream_routes : UInt64,
 ) -> Session {
   let session = Session::new(
+    Client,
     Draft22,
     { options: [], },
     config=tombstone_session_config(max_closed_request_stream_routes),

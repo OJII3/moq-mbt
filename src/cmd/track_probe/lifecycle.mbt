@@ -1,6 +1,6 @@
 ///|
 priv struct LifecyclePeer {
-  client : @transport.Client
+  client : @transport.Connection
   operations : @driver.SessionOperations
   driver : @transport.QuicSessionDriver
   closed_streams : Map[Int64, Bool]
@@ -244,7 +244,7 @@ fn LifecycleState::observe_subscriber(
         }
       Subscribe(LocalSubscriptionUpdateRejectedNotice(_, _, _)) =>
         fail("REQUEST_UPDATE rejected")
-      Object(ObjectReceivedNotice(request_id, _, header, frames)) => {
+      Object(ObjectReceivedNotice(request_id, _, _, header, frames)) => {
         let is_a = request_id.to_uint64() == self.subscribe_a
         let track_alias_value = if is_a {
           self.alias_a.unwrap()

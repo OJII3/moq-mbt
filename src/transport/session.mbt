@@ -1,12 +1,12 @@
 ///|
-/// Native QUIC `SessionTransport` backed by a MsQuic `Client`.
+/// Native QUIC `SessionTransport` backed by a MsQuic `Connection`.
 ///
 /// Stream opens complete synchronously. Stream sends are tracked per stream and
 /// datagram sends per transport-assigned datagram send ID until the caller
-/// forwards the matching `Client` completion event through `complete_send` or
+/// forwards the matching `Connection` completion event through `complete_send` or
 /// `complete_datagram`.
 struct QuicSessionTransport {
-  client : Client
+  connection : Connection
   send_waiters : Map[
     @session.StreamId,
     Array[(@driver.TransportWriteOutcome) -> Unit],
@@ -15,9 +15,12 @@ struct QuicSessionTransport {
 }
 
 ///|
-/// Create a session transport that sends through `client`.
-pub fn QuicSessionTransport::new(client : Client) -> QuicSessionTransport {
-  { client, send_waiters: Map([]), datagram_waiters: Map([]), }
+/// Completion events for the wrapped connection must be forwarded through
+/// `complete_send` / `complete_datagram` until they reach a final state.
+pub fn QuicSessionTransport::new(
+  connection : Connection,
+) -> QuicSessionTransport {
+  { connection, send_waiters: Map([]), datagram_waiters: Map([]), }
 }
 
 ///|
@@ -25,7 +28,7 @@ fn transport_failure_from_error(
   error : TransportError,
 ) -> @session.TransportFailure {
   match error {
-    ClientClosed => Closed
+    ConnectionClosed | ServerClosed => Closed
     SendQueueFull | DatagramSendQueueFull => Unavailable
     SendTooLarge(_, _) | DatagramTooLarge(_, _) => Internal
     DatagramSendUnavailable | DatagramSendAllocationFailed => Unavailable
@@ -43,7 +46,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn open_stream(
 ) {
   // The local stream table is bounded. Exhaustion is a temporary backpressure
   // condition until peer or local streams close, not a fatal connection error.
-  let has_capacity = self.client.has_stream_capacity() catch {
+  let has_capacity = self.connection.has_stream_capacity() catch {
     error => return Fatal(transport_failure_from_error(error))
   }
   if !has_capacity {
@@ -51,8 +54,8 @@ impl @driver.SessionTransport for QuicSessionTransport with fn open_stream(
   }
   let opened = try {
     match direction {
-      Unidirectional => self.client.open_uni()
-      Bidirectional => self.client.open_bidi()
+      Unidirectional => self.connection.open_uni()
+      Bidirectional => self.connection.open_bidi()
     }
   } catch {
     error => return Fatal(transport_failure_from_error(error))
@@ -73,7 +76,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn send(
   on_done,
 ) {
   let accepted = try {
-    self.client.send(stream.to_int64(), bytes, fin~)
+    self.connection.send(stream.to_int64(), bytes, fin~)
     true
   } catch {
     SendQueueFull => false
@@ -96,7 +99,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn send_datagram(
   // Completion events identify datagrams by the ID returned from send, and
   // QUIC may acknowledge or discard them out of send order. Key waiters by ID
   // rather than assuming FIFO completion.
-  let id = self.client.send_datagram(bytes) catch {
+  let id = self.connection.send_datagram(bytes) catch {
     DatagramSendQueueFull => return Retry
     error => return Fatal(transport_failure_from_error(error))
   }
@@ -113,7 +116,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn abort_send(
   // The session already closed this stream, so late SendComplete events are
   // ignored. Release the in-flight slots without producing session events.
   self.abandon_send(stream)
-  self.client.abort_send(stream.to_int64(), code.reinterpret_as_int64()) catch {
+  self.connection.abort_send(stream.to_int64(), code.reinterpret_as_int64()) catch {
     _ => ()
   }
 }
@@ -124,7 +127,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn stop_receiving(
   stream,
   code,
 ) -> Unit {
-  self.client.stop_receiving(stream.to_int64(), code.reinterpret_as_int64()) catch {
+  self.connection.stop_receiving(stream.to_int64(), code.reinterpret_as_int64()) catch {
     _ => ()
   }
 }
@@ -135,7 +138,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn close_connection(
   code,
   _reason,
 ) -> Unit {
-  self.client.close(error_code=code.reinterpret_as_int64())
+  self.connection.close(error_code=code.reinterpret_as_int64())
   // Shutdown stops MsQuic from delivering further datagram state events.
   // Release any still-pending callbacks after the native connection is closed.
   self.abandon_datagrams()
@@ -231,7 +234,7 @@ fn QuicSessionTransport::abandon_send(
 }
 
 ///|
-fn client_stream_direction(
+fn connection_stream_direction(
   direction : StreamDirection,
 ) -> @session.StreamDirection {
   match direction {
@@ -250,7 +253,7 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
       Some(
         InboundStreamStarted(
           StreamId(stream),
-          client_stream_direction(direction),
+          connection_stream_direction(direction),
         ),
       )
     Data(stream, bytes) => Some(StreamData(StreamId(stream), bytes))
@@ -285,25 +288,23 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
 ///
 /// The facade configures stream delivery as committed with abort after FIN,
 /// installs one monotonic clock shared with the session, and translates raw
-/// `Client` events into session events and transport completion callbacks.
+/// `Connection` events into session events and transport completion callbacks.
 struct QuicSessionDriver {
   transport : QuicSessionTransport
   driver : @driver.SessionDriver[QuicSessionTransport]
 }
 
 ///|
-/// Create a session driver for `session` over `client`.
-///
 /// The driver uses the shared `SessionDriverConfig::default()` limits. `clock`
 /// defaults to `@env.now()` and is shared with the session through the driver's
 /// single monotonic clock.
 pub fn QuicSessionDriver::new(
-  client : Client,
+  connection : Connection,
   session : @session.Session,
   clock~ : () -> UInt64 = fn() { @env.now() },
 ) -> QuicSessionDriver {
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
-  let transport = QuicSessionTransport::new(client)
+  let transport = QuicSessionTransport::new(connection)
   let driver = @driver.SessionDriver::new(
     transport,
     session,

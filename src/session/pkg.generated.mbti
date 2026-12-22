@@ -64,6 +64,7 @@ pub(all) enum FetchNotice {
   FetchRangeEndedNotice(RequestId, @protocol.FetchRangeEnd)
   LocalFetchEndOfTrackNotice(RequestId)
   LocalFetchFinishedNotice(RequestId)
+  PeerFetchFinishedNotice(RequestId)
   LocalFetchFailedNotice(RequestId, @protocol.RequestErrorMessage)
   LocalFetchCancelledNotice(RequestId, UInt64)
   LocalFetchResetNotice(RequestId, StreamId, UInt64)
@@ -82,6 +83,8 @@ pub(all) enum HandshakeError {
   ControlStreamClosed
   InvalidServerPath
   InvalidServerAuthority
+  MalformedPath
+  MalformedAuthority
   AlreadyCompleted
   BufferLimitExceeded
 }
@@ -170,7 +173,8 @@ pub fn ObjectGroupWriter::token(Self) -> ObjectStreamToken
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ObjectNotice {
-  ObjectReceivedNotice(RequestId, @protocol.TrackName, @protocol.SubgroupHeader, Array[@protocol.SubgroupFrame])
+  ObjectReceivedNotice(RequestId, StreamId, @protocol.TrackName, @protocol.SubgroupHeader, Array[@protocol.SubgroupFrame])
+  ObjectStreamFinishedNotice(RequestId, StreamId)
   ObjectStreamResetNotice(RequestId, StreamId)
   GroupFinishedNotice(RequestId, UInt64)
 }
@@ -199,6 +203,7 @@ pub(all) enum PublishNotice {
   PeerPublicationRequestedNotice(InboundRequest, @protocol.TrackName, Array[@protocol.MessageParameter], Bytes)
   PeerPublicationAcceptedNotice(InboundRequest)
   PeerPublicationRejectedNotice(InboundRequest, @protocol.RequestErrorMessage)
+  PeerPublicationEndedNotice(InboundRequest)
   PublishDoneNotice(RequestId, @protocol.PublishDoneMessage)
   PublishStateNotifyReceivedNotice(RequestId, @protocol.PublishStateNotifyMessage)
 }
@@ -224,7 +229,15 @@ pub fn SendCompletion::equal(Self, Self) -> Bool
 pub fn SendCompletion::not_equal(Self, Self) -> Bool
 pub fn SendCompletion::to_repr(Self) -> @debug.Repr
 
+type ServerHandshake
+pub fn ServerHandshake::control_closed(Self) -> HandshakeError
+pub fn ServerHandshake::new(Version, @protocol.Setup, buffer_limit? : UInt64) -> Result[Self, HandshakeError]
+pub fn ServerHandshake::outbound_setup(Self) -> Bytes
+pub fn ServerHandshake::receive(Self, StreamId, Bytes) -> Result[HandshakeProgress, HandshakeError]
+pub fn ServerHandshake::version(Self) -> Version
+
 type Session
+pub fn Session::abort_object_stream(Self, StreamId, UInt64) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_fetch(Self, InboundRequest, @protocol.FetchOkMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_fetch_update(Self, InboundRequestUpdate) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_namespace_publication(Self, InboundRequest) -> Result[Array[SessionAction], SessionError]
@@ -234,23 +247,25 @@ pub fn Session::accept_namespace_update(Self, InboundRequestUpdate, @protocol.Re
 pub fn Session::accept_publication(Self, InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_subscribe_tracks(Self, InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_subscribe_tracks_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
-pub fn Session::accept_subscription(Self, InboundRequest) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_subscription(Self, InboundRequest, publisher? : RequestId?) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_subscription_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_track_status(Self, InboundRequest, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::allocate_track_alias(Self) -> Result[TrackAlias, SessionError]
 pub fn Session::cancel_fetch(Self, RequestId) -> Result[Array[SessionAction], SessionError]
 pub fn Session::cancel_request(Self, RequestId) -> Result[Array[SessionAction], SessionError]
 pub fn Session::close(Self, UInt64, Bytes) -> Array[SessionAction]
 pub fn Session::desired_subscriptions(Self) -> Array[DesiredSubscription]
 pub fn Session::fetch_track(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
+pub fn Session::fill_fetch_bounds(Self, RequestId) -> (@protocol.FetchLocation, @protocol.FetchLocation)?
 pub fn Session::finish_fetch(Self, RequestId) -> Result[Array[SessionAction], SessionError]
 pub fn Session::finish_object_stream(Self, StreamId) -> Result[Array[SessionAction], SessionError]
 pub fn Session::finish_subscription_updates(Self, RequestId) -> Result[Array[SessionAction], SessionError]
 pub fn Session::forget_desired_subscriptions(Self, @protocol.TrackName) -> Unit
 pub fn Session::max_datagram_length(Self) -> Int32
-pub fn Session::new(Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], config? : SessionConfig) -> Result[Self, @protocol.CodecError]
+pub fn Session::new(SessionRole, Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], config? : SessionConfig) -> Result[Self, @protocol.CodecError]
 pub fn Session::next_deadline_ms(Self) -> UInt64?
 pub fn Session::open_object_group(Self, StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, Array[SessionAction]), SessionError]
-pub fn Session::open_object_stream(Self, StreamId, @protocol.SubgroupHeader) -> Result[Array[SessionAction], SessionError]
+pub fn Session::open_object_stream(Self, StreamId, @protocol.SubgroupHeader) -> Result[(ObjectStreamToken, Array[SessionAction]), SessionError]
 pub fn Session::publish_application_namespace(Self, @protocol.TrackNamespace) -> Result[Array[SessionAction], SessionError]
 pub fn Session::publish_done(Self, StreamId, UInt64, Bytes) -> Result[Array[SessionAction], SessionError]
 pub fn Session::publish_namespace(Self, @protocol.TrackNamespace, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
@@ -258,6 +273,7 @@ pub fn Session::publish_skipped(Self, RequestId, @protocol.TrackName) -> Result[
 pub fn Session::publish_track(Self, @protocol.TrackName, TrackAlias, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
 pub fn Session::receive(Self, SessionEvent) -> Result[Array[SessionAction], SessionError]
 pub fn Session::receive_with_notices(Self, SessionEvent) -> Result[(Array[SessionAction], Array[SessionNotice]), SessionError]
+pub fn Session::register_published_track(Self, @protocol.TrackName, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, TrackAlias), SessionError]
 pub fn Session::reject_fetch(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::reject_fetch_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::reject_namespace_publication(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
@@ -270,12 +286,14 @@ pub fn Session::reject_subscribe_tracks_update(Self, InboundRequestUpdate, @prot
 pub fn Session::reject_subscription(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::reject_subscription_update(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::reject_track_status(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[Array[SessionAction], SessionError]
+pub fn Session::remove_published_track(Self, RequestId) -> Result[Unit, SessionError]
 pub fn Session::send_fetch_object(Self, RequestId, @protocol.FetchObject) -> Result[Array[SessionAction], SessionError]
 pub fn Session::send_fetch_range_end(Self, RequestId, @protocol.FetchRangeEnd) -> Result[Array[SessionAction], SessionError]
 pub fn Session::send_goaway(Self, UInt64) -> Result[Array[SessionAction], SessionError]
 pub fn Session::send_object(Self, StreamId, @protocol.SubgroupFrame) -> Result[Array[SessionAction], SessionError]
 pub fn Session::send_object_datagram(Self, StreamId, @protocol.ObjectDatagram) -> Result[(DatagramToken, Array[SessionAction]), SessionError]
 pub fn Session::send_object_datagram_for_track(Self, @protocol.TrackName, @protocol.ObjectDatagram) -> Result[(Array[DatagramToken], Array[SessionAction]), SessionError]
+pub fn Session::set_largest_published_location(Self, RequestId, UInt64, UInt64) -> Result[Unit, SessionError]
 pub fn Session::set_stream_delivery_capability(Self, committed~ : Bool, abort_after_fin~ : Bool) -> Unit
 pub fn Session::start(Self) -> Result[Array[SessionAction], SessionError]
 pub fn Session::state(Self) -> SessionState
@@ -425,6 +443,15 @@ pub(all) enum SessionNotice {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum SessionRole {
+  Client
+  Server
+}
+pub fn SessionRole::equal(Self, Self) -> Bool
+pub fn SessionRole::not_equal(Self, Self) -> Bool
+pub fn SessionRole::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
 pub(all) enum SessionState {
   Active
   Draining
@@ -487,7 +514,7 @@ pub fn StreamPurpose::to_repr(Self) -> @debug.Repr
 pub(all) enum SubscribeNotice {
   LocalSubscribeEstablishedNotice(RequestId, TrackAlias)
   LocalSubscribeRejectedNotice(RequestId, @protocol.RequestErrorMessage)
-  PeerSubscriptionRequestedNotice(InboundRequest, @protocol.TrackName)
+  PeerSubscriptionRequestedNotice(InboundRequest, @protocol.TrackName, Array[@protocol.MessageParameter])
   PeerSubscriptionAcceptedNotice(InboundRequest, TrackAlias)
   PeerSubscriptionRejectedNotice(InboundRequest)
   PeerSubscriptionUpdateRequestedNotice(InboundRequestUpdate, Array[@protocol.MessageParameter], Array[@protocol.MessageParameter])
@@ -504,6 +531,7 @@ pub(all) enum SubscribeTracksNotice {
   PeerSubscribeTracksRequestedNotice(InboundRequest, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
   PeerSubscribeTracksAcceptedNotice(InboundRequest)
   PeerSubscribeTracksRejectedNotice(InboundRequest, @protocol.RequestErrorMessage)
+  PeerSubscribeTracksEndedNotice(InboundRequest)
   LocalSubscribeTracksEstablishedNotice(RequestId)
   LocalSubscribeTracksRejectedNotice(RequestId, @protocol.RequestErrorMessage)
   PeerSubscribeTracksUpdateRequestedNotice(InboundRequestUpdate, @protocol.TrackNamespace)

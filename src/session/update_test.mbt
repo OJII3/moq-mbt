@@ -126,6 +126,7 @@ test "datagrams and subgroup objects use the accepted subscription FORWARD state
     Object(
       ObjectReceivedNotice(
         0,
+        9,
         { namespace_fields: [b"demo"], name: b"video", },
         subgroup,
         [{ object_id: 1, status: Normal, properties: b"", payload: b"stream", }],
@@ -381,13 +382,9 @@ test "unknown, malformed, and post-cancel datagrams do not reach the application
 ///|
 test "publisher accepts incremental queued updates and preserves omitted parameters" {
   let publisher = publisher_started()
-  let token = match
-    publisher
+  let token = publisher
     .open_object_stream(StreamId(40), publisher_header(1, false))
-    .unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected object stream")
-  }
+    .unwrap().0
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   let forward_off = [forward_parameter(0)]
@@ -518,7 +515,12 @@ test "publisher accepts incremental queued updates and preserves omitted paramet
 
   assert_eq(
     publisher.open_object_stream(StreamId(40), publisher_header(1, false)),
-    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(1)))]),
+    Ok(
+      (
+        ObjectStreamToken(1),
+        [OpenStream(Unidirectional, Object(ObjectStreamToken(1)))],
+      ),
+    ),
   )
 }
 
@@ -575,13 +577,9 @@ test "subscriber parses every split of a peer update on the established stream" 
 ///|
 test "rejected update terminates its subscription after active object streams stop" {
   let publisher = publisher_started()
-  let token = match
-    publisher
+  let token = publisher
     .open_object_stream(StreamId(40), publisher_header(1, false))
-    .unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected object stream")
-  }
+    .unwrap().0
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   let parameters : Array[@protocol.MessageParameter] = []
@@ -630,13 +628,9 @@ test "rejected update terminates its subscription after active object streams st
 ///|
 test "cancellation supersedes a pending UPDATE_FAILED PUBLISH_DONE without aborting twice" {
   let publisher = publisher_started()
-  let token = match
-    publisher
+  let token = publisher
     .open_object_stream(StreamId(40), publisher_header(1, false))
-    .unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected object stream")
-  }
+    .unwrap().0
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   ignore(
@@ -683,13 +677,9 @@ test "cancellation supersedes a pending UPDATE_FAILED PUBLISH_DONE without abort
 ///|
 test "cancellation can supersede a pending UPDATE_FAILED PUBLISH_DONE on local PUBLISH" {
   let publisher = publisher_announced()
-  let token = match
-    publisher
+  let token = publisher
     .open_object_stream(StreamId(20), publisher_header(1, false))
-    .unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected object stream")
-  }
+    .unwrap().0
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   assert_eq(
@@ -779,13 +769,9 @@ test "failed local update requires UPDATE_FAILED PUBLISH_DONE" {
 ///|
 test "UPDATE_FAILED PUBLISH_DONE counts an Object stream opened after rejection" {
   let publisher = publisher_started()
-  let token = match
-    publisher
+  let token = publisher
     .open_object_stream(StreamId(40), publisher_header(1, false))
-    .unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected pending Object stream")
-  }
+    .unwrap().0
   ignore(
     publisher
     .receive(StreamData(StreamId(40), request_update_bytes(3, [])))
@@ -823,13 +809,9 @@ test "UPDATE_FAILED PUBLISH_DONE counts an Object stream opened after rejection"
 ///|
 test "Object stream opened after forwarding is paused counts toward later PUBLISH_DONE" {
   let publisher = publisher_started()
-  let token = match
-    publisher
+  let token = publisher
     .open_object_stream(StreamId(40), publisher_header(1, false))
-    .unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected pending Object stream")
-  }
+    .unwrap().0
   let pause : Array[@protocol.MessageParameter] = [
     { kind: 0x10UL, value: Byte(0), },
   ]
@@ -909,7 +891,12 @@ test "request FIN closes the update direction without ending the local PUBLISH s
   assert_eq(inbound.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(
     inbound.open_object_stream(StreamId(40), publisher_header(1, false)),
-    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(0)))]),
+    Ok(
+      (
+        ObjectStreamToken(0),
+        [OpenStream(Unidirectional, Object(ObjectStreamToken(0)))],
+      ),
+    ),
   )
   assert_eq(
     inbound.receive(
@@ -1147,6 +1134,7 @@ test "datagrams do not count toward PUBLISH_DONE and can arrive while streams dr
     Object(
       ObjectReceivedNotice(
         0,
+        41,
         { namespace_fields: [b"demo"], name: b"video", },
         header,
         [{ object_id: 0, status: Normal, properties: b"", payload: b"stream", }],
@@ -1185,7 +1173,10 @@ test "datagrams do not count toward PUBLISH_DONE and can arrive while streams dr
   ])
 
   assert_eq(mixed.receive(InboundStreamFinished(StreamId(41))), Ok([]))
-  assert_eq(mixed.take_notices(), [Publish(PublishDoneNotice(0, mixed_done))])
+  assert_eq(mixed.take_notices(), [
+    Object(ObjectStreamFinishedNotice(0, 41)),
+    Publish(PublishDoneNotice(0, mixed_done)),
+  ])
 }
 
 ///|

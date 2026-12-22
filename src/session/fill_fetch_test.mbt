@@ -103,6 +103,7 @@ test "publisher opens a fill fetch stream for a subscription with FILL_PARAMETER
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(3UL, 42),
         publisher_track(),
+        [fill],
       ),
     ),
   ])
@@ -653,8 +654,14 @@ test "peer update-created fill fetch cleanup allows PUBLISH_DONE after FIN" {
   )
   assert_eq(publisher.finish_fetch(3UL), Ok([SendFin(StreamId(60), b"")]))
   assert_eq(publisher.receive(SendCompleted(StreamId(60), Sent)), Ok([]))
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(StreamId(60), Sent)),
+  ])
   assert_eq(publisher.receive(SendCompleted(StreamId(60), Sent)), Ok([]))
-  ignore(publisher.take_notices())
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(StreamId(60), Sent)),
+    Fetch(PeerFetchFinishedNotice(RequestId(3UL))),
+  ])
   let done = @protocol.PublishDoneMessage::{
     code: 3UL,
     stream_count: 2UL,
@@ -1592,7 +1599,7 @@ test "PUBLISH_DONE rejects a late fill FetchHeader beyond the announced stream c
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    Object(ObjectReceivedNotice(subscription_id, track, subgroup, [frame])),
+    Object(ObjectReceivedNotice(subscription_id, 30, track, subgroup, [frame])),
   ])
 
   let done = @protocol.PublishDoneMessage::{
@@ -1632,6 +1639,7 @@ test "PUBLISH_DONE rejects a late fill FetchHeader beyond the announced stream c
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
   assert_eq(subscriber.take_notices(), [
     Object(GroupFinishedNotice(subscription_id, 0UL)),
+    Object(ObjectStreamFinishedNotice(subscription_id, 30)),
     Publish(PublishDoneNotice(subscription_id, done)),
   ])
   assert_eq(subscriber.state(), Active)
@@ -1703,4 +1711,78 @@ test "PUBLISH_DONE discards a fill fetch that arrives after drain completion" {
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(30))), Ok([]))
   assert_eq(subscriber.take_notices(), [])
   assert_eq(subscriber.state(), Active)
+}
+
+///|
+test "peer fill fetch exposes bounds and serves range end markers" {
+  let publisher = fill_test_peer_initial_fill_subscription()
+  assert_eq(
+    publisher.fill_fetch_bounds(RequestId(3UL)),
+    Some(({ group: 0UL, object: 0UL, }, { group: 0UL, object: 1UL, })),
+  )
+  assert_eq(publisher.fill_fetch_bounds(RequestId(1UL)), None)
+
+  let header = @protocol.encode_fetch_header({ request_id: 3UL, })
+  assert_eq(
+    publisher.receive(StreamOpened(FetchData(3UL), StreamId(60))),
+    Ok([SendChunk(StreamId(60), header)]),
+  )
+  let object = fill_test_object()
+  assert_eq(
+    publisher.send_fetch_object(RequestId(3UL), object),
+    Ok([
+      SendChunk(
+        StreamId(60),
+        @protocol.FetchDataEncoder::new(Ascending)
+        .encode(FetchDataObject(object))
+        .unwrap(),
+      ),
+    ]),
+  )
+  let marker = @protocol.FetchRangeEnd::{
+    group_id: 0UL,
+    object_id: 0UL,
+    kind: EndOfUnknownRange,
+  }
+  assert_eq(
+    publisher.send_fetch_range_end(RequestId(3UL), marker),
+    Ok([
+      SendChunk(
+        StreamId(60),
+        @protocol.FetchDataEncoder::new(Ascending)
+        .encode(FetchDataRangeEnd(marker))
+        .unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(
+    publisher.finish_fetch(RequestId(3UL)),
+    Ok([SendFin(StreamId(60), b"")]),
+  )
+  assert_eq(
+    publisher.send_fetch_range_end(RequestId(3UL), marker),
+    Err(UnknownStream),
+  )
+  assert_eq(
+    publisher.send_fetch_object(RequestId(3UL), object),
+    Err(UnknownStream),
+  )
+}
+
+///|
+test "fill_fetch_bounds reports peer update fills but not local fills" {
+  let publisher = fill_test_peer_update_fill_subscription()
+  assert_eq(
+    publisher.fill_fetch_bounds(RequestId(3UL)),
+    Some(({ group: 0UL, object: 0UL, }, { group: 0UL, object: 1UL, })),
+  )
+  assert_eq(publisher.fill_fetch_bounds(RequestId(1UL)), None)
+
+  let subscriber = client_session_ready()
+  let fill = fill_test_parameters()
+  let (subscription_id, _) = subscriber
+    .subscribe_track(client_track(b"archive"), parameters=fill)
+    .unwrap()
+  assert_eq(subscriber.fill_fetch_bounds(subscription_id), None)
+  assert_eq(subscriber.fill_fetch_bounds(RequestId(99UL)), None)
 }

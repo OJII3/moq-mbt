@@ -20,6 +20,7 @@ test "resubscribe validation fails before starting any desired request" {
     },
   ]
   let session = Session::new(
+    Client,
     Draft22,
     { options: [], },
     desired_subscriptions=desired,

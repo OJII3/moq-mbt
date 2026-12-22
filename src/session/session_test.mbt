@@ -2,7 +2,7 @@
 fn client_session_ready(
   config~ : @session.SessionConfig = @session.SessionConfig::default(),
 ) -> @session.Session raise {
-  let client = @session.Session::new(Draft22, { options: [], }, config~).unwrap()
+  let client = @session.Session::new(Client, Draft22, { options: [], }, config~).unwrap()
   client.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   assert_eq(
     client.receive(
@@ -204,6 +204,7 @@ test "Session shares even request IDs across tracks and routes interleaved objec
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(1, 40),
         track_a,
+        [],
       ),
     ),
   ])
@@ -221,6 +222,7 @@ test "Session shares even request IDs across tracks and routes interleaved objec
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(3, 42),
         track_b,
+        [],
       ),
     ),
   ])
@@ -303,11 +305,21 @@ test "Session shares even request IDs across tracks and routes interleaved objec
   let subscriber_header_b = client_subgroup_header(20, 7)
   assert_eq(
     publisher.open_object_stream(StreamId(40), header_a),
-    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(0)))]),
+    Ok(
+      (
+        ObjectStreamToken(0),
+        [OpenStream(Unidirectional, Object(ObjectStreamToken(0)))],
+      ),
+    ),
   )
   assert_eq(
     publisher.open_object_stream(StreamId(42), header_b),
-    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(1)))]),
+    Ok(
+      (
+        ObjectStreamToken(1),
+        [OpenStream(Unidirectional, Object(ObjectStreamToken(1)))],
+      ),
+    ),
   )
   assert_eq(
     publisher.receive(StreamOpened(Object(ObjectStreamToken(0)), StreamId(50))),
@@ -365,6 +377,7 @@ test "Session shares even request IDs across tracks and routes interleaved objec
     Object(
       ObjectReceivedNotice(
         0,
+        60,
         { namespace_fields: [b"demo"], name: b"video", },
         subscriber_header_a,
         [frame_a0],
@@ -374,7 +387,9 @@ test "Session shares even request IDs across tracks and routes interleaved objec
 
   assert_eq(subscriber.receive(StreamData(StreamId(62), object_b0)), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    Object(ObjectReceivedNotice(2, track_b, subscriber_header_b, [frame_b0])),
+    Object(
+      ObjectReceivedNotice(2, 62, track_b, subscriber_header_b, [frame_b0]),
+    ),
   ])
 
   assert_eq(subscriber.receive(StreamData(StreamId(60), object_a1)), Ok([]))
@@ -382,6 +397,7 @@ test "Session shares even request IDs across tracks and routes interleaved objec
     Object(
       ObjectReceivedNotice(
         0,
+        60,
         { namespace_fields: [b"demo"], name: b"video", },
         subscriber_header_a,
         [frame_a1],
@@ -391,7 +407,9 @@ test "Session shares even request IDs across tracks and routes interleaved objec
 
   assert_eq(subscriber.receive(StreamData(StreamId(62), object_b1)), Ok([]))
   assert_eq(subscriber.take_notices(), [
-    Object(ObjectReceivedNotice(2, track_b, subscriber_header_b, [frame_b1])),
+    Object(
+      ObjectReceivedNotice(2, 62, track_b, subscriber_header_b, [frame_b1]),
+    ),
   ])
 
   assert_eq(
@@ -480,19 +498,21 @@ test "Session shares even request IDs across tracks and routes interleaved objec
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(60))), Ok([]))
   assert_eq(subscriber.take_notices(), [
     Object(GroupFinishedNotice(0, 5)),
+    Object(ObjectStreamFinishedNotice(0, 60)),
     Publish(PublishDoneNotice(0, { code: 3, stream_count: 1, reason: b"", })),
   ])
 
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(62))), Ok([]))
   assert_eq(subscriber.take_notices(), [
     Object(GroupFinishedNotice(2, 7)),
+    Object(ObjectStreamFinishedNotice(2, 62)),
     Publish(PublishDoneNotice(2, { code: 3, stream_count: 1, reason: b"", })),
   ])
 }
 
 ///|
 test "Session preserves SETUP trailing control bytes" {
-  let client = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let client = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
   assert_eq(
     client.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
     Ok([]),
@@ -552,6 +572,7 @@ test "peer request ID parity and duplicate violations close the session" {
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(1, 40),
         track,
+        [],
       ),
     ),
   ])
@@ -613,6 +634,7 @@ test "peer request ID parity accepts distinct odd IDs" {
         PeerSubscriptionRequestedNotice(
           @session.InboundRequest::new(request_id, stream),
           track,
+          [],
         ),
       ),
     ])
@@ -699,7 +721,12 @@ test "Session sends Objects and PUBLISH_DONE on a local PUBLISH stream" {
   let header = client_subgroup_header(1, 7)
   assert_eq(
     publisher.open_object_stream(StreamId(20), header),
-    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(0)))]),
+    Ok(
+      (
+        ObjectStreamToken(0),
+        [OpenStream(Unidirectional, Object(ObjectStreamToken(0)))],
+      ),
+    ),
   )
   assert_eq(
     publisher.receive(StreamOpened(Object(ObjectStreamToken(0)), StreamId(22))),
@@ -807,6 +834,7 @@ test "Session ends inbound subscriptions when request streams terminate" {
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(1, 40),
         track,
+        [],
       ),
     ),
   ])
@@ -833,7 +861,12 @@ test "Session ends inbound subscriptions when request streams terminate" {
   let header = client_subgroup_header(1, 7)
   assert_eq(
     publisher.open_object_stream(StreamId(40), header),
-    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(0)))]),
+    Ok(
+      (
+        ObjectStreamToken(0),
+        [OpenStream(Unidirectional, Object(ObjectStreamToken(0)))],
+      ),
+    ),
   )
   assert_eq(
     publisher.receive(StreamOpened(Object(ObjectStreamToken(0)), StreamId(50))),
@@ -879,6 +912,7 @@ test "Session ends inbound subscriptions when request streams terminate" {
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(3, 42),
         track,
+        [],
       ),
     ),
   ])
@@ -904,7 +938,12 @@ test "Session ends inbound subscriptions when request streams terminate" {
 
   assert_eq(
     publisher.open_object_stream(StreamId(42), header),
-    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(1)))]),
+    Ok(
+      (
+        ObjectStreamToken(1),
+        [OpenStream(Unidirectional, Object(ObjectStreamToken(1)))],
+      ),
+    ),
   )
   assert_eq(
     publisher.receive(SendStopped(StreamId(42), 5UL)),
@@ -1126,7 +1165,12 @@ test "Session ends local PUBLISH subscriptions on STOP_SENDING" {
   let header = client_subgroup_header(1, 7)
   assert_eq(
     publisher.open_object_stream(StreamId(20), header),
-    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(0)))]),
+    Ok(
+      (
+        ObjectStreamToken(0),
+        [OpenStream(Unidirectional, Object(ObjectStreamToken(0)))],
+      ),
+    ),
   )
   assert_eq(
     publisher.receive(StreamOpened(Object(ObjectStreamToken(0)), StreamId(50))),

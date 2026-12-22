@@ -375,6 +375,9 @@ test "publisher accepts and rejects inbound SUBSCRIBE_TRACKS updates and rejects
   assert_eq(publisher.take_notices(), [
     SubscribeTracks(PeerSubscribeTracksUpdateRejectedNotice(first, error)),
     SubscribeTracks(PeerSubscribeTracksUpdateRejectedNotice(second, error)),
+    SubscribeTracks(
+      PeerSubscribeTracksEndedNotice(@session.InboundRequest::new(1UL, 40)),
+    ),
   ])
   assert_eq(
     publisher.publish_skipped(RequestId(1UL), {
@@ -403,6 +406,9 @@ test "accepting an inbound SUBSCRIBE_TRACKS update rejects prefix overlap and al
   assert_eq(publisher.take_notices(), [
     SubscribeTracks(PeerSubscribeTracksUpdateRejectedNotice(first, overlap)),
     SubscribeTracks(PeerSubscribeTracksUpdateRejectedNotice(second, overlap)),
+    SubscribeTracks(
+      PeerSubscribeTracksEndedNotice(@session.InboundRequest::new(3UL, 42)),
+    ),
   ])
   assert_eq(
     publisher.accept_subscribe_tracks_update(second, tracks_ok()),
@@ -456,7 +462,11 @@ test "inbound SUBSCRIBE_TRACKS answers pending update after peer FIN and rejects
     publisher.cancel_request(RequestId(1UL)),
     Ok([AbortSend(StreamId(40), 1UL)]),
   )
-  assert_eq(publisher.take_notices(), [])
+  assert_eq(publisher.take_notices(), [
+    SubscribeTracks(
+      PeerSubscribeTracksEndedNotice(@session.InboundRequest::new(1UL, 40)),
+    ),
+  ])
 
   let goaway = client_session_ready()
   tracks_accept(goaway, 1UL, 42, tracks_prefix([b"a"]))
@@ -483,6 +493,9 @@ test "inbound SUBSCRIBE_TRACKS answers pending update after peer FIN and rejects
         @session.InboundRequestUpdate::new(1UL, 3UL, 42),
         error,
       ),
+    ),
+    SubscribeTracks(
+      PeerSubscribeTracksEndedNotice(@session.InboundRequest::new(1UL, 42)),
     ),
   ])
 }
@@ -517,6 +530,27 @@ test "GOAWAY rejects a new inbound SUBSCRIBE_TRACKS update with earlier pending 
         error,
       ),
     ),
+    SubscribeTracks(
+      PeerSubscribeTracksEndedNotice(@session.InboundRequest::new(1UL, 40)),
+    ),
   ])
   assert_eq(publisher.receive(InboundStreamFinished(StreamId(40))), Ok([]))
+}
+
+///|
+test "peer reset of inbound SUBSCRIBE_TRACKS emits ended notice once" {
+  let publisher = client_session_ready()
+  let prefix = tracks_prefix([b"root"])
+  tracks_accept(publisher, 1UL, 40, prefix)
+  assert_eq(
+    publisher.receive(StreamReset(StreamId(40), 7UL)),
+    Ok([AbortSend(StreamId(40), 7UL)]),
+  )
+  assert_eq(publisher.take_notices(), [
+    SubscribeTracks(
+      PeerSubscribeTracksEndedNotice(@session.InboundRequest::new(1UL, 40)),
+    ),
+  ])
+  assert_eq(publisher.receive(StreamReset(StreamId(40), 7UL)), Ok([]))
+  assert_eq(publisher.take_notices(), [])
 }

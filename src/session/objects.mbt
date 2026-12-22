@@ -488,7 +488,13 @@ fn Session::process_incoming_object_stream(
           if request.can_receive_object_data() {
             self.emit_notice(
               Object(
-                ObjectReceivedNotice(request_id, request.track, header, frames),
+                ObjectReceivedNotice(
+                  request_id,
+                  stream,
+                  request.track,
+                  header,
+                  frames,
+                ),
               ),
             )
           }
@@ -543,7 +549,7 @@ pub fn Session::open_object_stream(
   self : Session,
   subscription_stream : StreamId,
   header : @protocol.SubgroupHeader,
-) -> Result[Array[SessionAction], SessionError] {
+) -> Result[(ObjectStreamToken, Array[SessionAction]), SessionError] {
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -584,7 +590,8 @@ pub fn Session::open_object_stream(
     finish_requested: false,
     finish_time_ms: None,
   }
-  Ok(self.finish_actions([OpenStream(Unidirectional, Object(token))]))
+  let actions = self.finish_actions([OpenStream(Unidirectional, Object(token))])
+  Ok((token, actions))
 }
 
 ///|
@@ -754,11 +761,12 @@ pub fn Session::send_object_datagram(
 }
 
 ///|
-/// Send one Object Datagram to every active forwarding subscription of a
-/// published track. The Track Alias is rewritten for each subscription; a
-/// subscription that does not forward or whose filter excludes the Object is
-/// skipped. Returns the tokens for the Datagrams that were queued; the token
-/// list is empty when every subscription is skipped.
+/// Send one Object Datagram to every active forwarding subscription of every
+/// active local Publishing request for a track. Each Datagram carries the Track
+/// Alias of its matching Publishing request; subscriptions that do not forward
+/// or whose filter excludes the Object are skipped. Returns the tokens for the
+/// Datagrams that were queued; the token list is empty when every subscription
+/// is skipped.
 pub fn Session::send_object_datagram_for_track(
   self : Session,
   track : @protocol.TrackName,
@@ -768,25 +776,26 @@ pub fn Session::send_object_datagram_for_track(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let mut publisher_request_id : RequestId? = None
+  let publishers : Map[RequestId, TrackAlias] = Map([])
+  let mut base_alias : TrackAlias? = None
   for (request_id, request) in self.track_requests.requests {
-    if request.kind == Publishing &&
+    if request.locally_initiated &&
+      request.kind == Publishing &&
       request.is_accepted() &&
       !request.is_terminal() &&
       request.track == track {
-      publisher_request_id = Some(request_id)
+      match request.track_alias {
+        Some(track_alias_value) => {
+          publishers[request_id] = track_alias_value
+          if base_alias is None {
+            base_alias = Some(track_alias_value)
+          }
+        }
+        None => ()
+      }
     }
   }
-  guard publisher_request_id is Some(publisher_request_id) else {
-    return Err(UnknownRequest)
-  }
-  let publisher = match self.track_requests.requests.get(publisher_request_id) {
-    Some(value) => value
-    None => return Err(UnknownRequest)
-  }
-  guard publisher.track_alias is Some(base_alias) else {
-    return Err(UnknownRequest)
-  }
+  guard base_alias is Some(base_alias) else { return Err(UnknownRequest) }
   if !self.datagram_send_enabled {
     return Err(DatagramSendUnavailable)
   }
@@ -819,9 +828,15 @@ pub fn Session::send_object_datagram_for_track(
         }
       _ => continue
     }
-    if inbound.publisher_request_id != publisher_request_id ||
-      !inbound.state.is_accepted() ||
-      !subscription.forward {
+    let publisher_request_id = match inbound.publisher_request_id {
+      Some(value) => value
+      None => continue
+    }
+    let track_alias = match publishers.get(publisher_request_id) {
+      Some(value) => value
+      None => continue
+    }
+    if !inbound.state.is_accepted() || !subscription.forward {
       continue
     }
     if !subscription_allows_object(
@@ -842,11 +857,6 @@ pub fn Session::send_object_datagram_for_track(
       ) {
       Ok(_) => ()
       Err(error) => return Err(error)
-    }
-    let track_alias = match
-      self.track_requests.requests.get(inbound.publisher_request_id) {
-      Some(request) => request.track_alias.unwrap_or(base_alias)
-      None => base_alias
     }
     let bytes = if track_alias == base_alias {
       probe
@@ -877,11 +887,13 @@ pub fn Session::send_object_datagram_for_track(
     )
     queued_notices.push(Datagram(DatagramQueuedNotice(token)))
   }
-  self.note_published_location(
-    publisher_request_id,
-    datagram.group_id,
-    datagram.object_id,
-  )
+  for (publisher_request_id, _) in publishers {
+    self.note_published_location(
+      publisher_request_id,
+      datagram.group_id,
+      datagram.object_id,
+    )
+  }
   for notice in queued_notices {
     self.emit_notice(notice)
   }
@@ -999,6 +1011,43 @@ fn Session::note_published_location(
 }
 
 ///|
+/// Seed or advance the largest published location of a locally initiated,
+/// accepted, nonterminal publishing request. The location advances
+/// monotonically and pending joining subscriptions are resolved from the new
+/// tail. A location at or before the existing tail leaves all state unchanged.
+pub fn Session::set_largest_published_location(
+  self : Session,
+  request_id : RequestId,
+  group_id : UInt64,
+  object_id : UInt64,
+) -> Result[Unit, SessionError] {
+  match self.ensure_open() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) => value
+    None => return Err(UnknownRequest)
+  }
+  if request.kind != Publishing ||
+    !request.locally_initiated ||
+    !request.is_accepted() ||
+    request.is_terminal() {
+    return Err(UnexpectedMessage)
+  }
+  let advances = match
+    self.track_requests.largest_published_locations.get(request_id) {
+    None => true
+    Some((group, object)) =>
+      group_id > group || (group_id == group && object_id > object)
+  }
+  if advances {
+    self.note_published_location(request_id, group_id, object_id)
+  }
+  Ok(())
+}
+
+///|
 /// Finish an outgoing Subgroup stream after all of its Objects have been sent.
 /// The Subgroup timer starts at the latest Clock event; raw Sans-I/O sessions
 /// need a fresh Clock immediately beforehand.
@@ -1038,6 +1087,21 @@ pub fn Session::finish_object_stream(
   outgoing.delivery_deadline_ms = delivery_deadline_ms
   outgoing.pending_send_count = outgoing.pending_send_count + 1UL
   Ok(self.finish_actions([SendFin(stream, b"")]))
+}
+
+///|
+/// Abort an outgoing Object stream, closing it and updating the owning
+/// subscription's failure state.
+pub fn Session::abort_object_stream(
+  self : Session,
+  stream : StreamId,
+  code : UInt64,
+) -> Result[Array[SessionAction], SessionError] {
+  match self.ensure_open() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  self.abort_outgoing_object_stream(stream, code)
 }
 
 ///|

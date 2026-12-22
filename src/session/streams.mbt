@@ -393,6 +393,7 @@ fn Session::stream_finished(
       if group_finished {
         self.emit_notice(Object(GroupFinishedNotice(request_id, group_id)))
       }
+      self.emit_notice(Object(ObjectStreamFinishedNotice(request_id, stream)))
       if self.take_ready_publish_done(request_id) is Some(done) {
         self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
       }
@@ -585,14 +586,18 @@ fn Session::send_complete(
                 return Ok([])
               }
             }
-            Ok(
-              self.terminate_fetch(
-                fetch,
-                [],
-                Some(Stream(StreamSendFinishedNotice(stream, Sent))),
-                RemoveFetchData,
-              ),
+            let request_id = fetch.request_id
+            let should_notify = !fetch.terminal_notified
+            let actions = self.terminate_fetch(
+              fetch,
+              [],
+              Some(Stream(StreamSendFinishedNotice(stream, Sent))),
+              RemoveFetchData,
             )
+            if should_notify {
+              self.emit_notice(Fetch(PeerFetchFinishedNotice(request_id)))
+            }
+            Ok(actions)
           } else {
             self.emit_notice(Stream(StreamSendFinishedNotice(stream, Sent)))
             Ok([])

@@ -512,7 +512,29 @@ fn Session::finish_track_request_stream(
   }
   request.response_buffer.clear()
   self.request_routing.inbound_buffers.remove(stream)
-  Ok([])
+  let peer_publication = match
+    self.request_routing.request_stream_routes.get(stream) {
+    Some(PublicationResponse(_)) => true
+    _ => false
+  }
+  if peer_publication && !request.is_terminal() {
+    let error_code = request.lifetime.cancel_error_code.unwrap_or(1UL)
+    request.mark_terminal(self)
+    request.pending_local_update = None
+    request.object_drain.cancel()
+    let actions : Array[SessionAction] = []
+    actions.append(self.cancel_incoming_object_streams(request_id, error_code))
+    actions.append(self.remove_fill_fetches(request_id, error_code))
+    actions.append(self.request_local_fin_actions(stream))
+    self.emit_notice(
+      Publish(
+        PeerPublicationEndedNotice(InboundRequest::new(request_id, stream)),
+      ),
+    )
+    Ok(self.finish_actions(actions))
+  } else {
+    Ok([])
+  }
 }
 
 ///|

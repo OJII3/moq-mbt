@@ -14,6 +14,8 @@ pub(all) enum HandshakeError {
   ControlStreamClosed
   InvalidServerPath
   InvalidServerAuthority
+  MalformedPath
+  MalformedAuthority
   AlreadyCompleted
   BufferLimitExceeded
 }
@@ -24,6 +26,8 @@ pub fn HandshakeError::close_code(self : HandshakeError) -> UInt64 {
   match self {
     InvalidServerPath => 0x8
     InvalidServerAuthority => 0x19
+    MalformedPath => 0x9
+    MalformedAuthority => 0x1a
     AlreadyCompleted => 0x1
     _ => 0x3
   }
@@ -39,10 +43,7 @@ pub(all) enum HandshakeProgress {
 }
 
 ///|
-/// Implements the client SETUP exchange. No sockets, clocks, or transport
-/// stream IDs are interpreted here. Stream references are opaque caller-provided
-/// values.
-struct ClientHandshake {
+priv struct SetupHandshakeState {
   version : Version
   outbound : Bytes
   mut peer_stream : StreamId?
@@ -52,14 +53,11 @@ struct ClientHandshake {
 }
 
 ///|
-/// Validate and snapshot local SETUP before opening the transport control stream.
-/// `buffer_limit` bounds bytes buffered while receiving the SETUP frame; the
-/// default preserves the maximum Draft 22 SETUP frame size.
-pub fn ClientHandshake::new(
+fn SetupHandshakeState::new(
   version : Version,
   setup : @protocol.Setup,
-  buffer_limit~ : UInt64 = 65546UL,
-) -> Result[ClientHandshake, @protocol.CodecError] {
+  buffer_limit : UInt64,
+) -> Result[SetupHandshakeState, @protocol.CodecError] {
   match @protocol.encode_setup(setup) {
     Err(error) => Err(error)
     Ok(outbound) =>
@@ -75,23 +73,23 @@ pub fn ClientHandshake::new(
 }
 
 ///|
-/// Return the negotiated protocol version.
-pub fn ClientHandshake::version(self : ClientHandshake) -> Version {
+fn SetupHandshakeState::version(self : SetupHandshakeState) -> Version {
   self.version
 }
 
 ///|
-/// Write once to a newly opened unidirectional control stream, without FIN.
-/// SETUP's message type is also the stream type; no extra prefix is required.
-pub fn ClientHandshake::outbound_setup(self : ClientHandshake) -> Bytes {
+fn SetupHandshakeState::outbound_setup(self : SetupHandshakeState) -> Bytes {
   self.outbound
 }
 
 ///|
-/// Return the leading SETUP header prefix available from buffered bytes and
-/// the start of the next receive chunk.
-fn ClientHandshake::header_prefix(
-  self : ClientHandshake,
+fn SetupHandshakeState::clear_buffer(self : SetupHandshakeState) -> Unit {
+  self.buffer.clear()
+}
+
+///|
+fn SetupHandshakeState::header_prefix(
+  self : SetupHandshakeState,
   bytes : Bytes,
 ) -> Bytes {
   if self.buffer.length() >= 11 {
@@ -109,13 +107,11 @@ fn ClientHandshake::header_prefix(
 }
 
 ///|
-/// Feed ordered bytes from the peer's unidirectional control stream.
-/// Call only until Ready. The returned trailing bytes belong to the next
-/// control-message handler, which is outside this initial handshake scope.
-pub fn ClientHandshake::receive(
-  self : ClientHandshake,
+fn SetupHandshakeState::receive(
+  self : SetupHandshakeState,
   stream : StreamId,
   bytes : Bytes,
+  validate : (@protocol.Setup) -> HandshakeError?,
 ) -> Result[HandshakeProgress, HandshakeError] {
   match self.peer_stream {
     Some(previous) if previous != stream => return Err(DuplicateControlStream)
@@ -167,13 +163,9 @@ pub fn ClientHandshake::receive(
         Incomplete => Ok(Pending)
         Invalid(error) => Err(InvalidSetup(error))
         Complete(setup, consumed) => {
-          for option in setup.options {
-            if option.kind == 1 {
-              return Err(InvalidServerPath)
-            }
-            if option.kind == 5 {
-              return Err(InvalidServerAuthority)
-            }
+          match validate(setup) {
+            Some(error) => return Err(error)
+            None => ()
           }
           let trailing = input[consumed:].to_owned() + bytes[take:].to_owned()
           self.buffer.clear()
@@ -186,11 +178,100 @@ pub fn ClientHandshake::receive(
 }
 
 ///|
+fn validate_server_setup(setup : @protocol.Setup) -> HandshakeError? {
+  for option in setup.options {
+    if option.kind == 1 {
+      return Some(InvalidServerPath)
+    }
+    if option.kind == 5 {
+      return Some(InvalidServerAuthority)
+    }
+  }
+  None
+}
+
+///|
+fn validate_client_peer_setup(setup : @protocol.Setup) -> HandshakeError? {
+  for option in setup.options {
+    if option.kind == 1 {
+      match option.value {
+        Data(path) =>
+          if !path.is_empty() && path[0] != b'/' && path[0] != b'?' {
+            return Some(MalformedPath)
+          }
+        _ => return Some(MalformedPath)
+      }
+    }
+    if option.kind == 5 {
+      match option.value {
+        Data(authority) =>
+          if authority.is_empty() {
+            return Some(MalformedAuthority)
+          }
+        _ => return Some(MalformedAuthority)
+      }
+    }
+  }
+  None
+}
+
+///|
+struct ClientHandshake {
+  state : SetupHandshakeState
+}
+
+///|
+/// Validate and snapshot local SETUP before opening the transport control stream.
+/// `buffer_limit` bounds bytes buffered while receiving the SETUP frame; the
+/// default preserves the maximum Draft 22 SETUP frame size.
+pub fn ClientHandshake::new(
+  version : Version,
+  setup : @protocol.Setup,
+  buffer_limit~ : UInt64 = 65546UL,
+) -> Result[ClientHandshake, @protocol.CodecError] {
+  match SetupHandshakeState::new(version, setup, buffer_limit) {
+    Err(error) => Err(error)
+    Ok(state) => Ok({ state, })
+  }
+}
+
+///|
+/// The version fixed when the handshake was constructed, not inferred from
+/// received bytes.
+pub fn ClientHandshake::version(self : ClientHandshake) -> Version {
+  self.state.version()
+}
+
+///|
+/// Write once to a newly opened unidirectional control stream, without FIN.
+/// SETUP's message type is also the stream type; no extra prefix is required.
+pub fn ClientHandshake::outbound_setup(self : ClientHandshake) -> Bytes {
+  self.state.outbound_setup()
+}
+
+///|
+/// Feed ordered bytes from the peer's unidirectional control stream.
+/// Call only until Ready. The returned trailing bytes belong to the next
+/// control-message handler, which is outside this initial handshake scope.
+pub fn ClientHandshake::receive(
+  self : ClientHandshake,
+  stream : StreamId,
+  bytes : Bytes,
+) -> Result[HandshakeProgress, HandshakeError] {
+  self.state.receive(stream, bytes, validate_server_setup)
+}
+
+///|
 /// A control stream ending at any point is a protocol violation (Draft 22 §3.3).
 pub fn ClientHandshake::control_closed(
   _self : ClientHandshake,
 ) -> HandshakeError {
   ControlStreamClosed
+}
+
+///|
+fn ClientHandshake::clear_buffer(self : ClientHandshake) -> Unit {
+  self.state.clear_buffer()
 }
 
 ///|

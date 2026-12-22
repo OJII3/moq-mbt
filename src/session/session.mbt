@@ -51,6 +51,63 @@ pub fn DatagramToken::to_uint64(self : DatagramToken) -> UInt64 {
 }
 
 ///|
+/// Transport role fixed for the session: selects Request ID parity (client
+/// even, server odd) and SETUP direction.
+#derive(Debug, Eq)
+pub(all) enum SessionRole {
+  Client
+  Server
+}
+
+///|
+pub extend SessionRole with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub extend SessionRole with Eq::{equal, not_equal}
+
+///|
+priv enum SessionHandshake {
+  ClientSide(ClientHandshake)
+  ServerSide(ServerHandshake)
+}
+
+///|
+fn SessionHandshake::outbound_setup(self : SessionHandshake) -> Bytes {
+  match self {
+    ClientSide(handshake) => handshake.outbound_setup()
+    ServerSide(handshake) => handshake.outbound_setup()
+  }
+}
+
+///|
+fn SessionHandshake::receive(
+  self : SessionHandshake,
+  stream : StreamId,
+  bytes : Bytes,
+) -> Result[HandshakeProgress, HandshakeError] {
+  match self {
+    ClientSide(handshake) => handshake.receive(stream, bytes)
+    ServerSide(handshake) => handshake.receive(stream, bytes)
+  }
+}
+
+///|
+fn SessionHandshake::control_closed(self : SessionHandshake) -> HandshakeError {
+  match self {
+    ClientSide(handshake) => handshake.control_closed()
+    ServerSide(handshake) => handshake.control_closed()
+  }
+}
+
+///|
+fn SessionHandshake::clear_buffer(self : SessionHandshake) -> Unit {
+  match self {
+    ClientSide(handshake) => handshake.clear_buffer()
+    ServerSide(handshake) => handshake.clear_buffer()
+  }
+}
+
+///|
 /// Opaque token identifying a peer-initiated request by its Request ID and
 /// request stream. Pass the token from a `Peer...Requested` notice back to the
 /// matching accept or reject method; its fields stay private so callers use
@@ -305,7 +362,8 @@ priv enum InboundStreamKind {
 /// queued separately and must be drained with `take_notices` after operations
 /// that can emit them. `SessionDriver` drains the queue automatically.
 struct Session {
-  handshake : ClientHandshake
+  role : SessionRole
+  handshake : SessionHandshake
   mut started : Bool
   mut ready : Bool
   mut state : SessionState
@@ -338,58 +396,108 @@ struct Session {
 }
 
 ///|
-/// Create a session that restores these desired track subscriptions after
-/// SETUP completes. Each restored request receives a fresh request ID.
+/// Create a session in `role` that restores these desired track subscriptions
+/// after SETUP completes. Each restored request receives a fresh request ID.
 /// Pass an empty list or omit the argument to start without restored
 /// subscriptions. `config` centralizes buffer limits and closed request-stream
 /// route tombstone retention; omit it for `SessionConfig::default()`.
 pub fn Session::new(
+  role : SessionRole,
   version : Version,
   setup : @protocol.Setup,
   desired_subscriptions~ : Array[DesiredSubscription] = [],
   config~ : SessionConfig = SessionConfig::default(),
 ) -> Result[Session, @protocol.CodecError] {
-  match
-    ClientHandshake::new(
-      version,
-      setup,
-      buffer_limit=config.control_stream_buffer_limit,
-    ) {
-    Err(error) => Err(error)
-    Ok(handshake) =>
-      Ok({
-        handshake,
-        config,
-        stream_committed_supported: false,
-        abort_after_fin_supported: false,
-        notices: [],
-        completed_requests: [],
-        retention_dirty: false,
-        started: false,
-        ready: false,
-        state: Active,
-        desired_subscriptions: copy_desired_subscriptions(desired_subscriptions),
-        next_request_id: 0UL,
-        now_ms: 0UL,
-        clock_initialized: false,
-        local_max_filter_ranges: setup_max_filter_ranges(setup),
-        peer_max_filter_ranges: 0UL,
-        pending_sends: {},
-        pending_datagram_sends: {},
-        datagram_send_enabled: false,
-        max_datagram_length: 0,
-        inbound_stream_kinds: {},
-        inbound_unclassified_buffers: {},
-        control: ControlState::new(),
-        request_routing: RequestRoutingState::new(),
-        track_requests: TrackRequestsState::new(),
-        fetch: FetchState::new(),
-        namespaces: NamespaceState::new(),
-        subscription_tracks: SubscriptionTracksState::new(),
-        track_status: TrackStatusState::new(),
-        object_streams: ObjectStreamsState::new(),
-      })
+  let handshake = match role {
+    Client =>
+      match
+        ClientHandshake::new(
+          version,
+          setup,
+          buffer_limit=config.control_stream_buffer_limit,
+        ) {
+        Err(error) => return Err(error)
+        Ok(handshake) => ClientSide(handshake)
+      }
+    Server =>
+      match
+        ServerHandshake::new(
+          version,
+          setup,
+          buffer_limit=config.control_stream_buffer_limit,
+        ) {
+        Err(error) =>
+          match error {
+            InvalidSetup(codec_error) => return Err(codec_error)
+            InvalidServerPath => return Err(InvalidOptionValue(1UL))
+            InvalidServerAuthority => return Err(InvalidOptionValue(5UL))
+            _ => return Err(InvalidParameterValue(0UL))
+          }
+        Ok(handshake) => ServerSide(handshake)
+      }
   }
+  Ok({
+    role,
+    handshake,
+    config,
+    stream_committed_supported: false,
+    abort_after_fin_supported: false,
+    notices: [],
+    completed_requests: [],
+    retention_dirty: false,
+    started: false,
+    ready: false,
+    state: Active,
+    desired_subscriptions: copy_desired_subscriptions(desired_subscriptions),
+    next_request_id: match role {
+      Client => 0UL
+      Server => 1UL
+    },
+    now_ms: 0UL,
+    clock_initialized: false,
+    local_max_filter_ranges: setup_max_filter_ranges(setup),
+    peer_max_filter_ranges: 0UL,
+    pending_sends: {},
+    pending_datagram_sends: {},
+    datagram_send_enabled: false,
+    max_datagram_length: 0,
+    inbound_stream_kinds: {},
+    inbound_unclassified_buffers: {},
+    control: ControlState::new(),
+    request_routing: RequestRoutingState::new(),
+    track_requests: TrackRequestsState::new(),
+    fetch: FetchState::new(),
+    namespaces: NamespaceState::new(),
+    subscription_tracks: SubscriptionTracksState::new(),
+    track_status: TrackStatusState::new(),
+    object_streams: ObjectStreamsState::new(),
+  })
+}
+
+///|
+fn Session::local_request_id_parity(self : Session) -> UInt64 {
+  match self.role {
+    Client => 0UL
+    Server => 1UL
+  }
+}
+
+///|
+fn Session::peer_request_id_parity(self : Session) -> UInt64 {
+  match self.role {
+    Client => 1UL
+    Server => 0UL
+  }
+}
+
+///|
+fn Session::local_request_id_valid(self : Session, request_id : UInt64) -> Bool {
+  (request_id & 1UL) == self.local_request_id_parity()
+}
+
+///|
+fn Session::peer_request_id_valid(self : Session, request_id : UInt64) -> Bool {
+  (request_id & 1UL) == self.peer_request_id_parity()
 }
 
 ///|

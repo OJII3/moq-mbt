@@ -1,0 +1,30 @@
+# ネイティブリレーサーバー
+
+`src/cmd/moq_relay` は raw QUIC 向けの Draft 22 リレーサーバーであり、`src/relay` パッケージの `RelayServer` を使う。
+
+## 起動
+
+起動コマンドと証明書生成例は [README](../README.mbt.md#native-relay-server) を参照する。既定は `--bind=0.0.0.0`、`--port=4443`。起動すると実際の待受アドレスを含む `Listening on HOST:PORT` を stdout に出力する。`CERT` と `KEY` は MsQuic が読む PEM 証明書と秘密鍵で、loopback 試験には `scripts/check-relay.sh` と同じ一時 ECDSA P-256 証明書を使える。
+
+## 動作
+
+- クライアント接続は ALPN `moqt-22` の raw QUIC で受け付け、サーバー側 `SETUP`（`MAX_FILTER_RANGES=64`、`MOQT_IMPLEMENTATION=moq-mbt-relay/0.7.0`）を送る。
+- `PUBLISH` を受理して track を登録し、`SUBSCRIBE` / `REQUEST_UPDATE` を受理して Object stream と Datagram を subscriber ごとの Track Alias に書き換えて転送する。複数 publisher が同じ track を公開している間は track を維持する。
+- 受信した Normal Object を track ごとにメモリへ保持し、standalone `FETCH` と `FILL_PARAMETERS` の fill fetch を保持範囲から提供する。未保持範囲は `INVALID_RANGE` で拒否し、publisher への upstream FETCH は行わない。
+- `PUBLISH_NAMESPACE` / `SUBSCRIBE_NAMESPACE` / `SUBSCRIBE_TRACKS` を中継し、namespace は広告元が残る間だけ `NAMESPACE` / `NAMESPACE_DONE` を配信する。`SUBSCRIBE_TRACKS` に一致する track は relay から `PUBLISH` を送る。
+- `TRACK_STATUS` は保持済みの最大 Object 位置と Track Properties を返す。未知 track への `SUBSCRIBE` は `RENDEZVOUS_TIMEOUT` があれば期限まで待って `TIMEOUT`、なければ `DOES_NOT_EXIST` で拒否する。
+- キャッシュは track ごとに FIFO で、既定では 1 track あたり 64 MiB / 65,536 Objects まで保持する。track が無 publisher になってから新しい publisher を受け付けた時点で古いキャッシュを破棄する。track 数は既定 1024 までで、超過する新規 `PUBLISH` は `EXCESSIVE_LOAD` で拒否する。
+- 保留中の rendezvous 購読は既定 256 件まで、待機時間は 60 秒に上限を設ける。`RelayConfig` でこれらの上限を変更できる。
+
+## 対象外
+
+- WebTransport サーバー（Browser との相互接続は `scripts/interop-relay.sh` の固定 aiomoqt relay を使う）。
+- クライアントからの `PUBLISH_NAMESPACE` だけを根拠にした upstream `SUBSCRIBE` / `FETCH` の中継。公開は publisher クライアントの `PUBLISH` と relay からの `SUBSCRIBE_TRACKS` 起点 `PUBLISH` で行う。
+
+## 検証
+
+~~~sh
+bash scripts/check-relay.sh
+~~~
+
+Docker を使わずに loopback で `setup_probe`、publish/subscribe、Datagram、2 MiB Object、fan-out、`FETCH`、late-join、namespace 探索と `SUBSCRIBE_TRACKS` シナリオを実行する。`MOQ_RELAY_PORT` で待受 port、`MOQ_RELAY_SCENARIO_TIMEOUT` で各シナリオの期限を変更できる。

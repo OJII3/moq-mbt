@@ -69,6 +69,7 @@ test "client control GOAWAY sends an empty URI and rejects late peer requests" {
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(1UL, 30),
         track,
+        [],
       ),
     ),
   ])
@@ -231,6 +232,7 @@ test "peer REQUEST_UPDATE after control GOAWAY is rejected and ends that subscri
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(1UL, 30),
         track,
+        [],
       ),
     ),
   ])
@@ -760,6 +762,7 @@ test "existing object delivery continues during session drain" {
     Object(
       ObjectReceivedNotice(
         request_id,
+        41,
         { namespace_fields: [b"demo"], name: b"video", },
         header,
         [frame],
@@ -770,6 +773,7 @@ test "existing object delivery continues during session drain" {
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(41))), Ok([]))
   assert_eq(subscriber.take_notices(), [
     Object(GroupFinishedNotice(request_id, 9UL)),
+    Object(ObjectStreamFinishedNotice(request_id, 41)),
   ])
 
   assert_eq(subscriber.state(), Draining)

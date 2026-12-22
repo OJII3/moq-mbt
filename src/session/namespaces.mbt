@@ -36,7 +36,7 @@ fn Session::receive_peer_namespace_publication(
   if self.request_stream_exists(stream) {
     return Err(UnexpectedMessage)
   }
-  if (message.request_id & 1UL) != 1UL {
+  if !self.peer_request_id_valid(message.request_id) {
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)
@@ -606,7 +606,7 @@ fn Session::receive_peer_namespace_update(
     Some(value) => value
     None => return Ok([])
   }
-  if (update.request_id & 1UL) != 1UL {
+  if !self.peer_request_id_valid(update.request_id) {
     return Err(InvalidRequestId)
   }
   let update_id = RequestId(update.request_id)

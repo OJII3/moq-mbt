@@ -9,6 +9,8 @@ pub fn SessionError::message(self : SessionError) -> String {
     Handshake(InvalidServerPath) => "Server SETUP must not contain PATH"
     Handshake(InvalidServerAuthority) =>
       "Server SETUP must not contain AUTHORITY"
+    Handshake(MalformedPath) => "Client SETUP PATH is malformed"
+    Handshake(MalformedAuthority) => "Client SETUP AUTHORITY is malformed"
     Handshake(AlreadyCompleted) => "The handshake has already completed"
     Handshake(BufferLimitExceeded) =>
       "Control stream receive buffer limit exceeded during SETUP"

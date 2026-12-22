@@ -1,6 +1,6 @@
 ///|
 fn deadline_wbtest_publisher() -> Session raise {
-  let session = Session::new(Draft22, { options: [], }).unwrap()
+  let session = Session::new(Client, Draft22, { options: [], }).unwrap()
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   assert_eq(
     session.receive(

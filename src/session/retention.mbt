@@ -85,7 +85,7 @@ fn Session::has_published_subscription_for_request(
     match self.request_routing.request_stream_routes.get(stream) {
       Some(InboundSubscription(_)) =>
         match self.track_requests.inbound_subscriptions.get(stream) {
-          Some(inbound) if inbound.publisher_request_id == request_id =>
+          Some(inbound) if inbound.publisher_request_id == Some(request_id) =>
             return true
           _ => ()
         }
@@ -126,7 +126,12 @@ fn Session::client_request_evictable(
       return false
     }
     for (_, inbound) in self.track_requests.inbound_subscriptions {
-      if inbound.publisher_request_id == request_id {
+      if inbound.publisher_request_id == Some(request_id) ||
+        (
+          inbound.publisher_request_id is None &&
+          inbound.track == request.track &&
+          !inbound.state.is_terminal()
+        ) {
         return false
       }
     }

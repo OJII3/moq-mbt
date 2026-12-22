@@ -22,6 +22,7 @@ pub(all) enum PublishNotice {
   )
   PeerPublicationAcceptedNotice(InboundRequest)
   PeerPublicationRejectedNotice(InboundRequest, @protocol.RequestErrorMessage)
+  PeerPublicationEndedNotice(InboundRequest)
   PublishDoneNotice(RequestId, @protocol.PublishDoneMessage)
   PublishStateNotifyReceivedNotice(
     RequestId,
@@ -35,7 +36,11 @@ pub(all) enum PublishNotice {
 pub(all) enum SubscribeNotice {
   LocalSubscribeEstablishedNotice(RequestId, TrackAlias)
   LocalSubscribeRejectedNotice(RequestId, @protocol.RequestErrorMessage)
-  PeerSubscriptionRequestedNotice(InboundRequest, @protocol.TrackName)
+  PeerSubscriptionRequestedNotice(
+    InboundRequest,
+    @protocol.TrackName,
+    Array[@protocol.MessageParameter],
+  )
   PeerSubscriptionAcceptedNotice(InboundRequest, TrackAlias)
   PeerSubscriptionRejectedNotice(InboundRequest)
   PeerSubscriptionUpdateRequestedNotice(
@@ -79,6 +84,7 @@ pub(all) enum SubscribeTracksNotice {
     InboundRequest,
     @protocol.RequestErrorMessage,
   )
+  PeerSubscribeTracksEndedNotice(InboundRequest)
   LocalSubscribeTracksEstablishedNotice(RequestId)
   LocalSubscribeTracksRejectedNotice(RequestId, @protocol.RequestErrorMessage)
   PeerSubscribeTracksUpdateRequestedNotice(
@@ -128,6 +134,7 @@ pub(all) enum FetchNotice {
   FetchRangeEndedNotice(RequestId, @protocol.FetchRangeEnd)
   LocalFetchEndOfTrackNotice(RequestId)
   LocalFetchFinishedNotice(RequestId)
+  PeerFetchFinishedNotice(RequestId)
   LocalFetchFailedNotice(RequestId, @protocol.RequestErrorMessage)
   LocalFetchCancelledNotice(RequestId, UInt64)
   LocalFetchResetNotice(RequestId, StreamId, UInt64)
@@ -265,10 +272,12 @@ pub(all) enum TrackStatusNotice {
 pub(all) enum ObjectNotice {
   ObjectReceivedNotice(
     RequestId,
+    StreamId,
     @protocol.TrackName,
     @protocol.SubgroupHeader,
     Array[@protocol.SubgroupFrame],
   )
+  ObjectStreamFinishedNotice(RequestId, StreamId)
   ObjectStreamResetNotice(RequestId, StreamId)
   GroupFinishedNotice(RequestId, UInt64)
 }
