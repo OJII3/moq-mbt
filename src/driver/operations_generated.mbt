@@ -120,9 +120,10 @@ pub fn SessionOperations::accept_subscribe_tracks_update(
 pub fn SessionOperations::accept_subscription(
   self : SessionOperations,
   request : @session.InboundRequest,
+  publisher~ : @session.RequestId? = None,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.accept_subscription(request) })
+  self.run_actions(fn() { session.accept_subscription(request, publisher~) })
 }
 
 ///|

@@ -254,10 +254,6 @@ fn RelayServer::push_track_to_subscribe_tracks_registration(
   if outgoing_publish_map_has_track(conn.outgoing_publishes, key) {
     return
   }
-  if conn.registrations.get(key) is Some(_) {
-    self.send_publish_skipped(conn, registration, key, hub.track)
-    return
-  }
   let allows = if registration.parameters.is_empty() {
     true
   } else {
@@ -516,4 +512,5 @@ fn RelayServer::handle_local_subscription_ended(
   } else {
     remove_link_maps(conn, link)
   }
+  self.maybe_remove_empty_track(link.track_key)
 }

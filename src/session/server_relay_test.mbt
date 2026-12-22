@@ -274,7 +274,12 @@ test "registered published track can be retired after terminal subscriptions and
   assert_eq(request_id, RequestId(1UL))
   assert_eq(track_alias, TrackAlias(1UL))
   assert_eq(server.take_notices(), [])
-  assert_eq(server.register_published_track(track), Err(AliasInUse))
+  let (duplicate_id, duplicate_alias) = server
+    .register_published_track(track)
+    .unwrap()
+  assert_eq(duplicate_id, RequestId(3UL))
+  assert_eq(duplicate_alias, TrackAlias(2UL))
+  assert_eq(server.remove_published_track(duplicate_id), Ok(()))
 
   let peer_request = @session.InboundRequest::new(2UL, 40)
   assert_eq(
@@ -368,8 +373,8 @@ test "registered published track can be retired after terminal subscriptions and
   let (new_request_id, new_track_alias) = server
     .register_published_track(track)
     .unwrap()
-  assert_eq(new_request_id, RequestId(3UL))
-  assert_eq(new_track_alias, TrackAlias(2UL))
+  assert_eq(new_request_id, RequestId(5UL))
+  assert_eq(new_track_alias, TrackAlias(3UL))
   let next_request = @session.InboundRequest::new(4UL, 42)
   assert_eq(
     server.receive(InboundStreamStarted(StreamId(42), Bidirectional)),
@@ -586,4 +591,136 @@ test "allocate_track_alias returns distinct aliases usable by publish_track" {
   assert_eq(third, TrackAlias(3UL))
   ignore(server.close(0UL, b""))
   assert_eq(server.allocate_track_alias(), Err(SessionClosed))
+}
+
+///|
+test "server accepts duplicate local publications with distinct aliases and explicit publisher" {
+  let server = server_session_ready()
+  let track = client_track(b"video")
+  let (pub_a, actions_a) = server.publish_track(track, TrackAlias(1UL)).unwrap()
+  assert_eq(pub_a, RequestId(1UL))
+  assert_eq(actions_a, [OpenStream(Bidirectional, Request(1))])
+  let (pub_b, actions_b) = server.publish_track(track, TrackAlias(2UL)).unwrap()
+  assert_eq(pub_b, RequestId(3UL))
+  assert_eq(actions_b, [OpenStream(Bidirectional, Request(3))])
+
+  let publish_ok = @protocol.encode_request_ok({
+    parameters: [],
+    properties: b"",
+  }).unwrap()
+  ignore(server.receive(StreamOpened(Request(pub_a), StreamId(20))))
+  ignore(server.receive(StreamData(StreamId(20), publish_ok)))
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(Request(pub_b), StreamId(22))))
+  ignore(server.receive(StreamData(StreamId(22), publish_ok)))
+  ignore(server.take_notices())
+
+  let req_a = @session.InboundRequest::new(2UL, 40)
+  ignore(server.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
+  ignore(
+    server.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subscribe({ request_id: 2UL, track, parameters: [], }).unwrap(),
+      ),
+    ),
+  )
+  ignore(server.take_notices())
+  assert_eq(
+    server.accept_subscription(req_a, publisher=Some(pub_a)),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_subscribe_ok({
+          track_alias: 1UL,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    ]),
+  )
+  ignore(server.take_notices())
+
+  let req_b = @session.InboundRequest::new(4UL, 42)
+  ignore(server.receive(InboundStreamStarted(StreamId(42), Bidirectional)))
+  ignore(
+    server.receive(
+      StreamData(
+        StreamId(42),
+        @protocol.encode_subscribe({ request_id: 4UL, track, parameters: [], }).unwrap(),
+      ),
+    ),
+  )
+  ignore(server.take_notices())
+  assert_eq(
+    server.accept_subscription(req_b, publisher=Some(pub_b)),
+    Ok([
+      SendChunk(
+        StreamId(42),
+        @protocol.encode_subscribe_ok({
+          track_alias: 2UL,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    ]),
+  )
+  ignore(server.take_notices())
+
+  let header_a = @protocol.SubgroupHeader::{
+    track_alias: 1UL,
+    group_id: 0UL,
+    subgroup_id_mode: Zero,
+    publisher_priority: None,
+    end_of_group: true,
+    first_object: true,
+    has_properties: false,
+  }
+  let (token_a, _) = server.open_object_stream(StreamId(40), header_a).unwrap()
+  assert_eq(
+    server.receive(StreamOpened(Object(token_a), StreamId(50))),
+    Ok([SendChunk(StreamId(50), @protocol.encode_subgroup_header(header_a))]),
+  )
+  let header_b = @protocol.SubgroupHeader::{
+    track_alias: 2UL,
+    group_id: 0UL,
+    subgroup_id_mode: Zero,
+    publisher_priority: None,
+    end_of_group: true,
+    first_object: true,
+    has_properties: false,
+  }
+  let (token_b, _) = server.open_object_stream(StreamId(42), header_b).unwrap()
+  assert_eq(
+    server.receive(StreamOpened(Object(token_b), StreamId(52))),
+    Ok([SendChunk(StreamId(52), @protocol.encode_subgroup_header(header_b))]),
+  )
+  assert_eq(
+    server.open_object_stream(StreamId(40), header_b),
+    Err(Track(AliasMismatch)),
+  )
+
+  // Supplied publisher must be a valid locally initiated Publishing record for
+  // the same track.
+  let other_track = client_track(b"other")
+  let (other_id, _) = server.register_published_track(other_track).unwrap()
+  let req_wrong = @session.InboundRequest::new(6UL, 44)
+  ignore(server.receive(InboundStreamStarted(StreamId(44), Bidirectional)))
+  ignore(
+    server.receive(
+      StreamData(
+        StreamId(44),
+        @protocol.encode_subscribe({ request_id: 6UL, track, parameters: [], }).unwrap(),
+      ),
+    ),
+  )
+  ignore(server.take_notices())
+  assert_eq(
+    server.accept_subscription(req_wrong, publisher=Some(other_id)),
+    Err(TrackNotPublished),
+  )
+  assert_eq(
+    server.accept_subscription(req_wrong, publisher=Some(RequestId(99UL))),
+    Err(TrackNotPublished),
+  )
 }

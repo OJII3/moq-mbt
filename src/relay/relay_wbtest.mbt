@@ -256,27 +256,68 @@ test "track status response reports track properties and cached tail" {
 }
 
 ///|
-test "accepted outgoing publish lookup ignores pending publishes" {
-  let publishes : Map[@session.RequestId, OutgoingPublish] = Map([])
-  let track = @protocol.TrackName::{
-    namespace_fields: [b"demo"],
-    name: b"video",
+fn cached_test_object(
+  group_id : UInt64,
+  object_id : UInt64,
+  payload : Bytes,
+) -> CachedObject {
+  {
+    group_id,
+    subgroup_id: 0UL,
+    object_id,
+    publisher_priority: 128,
+    properties: b"",
+    payload,
   }
-  publishes[RequestId(1UL)] = {
-    track_key: "track-a",
-    track,
-    track_alias: TrackAlias(1UL),
-    subscribe_tracks_request_id: RequestId(0UL),
-    request_stream: None,
-    accepted: false,
-    link_created: false,
-    link_id: None,
-  }
-  assert_true(outgoing_publish_map_accepted(publishes, "track-a") is None)
-  publishes[RequestId(1UL)].accepted = true
+}
+
+///|
+test "relay config defaults and bounded cache limits" {
+  let config = RelayConfig::default()
+  assert_eq(config.max_cache_bytes_per_track, 67108864UL)
+  assert_eq(config.max_cached_objects_per_track, 65536UL)
+  assert_eq(config.max_tracks, 1024UL)
+  assert_eq(config.max_pending_subscriptions, 256UL)
+  assert_eq(config.max_rendezvous_timeout_ms, 60000UL)
+
+  let count_bounded = TrackCache::with_limits(1024UL, 2UL)
+  count_bounded.put(cached_test_object(0UL, 0UL, b"a"))
+  count_bounded.put(cached_test_object(0UL, 1UL, b"b"))
+  count_bounded.put(cached_test_object(0UL, 2UL, b"c"))
+  assert_eq(count_bounded.objects.length(), 2)
+  assert_true(count_bounded.objects.get(cache_object_key(0UL, 0UL)) is None)
+  assert_true(count_bounded.objects.get(cache_object_key(0UL, 1UL)) is Some(_))
+  assert_true(count_bounded.objects.get(cache_object_key(0UL, 2UL)) is Some(_))
+  assert_eq(count_bounded.tail, Some((0UL, 2UL)))
+  count_bounded.put(cached_test_object(0UL, 1UL, b"updated"))
+  assert_eq(count_bounded.objects.length(), 2)
   assert_eq(
-    outgoing_publish_map_accepted(publishes, "track-a"),
-    Some((RequestId(1UL), TrackAlias(1UL))),
+    count_bounded.objects.get(cache_object_key(0UL, 1UL)).unwrap().payload,
+    b"updated",
   )
-  assert_true(outgoing_publish_map_accepted(publishes, "track-b") is None)
+  count_bounded.clear()
+  assert_true(count_bounded.objects.is_empty())
+  assert_eq(count_bounded.bytes, 0UL)
+  assert_eq(count_bounded.tail, None)
+
+  let byte_bounded = TrackCache::with_limits(140UL, 100UL)
+  byte_bounded.put(cached_test_object(0UL, 0UL, b"1234"))
+  byte_bounded.put(cached_test_object(0UL, 1UL, b"1234"))
+  assert_eq(byte_bounded.objects.length(), 2)
+  assert_true(byte_bounded.bytes <= 140UL)
+  byte_bounded.put(cached_test_object(0UL, 2UL, b"1234"))
+  assert_eq(byte_bounded.objects.length(), 2)
+  assert_true(byte_bounded.bytes <= 140UL)
+  assert_true(byte_bounded.objects.get(cache_object_key(0UL, 0UL)) is None)
+  assert_true(byte_bounded.objects.get(cache_object_key(0UL, 1UL)) is Some(_))
+  assert_true(byte_bounded.objects.get(cache_object_key(0UL, 2UL)) is Some(_))
+
+  let oversized = TrackCache::with_limits(100UL, 10UL)
+  oversized.put(cached_test_object(0UL, 0UL, b"1234"))
+  assert_eq(oversized.objects.length(), 1)
+  oversized.put(cached_test_object(0UL, 1UL, Bytes::make(100, b'x')))
+  assert_eq(oversized.objects.length(), 1)
+  assert_true(oversized.objects.get(cache_object_key(0UL, 0UL)) is Some(_))
+  assert_true(oversized.objects.get(cache_object_key(0UL, 1UL)) is None)
+  assert_eq(oversized.tail, Some((0UL, 1UL)))
 }

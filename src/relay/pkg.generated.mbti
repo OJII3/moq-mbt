@@ -3,6 +3,7 @@ package "OJII3/moq-mbt/relay"
 
 import {
   "OJII3/moq-mbt/transport",
+  "moonbitlang/core/debug",
 }
 
 // Values
@@ -10,9 +11,19 @@ import {
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct RelayConfig {
+  max_cache_bytes_per_track : UInt64
+  max_cached_objects_per_track : UInt64
+  max_tracks : UInt64
+  max_pending_subscriptions : UInt64
+  max_rendezvous_timeout_ms : UInt64
+}
+pub fn RelayConfig::default() -> Self
+
 type RelayServer
 pub fn RelayServer::close(Self) -> Unit
-pub fn RelayServer::listen(String, String, String, Int32) -> Self raise @transport.TransportError
+pub fn RelayServer::listen(String, String, String, Int32, config? : RelayConfig) -> Self raise @transport.TransportError
 pub fn RelayServer::poll(Self, Int32) -> Unit raise @transport.TransportError
 pub fn RelayServer::port(Self) -> Int32 raise @transport.TransportError
 pub fn RelayServer::run(Self) -> Unit raise @transport.TransportError

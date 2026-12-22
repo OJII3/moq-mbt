@@ -247,7 +247,7 @@ pub fn Session::accept_namespace_update(Self, InboundRequestUpdate, @protocol.Re
 pub fn Session::accept_publication(Self, InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_subscribe_tracks(Self, InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_subscribe_tracks_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
-pub fn Session::accept_subscription(Self, InboundRequest) -> Result[Array[SessionAction], SessionError]
+pub fn Session::accept_subscription(Self, InboundRequest, publisher? : RequestId?) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_subscription_update(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::accept_track_status(Self, InboundRequest, @protocol.RequestOkMessage) -> Result[Array[SessionAction], SessionError]
 pub fn Session::allocate_track_alias(Self) -> Result[TrackAlias, SessionError]

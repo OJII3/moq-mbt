@@ -37,9 +37,3 @@ fn cache_object_key(group_id : UInt64, object_id : UInt64) -> String {
 fn now_ms() -> UInt64 {
   @env.now()
 }
-
-///|
-let max_pending_subscriptions : Int32 = 256
-
-///|
-let max_pending_rendezvous_ms : UInt64 = 60000UL

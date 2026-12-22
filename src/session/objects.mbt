@@ -364,20 +364,9 @@ fn Session::process_incoming_object_stream(
         Incomplete => return Ok([])
         Invalid(_) => return Err(UnexpectedMessage)
         Complete(header, consumed) => {
-          let track_alias = TrackAlias(header.track_alias)
-          let alias_requests = self.alias_request_ids(track_alias)
-          guard !alias_requests.is_empty() else { return Err(UnknownRequest) }
-          let request_id = match self.select_alias_stream_request(track_alias) {
-            Some(value) => value
-            None => {
-              let ignored_id = alias_requests[0]
-              self.object_streams.incoming_object_streams.remove(stream)
-              self.object_streams.ignored_object_streams[stream] = {
-                request_id: ignored_id,
-                counted_active: false,
-              }
-              return Ok([StopReceiving(stream, 1UL)])
-            }
+          guard self.track_requests.aliases.get(TrackAlias(header.track_alias))
+            is Some(request_id) else {
+            return Err(UnknownRequest)
           }
           let request = match self.track_requests.requests.get(request_id) {
             Some(value) => value
@@ -536,10 +525,9 @@ fn Session::receive_object_datagram(
       }
     _ => return Err(UnexpectedMessage)
   }
-  let request_id = match
-    self.select_alias_datagram_request(TrackAlias(datagram.track_alias)) {
-    Some(value) => value
-    None => return Ok([])
+  guard self.track_requests.aliases.get(TrackAlias(datagram.track_alias))
+    is Some(request_id) else {
+    return Ok([])
   }
   let request = match self.track_requests.requests.get(request_id) {
     Some(value) => value

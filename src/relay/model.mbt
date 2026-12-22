@@ -1,6 +1,31 @@
 ///|
+/// Operational limits for one relay server.
+#derive(Debug, Eq)
+pub(all) struct RelayConfig {
+  max_cache_bytes_per_track : UInt64
+  max_cached_objects_per_track : UInt64
+  max_tracks : UInt64
+  max_pending_subscriptions : UInt64
+  max_rendezvous_timeout_ms : UInt64
+}
+
+///|
+/// Default relay limits: 64 MiB / 65536 Objects per track cache, 1024 tracks,
+/// 256 pending rendezvous subscriptions, and a 60 second rendezvous cap.
+pub fn RelayConfig::default() -> RelayConfig {
+  {
+    max_cache_bytes_per_track: 64UL * 1024UL * 1024UL,
+    max_cached_objects_per_track: 65536UL,
+    max_tracks: 1024UL,
+    max_pending_subscriptions: 256UL,
+    max_rendezvous_timeout_ms: 60000UL,
+  }
+}
+
+///|
 struct RelayServer {
   listener : @transport.Server
+  config : RelayConfig
   mut closed : Bool
   mut next_connection_id : Int64
   mut next_link_id : Int64
@@ -121,19 +146,6 @@ fn outgoing_publish_map_has_track(
 }
 
 ///|
-fn outgoing_publish_map_accepted(
-  publishes : Map[@session.RequestId, OutgoingPublish],
-  track_key : String,
-) -> (@session.RequestId, @session.TrackAlias)? {
-  for (request_id, state) in publishes {
-    if state.track_key == track_key && state.accepted {
-      return Some((request_id, state.track_alias))
-    }
-  }
-  None
-}
-
-///|
 priv struct PublisherSource {
   connection_id : Int64
   request_id : @session.RequestId
@@ -160,7 +172,6 @@ priv struct PendingDone {
 ///|
 priv enum SubscriberLinkKind {
   RegisteredSubscription
-  SharedPublishSubscription
   OutgoingPublishSubscription(@session.RequestId)
 }
 

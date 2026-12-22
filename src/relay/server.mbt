@@ -15,10 +15,12 @@ pub fn RelayServer::listen(
   key_path : String,
   bind_host : String,
   port : Int32,
+  config~ : RelayConfig = RelayConfig::default(),
 ) -> RelayServer raise @transport.TransportError {
   let listener = @transport.Server::listen(cert_path, key_path, bind_host, port)
   {
     listener,
+    config,
     closed: false,
     next_connection_id: 1L,
     next_link_id: 1L,
@@ -490,6 +492,7 @@ fn RelayServer::cleanup_connection(self : RelayServer, id : Int64) -> Unit {
         self.end_track_links(track, 2UL, b"")
       }
     }
+    self.maybe_remove_empty_track(key)
   }
   if !self.pending_subscriptions.is_empty() {
     let remaining : Array[PendingSubscription] = []

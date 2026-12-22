@@ -456,16 +456,14 @@ fn Session::receive_response(
                   b"",
                 )
               Some(dynamic_groups) => {
-                let track_alias = TrackAlias(response.track_alias)
-                if !self.can_bind_track_alias(
-                    request_id,
-                    track_alias,
-                    request.track,
-                  ) {
+                if self.track_requests.aliases.get(
+                    TrackAlias(response.track_alias),
+                  )
+                  is Some(_) {
                   return Err(AliasInUse)
                 }
-                self.bind_track_alias(request_id, track_alias)
-                request.track_alias = Some(track_alias)
+                self.track_requests.aliases[TrackAlias(response.track_alias)] = request_id
+                request.track_alias = Some(TrackAlias(response.track_alias))
                 request.dynamic_groups = dynamic_groups
                 let old_parameters = request.parameters
                 request.parameters = response.parameters
@@ -668,10 +666,10 @@ fn Session::remember_cancelled_subscribe_alias(
     Incomplete => ()
     Invalid(_) => request.response_buffer.clear()
     Complete(SubscribeOk(response), _) => {
-      let track_alias = TrackAlias(response.track_alias)
-      if self.can_bind_track_alias(request_id, track_alias, request.track) {
-        self.bind_track_alias(request_id, track_alias)
-        request.track_alias = Some(track_alias)
+      if self.track_requests.aliases.get(TrackAlias(response.track_alias))
+        is None {
+        self.track_requests.aliases[TrackAlias(response.track_alias)] = request_id
+        request.track_alias = Some(TrackAlias(response.track_alias))
       }
       request.response_buffer.clear()
     }
@@ -759,9 +757,12 @@ fn Session::take_ready_publish_done(
     Some(message) => {
       self.retention_dirty = true
       match request.track_alias {
-        Some(track_alias_value) =>
-          self.release_track_alias_for_request(request_id, track_alias_value)
-        None => ()
+        Some(track_alias_value) if self.track_requests.aliases.get(
+            track_alias_value,
+          ) ==
+          Some(request_id) =>
+          self.track_requests.aliases.remove(track_alias_value)
+        _ => ()
       }
       request.track_alias = None
       self.discard_unopened_fill_fetches(request_id)
@@ -814,7 +815,7 @@ pub fn Session::publish_track(
   for (_, request) in self.track_requests.requests {
     if request.kind == Publishing &&
       !request.is_terminal() &&
-      (request.track == track || request.track_alias == Some(track_alias)) {
+      request.track_alias == Some(track_alias) {
       return Err(AliasInUse)
     }
   }

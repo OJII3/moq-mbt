@@ -27,6 +27,22 @@ fn RelayServer::handle_publication(
   track : @protocol.TrackName,
   properties : Bytes,
 ) -> Unit {
+  let key = track_key(track)
+  if self.tracks.get(key) is None &&
+    self.tracks.length().to_uint64() >= self.config.max_tracks {
+    let error = @protocol.RequestErrorMessage::{
+      code: 0x9UL,
+      retry_interval: 0UL,
+      reason: b"",
+      redirect: b"",
+    }
+    match conn.operations.reject_publication(token, error) {
+      Ok(_) => ()
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(_)) => ()
+    }
+    return
+  }
   match conn.operations.accept_publication(token) {
     Ok(_) => ()
     Err(Driver(_)) => {
@@ -35,16 +51,26 @@ fn RelayServer::handle_publication(
     }
     Err(Session(_)) => return
   }
-  let key = track_key(track)
   let hub = match self.tracks.get(key) {
     Some(existing) => existing
     None => {
+      let cache = if self.config.max_cache_bytes_per_track ==
+        default_cache_bytes_per_track &&
+        self.config.max_cached_objects_per_track ==
+        default_cached_objects_per_track {
+        TrackCache::new()
+      } else {
+        TrackCache::with_limits(
+          self.config.max_cache_bytes_per_track,
+          self.config.max_cached_objects_per_track,
+        )
+      }
       let created = HubTrack::{
         track,
         properties,
         publishers: [],
         links: [],
-        cache: TrackCache::new(),
+        cache,
       }
       self.tracks[key] = created
       created
@@ -52,6 +78,7 @@ fn RelayServer::handle_publication(
   }
   if hub.publishers.is_empty() {
     hub.properties = properties
+    hub.cache.clear()
   }
   hub.publishers.push({
     connection_id: conn.id,
@@ -148,12 +175,13 @@ fn RelayServer::handle_subscription(
   }
   match rendezvous_timeout_ms(parameters) {
     Some(milliseconds) if milliseconds > 0UL => {
-      if self.pending_subscriptions.length() >= max_pending_subscriptions {
+      if self.pending_subscriptions.length().to_uint64() >=
+        self.config.max_pending_subscriptions {
         self.reject_subscription(conn, token, 0x9UL)
         return
       }
-      let capped = if milliseconds > max_pending_rendezvous_ms {
-        max_pending_rendezvous_ms
+      let capped = if milliseconds > self.config.max_rendezvous_timeout_ms {
+        self.config.max_rendezvous_timeout_ms
       } else {
         milliseconds
       }
@@ -227,14 +255,6 @@ fn RelayServer::expire_pending_subscriptions(self : RelayServer) -> Unit {
 }
 
 ///|
-fn connection_accepted_outgoing_publish(
-  conn : RelayConnection,
-  track_key : String,
-) -> (@session.RequestId, @session.TrackAlias)? {
-  outgoing_publish_map_accepted(conn.outgoing_publishes, track_key)
-}
-
-///|
 fn RelayServer::accept_subscription_for(
   self : RelayServer,
   conn : RelayConnection,
@@ -255,56 +275,41 @@ fn RelayServer::accept_subscription_for(
     return
   }
   let mut created_registration = false
-  let mut publisher_request_id : @session.RequestId? = None
-  let mut track_alias : @session.TrackAlias? = None
-  let mut link_kind = RegisteredSubscription
-  match conn.registrations.get(key) {
-    Some(reg) => {
-      publisher_request_id = Some(reg.request_id)
-      track_alias = Some(reg.track_alias)
-    }
+  let reg = match conn.registrations.get(key) {
+    Some(value) => value
     None =>
-      match connection_accepted_outgoing_publish(conn, key) {
-        Some(pair) => {
-          publisher_request_id = Some(pair.0)
-          track_alias = Some(pair.1)
-          link_kind = SharedPublishSubscription
-        }
-        None =>
-          match
-            conn.operations.register_published_track(
-              track,
-              properties=hub.properties,
-            ) {
-            Ok(pair) => {
-              let created = LocalTrackRegistration::{
-                request_id: pair.0,
-                track_alias: pair.1,
-                refcount: 0,
-              }
-              conn.registrations[key] = created
-              created_registration = true
-              publisher_request_id = Some(pair.0)
-              track_alias = Some(pair.1)
-            }
-            Err(Driver(_)) => {
-              self.queue_cleanup(conn.id)
-              return
-            }
-            Err(Session(_)) => {
-              self.reject_subscription(conn, token, 0x1UL)
-              return
-            }
+      match
+        conn.operations.register_published_track(
+          track,
+          properties=hub.properties,
+        ) {
+        Ok(pair) => {
+          let created = LocalTrackRegistration::{
+            request_id: pair.0,
+            track_alias: pair.1,
+            refcount: 0,
           }
+          conn.registrations[key] = created
+          created_registration = true
+          created
+        }
+        Err(Driver(_)) => {
+          self.queue_cleanup(conn.id)
+          return
+        }
+        Err(Session(_)) => {
+          self.reject_subscription(conn, token, 0x1UL)
+          return
+        }
       }
   }
-  let publisher_request_id = publisher_request_id.unwrap()
-  let link_track_alias = track_alias.unwrap()
   match hub.cache.tail {
     Some((group_id, object_id)) =>
       match
         conn.operations.set_largest_published_location(
-          publisher_request_id, group_id, object_id,
+          reg.request_id,
+          group_id,
+          object_id,
         ) {
         Ok(_) => ()
         Err(Driver(_)) => {
@@ -321,7 +326,8 @@ fn RelayServer::accept_subscription_for(
       }
     None => ()
   }
-  match conn.operations.accept_subscription(token) {
+  match
+    conn.operations.accept_subscription(token, publisher=Some(reg.request_id)) {
     Ok(_) => ()
     Err(Driver(_)) => {
       self.queue_cleanup(conn.id)
@@ -342,8 +348,8 @@ fn RelayServer::accept_subscription_for(
     connection_id: conn.id,
     subscription_stream: token.stream(),
     track_key: key,
-    track_alias: link_track_alias,
-    kind: link_kind,
+    track_alias: reg.track_alias,
+    kind: RegisteredSubscription,
     stopping: false,
     retry_on_timer: false,
     active: true,
@@ -355,14 +361,7 @@ fn RelayServer::accept_subscription_for(
   hub.links.push(link)
   conn.links_by_stream[link.subscription_stream] = link
   conn.links_by_id[link.id] = link
-  match link.kind {
-    RegisteredSubscription =>
-      match conn.registrations.get(key) {
-        Some(reg) => reg.refcount = reg.refcount + 1
-        None => ()
-      }
-    SharedPublishSubscription | OutgoingPublishSubscription(_) => ()
-  }
+  reg.refcount = reg.refcount + 1
   match conn.operations.fill_fetch_bounds(token.request_id()) {
     Some((start, end)) => {
       link.fill_pending = link.fill_pending + 1
@@ -461,16 +460,28 @@ fn RelayServer::remove_pending_subscription(
 }
 
 ///|
+fn RelayServer::maybe_remove_empty_track(
+  self : RelayServer,
+  key : String,
+) -> Unit {
+  match self.tracks.get(key) {
+    Some(track) =>
+      if track.publishers.is_empty() &&
+        track.links.is_empty() &&
+        track.cache.objects.is_empty() {
+        self.tracks.remove(key)
+      }
+    None => ()
+  }
+}
+
+///|
 fn RelayServer::handle_subscription_ended(
   self : RelayServer,
   conn : RelayConnection,
   token : @session.InboundRequest,
 ) -> Unit {
   self.remove_pending_subscription(conn.id, token)
-  if conn.publishers.get(token.request_id()) is Some(_) {
-    self.handle_publication_ended(conn, token)
-    return
-  }
   let link = match conn.links_by_stream.get(token.stream()) {
     Some(value) => value
     None => return
@@ -503,8 +514,8 @@ fn RelayServer::handle_subscription_ended(
     RegisteredSubscription => self.release_local_track(conn, link.track_key)
     OutgoingPublishSubscription(request_id) =>
       conn.outgoing_publishes.remove(request_id)
-    SharedPublishSubscription => ()
   }
+  self.maybe_remove_empty_track(link.track_key)
 }
 
 ///|
@@ -695,6 +706,7 @@ fn RelayServer::remove_publisher_ref(
     }
     None => ()
   }
+  self.maybe_remove_empty_track(publisher.track_key)
 }
 
 ///|
@@ -770,8 +782,8 @@ fn RelayServer::try_complete_link(
         RegisteredSubscription => self.release_local_track(conn, link.track_key)
         OutgoingPublishSubscription(request_id) =>
           conn.outgoing_publishes.remove(request_id)
-        SharedPublishSubscription => ()
       }
+      self.maybe_remove_empty_track(link.track_key)
     }
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) =>
@@ -795,8 +807,8 @@ fn RelayServer::try_complete_link(
               self.release_local_track(conn, link.track_key)
             OutgoingPublishSubscription(request_id) =>
               conn.outgoing_publishes.remove(request_id)
-            SharedPublishSubscription => ()
           }
+          self.maybe_remove_empty_track(link.track_key)
         }
         _ => link.retry_on_timer = false
       }

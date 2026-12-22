@@ -104,7 +104,7 @@ pub fn SessionOperations::accept_namespace_update(Self, @session.InboundRequestU
 pub fn SessionOperations::accept_publication(Self, @session.InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::accept_subscribe_tracks(Self, @session.InboundRequest, response? : @protocol.RequestOkMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::accept_subscribe_tracks_update(Self, @session.InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Unit, SessionOperationError]
-pub fn SessionOperations::accept_subscription(Self, @session.InboundRequest) -> Result[Unit, SessionOperationError]
+pub fn SessionOperations::accept_subscription(Self, @session.InboundRequest, publisher? : @session.RequestId?) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::accept_subscription_update(Self, @session.InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::accept_track_status(Self, @session.InboundRequest, @protocol.RequestOkMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::allocate_track_alias(Self) -> Result[@session.TrackAlias, SessionOperationError]

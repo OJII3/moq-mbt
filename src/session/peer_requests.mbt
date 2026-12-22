@@ -332,6 +332,7 @@ fn Session::register_namespace_publisher_track(
 pub fn Session::accept_subscription(
   self : Session,
   request : InboundRequest,
+  publisher~ : RequestId? = None,
 ) -> Result[Array[SessionAction], SessionError] {
   let stream = request.stream
   match self.ensure_open() {
@@ -352,19 +353,39 @@ pub fn Session::accept_subscription(
   let publisher_request_id = match inbound.publisher_request_id {
     Some(value) => value
     None =>
-      match self.find_publisher(inbound.track) {
-        Some(value) => {
-          inbound.publisher_request_id = Some(value)
-          value
+      match publisher {
+        Some(request_id) => {
+          let record = match self.track_requests.requests.get(request_id) {
+            Some(value) => value
+            None => return Err(TrackNotPublished)
+          }
+          if !record.locally_initiated ||
+            record.kind != Publishing ||
+            record.track != inbound.track ||
+            !record.is_accepted() ||
+            record.is_terminal() {
+            return Err(TrackNotPublished)
+          }
+          inbound.publisher_request_id = Some(request_id)
+          request_id
         }
         None =>
-          match self.find_namespace_publisher(inbound.track) {
-            Some(_) => {
-              let value = self.register_namespace_publisher_track(inbound.track)
+          match self.find_publisher(inbound.track) {
+            Some(value) => {
               inbound.publisher_request_id = Some(value)
               value
             }
-            None => return Err(TrackNotPublished)
+            None =>
+              match self.find_namespace_publisher(inbound.track) {
+                Some(_) => {
+                  let value = self.register_namespace_publisher_track(
+                    inbound.track,
+                  )
+                  inbound.publisher_request_id = Some(value)
+                  value
+                }
+                None => return Err(TrackNotPublished)
+              }
           }
       }
   }

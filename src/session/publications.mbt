@@ -78,8 +78,8 @@ pub fn Session::reject_publication(
 /// Register an already-accepted local publishing track without opening a
 /// PUBLISH request stream. The returned Track Alias is reserved for outgoing
 /// Objects of this track. `properties` and `parameters` are validated as for
-/// `publish_track`. A duplicate nonterminal publishing track is rejected with
-/// `AliasInUse`.
+/// `publish_track`. Multiple publishing tracks for the same TrackName may
+/// coexist as long as they use distinct Track Aliases.
 pub fn Session::register_published_track(
   self : Session,
   track : @protocol.TrackName,
@@ -92,13 +92,6 @@ pub fn Session::register_published_track(
   }
   if !self.ready {
     return Err(HandshakeNotComplete)
-  }
-  for (_, request) in self.track_requests.requests {
-    if request.kind == Publishing &&
-      !request.is_terminal() &&
-      request.track == track {
-      return Err(AliasInUse)
-    }
   }
   let dynamic_groups = match track_supports_dynamic_groups(properties) {
     Some(value) => value
@@ -204,9 +197,9 @@ pub fn Session::remove_published_track(
     }
   }
   match request.track_alias {
-    Some(track_alias) =>
-      self.release_track_alias_for_request(request_id, track_alias)
-    None => ()
+    Some(track_alias) if self.track_requests.aliases.get(track_alias) ==
+      Some(request_id) => self.track_requests.aliases.remove(track_alias)
+    _ => ()
   }
   self.track_requests.largest_published_locations.remove(request_id)
   self.track_requests.pending_joining_locations.remove(request_id)
@@ -243,14 +236,14 @@ fn Session::receive_peer_publication(
     return Ok([SendFin(stream, error)])
   }
   let track_alias = TrackAlias(message.track_alias)
-  if !self.can_bind_track_alias(request_id, track_alias, message.track) {
+  if self.track_requests.aliases.get(track_alias) is Some(_) {
     return Err(AliasInUse)
   }
   let dynamic_groups = match track_supports_dynamic_groups(message.properties) {
     Some(value) => value
     None => return Err(UnexpectedMessage)
   }
-  self.bind_track_alias(request_id, track_alias)
+  self.track_requests.aliases[track_alias] = request_id
   let forward = subscription_forward(message.parameters)
   self.track_requests.requests[request_id] = {
     kind: Subscribing,

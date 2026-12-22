@@ -1,4 +1,13 @@
 ///|
+let cache_object_overhead_bytes : UInt64 = 64UL
+
+///|
+let default_cache_bytes_per_track : UInt64 = 64UL * 1024UL * 1024UL
+
+///|
+let default_cached_objects_per_track : UInt64 = 65536UL
+
+///|
 priv struct CachedObject {
   group_id : UInt64
   subgroup_id : UInt64
@@ -11,17 +20,112 @@ priv struct CachedObject {
 ///|
 priv struct TrackCache {
   objects : Map[String, CachedObject]
+  order : Array[String]
+  max_bytes : UInt64
+  max_objects : UInt64
+  mut bytes : UInt64
   mut tail : (UInt64, UInt64)?
 }
 
 ///|
 fn TrackCache::new() -> TrackCache {
-  { objects: {}, tail: None, }
+  TrackCache::with_limits(
+    default_cache_bytes_per_track, default_cached_objects_per_track,
+  )
+}
+
+///|
+fn TrackCache::with_limits(
+  max_bytes : UInt64,
+  max_objects : UInt64,
+) -> TrackCache {
+  { objects: {}, order: [], max_bytes, max_objects, bytes: 0UL, tail: None, }
+}
+
+///|
+fn cached_object_bytes(object : CachedObject) -> UInt64 {
+  cache_object_overhead_bytes +
+  object.properties.length().to_uint64() +
+  object.payload.length().to_uint64()
+}
+
+///|
+fn TrackCache::clear(self : TrackCache) -> Unit {
+  self.objects.clear()
+  self.order.clear()
+  self.bytes = 0UL
+  self.tail = None
+}
+
+///|
+fn TrackCache::remove_oldest(self : TrackCache) -> Unit {
+  if self.order.is_empty() {
+    return
+  }
+  let oldest = self.order.remove(0)
+  match self.objects.remove_and_get(oldest) {
+    Some(object) => {
+      let size = cached_object_bytes(object)
+      if size >= self.bytes {
+        self.bytes = 0UL
+      } else {
+        self.bytes = self.bytes - size
+      }
+    }
+    None => ()
+  }
+}
+
+///|
+fn TrackCache::evict_over_limit(self : TrackCache) -> Unit {
+  while (
+          self.bytes > self.max_bytes ||
+          self.order.length().to_uint64() > self.max_objects
+        ) &&
+        !self.order.is_empty() {
+    self.remove_oldest()
+  }
 }
 
 ///|
 fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
-  self.objects[cache_object_key(object.group_id, object.object_id)] = object
+  let key = cache_object_key(object.group_id, object.object_id)
+  let size = cached_object_bytes(object)
+  let cacheable = self.max_objects > 0UL && size <= self.max_bytes
+  let existing = self.objects.get(key)
+  if cacheable {
+    match existing {
+      Some(old) => {
+        let old_size = cached_object_bytes(old)
+        if old_size >= self.bytes {
+          self.bytes = 0UL
+        } else {
+          self.bytes = self.bytes - old_size
+        }
+      }
+      None => self.order.push(key)
+    }
+    self.objects[key] = object
+    self.bytes = self.bytes + size
+    self.evict_over_limit()
+  } else {
+    match existing {
+      Some(old) => {
+        let old_size = cached_object_bytes(old)
+        if old_size >= self.bytes {
+          self.bytes = 0UL
+        } else {
+          self.bytes = self.bytes - old_size
+        }
+        self.objects.remove(key)
+        match self.order.search(key) {
+          Some(index) => ignore(self.order.remove(index))
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
   self.tail = match self.tail {
     None => Some((object.group_id, object.object_id))
     Some((group_id, object_id)) =>
