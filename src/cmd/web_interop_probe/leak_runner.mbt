@@ -179,7 +179,7 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
         subscribed = true
         ffi_notify_callback(config, "onSubscribed")
       }
-      Some(Object(ObjectReceivedNotice(id, _, header, frames))) if id ==
+      Some(Object(ObjectReceivedNotice(id, _, _, header, frames))) if id ==
         request_id => {
         if Some(header.track_alias) != track_alias {
           return ffi_leak_error("Object Track Alias did not match SUBSCRIBE_OK")
@@ -375,7 +375,7 @@ async fn run_leak_driver_subscribe(config : @js.Any) -> @js.Any {
         subscribed = true
         ffi_notify_callback(config, "onSubscribed")
       }
-      Some(Object(ObjectReceivedNotice(id, _, header, frames))) if id ==
+      Some(Object(ObjectReceivedNotice(id, _, _, header, frames))) if id ==
         request_id => {
         if Some(header.track_alias) != track_alias {
           return ffi_leak_error("Object Track Alias did not match")

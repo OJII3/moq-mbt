@@ -48,6 +48,8 @@ test "session error category covers every variant" {
 test "session error protocol close codes map handshake, request id, and protocol errors" {
   expect_protocol_close_code(Handshake(InvalidServerPath), Some(0x8UL))
   expect_protocol_close_code(Handshake(InvalidServerAuthority), Some(0x19UL))
+  expect_protocol_close_code(Handshake(MalformedPath), Some(0x9UL))
+  expect_protocol_close_code(Handshake(MalformedAuthority), Some(0x1aUL))
   expect_protocol_close_code(InvalidRequestId, Some(4UL))
   expect_protocol_close_code(DuplicateRequestId, Some(4UL))
   expect_protocol_close_code(UnexpectedMessage, Some(3UL))

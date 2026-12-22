@@ -2,6 +2,17 @@
 // Regenerate with: python3 scripts/generate_driver_operations.py
 
 ///|
+/// Run `Session::abort_object_stream` through the driver, routing emitted actions and draining notices.
+pub fn SessionOperations::abort_object_stream(
+  self : SessionOperations,
+  stream : @session.StreamId,
+  code : UInt64,
+) -> Result[Unit, SessionOperationError] {
+  let session = self.session
+  self.run_actions(fn() { session.abort_object_stream(stream, code) })
+}
+
+///|
 /// Run `Session::accept_fetch` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::accept_fetch(
   self : SessionOperations,
@@ -198,6 +209,15 @@ pub fn SessionOperations::fetch_track(
 }
 
 ///|
+/// Forward `Session::fill_fetch_bounds` to the underlying session state.
+pub fn SessionOperations::fill_fetch_bounds(
+  self : SessionOperations,
+  request_id : @session.RequestId,
+) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
+  self.session.fill_fetch_bounds(request_id)
+}
+
+///|
 /// Run `Session::finish_fetch` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::finish_fetch(
   self : SessionOperations,
@@ -278,9 +298,9 @@ pub fn SessionOperations::open_object_stream(
   self : SessionOperations,
   subscription_stream : @session.StreamId,
   header : @protocol.SubgroupHeader,
-) -> Result[Unit, SessionOperationError] {
+) -> Result[@session.ObjectStreamToken, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() {
+  self.run_with_actions(fn() {
     session.open_object_stream(subscription_stream, header)
   })
 }
@@ -345,6 +365,20 @@ pub fn SessionOperations::publish_track(
   let session = self.session
   self.run_with_actions(fn() {
     session.publish_track(track, track_alias, properties~, parameters~)
+  })
+}
+
+///|
+/// Run the session operation through the driver without routing emitted actions.
+pub fn SessionOperations::register_published_track(
+  self : SessionOperations,
+  track : @protocol.TrackName,
+  properties~ : Bytes = b"",
+  parameters~ : Array[@protocol.MessageParameter] = [],
+) -> Result[(@session.RequestId, @session.TrackAlias), SessionOperationError] {
+  let session = self.session
+  self.run_query(fn() {
+    session.register_published_track(track, properties~, parameters~)
   })
 }
 
@@ -487,6 +521,16 @@ pub fn SessionOperations::reject_track_status(
 }
 
 ///|
+/// Run the session operation through the driver without routing emitted actions.
+pub fn SessionOperations::remove_published_track(
+  self : SessionOperations,
+  request_id : @session.RequestId,
+) -> Result[Unit, SessionOperationError] {
+  let session = self.session
+  self.run_query(fn() { session.remove_published_track(request_id) })
+}
+
+///|
 /// Run `Session::send_fetch_object` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::send_fetch_object(
   self : SessionOperations,
@@ -605,7 +649,7 @@ pub fn SessionOperations::subscribe_tracks(
 }
 
 ///|
-/// Run the session query through the driver without mutating session state.
+/// Run the session operation through the driver without routing emitted actions.
 pub fn SessionOperations::subscribe_tracks_allows_track(
   self : SessionOperations,
   request_id : @session.RequestId,

@@ -77,7 +77,7 @@ fn setup_client(
     "\{host}:\{port}"
   }
   let session = match
-    @session.Session::new(Draft22, {
+    @session.Session::new(Client, Draft22, {
       options: [
         { kind: 1, value: Data(@utf8.encode(path)), },
         { kind: 5, value: Data(@utf8.encode(authority)), },

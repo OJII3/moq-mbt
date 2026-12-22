@@ -363,7 +363,7 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [
-    Object(ObjectReceivedNotice(1, track, header, frames)),
+    Object(ObjectReceivedNotice(1, 50, track, header, frames)),
   ])
 
   let done = @protocol.PublishDoneMessage::{
@@ -380,6 +380,7 @@ test "subscriber accepts an inbound PUBLISH and receives its objects" {
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(50))), Ok([]))
   assert_eq(subscriber.take_notices(), [
     Object(GroupFinishedNotice(1, 0)),
+    Object(ObjectStreamFinishedNotice(1, 50)),
     Publish(PublishDoneNotice(1, done)),
   ])
 

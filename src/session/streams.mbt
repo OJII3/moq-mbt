@@ -393,6 +393,7 @@ fn Session::stream_finished(
       if group_finished {
         self.emit_notice(Object(GroupFinishedNotice(request_id, group_id)))
       }
+      self.emit_notice(Object(ObjectStreamFinishedNotice(request_id, stream)))
       if self.take_ready_publish_done(request_id) is Some(done) {
         self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
       }

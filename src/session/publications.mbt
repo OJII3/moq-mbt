@@ -75,12 +75,153 @@ pub fn Session::reject_publication(
 }
 
 ///|
+/// Register an already-accepted local publishing track without opening a
+/// PUBLISH request stream. The returned Track Alias is reserved for outgoing
+/// Objects of this track. `properties` and `parameters` are validated as for
+/// `publish_track`. A duplicate nonterminal publishing track is rejected with
+/// `AliasInUse`.
+pub fn Session::register_published_track(
+  self : Session,
+  track : @protocol.TrackName,
+  properties~ : Bytes = b"",
+  parameters~ : Array[@protocol.MessageParameter] = [],
+) -> Result[(RequestId, TrackAlias), SessionError] {
+  match self.ensure_new_request_allowed() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  if !self.ready {
+    return Err(HandshakeNotComplete)
+  }
+  for (_, request) in self.track_requests.requests {
+    if request.kind == Publishing &&
+      !request.is_terminal() &&
+      request.track == track {
+      return Err(AliasInUse)
+    }
+  }
+  let dynamic_groups = match track_supports_dynamic_groups(properties) {
+    Some(value) => value
+    None => return Err(UnexpectedMessage)
+  }
+  if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
+    return Err(InvalidFilter)
+  }
+  Ok(
+    self.insert_local_published_track(
+      track, properties, parameters, dynamic_groups, false,
+    ),
+  )
+}
+
+///|
+fn Session::insert_local_published_track(
+  self : Session,
+  track : @protocol.TrackName,
+  properties : Bytes,
+  parameters : Array[@protocol.MessageParameter],
+  dynamic_groups : Bool,
+  namespace_publisher : Bool,
+) -> (RequestId, TrackAlias) {
+  let request_id = self.allocate_request_id()
+  let allocation = @lifecycle.allocate_track_alias(
+    self.track_requests.next_track_alias,
+    self.track_aliases_in_use(),
+  )
+  let track_alias = TrackAlias(allocation.track_alias)
+  self.track_requests.next_track_alias = allocation.next
+  self.track_requests.requests[request_id] = {
+    kind: Publishing,
+    properties,
+    track,
+    locally_initiated: true,
+    track_alias: Some(track_alias),
+    stream: None,
+    response_buffer: ByteQueue::new(),
+    state: Accepted,
+    dynamic_groups,
+    lifetime: @lifecycle.RequestLifetime::new(),
+    object_drain: {
+      observed_streams: 0UL,
+      active_streams: 0UL,
+      pending_done: None,
+    },
+    parameters,
+    forward: subscription_forward(parameters),
+    joining_location: None,
+    pending_local_update: None,
+    update_failed: false,
+    namespace_publisher,
+    completed_queued: false,
+  }
+  (request_id, track_alias)
+}
+
+///|
+/// Retire a locally registered publishing track after all of its inbound
+/// subscriptions have reached a terminal state. Active or pending subscriptions
+/// referencing the track are rejected with `UnexpectedMessage`.
+pub fn Session::remove_published_track(
+  self : Session,
+  request_id : RequestId,
+) -> Result[Unit, SessionError] {
+  match self.ensure_open() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let request = match self.track_requests.requests.get(request_id) {
+    Some(value) if value.kind == Publishing && value.locally_initiated => value
+    Some(_) => return Err(UnexpectedMessage)
+    None => return Err(UnknownRequest)
+  }
+  if request.stream is Some(_) {
+    return Err(UnexpectedMessage)
+  }
+  let related_streams : Array[StreamId] = []
+  for (stream, inbound) in self.track_requests.inbound_subscriptions {
+    if inbound.publisher_request_id == Some(request_id) ||
+      (inbound.publisher_request_id is None && inbound.track == request.track) {
+      if !inbound.state.is_terminal() {
+        return Err(UnexpectedMessage)
+      }
+      related_streams.push(stream)
+    }
+  }
+  for stream in related_streams {
+    match self.track_requests.published_subscriptions.get(stream) {
+      Some(subscription) =>
+        if !subscription.pending_updates.is_empty() ||
+          subscription.pending_failure is Some(_) ||
+          subscription.open_stream_count != 0UL ||
+          self.has_pending_object_stream_for(stream) ||
+          self.has_outgoing_object_stream_for(stream) {
+          return Err(UnexpectedMessage)
+        } else {
+          self.remove_pending_joining_location(request_id, stream)
+          self.track_requests.published_subscriptions.remove(stream)
+        }
+      None => self.remove_pending_joining_location(request_id, stream)
+    }
+  }
+  match request.track_alias {
+    Some(track_alias) if self.track_requests.aliases.get(track_alias) ==
+      Some(request_id) => self.track_requests.aliases.remove(track_alias)
+    _ => ()
+  }
+  self.track_requests.largest_published_locations.remove(request_id)
+  self.track_requests.pending_joining_locations.remove(request_id)
+  self.track_requests.requests.remove(request_id)
+  self.retention_dirty = true
+  Ok(())
+}
+
+///|
 fn Session::receive_peer_publication(
   self : Session,
   stream : StreamId,
   message : @protocol.PublishMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if (message.request_id & 1UL) != 1UL {
+  if !self.peer_request_id_valid(message.request_id) {
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)

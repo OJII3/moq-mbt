@@ -44,7 +44,7 @@ fn namespace_service_publisher(
   let processed : Array[@session.SessionNotice] = []
   for notice in notices {
     match notice {
-      Subscribe(PeerSubscriptionRequestedNotice(request, _)) => {
+      Subscribe(PeerSubscriptionRequestedNotice(request, _, _)) => {
         let (_, more, _) = drive_session_result(
           peer.operations.accept_subscription(request),
           peer.driver,
@@ -116,7 +116,7 @@ fn NamespaceProbeState::observe(
         self.independent_alias = Some(track_alias.to_uint64())
         self.independent_subscribed = true
       }
-      Object(ObjectReceivedNotice(id, _, header, frames)) if !publisher &&
+      Object(ObjectReceivedNotice(id, _, _, header, frames)) if !publisher &&
         Some(id.to_uint64()) == self.independent_subscribe => {
         guard Some(header.track_alias) == self.independent_alias &&
           header.group_id == 0UL &&

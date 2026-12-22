@@ -84,7 +84,7 @@ fn interop_service_publisher(
   let notices = lifecycle_poll(peer, timeout_ms)
   for notice in notices {
     match notice {
-      Subscribe(PeerSubscriptionRequestedNotice(request, _)) =>
+      Subscribe(PeerSubscriptionRequestedNotice(request, _, _)) =>
         ignore(
           drive_session_result(
             peer.operations.accept_subscription(request),

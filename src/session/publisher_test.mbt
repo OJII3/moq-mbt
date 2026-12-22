@@ -94,6 +94,7 @@ test "inbound SUBSCRIBE under an accepted PUBLISH_NAMESPACE is published" {
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(1, 40),
         track,
+        [],
       ),
     ),
   ])
@@ -147,6 +148,7 @@ fn publisher_started() -> @session.Session raise {
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(1, 40),
         publisher_track(),
+        [],
       ),
     ),
   ])
@@ -171,11 +173,7 @@ fn publisher_open(
   stream : Int64,
   header : @protocol.SubgroupHeader,
 ) -> Bytes raise {
-  let token = match
-    publisher.open_object_stream(subscription_stream, header).unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected object stream request")
-  }
+  let token = publisher.open_object_stream(subscription_stream, header).unwrap().0
   client_send_bytes(
     publisher.receive(StreamOpened(Object(token), StreamId(stream))).unwrap(),
   )
@@ -267,6 +265,7 @@ test "publisher encodes one header and increasing object deltas" {
         PeerSubscriptionRequestedNotice(
           @session.InboundRequest::new(1, 40),
           publisher_track(),
+          [],
         ),
       ),
     ])
@@ -401,6 +400,7 @@ test "publisher keeps EndOfGroup status separate from header End of Group" {
     Object(
       ObjectReceivedNotice(
         0,
+        80,
         { namespace_fields: [b"demo"], name: b"video", },
         header,
         [frame],
@@ -422,13 +422,9 @@ test "publisher rejects duplicate object stream handles without replacing writer
     ),
     b"\x03\x01a",
   )
-  let token = match
-    publisher
+  let token = publisher
     .open_object_stream(StreamId(20), publisher_header(2, false))
-    .unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected object stream request")
-  }
+    .unwrap().0
   assert_eq(
     publisher.receive(StreamOpened(Object(token), StreamId(50))),
     Err(Track(UnexpectedMessage)),

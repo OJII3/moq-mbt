@@ -387,7 +387,7 @@ fn HistoryPublisher::observe_publisher_notices(
 ) -> Unit raise {
   for notice in notices {
     match notice {
-      Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track)) => {
+      Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track, _)) => {
         guard subscribed_track == self.track else {
           fail("upstream SUBSCRIBE requested an unexpected track")
         }
@@ -727,7 +727,7 @@ fn HistoryJoinReader::observe(
       }
       Fetch(LocalFetchFinishedNotice(id)) if id.to_uint64() == self.subscription =>
         self.fill_finished = true
-      Object(ObjectReceivedNotice(id, _, header, frames)) if id.to_uint64() ==
+      Object(ObjectReceivedNotice(id, _, _, header, frames)) if id.to_uint64() ==
         self.subscription =>
         for frame in frames {
           let index = match

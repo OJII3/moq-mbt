@@ -3,13 +3,9 @@ test "M3 rejected update drains a near-full stream set across cancellation" {
   let publisher = publisher_started()
   let active_streams : Array[Int64] = []
   for i = 0; i < 14; i = i + 1 {
-    let token = match
-      publisher
+    let token = publisher
       .open_object_stream(StreamId(40), publisher_header(i.to_uint64(), false))
-      .unwrap() {
-      [OpenStream(Unidirectional, Object(token))] => token
-      _ => fail("expected object stream")
-    }
+      .unwrap().0
     let stream = 50L + i.to_int64()
     active_streams.push(stream)
     ignore(
@@ -17,13 +13,9 @@ test "M3 rejected update drains a near-full stream set across cancellation" {
     )
     ignore(publisher.take_notices())
   }
-  let delayed_token = match
-    publisher
+  let delayed_token = publisher
     .open_object_stream(StreamId(40), publisher_header(14UL, false))
-    .unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected delayed object stream")
-  }
+    .unwrap().0
   ignore(
     publisher
     .receive(StreamData(StreamId(40), request_update_bytes(3, [])))

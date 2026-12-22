@@ -488,7 +488,13 @@ fn Session::process_incoming_object_stream(
           if request.can_receive_object_data() {
             self.emit_notice(
               Object(
-                ObjectReceivedNotice(request_id, request.track, header, frames),
+                ObjectReceivedNotice(
+                  request_id,
+                  stream,
+                  request.track,
+                  header,
+                  frames,
+                ),
               ),
             )
           }
@@ -543,7 +549,7 @@ pub fn Session::open_object_stream(
   self : Session,
   subscription_stream : StreamId,
   header : @protocol.SubgroupHeader,
-) -> Result[Array[SessionAction], SessionError] {
+) -> Result[(ObjectStreamToken, Array[SessionAction]), SessionError] {
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -584,7 +590,8 @@ pub fn Session::open_object_stream(
     finish_requested: false,
     finish_time_ms: None,
   }
-  Ok(self.finish_actions([OpenStream(Unidirectional, Object(token))]))
+  let actions = self.finish_actions([OpenStream(Unidirectional, Object(token))])
+  Ok((token, actions))
 }
 
 ///|
@@ -819,7 +826,7 @@ pub fn Session::send_object_datagram_for_track(
         }
       _ => continue
     }
-    if inbound.publisher_request_id != publisher_request_id ||
+    if inbound.publisher_request_id != Some(publisher_request_id) ||
       !inbound.state.is_accepted() ||
       !subscription.forward {
       continue
@@ -844,7 +851,7 @@ pub fn Session::send_object_datagram_for_track(
       Err(error) => return Err(error)
     }
     let track_alias = match
-      self.track_requests.requests.get(inbound.publisher_request_id) {
+      self.track_requests.requests.get(publisher_request_id) {
       Some(request) => request.track_alias.unwrap_or(base_alias)
       None => base_alias
     }
@@ -1038,6 +1045,21 @@ pub fn Session::finish_object_stream(
   outgoing.delivery_deadline_ms = delivery_deadline_ms
   outgoing.pending_send_count = outgoing.pending_send_count + 1UL
   Ok(self.finish_actions([SendFin(stream, b"")]))
+}
+
+///|
+/// Abort an outgoing Object stream, closing it and updating the owning
+/// subscription's failure state.
+pub fn Session::abort_object_stream(
+  self : Session,
+  stream : StreamId,
+  code : UInt64,
+) -> Result[Array[SessionAction], SessionError] {
+  match self.ensure_open() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  self.abort_outgoing_object_stream(stream, code)
 }
 
 ///|

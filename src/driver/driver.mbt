@@ -904,7 +904,7 @@ fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
     | Subscribe(PeerSubscriptionUpdateRejectedNotice(_, error))
     | Publish(PeerPublicationRejectedNotice(_, error)) =>
       request_error_size_bytes(error)
-    Subscribe(PeerSubscriptionRequestedNotice(_, track))
+    Subscribe(PeerSubscriptionRequestedNotice(_, track, _))
     | Publish(LocalPublishSkippedReceivedNotice(_, track))
     | Subscribe(LocalSubscriptionEndedNotice(_, _, track))
     | Subscribe(PeerSubscriptionEndedNotice(_, track)) =>
@@ -959,7 +959,7 @@ fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
       track_name_size_bytes(track) +
       parameters_size_bytes(parameters) +
       properties.length().to_int64()
-    Object(ObjectReceivedNotice(_, track, _, frames)) => {
+    Object(ObjectReceivedNotice(_, _, track, _, frames)) => {
       let mut bytes = track_name_size_bytes(track)
       for frame in frames {
         bytes = bytes +
@@ -1009,6 +1009,7 @@ fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
     | Publish(PeerPublicationAcceptedNotice(_))
     | Subscribe(PeerSubscriptionAcceptedNotice(_, _))
     | Subscribe(PeerSubscriptionRejectedNotice(_))
+    | Object(ObjectStreamFinishedNotice(_, _))
     | Object(ObjectStreamResetNotice(_, _))
     | Stream(StreamDroppedNotice(_, _))
     | Stream(ObjectStreamSendFinishedNotice(_))

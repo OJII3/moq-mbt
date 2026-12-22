@@ -193,7 +193,7 @@ async fn run_subscriber(
         subscribed = true
         ffi_set_status("subscribed")
       }
-      Some(Object(ObjectReceivedNotice(id, _, header, frames))) if id ==
+      Some(Object(ObjectReceivedNotice(id, _, _, header, frames))) if id ==
         request_id => {
         if Some(header.track_alias) != track_alias {
           ffi_set_status(

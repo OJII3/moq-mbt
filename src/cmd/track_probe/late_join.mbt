@@ -109,7 +109,7 @@ pub fn run_late_join(
         }
         Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
           fail("late-join SUBSCRIBE rejected (code \{error.code})")
-        Object(ObjectReceivedNotice(id, _, header, frames)) if id ==
+        Object(ObjectReceivedNotice(id, _, _, header, frames)) if id ==
           subscribe_id => {
           guard subscribed && live_alias == Some(header.track_alias) else {
             fail("late-join Object arrived before SUBSCRIBE_OK")

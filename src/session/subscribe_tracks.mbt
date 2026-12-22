@@ -52,7 +52,7 @@ fn Session::receive_peer_subscribe_tracks(
   stream : StreamId,
   message : @protocol.NamespaceRequestMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if (message.request_id & 1UL) != 1UL {
+  if !self.peer_request_id_valid(message.request_id) {
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)
@@ -182,7 +182,7 @@ fn Session::receive_peer_subscribe_tracks_update(
   stream : StreamId,
   update : @protocol.RequestUpdateMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if (update.request_id & 1UL) != 1UL {
+  if !self.peer_request_id_valid(update.request_id) {
     return Err(InvalidRequestId)
   }
   let update_id = RequestId(update.request_id)

@@ -14,6 +14,7 @@ fn retention_session_config(max_completed_requests : UInt64) -> SessionConfig {
 ///|
 fn retention_session_ready(max_completed_requests : UInt64) -> Session {
   let session = Session::new(
+    Client,
     Draft22,
     { options: [], },
     config=retention_session_config(max_completed_requests),

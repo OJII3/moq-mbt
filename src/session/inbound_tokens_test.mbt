@@ -35,7 +35,7 @@ test "inbound request tokens reject cross-family and stale operations" {
     Ok([]),
   )
   let subscribe_token = match publisher.take_notices() {
-    [Subscribe(PeerSubscriptionRequestedNotice(token, _))] => token
+    [Subscribe(PeerSubscriptionRequestedNotice(token, _, _))] => token
     _ => fail("expected peer SUBSCRIBE notice")
   }
   assert_eq(subscribe_token.request_id(), RequestId(3UL))

@@ -47,7 +47,7 @@ test "driver operations map session errors while preserving notices" {
 ///|
 test "driver operations reject after driver failure without mutating session" {
   let track = operations_demo_track()
-  let session = @session.Session::new(Draft22, { options: [], }, desired_subscriptions=[
+  let session = @session.Session::new(Client, Draft22, { options: [], }, desired_subscriptions=[
     { track, parameters: [], },
   ]).unwrap()
   let transport = FakeTransport::new()

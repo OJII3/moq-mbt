@@ -903,3 +903,72 @@ test "FETCH inclusive end at max object does not include the next group" {
     Err(InvalidFetchRange),
   )
 }
+
+///|
+test "peer standalone FETCH sends a range end marker and finishes" {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 1UL, object: 3UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  assert_eq(
+    server.receive(InboundStreamStarted(StreamId(20), Bidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+    Ok([]),
+  )
+  ignore(server.take_notices())
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 0,
+    end_location: { group: 1UL, object: 2UL, },
+    parameters: [],
+    track_properties: b"",
+  }
+  ignore(
+    server
+    .accept_fetch(@session.InboundRequest::new(1UL, 20), response)
+    .unwrap(),
+  )
+  ignore(server.take_notices())
+  assert_eq(
+    server.receive(StreamOpened(FetchData(1UL), StreamId(30))),
+    Ok([
+      SendChunk(
+        StreamId(30),
+        @protocol.encode_fetch_header({ request_id: 1UL, }),
+      ),
+    ]),
+  )
+  let marker = @protocol.FetchRangeEnd::{
+    group_id: 1UL,
+    object_id: 2UL,
+    kind: EndOfNonExistentRange,
+  }
+  assert_eq(
+    server.send_fetch_range_end(RequestId(1UL), marker),
+    Ok([
+      SendChunk(
+        StreamId(30),
+        @protocol.FetchDataEncoder::new(Ascending)
+        .encode(FetchDataRangeEnd(marker))
+        .unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(
+    server.send_fetch_range_end(RequestId(1UL), { ..marker, group_id: 2UL, }),
+    Err(InvalidFetchRange),
+  )
+  assert_eq(
+    server.finish_fetch(RequestId(1UL)),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
+  assert_eq(
+    server.send_fetch_range_end(RequestId(1UL), marker),
+    Err(UnknownStream),
+  )
+}

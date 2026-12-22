@@ -3,7 +3,7 @@ fn client_session_with_filter_budget(
   local_ranges~ : UInt64 = 64UL,
   peer_ranges~ : UInt64 = 64UL,
 ) -> @session.Session raise {
-  let session = @session.Session::new(Draft22, {
+  let session = @session.Session::new(Client, Draft22, {
     options: [{ kind: 0x06, value: Integer(local_ranges), }],
   }).unwrap()
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
@@ -91,6 +91,7 @@ fn filtered_publisher(
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(1, 40),
         track,
+        parameters,
       ),
     ),
   ])
@@ -124,12 +125,8 @@ fn open_filtered_stream(
   publisher : @session.Session,
   stream : Int64,
   header : @protocol.SubgroupHeader,
-) -> Unit raise {
-  let token = match
-    publisher.open_object_stream(StreamId(40), header).unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected object stream request")
-  }
+) -> Unit {
+  let token = publisher.open_object_stream(StreamId(40), header).unwrap().0
   ignore(
     publisher.receive(StreamOpened(Object(token), StreamId(stream))).unwrap(),
   )
@@ -155,13 +152,9 @@ test "publisher applies SUBGROUP and OBJECTID Range Filters together" {
     publisher.send_object(StreamId(50), client_object(21, b"high")),
     Err(SubscriptionNotAccepted),
   )
-  let wrong_subgroup = publisher
+  let (token, _) = publisher
     .open_object_stream(StreamId(40), filter_subgroup_header(6, None, false))
     .unwrap()
-  let token = match wrong_subgroup {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected object stream request")
-  }
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(51))).unwrap())
   ignore(publisher.take_notices())
   assert_eq(
@@ -712,6 +705,7 @@ fn accept_peer_filter_subscription(
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(request_id, stream),
         publisher_track(),
+        parameters,
       ),
     ),
   ])

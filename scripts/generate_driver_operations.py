@@ -49,6 +49,8 @@ SESSION_SPECIAL_CASES = {
     "track_alias_for_request": "direct",
     "subscription_track": "direct",
     "subscribe_tracks_allows_track": "query",
+    "fill_fetch_bounds": "direct",
+    "register_published_track": "query",
 }
 
 WRITER_EXCLUSIONS: dict[tuple[str, str], str] = {}
@@ -528,7 +530,7 @@ def generate_session_method(
             "and draining notices."
         )
     elif kind == "query":
-        doc = "/// Run the session query through the driver without mutating session state."
+        doc = "/// Run the session operation through the driver without routing emitted actions."
     else:
         doc = f"/// Forward `Session::{name}` to the underlying session state."
 

@@ -55,20 +55,11 @@ pub fn Session::open_object_group(
     first_object: true,
     has_properties,
   }
-  let actions = match self.open_object_stream(subscription_stream, header) {
+  let (token, actions) = match
+    self.open_object_stream(subscription_stream, header) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let token = actions
-    .iter()
-    .filter_map(fn(action) {
-      match action {
-        OpenStream(_, Object(value)) => Some(value)
-        _ => None
-      }
-    })
-    .last()
-  guard token is Some(token) else { return Err(UnexpectedMessage) }
   Ok(
     (
       {

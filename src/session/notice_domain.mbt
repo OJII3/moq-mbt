@@ -35,7 +35,11 @@ pub(all) enum PublishNotice {
 pub(all) enum SubscribeNotice {
   LocalSubscribeEstablishedNotice(RequestId, TrackAlias)
   LocalSubscribeRejectedNotice(RequestId, @protocol.RequestErrorMessage)
-  PeerSubscriptionRequestedNotice(InboundRequest, @protocol.TrackName)
+  PeerSubscriptionRequestedNotice(
+    InboundRequest,
+    @protocol.TrackName,
+    Array[@protocol.MessageParameter],
+  )
   PeerSubscriptionAcceptedNotice(InboundRequest, TrackAlias)
   PeerSubscriptionRejectedNotice(InboundRequest)
   PeerSubscriptionUpdateRequestedNotice(
@@ -265,10 +269,12 @@ pub(all) enum TrackStatusNotice {
 pub(all) enum ObjectNotice {
   ObjectReceivedNotice(
     RequestId,
+    StreamId,
     @protocol.TrackName,
     @protocol.SubgroupHeader,
     Array[@protocol.SubgroupFrame],
   )
+  ObjectStreamFinishedNotice(RequestId, StreamId)
   ObjectStreamResetNotice(RequestId, StreamId)
   GroupFinishedNotice(RequestId, UInt64)
 }

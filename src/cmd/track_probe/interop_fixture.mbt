@@ -497,7 +497,7 @@ fn InteropObserver::observe_notices(
         self.track_alias = Some(established_alias.to_uint64())
       Subscribe(LocalSubscribeRejectedNotice(id, error)) if id.to_uint64() ==
         self.subscription => fail("SUBSCRIBE rejected: \{error.to_repr()}")
-      Object(ObjectReceivedNotice(id, _, header, frames)) if id.to_uint64() ==
+      Object(ObjectReceivedNotice(id, _, _, header, frames)) if id.to_uint64() ==
         self.subscription => {
         guard !self.canceled else {
           self.post_cancel_objects += 1
@@ -914,7 +914,7 @@ fn InteropFixtureSender::observe_publisher_notices(
       }
       Publish(LocalPublishRejectedNotice(_, error)) =>
         fail("PUBLISH rejected: \{error.to_repr()}")
-      Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track)) => {
+      Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track, _)) => {
         guard subscribed_track == self.track else {
           fail(
             "upstream SUBSCRIBE used an unexpected track \{subscribed_track.to_display_string()}",

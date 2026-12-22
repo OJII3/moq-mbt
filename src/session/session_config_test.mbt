@@ -19,7 +19,7 @@ fn configured_test_session(
 
 ///|
 fn setup_only_session(control_stream_buffer_limit : UInt64) -> @session.Session {
-  @session.Session::new(Draft22, { options: [], }, config={
+  @session.Session::new(Client, Draft22, { options: [], }, config={
     control_stream_buffer_limit,
     request_stream_buffer_limit: 65546UL,
     fetch_data_buffer_limit: 1024UL * 1024UL,

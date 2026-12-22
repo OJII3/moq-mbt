@@ -772,7 +772,7 @@ test "canceling namespace discovery leaves an independent track subscription act
     Ok([]),
   )
   assert_eq(client.take_notices(), [
-    Object(ObjectReceivedNotice(track_id, track, header, [frame])),
+    Object(ObjectReceivedNotice(track_id, 60, track, header, [frame])),
   ])
 }
 

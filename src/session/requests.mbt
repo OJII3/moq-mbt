@@ -172,7 +172,8 @@ priv struct PendingSubscriptionUpdate {
 ///|
 priv struct InboundSubscription {
   request_id : RequestId
-  publisher_request_id : RequestId
+  track : @protocol.TrackName
+  mut publisher_request_id : RequestId?
   mut state : RequestPhase
   parameters : Array[@protocol.MessageParameter]
   mut lifetime : @lifecycle.RequestLifetime
@@ -217,11 +218,15 @@ fn Session::subscription_stream_publisher(
     Some(InboundSubscription(_)) =>
       match self.track_requests.inbound_subscriptions.get(subscription_stream) {
         Some(inbound) =>
-          Some({
-            subscription_request_id: inbound.request_id,
-            publisher_request_id: inbound.publisher_request_id,
-            kind: InboundSubscription,
-          })
+          match inbound.publisher_request_id {
+            Some(publisher_request_id) =>
+              Some({
+                subscription_request_id: inbound.request_id,
+                publisher_request_id,
+                kind: InboundSubscription,
+              })
+            None => None
+          }
         None => None
       }
     Some(TrackResponse(request_id)) =>
@@ -768,8 +773,9 @@ fn Session::take_ready_publish_done(
 }
 
 ///|
-/// Start a local PUBLISH request. IDs are shared with SUBSCRIBE and increase by
-/// two, starting at the client-reserved even ID 0.
+/// Start a local PUBLISH request. IDs are shared across request families and
+/// increase by two, preserving the session role's parity (even for clients,
+/// odd for servers).
 pub fn Session::publish_track(
   self : Session,
   track : @protocol.TrackName,
@@ -1244,7 +1250,7 @@ fn Session::end_track_request_stream(
       .iter()
       .filter_map(fn(entry) {
         let (child_stream, inbound) = entry
-        if inbound.publisher_request_id == request_id &&
+        if inbound.publisher_request_id == Some(request_id) &&
           (
             !inbound.state.is_terminal() ||
             self.has_pending_publish_done(child_stream)

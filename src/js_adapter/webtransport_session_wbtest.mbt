@@ -173,7 +173,7 @@ async test "web transport send returns retry when local send budget is full" {
 ///|
 async test "web transport driver retries after local send budget frees without failing" {
   let connection = test_connection_with_send_budget()
-  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
   let driver = @driver.SessionDriver::new(
     WebTransportTransport::{ connection, },
     session,
@@ -196,7 +196,7 @@ async test "web transport driver retries after local send budget frees without f
 ///|
 async test "web transport stream-local write errors stay stream-scoped" {
   let connection = test_connection_with_send_budget()
-  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
   let driver = @driver.SessionDriver::new(
     WebTransportTransport::{ connection, },
     session,
@@ -215,7 +215,7 @@ async test "web transport stream-local write errors stay stream-scoped" {
 ///|
 async test "web transport session driver drains notices FIFO before none" {
   let connection = test_connection_with_send_budget()
-  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
   let driver = WebTransportSessionDriver::with_config(
     connection,
     session,
@@ -249,7 +249,7 @@ async test "web transport session driver drains notices FIFO before none" {
 ///|
 async test "web transport session driver fails on bounded notice overflow" {
   let connection = test_connection_with_send_budget()
-  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
   let driver = WebTransportSessionDriver::with_config(connection, session, {
     ..@driver.SessionDriverConfig::default(),
     max_pending_notices: 1,
@@ -294,7 +294,7 @@ test "web transport open stream returns retry when local stream capacity is full
 
 ///|
 fn test_ready_session_for_timer() -> @session.Session {
-  let session = @session.Session::new(Draft22, { options: [], }).unwrap()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
   ignore(
     session.receive(
       DatagramSendCapabilityChanged(enabled=true, max_length=65535),

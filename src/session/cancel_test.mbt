@@ -105,6 +105,7 @@ test "cancellation closes pending local and peer requests before acceptance" {
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(1UL, 40),
         track,
+        [],
       ),
     ),
   ])
@@ -202,6 +203,7 @@ test "cancellation of a peer SUBSCRIBE is idempotent and leaves its PUBLISH acti
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(1, 40),
         track,
+        [],
       ),
     ),
   ])
@@ -212,18 +214,12 @@ test "cancellation of a peer SUBSCRIBE is idempotent and leaves its PUBLISH acti
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  let token = match
-    publisher.open_object_stream(StreamId(40), header).unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected object stream request")
-  }
+  let token = publisher.open_object_stream(StreamId(40), header).unwrap().0
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
-  let pending_token = match
-    publisher.open_object_stream(StreamId(40), header).unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected pending object stream request")
-  }
+  let pending_token = publisher
+    .open_object_stream(StreamId(40), header)
+    .unwrap().0
   assert_eq(
     publisher.cancel_request(1UL),
     Ok([
@@ -253,7 +249,12 @@ test "cancellation of a peer SUBSCRIBE is idempotent and leaves its PUBLISH acti
   )
   assert_eq(
     publisher.open_object_stream(StreamId(20), header),
-    Ok([OpenStream(Unidirectional, Object(ObjectStreamToken(2)))]),
+    Ok(
+      (
+        ObjectStreamToken(2),
+        [OpenStream(Unidirectional, Object(ObjectStreamToken(2)))],
+      ),
+    ),
   )
 }
 
@@ -317,6 +318,7 @@ fn cancellation_accept_peer_subscription(
       PeerSubscriptionRequestedNotice(
         @session.InboundRequest::new(request_id, stream),
         track,
+        [],
       ),
     ),
   ])
@@ -397,11 +399,7 @@ test "cancelling a local PUBLISH tears down its subscriptions but preserves othe
   cancellation_accept_peer_subscription(publisher, 1UL, 40, first_track, 1UL)
   cancellation_accept_peer_subscription(publisher, 3UL, 42, second_track, 2UL)
   let first_header = client_subgroup_header(1UL, 1UL)
-  let token = match
-    publisher.open_object_stream(StreamId(40), first_header).unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("expected object stream request")
-  }
+  let token = publisher.open_object_stream(StreamId(40), first_header).unwrap().0
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
   ignore(publisher.take_notices())
   assert_eq(
@@ -425,11 +423,9 @@ test "cancelling a local PUBLISH tears down its subscriptions but preserves othe
   ])
 
   let second_header = client_subgroup_header(2UL, 2UL)
-  let second_token = match
-    publisher.open_object_stream(StreamId(42), second_header).unwrap() {
-    [OpenStream(Unidirectional, Object(token))] => token
-    _ => fail("unrelated track subscription should remain active")
-  }
+  let second_token = publisher
+    .open_object_stream(StreamId(42), second_header)
+    .unwrap().0
   ignore(
     publisher.receive(StreamOpened(Object(second_token), StreamId(52))).unwrap(),
   )
@@ -657,6 +653,7 @@ test "SUBSCRIBE Alias remains reserved until PUBLISH_DONE Object drain completes
   assert_eq(released.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(released.take_notices(), [
     Object(GroupFinishedNotice(request_id, 0UL)),
+    Object(ObjectStreamFinishedNotice(request_id, 40)),
     Publish(PublishDoneNotice(request_id, done)),
   ])
 
