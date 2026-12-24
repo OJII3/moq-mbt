@@ -10,7 +10,8 @@
 
 - クライアント接続は ALPN `moqt-22` の raw QUIC で受け付け、サーバー側 `SETUP`（`MAX_FILTER_RANGES=64`、`MOQT_IMPLEMENTATION=moq-mbt-relay/0.7.0`）を送る。
 - `PUBLISH` を受理して track を登録し、`SUBSCRIBE` / `REQUEST_UPDATE` を受理して Object stream と Datagram を subscriber ごとの Track Alias に書き換えて転送する。複数 publisher が同じ track を公開している間は track を維持する。
-- 受信した Normal Object を track ごとにメモリへ保持し、standalone `FETCH` と `FILL_PARAMETERS` の fill fetch を保持範囲から提供する。未保持範囲は `INVALID_RANGE` で拒否し、publisher への upstream FETCH は行わない。
+- 受信した Normal Object を track ごとにメモリへ保持し、standalone `FETCH` と `FILL_PARAMETERS` の fill fetch を提供する。キャッシュに無い範囲を含む standalone `FETCH` は、生存中の publisher がいれば relay から upstream `FETCH` を発行し、返却された Object をキャッシュしつつ転送する。キャッシュ内の欠落区間は Unknown Range の range end marker で示す。publisher がいない、または upstream `FETCH` が応答前に失敗してキャッシュに Object がある場合はキャッシュから返す。どちらも無い場合は `INVALID_RANGE` で拒否する。fill fetch はキャッシュと range end marker のみを使う。
+- `INCLUDE_PROPERTIES` を `SUBSCRIBE` / `TRACK_STATUS` / `FETCH` / `SUBSCRIBE_TRACKS` に反映する。`PUBLISH` のパラメータは track ごとに保持して後続の購読と relay からの `PUBLISH` に転送する（`SUBSCRIBE_TRACKS` 起点の `PUBLISH` には `AUTHORIZATION_TOKEN` を複製しない）。同じ接続に同じ track の直接購読がある場合は `SUBSCRIBE_TRACKS` 起点の `PUBLISH` を重複送信せず、直接購読終了後に改めて配信対象へ戻す。
 - `PUBLISH_NAMESPACE` / `SUBSCRIBE_NAMESPACE` / `SUBSCRIBE_TRACKS` を中継し、namespace は広告元が残る間だけ `NAMESPACE` / `NAMESPACE_DONE` を配信する。`SUBSCRIBE_TRACKS` に一致する track は relay から `PUBLISH` を送る。
 - `TRACK_STATUS` は保持済みの最大 Object 位置と Track Properties を返す。未知 track への `SUBSCRIBE` は `RENDEZVOUS_TIMEOUT` があれば期限まで待って `TIMEOUT`、なければ `DOES_NOT_EXIST` で拒否する。
 - キャッシュは track ごとに FIFO で、既定では 1 track あたり 64 MiB / 65,536 Objects まで保持する。track が無 publisher になってから新しい publisher を受け付けた時点で古いキャッシュを破棄する。track 数は既定 1024 までで、超過する新規 `PUBLISH` は `EXCESSIVE_LOAD` で拒否する。
@@ -20,6 +21,8 @@
 
 - WebTransport サーバー（Browser との相互接続は `scripts/interop-relay.sh` の固定 aiomoqt relay を使う）。
 - クライアントからの `PUBLISH_NAMESPACE` だけを根拠にした upstream `SUBSCRIBE` / `FETCH` の中継。公開は publisher クライアントの `PUBLISH` と relay からの `SUBSCRIBE_TRACKS` 起点 `PUBLISH` で行う。
+- fill fetch のキャッシュ外範囲に対する upstream `FETCH`。fill はキャッシュと range end marker で応答する。
+- 受信した `PUBLISH_STATE_NOTIFY` の下流 subscriber への転送と、relay からの upstream `REQUEST_UPDATE`。
 
 ## 検証
 

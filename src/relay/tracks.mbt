@@ -5,8 +5,8 @@ fn RelayServer::handle_publish_notice(
   notice : @session.PublishNotice,
 ) -> Unit {
   match notice {
-    PeerPublicationRequestedNotice(token, track, _parameters, properties) =>
-      self.handle_publication(conn, token, track, properties)
+    PeerPublicationRequestedNotice(token, track, parameters, properties) =>
+      self.handle_publication(conn, token, track, parameters, properties)
     PeerPublicationEndedNotice(token) =>
       self.handle_publication_ended(conn, token)
     PublishDoneNotice(request_id, message) =>
@@ -25,6 +25,7 @@ fn RelayServer::handle_publication(
   conn : RelayConnection,
   token : @session.InboundRequest,
   track : @protocol.TrackName,
+  parameters : Array[@protocol.MessageParameter],
   properties : Bytes,
 ) -> Unit {
   let key = track_key(track)
@@ -68,6 +69,7 @@ fn RelayServer::handle_publication(
       let created = HubTrack::{
         track,
         properties,
+        parameters,
         publishers: [],
         links: [],
         cache,
@@ -77,8 +79,7 @@ fn RelayServer::handle_publication(
     }
   }
   if hub.publishers.is_empty() {
-    hub.properties = properties
-    hub.cache.clear()
+    hub.set_published_metadata(properties, parameters)
   }
   hub.publishers.push({
     connection_id: conn.id,
@@ -275,7 +276,11 @@ fn RelayServer::accept_subscription_for(
     return
   }
   let reg = match
-    conn.operations.register_published_track(track, properties=hub.properties) {
+    conn.operations.register_published_track(
+      track,
+      properties=hub.properties,
+      parameters=publish_scope_parameters(hub.parameters),
+    ) {
     Ok(pair) => {
       let created = LocalTrackRegistration::{
         request_id: pair.0,
@@ -470,6 +475,11 @@ fn RelayServer::maybe_remove_empty_track(
   self : RelayServer,
   key : String,
 ) -> Unit {
+  for (_, job) in self.upstream_fetches {
+    if job.track_key == key && !job.closed {
+      return
+    }
+  }
   match self.tracks.get(key) {
     Some(track) => if hub_track_is_removable(track) { self.tracks.remove(key) }
     None => ()
@@ -490,12 +500,20 @@ fn RelayServer::retire_subscription_link(
   self.remove_link_from_track_and_conn(conn, link)
   remove_fill_mappings_for_link(conn, link.id)
   link.fill_pending = 0
-  match link.kind {
-    RegisteredSubscription => self.release_local_track(conn, link.id)
-    OutgoingPublishSubscription(request_id) =>
+  let was_registered = match link.kind {
+    RegisteredSubscription => {
+      self.release_local_track(conn, link.id)
+      true
+    }
+    OutgoingPublishSubscription(request_id) => {
       conn.outgoing_publishes.remove(request_id)
+      false
+    }
   }
   self.maybe_remove_empty_track(link.track_key)
+  if was_registered {
+    self.publish_track_to_subscribe_tracks(link.track_key)
+  }
 }
 
 ///|
@@ -692,6 +710,7 @@ fn RelayServer::remove_publisher_ref(
     }
     None => ()
   }
+  self.fail_upstream_fetches_for_publisher_ref(conn, request_id, code, reason)
   self.maybe_remove_empty_track(publisher.track_key)
 }
 
@@ -1174,10 +1193,36 @@ fn RelayServer::handle_fetch_notice(
   match notice {
     PeerFetchRequestedNotice(token, track, start, end, parameters) =>
       self.handle_peer_fetch(conn, token, track, start, end, parameters)
-    PeerFetchFinishedNotice(request_id) =>
+    PeerFetchFinishedNotice(request_id) => {
       self.finish_fill_for_request(conn, request_id)
-    PeerFetchResetNotice(request_id, stream, _code) =>
+      self.handle_downstream_fetch_finished(conn, request_id)
+    }
+    PeerFetchResetNotice(request_id, stream, _code) => {
       self.handle_peer_fetch_reset(conn, request_id, stream)
+      self.handle_downstream_fetch_cancelled(conn, request_id)
+    }
+    PeerFetchUpdateRequestedNotice(update, parameters) =>
+      self.handle_fetch_update(conn, update, parameters)
+    PeerFetchCancelledNotice(token, _code) => {
+      self.finish_fill_for_request(conn, token.request_id())
+      self.handle_downstream_fetch_cancelled(conn, token.request_id())
+    }
+    LocalFetchAcceptedNotice(_request_id, _stream) => ()
+    LocalFetchEndOfTrackNotice(_request_id) => ()
+    LocalFetchResponseAcceptedNotice(request_id, _stream, response) =>
+      self.handle_upstream_fetch_response(conn, request_id, response)
+    FetchObjectReceivedNotice(request_id, object) =>
+      self.handle_upstream_fetch_object(conn, request_id, object)
+    FetchRangeEndedNotice(request_id, range_end) =>
+      self.handle_upstream_fetch_range_end(conn, request_id, range_end)
+    LocalFetchFinishedNotice(request_id) =>
+      self.handle_upstream_fetch_finished(conn, request_id)
+    LocalFetchFailedNotice(request_id, error) =>
+      self.handle_upstream_fetch_failed(conn, request_id, error)
+    LocalFetchResetNotice(request_id, _stream, code) =>
+      self.handle_upstream_fetch_reset(conn, request_id, code)
+    LocalFetchCancelledNotice(request_id, code) =>
+      self.handle_upstream_fetch_cancelled(conn, request_id, code)
     _ => ()
   }
 }

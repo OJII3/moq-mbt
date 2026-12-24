@@ -5,8 +5,8 @@ fn RelayServer::handle_track_status_notice(
   notice : @session.TrackStatusNotice,
 ) -> Unit {
   match notice {
-    PeerTrackStatusRequestedNotice(token, track, _parameters) =>
-      self.handle_track_status_request(conn, token, track)
+    PeerTrackStatusRequestedNotice(token, track, parameters) =>
+      self.handle_track_status_request(conn, token, track, parameters)
     _ => ()
   }
 }
@@ -32,13 +32,22 @@ fn RelayServer::reject_track_status(
 }
 
 ///|
-fn track_status_response(hub : HubTrack) -> @protocol.RequestOkMessage {
-  let parameters : Array[@protocol.MessageParameter] = match hub.cache.tail {
+fn track_status_response(
+  hub : HubTrack,
+  parameters : Array[@protocol.MessageParameter],
+) -> @protocol.RequestOkMessage {
+  let response_parameters : Array[@protocol.MessageParameter] = match
+    hub.cache.tail {
     Some((group_id, object_id)) =>
       [{ kind: 0x09UL, value: Location(group_id, object_id), }]
     None => []
   }
-  { parameters, properties: hub.properties, }
+  let properties = if @protocol.include_properties_requested(parameters) {
+    hub.properties
+  } else {
+    b""
+  }
+  { parameters: response_parameters, properties, }
 }
 
 ///|
@@ -47,10 +56,11 @@ fn RelayServer::handle_track_status_request(
   conn : RelayConnection,
   token : @session.InboundRequest,
   track : @protocol.TrackName,
+  parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
   let key = track_key(track)
   let response = match self.tracks.get(key) {
-    Some(hub) => Some(track_status_response(hub))
+    Some(hub) => Some(track_status_response(hub, parameters))
     None => None
   }
   match response {

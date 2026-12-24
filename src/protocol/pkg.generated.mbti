@@ -91,6 +91,8 @@ pub fn forward_parameter(Bool) -> MessageParameter
 
 pub fn forward_requested(Array[MessageParameter]) -> Bool
 
+pub fn include_properties_requested(Array[MessageParameter]) -> Bool
+
 pub fn join_track_namespace(TrackNamespace, TrackNamespace) -> Result[TrackNamespace, CodecError]
 
 pub let location_filter_parameter_kind : UInt64

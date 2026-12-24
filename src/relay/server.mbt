@@ -25,9 +25,11 @@ pub fn RelayServer::listen(
     next_connection_id: 1L,
     next_link_id: 1L,
     next_target_id: 1L,
+    next_upstream_fetch_id: 1L,
     connections: {},
     tracks: {},
     namespaces: {},
+    upstream_fetches: {},
     pending_subscriptions: [],
     cleanup_queue: [],
     retry_deadline_ms: None,
@@ -109,6 +111,7 @@ pub fn RelayServer::close(self : RelayServer) -> Unit {
   }
   self.tracks.clear()
   self.namespaces.clear()
+  self.upstream_fetches.clear()
   self.pending_subscriptions = []
   self.cleanup_queue.clear()
   self.retry_deadline_ms = None
@@ -186,6 +189,8 @@ fn RelayServer::add_connection(
     upstream_streams: {},
     fill_request_links: {},
     fill_stream_refs: {},
+    upstream_fetch_jobs: {},
+    downstream_fetch_jobs: {},
   }
 }
 
@@ -389,12 +394,14 @@ fn RelayServer::handle_opened_stream(
             Err(Session(_)) => ()
           }
       }
-    FetchData(request_id) =>
+    FetchData(request_id) => {
       match conn.fill_request_links.get(request_id) {
         Some(link_id) =>
           conn.fill_stream_refs[stream] = { link_id, request_id, }
         None => ()
       }
+      self.handle_downstream_fetch_stream_opened(conn, request_id)
+    }
     Request(request_id) =>
       self.handle_outgoing_request_opened(conn, request_id, stream)
     _ => ()
@@ -455,6 +462,8 @@ fn RelayServer::cleanup_connection(self : RelayServer, id : Int64) -> Unit {
       None => ()
     }
   }
+  self.fail_upstream_fetches_for_publisher(conn)
+  self.release_downstream_fetches(conn)
   let track_keys : Array[String] = []
   for (key, _) in self.tracks {
     track_keys.push(key)
@@ -513,6 +522,8 @@ fn RelayServer::cleanup_connection(self : RelayServer, id : Int64) -> Unit {
   conn.links_by_id.clear()
   conn.fill_request_links.clear()
   conn.fill_stream_refs.clear()
+  conn.upstream_fetch_jobs.clear()
+  conn.downstream_fetch_jobs.clear()
   conn.connection.close()
 }
 

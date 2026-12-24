@@ -31,9 +31,11 @@ struct RelayServer {
   mut next_connection_id : Int64
   mut next_link_id : Int64
   mut next_target_id : Int64
+  mut next_upstream_fetch_id : Int64
   connections : Map[Int64, RelayConnection]
   tracks : Map[String, HubTrack]
   namespaces : Map[String, HubNamespace]
+  upstream_fetches : Map[Int64, UpstreamFetchJob]
   mut pending_subscriptions : Array[PendingSubscription]
   cleanup_queue : Array[Int64]
   mut retry_deadline_ms : UInt64?
@@ -60,15 +62,75 @@ priv struct RelayConnection {
   upstream_streams : Map[@session.StreamId, UpstreamFanout]
   fill_request_links : Map[@session.RequestId, Int64]
   fill_stream_refs : Map[@session.StreamId, FillStreamRef]
+  upstream_fetch_jobs : Map[@session.RequestId, Int64]
+  downstream_fetch_jobs : Map[@session.RequestId, Int64]
 }
 
 ///|
 priv struct HubTrack {
   track : @protocol.TrackName
   mut properties : Bytes
+  mut parameters : Array[@protocol.MessageParameter]
   mut publishers : Array[PublisherSource]
   mut links : Array[SubscriberLink]
   cache : TrackCache
+}
+
+///|
+/// Replace the publisher metadata when a track has no publishers left and
+/// clear objects retained under the previous publisher incarnation.
+fn HubTrack::set_published_metadata(
+  self : HubTrack,
+  properties : Bytes,
+  parameters : Array[@protocol.MessageParameter],
+) -> Unit {
+  self.properties = properties
+  self.parameters = parameters
+  self.cache.clear()
+}
+
+///|
+/// Whether a parameter is in the Draft 22 PUBLISH parameter scope.
+fn publish_scope_parameter(kind : UInt64) -> Bool {
+  kind == 0x02UL ||
+  kind == 0x03UL ||
+  kind == 0x06UL ||
+  kind == 0x08UL ||
+  kind == 0x09UL ||
+  kind == 0x10UL ||
+  kind == 0x20UL ||
+  kind == 0x21UL ||
+  kind == 0x22UL
+}
+
+///|
+/// Keep only PUBLISH-scope parameters while preserving their order.
+fn publish_scope_parameters(
+  parameters : Array[@protocol.MessageParameter],
+) -> Array[@protocol.MessageParameter] {
+  let result : Array[@protocol.MessageParameter] = []
+  for parameter in parameters {
+    if publish_scope_parameter(parameter.kind) {
+      result.push(parameter)
+    }
+  }
+  result
+}
+
+///|
+/// Keep only PUBLISH-scope parameters forwarded from SUBSCRIBE_TRACKS,
+/// preserving their order. AUTHORIZATION_TOKEN (0x03) is hop-by-hop and must
+/// not be copied into the resulting PUBLISH.
+fn subscribe_tracks_publish_parameters(
+  parameters : Array[@protocol.MessageParameter],
+) -> Array[@protocol.MessageParameter] {
+  let result : Array[@protocol.MessageParameter] = []
+  for parameter in parameters {
+    if parameter.kind != 0x03UL && publish_scope_parameter(parameter.kind) {
+      result.push(parameter)
+    }
+  }
+  result
 }
 
 ///|
@@ -118,6 +180,7 @@ priv struct SubscribeTracksRegistration {
   stream : @session.StreamId
   mut prefix : @protocol.TrackNamespace
   parameters : Array[@protocol.MessageParameter]
+  include_properties : Bool
   skipped : Map[String, Bool]
 }
 
@@ -226,4 +289,34 @@ priv struct PendingSubscription {
 priv struct FillStreamRef {
   link_id : Int64
   request_id : @session.RequestId
+}
+
+///|
+/// A standalone FETCH relayed from one downstream connection to one publisher
+/// connection. The job buffers upstream data frames until the downstream
+/// FETCH has been accepted and its FETCH_DATA stream is open.
+priv struct UpstreamFetchJob {
+  id : Int64
+  track_key : String
+  publisher_connection_id : Int64
+  publisher_request_id : @session.RequestId
+  upstream_request_id : @session.RequestId
+  downstream_connection_id : Int64
+  downstream_request_id : @session.RequestId
+  downstream_token : @session.InboundRequest
+  downstream_start : @protocol.FetchLocation
+  downstream_end : @protocol.FetchLocation
+  downstream_parameters : Array[@protocol.MessageParameter]
+  mut downstream_accepted : Bool
+  mut downstream_stream_open : Bool
+  mut finish_requested : Bool
+  mut finished : Bool
+  mut closed : Bool
+  buffered : Array[UpstreamFetchFrame]
+}
+
+///|
+priv enum UpstreamFetchFrame {
+  UpstreamFetchObject(@protocol.FetchObject)
+  UpstreamFetchRangeEnd(@protocol.FetchRangeEnd)
 }
