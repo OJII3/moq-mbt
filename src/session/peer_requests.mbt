@@ -405,7 +405,11 @@ pub fn Session::accept_subscription(
           [{ kind: 0x09UL, value: Location(group_id, object_id), }]
         None => []
       },
-      properties: publisher_request.properties,
+      properties: if @protocol.include_properties_requested(inbound.parameters) {
+        publisher_request.properties
+      } else {
+        b""
+      },
     }) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))

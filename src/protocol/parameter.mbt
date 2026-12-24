@@ -136,6 +136,25 @@ pub fn forward_requested(parameters : Array[MessageParameter]) -> Bool {
 }
 
 ///|
+/// Whether a request asks for Track Properties in its response. The
+/// INCLUDE_PROPERTIES parameter defaults to 1 when absent; a value of 0
+/// requests an empty Properties field while still applying filters against the
+/// publisher's real properties.
+pub fn include_properties_requested(
+  parameters : Array[MessageParameter],
+) -> Bool {
+  for parameter in parameters {
+    if parameter.kind == 0x35UL {
+      match parameter.value {
+        Byte(value) => return value != 0
+        _ => return false
+      }
+    }
+  }
+  true
+}
+
+///|
 /// Build the FORWARD parameter used by SUBSCRIBE and REQUEST_UPDATE.
 pub fn forward_parameter(enabled : Bool) -> MessageParameter {
   { kind: forward_parameter_kind, value: Byte(if enabled { 1 } else { 0 }), }

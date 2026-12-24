@@ -12,6 +12,65 @@ fn relay_track_can_be_pushed_to(hub : HubTrack, connection_id : Int64) -> Bool {
 }
 
 ///|
+fn link_holds_direct_subscription(
+  link : SubscriberLink,
+  track_key : String,
+) -> Bool {
+  if link.track_key != track_key || !link.active || link.done_sent {
+    return false
+  }
+  match link.kind {
+    RegisteredSubscription => true
+    OutgoingPublishSubscription(_) => false
+  }
+}
+
+///|
+fn links_hold_direct_subscription(
+  links : Map[Int64, SubscriberLink],
+  track_key : String,
+) -> Bool {
+  for (_, link) in links {
+    if link_holds_direct_subscription(link, track_key) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn pending_subscriptions_hold_track(
+  pending : Array[PendingSubscription],
+  connection_id : Int64,
+  track_key : String,
+) -> Bool {
+  for entry in pending {
+    if entry.connection_id == connection_id && entry.track_key == track_key {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether the connection already holds or awaits a direct subscription for
+/// `track_key`, so a SUBSCRIBE_TRACKS-driven PUBLISH would duplicate it.
+fn RelayServer::connection_has_direct_subscription(
+  self : RelayServer,
+  conn : RelayConnection,
+  track_key : String,
+) -> Bool {
+  if links_hold_direct_subscription(conn.links_by_id, track_key) {
+    return true
+  }
+  pending_subscriptions_hold_track(
+    self.pending_subscriptions,
+    conn.id,
+    track_key,
+  )
+}
+
+///|
 fn connection_other_subscription_overlaps(
   conn : RelayConnection,
   request_id : @session.RequestId,
@@ -24,6 +83,42 @@ fn connection_other_subscription_overlaps(
     }
   }
   false
+}
+
+///|
+fn subscribe_tracks_registration(
+  request_id : @session.RequestId,
+  stream : @session.StreamId,
+  prefix : @protocol.TrackNamespace,
+  parameters : Array[@protocol.MessageParameter],
+) -> SubscribeTracksRegistration {
+  {
+    request_id,
+    stream,
+    prefix,
+    parameters,
+    include_properties: @protocol.include_properties_requested(parameters),
+    skipped: {},
+  }
+}
+
+///|
+fn outgoing_publish_properties(
+  registration : SubscribeTracksRegistration,
+  hub : HubTrack,
+) -> Bytes {
+  if registration.include_properties {
+    hub.properties
+  } else {
+    b""
+  }
+}
+
+///|
+fn outgoing_publish_parameters(
+  registration : SubscribeTracksRegistration,
+) -> Array[@protocol.MessageParameter] {
+  subscribe_tracks_publish_parameters(registration.parameters)
 }
 
 ///|
@@ -78,13 +173,12 @@ fn RelayServer::handle_subscribe_tracks_requested(
     Err(Session(_)) => return
   }
   let request_id = token.request_id()
-  let registration = SubscribeTracksRegistration::{
+  let registration = subscribe_tracks_registration(
     request_id,
-    stream: token.stream(),
+    token.stream(),
     prefix,
     parameters,
-    skipped: {},
-  }
+  )
   conn.subscribe_tracks[request_id] = registration
   self.push_matching_tracks_to_registration(conn, registration)
 }
@@ -254,6 +348,9 @@ fn RelayServer::push_track_to_subscribe_tracks_registration(
   if outgoing_publish_map_has_track(conn.outgoing_publishes, key) {
     return
   }
+  if self.connection_has_direct_subscription(conn, key) {
+    return
+  }
   let allows = if registration.parameters.is_empty() {
     true
   } else {
@@ -271,7 +368,7 @@ fn RelayServer::push_track_to_subscribe_tracks_registration(
     }
   }
   if allows {
-    self.start_outgoing_publish(conn, registration.request_id, key, hub)
+    self.start_outgoing_publish(conn, registration, key, hub)
   } else {
     self.send_publish_skipped(conn, registration, key, hub.track)
   }
@@ -299,7 +396,7 @@ fn RelayServer::send_publish_skipped(
 fn RelayServer::start_outgoing_publish(
   self : RelayServer,
   conn : RelayConnection,
-  subscribe_tracks_request_id : @session.RequestId,
+  registration : SubscribeTracksRegistration,
   key : String,
   hub : HubTrack,
 ) -> Unit {
@@ -315,7 +412,8 @@ fn RelayServer::start_outgoing_publish(
     conn.operations.publish_track(
       hub.track,
       track_alias,
-      properties=hub.properties,
+      properties=outgoing_publish_properties(registration, hub),
+      parameters=outgoing_publish_parameters(registration),
     ) {
     Ok(value) => value
     Err(Driver(_)) => {
@@ -328,7 +426,7 @@ fn RelayServer::start_outgoing_publish(
     track_key: key,
     track: hub.track,
     track_alias,
-    subscribe_tracks_request_id,
+    subscribe_tracks_request_id: registration.request_id,
     request_stream: None,
     accepted: false,
     link_created: false,

@@ -69,7 +69,7 @@ test "track cache deduplicates, tracks tail, and filters half-open ranges" {
   let end_of_group_zero = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
   let group_zero = cache.range_objects(start, end_of_group_zero, false)
   assert_eq(group_zero.map(fn(object) { object.object_id }), [0UL, 1UL])
-  assert_eq(cache.max_location(start, end_of_group_zero), Some((0UL, 1UL)))
+  assert_eq(test_max_location(group_zero), Some((0UL, 1UL)))
 
   let end_before_group_one = @protocol.FetchLocation::{
     group: 1UL,
@@ -88,10 +88,25 @@ test "track cache deduplicates, tracks tail, and filters half-open ranges" {
     (0UL, 1UL),
     (1UL, 0UL),
   ])
-  assert_eq(
-    cache.max_location(start_late, end_before_group_one),
-    Some((1UL, 0UL)),
-  )
+  assert_eq(test_max_location(rest), Some((1UL, 0UL)))
+}
+
+///|
+fn test_max_location(objects : Array[CachedObject]) -> (UInt64, UInt64)? {
+  let mut result : (UInt64, UInt64)? = None
+  for object in objects {
+    result = match result {
+      None => Some((object.group_id, object.object_id))
+      Some((group_id, object_id)) =>
+        if object.group_id > group_id ||
+          (object.group_id == group_id && object.object_id > object_id) {
+          Some((object.group_id, object.object_id))
+        } else {
+          Some((group_id, object_id))
+        }
+    }
+  }
+  result
 }
 
 ///|
@@ -213,6 +228,7 @@ test "relay excludes a track from subscribers that publish it themselves" {
   let hub = HubTrack::{
     track,
     properties: b"",
+    parameters: [],
     publishers: [],
     links: [],
     cache: TrackCache::new(),
@@ -235,11 +251,12 @@ test "track status response reports track properties and cached tail" {
   let hub = HubTrack::{
     track,
     properties: b"\x01\x02",
+    parameters: [],
     publishers: [],
     links: [],
     cache: TrackCache::new(),
   }
-  let empty = track_status_response(hub)
+  let empty = track_status_response(hub, [])
   assert_true(empty.parameters.is_empty())
   assert_eq(empty.properties, b"\x01\x02")
   hub.cache.put({
@@ -250,9 +267,17 @@ test "track status response reports track properties and cached tail" {
     properties: b"",
     payload: b"object",
   })
-  let response = track_status_response(hub)
+  let response = track_status_response(hub, [])
   assert_eq(response.parameters, [{ kind: 0x09UL, value: Location(2UL, 5UL), }])
   assert_eq(response.properties, b"\x01\x02")
+  let hidden = track_status_response(hub, [{ kind: 0x35UL, value: Byte(0), }])
+  assert_eq(hidden.parameters, [{ kind: 0x09UL, value: Location(2UL, 5UL), }])
+  assert_eq(hidden.properties, b"")
+  assert_eq(fetch_track_properties(hub, []), b"\x01\x02")
+  assert_eq(
+    fetch_track_properties(hub, [{ kind: 0x35UL, value: Byte(0), }]),
+    b"",
+  )
 }
 
 ///|
@@ -345,6 +370,7 @@ test "hub track with a retained tail is not removable when empty" {
   let empty = HubTrack::{
     track,
     properties: b"",
+    parameters: [],
     publishers: [],
     links: [],
     cache: TrackCache::new(),
@@ -354,6 +380,7 @@ test "hub track with a retained tail is not removable when empty" {
   let with_tail = HubTrack::{
     track,
     properties: b"",
+    parameters: [],
     publishers: [],
     links: [],
     cache: TrackCache::with_limits(0UL, 10UL),
@@ -362,4 +389,442 @@ test "hub track with a retained tail is not removable when empty" {
   assert_true(with_tail.cache.objects.is_empty())
   assert_eq(with_tail.cache.tail, Some((0UL, 0UL)))
   assert_false(hub_track_is_removable(with_tail))
+}
+
+///|
+fn fetch_emission_test_repr(
+  emission : FetchEmission,
+) -> (Int32, UInt64, UInt64) {
+  match emission {
+    FetchEmissionObject(object) => (0, object.group_id, object.object_id)
+    FetchEmissionRangeEnd(range) => (1, range.group_id, range.object_id)
+  }
+}
+
+///|
+test "fetch range plan emits unknown markers for ascending gaps" {
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end = @protocol.FetchLocation::{ group: 1UL, object: 1UL, }
+  let plan = plan_fetch_range(
+    [
+      cached_test_object(1UL, 0UL, b"one"),
+      cached_test_object(0UL, 2UL, b"two"),
+      cached_test_object(0UL, 0UL, b"zero"),
+    ],
+    start,
+    end,
+    false,
+  )
+  let expected : Array[(Int32, UInt64, UInt64)] = [
+    (0, 0UL, 0UL),
+    (1, 0UL, 1UL),
+    (0, 0UL, 2UL),
+    (1, 0UL, 0xffffffffffffffffUL),
+    (0, 1UL, 0UL),
+  ]
+  assert_eq(plan.map(fetch_emission_test_repr), expected)
+  match plan[1] {
+    FetchEmissionRangeEnd(range) => assert_eq(range.kind, EndOfUnknownRange)
+    _ => fail("expected an unknown range marker")
+  }
+
+  let partial = plan_fetch_range(
+    [cached_test_object(0UL, 2UL, b"two")],
+    start,
+    { group: 0UL, object: 4UL, },
+    false,
+  )
+  let partial_expected : Array[(Int32, UInt64, UInt64)] = [
+    (1, 0UL, 1UL),
+    (0, 0UL, 2UL),
+    (1, 0UL, 3UL),
+  ]
+  assert_eq(partial.map(fetch_emission_test_repr), partial_expected)
+
+  let empty = plan_fetch_range([], start, { group: 0UL, object: 2UL, }, false)
+  let empty_expected : Array[(Int32, UInt64, UInt64)] = [(1, 0UL, 1UL)]
+  assert_eq(empty.map(fetch_emission_test_repr), empty_expected)
+}
+
+///|
+test "fetch range plan emits unknown markers for descending gaps" {
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 5UL, }
+  let end = @protocol.FetchLocation::{ group: 2UL, object: 4UL, }
+  let plan = plan_fetch_range(
+    [
+      cached_test_object(0UL, 5UL, b"zero-five"),
+      cached_test_object(1UL, 0UL, b"one-zero"),
+      cached_test_object(1UL, 7UL, b"one-seven"),
+      cached_test_object(2UL, 1UL, b"two-one"),
+    ],
+    start,
+    end,
+    true,
+  )
+  let expected : Array[(Int32, UInt64, UInt64)] = [
+    (1, 2UL, 0UL),
+    (0, 2UL, 1UL),
+    (1, 2UL, 3UL),
+    (0, 1UL, 0UL),
+    (1, 1UL, 6UL),
+    (0, 1UL, 7UL),
+    (1, 1UL, 0xffffffffffffffffUL),
+    (0, 0UL, 5UL),
+    (1, 0UL, 0xffffffffffffffffUL),
+  ]
+  assert_eq(plan.map(fetch_emission_test_repr), expected)
+
+  let same_group = plan_fetch_range(
+    [
+      cached_test_object(0UL, 2UL, b"two"),
+      cached_test_object(0UL, 4UL, b"four"),
+    ],
+    { group: 0UL, object: 2UL, },
+    { group: 0UL, object: 5UL, },
+    true,
+  )
+  let same_expected : Array[(Int32, UInt64, UInt64)] = [
+    (0, 0UL, 2UL),
+    (1, 0UL, 3UL),
+    (0, 0UL, 4UL),
+  ]
+  assert_eq(same_group.map(fetch_emission_test_repr), same_expected)
+}
+
+///|
+test "fetch end location clamps to the largest object" {
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let requested = @protocol.FetchLocation::{ group: 1UL, object: 2UL, }
+  assert_eq(
+    clamp_fetch_end_location(start, requested, Some((0UL, 1UL))),
+    Some({ group: 0UL, object: 1UL, }),
+  )
+  assert_eq(
+    clamp_fetch_end_location(start, requested, Some((2UL, 0UL))),
+    Some({ group: 1UL, object: 1UL, }),
+  )
+  assert_eq(clamp_fetch_end_location(start, requested, None), None)
+  assert_eq(
+    clamp_fetch_end_location(
+      { group: 1UL, object: 0UL, },
+      requested,
+      Some((0UL, 5UL)),
+    ),
+    None,
+  )
+  assert_eq(fetch_internal_end({ group: 1UL, object: 1UL, }), {
+    group: 1UL,
+    object: 2UL,
+  })
+  assert_eq(fetch_internal_end({ group: 1UL, object: 0xffffffffffffffffUL, }), {
+    group: 1UL,
+    object: 0UL,
+  })
+}
+
+///|
+test "publish scope filter keeps allowed parameters in order" {
+  let parameters : Array[@protocol.MessageParameter] = [
+    { kind: 0x02UL, value: VarInt(1UL), },
+    { kind: 0x04UL, value: VarInt(500UL), },
+    { kind: 0x06UL, value: VarInt(2UL), },
+    { kind: 0x10UL, value: Byte(1), },
+    { kind: 0x20UL, value: Byte(4), },
+    { kind: 0x21UL, value: LocationFilter(Unfiltered), },
+    { kind: 0x22UL, value: Byte(2), },
+    { kind: 0x23UL, value: FillParameters([]), },
+    { kind: 0x25UL, value: Byte(0), },
+    { kind: 0x35UL, value: Byte(0), },
+  ]
+  assert_eq(
+    publish_scope_parameters(parameters).map(fn(parameter) { parameter.kind }),
+    [0x02UL, 0x06UL, 0x10UL, 0x20UL, 0x21UL, 0x22UL],
+  )
+}
+
+///|
+test "subscribe tracks publish filter strips authorization tokens" {
+  let parameters : Array[@protocol.MessageParameter] = [
+    { kind: 0x02UL, value: VarInt(1UL), },
+    { kind: 0x03UL, value: Data(b"token"), },
+    { kind: 0x06UL, value: VarInt(2UL), },
+    { kind: 0x08UL, value: VarInt(3UL), },
+    { kind: 0x09UL, value: Location(4UL, 5UL), },
+    { kind: 0x10UL, value: Byte(1), },
+    { kind: 0x20UL, value: Byte(4), },
+    { kind: 0x21UL, value: LocationFilter(Unfiltered), },
+    { kind: 0x22UL, value: Byte(2), },
+    { kind: 0x25UL, value: Byte(0), },
+  ]
+  assert_eq(
+    subscribe_tracks_publish_parameters(parameters).map(fn(parameter) {
+      parameter.kind
+    }),
+    [0x02UL, 0x06UL, 0x08UL, 0x09UL, 0x10UL, 0x20UL, 0x21UL, 0x22UL],
+  )
+  assert_eq(
+    publish_scope_parameters(parameters).map(fn(parameter) { parameter.kind }),
+    [0x02UL, 0x03UL, 0x06UL, 0x08UL, 0x09UL, 0x10UL, 0x20UL, 0x21UL, 0x22UL],
+  )
+}
+
+///|
+test "hub track metadata replacement clears retained cache" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let old_parameter = @protocol.MessageParameter::{
+    kind: 0x20UL,
+    value: Byte(1),
+  }
+  let new_parameter = @protocol.MessageParameter::{
+    kind: 0x06UL,
+    value: VarInt(5UL),
+  }
+  let hub = HubTrack::{
+    track,
+    properties: b"\x01\x02",
+    parameters: [old_parameter],
+    publishers: [],
+    links: [],
+    cache: TrackCache::new(),
+  }
+  hub.cache.put(cached_test_object(0UL, 0UL, b"cached"))
+  hub.set_published_metadata(b"\x02\x2a", [new_parameter])
+  assert_eq(hub.properties, b"\x02\x2a")
+  assert_eq(hub.parameters, [new_parameter])
+  assert_true(hub.cache.objects.is_empty())
+  assert_eq(hub.cache.tail, None)
+}
+
+///|
+test "subscribe tracks registration carries include properties and push parameters" {
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  let hidden = subscribe_tracks_registration(
+    RequestId(0UL),
+    StreamId(30),
+    prefix,
+    [
+      { kind: 0x03UL, value: Data(b"token"), },
+      { kind: 0x04UL, value: VarInt(100UL), },
+      { kind: 0x06UL, value: VarInt(2UL), },
+      { kind: 0x08UL, value: VarInt(3UL), },
+      { kind: 0x09UL, value: Location(4UL, 5UL), },
+      { kind: 0x10UL, value: Byte(1), },
+      { kind: 0x21UL, value: LocationFilter(Unfiltered), },
+      { kind: 0x22UL, value: Byte(2), },
+      { kind: 0x20UL, value: Byte(4), },
+      { kind: 0x23UL, value: FillParameters([]), },
+      { kind: 0x35UL, value: Byte(0), },
+    ],
+  )
+  assert_false(hidden.include_properties)
+  assert_eq(
+    outgoing_publish_parameters(hidden).map(fn(parameter) { parameter.kind }),
+    [0x06UL, 0x08UL, 0x09UL, 0x10UL, 0x21UL, 0x22UL, 0x20UL],
+  )
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let hub = HubTrack::{
+    track,
+    properties: b"\x02\x2a",
+    parameters: [],
+    publishers: [],
+    links: [],
+    cache: TrackCache::new(),
+  }
+  assert_eq(outgoing_publish_properties(hidden, hub), b"")
+  let shown = subscribe_tracks_registration(
+    RequestId(1UL),
+    StreamId(32),
+    prefix,
+    [{ kind: 0x35UL, value: Byte(1), }],
+  )
+  assert_true(shown.include_properties)
+  assert_eq(outgoing_publish_properties(shown, hub), b"\x02\x2a")
+}
+
+///|
+test "direct subscription helpers detect links and pending requests" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let direct = SubscriberLink::{
+    id: 1L,
+    connection_id: 7L,
+    subscription_stream: StreamId(40),
+    track_key: "track-a",
+    track_alias: TrackAlias(1UL),
+    kind: RegisteredSubscription,
+    stopping: false,
+    retry_on_timer: false,
+    active: true,
+    done_sent: false,
+    active_targets: {},
+    fill_pending: 0,
+    pending_done: None,
+  }
+  let links : Map[Int64, SubscriberLink] = Map([])
+  links[1L] = direct
+  assert_true(links_hold_direct_subscription(links, "track-a"))
+  assert_false(links_hold_direct_subscription(links, "track-b"))
+  direct.active = false
+  assert_false(links_hold_direct_subscription(links, "track-a"))
+  direct.active = true
+  direct.done_sent = true
+  assert_false(links_hold_direct_subscription(links, "track-a"))
+  direct.done_sent = false
+  links[1L] = { ..direct, kind: OutgoingPublishSubscription(RequestId(2UL)), }
+  assert_false(links_hold_direct_subscription(links, "track-a"))
+
+  let pending = [
+    PendingSubscription::{
+      connection_id: 7L,
+      token: @session.InboundRequest::new(1UL, 40),
+      track,
+      track_key: "track-a",
+      deadline_ms: 0UL,
+      fill_descending: false,
+    },
+  ]
+  assert_true(pending_subscriptions_hold_track(pending, 7L, "track-a"))
+  assert_false(pending_subscriptions_hold_track(pending, 8L, "track-a"))
+  assert_false(pending_subscriptions_hold_track(pending, 7L, "track-b"))
+}
+
+///|
+test "fetch update parameters accept only Draft 22 FetchUpdate kinds" {
+  assert_true(fetch_update_parameters_supported([]))
+  assert_true(
+    fetch_update_parameters_supported([
+      { kind: 0x03UL, value: Data(b"token"), },
+      { kind: 0x20UL, value: Byte(4), },
+    ]),
+  )
+  assert_false(
+    fetch_update_parameters_supported([
+      { kind: 0x21UL, value: LocationFilter(Unfiltered), },
+    ]),
+  )
+}
+
+///|
+test "upstream fetch parameters preserve fetch scope and strip message-scoped kinds" {
+  let parameters : Array[@protocol.MessageParameter] = [
+    { kind: 0x02UL, value: VarInt(1UL), },
+    { kind: 0x03UL, value: Data(b"token"), },
+    { kind: 0x04UL, value: VarInt(100UL), },
+    { kind: 0x0aUL, value: Byte(1), },
+    { kind: 0x10UL, value: Byte(1), },
+    { kind: 0x20UL, value: Byte(4), },
+    { kind: 0x21UL, value: LocationFilter(Unfiltered), },
+    { kind: 0x22UL, value: Byte(2), },
+    { kind: 0x23UL, value: FillParameters([]), },
+    { kind: 0x25UL, value: Byte(0), },
+    { kind: 0x26UL, value: Byte(0), },
+    { kind: 0x27UL, value: Byte(0), },
+    { kind: 0x28UL, value: Byte(0), },
+    { kind: 0x29UL, value: Byte(0), },
+    { kind: 0x35UL, value: Byte(0), },
+  ]
+  assert_eq(
+    upstream_fetch_parameters(parameters).map(fn(parameter) { parameter.kind }),
+    [0x03UL, 0x0aUL, 0x20UL, 0x22UL, 0x25UL, 0x26UL, 0x27UL, 0x28UL, 0x35UL],
+  )
+}
+
+///|
+test "fetch upstream trigger prefers upstream only for uncovered ranges" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let hub = HubTrack::{
+    track,
+    properties: b"",
+    parameters: [],
+    publishers: [],
+    links: [],
+    cache: TrackCache::new(),
+  }
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_before_tail = @protocol.FetchLocation::{ group: 0UL, object: 6UL, }
+  let end_after_tail = @protocol.FetchLocation::{ group: 0UL, object: 7UL, }
+  assert_true(fetch_request_needs_upstream(hub, start, end_after_tail, true))
+  assert_false(fetch_request_needs_upstream(hub, start, end_after_tail, false))
+  hub.cache.put(cached_test_object(0UL, 0UL, b"zero"))
+  hub.cache.put(cached_test_object(0UL, 5UL, b"five"))
+  assert_eq(hub.cache.oldest_location(), Some((0UL, 0UL)))
+  assert_false(fetch_request_needs_upstream(hub, start, end_before_tail, true))
+  assert_true(fetch_request_needs_upstream(hub, start, end_after_tail, true))
+  let gap_start = @protocol.FetchLocation::{ group: 0UL, object: 1UL, }
+  let gap_end = @protocol.FetchLocation::{ group: 0UL, object: 2UL, }
+  assert_true(fetch_request_needs_upstream(hub, gap_start, gap_end, true))
+  let early_hub = HubTrack::{
+    track,
+    properties: b"",
+    parameters: [],
+    publishers: [],
+    links: [],
+    cache: TrackCache::new(),
+  }
+  early_hub.cache.put(cached_test_object(1UL, 0UL, b"one-zero"))
+  let before_start = @protocol.FetchLocation::{ group: 0UL, object: 5UL, }
+  let before_end = @protocol.FetchLocation::{ group: 1UL, object: 1UL, }
+  assert_true(
+    fetch_request_needs_upstream(early_hub, before_start, before_end, true),
+  )
+  assert_false(
+    fetch_request_needs_upstream(early_hub, before_start, before_end, false),
+  )
+}
+
+///|
+test "upstream fetch response preserves bounds and filters properties and end-of-track" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let hub = HubTrack::{
+    track,
+    properties: b"\x01\x02",
+    parameters: [],
+    publishers: [],
+    links: [],
+    cache: TrackCache::new(),
+  }
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 1,
+    end_location: { group: 0UL, object: 5UL, },
+    parameters: [],
+    track_properties: b"\x03\x04",
+  }
+  let shown = upstream_fetch_ok_for_downstream(response, [], hub)
+  assert_eq(shown.end_location, { group: 0UL, object: 5UL, })
+  assert_eq(shown.end_of_track, 1)
+  assert_eq(shown.track_properties, b"\x03\x04")
+  let hidden = upstream_fetch_ok_for_downstream(
+    response,
+    [{ kind: 0x35UL, value: Byte(0), }],
+    hub,
+  )
+  assert_eq(hidden.end_location, response.end_location)
+  assert_eq(hidden.track_properties, b"")
+  hub.publishers.push({ connection_id: 1L, request_id: RequestId(2UL), })
+  hub.publishers.push({ connection_id: 2L, request_id: RequestId(4UL), })
+  let multi_publisher = upstream_fetch_ok_for_downstream(response, [], hub)
+  assert_eq(multi_publisher.end_of_track, 0)
+  hub.cache.put(cached_test_object(0UL, 6UL, b"later"))
+  let inconsistent = upstream_fetch_ok_for_downstream(response, [], hub)
+  assert_eq(inconsistent.end_of_track, 0)
+  let not_end = upstream_fetch_ok_for_downstream(
+    { ..response, end_of_track: 0, },
+    [],
+    hub,
+  )
+  assert_eq(not_end.end_of_track, 0)
 }

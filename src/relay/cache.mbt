@@ -205,24 +205,19 @@ fn TrackCache::range_objects(
 }
 
 ///|
-fn TrackCache::max_location(
-  self : TrackCache,
-  start : @protocol.FetchLocation,
-  end : @protocol.FetchLocation,
-) -> (UInt64, UInt64)? {
+/// The oldest (smallest) cached location, or None when the cache is empty.
+fn TrackCache::oldest_location(self : TrackCache) -> (UInt64, UInt64)? {
   let mut result : (UInt64, UInt64)? = None
   for (_, object) in self.objects {
-    if location_in_fetch_range(object.group_id, object.object_id, start, end) {
-      result = match result {
-        None => Some((object.group_id, object.object_id))
-        Some((group_id, object_id)) =>
-          if object.group_id > group_id ||
-            (object.group_id == group_id && object.object_id > object_id) {
-            Some((object.group_id, object.object_id))
-          } else {
-            Some((group_id, object_id))
-          }
-      }
+    result = match result {
+      None => Some((object.group_id, object.object_id))
+      Some((group_id, object_id)) =>
+        if object.group_id < group_id ||
+          (object.group_id == group_id && object.object_id < object_id) {
+          Some((object.group_id, object.object_id))
+        } else {
+          Some((group_id, object_id))
+        }
     }
   }
   result
