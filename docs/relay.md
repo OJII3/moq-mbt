@@ -1,6 +1,6 @@
 # ネイティブリレーサーバー
 
-`src/cmd/moq_relay` は raw QUIC 向けの Draft 22 リレーサーバーであり、`src/relay` パッケージの `RelayServer` を使う。
+`src/cmd/moq_relay` は raw QUIC 向けの Draft 22 リレーサーバーであり、`src/relay` パッケージの `RelayServer` を使う。プロトコル状態と配信ロジックは Sans-I/O の `src/relay_core` パッケージ（`RelayCore`）にあり、`src/relay` は QUIC listener、接続、driver、時計を供給するネイティブアダプターに留まる。`RelayServer::listen` は単調ミリ秒の時刻源を `clock~` で差し替えられる（既定は `@env.now()`）。`RelayCore` は `RelayConnectionPort` のコールバックだけで接続を操作し、`RelayCore::cycle(now_ms)` に注入された時刻で期限切れと cleanup を進める。
 
 ## 起動
 

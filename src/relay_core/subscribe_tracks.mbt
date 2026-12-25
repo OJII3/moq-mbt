@@ -55,8 +55,8 @@ fn pending_subscriptions_hold_track(
 ///|
 /// Whether the connection already holds or awaits a direct subscription for
 /// `track_key`, so a SUBSCRIBE_TRACKS-driven PUBLISH would duplicate it.
-fn RelayServer::connection_has_direct_subscription(
-  self : RelayServer,
+fn RelayCore::connection_has_direct_subscription(
+  self : RelayCore,
   conn : RelayConnection,
   track_key : String,
 ) -> Bool {
@@ -127,8 +127,8 @@ fn prefix_overlap_error() -> @protocol.RequestErrorMessage {
 }
 
 ///|
-fn RelayServer::handle_subscribe_tracks_notice(
-  self : RelayServer,
+fn RelayCore::handle_subscribe_tracks_notice(
+  self : RelayCore,
   conn : RelayConnection,
   notice : @session.SubscribeTracksNotice,
 ) -> Unit {
@@ -148,8 +148,8 @@ fn RelayServer::handle_subscribe_tracks_notice(
 }
 
 ///|
-fn RelayServer::handle_subscribe_tracks_requested(
-  self : RelayServer,
+fn RelayCore::handle_subscribe_tracks_requested(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   prefix : @protocol.TrackNamespace,
@@ -184,8 +184,8 @@ fn RelayServer::handle_subscribe_tracks_requested(
 }
 
 ///|
-fn RelayServer::handle_subscribe_tracks_update_requested(
-  self : RelayServer,
+fn RelayCore::handle_subscribe_tracks_update_requested(
+  self : RelayCore,
   conn : RelayConnection,
   update : @session.InboundRequestUpdate,
   prefix : @protocol.TrackNamespace,
@@ -240,8 +240,8 @@ fn RelayServer::handle_subscribe_tracks_update_requested(
 }
 
 ///|
-fn RelayServer::remove_subscribe_tracks_registration(
-  self : RelayServer,
+fn RelayCore::remove_subscribe_tracks_registration(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {
@@ -250,8 +250,8 @@ fn RelayServer::remove_subscribe_tracks_registration(
 }
 
 ///|
-fn RelayServer::stop_outgoing_publishes_for_registration(
-  self : RelayServer,
+fn RelayCore::stop_outgoing_publishes_for_registration(
+  self : RelayCore,
   conn : RelayConnection,
   subscribe_tracks_request_id : @session.RequestId,
   keep_prefix : @protocol.TrackNamespace?,
@@ -270,7 +270,7 @@ fn RelayServer::stop_outgoing_publishes_for_registration(
     }
   }
   for request_id in request_ids {
-    if conn.closing || conn.driver.failed() {
+    if conn.closing || conn.failed() {
       break
     }
     self.stop_outgoing_publish(conn, request_id)
@@ -278,8 +278,8 @@ fn RelayServer::stop_outgoing_publishes_for_registration(
 }
 
 ///|
-fn RelayServer::stop_outgoing_publish(
-  self : RelayServer,
+fn RelayCore::stop_outgoing_publish(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {
@@ -311,8 +311,8 @@ fn RelayServer::stop_outgoing_publish(
 }
 
 ///|
-fn RelayServer::push_matching_tracks_to_registration(
-  self : RelayServer,
+fn RelayCore::push_matching_tracks_to_registration(
+  self : RelayCore,
   conn : RelayConnection,
   registration : SubscribeTracksRegistration,
 ) -> Unit {
@@ -321,7 +321,7 @@ fn RelayServer::push_matching_tracks_to_registration(
     keys.push(key)
   }
   for key in keys {
-    if conn.closing || conn.driver.failed() {
+    if conn.closing || conn.failed() {
       break
     }
     guard self.tracks.get(key) is Some(hub) else { continue }
@@ -332,8 +332,8 @@ fn RelayServer::push_matching_tracks_to_registration(
 }
 
 ///|
-fn RelayServer::push_track_to_subscribe_tracks_registration(
-  self : RelayServer,
+fn RelayCore::push_track_to_subscribe_tracks_registration(
+  self : RelayCore,
   conn : RelayConnection,
   registration : SubscribeTracksRegistration,
   key : String,
@@ -375,8 +375,8 @@ fn RelayServer::push_track_to_subscribe_tracks_registration(
 }
 
 ///|
-fn RelayServer::send_publish_skipped(
-  self : RelayServer,
+fn RelayCore::send_publish_skipped(
+  self : RelayCore,
   conn : RelayConnection,
   registration : SubscribeTracksRegistration,
   key : String,
@@ -393,8 +393,8 @@ fn RelayServer::send_publish_skipped(
 }
 
 ///|
-fn RelayServer::start_outgoing_publish(
-  self : RelayServer,
+fn RelayCore::start_outgoing_publish(
+  self : RelayCore,
   conn : RelayConnection,
   registration : SubscribeTracksRegistration,
   key : String,
@@ -435,8 +435,8 @@ fn RelayServer::start_outgoing_publish(
 }
 
 ///|
-fn RelayServer::publish_track_to_subscribe_tracks(
-  self : RelayServer,
+fn RelayCore::publish_track_to_subscribe_tracks(
+  self : RelayCore,
   key : String,
 ) -> Unit {
   let hub = match self.tracks.get(key) {
@@ -448,7 +448,7 @@ fn RelayServer::publish_track_to_subscribe_tracks(
   }
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.closing || conn.driver.failed() {
+    if conn.closing || conn.failed() {
       continue
     }
     let registrations : Array[SubscribeTracksRegistration] = []
@@ -456,7 +456,7 @@ fn RelayServer::publish_track_to_subscribe_tracks(
       registrations.push(registration)
     }
     for registration in registrations {
-      if conn.closing || conn.driver.failed() {
+      if conn.closing || conn.failed() {
         break
       }
       self.push_track_to_subscribe_tracks_registration(
@@ -467,8 +467,8 @@ fn RelayServer::publish_track_to_subscribe_tracks(
 }
 
 ///|
-fn RelayServer::handle_outgoing_request_opened(
-  self : RelayServer,
+fn RelayCore::handle_outgoing_request_opened(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
   stream : @session.StreamId,
@@ -483,8 +483,8 @@ fn RelayServer::handle_outgoing_request_opened(
 }
 
 ///|
-fn RelayServer::handle_local_publish_accepted(
-  self : RelayServer,
+fn RelayCore::handle_local_publish_accepted(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
   _track : @protocol.TrackName,
@@ -500,8 +500,8 @@ fn RelayServer::handle_local_publish_accepted(
 }
 
 ///|
-fn RelayServer::finish_unlinked_outgoing_publish(
-  self : RelayServer,
+fn RelayCore::finish_unlinked_outgoing_publish(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
   stream : @session.StreamId,
@@ -510,7 +510,7 @@ fn RelayServer::finish_unlinked_outgoing_publish(
     Some(_) => ()
     None => return
   }
-  if conn.closing || conn.driver.failed() {
+  if conn.closing || conn.failed() {
     return
   }
   match conn.operations.publish_done(stream, 2UL, b"") {
@@ -521,8 +521,8 @@ fn RelayServer::finish_unlinked_outgoing_publish(
 }
 
 ///|
-fn RelayServer::maybe_create_outgoing_publish_link(
-  self : RelayServer,
+fn RelayCore::maybe_create_outgoing_publish_link(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
   state : OutgoingPublish,
@@ -567,8 +567,8 @@ fn RelayServer::maybe_create_outgoing_publish_link(
 }
 
 ///|
-fn RelayServer::handle_local_subscription_ended(
-  self : RelayServer,
+fn RelayCore::handle_local_subscription_ended(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
   stream : @session.StreamId,
