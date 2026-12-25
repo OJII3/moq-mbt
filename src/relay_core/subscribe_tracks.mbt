@@ -314,6 +314,60 @@ fn RelayCore::stop_outgoing_publish(
 }
 
 ///|
+/// Expire outgoing PUBLISH requests that have not created their link within
+/// `max_request_wait_ms`, including accepted-but-unlinked cases. When a link
+/// exists for the request, clear its deadline and let `stop_outgoing_publish`
+/// stop it so the link drains consistently. Otherwise drop the wait state and
+/// cancel the local request unless it was already linked.
+fn RelayCore::expire_outgoing_publishes(self : RelayCore) -> Unit {
+  let now = self.now_ms
+  for id in self.connection_ids() {
+    guard self.connections.get(id) is Some(conn) else { continue }
+    if conn.closing || conn.failed() {
+      continue
+    }
+    let expired : Array[@session.RequestId] = []
+    for request_id in sorted_request_id_keys(conn.outgoing_publishes) {
+      guard conn.outgoing_publishes.get(request_id) is Some(state) else {
+        continue
+      }
+      match state.deadline_ms {
+        Some(deadline) => if deadline <= now { expired.push(request_id) }
+        None => ()
+      }
+    }
+    for request_id in expired {
+      if conn.closing || conn.failed() {
+        break
+      }
+      guard conn.outgoing_publishes.get(request_id) is Some(state) else {
+        continue
+      }
+      let has_link = match state.link_id {
+        Some(link_id) => conn.links_by_id.get(link_id) is Some(_)
+        None => false
+      }
+      if has_link {
+        state.deadline_ms = None
+        self.stop_outgoing_publish(conn, request_id)
+      } else {
+        // No link is available to drain; drop the wait state so it cannot
+        // expire again. A stale accepted+linked state has no local request
+        // left to cancel.
+        conn.outgoing_publishes.remove(request_id)
+        if !(state.accepted && state.link_created) {
+          match conn.operations.cancel_request(request_id) {
+            Ok(_) => ()
+            Err(Driver(_)) => self.queue_cleanup(conn.id)
+            Err(Session(_)) => ()
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
 fn RelayCore::push_matching_tracks_to_registration(
   self : RelayCore,
   conn : RelayConnection,
@@ -430,6 +484,7 @@ fn RelayCore::start_outgoing_publish(
     accepted: false,
     link_created: false,
     link_id: None,
+    deadline_ms: self.request_wait_deadline(),
   }
 }
 
@@ -541,6 +596,7 @@ fn RelayCore::maybe_create_outgoing_publish_link(
     return
   }
   state.link_created = true
+  state.deadline_ms = None
   let link_id = self.next_link_id
   self.next_link_id = link_id + 1L
   state.link_id = Some(link_id)

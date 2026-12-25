@@ -358,6 +358,11 @@ fn RelayCore::handle_peer_fetch(
   let healthy_publisher = self.healthy_publisher_for_track(hub, key)
   if healthy_publisher is Some(_) &&
     fetch_request_needs_upstream(hub, start, end, true) {
+    if self.upstream_fetches.length().to_uint64() >=
+      self.config.max_upstream_fetch_jobs {
+      self.reject_fetch(conn, token, 0x9UL)
+      return
+    }
     if self.start_upstream_fetch(conn, token, hub, key, start, end, parameters) {
       return
     }
@@ -462,12 +467,16 @@ fn RelayCore::handle_fetch_update(
 ) -> Unit {
   if !fetch_update_parameters_supported(parameters) {
     self.reject_fetch_update_request(conn, update, 0x3UL)
+    self.handle_downstream_fetch_cancelled(conn, update.request_id())
     return
   }
   match conn.operations.accept_fetch_update(update) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => self.reject_fetch_update_request(conn, update, 0x0UL)
+    Err(Session(_)) => {
+      self.reject_fetch_update_request(conn, update, 0x0UL)
+      self.handle_downstream_fetch_cancelled(conn, update.request_id())
+    }
   }
 }
 

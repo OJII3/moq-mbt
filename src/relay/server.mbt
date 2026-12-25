@@ -90,7 +90,8 @@ pub fn RelayServer::poll(
 
 ///|
 /// Block until `close` is called while driving acceptance, timers, and IO;
-/// transport failures are raised.
+/// listener failures are raised. Per-connection transport failures are
+/// converted to `transport_closed`/cleanup by the cycle instead of escaping.
 pub fn RelayServer::run(
   self : RelayServer,
 ) -> Unit raise @transport.TransportError {
@@ -114,8 +115,10 @@ pub fn RelayServer::close(self : RelayServer) -> Unit {
 fn RelayServer::cycle(
   self : RelayServer,
 ) -> Unit raise @transport.TransportError {
-  // The core owns the single monotonic clock. Sample once, then use the
-  // clamped effective time for every boundary in this cycle.
+  // The core owns the single monotonic clock and calls each port's set_time
+  // before callbacks that observe time. Sample once, apply the clamped
+  // effective time to the transport event path as well, then let the core
+  // drive its connections with the same time.
   let now = self.core.advance_time((self.clock)())
   self.accept_pending(now)
   self.set_connection_times(now)
@@ -193,10 +196,8 @@ fn RelayServer::add_connection(
     operations~,
     failed=fn() { driver.failed() },
     receive=fn(event) { driver.receive(event) },
-    tick=fn(now_ms) {
-      driver.set_now_ms(now_ms)
-      driver.tick()
-    },
+    set_time=fn(now_ms) { driver.set_now_ms(now_ms) },
+    tick=fn() { driver.tick() },
     next_deadline_ms=fn() { driver.next_deadline_ms() },
     take_notices=fn() { driver.take_notices() },
     take_opened_streams=fn() { driver.take_opened_streams() },

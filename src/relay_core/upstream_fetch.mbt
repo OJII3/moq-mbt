@@ -165,6 +165,10 @@ fn RelayCore::start_upstream_fetch(
   end : @protocol.FetchLocation,
   parameters : Array[@protocol.MessageParameter],
 ) -> Bool {
+  if self.upstream_fetches.length().to_uint64() >=
+    self.config.max_upstream_fetch_jobs {
+    return false
+  }
   let upstream_parameters = upstream_fetch_parameters(parameters)
   for source in hub.publishers {
     guard self.connections.get(source.connection_id) is Some(publisher) else {
@@ -208,6 +212,7 @@ fn RelayCore::start_upstream_fetch(
           finish_requested: false,
           finished: false,
           closed: false,
+          deadline_ms: self.request_wait_deadline(),
           buffered: [],
           buffered_bytes: 0UL,
         }
@@ -492,6 +497,7 @@ fn RelayCore::handle_upstream_fetch_response(
   if job.closed || job.downstream_accepted {
     return
   }
+  job.deadline_ms = self.request_wait_deadline()
   let downstream = match self.connections.get(job.downstream_connection_id) {
     Some(value) => value
     None => {
@@ -550,6 +556,7 @@ fn RelayCore::handle_upstream_fetch_object(
   if job.closed || job.finished {
     return
   }
+  job.deadline_ms = self.request_wait_deadline()
   let frame = UpstreamFetchObject(object)
   let bytes = upstream_fetch_frame_bytes(frame)
   if upstream_fetch_frame_will_buffer(job) &&
@@ -593,6 +600,7 @@ fn RelayCore::handle_upstream_fetch_range_end(
   if job.closed || job.finished {
     return
   }
+  job.deadline_ms = self.request_wait_deadline()
   let frame = UpstreamFetchRangeEnd(range_end)
   let bytes = upstream_fetch_frame_bytes(frame)
   if upstream_fetch_frame_will_buffer(job) &&
@@ -623,8 +631,42 @@ fn RelayCore::handle_upstream_fetch_finished(
   if job.closed || job.finished {
     return
   }
+  job.deadline_ms = self.request_wait_deadline()
   job.finish_requested = true
   self.flush_upstream_fetch_job(job)
+}
+
+///|
+/// Expire relayed upstream FETCH jobs that have not made progress within
+/// `max_request_wait_ms`. Before downstream acceptance the downstream request
+/// is served from cache or rejected with TIMEOUT; after acceptance it is
+/// cancelled. The upstream request is always cancelled and every mapping and
+/// buffered frame is released.
+fn RelayCore::expire_upstream_fetches(self : RelayCore) -> Unit {
+  if self.upstream_fetches.is_empty() {
+    return
+  }
+  let now = self.now_ms
+  let timeout = @protocol.RequestErrorMessage::{
+    code: 0x02UL,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  for job_id in sorted_int64_keys(self.upstream_fetches) {
+    guard self.upstream_fetches.get(job_id) is Some(job) else { continue }
+    if job.closed {
+      continue
+    }
+    match job.deadline_ms {
+      Some(deadline) =>
+        if deadline <= now {
+          self.cancel_upstream_fetch_request(job)
+          self.fail_upstream_fetch_job(job, timeout)
+        }
+      None => ()
+    }
+  }
 }
 
 ///|

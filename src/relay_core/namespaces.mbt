@@ -141,6 +141,22 @@ fn RelayCore::handle_namespace_publication(
   token : @session.InboundRequest,
   track_namespace : @protocol.TrackNamespace,
 ) -> Unit {
+  let key = namespace_key(track_namespace)
+  if !self.namespaces.contains(key) &&
+    self.namespaces.length().to_uint64() >= self.config.max_namespaces {
+    let error = @protocol.RequestErrorMessage::{
+      code: 0x9UL,
+      retry_interval: 0UL,
+      reason: b"",
+      redirect: b"",
+    }
+    match conn.operations.reject_namespace_publication(token, error) {
+      Ok(_) => ()
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(_)) => ()
+    }
+    return
+  }
   match conn.operations.accept_namespace_publication(token) {
     Ok(_) => ()
     Err(Driver(_)) => {
@@ -149,7 +165,6 @@ fn RelayCore::handle_namespace_publication(
     }
     Err(Session(_)) => return
   }
-  let key = namespace_key(track_namespace)
   let mut created = false
   match self.namespaces.get(key) {
     Some(hub) => hub.add_publisher(conn.id, token.request_id())

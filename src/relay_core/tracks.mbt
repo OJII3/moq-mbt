@@ -78,20 +78,21 @@ fn RelayCore::handle_publication(
       }
       let created = HubTrack::{
         track,
-        creation_seq: self.next_track_seq,
+        creation_seq: 0UL,
         properties,
         parameters,
         publishers: [],
         links: [],
         cache,
       }
-      self.next_track_seq = self.next_track_seq + 1UL
       self.tracks[key] = created
       created
     }
   }
   if hub.publishers.is_empty() {
     hub.set_published_metadata(properties, parameters)
+    hub.creation_seq = self.next_track_seq
+    self.next_track_seq = self.next_track_seq + 1UL
   }
   hub.publishers.push({
     connection_id: conn.id,
@@ -401,6 +402,20 @@ fn RelayCore::handle_subscription_update(
   if !link.active || link.done_sent {
     return
   }
+  if link.stopping {
+    let error = @protocol.RequestErrorMessage::{
+      code: 0x0UL,
+      retry_interval: 0UL,
+      reason: b"",
+      redirect: b"",
+    }
+    match conn.operations.reject_subscription_update(update, error) {
+      Ok(_) => self.retire_subscription_link(conn, link)
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(_)) => self.retire_subscription_link(conn, link)
+    }
+    return
+  }
   let hub = match self.tracks.get(link.track_key) {
     Some(value) => value
     None => return
@@ -496,8 +511,29 @@ fn RelayCore::maybe_remove_empty_track(self : RelayCore, key : String) -> Unit {
     }
   }
   match self.tracks.get(key) {
-    Some(track) => if hub_track_is_removable(track) { self.tracks.remove(key) }
+    Some(track) =>
+      if hub_track_is_removable(track) {
+        self.tracks.remove(key)
+        self.prune_skipped_track(key)
+      }
     None => ()
+  }
+}
+
+///|
+/// Remove `key` from every SUBSCRIBE_TRACKS registration's skipped set after
+/// the track disappears so a later incarnation is not suppressed.
+fn RelayCore::prune_skipped_track(self : RelayCore, key : String) -> Unit {
+  for id in self.connection_ids() {
+    guard self.connections.get(id) is Some(conn) else { continue }
+    for request_id in sorted_request_id_keys(conn.subscribe_tracks) {
+      guard conn.subscribe_tracks.get(request_id) is Some(registration) else {
+        continue
+      }
+      if registration.skipped.contains(key) {
+        registration.skipped.remove(key)
+      }
+    }
   }
 }
 
@@ -516,14 +552,25 @@ fn RelayCore::has_active_upstream_fetch_for_track(
 
 ///|
 /// Find the oldest track that is only retaining cached Objects so a new track
-/// can use its slot. Tracks with publishers, subscriber links, or an active
-/// upstream FETCH job are still in use and are skipped. The caller removes the
-/// returned track only after the replacement publication is accepted.
+/// can use its slot. Tracks with publishers, subscriber links, pending
+/// rendezvous subscriptions, or an active upstream FETCH job are still in use
+/// and are skipped. The caller removes the returned track only after the
+/// replacement publication is accepted.
 fn RelayCore::find_reclaimable_retained_track(self : RelayCore) -> String? {
   let mut oldest_key : String? = None
   let mut oldest_seq = 0UL
   for (key, track) in self.tracks {
     if !track.publishers.is_empty() || !track.links.is_empty() {
+      continue
+    }
+    let mut pending = false
+    for entry in self.pending_subscriptions {
+      if entry.track_key == key {
+        pending = true
+        break
+      }
+    }
+    if pending {
       continue
     }
     if self.has_active_upstream_fetch_for_track(key) {
@@ -551,6 +598,7 @@ fn RelayCore::remove_retained_track(self : RelayCore, key : String) -> Unit {
     None => ()
   }
   self.tracks.remove(key)
+  self.prune_skipped_track(key)
 }
 
 ///|
@@ -847,7 +895,9 @@ fn RelayCore::end_track_links(
     if !link.active || link.done_sent {
       continue
     }
-    link.pending_done = Some({ code, reason, })
+    if link.pending_done is None {
+      link.pending_done = Some({ code, reason, })
+    }
     self.try_complete_link(link)
   }
 }
@@ -881,19 +931,36 @@ fn RelayCore::try_complete_link(
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) =>
       match error {
-        Track(ObjectStreamsStillOpen) => link.retry_on_timer = true
+        Track(ObjectStreamsStillOpen) => {
+          link.retry_on_timer = true
+          self.retry_deadline_ms = min_deadline(
+            self.retry_deadline_ms,
+            Some(@moq_core.deadline_after(self.now_ms, 10UL)),
+          )
+        }
         RequestUpdatePending => link.retry_on_timer = false
+        Encoding(_) =>
+          if !done.reason.is_empty() {
+            link.pending_done = Some({ code: done.code, reason: b"", })
+            self.try_complete_link(link)
+          } else {
+            self.retire_subscription_link(conn, link)
+          }
         SubscriptionNotAccepted
         | UnknownStream
         | UnknownRequest
         | UnexpectedMessage => self.retire_subscription_link(conn, link)
-        _ => link.retry_on_timer = false
+        _ => self.retire_subscription_link(conn, link)
       }
   }
 }
 
 ///|
 fn RelayCore::retry_pending_done(self : RelayCore) -> Unit {
+  match self.retry_deadline_ms {
+    Some(deadline) => if deadline > self.now_ms { return }
+    None => ()
+  }
   let mut retry_needed = false
   for key in sorted_string_keys(self.tracks) {
     guard self.tracks.get(key) is Some(track) else { continue }
@@ -1317,6 +1384,8 @@ fn RelayCore::handle_fetch_notice(
     }
     PeerFetchUpdateRequestedNotice(update, parameters) =>
       self.handle_fetch_update(conn, update, parameters)
+    PeerFetchUpdateRejectedNotice(update, _error) =>
+      self.handle_downstream_fetch_cancelled(conn, update.request_id())
     PeerFetchCancelledNotice(token, _code) => {
       self.finish_fill_for_request(conn, token.request_id())
       self.handle_downstream_fetch_cancelled(conn, token.request_id())

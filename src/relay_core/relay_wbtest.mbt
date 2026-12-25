@@ -211,6 +211,7 @@ test "outgoing publish tracking deduplicates active publishes per track" {
     accepted: false,
     link_created: false,
     link_id: None,
+    deadline_ms: None,
   }
   publishes[RequestId(1UL)] = state
   assert_true(outgoing_publish_map_has_track(publishes, "track-a"))
@@ -307,6 +308,10 @@ test "relay config defaults and bounded cache limits" {
   assert_eq(config.max_pending_subscriptions, 256UL)
   assert_eq(config.max_rendezvous_timeout_ms, 60000UL)
   assert_eq(config.max_buffered_bytes_per_destination, 16777216UL)
+  assert_eq(config.max_connections, 1024UL)
+  assert_eq(config.max_namespaces, 1024UL)
+  assert_eq(config.max_upstream_fetch_jobs, 256UL)
+  assert_eq(config.max_request_wait_ms, 60000UL)
 
   let count_bounded = TrackCache::with_limits(1024UL, 2UL)
   count_bounded.put(cached_test_object(0UL, 0UL, b"a"))

@@ -22,10 +22,8 @@ fn RelayPeer::new(core : RelayCore) -> RelayPeer {
     operations~,
     failed=fn() { driver.failed() },
     receive=fn(event) { driver.receive(event) },
-    tick=fn(now_ms) {
-      driver.set_now_ms(now_ms)
-      driver.tick()
-    },
+    set_time=fn(now_ms) { driver.set_now_ms(now_ms) },
+    tick=fn() { driver.tick() },
     next_deadline_ms=fn() { driver.next_deadline_ms() },
     take_notices=fn() { driver.take_notices() },
     take_opened_streams=fn() { driver.take_opened_streams() },
@@ -119,6 +117,33 @@ fn RelayPeer::subscribe_tracks_update(
       @protocol.encode_request_update({
         request_id: update_id,
         parameters: [{ kind: 0x34UL, value: NamespacePrefix(prefix), }],
+      }).unwrap(),
+    ),
+  )
+}
+
+///|
+fn RelayPeer::fetch(
+  self : RelayPeer,
+  stream : Int64,
+  request_id : UInt64,
+  track : @protocol.TrackName,
+  start : @protocol.FetchLocation,
+  end : @protocol.FetchLocation,
+) -> Unit {
+  let filter = if end.object == 0UL {
+    @protocol.AbsoluteGroupRange(start.group, start.object, end.group)
+  } else {
+    AbsoluteRange(start.group, start.object, end.group, end.object - 1UL)
+  }
+  self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional))
+  self.driver.receive(
+    StreamData(
+      StreamId(stream),
+      @protocol.encode_fetch({
+        request_id,
+        track,
+        parameters: [{ kind: 0x21UL, value: LocationFilter(filter), }],
       }).unwrap(),
     ),
   )
@@ -647,4 +672,337 @@ test "SUBSCRIBE_TRACKS push is suppressed by an active direct subscription" {
   ).unwrap()
   let delivered = sub.transport.take_calls()
   assert_eq(transport_bytes_send_count(delivered, 30, expected), 1)
+}
+
+///|
+test "relayed upstream FETCH times out and rejects the downstream request" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  ignore(publisher.transport.take_calls())
+  ignore(sub.transport.take_calls())
+  sub.fetch(50, 2UL, track, { group: 0UL, object: 0UL, }, {
+    group: 0UL,
+    object: 5UL,
+  })
+  core.cycle(0UL)
+  assert_true(transport_open_count(publisher.transport.take_calls()) >= 1)
+  assert_true(publisher.transport.complete_open(Opened(StreamId(60))))
+  core.cycle(0UL)
+  assert_eq(core.upstream_fetches.length(), 1)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  let publisher_conn = core.connections.get(publisher.id).unwrap()
+  let job_id = sub_conn.downstream_fetch_jobs.get(RequestId(2UL)).unwrap()
+  let job = core.upstream_fetches.get(job_id).unwrap()
+  assert_eq(job.deadline_ms, Some(60000UL))
+  assert_eq(core.next_deadline_ms(), Some(60000UL))
+  ignore(publisher.transport.take_calls())
+  ignore(sub.transport.take_calls())
+  core.cycle(60000UL)
+  assert_eq(core.upstream_fetches.length(), 0)
+  assert_true(job.closed)
+  assert_true(publisher_conn.upstream_fetch_jobs.is_empty())
+  assert_true(sub_conn.downstream_fetch_jobs.is_empty())
+  let publisher_calls = publisher.transport.take_calls()
+  assert_true(transport_has_abort_on(publisher_calls, 60))
+  let sub_calls = sub.transport.take_calls()
+  assert_true(transport_has_request_error(sub_calls, 50, 0x02UL))
+  assert_true(core.next_deadline_ms() != Some(60000UL))
+}
+
+///|
+test "upstream object refreshes relayed FETCH deadline and timeout serves cache" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  ignore(publisher.transport.take_calls())
+  ignore(sub.transport.take_calls())
+  sub.fetch(50, 2UL, track, { group: 0UL, object: 0UL, }, {
+    group: 0UL,
+    object: 5UL,
+  })
+  core.cycle(0UL)
+  assert_true(publisher.transport.complete_open(Opened(StreamId(60))))
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  let publisher_conn = core.connections.get(publisher.id).unwrap()
+  let job_id = sub_conn.downstream_fetch_jobs.get(RequestId(2UL)).unwrap()
+  let job = core.upstream_fetches.get(job_id).unwrap()
+  assert_eq(job.deadline_ms, Some(60000UL))
+  ignore(core.advance_time(30000UL))
+  core.handle_upstream_fetch_object(publisher_conn, job.upstream_request_id, {
+    group_id: 0UL,
+    subgroup_id: Some(0UL),
+    object_id: 0UL,
+    publisher_priority: 0,
+    datagram_forwarding: false,
+    properties: b"",
+    payload: b"cached",
+  })
+  assert_eq(job.deadline_ms, Some(90000UL))
+  assert_eq(core.next_deadline_ms(), Some(90000UL))
+  // Past the original deadline but before the refreshed one, the job lives.
+  core.cycle(70000UL)
+  assert_eq(core.upstream_fetches.length(), 1)
+  assert_false(job.closed)
+  assert_eq(core.next_deadline_ms(), Some(90000UL))
+  ignore(publisher.transport.take_calls())
+  ignore(sub.transport.take_calls())
+  core.cycle(90000UL)
+  assert_eq(core.upstream_fetches.length(), 0)
+  assert_true(job.closed)
+  assert_true(publisher_conn.upstream_fetch_jobs.is_empty())
+  assert_true(sub_conn.downstream_fetch_jobs.is_empty())
+  let publisher_calls = publisher.transport.take_calls()
+  assert_true(transport_has_abort_on(publisher_calls, 60))
+  let sub_calls = sub.transport.take_calls()
+  assert_false(transport_has_request_error(sub_calls, 50, 0x02UL))
+  assert_true(transport_open_count(sub_calls) >= 1)
+}
+
+///|
+test "relayed upstream FETCH timeout after downstream acceptance cancels both sides" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  ignore(publisher.transport.take_calls())
+  ignore(sub.transport.take_calls())
+  sub.fetch(50, 2UL, track, { group: 0UL, object: 0UL, }, {
+    group: 0UL,
+    object: 5UL,
+  })
+  core.cycle(0UL)
+  assert_true(publisher.transport.complete_open(Opened(StreamId(60))))
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  let publisher_conn = core.connections.get(publisher.id).unwrap()
+  let job_id = sub_conn.downstream_fetch_jobs.get(RequestId(2UL)).unwrap()
+  let job = core.upstream_fetches.get(job_id).unwrap()
+  assert_eq(job.deadline_ms, Some(60000UL))
+  publisher.driver.receive(
+    StreamData(
+      StreamId(60),
+      @protocol.encode_fetch_ok({
+        end_of_track: 0,
+        end_location: { group: 0UL, object: 4UL, },
+        parameters: [],
+        track_properties: b"",
+      }).unwrap(),
+    ),
+  )
+  core.cycle(0UL)
+  assert_true(job.downstream_accepted)
+  assert_false(job.downstream_stream_open)
+  assert_true(sub.transport.complete_open(Opened(StreamId(70))))
+  core.cycle(0UL)
+  assert_true(job.downstream_stream_open)
+  ignore(publisher.transport.take_calls())
+  ignore(sub.transport.take_calls())
+  core.cycle(60000UL)
+  assert_eq(core.upstream_fetches.length(), 0)
+  assert_true(job.closed)
+  assert_true(publisher_conn.upstream_fetch_jobs.is_empty())
+  assert_true(sub_conn.downstream_fetch_jobs.is_empty())
+  let publisher_calls = publisher.transport.take_calls()
+  assert_true(transport_has_abort_on(publisher_calls, 60))
+  let sub_calls = sub.transport.take_calls()
+  assert_true(transport_has_abort_on(sub_calls, 50))
+  assert_true(transport_has_abort_on(sub_calls, 70))
+}
+
+///|
+test "relayed FETCH is rejected with EXCESSIVE_LOAD when upstream job limit is reached" {
+  let config = { ..RelayConfig::default(), max_upstream_fetch_jobs: 0UL, }
+  let core = RelayCore::new(config)
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  ignore(sub.transport.take_calls())
+  sub.fetch(50, 2UL, track, { group: 0UL, object: 0UL, }, {
+    group: 0UL,
+    object: 5UL,
+  })
+  core.cycle(0UL)
+  assert_eq(core.upstream_fetches.length(), 0)
+  let sub_calls = sub.transport.take_calls()
+  assert_true(transport_has_request_error(sub_calls, 50, 0x9UL))
+}
+
+///|
+test "outgoing PUBLISH wait timeout cancels the local request and removes its state" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  sub.subscribe_tracks(40, 0UL, prefix)
+  core.cycle(0UL)
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  assert_true(transport_open_count(sub.transport.take_calls()) >= 1)
+  assert_true(sub.transport.complete_open(Opened(StreamId(20))))
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  assert_eq(sub_conn.outgoing_publishes.length(), 1)
+  let request_id = sorted_request_id_keys(sub_conn.outgoing_publishes)[0]
+  let state = sub_conn.outgoing_publishes.get(request_id).unwrap()
+  assert_eq(state.deadline_ms, Some(60000UL))
+  assert_eq(core.next_deadline_ms(), Some(60000UL))
+  ignore(sub.transport.take_calls())
+  core.cycle(60000UL)
+  assert_true(sub_conn.outgoing_publishes.is_empty())
+  let sub_calls = sub.transport.take_calls()
+  assert_true(transport_has_abort_on(sub_calls, 20))
+  assert_true(core.next_deadline_ms() != Some(60000UL))
+}
+
+///|
+test "outgoing PUBLISH link creation clears its wait deadline" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  sub.subscribe_tracks(40, 0UL, prefix)
+  core.cycle(0UL)
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  assert_true(transport_open_count(sub.transport.take_calls()) >= 1)
+  assert_true(sub.transport.complete_open(Opened(StreamId(20))))
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  let request_id = sorted_request_id_keys(sub_conn.outgoing_publishes)[0]
+  let state = sub_conn.outgoing_publishes.get(request_id).unwrap()
+  assert_eq(state.deadline_ms, Some(60000UL))
+  peer_accept_local_publish(sub, 20)
+  core.cycle(0UL)
+  let linked = sub_conn.outgoing_publishes.get(request_id).unwrap()
+  assert_true(linked.link_created)
+  assert_eq(linked.deadline_ms, None)
+  assert_true(core.next_deadline_ms() != Some(60000UL))
+}
+
+///|
+test "outgoing PUBLISH has no wait deadline when max_request_wait_ms is zero" {
+  let config = { ..RelayConfig::default(), max_request_wait_ms: 0UL, }
+  let core = RelayCore::new(config)
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  sub.subscribe_tracks(40, 0UL, prefix)
+  core.cycle(0UL)
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  assert_true(transport_open_count(sub.transport.take_calls()) >= 1)
+  assert_true(sub.transport.complete_open(Opened(StreamId(20))))
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  let request_id = sorted_request_id_keys(sub_conn.outgoing_publishes)[0]
+  let state = sub_conn.outgoing_publishes.get(request_id).unwrap()
+  assert_eq(state.deadline_ms, None)
+  assert_true(core.next_deadline_ms() is None)
+  core.cycle(1000000UL)
+  assert_eq(sub_conn.outgoing_publishes.length(), 1)
+  assert_true(sub_conn.outgoing_publishes.contains(request_id))
+}
+
+///|
+test "stopping link rejects REQUEST_UPDATE and retires" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  let (sub_conn, key) = setup_restarted_subscribe_tracks(
+    core, sub, publisher, track,
+  )
+  ignore(sub.transport.take_calls())
+  let old_request_id = sorted_request_id_keys(sub_conn.outgoing_publishes)[0]
+  let old_link = core.tracks[key].links[0]
+  sub.driver.receive(
+    StreamData(
+      StreamId(20),
+      @protocol.encode_request_update({ request_id: 6UL, parameters: [], }).unwrap(),
+    ),
+  )
+  core.cycle(0UL)
+  let calls = sub.transport.take_calls()
+  assert_true(transport_has_request_error(calls, 20, 0x0UL))
+  assert_eq(core.tracks[key].links.length(), 0)
+  assert_false(sub_conn.outgoing_publishes.contains(old_request_id))
+  assert_false(old_link.active)
+  assert_true(old_link.done_sent)
+  assert_true(old_link.pending_done is None)
+  assert_false(old_link.retry_on_timer)
+  assert_true(old_link.active_targets.is_empty())
+  assert_true(sub_conn.links_by_id.is_empty())
+  assert_true(sub_conn.links_by_stream.is_empty())
+  assert_true(sub_conn.subscribe_tracks.contains(RequestId(0UL)))
+  let new_ids = sorted_request_id_keys(sub_conn.outgoing_publishes)
+  assert_eq(new_ids.length(), 1)
+  assert_true(new_ids[0] != old_request_id)
+  let new_state = sub_conn.outgoing_publishes.get(new_ids[0]).unwrap()
+  assert_eq(new_state.track_key, key)
+  assert_eq(new_state.subscribe_tracks_request_id, RequestId(0UL))
+  assert_true(transport_open_count(calls) >= 1)
+}
+
+///|
+test "stopping link preserves its stop PUBLISH_DONE code when the publisher ends" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  let (_sub_conn, key) = setup_restarted_subscribe_tracks(
+    core, sub, publisher, track,
+  )
+  ignore(sub.transport.take_calls())
+  publisher.driver.receive(InboundStreamFinished(StreamId(50)))
+  core.cycle(0UL)
+  publisher.driver.receive(
+    StreamData(
+      StreamId(41),
+      @protocol.encode_publish_done({
+        code: 0UL,
+        stream_count: 1UL,
+        reason: b"",
+      }).unwrap(),
+    ),
+  )
+  core.cycle(0UL)
+  assert_eq(core.tracks[key].links.length(), 1)
+  sub.driver.receive(StreamDataCommitted(StreamId(30)))
+  core.cycle(0UL)
+  let calls = sub.transport.take_calls()
+  assert_eq(transport_publish_done_code(calls, 20), Some(2UL))
+  assert_eq(core.tracks[key].links.length(), 0)
 }
