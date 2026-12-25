@@ -62,15 +62,19 @@ pub fn RelayCore::current_time_ms(self : RelayCore) -> UInt64 {
 
 ///|
 /// Register a connection port and return the relay-assigned connection ID.
-/// If the core is already closed, the port is closed and `None` is returned.
+/// If the core is already closed or the connection limit is reached, the port
+/// is closed and `None` is returned. The core delivers its current time to the
+/// port before storing it.
 pub fn RelayCore::add_connection(
   self : RelayCore,
   port : RelayConnectionPort,
 ) -> Int64? {
-  if self.closed {
+  if self.closed ||
+    self.connections.length().to_uint64() >= self.config.max_connections {
     (port.close)()
     return None
   }
+  (port.set_time)(self.now_ms)
   let id = self.next_connection_id
   self.next_connection_id = id + 1L
   let operations = port.operations
@@ -137,6 +141,7 @@ pub fn RelayCore::connected(
         return
       }
       conn.started = true
+      (conn.port.set_time)(self.now_ms)
       match capability {
         None => {
           self.queue_cleanup(id)
@@ -171,7 +176,12 @@ pub fn RelayCore::cycle(self : RelayCore, now_ms : UInt64) -> Unit {
   self.drain_driver_outputs()
   self.expire_pending_subscriptions()
   self.drain_driver_outputs()
+  self.expire_upstream_fetches()
+  self.drain_driver_outputs()
+  self.expire_outgoing_publishes()
+  self.drain_driver_outputs()
   self.retry_pending_done()
+  self.drain_driver_outputs()
   self.try_release_registrations()
   self.drain_driver_outputs()
 }
@@ -229,7 +239,8 @@ fn RelayCore::tick_drivers(self : RelayCore) -> Unit {
     if conn.failed() {
       continue
     }
-    (conn.port.tick)(self.now_ms)
+    (conn.port.set_time)(self.now_ms)
+    (conn.port.tick)()
     if conn.failed() {
       self.queue_cleanup(id)
     }
@@ -356,11 +367,14 @@ fn RelayCore::handle_opened_stream(
 ///|
 fn RelayCore::process_cleanup_queue(self : RelayCore) -> Unit {
   while !self.cleanup_queue.is_empty() {
-    let queued = self.cleanup_queue.copy()
-    self.cleanup_queue.clear()
-    for id in sorted_int64s(queued) {
-      self.cleanup_connection(id)
+    let mut smallest = 0
+    for index = 1; index < self.cleanup_queue.length(); index = index + 1 {
+      if self.cleanup_queue[index] < self.cleanup_queue[smallest] {
+        smallest = index
+      }
     }
+    let id = self.cleanup_queue.remove(smallest)
+    self.cleanup_connection(id)
   }
 }
 
@@ -546,11 +560,43 @@ fn min_deadline(current : UInt64?, candidate : UInt64?) -> UInt64? {
 }
 
 ///|
-/// Earliest absolute deadline across pending subscriptions, retry work, and drivers.
+/// Wait deadline for a relayed upstream FETCH job or an outgoing PUBLISH.
+/// `max_request_wait_ms = 0` disables the deadline.
+fn RelayCore::request_wait_deadline(self : RelayCore) -> UInt64? {
+  if self.config.max_request_wait_ms == 0UL {
+    None
+  } else {
+    Some(@moq_core.deadline_after(self.now_ms, self.config.max_request_wait_ms))
+  }
+}
+
+///|
+/// Earliest absolute deadline across pending subscriptions, relayed upstream
+/// FETCH jobs, outgoing publishes, retry work, and drivers. When cleanup is
+/// queued or any connection is closing, the core asks to run again immediately
+/// at the current time so cleanup and final driver drains are not delayed.
 pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
+  if !self.cleanup_queue.is_empty() {
+    return Some(self.now_ms)
+  }
+  for (_, conn) in self.connections {
+    if conn.closing {
+      return Some(self.now_ms)
+    }
+  }
   let mut result = self.retry_deadline_ms
   for pending in self.pending_subscriptions {
     result = min_deadline(result, Some(pending.deadline_ms))
+  }
+  for (_, job) in self.upstream_fetches {
+    if !job.closed {
+      result = min_deadline(result, job.deadline_ms)
+    }
+  }
+  for (_, conn) in self.connections {
+    for (_, state) in conn.outgoing_publishes {
+      result = min_deadline(result, state.deadline_ms)
+    }
   }
   for (_, conn) in self.connections {
     if !conn.closing {

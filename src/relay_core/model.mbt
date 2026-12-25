@@ -1,8 +1,11 @@
 ///|
 /// Limits enforced by one relay server. Cache byte/object limits apply per
 /// track; `max_buffered_bytes_per_destination` caps frames buffered in the
-/// relay core for one outgoing target or relayed upstream FETCH job; timeouts
-/// are in milliseconds.
+/// relay core for one outgoing target or relayed upstream FETCH job.
+/// `max_connections`, `max_namespaces`, and `max_upstream_fetch_jobs` bound
+/// aggregate relay state; `max_request_wait_ms` caps how long a relayed
+/// upstream FETCH job or an outgoing PUBLISH waits for progress before timing
+/// out (0 disables the wait deadline). Timeouts are in milliseconds.
 #derive(Debug, Eq)
 pub(all) struct RelayConfig {
   max_cache_bytes_per_track : UInt64
@@ -11,12 +14,18 @@ pub(all) struct RelayConfig {
   max_pending_subscriptions : UInt64
   max_rendezvous_timeout_ms : UInt64
   max_buffered_bytes_per_destination : UInt64
+  max_connections : UInt64
+  max_namespaces : UInt64
+  max_upstream_fetch_jobs : UInt64
+  max_request_wait_ms : UInt64
 }
 
 ///|
 /// Default relay limits: 64 MiB / 65536 Objects per track cache, 1024 tracks,
 /// 256 pending rendezvous subscriptions, a 60 second rendezvous cap, and
-/// 16 MiB buffered per outgoing target or relayed upstream FETCH job.
+/// 16 MiB buffered per outgoing target or relayed upstream FETCH job, with up
+/// to 1024 connections, 1024 namespaces, 256 active relayed upstream FETCH
+/// jobs, and a 60 second wait deadline for relayed requests.
 pub fn RelayConfig::default() -> RelayConfig {
   {
     max_cache_bytes_per_track: 64UL * 1024UL * 1024UL,
@@ -25,6 +34,10 @@ pub fn RelayConfig::default() -> RelayConfig {
     max_pending_subscriptions: 256UL,
     max_rendezvous_timeout_ms: 60000UL,
     max_buffered_bytes_per_destination: 16UL * 1024UL * 1024UL,
+    max_connections: 1024UL,
+    max_namespaces: 1024UL,
+    max_upstream_fetch_jobs: 256UL,
+    max_request_wait_ms: 60000UL,
   }
 }
 
@@ -48,13 +61,16 @@ struct RelayCore {
 }
 
 ///|
-/// Transport-facing callbacks for one relay connection. The relay core only
-/// invokes these operations; it does not own a transport, a driver, or a clock.
+/// Transport-facing callbacks for one relay connection. The relay core owns
+/// the clock and calls `set_time` before invoking any callback that may observe
+/// time (`receive`, `tick`, and connection operations), so the adapter must
+/// apply the delivered time to its driver before that callback runs.
 struct RelayConnectionPort {
   operations : @driver.SessionOperations
   failed : () -> Bool
   receive : (@session.SessionEvent) -> Unit
-  tick : (UInt64) -> Unit
+  set_time : (UInt64) -> Unit
+  tick : () -> Unit
   next_deadline_ms : () -> UInt64?
   take_notices : () -> Array[@session.SessionNotice]
   take_opened_streams : () -> Array[(@session.StreamPurpose, @session.StreamId)]
@@ -67,7 +83,8 @@ pub fn RelayConnectionPort::new(
   operations~ : @driver.SessionOperations,
   failed~ : () -> Bool,
   receive~ : (@session.SessionEvent) -> Unit,
-  tick~ : (UInt64) -> Unit,
+  set_time~ : (UInt64) -> Unit,
+  tick~ : () -> Unit,
   next_deadline_ms~ : () -> UInt64?,
   take_notices~ : () -> Array[@session.SessionNotice],
   take_opened_streams~ : () -> Array[
@@ -79,6 +96,7 @@ pub fn RelayConnectionPort::new(
     operations,
     failed,
     receive,
+    set_time,
     tick,
     next_deadline_ms,
     take_notices,
@@ -119,7 +137,7 @@ fn RelayConnection::failed(self : RelayConnection) -> Bool {
 ///|
 priv struct HubTrack {
   track : @protocol.TrackName
-  creation_seq : UInt64
+  mut creation_seq : UInt64
   mut properties : Bytes
   mut parameters : Array[@protocol.MessageParameter]
   mut publishers : Array[PublisherSource]
@@ -245,6 +263,7 @@ priv struct OutgoingPublish {
   mut accepted : Bool
   mut link_created : Bool
   mut link_id : Int64?
+  mut deadline_ms : UInt64?
 }
 
 ///|
@@ -364,6 +383,7 @@ priv struct UpstreamFetchJob {
   mut finish_requested : Bool
   mut finished : Bool
   mut closed : Bool
+  mut deadline_ms : UInt64?
   buffered : Array[UpstreamFetchFrame]
   mut buffered_bytes : UInt64
 }
