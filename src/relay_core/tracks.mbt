@@ -1,6 +1,6 @@
 ///|
-fn RelayServer::handle_publish_notice(
-  self : RelayServer,
+fn RelayCore::handle_publish_notice(
+  self : RelayCore,
   conn : RelayConnection,
   notice : @session.PublishNotice,
 ) -> Unit {
@@ -20,8 +20,8 @@ fn RelayServer::handle_publish_notice(
 }
 
 ///|
-fn RelayServer::handle_publication(
-  self : RelayServer,
+fn RelayCore::handle_publication(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   track : @protocol.TrackName,
@@ -97,10 +97,7 @@ fn RelayServer::handle_publication(
 }
 
 ///|
-fn RelayServer::fulfill_pending_for_track(
-  self : RelayServer,
-  key : String,
-) -> Unit {
+fn RelayCore::fulfill_pending_for_track(self : RelayCore, key : String) -> Unit {
   if self.pending_subscriptions.is_empty() {
     return
   }
@@ -120,7 +117,7 @@ fn RelayServer::fulfill_pending_for_track(
   for pending in fulfilled {
     match self.connections.get(pending.connection_id) {
       Some(conn) =>
-        if !conn.closing && !conn.driver.failed() {
+        if !conn.closing && !conn.failed() {
           self.accept_subscription_for(
             conn,
             pending.token,
@@ -135,8 +132,8 @@ fn RelayServer::fulfill_pending_for_track(
 }
 
 ///|
-fn RelayServer::handle_subscribe_notice(
-  self : RelayServer,
+fn RelayCore::handle_subscribe_notice(
+  self : RelayCore,
   conn : RelayConnection,
   notice : @session.SubscribeNotice,
 ) -> Unit {
@@ -157,8 +154,8 @@ fn RelayServer::handle_subscribe_notice(
 }
 
 ///|
-fn RelayServer::handle_subscription(
-  self : RelayServer,
+fn RelayCore::handle_subscription(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   track : @protocol.TrackName,
@@ -186,7 +183,7 @@ fn RelayServer::handle_subscription(
       } else {
         milliseconds
       }
-      let now = now_ms()
+      let now = self.now_ms
       let deadline = if capped > 0xffffffffffffffffUL - now {
         0xffffffffffffffffUL
       } else {
@@ -206,8 +203,8 @@ fn RelayServer::handle_subscription(
 }
 
 ///|
-fn RelayServer::reject_subscription(
-  self : RelayServer,
+fn RelayCore::reject_subscription(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   code : UInt64,
@@ -226,11 +223,11 @@ fn RelayServer::reject_subscription(
 }
 
 ///|
-fn RelayServer::expire_pending_subscriptions(self : RelayServer) -> Unit {
+fn RelayCore::expire_pending_subscriptions(self : RelayCore) -> Unit {
   if self.pending_subscriptions.is_empty() {
     return
   }
-  let now = now_ms()
+  let now = self.now_ms
   let remaining : Array[PendingSubscription] = []
   let expired : Array[PendingSubscription] = []
   for pending in self.pending_subscriptions {
@@ -247,7 +244,7 @@ fn RelayServer::expire_pending_subscriptions(self : RelayServer) -> Unit {
   for pending in expired {
     match self.connections.get(pending.connection_id) {
       Some(conn) =>
-        if !conn.closing && !conn.driver.failed() {
+        if !conn.closing && !conn.failed() {
           self.reject_subscription(conn, pending.token, 0x02UL)
         }
       None => ()
@@ -256,8 +253,8 @@ fn RelayServer::expire_pending_subscriptions(self : RelayServer) -> Unit {
 }
 
 ///|
-fn RelayServer::accept_subscription_for(
-  self : RelayServer,
+fn RelayCore::accept_subscription_for(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   track : @protocol.TrackName,
@@ -370,8 +367,8 @@ fn RelayServer::accept_subscription_for(
 }
 
 ///|
-fn RelayServer::handle_subscription_update(
-  self : RelayServer,
+fn RelayCore::handle_subscription_update(
+  self : RelayCore,
   conn : RelayConnection,
   update : @session.InboundRequestUpdate,
   new_parameters : Array[@protocol.MessageParameter],
@@ -440,8 +437,8 @@ fn RelayServer::handle_subscription_update(
 }
 
 ///|
-fn RelayServer::remove_pending_subscription(
-  self : RelayServer,
+fn RelayCore::remove_pending_subscription(
+  self : RelayCore,
   connection_id : Int64,
   token : @session.InboundRequest,
 ) -> Unit {
@@ -471,10 +468,7 @@ fn hub_track_is_removable(track : HubTrack) -> Bool {
 }
 
 ///|
-fn RelayServer::maybe_remove_empty_track(
-  self : RelayServer,
-  key : String,
-) -> Unit {
+fn RelayCore::maybe_remove_empty_track(self : RelayCore, key : String) -> Unit {
   for (_, job) in self.upstream_fetches {
     if job.track_key == key && !job.closed {
       return
@@ -487,8 +481,8 @@ fn RelayServer::maybe_remove_empty_track(
 }
 
 ///|
-fn RelayServer::retire_subscription_link(
-  self : RelayServer,
+fn RelayCore::retire_subscription_link(
+  self : RelayCore,
   conn : RelayConnection,
   link : SubscriberLink,
 ) -> Unit {
@@ -517,8 +511,8 @@ fn RelayServer::retire_subscription_link(
 }
 
 ///|
-fn RelayServer::handle_subscription_ended(
-  self : RelayServer,
+fn RelayCore::handle_subscription_ended(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
 ) -> Unit {
@@ -546,8 +540,8 @@ fn remove_link_maps(conn : RelayConnection, link : SubscriberLink) -> Unit {
 }
 
 ///|
-fn RelayServer::remove_link_from_track_and_conn(
-  self : RelayServer,
+fn RelayCore::remove_link_from_track_and_conn(
+  self : RelayCore,
   conn : RelayConnection,
   link : SubscriberLink,
 ) -> Unit {
@@ -567,8 +561,8 @@ fn RelayServer::remove_link_from_track_and_conn(
 }
 
 ///|
-fn RelayServer::drop_link_targets(
-  self : RelayServer,
+fn RelayCore::drop_link_targets(
+  self : RelayCore,
   conn : RelayConnection,
   link : SubscriberLink,
 ) -> Unit {
@@ -611,8 +605,8 @@ fn remove_fill_mappings_for_link(
 }
 
 ///|
-fn RelayServer::finish_fill_for_link(
-  self : RelayServer,
+fn RelayCore::finish_fill_for_link(
+  self : RelayCore,
   conn : RelayConnection,
   link_id : Int64,
 ) -> Unit {
@@ -630,8 +624,8 @@ fn RelayServer::finish_fill_for_link(
 }
 
 ///|
-fn RelayServer::release_local_track(
-  self : RelayServer,
+fn RelayCore::release_local_track(
+  self : RelayCore,
   conn : RelayConnection,
   link_id : Int64,
 ) -> Unit {
@@ -639,15 +633,15 @@ fn RelayServer::release_local_track(
 }
 
 ///|
-fn RelayServer::try_remove_registration(
-  self : RelayServer,
+fn RelayCore::try_remove_registration(
+  self : RelayCore,
   conn : RelayConnection,
   link_id : Int64,
 ) -> Unit {
   match conn.registrations.get(link_id) {
     Some(reg) => {
       if conn.closing ||
-        conn.driver.failed() ||
+        conn.failed() ||
         conn.links_by_id.get(link_id) is Some(_) {
         return
       }
@@ -663,10 +657,10 @@ fn RelayServer::try_remove_registration(
 }
 
 ///|
-fn RelayServer::try_release_registrations(self : RelayServer) -> Unit {
+fn RelayCore::try_release_registrations(self : RelayCore) -> Unit {
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.closing || conn.driver.failed() {
+    if conn.closing || conn.failed() {
       continue
     }
     let link_ids : Array[Int64] = []
@@ -674,7 +668,7 @@ fn RelayServer::try_release_registrations(self : RelayServer) -> Unit {
       link_ids.push(link_id)
     }
     for link_id in link_ids {
-      if conn.closing || conn.driver.failed() {
+      if conn.closing || conn.failed() {
         break
       }
       self.try_remove_registration(conn, link_id)
@@ -683,8 +677,8 @@ fn RelayServer::try_release_registrations(self : RelayServer) -> Unit {
 }
 
 ///|
-fn RelayServer::remove_publisher_ref(
-  self : RelayServer,
+fn RelayCore::remove_publisher_ref(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
   code : UInt64,
@@ -715,8 +709,8 @@ fn RelayServer::remove_publisher_ref(
 }
 
 ///|
-fn RelayServer::handle_publication_done(
-  self : RelayServer,
+fn RelayCore::handle_publication_done(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
   message : @protocol.PublishDoneMessage,
@@ -725,8 +719,8 @@ fn RelayServer::handle_publication_done(
 }
 
 ///|
-fn RelayServer::handle_publication_ended(
-  self : RelayServer,
+fn RelayCore::handle_publication_ended(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
 ) -> Unit {
@@ -734,8 +728,8 @@ fn RelayServer::handle_publication_ended(
 }
 
 ///|
-fn RelayServer::end_track_links(
-  self : RelayServer,
+fn RelayCore::end_track_links(
+  self : RelayCore,
   track : HubTrack,
   code : UInt64,
   reason : Bytes,
@@ -751,8 +745,8 @@ fn RelayServer::end_track_links(
 }
 
 ///|
-fn RelayServer::try_complete_link(
-  self : RelayServer,
+fn RelayCore::try_complete_link(
+  self : RelayCore,
   link : SubscriberLink,
 ) -> Unit {
   if !link.active || link.done_sent {
@@ -766,7 +760,7 @@ fn RelayServer::try_complete_link(
     return
   }
   guard self.connections.get(link.connection_id) is Some(conn) else { return }
-  if conn.closing || conn.driver.failed() {
+  if conn.closing || conn.failed() {
     return
   }
   match
@@ -791,7 +785,7 @@ fn RelayServer::try_complete_link(
 }
 
 ///|
-fn RelayServer::retry_pending_done(self : RelayServer) -> Unit {
+fn RelayCore::retry_pending_done(self : RelayCore) -> Unit {
   let mut retry_needed = false
   let track_keys : Array[String] = []
   for (key, _) in self.tracks {
@@ -810,15 +804,15 @@ fn RelayServer::retry_pending_done(self : RelayServer) -> Unit {
     }
   }
   self.retry_deadline_ms = if retry_needed {
-    Some(now_ms() + 10UL)
+    Some(self.now_ms + 10UL)
   } else {
     None
   }
 }
 
 ///|
-fn RelayServer::handle_object_notice(
-  self : RelayServer,
+fn RelayCore::handle_object_notice(
+  self : RelayCore,
   conn : RelayConnection,
   notice : @session.ObjectNotice,
 ) -> Unit {
@@ -836,8 +830,8 @@ fn RelayServer::handle_object_notice(
 }
 
 ///|
-fn RelayServer::handle_object_received(
-  self : RelayServer,
+fn RelayCore::handle_object_received(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
   upstream_stream : @session.StreamId,
@@ -910,15 +904,15 @@ fn RelayServer::handle_object_received(
 }
 
 ///|
-fn RelayServer::open_downstream_target(
-  self : RelayServer,
+fn RelayCore::open_downstream_target(
+  self : RelayCore,
   link : SubscriberLink,
   header : @protocol.SubgroupHeader,
 ) -> OutgoingTarget? {
   guard self.connections.get(link.connection_id) is Some(conn) else {
     return None
   }
-  if conn.closing || conn.driver.failed() {
+  if conn.closing || conn.failed() {
     return None
   }
   let rewritten = @protocol.SubgroupHeader::{
@@ -962,8 +956,8 @@ fn RelayServer::open_downstream_target(
 }
 
 ///|
-fn RelayServer::forward_frame_to_target(
-  self : RelayServer,
+fn RelayCore::forward_frame_to_target(
+  self : RelayCore,
   target : OutgoingTarget,
   frame : @protocol.SubgroupFrame,
 ) -> Unit {
@@ -979,7 +973,7 @@ fn RelayServer::forward_frame_to_target(
         self.abort_downstream_target(target)
         return
       }
-      if conn.closing || conn.driver.failed() {
+      if conn.closing || conn.failed() {
         return
       }
       match conn.operations.send_object(stream, frame) {
@@ -1000,8 +994,8 @@ fn RelayServer::forward_frame_to_target(
 }
 
 ///|
-fn RelayServer::finish_target_stream(
-  self : RelayServer,
+fn RelayCore::finish_target_stream(
+  self : RelayCore,
   target : OutgoingTarget,
 ) -> Unit {
   if target.retired || target.dead {
@@ -1015,7 +1009,7 @@ fn RelayServer::finish_target_stream(
         target.finish_sent = true
         match self.connections.get(target.connection_id) {
           Some(conn) =>
-            if !conn.closing && !conn.driver.failed() {
+            if !conn.closing && !conn.failed() {
               match conn.operations.finish_object_stream(stream) {
                 Ok(_) => ()
                 Err(Driver(_)) => {
@@ -1032,8 +1026,8 @@ fn RelayServer::finish_target_stream(
 }
 
 ///|
-fn RelayServer::handle_object_stream_finished(
-  self : RelayServer,
+fn RelayCore::handle_object_stream_finished(
+  self : RelayCore,
   conn : RelayConnection,
   upstream_stream : @session.StreamId,
 ) -> Unit {
@@ -1051,8 +1045,8 @@ fn RelayServer::handle_object_stream_finished(
 }
 
 ///|
-fn RelayServer::handle_object_stream_reset(
-  self : RelayServer,
+fn RelayCore::handle_object_stream_reset(
+  self : RelayCore,
   conn : RelayConnection,
   upstream_stream : @session.StreamId,
 ) -> Unit {
@@ -1069,8 +1063,8 @@ fn RelayServer::handle_object_stream_reset(
 }
 
 ///|
-fn RelayServer::handle_datagram_notice(
-  self : RelayServer,
+fn RelayCore::handle_datagram_notice(
+  self : RelayCore,
   conn : RelayConnection,
   notice : @session.DatagramNotice,
 ) -> Unit {
@@ -1082,8 +1076,8 @@ fn RelayServer::handle_datagram_notice(
 }
 
 ///|
-fn RelayServer::handle_object_datagram(
-  self : RelayServer,
+fn RelayCore::handle_object_datagram(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
   datagram : @protocol.ObjectDatagram,
@@ -1103,7 +1097,7 @@ fn RelayServer::handle_object_datagram(
     guard self.connections.get(link.connection_id) is Some(target_conn) else {
       continue
     }
-    if target_conn.closing || target_conn.driver.failed() {
+    if target_conn.closing || target_conn.failed() {
       continue
     }
     let rewritten = @protocol.ObjectDatagram::{
@@ -1123,8 +1117,8 @@ fn RelayServer::handle_object_datagram(
 }
 
 ///|
-fn RelayServer::complete_target_for_stream(
-  self : RelayServer,
+fn RelayCore::complete_target_for_stream(
+  self : RelayCore,
   conn : RelayConnection,
   stream : @session.StreamId,
 ) -> Unit {
@@ -1140,8 +1134,8 @@ fn RelayServer::complete_target_for_stream(
 }
 
 ///|
-fn RelayServer::finish_fill_stream(
-  self : RelayServer,
+fn RelayCore::finish_fill_stream(
+  self : RelayCore,
   conn : RelayConnection,
   stream : @session.StreamId,
 ) -> Unit {
@@ -1161,8 +1155,8 @@ fn RelayServer::finish_fill_stream(
 }
 
 ///|
-fn RelayServer::handle_stream_notice(
-  self : RelayServer,
+fn RelayCore::handle_stream_notice(
+  self : RelayCore,
   conn : RelayConnection,
   notice : @session.StreamNotice,
 ) -> Unit {
@@ -1185,8 +1179,8 @@ fn RelayServer::handle_stream_notice(
 }
 
 ///|
-fn RelayServer::handle_fetch_notice(
-  self : RelayServer,
+fn RelayCore::handle_fetch_notice(
+  self : RelayCore,
   conn : RelayConnection,
   notice : @session.FetchNotice,
 ) -> Unit {

@@ -17,6 +17,7 @@ Media over QUIC (MoQ) Transport implementation in [MoonBit](https://www.moonbitl
 | `OJII3/moq-mbt/session` | Session state machine and request lifecycles | Native, JS |
 | `OJII3/moq-mbt/driver` | Portable session action pump shared by native and browser adapters | Native, JS |
 | `OJII3/moq-mbt/transport` | Native QUIC `Connection`, `Server` listener, `SessionTransport`, and `QuicSessionDriver` | Native |
+| `OJII3/moq-mbt/relay_core` | Sans-I/O relay state machine: connections, subscriptions, fan-out, cache, and fetch logic | Native, JS |
 | `OJII3/moq-mbt/relay` | Native Draft 22 relay server over raw QUIC | Native |
 | `OJII3/moq-mbt/test_support` | Scripted transport for tests | Native, JS |
 | `OJII3/moq-mbt/js_adapter` | WebTransport adapter and browser session facade | JS (Browser) |

@@ -241,8 +241,8 @@ fn fetch_track_properties(
 ///|
 /// Serve a peer FETCH from the track cache. Rejects with INVALID_RANGE when no
 /// cached Object covers the request or the requested end cannot be clamped.
-fn RelayServer::serve_cached_peer_fetch(
-  self : RelayServer,
+fn RelayCore::serve_cached_peer_fetch(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   hub : HubTrack,
@@ -338,8 +338,8 @@ fn RelayServer::serve_cached_peer_fetch(
 }
 
 ///|
-fn RelayServer::handle_peer_fetch(
-  self : RelayServer,
+fn RelayCore::handle_peer_fetch(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   track : @protocol.TrackName,
@@ -366,8 +366,8 @@ fn RelayServer::handle_peer_fetch(
 }
 
 ///|
-fn RelayServer::reject_fetch(
-  self : RelayServer,
+fn RelayCore::reject_fetch(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   code : UInt64,
@@ -382,8 +382,8 @@ fn RelayServer::reject_fetch(
 }
 
 ///|
-fn RelayServer::reject_fetch_with_error(
-  self : RelayServer,
+fn RelayCore::reject_fetch_with_error(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   error : @protocol.RequestErrorMessage,
@@ -396,8 +396,8 @@ fn RelayServer::reject_fetch_with_error(
 }
 
 ///|
-fn RelayServer::handle_peer_fetch_reset(
-  self : RelayServer,
+fn RelayCore::handle_peer_fetch_reset(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
   stream : @session.StreamId,
@@ -434,8 +434,8 @@ fn fetch_update_parameters_supported(
 }
 
 ///|
-fn RelayServer::reject_fetch_update_request(
-  self : RelayServer,
+fn RelayCore::reject_fetch_update_request(
+  self : RelayCore,
   conn : RelayConnection,
   update : @session.InboundRequestUpdate,
   code : UInt64,
@@ -454,8 +454,8 @@ fn RelayServer::reject_fetch_update_request(
 }
 
 ///|
-fn RelayServer::handle_fetch_update(
-  self : RelayServer,
+fn RelayCore::handle_fetch_update(
+  self : RelayCore,
   conn : RelayConnection,
   update : @session.InboundRequestUpdate,
   parameters : Array[@protocol.MessageParameter],
@@ -472,8 +472,8 @@ fn RelayServer::handle_fetch_update(
 }
 
 ///|
-fn RelayServer::serve_fill_objects(
-  self : RelayServer,
+fn RelayCore::serve_fill_objects(
+  self : RelayCore,
   conn : RelayConnection,
   link : SubscriberLink,
   request_id : @session.RequestId,
@@ -488,7 +488,7 @@ fn RelayServer::serve_fill_objects(
   let objects = hub.cache.range_objects(start, end, descending)
   let plan = plan_fetch_range(objects, start, end, descending)
   for emission in plan {
-    if conn.closing || conn.driver.failed() {
+    if conn.closing || conn.failed() {
       return
     }
     match emission {
@@ -521,7 +521,7 @@ fn RelayServer::serve_fill_objects(
         }
     }
   }
-  if conn.closing || conn.driver.failed() {
+  if conn.closing || conn.failed() {
     return
   }
   match conn.operations.finish_fetch(request_id) {
@@ -532,8 +532,8 @@ fn RelayServer::serve_fill_objects(
 }
 
 ///|
-fn RelayServer::finish_fill_for_request(
-  self : RelayServer,
+fn RelayCore::finish_fill_for_request(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {

@@ -1,0 +1,44 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/relay_core"
+
+import {
+  "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/protocol",
+  "OJII3/moq-mbt/session",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn relay_session() -> Result[@session.Session, @protocol.CodecError]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct RelayConfig {
+  max_cache_bytes_per_track : UInt64
+  max_cached_objects_per_track : UInt64
+  max_tracks : UInt64
+  max_pending_subscriptions : UInt64
+  max_rendezvous_timeout_ms : UInt64
+}
+pub fn RelayConfig::default() -> Self
+
+type RelayConnectionPort
+pub fn RelayConnectionPort::new(operations~ : @driver.SessionOperations, failed~ : () -> Bool, receive~ : (@session.SessionEvent) -> Unit, tick~ : () -> Unit, next_deadline_ms~ : () -> UInt64?, take_notices~ : () -> Array[@session.SessionNotice], take_opened_streams~ : () -> Array[(@session.StreamPurpose, @session.StreamId)], close~ : () -> Unit) -> Self
+
+type RelayCore
+pub fn RelayCore::add_connection(Self, RelayConnectionPort) -> Int64?
+pub fn RelayCore::close(Self) -> Unit
+pub fn RelayCore::closed(Self) -> Bool
+pub fn RelayCore::connected(Self, Int64, (Bool, Int32)?) -> Unit
+pub fn RelayCore::connection_active(Self, Int64) -> Bool
+pub fn RelayCore::connection_exists(Self, Int64) -> Bool
+pub fn RelayCore::cycle(Self, UInt64) -> Unit
+pub fn RelayCore::new(RelayConfig) -> Self
+pub fn RelayCore::next_deadline_ms(Self) -> UInt64?
+pub fn RelayCore::transport_closed(Self, Int64) -> Unit
+
+// Type aliases
+
+// Traits

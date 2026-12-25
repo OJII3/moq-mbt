@@ -24,10 +24,10 @@ pub fn RelayConfig::default() -> RelayConfig {
 }
 
 ///|
-struct RelayServer {
-  listener : @transport.Server
+struct RelayCore {
   config : RelayConfig
   mut closed : Bool
+  mut now_ms : UInt64
   mut next_connection_id : Int64
   mut next_link_id : Int64
   mut next_target_id : Int64
@@ -42,10 +42,49 @@ struct RelayServer {
 }
 
 ///|
+/// Transport-facing callbacks for one relay connection. The relay core only
+/// invokes these operations; it does not own a transport, a driver, or a clock.
+struct RelayConnectionPort {
+  operations : @driver.SessionOperations
+  failed : () -> Bool
+  receive : (@session.SessionEvent) -> Unit
+  tick : () -> Unit
+  next_deadline_ms : () -> UInt64?
+  take_notices : () -> Array[@session.SessionNotice]
+  take_opened_streams : () -> Array[(@session.StreamPurpose, @session.StreamId)]
+  close : () -> Unit
+}
+
+///|
+/// Build a transport-facing connection port from driver callbacks.
+pub fn RelayConnectionPort::new(
+  operations~ : @driver.SessionOperations,
+  failed~ : () -> Bool,
+  receive~ : (@session.SessionEvent) -> Unit,
+  tick~ : () -> Unit,
+  next_deadline_ms~ : () -> UInt64?,
+  take_notices~ : () -> Array[@session.SessionNotice],
+  take_opened_streams~ : () -> Array[
+    (@session.StreamPurpose, @session.StreamId),
+  ],
+  close~ : () -> Unit,
+) -> RelayConnectionPort {
+  {
+    operations,
+    failed,
+    receive,
+    tick,
+    next_deadline_ms,
+    take_notices,
+    take_opened_streams,
+    close,
+  }
+}
+
+///|
 priv struct RelayConnection {
   id : Int64
-  connection : @transport.Connection
-  driver : @transport.QuicSessionDriver
+  port : RelayConnectionPort
   operations : @driver.SessionOperations
   mut closing : Bool
   mut started : Bool
@@ -64,6 +103,11 @@ priv struct RelayConnection {
   fill_stream_refs : Map[@session.StreamId, FillStreamRef]
   upstream_fetch_jobs : Map[@session.RequestId, Int64]
   downstream_fetch_jobs : Map[@session.RequestId, Int64]
+}
+
+///|
+fn RelayConnection::failed(self : RelayConnection) -> Bool {
+  (self.port.failed)()
 }
 
 ///|

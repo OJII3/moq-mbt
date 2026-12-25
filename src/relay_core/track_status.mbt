@@ -1,6 +1,6 @@
 ///|
-fn RelayServer::handle_track_status_notice(
-  self : RelayServer,
+fn RelayCore::handle_track_status_notice(
+  self : RelayCore,
   conn : RelayConnection,
   notice : @session.TrackStatusNotice,
 ) -> Unit {
@@ -12,8 +12,8 @@ fn RelayServer::handle_track_status_notice(
 }
 
 ///|
-fn RelayServer::reject_track_status(
-  self : RelayServer,
+fn RelayCore::reject_track_status(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   code : UInt64,
@@ -51,8 +51,8 @@ fn track_status_response(
 }
 
 ///|
-fn RelayServer::handle_track_status_request(
-  self : RelayServer,
+fn RelayCore::handle_track_status_request(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   track : @protocol.TrackName,

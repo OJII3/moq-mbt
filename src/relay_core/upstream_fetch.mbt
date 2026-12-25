@@ -104,8 +104,8 @@ fn upstream_fetch_ok_for_downstream(
 
 ///|
 /// The first healthy publisher for a track hub in publication order.
-fn RelayServer::healthy_publisher_for_track(
-  self : RelayServer,
+fn RelayCore::healthy_publisher_for_track(
+  self : RelayCore,
   hub : HubTrack,
   key : String,
 ) -> PublisherSource? {
@@ -113,7 +113,7 @@ fn RelayServer::healthy_publisher_for_track(
     guard self.connections.get(source.connection_id) is Some(conn) else {
       continue
     }
-    if conn.closing || conn.driver.failed() {
+    if conn.closing || conn.failed() {
       continue
     }
     let valid = match conn.publishers.get(source.request_id) {
@@ -128,8 +128,8 @@ fn RelayServer::healthy_publisher_for_track(
 }
 
 ///|
-fn RelayServer::find_upstream_fetch_by_request(
-  self : RelayServer,
+fn RelayCore::find_upstream_fetch_by_request(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> UpstreamFetchJob? {
@@ -140,8 +140,8 @@ fn RelayServer::find_upstream_fetch_by_request(
 }
 
 ///|
-fn RelayServer::find_downstream_fetch_by_request(
-  self : RelayServer,
+fn RelayCore::find_downstream_fetch_by_request(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> UpstreamFetchJob? {
@@ -155,8 +155,8 @@ fn RelayServer::find_downstream_fetch_by_request(
 /// Issue an upstream FETCH on the first healthy publisher connection. Returns
 /// true when a job was created; returns false when no publisher accepted the
 /// request so the caller can fall back to the local cache.
-fn RelayServer::start_upstream_fetch(
-  self : RelayServer,
+fn RelayCore::start_upstream_fetch(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   hub : HubTrack,
@@ -170,7 +170,7 @@ fn RelayServer::start_upstream_fetch(
     guard self.connections.get(source.connection_id) is Some(publisher) else {
       continue
     }
-    if publisher.closing || publisher.driver.failed() {
+    if publisher.closing || publisher.failed() {
       continue
     }
     let valid = match publisher.publishers.get(source.request_id) {
@@ -227,8 +227,8 @@ fn RelayServer::start_upstream_fetch(
 
 ///|
 /// Remove every mapping for a job. Idempotent.
-fn RelayServer::cleanup_upstream_fetch_job(
-  self : RelayServer,
+fn RelayCore::cleanup_upstream_fetch_job(
+  self : RelayCore,
   job_id : Int64,
 ) -> Unit {
   let job = match self.upstream_fetches.remove_and_get(job_id) {
@@ -265,8 +265,8 @@ fn RelayServer::cleanup_upstream_fetch_job(
 }
 
 ///|
-fn RelayServer::cancel_upstream_fetch_request(
-  self : RelayServer,
+fn RelayCore::cancel_upstream_fetch_request(
+  self : RelayCore,
   job : UpstreamFetchJob,
 ) -> Unit {
   if job.closed {
@@ -274,7 +274,7 @@ fn RelayServer::cancel_upstream_fetch_request(
   }
   match self.connections.get(job.publisher_connection_id) {
     Some(conn) =>
-      if !conn.closing && !conn.driver.failed() {
+      if !conn.closing && !conn.failed() {
         match conn.operations.cancel_fetch(job.upstream_request_id) {
           Ok(_) => ()
           Err(Driver(_)) => self.queue_cleanup(conn.id)
@@ -286,8 +286,8 @@ fn RelayServer::cancel_upstream_fetch_request(
 }
 
 ///|
-fn RelayServer::cancel_downstream_fetch_request(
-  self : RelayServer,
+fn RelayCore::cancel_downstream_fetch_request(
+  self : RelayCore,
   job : UpstreamFetchJob,
 ) -> Unit {
   if job.closed {
@@ -295,7 +295,7 @@ fn RelayServer::cancel_downstream_fetch_request(
   }
   match self.connections.get(job.downstream_connection_id) {
     Some(conn) =>
-      if !conn.closing && !conn.driver.failed() {
+      if !conn.closing && !conn.failed() {
         match conn.operations.cancel_request(job.downstream_request_id) {
           Ok(_) => ()
           Err(Driver(_)) => self.queue_cleanup(conn.id)
@@ -311,8 +311,8 @@ fn RelayServer::cancel_downstream_fetch_request(
 /// cancelled, or the publishing request disappeared. Before the downstream
 /// FETCH was accepted, serve cached Objects when available instead of
 /// rejecting; after acceptance, cancel the downstream request. Idempotent.
-fn RelayServer::fail_upstream_fetch_job(
-  self : RelayServer,
+fn RelayCore::fail_upstream_fetch_job(
+  self : RelayCore,
   job : UpstreamFetchJob,
   error : @protocol.RequestErrorMessage,
 ) -> Unit {
@@ -326,7 +326,7 @@ fn RelayServer::fail_upstream_fetch_job(
   }
   match self.connections.get(job.downstream_connection_id) {
     Some(downstream) =>
-      if !downstream.closing && !downstream.driver.failed() {
+      if !downstream.closing && !downstream.failed() {
         let hub = self.tracks.get(job.track_key)
         let serve_cached = match hub {
           Some(value) =>
@@ -363,8 +363,8 @@ fn RelayServer::fail_upstream_fetch_job(
 }
 
 ///|
-fn RelayServer::abort_upstream_fetch_job(
-  self : RelayServer,
+fn RelayCore::abort_upstream_fetch_job(
+  self : RelayCore,
   job : UpstreamFetchJob,
   cancel_upstream : Bool,
 ) -> Unit {
@@ -378,8 +378,8 @@ fn RelayServer::abort_upstream_fetch_job(
 }
 
 ///|
-fn RelayServer::abort_downstream_relayed_fetch(
-  self : RelayServer,
+fn RelayCore::abort_downstream_relayed_fetch(
+  self : RelayCore,
   job : UpstreamFetchJob,
   cancel_upstream : Bool,
 ) -> Unit {
@@ -393,8 +393,8 @@ fn RelayServer::abort_downstream_relayed_fetch(
 ///|
 /// Send buffered upstream frames downstream in order, then finish the FETCH
 /// once the upstream FIN was observed and the queue is drained.
-fn RelayServer::flush_upstream_fetch_job(
-  self : RelayServer,
+fn RelayCore::flush_upstream_fetch_job(
+  self : RelayCore,
   job : UpstreamFetchJob,
 ) -> Unit {
   if job.closed ||
@@ -410,7 +410,7 @@ fn RelayServer::flush_upstream_fetch_job(
       return
     }
   }
-  if conn.closing || conn.driver.failed() {
+  if conn.closing || conn.failed() {
     self.queue_cleanup(conn.id)
     return
   }
@@ -451,8 +451,8 @@ fn RelayServer::flush_upstream_fetch_job(
 }
 
 ///|
-fn RelayServer::handle_upstream_fetch_response(
-  self : RelayServer,
+fn RelayCore::handle_upstream_fetch_response(
+  self : RelayCore,
   publisher : RelayConnection,
   request_id : @session.RequestId,
   response : @protocol.FetchOkMessage,
@@ -471,7 +471,7 @@ fn RelayServer::handle_upstream_fetch_response(
       return
     }
   }
-  if downstream.closing || downstream.driver.failed() {
+  if downstream.closing || downstream.failed() {
     self.queue_cleanup(downstream.id)
     self.abort_upstream_fetch_job(job, true)
     return
@@ -509,8 +509,8 @@ fn RelayServer::handle_upstream_fetch_response(
 }
 
 ///|
-fn RelayServer::handle_upstream_fetch_object(
-  self : RelayServer,
+fn RelayCore::handle_upstream_fetch_object(
+  self : RelayCore,
   publisher : RelayConnection,
   request_id : @session.RequestId,
   object : @protocol.FetchObject,
@@ -539,8 +539,8 @@ fn RelayServer::handle_upstream_fetch_object(
 }
 
 ///|
-fn RelayServer::handle_upstream_fetch_range_end(
-  self : RelayServer,
+fn RelayCore::handle_upstream_fetch_range_end(
+  self : RelayCore,
   publisher : RelayConnection,
   request_id : @session.RequestId,
   range_end : @protocol.FetchRangeEnd,
@@ -557,8 +557,8 @@ fn RelayServer::handle_upstream_fetch_range_end(
 }
 
 ///|
-fn RelayServer::handle_upstream_fetch_finished(
-  self : RelayServer,
+fn RelayCore::handle_upstream_fetch_finished(
+  self : RelayCore,
   publisher : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {
@@ -574,8 +574,8 @@ fn RelayServer::handle_upstream_fetch_finished(
 }
 
 ///|
-fn RelayServer::handle_upstream_fetch_failed(
-  self : RelayServer,
+fn RelayCore::handle_upstream_fetch_failed(
+  self : RelayCore,
   publisher : RelayConnection,
   request_id : @session.RequestId,
   error : @protocol.RequestErrorMessage,
@@ -588,8 +588,8 @@ fn RelayServer::handle_upstream_fetch_failed(
 }
 
 ///|
-fn RelayServer::handle_upstream_fetch_reset(
-  self : RelayServer,
+fn RelayCore::handle_upstream_fetch_reset(
+  self : RelayCore,
   publisher : RelayConnection,
   request_id : @session.RequestId,
   code : UInt64,
@@ -608,8 +608,8 @@ fn RelayServer::handle_upstream_fetch_reset(
 }
 
 ///|
-fn RelayServer::handle_upstream_fetch_cancelled(
-  self : RelayServer,
+fn RelayCore::handle_upstream_fetch_cancelled(
+  self : RelayCore,
   publisher : RelayConnection,
   request_id : @session.RequestId,
   code : UInt64,
@@ -630,8 +630,8 @@ fn RelayServer::handle_upstream_fetch_cancelled(
 ///|
 /// Clean up a relayed FETCH when the downstream request is cancelled or its
 /// response stream is reset.
-fn RelayServer::handle_downstream_fetch_cancelled(
-  self : RelayServer,
+fn RelayCore::handle_downstream_fetch_cancelled(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {
@@ -647,8 +647,8 @@ fn RelayServer::handle_downstream_fetch_cancelled(
 }
 
 ///|
-fn RelayServer::handle_downstream_fetch_finished(
-  self : RelayServer,
+fn RelayCore::handle_downstream_fetch_finished(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {
@@ -661,8 +661,8 @@ fn RelayServer::handle_downstream_fetch_finished(
 ///|
 /// Flush buffered upstream FETCH frames once the downstream FETCH_DATA stream
 /// has been opened by the driver.
-fn RelayServer::handle_downstream_fetch_stream_opened(
-  self : RelayServer,
+fn RelayCore::handle_downstream_fetch_stream_opened(
+  self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {
@@ -681,8 +681,8 @@ fn RelayServer::handle_downstream_fetch_stream_opened(
 
 ///|
 /// Fail relayed FETCH jobs whose publisher connection is being cleaned up.
-fn RelayServer::fail_upstream_fetches_for_publisher(
-  self : RelayServer,
+fn RelayCore::fail_upstream_fetches_for_publisher(
+  self : RelayCore,
   conn : RelayConnection,
 ) -> Unit {
   let job_ids : Array[Int64] = []
@@ -707,8 +707,8 @@ fn RelayServer::fail_upstream_fetches_for_publisher(
 /// Fail upstream FETCH jobs issued on one publisher request that is being
 /// removed, so the downstream side is not left pending and no Objects from the
 /// stale upstream job can be cached after this returns.
-fn RelayServer::fail_upstream_fetches_for_publisher_ref(
-  self : RelayServer,
+fn RelayCore::fail_upstream_fetches_for_publisher_ref(
+  self : RelayCore,
   conn : RelayConnection,
   publisher_request_id : @session.RequestId,
   code : UInt64,
@@ -739,8 +739,8 @@ fn RelayServer::fail_upstream_fetches_for_publisher_ref(
 ///|
 /// Cancel upstream FETCH requests when their downstream connection is being
 /// cleaned up.
-fn RelayServer::release_downstream_fetches(
-  self : RelayServer,
+fn RelayCore::release_downstream_fetches(
+  self : RelayCore,
   conn : RelayConnection,
 ) -> Unit {
   let job_ids : Array[Int64] = []

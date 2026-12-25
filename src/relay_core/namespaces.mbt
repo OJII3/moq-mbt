@@ -23,8 +23,8 @@ fn track_has_namespace_prefix(
 }
 
 ///|
-fn RelayServer::handle_control_notice(
-  self : RelayServer,
+fn RelayCore::handle_control_notice(
+  self : RelayCore,
   conn : RelayConnection,
   notice : @session.ControlNotice,
 ) -> Unit {
@@ -35,12 +35,12 @@ fn RelayServer::handle_control_notice(
 }
 
 ///|
-fn RelayServer::send_application_namespace(
-  self : RelayServer,
+fn RelayCore::send_application_namespace(
+  self : RelayCore,
   conn : RelayConnection,
   track_namespace : @protocol.TrackNamespace,
 ) -> Bool {
-  if conn.closing || conn.driver.failed() {
+  if conn.closing || conn.failed() {
     return false
   }
   match conn.operations.publish_application_namespace(track_namespace) {
@@ -54,8 +54,8 @@ fn RelayServer::send_application_namespace(
 }
 
 ///|
-fn RelayServer::sync_namespaces_to_connection(
-  self : RelayServer,
+fn RelayCore::sync_namespaces_to_connection(
+  self : RelayCore,
   conn : RelayConnection,
 ) -> Unit {
   let keys : Array[String] = []
@@ -71,8 +71,8 @@ fn RelayServer::sync_namespaces_to_connection(
 }
 
 ///|
-fn RelayServer::advertise_matching_namespaces(
-  self : RelayServer,
+fn RelayCore::advertise_matching_namespaces(
+  self : RelayCore,
   conn : RelayConnection,
   prefix : @protocol.TrackNamespace,
 ) -> Unit {
@@ -91,8 +91,8 @@ fn RelayServer::advertise_matching_namespaces(
 }
 
 ///|
-fn RelayServer::broadcast_namespace_available(
-  self : RelayServer,
+fn RelayCore::broadcast_namespace_available(
+  self : RelayCore,
   track_namespace : @protocol.TrackNamespace,
 ) -> Unit {
   for id in self.connection_ids() {
@@ -102,13 +102,13 @@ fn RelayServer::broadcast_namespace_available(
 }
 
 ///|
-fn RelayServer::broadcast_namespace_withdrawn(
-  self : RelayServer,
+fn RelayCore::broadcast_namespace_withdrawn(
+  self : RelayCore,
   track_namespace : @protocol.TrackNamespace,
 ) -> Unit {
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.closing || conn.driver.failed() {
+    if conn.closing || conn.failed() {
       continue
     }
     match conn.operations.withdraw_application_namespace(track_namespace) {
@@ -120,8 +120,8 @@ fn RelayServer::broadcast_namespace_withdrawn(
 }
 
 ///|
-fn RelayServer::handle_namespace_notice(
-  self : RelayServer,
+fn RelayCore::handle_namespace_notice(
+  self : RelayCore,
   conn : RelayConnection,
   notice : @session.NamespaceNotice,
 ) -> Unit {
@@ -143,8 +143,8 @@ fn RelayServer::handle_namespace_notice(
 }
 
 ///|
-fn RelayServer::handle_namespace_publication(
-  self : RelayServer,
+fn RelayCore::handle_namespace_publication(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   track_namespace : @protocol.TrackNamespace,
@@ -175,8 +175,8 @@ fn RelayServer::handle_namespace_publication(
 }
 
 ///|
-fn RelayServer::handle_namespace_update(
-  self : RelayServer,
+fn RelayCore::handle_namespace_update(
+  self : RelayCore,
   conn : RelayConnection,
   update : @session.InboundRequestUpdate,
 ) -> Unit {
@@ -204,8 +204,8 @@ fn RelayServer::handle_namespace_update(
 }
 
 ///|
-fn RelayServer::handle_namespace_publisher_ended(
-  self : RelayServer,
+fn RelayCore::handle_namespace_publisher_ended(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
 ) -> Unit {
@@ -217,8 +217,8 @@ fn RelayServer::handle_namespace_publisher_ended(
 }
 
 ///|
-fn RelayServer::remove_namespace_publisher_ref(
-  self : RelayServer,
+fn RelayCore::remove_namespace_publisher_ref(
+  self : RelayCore,
   connection_id : Int64,
   request_id : @session.RequestId,
   key : String,
@@ -236,8 +236,8 @@ fn RelayServer::remove_namespace_publisher_ref(
 }
 
 ///|
-fn RelayServer::handle_namespace_subscription_requested(
-  self : RelayServer,
+fn RelayCore::handle_namespace_subscription_requested(
+  self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   prefix : @protocol.TrackNamespace,
@@ -256,8 +256,8 @@ fn RelayServer::handle_namespace_subscription_requested(
 }
 
 ///|
-fn RelayServer::handle_namespace_subscription_update(
-  self : RelayServer,
+fn RelayCore::handle_namespace_subscription_update(
+  self : RelayCore,
   conn : RelayConnection,
   update : @session.InboundRequestUpdate,
   prefix : @protocol.TrackNamespace,

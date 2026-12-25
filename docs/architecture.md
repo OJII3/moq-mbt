@@ -13,7 +13,8 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 | `session` | ロール非依存の MoQ セッションの状態、制御メッセージ、受信イベントと送信アクション |
 | `driver` | 送信アクションをトランスポートへ流す portable な pump と queue 管理 |
 | `transport` | Native の MsQuic `Connection` / `Server` listener、`SessionTransport` アダプター、QUIC セッション用 facade |
-| `relay` | Native の Draft 22 リレーサーバー（接続管理、購読配信、キャッシュ/FETCH、名前空間） |
+| `relay_core` | Sans-I/O のリレー状態機械（接続管理、購読配信、キャッシュ/FETCH、名前空間） |
+| `relay` | Native の Draft 22 リレーサーバーアダプター（QUIC listener、接続、時計） |
 | `js_adapter` | Browser の WebTransport アダプターと `BrowserClient` facade |
 | `test_support` | 公開 `SessionTransport` / `SessionDriver` を使う scripted transport |
 
@@ -21,11 +22,11 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 
 ## ロール境界
 
-`session` の `Session` はクライアント専用ではなく、SETUP 後のプロトコル状態機械とリクエスト・購読・Object の状態を所有するロール非依存の公開 API とする。`Session::new(role, ...)` で `SessionRole::{Client, Server}` を明示し、Request ID の採番・検証パリティと SETUP 交換の方向はこのロールに従う。クライアント側 SETUP 交換は `client_handshake.mbt` の `ClientHandshake`、サーバー側は `server_handshake.mbt` の `ServerHandshake` が担当し、`client_handshake.mbt` にサーバー固有の処理を持ち込まない。`transport` はクライアント接続を作る `Connection::connect` と、サーバー接続を受け付ける `Server::listen` / `Server::accept` の両方を提供する。`js_adapter` の `BrowserClient` はクライアント専用 facade として残る。リレーサーバーの調停・転送・キャッシュは `relay` パッケージが同じ `Session` と `SessionDriver` の上に構築する。
+`session` の `Session` はクライアント専用ではなく、SETUP 後のプロトコル状態機械とリクエスト・購読・Object の状態を所有するロール非依存の公開 API とする。`Session::new(role, ...)` で `SessionRole::{Client, Server}` を明示し、Request ID の採番・検証パリティと SETUP 交換の方向はこのロールに従う。クライアント側 SETUP 交換は `client_handshake.mbt` の `ClientHandshake`、サーバー側は `server_handshake.mbt` の `ServerHandshake` が担当し、`client_handshake.mbt` にサーバー固有の処理を持ち込まない。`transport` はクライアント接続を作る `Connection::connect` と、サーバー接続を受け付ける `Server::listen` / `Server::accept` の両方を提供する。`js_adapter` の `BrowserClient` はクライアント専用 facade として残る。リレーサーバーの調停・転送・キャッシュは `relay_core` パッケージが同じ `Session` と `SessionDriver` の上に構築し、`relay` は QUIC の listener・接続・時計を供給する薄いアダプターに留める。
 
 ## リレーサーバー
 
-`relay` パッケージの `RelayServer` は `transport.Server` で raw QUIC 接続を受け付け、各接続に `SessionRole::Server` の `Session` と `QuicSessionDriver` を割り当てる。単一スレッドのイベントループが transport イベントと driver の期限を処理し、`Server::activity` / `wait` で接続イベントを多重化する。track と namespace のハブおよび上限付きキャッシュを `Session` の外側に置くことで、各接続のプロトコル状態とリレー全体の状態を分離する。対応機能と制約は [relay notes](relay.md) を参照する。
+`relay_core` パッケージの `RelayCore` はネットワーク I/O・プラットフォーム時計・transport 型に依存しない Sans-I/O のリレー状態機械とする。各接続は `RelayConnectionPort` のコールバック（`SessionOperations`、driver の tick/notice/期限、接続終了）だけを通じて操作し、`RelayCore::cycle(now_ms)` が注入された単調時刻で期限切れ・driver 出力・cleanup を進める。`relay` パッケージの `RelayServer` は `transport.Server` で raw QUIC 接続を受け付け、`SessionRole::Server` の `Session` と `QuicSessionDriver` を生成してポートを `RelayCore` に登録する。単一スレッドのイベントループが transport イベントと `Server::activity` / `wait` の多重化を担当し、`RelayCore::next_deadline_ms` を使って待ち時間を決める。track と namespace のハブおよび上限付きキャッシュを `Session` の外側に置くことで、各接続のプロトコル状態とリレー全体の状態を分離する。`RelayCore` は `test_support.ScriptedTransport` を使った scripted テストで、実ネットワークなしに publish/subscribe と期限切れを検証できる。対応機能と制約は [relay notes](relay.md) を参照する。
 
 ## セッションとトランスポートの境界
 

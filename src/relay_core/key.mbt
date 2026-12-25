@@ -32,8 +32,3 @@ fn namespace_key(track_namespace : @protocol.TrackNamespace) -> String {
 fn cache_object_key(group_id : UInt64, object_id : UInt64) -> String {
   "\{group_id}:\{object_id}"
 }
-
-///|
-fn now_ms() -> UInt64 {
-  @env.now()
-}
