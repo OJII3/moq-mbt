@@ -48,7 +48,7 @@ RELAY_URL=moqt://127.0.0.1:4443/interop TLS_DISABLE_VERIFY=1 \
   moon run src/cmd/track_probe -- --test setup-only
 ```
 
-See [interop notes](docs/interop.md) for the remaining probe commands, runner interface, relay setup, and Docker image.
+See [interop notes](docs/interop.md) for the relay setup, Docker image, and CI checks, and [local interop notes](docs/interop-local.md) for the runner interface, probe commands, and manual verification.
 
 ### Native relay server
 
@@ -130,6 +130,7 @@ bash scripts/check-browser-leaks.sh    # Playwright Chromium leak check
 - [Architecture notes](docs/architecture.md)
 - [Relay notes](docs/relay.md)
 - [Interop notes](docs/interop.md)
+- [Local interop notes](docs/interop-local.md)
 - [JavaScript adapter](docs/js-adapter.md)
 - [WebTransport adapter](src/js_adapter/README.md)
 - [Browser sample guide](src/examples/browser/README.md)
