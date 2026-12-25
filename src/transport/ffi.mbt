@@ -131,6 +131,16 @@ extern "C" fn native_free(connection : RawConnection) -> Unit = "moq_connection_
 extern "C" fn native_sleep_ms(ms : Int32) -> Unit = "moq_sleep_ms"
 
 ///|
+extern "C" fn native_monotonic_now_ms() -> UInt64 = "moq_monotonic_now_ms"
+
+///|
+/// Milliseconds from the platform monotonic clock. Used as the default clock
+/// for the native session driver and relay adapter.
+pub fn monotonic_now_ms() -> UInt64 {
+  native_monotonic_now_ms()
+}
+
+///|
 #external
 priv type RawServer
 

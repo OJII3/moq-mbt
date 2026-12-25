@@ -8,6 +8,7 @@ import {
 }
 
 // Values
+pub fn monotonic_now_ms() -> UInt64
 
 // Errors
 #derive(@debug.Debug)

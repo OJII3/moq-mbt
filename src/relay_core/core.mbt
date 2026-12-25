@@ -43,6 +43,24 @@ pub fn RelayCore::closed(self : RelayCore) -> Bool {
 }
 
 ///|
+/// Advance the core's single monotonic clock to `now_ms`, clamped against the
+/// previously accepted time, and return the effective time. A closed core
+/// keeps its time unchanged.
+pub fn RelayCore::advance_time(self : RelayCore, now_ms : UInt64) -> UInt64 {
+  if self.closed {
+    return self.now_ms
+  }
+  self.now_ms = @moq_core.monotonic_clock_next(self.now_ms, now_ms)
+  self.now_ms
+}
+
+///|
+/// The core's current effective monotonic time in milliseconds.
+pub fn RelayCore::current_time_ms(self : RelayCore) -> UInt64 {
+  self.now_ms
+}
+
+///|
 /// Register a connection port and return the relay-assigned connection ID.
 /// If the core is already closed, the port is closed and `None` is returned.
 pub fn RelayCore::add_connection(
@@ -115,7 +133,7 @@ pub fn RelayCore::connected(
   match self.connections.get(id) {
     None => ()
     Some(conn) => {
-      if conn.started {
+      if conn.started || conn.closing || conn.failed() {
         return
       }
       conn.started = true
@@ -139,13 +157,16 @@ pub fn RelayCore::connected(
 
 ///|
 /// Run one relay cycle using `now_ms` as the core's monotonic time. The
-/// transport adapter must deliver accepted connections and raw transport
-/// events before calling this method.
+/// effective time is clamped and stored through `advance_time`. The transport
+/// adapter must deliver accepted connections and raw transport events with
+/// that effective time before calling this method. Closing connections whose
+/// driver has not failed receive one final tick and drain queued notices
+/// before cleanup.
 pub fn RelayCore::cycle(self : RelayCore, now_ms : UInt64) -> Unit {
   if self.closed {
     return
   }
-  self.now_ms = @moq_core.monotonic_clock_next(self.now_ms, now_ms)
+  ignore(self.advance_time(now_ms))
   self.tick_drivers()
   self.drain_driver_outputs()
   self.expire_pending_subscriptions()
@@ -205,7 +226,7 @@ fn RelayCore::queue_cleanup(self : RelayCore, id : Int64) -> Unit {
 fn RelayCore::tick_drivers(self : RelayCore) -> Unit {
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.closing {
+    if conn.failed() {
       continue
     }
     (conn.port.tick)(self.now_ms)
@@ -217,40 +238,34 @@ fn RelayCore::tick_drivers(self : RelayCore) -> Unit {
 
 ///|
 fn RelayCore::drain_driver_outputs(self : RelayCore) -> Unit {
-  let mut progress = true
-  while progress || !self.cleanup_queue.is_empty() {
-    progress = false
-    if !self.cleanup_queue.is_empty() {
-      progress = true
-      self.process_cleanup_queue()
-    }
+  while true {
+    let mut drained = false
     for id in self.connection_ids() {
       guard self.connections.get(id) is Some(conn) else { continue }
-      if conn.closing || conn.failed() {
+      if conn.failed() {
         self.queue_cleanup(id)
         continue
       }
       let opened = (conn.port.take_opened_streams)()
       if !opened.is_empty() {
-        progress = true
-        for pair in opened {
-          if conn.closing || conn.failed() {
-            break
-          }
-          if self.connections.contains(id) {
+        drained = true
+        if !conn.closing {
+          for pair in opened {
+            if conn.failed() || !self.connections.contains(id) {
+              break
+            }
+            if conn.closing {
+              break
+            }
             self.handle_opened_stream(conn, pair.0, pair.1)
           }
         }
       }
-      if conn.closing || conn.failed() {
-        self.queue_cleanup(id)
-        continue
-      }
       let notices = (conn.port.take_notices)()
       if !notices.is_empty() {
-        progress = true
+        drained = true
         for notice in notices {
-          if conn.closing || conn.failed() || !self.connections.contains(id) {
+          if conn.failed() || !self.connections.contains(id) {
             break
           }
           self.handle_notice(conn, notice)
@@ -260,6 +275,15 @@ fn RelayCore::drain_driver_outputs(self : RelayCore) -> Unit {
         self.queue_cleanup(id)
       }
     }
+    if drained {
+      // Handlers can enqueue more driver output for connections already
+      // visited in this pass. Drain that output before cleaning up anything.
+      continue
+    }
+    if self.cleanup_queue.is_empty() {
+      break
+    }
+    self.process_cleanup_queue()
   }
 }
 
@@ -332,8 +356,11 @@ fn RelayCore::handle_opened_stream(
 ///|
 fn RelayCore::process_cleanup_queue(self : RelayCore) -> Unit {
   while !self.cleanup_queue.is_empty() {
-    let id = self.cleanup_queue.remove(0)
-    self.cleanup_connection(id)
+    let queued = self.cleanup_queue.copy()
+    self.cleanup_queue.clear()
+    for id in sorted_int64s(queued) {
+      self.cleanup_connection(id)
+    }
   }
 }
 

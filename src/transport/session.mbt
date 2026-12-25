@@ -296,12 +296,12 @@ struct QuicSessionDriver {
 
 ///|
 /// The driver uses the shared `SessionDriverConfig::default()` limits. `clock`
-/// defaults to `@env.now()` and is shared with the session through the driver's
-/// single monotonic clock.
+/// defaults to the platform monotonic clock (`monotonic_now_ms()`) and is
+/// shared with the session through the driver's single monotonic clock.
 pub fn QuicSessionDriver::new(
   connection : Connection,
   session : @session.Session,
-  clock~ : () -> UInt64 = fn() { @env.now() },
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> QuicSessionDriver {
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   let transport = QuicSessionTransport::new(connection)

@@ -180,6 +180,41 @@ test "scripted relay forwards core time to driver ticks" {
 }
 
 ///|
+test "relay core owns the clamped monotonic time" {
+  let harness = RelayHarness::new()
+  harness.connect()
+  assert_eq(harness.core.current_time_ms(), 0UL)
+  assert_eq(harness.core.advance_time(100UL), 100UL)
+  assert_eq(harness.core.current_time_ms(), 100UL)
+  assert_eq(harness.core.advance_time(40UL), 100UL)
+  assert_eq(harness.core.current_time_ms(), 100UL)
+  harness.core.cycle(90UL)
+  assert_eq(harness.core.current_time_ms(), 100UL)
+  harness.core.close()
+  assert_eq(harness.core.advance_time(500UL), 100UL)
+  assert_eq(harness.core.current_time_ms(), 100UL)
+}
+
+///|
+test "connected ignores a closing connection and a failed driver" {
+  let closing = RelayHarness::new()
+  closing.core.transport_closed(closing.id)
+  closing.core.connected(closing.id, Some((true, 65535)))
+  let closing_conn = closing.core.connections.get(closing.id).unwrap()
+  assert_false(closing_conn.started)
+  assert_true(closing.transport.take_calls().is_empty())
+
+  let failed = RelayHarness::new()
+  failed.driver.receive(TransportFailed(Unavailable))
+  assert_true(failed.driver.failed())
+  ignore(failed.transport.take_calls())
+  failed.core.connected(failed.id, Some((true, 65535)))
+  let failed_conn = failed.core.connections.get(failed.id).unwrap()
+  assert_false(failed_conn.started)
+  assert_true(failed.transport.take_calls().is_empty())
+}
+
+///|
 test "rendezvous deadline expires after queued PUBLISH is delivered" {
   let harness = RelayHarness::new()
   harness.connect()
@@ -580,6 +615,26 @@ test "scripted relay closes the connection port during cleanup" {
   harness.core.cycle(0UL)
   assert_false(harness.core.connection_exists(harness.id))
   assert_true(harness.closed.val)
+}
+
+///|
+test "retry deadline saturates instead of wrapping near max time" {
+  let harness = RelayHarness::new()
+  harness.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  harness.peer_publish(40, 0UL, track)
+  harness.core.cycle(0UL)
+  harness.peer_subscribe(41, 2UL, track)
+  harness.core.cycle(0UL)
+  let link = harness.core.tracks[track_key(track)].links[0]
+  link.pending_done = Some({ code: 2UL, reason: b"", })
+  link.retry_on_timer = true
+  harness.core.transport_closed(harness.id)
+  let now = 0xfffffffffffffff6UL
+  assert_eq(harness.core.advance_time(now), now)
+  harness.core.retry_pending_done()
+  assert_eq(harness.core.next_deadline_ms(), Some(0xffffffffffffffffUL))
+  assert_true(harness.core.next_deadline_ms().unwrap() >= now)
 }
 
 ///|
