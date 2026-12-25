@@ -195,12 +195,7 @@ fn RelayCore::handle_subscription(
       } else {
         milliseconds
       }
-      let now = self.now_ms
-      let deadline = if capped > 0xffffffffffffffffUL - now {
-        0xffffffffffffffffUL
-      } else {
-        now + capped
-      }
+      let deadline = @moq_core.deadline_after(self.now_ms, capped)
       self.pending_subscriptions.push({
         connection_id: conn.id,
         token,
@@ -361,6 +356,20 @@ fn RelayCore::accept_subscription_for(
   hub.links.push(link)
   conn.links_by_stream[link.subscription_stream] = link
   conn.links_by_id[link.id] = link
+  // A direct subscription supersedes an active SUBSCRIBE_TRACKS-driven
+  // PUBLISH for the same connection and track.
+  let outgoing_request_ids : Array[@session.RequestId] = []
+  for request_id in sorted_request_id_keys(conn.outgoing_publishes) {
+    guard conn.outgoing_publishes.get(request_id) is Some(state) else {
+      continue
+    }
+    if state.track_key == key {
+      outgoing_request_ids.push(request_id)
+    }
+  }
+  for request_id in outgoing_request_ids {
+    self.stop_outgoing_publish(conn, request_id)
+  }
   match conn.operations.fill_fetch_bounds(token.request_id()) {
     Some((start, end)) => {
       link.fill_pending = link.fill_pending + 1
@@ -899,7 +908,7 @@ fn RelayCore::retry_pending_done(self : RelayCore) -> Unit {
     }
   }
   self.retry_deadline_ms = if retry_needed {
-    Some(self.now_ms + 10UL)
+    Some(@moq_core.deadline_after(self.now_ms, 10UL))
   } else {
     None
   }

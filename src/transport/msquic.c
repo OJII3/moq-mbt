@@ -411,6 +411,23 @@ static QUIC_STATUS QUIC_API conn_cb(HQUIC conn, void *ctx, QUIC_CONNECTION_EVENT
 }
 
 void moq_sleep_ms(int32_t ms) { if (ms > 0) usleep((useconds_t)ms * 1000); }
+
+uint64_t moq_monotonic_now_ms(void) {
+    struct timespec now;
+#if defined(CLOCK_MONOTONIC)
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+        return (uint64_t)now.tv_sec * 1000ULL + (uint64_t)now.tv_nsec / 1000000ULL;
+    }
+#endif
+#if defined(CLOCK_REALTIME)
+    if (clock_gettime(CLOCK_REALTIME, &now) == 0) {
+        return (uint64_t)now.tv_sec * 1000ULL + (uint64_t)now.tv_nsec / 1000000ULL;
+    }
+#endif
+    time_t seconds = time(NULL);
+    return seconds > 0 ? (uint64_t)seconds * 1000ULL : 0;
+}
+
 int32_t moq_connection_valid(connection *c) { return c != NULL; }
 void moq_connection_stream_close(connection *c, HQUIC s) {
     if (!c || !s) return;

@@ -9,5 +9,4 @@ options(
 import {
   "OJII3/moq-mbt/relay_core",
   "OJII3/moq-mbt/transport",
-  "moonbitlang/core/env",
 }

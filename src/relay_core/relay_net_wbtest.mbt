@@ -71,6 +71,22 @@ fn RelayPeer::publish(
 }
 
 ///|
+fn RelayPeer::subscribe(
+  self : RelayPeer,
+  stream : Int64,
+  request_id : UInt64,
+  track : @protocol.TrackName,
+) -> Unit {
+  self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional))
+  self.driver.receive(
+    StreamData(
+      StreamId(stream),
+      @protocol.encode_subscribe({ request_id, track, parameters: [], }).unwrap(),
+    ),
+  )
+}
+
+///|
 fn RelayPeer::subscribe_tracks(
   self : RelayPeer,
   stream : Int64,
@@ -211,6 +227,45 @@ fn transport_has_request_error(
     }
   }
   false
+}
+
+///|
+fn transport_publish_done_code(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> UInt64? {
+  for call in calls {
+    match call {
+      Send(StreamId(id), bytes, _) =>
+        if id == stream {
+          match @protocol.decode_control(bytes) {
+            Complete(PublishDone(message), _) => return Some(message.code)
+            _ => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+fn transport_bytes_send_count(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+  expected : Bytes,
+) -> Int32 {
+  let mut count = 0
+  for call in calls {
+    match call {
+      Send(StreamId(id), bytes, _) =>
+        if id == stream && bytes == expected {
+          count = count + 1
+        }
+      _ => ()
+    }
+  }
+  count
 }
 
 ///|
@@ -433,4 +488,163 @@ test "peer-ended non-stopping PUBLISH does not republish" {
   assert_eq(transport_open_count(sub.transport.take_calls()), 0)
   assert_eq(core.tracks[key].links.length(), 0)
   assert_eq(sub_conn.outgoing_publishes.length(), 0)
+}
+
+///|
+test "closing publisher drains queued PUBLISH_DONE before cleanup" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  let key = track_key(track)
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  sub.subscribe(40, 0UL, track)
+  core.cycle(0UL)
+  assert_eq(core.tracks[key].links.length(), 1)
+  ignore(sub.transport.take_calls())
+
+  publisher.driver.receive(
+    StreamData(
+      StreamId(41),
+      @protocol.encode_publish_done({
+        code: 0UL,
+        stream_count: 0UL,
+        reason: b"",
+      }).unwrap(),
+    ),
+  )
+  core.transport_closed(publisher.id)
+  core.cycle(0UL)
+  let calls = sub.transport.take_calls()
+  assert_eq(transport_publish_done_code(calls, 40), Some(0UL))
+  assert_false(core.connection_exists(publisher.id))
+}
+
+///|
+test "direct subscription stops an active SUBSCRIBE_TRACKS PUBLISH" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  sub.subscribe_tracks(40, 0UL, prefix)
+  core.cycle(0UL)
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  let key = track_key(track)
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  assert_true(transport_open_count(sub.transport.take_calls()) >= 1)
+  assert_true(sub.transport.complete_open(Opened(StreamId(20))))
+  ignore(sub.transport.take_calls())
+  peer_accept_local_publish(sub, 20)
+  core.cycle(0UL)
+  assert_eq(core.tracks[key].links.length(), 1)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  assert_eq(sub_conn.outgoing_publishes.length(), 1)
+  ignore(sub.transport.take_calls())
+
+  sub.subscribe(42, 2UL, track)
+  core.cycle(0UL)
+  assert_eq(core.tracks[key].links.length(), 1)
+  assert_true(sub_conn.outgoing_publishes.is_empty())
+  let link = core.tracks[key].links[0]
+  assert_true(link.kind is RegisteredSubscription)
+  assert_false(link.stopping)
+  let calls = sub.transport.take_calls()
+  assert_eq(transport_publish_done_code(calls, 20), Some(2UL))
+
+  let object_header = test_object_header(1UL, 0UL)
+  publisher.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional))
+  publisher.driver.receive(
+    StreamData(
+      StreamId(50),
+      @protocol.encode_subgroup_stream(object_header, [
+        test_object_frame(0UL, b"payload"),
+      ]).unwrap(),
+    ),
+  )
+  core.cycle(0UL)
+  assert_eq(sub_conn.targets.length(), 1)
+  assert_true(sub.transport.complete_open(Opened(StreamId(30))))
+  core.cycle(0UL)
+  let expected_header = @protocol.SubgroupHeader::{
+    track_alias: link.track_alias.to_uint64(),
+    group_id: 0UL,
+    subgroup_id_mode: Zero,
+    publisher_priority: Some(128),
+    end_of_group: false,
+    first_object: true,
+    has_properties: false,
+  }
+  let expected = @protocol.encode_subgroup_frame(
+    expected_header,
+    None,
+    test_object_frame(0UL, b"payload"),
+  ).unwrap()
+  let delivered = sub.transport.take_calls()
+  assert_eq(transport_bytes_send_count(delivered, 30, expected), 1)
+}
+
+///|
+test "SUBSCRIBE_TRACKS push is suppressed by an active direct subscription" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  let key = track_key(track)
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  sub.subscribe(40, 0UL, track)
+  core.cycle(0UL)
+  assert_eq(core.tracks[key].links.length(), 1)
+  ignore(sub.transport.take_calls())
+
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  sub.subscribe_tracks(42, 2UL, prefix)
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  assert_true(sub_conn.outgoing_publishes.is_empty())
+  assert_eq(sub_conn.subscribe_tracks.length(), 1)
+  assert_eq(core.tracks[key].links.length(), 1)
+  let link = core.tracks[key].links[0]
+  assert_true(link.kind is RegisteredSubscription)
+  assert_false(link.stopping)
+  assert_eq(transport_open_count(sub.transport.take_calls()), 0)
+
+  let object_header = test_object_header(1UL, 0UL)
+  publisher.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional))
+  publisher.driver.receive(
+    StreamData(
+      StreamId(50),
+      @protocol.encode_subgroup_stream(object_header, [
+        test_object_frame(0UL, b"payload"),
+      ]).unwrap(),
+    ),
+  )
+  core.cycle(0UL)
+  assert_eq(sub_conn.targets.length(), 1)
+  assert_true(sub.transport.complete_open(Opened(StreamId(30))))
+  core.cycle(0UL)
+  let expected_header = @protocol.SubgroupHeader::{
+    track_alias: link.track_alias.to_uint64(),
+    group_id: 0UL,
+    subgroup_id_mode: Zero,
+    publisher_priority: Some(128),
+    end_of_group: false,
+    first_object: true,
+    has_properties: false,
+  }
+  let expected = @protocol.encode_subgroup_frame(
+    expected_header,
+    None,
+    test_object_frame(0UL, b"payload"),
+  ).unwrap()
+  let delivered = sub.transport.take_calls()
+  assert_eq(transport_bytes_send_count(delivered, 30, expected), 1)
 }

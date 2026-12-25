@@ -30,11 +30,13 @@ pub fn RelayConnectionPort::new(operations~ : @driver.SessionOperations, failed~
 
 type RelayCore
 pub fn RelayCore::add_connection(Self, RelayConnectionPort) -> Int64?
+pub fn RelayCore::advance_time(Self, UInt64) -> UInt64
 pub fn RelayCore::close(Self) -> Unit
 pub fn RelayCore::closed(Self) -> Bool
 pub fn RelayCore::connected(Self, Int64, (Bool, Int32)?) -> Unit
 pub fn RelayCore::connection_active(Self, Int64) -> Bool
 pub fn RelayCore::connection_exists(Self, Int64) -> Bool
+pub fn RelayCore::current_time_ms(Self) -> UInt64
 pub fn RelayCore::cycle(Self, UInt64) -> Unit
 pub fn RelayCore::new(RelayConfig) -> Self
 pub fn RelayCore::next_deadline_ms(Self) -> UInt64?

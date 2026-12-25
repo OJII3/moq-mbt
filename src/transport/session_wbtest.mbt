@@ -184,3 +184,11 @@ test "QuicSessionDriver forwards next_deadline_ms" {
   let driver = QuicSessionDriver::new(closed_test_connection(), session)
   assert_eq(driver.next_deadline_ms(), None)
 }
+
+///|
+test "transport monotonic clock advances" {
+  let first = monotonic_now_ms()
+  native_sleep_ms(2)
+  let second = monotonic_now_ms()
+  assert_true(second > first)
+}

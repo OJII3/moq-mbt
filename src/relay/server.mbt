@@ -22,14 +22,15 @@ pub type RelayConfig = @relay_core.RelayConfig
 
 ///|
 /// Start a native Draft 22 MoQ relay listener. `clock` is the monotonic
-/// millisecond source shared by the core and every connection driver.
+/// millisecond source shared by the core and every connection driver. It
+/// defaults to the platform monotonic clock (`@transport.monotonic_now_ms`).
 pub fn RelayServer::listen(
   cert_path : String,
   key_path : String,
   bind_host : String,
   port : Int32,
   config~ : RelayConfig = RelayConfig::default(),
-  clock~ : () -> UInt64 = fn() { @env.now() },
+  clock~ : () -> UInt64 = fn() { @transport.monotonic_now_ms() },
 ) -> RelayServer raise @transport.TransportError {
   let listener = @transport.Server::listen(cert_path, key_path, bind_host, port)
   {
@@ -51,6 +52,8 @@ pub fn RelayServer::port(
 ///|
 /// Drive one relay cycle. `timeout_ms >= 0` caps the wait for new activity;
 /// `timeout_ms < 0` waits until server activity or the next relay deadline.
+/// The wait is computed from the core's effective (clamped) time, so the
+/// adapter samples its clock only once per cycle.
 pub fn RelayServer::poll(
   self : RelayServer,
   timeout_ms : Int32,
@@ -63,7 +66,7 @@ pub fn RelayServer::poll(
   if self.core.closed() || timeout_ms == 0 {
     return
   }
-  let now = (self.clock)()
+  let now = self.core.current_time_ms()
   let mut wait_ms : Int32 = if timeout_ms < 0 { -1 } else { timeout_ms }
   match self.core.next_deadline_ms() {
     Some(deadline) => {
@@ -111,7 +114,9 @@ pub fn RelayServer::close(self : RelayServer) -> Unit {
 fn RelayServer::cycle(
   self : RelayServer,
 ) -> Unit raise @transport.TransportError {
-  let now = (self.clock)()
+  // The core owns the single monotonic clock. Sample once, then use the
+  // clamped effective time for every boundary in this cycle.
+  let now = self.core.advance_time((self.clock)())
   self.accept_pending(now)
   self.set_connection_times(now)
   self.drain_transport_events()
