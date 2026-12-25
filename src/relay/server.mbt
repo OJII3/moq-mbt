@@ -111,16 +111,41 @@ pub fn RelayServer::close(self : RelayServer) -> Unit {
 fn RelayServer::cycle(
   self : RelayServer,
 ) -> Unit raise @transport.TransportError {
-  self.accept_pending()
+  let now = (self.clock)()
+  self.accept_pending(now)
+  self.set_connection_times(now)
   self.drain_transport_events()
-  self.core.cycle((self.clock)())
+  self.core.cycle(now)
   self.sync_connections()
+}
+
+///|
+fn sorted_connection_ids(
+  connections : Map[Int64, NativeRelayConnection],
+) -> Array[Int64] {
+  let ids : Array[Int64] = []
+  for (id, _) in connections {
+    ids.push(id)
+  }
+  ids.sort_by(fn(a, b) { if a < b { -1 } else if a > b { 1 } else { 0 } })
+  ids
+}
+
+///|
+fn RelayServer::set_connection_times(
+  self : RelayServer,
+  now_ms : UInt64,
+) -> Unit {
+  for id in sorted_connection_ids(self.connections) {
+    guard self.connections.get(id) is Some(conn) else { continue }
+    conn.driver.set_now_ms(now_ms)
+  }
 }
 
 ///|
 fn RelayServer::sync_connections(self : RelayServer) -> Unit {
   let removed : Array[Int64] = []
-  for (id, _) in self.connections {
+  for id in sorted_connection_ids(self.connections) {
     if !self.core.connection_exists(id) {
       removed.push(id)
     }
@@ -133,10 +158,11 @@ fn RelayServer::sync_connections(self : RelayServer) -> Unit {
 ///|
 fn RelayServer::accept_pending(
   self : RelayServer,
+  now_ms : UInt64,
 ) -> Unit raise @transport.TransportError {
   while true {
     match self.listener.accept(0) {
-      Some(connection) => self.add_connection(connection)
+      Some(connection) => self.add_connection(connection, now_ms)
       None => break
     }
   }
@@ -146,6 +172,7 @@ fn RelayServer::accept_pending(
 fn RelayServer::add_connection(
   self : RelayServer,
   connection : @transport.Connection,
+  now_ms : UInt64,
 ) -> Unit {
   let session = match @relay_core.relay_session() {
     Ok(value) => value
@@ -154,17 +181,17 @@ fn RelayServer::add_connection(
       return
     }
   }
-  let driver = @transport.QuicSessionDriver::new(
-    connection,
-    session,
-    clock=self.clock,
-  )
+  let driver = @transport.QuicSessionDriver::new(connection, session)
+  driver.set_now_ms(now_ms)
   let operations = driver.operations()
   let port = @relay_core.RelayConnectionPort::new(
     operations~,
     failed=fn() { driver.failed() },
     receive=fn(event) { driver.receive(event) },
-    tick=fn() { driver.tick() },
+    tick=fn(now_ms) {
+      driver.set_now_ms(now_ms)
+      driver.tick()
+    },
     next_deadline_ms=fn() { driver.next_deadline_ms() },
     take_notices=fn() { driver.take_notices() },
     take_opened_streams=fn() { driver.take_opened_streams() },
@@ -178,11 +205,7 @@ fn RelayServer::add_connection(
 
 ///|
 fn RelayServer::drain_transport_events(self : RelayServer) -> Unit {
-  let ids : Array[Int64] = []
-  for (id, _) in self.connections {
-    ids.push(id)
-  }
-  for id in ids {
+  for id in sorted_connection_ids(self.connections) {
     guard self.connections.get(id) is Some(conn) else { continue }
     if !self.core.connection_active(id) {
       self.core.transport_closed(id)

@@ -99,6 +99,7 @@ pub fn QuicSessionDriver::next_deadline_ms(Self) -> UInt64?
 pub fn QuicSessionDriver::operations(Self) -> @driver.SessionOperations
 pub fn QuicSessionDriver::pump(Self) -> Unit
 pub fn QuicSessionDriver::receive(Self, @session.SessionEvent) -> Unit
+pub fn QuicSessionDriver::set_now_ms(Self, UInt64) -> Unit
 pub fn QuicSessionDriver::take_notices(Self) -> Array[@session.SessionNotice]
 pub fn QuicSessionDriver::take_opened_streams(Self) -> Array[(@session.StreamPurpose, @session.StreamId)]
 pub fn QuicSessionDriver::tick(Self) -> Unit

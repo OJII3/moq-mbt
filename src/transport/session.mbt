@@ -331,6 +331,15 @@ pub fn QuicSessionDriver::pump(self : QuicSessionDriver) -> Unit {
 }
 
 ///|
+/// Set the shared monotonic time explicitly for the next driver boundary.
+pub fn QuicSessionDriver::set_now_ms(
+  self : QuicSessionDriver,
+  now_ms : UInt64,
+) -> Unit {
+  self.driver.set_now_ms(now_ms)
+}
+
+///|
 /// Advance the shared monotonic clock, expire timed session state, and pump
 /// pending actions.
 pub fn QuicSessionDriver::tick(self : QuicSessionDriver) -> Unit {

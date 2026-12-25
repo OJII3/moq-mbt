@@ -21,11 +21,12 @@ pub(all) struct RelayConfig {
   max_tracks : UInt64
   max_pending_subscriptions : UInt64
   max_rendezvous_timeout_ms : UInt64
+  max_buffered_bytes_per_destination : UInt64
 }
 pub fn RelayConfig::default() -> Self
 
 type RelayConnectionPort
-pub fn RelayConnectionPort::new(operations~ : @driver.SessionOperations, failed~ : () -> Bool, receive~ : (@session.SessionEvent) -> Unit, tick~ : () -> Unit, next_deadline_ms~ : () -> UInt64?, take_notices~ : () -> Array[@session.SessionNotice], take_opened_streams~ : () -> Array[(@session.StreamPurpose, @session.StreamId)], close~ : () -> Unit) -> Self
+pub fn RelayConnectionPort::new(operations~ : @driver.SessionOperations, failed~ : () -> Bool, receive~ : (@session.SessionEvent) -> Unit, tick~ : (UInt64) -> Unit, next_deadline_ms~ : () -> UInt64?, take_notices~ : () -> Array[@session.SessionNotice], take_opened_streams~ : () -> Array[(@session.StreamPurpose, @session.StreamId)], close~ : () -> Unit) -> Self
 
 type RelayCore
 pub fn RelayCore::add_connection(Self, RelayConnectionPort) -> Int64?

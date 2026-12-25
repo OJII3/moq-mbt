@@ -867,6 +867,31 @@ test "driver set_clock supplies session time through operations" {
 }
 
 ///|
+test "driver set_now_ms replaces an installed clock source" {
+  let transport = FakeTransport::new()
+  let session = driver_ready_session()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
+  driver.set_clock(fn() { 500UL })
+  driver.set_now_ms(100UL)
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  assert_eq(ops.publish_track(track, TrackAlias(1UL)), Ok(RequestId(0UL)))
+  assert_eq(ops.send_goaway(10UL), Ok(()))
+  assert_eq(driver.last_clock_ms, Some(100UL))
+  driver.tick()
+  assert_eq(driver.take_notices(), [])
+  driver.set_now_ms(110UL)
+  driver.tick()
+  assert_eq(driver.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(0x10UL, b""))),
+  ])
+  assert_eq(transport.closes, [(0x10UL, b"")])
+}
+
+///|
 test "driver forwards only nondecreasing clock observations" {
   let transport = FakeTransport::new()
   let driver = SessionDriver::new(

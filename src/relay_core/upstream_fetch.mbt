@@ -209,6 +209,7 @@ fn RelayCore::start_upstream_fetch(
           finished: false,
           closed: false,
           buffered: [],
+          buffered_bytes: 0UL,
         }
         self.upstream_fetches[job_id] = job
         publisher.upstream_fetch_jobs[upstream_request_id] = job_id
@@ -239,6 +240,8 @@ fn RelayCore::cleanup_upstream_fetch_job(
     return
   }
   job.closed = true
+  job.buffered.clear()
+  job.buffered_bytes = 0UL
   match self.connections.get(job.publisher_connection_id) {
     Some(conn) =>
       match conn.upstream_fetch_jobs.get(job.upstream_request_id) {
@@ -416,6 +419,12 @@ fn RelayCore::flush_upstream_fetch_job(
   }
   while !job.buffered.is_empty() {
     let frame = job.buffered.remove(0)
+    let frame_bytes = upstream_fetch_frame_bytes(frame)
+    job.buffered_bytes = if frame_bytes >= job.buffered_bytes {
+      0UL
+    } else {
+      job.buffered_bytes - frame_bytes
+    }
     let result = match frame {
       UpstreamFetchObject(object) =>
         conn.operations.send_fetch_object(job.downstream_request_id, object)
@@ -447,6 +456,25 @@ fn RelayCore::flush_upstream_fetch_job(
     }
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(_)) => self.abort_downstream_relayed_fetch(job, true)
+  }
+}
+
+///|
+fn upstream_fetch_frame_will_buffer(job : UpstreamFetchJob) -> Bool {
+  !job.downstream_accepted || !job.downstream_stream_open
+}
+
+///|
+/// Abort a relayed FETCH job whose remaining buffered frames would exceed the
+/// per-destination cap after a flush that could not drain them.
+fn RelayCore::enforce_upstream_fetch_buffer_cap(
+  self : RelayCore,
+  job : UpstreamFetchJob,
+) -> Unit {
+  if !job.closed &&
+    !job.finished &&
+    job.buffered_bytes > self.config.max_buffered_bytes_per_destination {
+    self.abort_downstream_relayed_fetch(job, true)
   }
 }
 
@@ -522,6 +550,17 @@ fn RelayCore::handle_upstream_fetch_object(
   if job.closed || job.finished {
     return
   }
+  let frame = UpstreamFetchObject(object)
+  let bytes = upstream_fetch_frame_bytes(frame)
+  if upstream_fetch_frame_will_buffer(job) &&
+    buffer_would_exceed(
+      job.buffered_bytes,
+      bytes,
+      self.config.max_buffered_bytes_per_destination,
+    ) {
+    self.abort_downstream_relayed_fetch(job, true)
+    return
+  }
   match self.tracks.get(job.track_key) {
     Some(hub) =>
       hub.cache.put({
@@ -534,8 +573,10 @@ fn RelayCore::handle_upstream_fetch_object(
       })
     None => ()
   }
-  job.buffered.push(UpstreamFetchObject(object))
+  job.buffered.push(frame)
+  job.buffered_bytes = job.buffered_bytes + bytes
   self.flush_upstream_fetch_job(job)
+  self.enforce_upstream_fetch_buffer_cap(job)
 }
 
 ///|
@@ -552,8 +593,21 @@ fn RelayCore::handle_upstream_fetch_range_end(
   if job.closed || job.finished {
     return
   }
-  job.buffered.push(UpstreamFetchRangeEnd(range_end))
+  let frame = UpstreamFetchRangeEnd(range_end)
+  let bytes = upstream_fetch_frame_bytes(frame)
+  if upstream_fetch_frame_will_buffer(job) &&
+    buffer_would_exceed(
+      job.buffered_bytes,
+      bytes,
+      self.config.max_buffered_bytes_per_destination,
+    ) {
+    self.abort_downstream_relayed_fetch(job, true)
+    return
+  }
+  job.buffered.push(frame)
+  job.buffered_bytes = job.buffered_bytes + bytes
   self.flush_upstream_fetch_job(job)
+  self.enforce_upstream_fetch_buffer_cap(job)
 }
 
 ///|
@@ -695,7 +749,7 @@ fn RelayCore::fail_upstream_fetches_for_publisher(
     reason: b"",
     redirect: b"",
   }
-  for job_id in job_ids {
+  for job_id in sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) => self.fail_upstream_fetch_job(job, error)
       None => ()
@@ -728,7 +782,7 @@ fn RelayCore::fail_upstream_fetches_for_publisher_ref(
     reason,
     redirect: b"",
   }
-  for job_id in job_ids {
+  for job_id in sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) => self.fail_upstream_fetch_job(job, error)
       None => ()
@@ -747,7 +801,7 @@ fn RelayCore::release_downstream_fetches(
   for (_, job_id) in conn.downstream_fetch_jobs {
     job_ids.push(job_id)
   }
-  for job_id in job_ids {
+  for job_id in sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) =>
         if !job.closed {

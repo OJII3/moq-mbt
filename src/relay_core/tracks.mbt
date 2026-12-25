@@ -29,20 +29,26 @@ fn RelayCore::handle_publication(
   properties : Bytes,
 ) -> Unit {
   let key = track_key(track)
+  let mut retained_victim : String? = None
   if self.tracks.get(key) is None &&
     self.tracks.length().to_uint64() >= self.config.max_tracks {
-    let error = @protocol.RequestErrorMessage::{
-      code: 0x9UL,
-      retry_interval: 0UL,
-      reason: b"",
-      redirect: b"",
+    match self.find_reclaimable_retained_track() {
+      Some(victim) => retained_victim = Some(victim)
+      None => {
+        let error = @protocol.RequestErrorMessage::{
+          code: 0x9UL,
+          retry_interval: 0UL,
+          reason: b"",
+          redirect: b"",
+        }
+        match conn.operations.reject_publication(token, error) {
+          Ok(_) => ()
+          Err(Driver(_)) => self.queue_cleanup(conn.id)
+          Err(Session(_)) => ()
+        }
+        return
+      }
     }
-    match conn.operations.reject_publication(token, error) {
-      Ok(_) => ()
-      Err(Driver(_)) => self.queue_cleanup(conn.id)
-      Err(Session(_)) => ()
-    }
-    return
   }
   match conn.operations.accept_publication(token) {
     Ok(_) => ()
@@ -51,6 +57,10 @@ fn RelayCore::handle_publication(
       return
     }
     Err(Session(_)) => return
+  }
+  match retained_victim {
+    Some(victim) => self.remove_retained_track(victim)
+    None => ()
   }
   let hub = match self.tracks.get(key) {
     Some(existing) => existing
@@ -68,12 +78,14 @@ fn RelayCore::handle_publication(
       }
       let created = HubTrack::{
         track,
+        creation_seq: self.next_track_seq,
         properties,
         parameters,
         publishers: [],
         links: [],
         cache,
       }
+      self.next_track_seq = self.next_track_seq + 1UL
       self.tracks[key] = created
       created
     }
@@ -481,6 +493,88 @@ fn RelayCore::maybe_remove_empty_track(self : RelayCore, key : String) -> Unit {
 }
 
 ///|
+fn RelayCore::has_active_upstream_fetch_for_track(
+  self : RelayCore,
+  key : String,
+) -> Bool {
+  for (_, job) in self.upstream_fetches {
+    if !job.closed && job.track_key == key {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Find the oldest track that is only retaining cached Objects so a new track
+/// can use its slot. Tracks with publishers, subscriber links, or an active
+/// upstream FETCH job are still in use and are skipped. The caller removes the
+/// returned track only after the replacement publication is accepted.
+fn RelayCore::find_reclaimable_retained_track(self : RelayCore) -> String? {
+  let mut oldest_key : String? = None
+  let mut oldest_seq = 0UL
+  for (key, track) in self.tracks {
+    if !track.publishers.is_empty() || !track.links.is_empty() {
+      continue
+    }
+    if self.has_active_upstream_fetch_for_track(key) {
+      continue
+    }
+    match oldest_key {
+      None => {
+        oldest_key = Some(key)
+        oldest_seq = track.creation_seq
+      }
+      Some(_) =>
+        if track.creation_seq < oldest_seq {
+          oldest_key = Some(key)
+          oldest_seq = track.creation_seq
+        }
+    }
+  }
+  oldest_key
+}
+
+///|
+fn RelayCore::remove_retained_track(self : RelayCore, key : String) -> Unit {
+  match self.tracks.get(key) {
+    Some(track) => track.cache.clear()
+    None => ()
+  }
+  self.tracks.remove(key)
+}
+
+///|
+/// Re-evaluate a SUBSCRIBE_TRACKS registration after a stopping outgoing
+/// PUBLISH link is removed. Only registrations that still exist are considered;
+/// `push_track_to_subscribe_tracks_registration` checks the current prefix,
+/// publishers, and direct-subscription deduplication.
+fn RelayCore::restart_stopped_outgoing_publish(
+  self : RelayCore,
+  conn : RelayConnection,
+  track_key : String,
+  subscribe_tracks_request_id : @session.RequestId?,
+) -> Unit {
+  match subscribe_tracks_request_id {
+    Some(id) =>
+      if !conn.closing && !conn.failed() {
+        match conn.subscribe_tracks.get(id) {
+          Some(registration) =>
+            match self.tracks.get(track_key) {
+              Some(hub) =>
+                self.push_track_to_subscribe_tracks_registration(
+                  conn, registration, track_key, hub,
+                )
+              None => ()
+            }
+          None => ()
+        }
+      }
+    None => ()
+  }
+}
+
+///|
 fn RelayCore::retire_subscription_link(
   self : RelayCore,
   conn : RelayConnection,
@@ -494,12 +588,20 @@ fn RelayCore::retire_subscription_link(
   self.remove_link_from_track_and_conn(conn, link)
   remove_fill_mappings_for_link(conn, link.id)
   link.fill_pending = 0
+  let mut restart_subscribe_tracks : @session.RequestId? = None
   let was_registered = match link.kind {
     RegisteredSubscription => {
       self.release_local_track(conn, link.id)
       true
     }
     OutgoingPublishSubscription(request_id) => {
+      if link.stopping {
+        match conn.outgoing_publishes.get(request_id) {
+          Some(state) =>
+            restart_subscribe_tracks = Some(state.subscribe_tracks_request_id)
+          None => ()
+        }
+      }
       conn.outgoing_publishes.remove(request_id)
       false
     }
@@ -508,6 +610,11 @@ fn RelayCore::retire_subscription_link(
   if was_registered {
     self.publish_track_to_subscribe_tracks(link.track_key)
   }
+  self.restart_stopped_outgoing_publish(
+    conn,
+    link.track_key,
+    restart_subscribe_tracks,
+  )
 }
 
 ///|
@@ -566,11 +673,7 @@ fn RelayCore::drop_link_targets(
   conn : RelayConnection,
   link : SubscriberLink,
 ) -> Unit {
-  let ids : Array[Int64] = []
-  for (id, _) in link.active_targets {
-    ids.push(id)
-  }
-  for id in ids {
+  for id in sorted_int64_keys(link.active_targets) {
     match conn.targets.get(id) {
       Some(target) => self.abort_downstream_target(target)
       None => ()
@@ -663,11 +766,7 @@ fn RelayCore::try_release_registrations(self : RelayCore) -> Unit {
     if conn.closing || conn.failed() {
       continue
     }
-    let link_ids : Array[Int64] = []
-    for (link_id, _) in conn.registrations {
-      link_ids.push(link_id)
-    }
-    for link_id in link_ids {
+    for link_id in sorted_int64_keys(conn.registrations) {
       if conn.closing || conn.failed() {
         break
       }
@@ -787,11 +886,7 @@ fn RelayCore::try_complete_link(
 ///|
 fn RelayCore::retry_pending_done(self : RelayCore) -> Unit {
   let mut retry_needed = false
-  let track_keys : Array[String] = []
-  for (key, _) in self.tracks {
-    track_keys.push(key)
-  }
-  for key in track_keys {
+  for key in sorted_string_keys(self.tracks) {
     guard self.tracks.get(key) is Some(track) else { continue }
     let links = track.links.copy()
     for link in links {
@@ -857,7 +952,7 @@ fn RelayCore::handle_object_received(
       }
       let targets : Array[OutgoingTarget] = []
       for link in hub.links.copy() {
-        if !link.active || link.done_sent {
+        if !link.active || link.done_sent || link.stopping {
           continue
         }
         match self.open_downstream_target(link, header) {
@@ -915,6 +1010,9 @@ fn RelayCore::open_downstream_target(
   if conn.closing || conn.failed() {
     return None
   }
+  if link.stopping {
+    return None
+  }
   let rewritten = @protocol.SubgroupHeader::{
     track_alias: link.track_alias.to_uint64(),
     group_id: header.group_id,
@@ -940,6 +1038,7 @@ fn RelayCore::open_downstream_target(
         finish_requested: false,
         finish_sent: false,
         buffered: [],
+        buffered_bytes: 0UL,
       }
       conn.targets[target_id] = target
       conn.targets_by_token[token] = target
@@ -989,7 +1088,19 @@ fn RelayCore::forward_frame_to_target(
           }
       }
     }
-    None => target.buffered.push(frame)
+    None => {
+      let bytes = subgroup_frame_bytes(frame)
+      if buffer_would_exceed(
+          target.buffered_bytes,
+          bytes,
+          self.config.max_buffered_bytes_per_destination,
+        ) {
+        self.abort_downstream_target(target)
+        return
+      }
+      target.buffered.push(frame)
+      target.buffered_bytes = target.buffered_bytes + bytes
+    }
   }
 }
 
@@ -1091,7 +1202,7 @@ fn RelayCore::handle_object_datagram(
     None => return
   }
   for link in hub.links.copy() {
-    if !link.active || link.done_sent {
+    if !link.active || link.done_sent || link.stopping {
       continue
     }
     guard self.connections.get(link.connection_id) is Some(target_conn) else {

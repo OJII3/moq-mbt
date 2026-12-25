@@ -579,12 +579,15 @@ fn aborted_stream_mark(
 
 ///|
 /// Update the monotonic time shared with the session and used to expire queued
-/// object writes. Call `tick` or `pump` to apply it to session deadlines.
+/// object writes. An explicit value replaces any source installed with
+/// `set_clock` until `set_clock` is called again. Call `tick` or `pump` to
+/// apply it to session deadlines.
 pub fn[T] SessionDriver::set_now_ms(
   self : SessionDriver[T],
   now_ms : UInt64,
 ) -> Unit {
   self.clock.now_ms = now_ms
+  self.clock.source = None
   self.clock.configured = true
 }
 
@@ -592,6 +595,7 @@ pub fn[T] SessionDriver::set_now_ms(
 /// Supply the monotonic clock shared by the driver and its session. Timed
 /// session operations read it directly, and driver boundaries feed it as
 /// `Clock` events before delivering events, dispatching actions, and pumping.
+/// A later `set_now_ms` replaces this source with an explicit time.
 pub fn[T] SessionDriver::set_clock(
   self : SessionDriver[T],
   clock : () -> UInt64,

@@ -25,6 +25,7 @@ pub fn RelayCore::new(config : RelayConfig) -> RelayCore {
     next_link_id: 1L,
     next_target_id: 1L,
     next_upstream_fetch_id: 1L,
+    next_track_seq: 0UL,
     connections: {},
     tracks: {},
     namespaces: {},
@@ -146,6 +147,7 @@ pub fn RelayCore::cycle(self : RelayCore, now_ms : UInt64) -> Unit {
   }
   self.now_ms = @moq_core.monotonic_clock_next(self.now_ms, now_ms)
   self.tick_drivers()
+  self.drain_driver_outputs()
   self.expire_pending_subscriptions()
   self.drain_driver_outputs()
   self.retry_pending_done()
@@ -184,7 +186,7 @@ fn RelayCore::connection_ids(self : RelayCore) -> Array[Int64] {
   for (id, _) in self.connections {
     ids.push(id)
   }
-  ids
+  sorted_int64s(ids)
 }
 
 ///|
@@ -206,7 +208,7 @@ fn RelayCore::tick_drivers(self : RelayCore) -> Unit {
     if conn.closing {
       continue
     }
-    (conn.port.tick)()
+    (conn.port.tick)(self.now_ms)
     if conn.failed() {
       self.queue_cleanup(id)
     }
@@ -298,6 +300,7 @@ fn RelayCore::handle_opened_stream(
             conn.targets_by_stream[stream] = target
             let buffered = target.buffered
             target.buffered = []
+            target.buffered_bytes = 0UL
             for frame in buffered {
               self.forward_frame_to_target(target, frame)
             }
@@ -338,25 +341,19 @@ fn RelayCore::process_cleanup_queue(self : RelayCore) -> Unit {
 fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   guard self.connections.remove_and_get(id) is Some(conn) else { return }
   conn.closing = true
-  let namespace_request_ids : Array[@session.RequestId] = []
-  for (request_id, _) in conn.namespace_publishers {
-    namespace_request_ids.push(request_id)
-  }
-  for request_id in namespace_request_ids {
+  for request_id in sorted_request_id_keys(conn.namespace_publishers) {
     match conn.namespace_publishers.remove_and_get(request_id) {
       Some(key) => self.remove_namespace_publisher_ref(id, request_id, key)
       None => ()
     }
   }
-  let target_ids : Array[Int64] = []
-  for (target_id, _) in conn.targets {
-    target_ids.push(target_id)
-  }
-  for target_id in target_ids {
+  for target_id in sorted_int64_keys(conn.targets) {
     match conn.targets.get(target_id) {
       Some(target) => {
         target.dead = true
         target.retired = true
+        target.buffered.clear()
+        target.buffered_bytes = 0UL
         target.link.active_targets.remove(target.id)
       }
       None => ()
@@ -365,11 +362,7 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   conn.targets.clear()
   conn.targets_by_stream.clear()
   conn.targets_by_token.clear()
-  let upstream_keys : Array[@session.StreamId] = []
-  for (stream, _) in conn.upstream_streams {
-    upstream_keys.push(stream)
-  }
-  for stream in upstream_keys {
+  for stream in sorted_stream_keys(conn.upstream_streams) {
     match conn.upstream_streams.remove_and_get(stream) {
       Some(state) =>
         for target in state.targets {
@@ -382,11 +375,7 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   }
   self.fail_upstream_fetches_for_publisher(conn)
   self.release_downstream_fetches(conn)
-  let track_keys : Array[String] = []
-  for (key, _) in self.tracks {
-    track_keys.push(key)
-  }
-  for key in track_keys {
+  for key in sorted_string_keys(self.tracks) {
     guard self.tracks.get(key) is Some(track) else { continue }
     let kept_links : Array[SubscriberLink] = []
     let mut removed_link = false
@@ -452,6 +441,8 @@ fn RelayCore::retire_target(self : RelayCore, target : OutgoingTarget) -> Unit {
   }
   target.retired = true
   target.dead = true
+  target.buffered.clear()
+  target.buffered_bytes = 0UL
   target.link.active_targets.remove(target.id)
   match self.connections.get(target.connection_id) {
     Some(conn) => {

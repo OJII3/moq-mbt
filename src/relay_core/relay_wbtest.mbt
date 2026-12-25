@@ -227,6 +227,7 @@ test "relay excludes a track from subscribers that publish it themselves" {
   }
   let hub = HubTrack::{
     track,
+    creation_seq: 0UL,
     properties: b"",
     parameters: [],
     publishers: [],
@@ -250,6 +251,7 @@ test "track status response reports track properties and cached tail" {
   }
   let hub = HubTrack::{
     track,
+    creation_seq: 0UL,
     properties: b"\x01\x02",
     parameters: [],
     publishers: [],
@@ -304,6 +306,7 @@ test "relay config defaults and bounded cache limits" {
   assert_eq(config.max_tracks, 1024UL)
   assert_eq(config.max_pending_subscriptions, 256UL)
   assert_eq(config.max_rendezvous_timeout_ms, 60000UL)
+  assert_eq(config.max_buffered_bytes_per_destination, 16777216UL)
 
   let count_bounded = TrackCache::with_limits(1024UL, 2UL)
   count_bounded.put(cached_test_object(0UL, 0UL, b"a"))
@@ -369,6 +372,7 @@ test "hub track with a retained tail is not removable when empty" {
   }
   let empty = HubTrack::{
     track,
+    creation_seq: 0UL,
     properties: b"",
     parameters: [],
     publishers: [],
@@ -379,6 +383,7 @@ test "hub track with a retained tail is not removable when empty" {
 
   let with_tail = HubTrack::{
     track,
+    creation_seq: 0UL,
     properties: b"",
     parameters: [],
     publishers: [],
@@ -584,6 +589,7 @@ test "hub track metadata replacement clears retained cache" {
   }
   let hub = HubTrack::{
     track,
+    creation_seq: 0UL,
     properties: b"\x01\x02",
     parameters: [old_parameter],
     publishers: [],
@@ -630,6 +636,7 @@ test "subscribe tracks registration carries include properties and push paramete
   }
   let hub = HubTrack::{
     track,
+    creation_seq: 0UL,
     properties: b"\x02\x2a",
     parameters: [],
     publishers: [],
@@ -745,6 +752,7 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
   }
   let hub = HubTrack::{
     track,
+    creation_seq: 0UL,
     properties: b"",
     parameters: [],
     publishers: [],
@@ -766,6 +774,7 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
   assert_true(fetch_request_needs_upstream(hub, gap_start, gap_end, true))
   let early_hub = HubTrack::{
     track,
+    creation_seq: 0UL,
     properties: b"",
     parameters: [],
     publishers: [],
@@ -791,6 +800,7 @@ test "upstream fetch response preserves bounds and filters properties and end-of
   }
   let hub = HubTrack::{
     track,
+    creation_seq: 0UL,
     properties: b"\x01\x02",
     parameters: [],
     publishers: [],
