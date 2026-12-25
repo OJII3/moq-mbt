@@ -58,11 +58,7 @@ fn RelayCore::sync_namespaces_to_connection(
   self : RelayCore,
   conn : RelayConnection,
 ) -> Unit {
-  let keys : Array[String] = []
-  for (key, _) in self.namespaces {
-    keys.push(key)
-  }
-  for key in keys {
+  for key in sorted_string_keys(self.namespaces) {
     guard self.namespaces.get(key) is Some(hub) else { continue }
     if !self.send_application_namespace(conn, hub.track_namespace) {
       break
@@ -76,11 +72,7 @@ fn RelayCore::advertise_matching_namespaces(
   conn : RelayConnection,
   prefix : @protocol.TrackNamespace,
 ) -> Unit {
-  let keys : Array[String] = []
-  for (key, _) in self.namespaces {
-    keys.push(key)
-  }
-  for key in keys {
+  for key in sorted_string_keys(self.namespaces) {
     guard self.namespaces.get(key) is Some(hub) else { continue }
     if namespace_has_prefix(hub.track_namespace, prefix) {
       if !self.send_application_namespace(conn, hub.track_namespace) {
@@ -243,7 +235,8 @@ fn RelayCore::handle_namespace_subscription_requested(
   prefix : @protocol.TrackNamespace,
 ) -> Unit {
   let matching : Array[@protocol.TrackNamespace] = []
-  for (_, hub) in self.namespaces {
+  for key in sorted_string_keys(self.namespaces) {
+    guard self.namespaces.get(key) is Some(hub) else { continue }
     if namespace_has_prefix(hub.track_namespace, prefix) {
       matching.push(hub.track_namespace)
     }

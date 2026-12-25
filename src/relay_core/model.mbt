@@ -1,6 +1,8 @@
 ///|
 /// Limits enforced by one relay server. Cache byte/object limits apply per
-/// track; `max_rendezvous_timeout_ms` is in milliseconds.
+/// track; `max_buffered_bytes_per_destination` caps frames buffered in the
+/// relay core for one outgoing target or relayed upstream FETCH job; timeouts
+/// are in milliseconds.
 #derive(Debug, Eq)
 pub(all) struct RelayConfig {
   max_cache_bytes_per_track : UInt64
@@ -8,11 +10,13 @@ pub(all) struct RelayConfig {
   max_tracks : UInt64
   max_pending_subscriptions : UInt64
   max_rendezvous_timeout_ms : UInt64
+  max_buffered_bytes_per_destination : UInt64
 }
 
 ///|
 /// Default relay limits: 64 MiB / 65536 Objects per track cache, 1024 tracks,
-/// 256 pending rendezvous subscriptions, and a 60 second rendezvous cap.
+/// 256 pending rendezvous subscriptions, a 60 second rendezvous cap, and
+/// 16 MiB buffered per outgoing target or relayed upstream FETCH job.
 pub fn RelayConfig::default() -> RelayConfig {
   {
     max_cache_bytes_per_track: 64UL * 1024UL * 1024UL,
@@ -20,6 +24,7 @@ pub fn RelayConfig::default() -> RelayConfig {
     max_tracks: 1024UL,
     max_pending_subscriptions: 256UL,
     max_rendezvous_timeout_ms: 60000UL,
+    max_buffered_bytes_per_destination: 16UL * 1024UL * 1024UL,
   }
 }
 
@@ -32,6 +37,7 @@ struct RelayCore {
   mut next_link_id : Int64
   mut next_target_id : Int64
   mut next_upstream_fetch_id : Int64
+  mut next_track_seq : UInt64
   connections : Map[Int64, RelayConnection]
   tracks : Map[String, HubTrack]
   namespaces : Map[String, HubNamespace]
@@ -48,7 +54,7 @@ struct RelayConnectionPort {
   operations : @driver.SessionOperations
   failed : () -> Bool
   receive : (@session.SessionEvent) -> Unit
-  tick : () -> Unit
+  tick : (UInt64) -> Unit
   next_deadline_ms : () -> UInt64?
   take_notices : () -> Array[@session.SessionNotice]
   take_opened_streams : () -> Array[(@session.StreamPurpose, @session.StreamId)]
@@ -61,7 +67,7 @@ pub fn RelayConnectionPort::new(
   operations~ : @driver.SessionOperations,
   failed~ : () -> Bool,
   receive~ : (@session.SessionEvent) -> Unit,
-  tick~ : () -> Unit,
+  tick~ : (UInt64) -> Unit,
   next_deadline_ms~ : () -> UInt64?,
   take_notices~ : () -> Array[@session.SessionNotice],
   take_opened_streams~ : () -> Array[
@@ -113,6 +119,7 @@ fn RelayConnection::failed(self : RelayConnection) -> Bool {
 ///|
 priv struct HubTrack {
   track : @protocol.TrackName
+  creation_seq : UInt64
   mut properties : Bytes
   mut parameters : Array[@protocol.MessageParameter]
   mut publishers : Array[PublisherSource]
@@ -311,6 +318,7 @@ priv struct OutgoingTarget {
   mut finish_requested : Bool
   mut finish_sent : Bool
   mut buffered : Array[@protocol.SubgroupFrame]
+  mut buffered_bytes : UInt64
 }
 
 ///|
@@ -357,6 +365,7 @@ priv struct UpstreamFetchJob {
   mut finished : Bool
   mut closed : Bool
   buffered : Array[UpstreamFetchFrame]
+  mut buffered_bytes : UInt64
 }
 
 ///|

@@ -257,7 +257,10 @@ fn RelayCore::stop_outgoing_publishes_for_registration(
   keep_prefix : @protocol.TrackNamespace?,
 ) -> Unit {
   let request_ids : Array[@session.RequestId] = []
-  for (request_id, state) in conn.outgoing_publishes {
+  for request_id in sorted_request_id_keys(conn.outgoing_publishes) {
+    guard conn.outgoing_publishes.get(request_id) is Some(state) else {
+      continue
+    }
     if state.subscribe_tracks_request_id != subscribe_tracks_request_id {
       continue
     }
@@ -316,11 +319,7 @@ fn RelayCore::push_matching_tracks_to_registration(
   conn : RelayConnection,
   registration : SubscribeTracksRegistration,
 ) -> Unit {
-  let keys : Array[String] = []
-  for (key, _) in self.tracks {
-    keys.push(key)
-  }
-  for key in keys {
+  for key in sorted_string_keys(self.tracks) {
     if conn.closing || conn.failed() {
       break
     }
@@ -451,13 +450,12 @@ fn RelayCore::publish_track_to_subscribe_tracks(
     if conn.closing || conn.failed() {
       continue
     }
-    let registrations : Array[SubscribeTracksRegistration] = []
-    for (_, registration) in conn.subscribe_tracks {
-      registrations.push(registration)
-    }
-    for registration in registrations {
+    for request_id in sorted_request_id_keys(conn.subscribe_tracks) {
       if conn.closing || conn.failed() {
         break
+      }
+      guard conn.subscribe_tracks.get(request_id) is Some(registration) else {
+        continue
       }
       self.push_track_to_subscribe_tracks_registration(
         conn, registration, key, hub,
@@ -573,10 +571,11 @@ fn RelayCore::handle_local_subscription_ended(
   request_id : @session.RequestId,
   stream : @session.StreamId,
 ) -> Unit {
-  match conn.outgoing_publishes.remove_and_get(request_id) {
-    Some(_) => ()
+  let outgoing = match conn.outgoing_publishes.get(request_id) {
+    Some(value) => value
     None => return
   }
+  conn.outgoing_publishes.remove(request_id)
   guard conn.links_by_stream.get(stream) is Some(link) else { return }
   let matches = match link.kind {
     OutgoingPublishSubscription(link_request_id) =>
@@ -585,6 +584,10 @@ fn RelayCore::handle_local_subscription_ended(
   }
   if !matches {
     return
+  }
+  let mut restart_subscribe_tracks : @session.RequestId? = None
+  if link.stopping {
+    restart_subscribe_tracks = Some(outgoing.subscribe_tracks_request_id)
   }
   if link.active {
     link.active = false
@@ -611,4 +614,9 @@ fn RelayCore::handle_local_subscription_ended(
     remove_link_maps(conn, link)
   }
   self.maybe_remove_empty_track(link.track_key)
+  self.restart_stopped_outgoing_publish(
+    conn,
+    link.track_key,
+    restart_subscribe_tracks,
+  )
 }
