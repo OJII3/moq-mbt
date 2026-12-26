@@ -13,6 +13,10 @@ fn configured_test_session(
     max_object_buffer_bytes: 16UL * 1024UL * 1024UL,
     max_closed_request_stream_routes: 1024UL,
     max_completed_requests: 1024UL,
+    max_peer_update_ids: 1024UL,
+    max_pending_peer_updates: 16UL,
+    max_active_namespaces: 1024UL,
+    max_session_buffered_bytes: 64UL * 1024UL * 1024UL,
   }
   client_session_ready(config~)
 }
@@ -27,6 +31,10 @@ fn setup_only_session(control_stream_buffer_limit : UInt64) -> @session.Session 
     max_object_buffer_bytes: 16UL * 1024UL * 1024UL,
     max_closed_request_stream_routes: 1024UL,
     max_completed_requests: 1024UL,
+    max_peer_update_ids: 1024UL,
+    max_pending_peer_updates: 16UL,
+    max_active_namespaces: 1024UL,
+    max_session_buffered_bytes: 64UL * 1024UL * 1024UL,
   }).unwrap()
 }
 

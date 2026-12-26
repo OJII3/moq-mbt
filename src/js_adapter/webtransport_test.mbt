@@ -1,14 +1,45 @@
 ///|
+test "webtransport setup drops native PATH and AUTHORITY options" {
+  let setup = @protocol.Setup::{
+    options: [
+      { kind: @protocol.setup_option_path, value: Data(b"/moq?interop=1"), },
+      {
+        kind: @protocol.setup_option_authority,
+        value: Data(b"example.test:443"),
+      },
+      {
+        kind: @protocol.setup_option_moqt_implementation,
+        value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+      },
+    ],
+  }
+  assert_eq(@js_adapter.setup_for_webtransport(setup), {
+    options: [
+      {
+        kind: @protocol.setup_option_moqt_implementation,
+        value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+      },
+    ],
+  })
+  assert_eq(
+    @js_adapter.setup_for_webtransport({ options: [], }).options.length(),
+    0,
+  )
+}
+
+///|
 async test "WebTransport connection and session lifecycle" {
   ffi_install_fake_webtransport("moqt-22", false, false)
   let connection = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/live?q=1") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   assert_eq(ffi_fake_url(), "https://example.test/live?q=1")
   assert_eq(ffi_fake_protocol(), "moqt-22")
+  assert_eq(connection.offered_version(), Draft22)
   assert_true(connection.ready().wait() is Ok("moqt-22"))
+  assert_eq(connection.negotiated_version(), Some(Draft22))
   ffi_fake_peer_close(37, "peer done")
   match connection.closed().wait() {
     PeerClose(info) => {
@@ -17,18 +48,20 @@ async test "WebTransport connection and session lifecycle" {
     }
     LocalClose => fail("peer close was reported as local")
     Failed(error) => fail("unexpected close failure: " + error.message)
+    @js_adapter.WebTransportClose::.. => fail("unexpected close outcome")
   }
 
   ffi_install_fake_webtransport("not-moqt-22", false, false)
   let mismatch = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/mismatch") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   match mismatch.ready().wait() {
     Err(error) => assert_eq(error.name, "ProtocolError")
     Ok(_) => fail("a different subprotocol was accepted")
   }
+  assert_eq(mismatch.negotiated_version(), None)
   assert_true(mismatch.was_closed_locally())
   assert_eq(ffi_fake_close_calls(), 1)
   assert_true(mismatch.close(0L, "again") is Ok(_))
@@ -40,7 +73,7 @@ async test "WebTransport connection and session lifecycle" {
   let failed = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/failure") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   match failed.ready().wait() {
     Err(error) => assert_eq(error.message, "server rejected request")
@@ -51,7 +84,7 @@ async test "WebTransport connection and session lifecycle" {
   let pending = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/path") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   assert_true(pending.wait_ready(1).wait() is Ok(false))
   assert_true(pending.was_closed_locally())
@@ -66,6 +99,7 @@ async test "WebTransport connection and session lifecycle" {
     LocalClose => ()
     PeerClose(_) => fail("local close was reported as peer close")
     Failed(error) => fail("unexpected close failure: " + error.message)
+    @js_adapter.WebTransportClose::.. => fail("unexpected close outcome")
   }
 
   ffi_install_fake_webtransport("moqt-22", false, false)
@@ -80,14 +114,14 @@ async test "WebTransport connection and session lifecycle" {
   let https_connection = match
     @js_adapter.WebTransportConnection::connect("https://example.test/path") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   assert_true(https_connection.close(0L, "done") is Ok(_))
   assert_true(https_connection.closed().wait() is LocalClose)
   let validation = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/path") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   assert_true(validation.close(-1L, "") is Err(_))
   assert_true(validation.close(0L, "界".repeat(342)) is Err(_))
@@ -96,14 +130,14 @@ async test "WebTransport connection and session lifecycle" {
       @js_adapter.bytes_to_uint8array(b"test hash"),
     ]) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   assert_eq(ffi_fake_certificate_hash_algorithm(), "sha-256")
   ffi_install_fake_webtransport("moqt-22", false, false)
   let connection = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/streams") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let stream = match connection.open_bidirectional().wait() {
     Ok(stream) => stream
@@ -282,7 +316,7 @@ async test "WebTransport connection and session lifecycle" {
       "moqt://example.test/active-limit",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   for _ in 0..<64 {
     assert_true(capped_connection.open_bidirectional().wait() is Ok(_))
@@ -336,7 +370,7 @@ async test "WebTransport connection and session lifecycle" {
   let pending_connection = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/open-race") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   ffi_fake_delay_stream_opens()
   let pending_opens : Array[
@@ -362,7 +396,7 @@ async test "WebTransport connection and session lifecycle" {
   let connection = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/datagrams") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let capability = connection.datagram_capability()
   assert_true(capability.enabled)
@@ -417,6 +451,8 @@ async test "WebTransport connection and session lifecycle" {
     DatagramsClosed => fail("datagram reader closed unexpectedly")
     DatagramReceiveFailed(error) =>
       fail("datagram reader failed: " + error.message)
+    @js_adapter.WebTransportDatagramEvent::.. =>
+      fail("unexpected datagram event")
   }
   ffi_fake_mutate_view(view)
   assert_eq(first, b"one")
@@ -427,6 +463,8 @@ async test "WebTransport connection and session lifecycle" {
     DatagramsClosed => fail("datagram reader closed unexpectedly")
     DatagramReceiveFailed(error) =>
       fail("datagram reader failed: " + error.message)
+    @js_adapter.WebTransportDatagramEvent::.. =>
+      fail("unexpected datagram event")
   }
 
   // The byte limit must reject overflow and recover after completion.
@@ -463,6 +501,7 @@ async test "WebTransport connection and session lifecycle" {
     LocalClose => ()
     PeerClose(_) => fail("local close was reported as peer close")
     Failed(error) => fail("unexpected close failure: " + error.message)
+    @js_adapter.WebTransportClose::.. => fail("unexpected close outcome")
   }
   assert_true(waiting.wait() is DatagramsClosed)
   assert_true(!connection.datagram_capability().enabled)
@@ -478,7 +517,7 @@ async test "WebTransport connection and session lifecycle" {
       "moqt://example.test/no-datagrams",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   assert_true(!unavailable.datagram_capability().enabled)
   match unavailable.send_datagram(b"unavailable").wait() {
@@ -494,7 +533,7 @@ async test "WebTransport connection and session lifecycle" {
       "moqt://example.test/datagram-backpressure",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   ffi_fake_delay_datagram_writes()
   let pending_sends : Array[
@@ -522,6 +561,10 @@ async test "WebTransport connection and session lifecycle" {
   webtransport_session_driver_cleans_up_timers_and_streams()
   webtransport_session_driver_timer_follows_earliest_deadline()
   webtransport_stream_write_starts_without_waiting_for_ready()
+  webtransport_session_driver_accepts_injected_driver_config()
+  browser_client_accepts_injected_driver_config()
+  browser_client_exposes_connection_read_accessors()
+  webtransport_session_driver_pauses_and_resumes_receiving()
 }
 
 ///|
@@ -530,7 +573,7 @@ async fn webtransport_session_driver_routes_setup() -> Unit {
   let connection = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/session") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
@@ -561,7 +604,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
       "moqt://example.test/session-close",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
@@ -594,7 +637,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
       "moqt://example.test/session-failure",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let failed_session = match
     @session.Session::new(Client, Draft22, { options: [], }) {
@@ -638,7 +681,7 @@ async fn webtransport_session_driver_finishes_after_callback_failure() -> Unit {
       "moqt://example.test/open-failure",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
@@ -663,7 +706,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
       "moqt://example.test/stream-isolation",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
@@ -783,7 +826,7 @@ async fn webtransport_reports_event_byte_overflow() -> Unit {
       "moqt://example.test/event-byte-overflow",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let stream = match connection.open_bidirectional().wait() {
     Ok(stream) => stream
@@ -818,7 +861,7 @@ async fn webtransport_session_driver_drops_only_overflowed_stream() -> Unit {
       "moqt://example.test/stream-overflow",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
@@ -875,7 +918,7 @@ async fn webtransport_session_driver_timer_follows_earliest_deadline() -> Unit {
       "moqt://example.test/timer-deadline",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let session = match @session.Session::new(Client, Draft22, { options: [], }) {
     Ok(session) => session
@@ -932,7 +975,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   let clean_conn = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/clean") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let clean_session = match
     @session.Session::new(Client, Draft22, { options: [], }) {
@@ -957,7 +1000,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
       "moqt://example.test/peer-close",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let peer_session = match
     @session.Session::new(Client, Draft22, { options: [], }) {
@@ -981,7 +1024,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
       "moqt://example.test/ready-reject",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let fail_session = match
     @session.Session::new(Client, Draft22, { options: [], }) {
@@ -1002,7 +1045,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   let stream_conn = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/stream-gc") {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   for _ in 0..<20 {
     let stream = match stream_conn.open_unidirectional().wait() {
@@ -1057,7 +1100,7 @@ async fn webtransport_stream_write_starts_without_waiting_for_ready() -> Unit {
       "moqt://example.test/stream-write",
     ) {
     Ok(connection) => connection
-    Err(message) => fail(message)
+    Err(error) => fail(error.message())
   }
   let stream = match connection.open_bidirectional().wait() {
     Ok(stream) => stream
@@ -1071,6 +1114,285 @@ async fn webtransport_stream_write_starts_without_waiting_for_ready() -> Unit {
   assert_eq(ffi_fake_created_write_count(), 1)
   assert_eq(ffi_fake_created_write_bytes(), "sync")
   assert_true(pending.wait() is Ok(_))
+  ignore(connection.close(0L, "done"))
+  ignore(connection.closed().wait())
+}
+
+///|
+test "webtransport connect reports typed url and api errors" {
+  match @js_adapter.WebTransportConnection::connect("ftp://example.test/p") {
+    Err(UnsupportedScheme("ftp:")) => ()
+    Err(error) => fail("unexpected scheme error: " + error.message())
+    Ok(_) => fail("unsupported scheme was accepted")
+  }
+  match
+    @js_adapter.WebTransportConnection::connect(
+      "https://user:pass@example.test/p",
+    ) {
+    Err(UrlHasCredentials(_)) => ()
+    Err(error) => fail("unexpected credentials error: " + error.message())
+    Ok(_) => fail("credentials in the URL were accepted")
+  }
+  match
+    @js_adapter.WebTransportConnection::connect(
+      "https://example.test/p#fragment",
+    ) {
+    Err(UrlHasFragment(_)) => ()
+    Err(error) => fail("unexpected fragment error: " + error.message())
+    Ok(_) => fail("fragment in the URL was accepted")
+  }
+  match @js_adapter.WebTransportConnection::connect("not a url") {
+    Err(InvalidUrl(_)) => ()
+    Err(error) => fail("unexpected url error: " + error.message())
+    Ok(_) => fail("malformed URL was accepted")
+  }
+  ffi_remove_fake_webtransport()
+  match @js_adapter.WebTransportConnection::connect("https://example.test/p") {
+    Err(ApiUnavailable) => ()
+    Err(error) => fail("unexpected availability error: " + error.message())
+    Ok(_) => fail("missing WebTransport API was accepted")
+  }
+  ffi_install_fake_webtransport("moqt-22", false, false)
+}
+
+///|
+test "webtransport and browser client errors expose unified messages" {
+  ffi_install_fake_webtransport("moqt-22", false, false)
+  let url_error = match
+    @js_adapter.WebTransportConnection::connect("ftp://example.test/p") {
+    Err(error) => error
+    Ok(_) => fail("unsupported scheme was accepted")
+  }
+  assert_eq(
+    url_error.message(),
+    "expected an https:// or moqt:// URL, got scheme ftp:",
+  )
+  assert_eq(url_error.to_string(), url_error.message())
+  let client_error = @js_adapter.BrowserClientError::Connection(url_error)
+  assert_eq(client_error.message(), url_error.message())
+  assert_eq(client_error.to_string(), client_error.message())
+  let invalid_setup = match
+    @js_adapter.BrowserClient::connect("https://example.test/p", {
+      options: [
+        {
+          kind: @protocol.setup_option_moqt_implementation,
+          value: Data(b"first"),
+        },
+        {
+          kind: @protocol.setup_option_moqt_implementation,
+          value: Data(b"second"),
+        },
+      ],
+    }) {
+    Err(error) => error
+    Ok(_) => fail("duplicate setup option was accepted")
+  }
+  match invalid_setup {
+    InvalidSetup(error) => {
+      assert_eq(error.to_string(), error.message())
+      assert_true(invalid_setup.message().contains("invalid client setup: "))
+    }
+    _ => fail("invalid setup was not reported as InvalidSetup")
+  }
+  assert_eq(
+    @js_adapter.WebTransportError::ApiUnavailable.message(),
+    "WebTransport API is unavailable; use a supporting browser in a secure context",
+  )
+}
+
+///|
+async fn webtransport_session_driver_accepts_injected_driver_config() -> Unit {
+  ffi_install_fake_webtransport("moqt-22", false, false)
+  let connection = match
+    @js_adapter.WebTransportConnection::connect(
+      "moqt://example.test/driver-config",
+    ) {
+    Ok(connection) => connection
+    Err(error) => fail(error.message())
+  }
+  let driver = match
+    @js_adapter.WebTransportSessionDriver::from_setup(
+      connection,
+      { options: [], },
+      driver_config={
+        ..@driver.SessionDriverConfig::default(),
+        max_pending_opened_streams: 0,
+      },
+    ) {
+    Ok(driver) => driver
+    Err(error) => fail(error.message())
+  }
+  assert_true(driver.start() is Ok(_))
+  @js.sleep(5)
+  assert_true(driver.is_closed())
+  assert_true(connection.was_closed_locally())
+  ignore(connection.closed().wait())
+}
+
+///|
+async fn browser_client_exposes_connection_read_accessors() -> Unit {
+  ffi_install_fake_webtransport("moqt-22", false, false)
+  let client = match
+    @js_adapter.BrowserClient::connect("moqt://example.test/facade", {
+      options: [],
+    }) {
+    Ok(client) => client
+    Err(error) => fail(error.message())
+  }
+  assert_eq(client.offered_version(), Draft22)
+  assert_true(client.start() is Ok(_))
+  @js.sleep(5)
+  assert_eq(client.negotiated_version(), Some(Draft22))
+  assert_false(client.was_closed_locally())
+  assert_false(client.receiving_paused())
+  ignore(client.close(0L, "done"))
+  @js.sleep(5)
+  assert_true(client.was_closed_locally())
+  ignore(client.closed().wait())
+}
+
+///|
+async fn browser_client_accepts_injected_driver_config() -> Unit {
+  ffi_install_fake_webtransport("moqt-22", false, false)
+  let client = match
+    @js_adapter.BrowserClient::connect(
+      "moqt://example.test/client-driver-config",
+      { options: [], },
+      driver_config={
+        ..@driver.SessionDriverConfig::default(),
+        max_pending_opened_streams: 0,
+      },
+    ) {
+    Ok(client) => client
+    Err(error) => fail(error.message())
+  }
+  assert_true(client.start() is Ok(_))
+  @js.sleep(5)
+  assert_true(client.is_closed())
+  ignore(client.close(0L, "done"))
+  ignore(client.closed().wait())
+}
+
+///|
+async fn webtransport_session_driver_pauses_and_resumes_receiving() -> Unit {
+  ffi_install_fake_webtransport("moqt-22", false, false)
+  let connection = match
+    @js_adapter.WebTransportConnection::connect(
+      "moqt://example.test/backpressure",
+    ) {
+    Ok(connection) => connection
+    Err(error) => fail(error.message())
+  }
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let session_config = {
+    ..@session.SessionConfig::default(),
+    max_pending_peer_updates: 4096UL,
+  }
+  let driver_config = {
+    ..@driver.SessionDriverConfig::default(),
+    max_pending_notices: 2,
+    pending_overflow: Backpressure,
+  }
+  let driver = match
+    @js_adapter.WebTransportSessionDriver::from_setup(
+      connection,
+      { options: [], },
+      config=session_config,
+      driver_config~,
+    ) {
+    Ok(driver) => driver
+    Err(error) => fail(error.message())
+  }
+  assert_true(driver.start() is Ok(_))
+  let peer_setup = @protocol.encode_setup({ options: [], }).unwrap()
+  ffi_fake_push_peer_unidirectional_open(
+    @js_adapter.bytes_to_uint8array(peer_setup),
+  )
+  match driver.next_notice().wait() {
+    Some(Control(HandshakeCompleteNotice(_))) => ()
+    Some(_) => fail("unexpected notice before handshake completed")
+    None => fail("session ended before handshake completed")
+  }
+  match driver.next_opened_stream().wait() {
+    Some((Control, _)) => ()
+    Some(_) => fail("expected the control stream first")
+    None => fail("session ended before the control stream opened")
+  }
+  let publish_id = match
+    driver.operations().publish_track(track, TrackAlias(1UL)) {
+    Ok(id) => id
+    Err(error) => fail(error.message())
+  }
+  match driver.next_opened_stream().wait() {
+    Some((Request(id), _)) if id == publish_id => ()
+    Some(_) => fail("opened an unexpected stream for PUBLISH")
+    None => fail("session ended before the PUBLISH stream opened")
+  }
+  ffi_fake_push_created_data(
+    @js_adapter.bytes_to_uint8array(
+      @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
+    ),
+  )
+  let mut published = false
+  while !published {
+    match driver.next_notice().wait() {
+      Some(Publish(LocalPublishAcceptedNotice(id, _, _))) if id == publish_id =>
+        published = true
+      Some(_) => ()
+      None => fail("session ended before PUBLISH was accepted")
+    }
+  }
+  let subscribe = @protocol.encode_subscribe({
+    request_id: 1UL,
+    track,
+    parameters: [],
+  }).unwrap()
+  ffi_fake_push_peer_bidirectional_open(
+    @js_adapter.bytes_to_uint8array(subscribe),
+  )
+  let mut inbound : @session.InboundRequest? = None
+  while inbound is None {
+    match driver.next_notice().wait() {
+      Some(Subscribe(PeerSubscriptionRequestedNotice(token, _, _))) =>
+        inbound = Some(token)
+      Some(_) => ()
+      None => fail("session ended before peer SUBSCRIBE was reported")
+    }
+  }
+  match driver.operations().accept_subscription(inbound.unwrap()) {
+    Ok(_) => ()
+    Err(error) => fail(error.message())
+  }
+  let updates = 100
+  for index in 0..<updates {
+    let update = @protocol.encode_request_update({
+      request_id: (3 + 2 * index).to_uint64(),
+      parameters: [],
+    }).unwrap()
+    ffi_fake_push_peer_bidi_data(@js_adapter.bytes_to_uint8array(update))
+  }
+  @js.sleep(10)
+  assert_true(driver.backpressured())
+  assert_true(driver.input_backpressured())
+  assert_true(connection.receiving_paused())
+  assert_false(driver.is_closed())
+  let mut drained = 0
+  while drained < updates {
+    match driver.next_notice().wait() {
+      Some(Subscribe(PeerSubscriptionUpdateRequestedNotice(_, _, _))) =>
+        drained += 1
+      Some(_) => ()
+      None => fail("session ended while draining peer updates")
+    }
+  }
+  assert_false(driver.is_closed())
+  @js.sleep(5)
+  assert_false(driver.backpressured())
+  assert_false(driver.input_backpressured())
+  assert_false(connection.receiving_paused())
   ignore(connection.close(0L, "done"))
   ignore(connection.closed().wait())
 }
@@ -1329,6 +1651,27 @@ extern "js" fn ffi_fake_push_peer_unidirectional_open(
   #|   });
   #|   globalThis.__moqWtLast.incomingUni.enqueue(readable);
   #| }
+
+///|
+extern "js" fn ffi_fake_push_peer_bidirectional_open(
+  data : @arraybuffer.Uint8Array,
+) -> Unit =
+  #| (data) => {
+  #|   const readable = new ReadableStream({
+  #|     start(c) {
+  #|       globalThis.__moqWtLast.peerBidiController = c;
+  #|       c.enqueue(data);
+  #|     }
+  #|   });
+  #|   const writable = new WritableStream({ write() {} });
+  #|   globalThis.__moqWtLast.incomingBidi.enqueue({ readable, writable });
+  #| }
+
+///|
+extern "js" fn ffi_fake_push_peer_bidi_data(
+  data : @arraybuffer.Uint8Array,
+) -> Unit =
+  #| (data) => globalThis.__moqWtLast.peerBidiController.enqueue(data)
 
 ///|
 extern "js" fn ffi_fake_error_created_readable() -> Unit =

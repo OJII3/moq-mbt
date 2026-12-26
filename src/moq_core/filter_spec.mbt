@@ -80,7 +80,7 @@ pub fn range_filter_kind_valid(
 
 ///|
 /// Whether a Range Filter property type is even, as required for 0x28/0x29.
-pub fn filter_property_type_even(
+fn filter_property_type_even_impl(
   value : UInt64,
 ) -> Bool where {
   proof_ensure: result => result == filter_property_type_even_pred(value),
@@ -90,7 +90,7 @@ pub fn filter_property_type_even(
 
 ///|
 /// Whether a span has an inclusive end below its start.
-pub fn filter_span_end_before_start(
+fn filter_span_end_before_start_impl(
   span : FilterSpan,
 ) -> Bool where {
   proof_ensure: result => result == filter_span_end_before_start_pred(span),
@@ -103,7 +103,7 @@ pub fn filter_span_end_before_start(
 
 ///|
 /// Whether a 0x27 PRIORITY span leaves the 0..255 priority domain.
-pub fn filter_priority_span_invalid(
+fn filter_priority_span_invalid_impl(
   span : FilterSpan,
 ) -> Bool where {
   proof_ensure: result => result == filter_priority_span_invalid_pred(span),
@@ -120,7 +120,7 @@ pub fn filter_priority_span_invalid(
 
 ///|
 /// Check every span of one clause: end >= start and, for 0x27, <= 255.
-pub fn filter_clause_spans_invalid(
+fn filter_clause_spans_invalid_impl(
   spans : FixedArray[FilterSpan],
   c : FilterClauseSpec,
 ) -> Bool where {
@@ -132,8 +132,8 @@ pub fn filter_clause_spans_invalid(
     let span = spans[c.range_start + k]
     if !invalid &&
       (
-        filter_span_end_before_start(span) ||
-        (c.kind == 0x27UL && filter_priority_span_invalid(span))
+        filter_span_end_before_start_impl(span) ||
+        (c.kind == 0x27UL && filter_priority_span_invalid_impl(span))
       ) {
       invalid = true
     }
@@ -149,7 +149,7 @@ pub fn filter_clause_spans_invalid(
 
 ///|
 /// Check the per-clause Range Filter validity rules (a), (b), (c), (e), (f).
-pub fn filter_clause_local_invalid(
+fn filter_clause_local_invalid_impl(
   spans : FixedArray[FilterSpan],
   c : FilterClauseSpec,
 ) -> Bool where {
@@ -171,7 +171,7 @@ pub fn filter_clause_local_invalid(
         if filter_clause_property_type_invalid(c) {
           true
         } else {
-          filter_clause_spans_invalid(spans, c)
+          filter_clause_spans_invalid_impl(spans, c)
         }
     }
   }
@@ -185,7 +185,7 @@ fn filter_clause_property_type_invalid(
 } {
   if c.kind == 0x28UL || c.kind == 0x29UL {
     match c.property_type {
-      Some(value) => !filter_property_type_even(value)
+      Some(value) => !filter_property_type_even_impl(value)
       None => true
     }
   } else {
@@ -198,7 +198,7 @@ fn filter_clause_property_type_invalid(
 
 ///|
 /// Whether two clauses have the same (kind, set_id, property_type) key.
-pub fn filter_clause_same_key(
+fn filter_clause_same_key_impl(
   a : FilterClauseSpec,
   b : FilterClauseSpec,
 ) -> Bool where {
@@ -226,7 +226,7 @@ pub fn filter_clause_same_key(
 
 ///|
 /// Whether any clause fails the local validity rules.
-pub fn filter_clauses_have_any_invalid(
+fn filter_clauses_have_any_invalid_impl(
   clauses : FixedArray[FilterClauseSpec],
   spans : FixedArray[FilterSpan],
 ) -> Bool where {
@@ -237,7 +237,7 @@ pub fn filter_clauses_have_any_invalid(
 } {
   let mut invalid = false
   for i = 0; i < clauses.length(); i = i + 1 {
-    if !invalid && filter_clause_local_invalid(spans, clauses[i]) {
+    if !invalid && filter_clause_local_invalid_impl(spans, clauses[i]) {
       invalid = true
     }
   } where {
@@ -265,7 +265,7 @@ fn filter_duplicate_prefix_step(
 ///|
 /// Whether any two non-removal clauses share a (kind, set_id, property_type)
 /// key.
-pub fn filter_clauses_have_duplicate(
+fn filter_clauses_have_duplicate_impl(
   clauses : FixedArray[FilterClauseSpec],
 ) -> Bool where {
   proof_ensure: result => result == filter_clauses_have_duplicate_pred(clauses),
@@ -274,7 +274,7 @@ pub fn filter_clauses_have_duplicate(
   let mut duplicate = false
   for i = 0; i < n; i = i + 1 {
     for j = 0; j < i; j = j + 1 {
-      if !duplicate && filter_clause_same_key(clauses[i], clauses[j]) {
+      if !duplicate && filter_clause_same_key_impl(clauses[i], clauses[j]) {
         duplicate = true
       }
     } where {
@@ -312,9 +312,9 @@ pub fn range_filters_invalid_spec(
     range_filters_invalid_spec_post(clauses, spans, max_ranges, result)
   },
 } {
-  if filter_clauses_have_any_invalid(clauses, spans) {
+  if filter_clauses_have_any_invalid_impl(clauses, spans) {
     true
-  } else if filter_clauses_have_duplicate(clauses) {
+  } else if filter_clauses_have_duplicate_impl(clauses) {
     true
   } else {
     spans.length() > max_ranges
@@ -342,7 +342,7 @@ pub fn selected_publisher_priority(
 
 ///|
 /// Whether `value` lies in one inclusive span.
-pub fn filter_span_match(
+fn filter_span_match_impl(
   value : UInt64,
   span : FilterSpan,
 ) -> Bool where {
@@ -368,7 +368,7 @@ pub fn value_in_filter_spans(
 } {
   let mut matched = false
   for i = 0; i < spans.length(); i = i + 1 {
-    if !matched && filter_span_match(value, spans[i]) {
+    if !matched && filter_span_match_impl(value, spans[i]) {
       matched = true
     }
   } where {
@@ -402,7 +402,8 @@ pub fn optional_value_in_filter_spans(
 
 ///|
 /// Match a property's varint values against spans; `None` never matches.
-pub fn property_values_match_spans(
+#warnings("-unused_value")
+fn property_values_match_spans_impl(
   values : FixedArray[UInt64]?,
   spans : FixedArray[FilterSpan],
 ) -> Bool where {
@@ -435,7 +436,8 @@ pub fn property_values_match_spans(
 
 ///|
 /// AND of clause match results within one set (vacuously true when empty).
-pub fn clauses_match(
+#warnings("-unused_value")
+fn clauses_match_impl(
   matches : FixedArray[Bool],
 ) -> Bool where {
   proof_ensure: result => result == clauses_match_pred(matches),
@@ -456,7 +458,8 @@ pub fn clauses_match(
 
 ///|
 /// Callers handle the no-set case (always allow).
-pub fn any_set_matches(
+#warnings("-unused_value")
+fn any_set_matches_impl(
   matches : FixedArray[Bool],
 ) -> Bool where {
   proof_ensure: result => result == any_set_matches_pred(matches),

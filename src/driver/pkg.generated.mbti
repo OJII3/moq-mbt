@@ -12,6 +12,7 @@ import {
 // Errors
 
 // Types and methods
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum DriverDispatchResult {
   Accepted
@@ -23,11 +24,26 @@ pub fn DriverDispatchResult::equal(Self, Self) -> Bool
 pub fn DriverDispatchResult::not_equal(Self, Self) -> Bool
 pub fn DriverDispatchResult::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum DriverReceiveResult {
+  Accepted
+  Backpressure
+  Closed
+  DriverFailed
+}
+pub fn DriverReceiveResult::equal(Self, Self) -> Bool
+pub fn DriverReceiveResult::not_equal(Self, Self) -> Bool
+pub fn DriverReceiveResult::to_repr(Self) -> @debug.Repr
+
 type SessionDriver[T]
+pub fn[T] SessionDriver::backpressured(Self[T]) -> Bool
 pub fn[T : SessionTransport] SessionDriver::dispatch(Self[T], Array[@session.SessionAction]) -> DriverDispatchResult
 pub fn[T] SessionDriver::failed(Self[T]) -> Bool
 pub fn[T] SessionDriver::failure(Self[T]) -> SessionDriverFailureReason?
 pub fn[T] SessionDriver::has_pending_sends(Self[T], @session.StreamId) -> Bool
+pub fn[T] SessionDriver::input_backpressured(Self[T]) -> Bool
+pub fn[T] SessionDriver::is_closed(Self[T]) -> Bool
 pub fn[T] SessionDriver::new(T, @session.Session, SessionDriverConfig) -> Self[T]
 pub fn[T] SessionDriver::next_deadline_ms(Self[T]) -> UInt64?
 pub fn[T : SessionTransport] SessionDriver::operations(Self[T]) -> SessionOperations
@@ -35,7 +51,7 @@ pub fn[T] SessionDriver::pending_action_count(Self[T]) -> Int32
 pub fn[T : SessionTransport] SessionDriver::pop_notice(Self[T]) -> @session.SessionNotice?
 pub fn[T] SessionDriver::pop_opened_stream(Self[T]) -> (@session.StreamPurpose, @session.StreamId)?
 pub fn[T : SessionTransport] SessionDriver::pump(Self[T]) -> Unit
-pub fn[T : SessionTransport] SessionDriver::receive(Self[T], @session.SessionEvent) -> Unit
+pub fn[T : SessionTransport] SessionDriver::receive(Self[T], @session.SessionEvent) -> DriverReceiveResult
 pub fn[T] SessionDriver::set_clock(Self[T], () -> UInt64) -> Unit
 pub fn[T] SessionDriver::set_now_ms(Self[T], UInt64) -> Unit
 pub fn[T] SessionDriver::set_update_handler(Self[T], () -> Unit) -> Unit
@@ -54,12 +70,16 @@ pub(all) struct SessionDriverConfig {
   max_pending_notices : Int32
   max_pending_notice_bytes : Int64
   max_pending_opened_streams : Int32
+  max_deferred_actions : Int32
+  max_deferred_bytes : Int64
+  pending_overflow : SessionDriverOverflowPolicy
 }
 pub fn SessionDriverConfig::default() -> Self
 pub fn SessionDriverConfig::equal(Self, Self) -> Bool
 pub fn SessionDriverConfig::not_equal(Self, Self) -> Bool
 pub fn SessionDriverConfig::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionDriverFailureReason {
   SessionError(@session.SessionError)
@@ -69,6 +89,16 @@ pub(all) enum SessionDriverFailureReason {
 pub fn SessionDriverFailureReason::equal(Self, Self) -> Bool
 pub fn SessionDriverFailureReason::not_equal(Self, Self) -> Bool
 pub fn SessionDriverFailureReason::to_repr(Self) -> @debug.Repr
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum SessionDriverOverflowPolicy {
+  Backpressure
+  FailSession
+}
+pub fn SessionDriverOverflowPolicy::equal(Self, Self) -> Bool
+pub fn SessionDriverOverflowPolicy::not_equal(Self, Self) -> Bool
+pub fn SessionDriverOverflowPolicy::to_repr(Self) -> @debug.Repr
 
 type SessionObjectGroupWriter
 pub fn SessionObjectGroupWriter::abort(Self, UInt64) -> Result[Unit, SessionOperationError]
@@ -108,16 +138,19 @@ pub fn SessionOperations::accept_subscription(Self, @session.InboundRequest, pub
 pub fn SessionOperations::accept_subscription_update(Self, @session.InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::accept_track_status(Self, @session.InboundRequest, @protocol.RequestOkMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::allocate_track_alias(Self) -> Result[@session.TrackAlias, SessionOperationError]
+pub fn SessionOperations::backpressured(Self) -> Bool
 pub fn SessionOperations::cancel_fetch(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::cancel_request(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::close(Self, UInt64, Bytes) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::desired_subscriptions(Self) -> Array[@session.DesiredSubscription]
+pub fn SessionOperations::failed(Self) -> Bool
 pub fn SessionOperations::fetch_track(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::fill_fetch_bounds(Self, @session.RequestId) -> (@protocol.FetchLocation, @protocol.FetchLocation)?
 pub fn SessionOperations::finish_fetch(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::finish_object_stream(Self, @session.StreamId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::finish_subscription_updates(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::forget_desired_subscriptions(Self, @protocol.TrackName) -> Result[Unit, SessionOperationError]
+pub fn SessionOperations::is_closed(Self) -> Bool
 pub fn SessionOperations::max_datagram_length(Self) -> Int32
 pub fn SessionOperations::open_object_group(Self, @session.StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[SessionObjectGroupWriter, SessionOperationError]
 pub fn SessionOperations::open_object_stream(Self, @session.StreamId, @protocol.SubgroupHeader) -> Result[@session.ObjectStreamToken, SessionOperationError]
@@ -164,6 +197,7 @@ pub fn SessionOperations::update_subscribe_tracks(Self, @session.RequestId, @pro
 pub fn SessionOperations::update_subscription(Self, @session.RequestId, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::withdraw_application_namespace(Self, @protocol.TrackNamespace) -> Result[Unit, SessionOperationError]
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum TransportAcceptance {
   Accepted
@@ -174,6 +208,7 @@ pub fn TransportAcceptance::equal(Self, Self) -> Bool
 pub fn TransportAcceptance::not_equal(Self, Self) -> Bool
 pub fn TransportAcceptance::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum TransportOpenOutcome {
   Opened(@session.StreamId)
@@ -183,6 +218,7 @@ pub fn TransportOpenOutcome::equal(Self, Self) -> Bool
 pub fn TransportOpenOutcome::not_equal(Self, Self) -> Bool
 pub fn TransportOpenOutcome::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum TransportWriteOutcome {
   Written

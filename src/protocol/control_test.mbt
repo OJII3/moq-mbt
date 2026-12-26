@@ -164,7 +164,7 @@ test "FETCH validates parameter scope and Track Properties" {
   let unknown_parameter = b"\x16\x00\x08\x00\x01\x01t\x00\x01\x11\x00"
   assert_eq(
     @protocol.decode_control(unknown_parameter),
-    Invalid(MalformedControlMessage),
+    Invalid(UnsupportedParameter(0x11)),
   )
   assert_eq(
     @protocol.encode_request_update_for(
@@ -208,7 +208,7 @@ test "FETCH validates parameter scope and Track Properties" {
   let invalid_fetch_ok = b"\x18\x00\x07\x00\x01\x00\x01\x09\x00\x00"
   assert_eq(
     @protocol.decode_control(invalid_fetch_ok),
-    Invalid(MalformedControlMessage),
+    Invalid(InvalidParameterScope(0x09)),
   )
 }
 
@@ -456,14 +456,15 @@ test "REQUEST_UPDATE validates parameter scope, order, and duplicates" {
     }),
     Err(InvalidParameterValue(0x21)),
   )
-  let invalid : Array[Bytes] = [
-    b"\x02\x00\x04\x04\x01\x11\x00", // Unknown parameter.
-     b"\x02\x00\x04\x04\x01\x10\x02", // FORWARD is 0 or 1.
-     b"\x02\x00\x06\x02\x02\x10\x01\x00\x00", // Duplicate FORWARD.
-     b"\x02\x00\x04\x02\x01\x21\x06", // Unknown Location Filter Type.
+  let invalid : Array[(Bytes, @protocol.CodecError)] = [
+    (b"\x02\x00\x04\x04\x01\x11\x00", UnsupportedParameter(0x11)), // Unknown parameter.
+    (b"\x02\x00\x04\x04\x01\x10\x02", InvalidParameterValue(0x10)), // FORWARD is 0 or 1.
+    (b"\x02\x00\x06\x02\x02\x10\x01\x00\x00", DuplicateParameter(0x10)), // Duplicate FORWARD.
+    (b"\x02\x00\x04\x02\x01\x21\x06", InvalidParameterValue(0x21)), // Unknown Location Filter Type.
   ]
-  for wire in invalid {
-    assert_eq(@protocol.decode_control(wire), Invalid(MalformedControlMessage))
+  for entry in invalid {
+    let (wire, expected) = entry
+    assert_eq(@protocol.decode_control(wire), Invalid(expected))
   }
 }
 
@@ -502,14 +503,17 @@ test "LOCATION_FILTER covers every form and rejects malformed shapes" {
     Err(InvalidParameterValue(0x21)),
   )
   let malformed : Array[Bytes] = [
-    b"\x02\x00\x04\x02\x01\x21\x06", // Unknown filter type.
-     b"\x02\x00\x05\x02\x01\x21\x03\x01", // Truncated filter fields.
+    b"\x02\x00\x05\x02\x01\x21\x03\x01", // Truncated filter fields.
      b"\x02\x00\x07\x02\x01\x21\x02\x01\x00\x00", // Trailing field after type 2.
      b"\x02\x00\x05\x02\x01\x21\x05\x00", // Trailing field after type 5.
   ]
   for wire in malformed {
     assert_eq(@protocol.decode_control(wire), Invalid(MalformedControlMessage))
   }
+  assert_eq(
+    @protocol.decode_control(b"\x02\x00\x04\x02\x01\x21\x06"),
+    Invalid(InvalidParameterValue(0x21)),
+  )
 }
 
 ///|
@@ -525,7 +529,10 @@ test "GROUP_ORDER rejects values outside 1 and 2" {
       Err(InvalidParameterValue(0x22)),
     )
     let wire = b"\x03\x00\x07\x00\x00\x01v\x01\x22" + Bytes::from_array([value])
-    assert_eq(@protocol.decode_control(wire), Invalid(MalformedControlMessage))
+    assert_eq(
+      @protocol.decode_control(wire),
+      Invalid(InvalidParameterValue(0x22)),
+    )
   }
 }
 
@@ -619,7 +626,7 @@ test "REQUEST_OK is validated according to response context" {
       b"\x07\x00\x03\x00\x06\x00",
       RequestStreamFor(RequestUpdate),
     ),
-    Invalid(MalformedControlMessage),
+    Invalid(InvalidRequestOkProperties),
   )
   assert_eq(
     @protocol.encode_request_ok_for(
@@ -647,7 +654,7 @@ test "REQUEST_OK is validated according to response context" {
       b"\x07\x00\x02\x00\x02",
       RequestStreamFor(TrackStatus),
     ),
-    Invalid(MalformedControlMessage),
+    Invalid(InvalidTrackProperties),
   )
   assert_eq(
     @protocol.encode_request_ok_for(
@@ -881,7 +888,7 @@ test "ControlStream rejects request-stream messages and AnyStream validates REQU
   let bad_request_ok = @protocol.encode_vi64(7UL) + b"\x00\x03\x01\x02\x01"
   assert_eq(
     @protocol.decode_control(bad_request_ok),
-    Invalid(MalformedControlMessage),
+    Invalid(InvalidParameterScope(0x02)),
   )
   let request_ok_with_properties = @protocol.RequestOkMessage::{
     parameters: [{ kind: 0x09UL, value: Location(1UL, 0UL), }],
@@ -891,13 +898,13 @@ test "ControlStream rejects request-stream messages and AnyStream validates REQU
     b"\x00\x05\x01\x08\x01\x02\x2a"
   assert_eq(
     @protocol.decode_control(bad_request_ok_any_stream),
-    Invalid(MalformedControlMessage),
+    Invalid(InvalidParameterScope(0x08)),
   )
   let bad_request_ok_properties = @protocol.encode_vi64(7UL) +
     b"\x00\x02\x00\x02"
   assert_eq(
     @protocol.decode_control(bad_request_ok_properties),
-    Invalid(MalformedControlMessage),
+    Invalid(InvalidTrackProperties),
   )
   assert_eq(
     @protocol.encode_request_ok_for(request_ok_with_properties, TrackStatus),

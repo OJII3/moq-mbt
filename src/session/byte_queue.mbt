@@ -21,6 +21,19 @@ fn ByteQueue::length(self : ByteQueue) -> Int32 {
 }
 
 ///|
+/// Bytes held by the queue's chunk array, including consumed prefixes of
+/// chunks that are still referenced. `length` only reports unread bytes, so
+/// callers that budget memory must use this value to account for partially
+/// consumed chunks whose backing `Bytes` have not been released.
+fn ByteQueue::retained_bytes(self : ByteQueue) -> Int32 {
+  let mut total = 0
+  for chunk in self.chunks {
+    total += chunk.length()
+  }
+  total
+}
+
+///|
 fn ByteQueue::is_empty(self : ByteQueue) -> Bool {
   self.total_length == 0
 }
@@ -333,6 +346,24 @@ fn decode_next_control_frame(
   buffer : ByteQueue,
   context : @protocol.ControlStreamContext,
 ) -> @protocol.DecodeResult[@protocol.ControlMessage] {
+  match peek_next_control_frame(buffer, context) {
+    Complete(message, consumed) => {
+      buffer.consume(consumed)
+      Complete(message, consumed)
+    }
+    Invalid(error) => Invalid(error)
+    Incomplete => Incomplete
+  }
+}
+
+///|
+/// Decode the next control frame without consuming it from `buffer`. Callers
+/// use this to validate preconditions (such as clock initialization for a
+/// timed GOAWAY) before the frame is removed from the stream buffer.
+fn peek_next_control_frame(
+  buffer : ByteQueue,
+  context : @protocol.ControlStreamContext,
+) -> @protocol.DecodeResult[@protocol.ControlMessage] {
   let frame_length = match buffer.peek_vi64(0) {
     None => return Incomplete
     Some((_, kind_width)) =>
@@ -354,14 +385,45 @@ fn decode_next_control_frame(
     return Incomplete
   }
   let frame = buffer.peek_prefix(frame_length)
-  match @protocol.decode_control_with_context(frame, context) {
-    Complete(message, consumed) => {
-      buffer.consume(consumed)
-      Complete(message, consumed)
+  @protocol.decode_control_with_context(frame, context)
+}
+
+///|
+/// Whether the buffered complete control frames include a GOAWAY with a
+/// nonzero timeout. The scan is context-free for other frames and only
+/// decodes GOAWAY frames, so callers can reject an event before processing
+/// any of its frames when the session clock is not initialized.
+fn buffer_has_timed_goaway(buffer : ByteQueue) -> Bool {
+  let mut offset = 0
+  while offset < buffer.length() {
+    guard buffer.peek_vi64(offset) is Some((kind, kind_width)) else {
+      return false
     }
-    Invalid(error) => Invalid(error)
-    Incomplete => Incomplete
+    if buffer.length() - offset < kind_width + 2 {
+      return false
+    }
+    let high = match buffer.peek_byte(offset + kind_width) {
+      Some(value) => value.to_int()
+      None => return false
+    }
+    let low = match buffer.peek_byte(offset + kind_width + 1) {
+      Some(value) => value.to_int()
+      None => return false
+    }
+    let frame_length = kind_width + 2 + ((high << 8) | low)
+    if buffer.length() - offset < frame_length {
+      return false
+    }
+    if kind == 0x10UL {
+      let frame = buffer.peek_range(offset, frame_length)
+      match @protocol.decode_control_with_context(frame, AnyStream) {
+        Complete(GoAway(goaway), _) if goaway.timeout_ms > 0UL => return true
+        _ => ()
+      }
+    }
+    offset += frame_length
   }
+  false
 }
 
 ///|

@@ -1,0 +1,19 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/interop_fixture"
+
+// Values
+pub fn last_in_group_datagram_payload() -> Bytes
+
+pub fn object_datagram_payload() -> Bytes
+
+pub fn object_payload(UInt64, UInt64, Int32) -> Bytes
+
+pub fn object_properties() -> Bytes
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

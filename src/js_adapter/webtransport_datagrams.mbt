@@ -7,6 +7,7 @@ pub(all) struct WebTransportDatagramCapability {
 
 ///|
 /// An error from browser WebTransport datagram operations.
+#non_exhaustive
 pub(all) enum WebTransportDatagramError {
   DatagramUnavailable
   DatagramTooLarge(Int32, Int32)
@@ -17,6 +18,7 @@ pub(all) enum WebTransportDatagramError {
 
 ///|
 /// An event from the browser WebTransport datagram stream.
+#non_exhaustive
 pub(all) enum WebTransportDatagramEvent {
   DatagramReceived(Bytes)
   DatagramReceiveQueueFull
@@ -26,7 +28,7 @@ pub(all) enum WebTransportDatagramEvent {
 }
 
 ///|
-struct WebTransportDatagramManager {
+priv struct WebTransportDatagramManager {
   mut reader : @streams.ReadableStreamDefaultReader?
   mut writer : @streams.WritableStreamDefaultWriter?
   datagrams : @js.Any
@@ -37,6 +39,8 @@ struct WebTransportDatagramManager {
   receive_queue_full : Ref[Bool]
   receive_failure : Ref[WebTransportFailure?]
   ended : Ref[Bool]
+  read_paused : Ref[Bool]
+  read_resume_waiters : @deque.Deque[(Unit) -> Unit]
 }
 
 ///|
@@ -84,6 +88,42 @@ fn WebTransportDatagramManager::new(
     receive_queue_full: Ref(false),
     receive_failure: Ref(None),
     ended: Ref(false),
+    read_paused: Ref(false),
+    read_resume_waiters: @deque.from_array([]),
+  }
+}
+
+///|
+/// Pause the datagram reader loop. Datagrams already queued remain bounded.
+fn WebTransportDatagramManager::pause_reading(
+  self : WebTransportDatagramManager,
+) -> Unit {
+  self.read_paused.val = true
+}
+
+///|
+/// Resume the paused datagram reader loop.
+fn WebTransportDatagramManager::resume_reading(
+  self : WebTransportDatagramManager,
+) -> Unit {
+  self.read_paused.val = false
+  while !self.read_resume_waiters.is_empty() {
+    match self.read_resume_waiters.pop_front() {
+      Some(resolve) => resolve(())
+      None => ()
+    }
+  }
+}
+
+///|
+/// Resolve when reading is allowed to continue.
+fn WebTransportDatagramManager::wait_for_read_resume(
+  self : WebTransportDatagramManager,
+) -> @js.Promise[Unit] {
+  if !self.read_paused.val {
+    @js.Promise::resolve(())
+  } else {
+    Promise(fn(resolve, _reject) { self.read_resume_waiters.push_back(resolve) })
   }
 }
 
@@ -111,45 +151,51 @@ fn WebTransportDatagramManager::start_reading(
         @js.from_async(async fn() {
           let mut done = false
           while !done && !self.ended.val {
-            try {
-              let result = reader.read()
-              if self.ended.val {
-                done = true
-                release_reader_lock(reader)
-              } else if result["done"].cast() {
-                done = true
-                self.finish_reading(reader)
-              } else {
-                let view : @arraybuffer.Uint8Array = result["value"].cast()
-                let bytes = uint8array_to_bytes(
-                  ffi_webtransport_copy_view(view),
-                )
-                match self.waiters.pop_front() {
-                  Some(waiter) => waiter(DatagramReceived(bytes))
-                  None =>
-                    if self.queue.length() < max_pending_datagram_receives &&
-                      bytes.length() <=
-                      max_pending_datagram_receive_bytes -
-                      self.pending_receive_bytes.val {
-                      self.queue.push_back(bytes)
-                      self.pending_receive_bytes.val += bytes.length()
-                    } else {
-                      done = true
-                      self.receive_queue_full.val = true
-                      self.finish_reading(reader)
-                    }
-                }
-              }
-            } catch {
-              error => {
-                done = true
+            self.wait_for_read_resume().wait()
+            if self.ended.val {
+              done = true
+              release_reader_lock(reader)
+            } else {
+              try {
+                let result = reader.read()
                 if self.ended.val {
+                  done = true
                   release_reader_lock(reader)
-                } else {
-                  self.receive_failure.val = Some(
-                    webtransport_failure(@js.any(error)),
-                  )
+                } else if result["done"].cast() {
+                  done = true
                   self.finish_reading(reader)
+                } else {
+                  let view : @arraybuffer.Uint8Array = result["value"].cast()
+                  let bytes = uint8array_to_bytes(
+                    ffi_webtransport_copy_view(view),
+                  )
+                  match self.waiters.pop_front() {
+                    Some(waiter) => waiter(DatagramReceived(bytes))
+                    None =>
+                      if self.queue.length() < max_pending_datagram_receives &&
+                        bytes.length() <=
+                        max_pending_datagram_receive_bytes -
+                        self.pending_receive_bytes.val {
+                        self.queue.push_back(bytes)
+                        self.pending_receive_bytes.val += bytes.length()
+                      } else {
+                        done = true
+                        self.receive_queue_full.val = true
+                        self.finish_reading(reader)
+                      }
+                  }
+                }
+              } catch {
+                error => {
+                  done = true
+                  if self.ended.val {
+                    release_reader_lock(reader)
+                  } else {
+                    self.receive_failure.val = Some(
+                      webtransport_failure(@js.any(error)),
+                    )
+                    self.finish_reading(reader)
+                  }
                 }
               }
             }
@@ -347,6 +393,7 @@ fn WebTransportDatagramManager::connection_closed(
   self.pending_receive_bytes.val = 0
   self.receive_queue_full.val = false
   self.receive_failure.val = None
+  self.resume_reading()
   match self.reader {
     Some(reader) => {
       self.reader = None

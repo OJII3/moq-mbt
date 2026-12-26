@@ -69,10 +69,10 @@ priv struct IgnoredObjectStream {
 fn encode_outgoing_object(
   writer : OutgoingObjectStream,
   frame : @protocol.SubgroupFrame,
-) -> Result[Bytes, TrackSessionError] {
+) -> Result[Bytes, SessionError] {
   match writer.previous_object_id {
     Some(previous) if frame.object_id <= previous =>
-      return Err(ObjectIdNotIncreasing)
+      return Err(Track(ObjectIdNotIncreasing))
     _ => ()
   }
   let encoded = match
@@ -82,7 +82,7 @@ fn encode_outgoing_object(
       frame,
     ) {
     Ok(value) => value
-    Err(_) => return Err(InvalidControlMessage)
+    Err(error) => return Err(Encoding(error))
   }
   writer.previous_object_id = Some(frame.object_id)
   Ok(encoded)
@@ -136,6 +136,7 @@ fn outgoing_subgroup_id(
         Some(value) => Some(value)
         None => Some(object_id)
       }
+    @protocol.SubgroupIdMode::.. => Some(object_id)
   }
 }
 
@@ -315,6 +316,10 @@ fn Session::receive_subgroup(
     self.config.max_object_buffer_bytes - state.buffer.length().to_uint64() {
     return Err(BufferLimitExceeded)
   }
+  match self.ensure_session_buffer_budget(bytes.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   state.buffer.append(bytes)
   self.process_incoming_object_stream(stream, state)
 }
@@ -345,6 +350,13 @@ fn Session::receive_subgroup_buffer(
     incoming.clear()
     return Err(BufferLimitExceeded)
   }
+  match self.ensure_session_buffer_budget(incoming.length()) {
+    Ok(_) => ()
+    Err(error) => {
+      incoming.clear()
+      return Err(error)
+    }
+  }
   state.buffer.append_queue(incoming)
   self.process_incoming_object_stream(stream, state)
 }
@@ -362,7 +374,7 @@ fn Session::process_incoming_object_stream(
       )
       match @protocol.decode_subgroup_header_view(header_bytes) {
         Incomplete => return Ok([])
-        Invalid(_) => return Err(UnexpectedMessage)
+        Invalid(error) => return Err(Decode(error))
         Complete(header, consumed) => {
           guard self.track_requests.aliases.get(TrackAlias(header.track_alias))
             is Some(request_id) else {
@@ -428,8 +440,8 @@ fn Session::process_incoming_object_stream(
                 decoder.decode_next_view(
                   state.buffer.peek_prefix_view(scan.header_length),
                 ) {
-                Invalid(_) => return Err(Track(InvalidControlMessage))
-                Complete(_, _) => return Err(Track(InvalidControlMessage))
+                Invalid(error) => return Err(Decode(error))
+                Complete(_, _) => return Err(Decode(MalformedControlMessage))
                 Incomplete => {
                   state.pending_frame_length = Some(scan.total_length)
                   state.pending_header_length = Some(scan.header_length)
@@ -443,8 +455,8 @@ fn Session::process_incoming_object_stream(
                 decoder.decode_next_view(
                   state.buffer.peek_prefix_view(validation_length),
                 ) {
-                Invalid(_) => return Err(Track(InvalidControlMessage))
-                Complete(_, _) => return Err(Track(InvalidControlMessage))
+                Invalid(error) => return Err(Decode(error))
+                Complete(_, _) => return Err(Decode(MalformedControlMessage))
                 Incomplete => ()
               }
             }
@@ -468,7 +480,7 @@ fn Session::process_incoming_object_stream(
     }
     match decoded {
       Incomplete => break
-      Invalid(_) => return Err(Track(InvalidControlMessage))
+      Invalid(error) => return Err(Decode(error))
       Complete(frame, consumed) => {
         state.buffer.consume(consumed)
         state.pending_frame_length = None
@@ -649,7 +661,7 @@ pub fn Session::send_object(
   let now_ms = self.current_time()
   let bytes = match encode_outgoing_object(outgoing, frame) {
     Ok(value) => value
-    Err(error) => return Err(Track(error))
+    Err(error) => return Err(error)
   }
   self.note_published_location(
     subscription.publisher_request_id,

@@ -5,9 +5,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
-#include <stdarg.h>
 #include <stdatomic.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -57,6 +55,8 @@ struct connection {
     unsigned queued_events;
     size_t max_queued_bytes;
     unsigned max_queued_events;
+    size_t resume_queued_bytes;
+    unsigned resume_queued_events;
     uint16_t max_datagram_length;
     int datagram_send_enabled;
     int connection_started;
@@ -78,6 +78,8 @@ struct server_state {
     char *cert_path, *key_path;
     size_t max_queued_bytes;
     unsigned max_queued_events;
+    size_t resume_queued_bytes;
+    unsigned resume_queued_events;
 };
 
 typedef struct stream_ctx {
@@ -96,6 +98,15 @@ static void connection_notify_server(connection *c) {
     pthread_mutex_lock(&s->mutex);
     server_activity_locked(s);
     pthread_mutex_unlock(&s->mutex);
+}
+
+static QUIC_EXECUTION_PROFILE execution_profile(int32_t profile) {
+    switch (profile) {
+    case 1: return QUIC_EXECUTION_PROFILE_TYPE_MAX_THROUGHPUT;
+    case 2: return QUIC_EXECUTION_PROFILE_TYPE_SCAVENGER;
+    case 3: return QUIC_EXECUTION_PROFILE_TYPE_REAL_TIME;
+    default: return QUIC_EXECUTION_PROFILE_LOW_LATENCY;
+    }
 }
 
 static connection *connection_alloc(void) {
@@ -146,8 +157,6 @@ static int push(connection *c, int type, uint64_t id, uint64_t code, HQUIC strea
         pthread_cond_broadcast(&c->event_ready);
         pthread_mutex_unlock(&c->mutex);
         connection_notify_server(c);
-        if (c->connection)
-            c->api->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 1);
         return -1;
     }
     *e = (event){ .batch = NULL, .type = type, .id = id, .code = code, .stream = stream, .size = size };
@@ -183,8 +192,6 @@ static int push_receive_batch(connection *c, uint64_t id, const QUIC_BUFFER *buf
         pthread_cond_broadcast(&c->event_ready);
         pthread_mutex_unlock(&c->mutex);
         connection_notify_server(c);
-        if (c->connection)
-            c->api->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 1);
         return -1;
     }
     event_batch *batch = (event_batch *)block;
@@ -258,8 +265,8 @@ static void forget_paused_stream(connection *c, HQUIC s) {
 }
 
 static paused_stream *take_resumable_locked(connection *c) {
-    if (c->queued_bytes > c->max_queued_bytes / 2 ||
-        c->queued_events > c->max_queued_events / 2) {
+    if (c->queued_bytes > c->resume_queued_bytes ||
+        c->queued_events > c->resume_queued_events) {
         return NULL;
     }
     paused_stream *paused = c->paused;
@@ -375,12 +382,12 @@ static QUIC_STATUS QUIC_API conn_cb(HQUIC conn, void *ctx, QUIC_CONNECTION_EVENT
             free(pending);
             pending = next;
         }
+        connection_notify_server(c);
         pthread_mutex_lock(&c->mutex);
         c->closed = 1;
         pthread_cond_broadcast(&c->shutdown_complete);
         pthread_cond_broadcast(&c->event_ready);
         pthread_mutex_unlock(&c->mutex);
-        connection_notify_server(c);
         break;
     }
     case QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED: {
@@ -393,8 +400,6 @@ static QUIC_STATUS QUIC_API conn_cb(HQUIC conn, void *ctx, QUIC_CONNECTION_EVENT
             pthread_mutex_unlock(&c->mutex);
             connection_notify_server(c);
             c->api->SetCallbackHandler(stream, (void *)stream_cb, NULL);
-            if (c->connection)
-                c->api->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, 1);
             break;
         }
         sc->owner = c;
@@ -429,10 +434,39 @@ uint64_t moq_monotonic_now_ms(void) {
 }
 
 int32_t moq_connection_valid(connection *c) { return c != NULL; }
-void moq_connection_stream_close(connection *c, HQUIC s) {
+
+/* Drop queued events on stream id whose event type bit is set in purge_mask.
+ * The mask is computed in MoonBit; this helper only applies the caller's
+ * stream-event classification to the event queue it owns. */
+static void purge_stream_events(connection *c, uint64_t id, int32_t purge_mask) {
+    pthread_mutex_lock(&c->mutex);
+    event **link = &c->head;
+    event *tail = NULL;
+    while (*link) {
+        event *e = *link;
+        if (e->id == id && e->type >= 0 && e->type < 32 &&
+            (purge_mask & (1 << e->type)) != 0) {
+            *link = e->next;
+            c->queued_bytes -= e->size;
+            c->queued_events--;
+            release_event(e);
+        } else {
+            tail = e;
+            link = &e->next;
+        }
+    }
+    c->tail = tail;
+    pthread_cond_broadcast(&c->event_ready);
+    pthread_mutex_unlock(&c->mutex);
+}
+
+void moq_connection_stream_close(connection *c, HQUIC s, int32_t purge_mask) {
     if (!c || !s) return;
+    uint64_t id = STREAM_ID_UNKNOWN;
+    int have_id = get_stream_id(c, s, &id);
     forget_paused_stream(c, s);
     c->api->StreamClose(s);
+    if (have_id) purge_stream_events(c, id, purge_mask);
 }
 
 int32_t moq_connection_orig_dest_cid(connection *c, moonbit_bytes_t out, int32_t capacity) {
@@ -462,6 +496,32 @@ int32_t moq_connection_shutdown_complete(connection *c) {
     int complete = c->closed;
     pthread_mutex_unlock(&c->mutex);
     return complete;
+}
+
+/* Request an immediate local shutdown without waiting for a graceful close.
+ * This only asks MsQuic to finish the shutdown promptly; the SHUTDOWN_COMPLETE
+ * callback still runs and the handle/context stay alive until then. */
+void moq_connection_force_close(connection *c) {
+    if (!c) return;
+    if (c->connection)
+        c->api->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_SILENT, 0);
+}
+
+/* Last-resort disposal when SHUTDOWN_COMPLETE never arrives. Closes the
+ * MsQuic handle (its resources are freed by ConnectionClose) but intentionally
+ * keeps the context allocation alive: callbacks may still reference it, so
+ * freeing it here could be a use-after-free. Leaking this small context is
+ * the safe choice after an unresponsive shutdown. */
+void moq_connection_abandon(connection *c) {
+    if (!c) return;
+    HQUIC handle = c->connection;
+    c->connection = NULL;
+    if (handle) c->api->ConnectionClose(handle);
+    pthread_mutex_lock(&c->mutex);
+    c->closed = 1;
+    pthread_cond_broadcast(&c->shutdown_complete);
+    pthread_cond_broadcast(&c->event_ready);
+    pthread_mutex_unlock(&c->mutex);
 }
 
 static void connection_free(connection *c) {
@@ -506,18 +566,29 @@ void moq_connection_free(connection *c) {
 }
 
 connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_bytes_t alpn, int32_t alpn_len, int32_t insecure,
-                           int32_t max_queued_bytes, int32_t max_queued_events, int32_t max_streams,
-                           int32_t handshake_timeout_ms, int32_t idle_timeout_ms) {
+                           int32_t max_queued_bytes, int32_t max_queued_events,
+                           int32_t resume_queued_bytes, int32_t resume_queued_events,
+                           int32_t max_peer_bidi_streams, int32_t max_peer_unidi_streams,
+                           int32_t handshake_timeout_ms, int32_t idle_timeout_ms,
+                           int32_t execution_profile_value, int32_t send_buffering,
+                           int32_t datagram_receive) {
     connection *c = connection_alloc();
     if (!c) return NULL;
     c->owns_endpoint = 1;
     c->max_queued_bytes = (size_t)max_queued_bytes;
     c->max_queued_events = (unsigned)max_queued_events;
-    QUIC_REGISTRATION_CONFIG reg = { "moq-mbt", QUIC_EXECUTION_PROFILE_LOW_LATENCY };
+    c->resume_queued_bytes = (size_t)resume_queued_bytes;
+    c->resume_queued_events = (unsigned)resume_queued_events;
+    QUIC_REGISTRATION_CONFIG reg = { "moq-mbt", execution_profile(execution_profile_value) };
     QUIC_BUFFER alpn_buf = { (uint32_t)alpn_len, alpn };
     QUIC_SETTINGS settings = {
         .IsSet = { .SendBufferingEnabled = 1, .DatagramReceiveEnabled = 1, .PeerBidiStreamCount = 1, .PeerUnidiStreamCount = 1, .HandshakeIdleTimeoutMs = 1, .IdleTimeoutMs = 1 },
-        .SendBufferingEnabled = FALSE, .DatagramReceiveEnabled = TRUE, .PeerBidiStreamCount = (uint16_t)max_streams, .PeerUnidiStreamCount = (uint16_t)max_streams, .HandshakeIdleTimeoutMs = (uint64_t)handshake_timeout_ms, .IdleTimeoutMs = (uint64_t)idle_timeout_ms,
+        .SendBufferingEnabled = send_buffering ? TRUE : FALSE,
+        .DatagramReceiveEnabled = datagram_receive ? TRUE : FALSE,
+        .PeerBidiStreamCount = (uint16_t)max_peer_bidi_streams,
+        .PeerUnidiStreamCount = (uint16_t)max_peer_unidi_streams,
+        .HandshakeIdleTimeoutMs = (uint64_t)handshake_timeout_ms,
+        .IdleTimeoutMs = (uint64_t)idle_timeout_ms,
     };
     QUIC_CREDENTIAL_CONFIG cred = { .Type = QUIC_CREDENTIAL_TYPE_NONE, .Flags = QUIC_CREDENTIAL_FLAG_CLIENT | (insecure ? QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION : 0) };
     if (QUIC_FAILED(MsQuicOpen2(&c->api)) ||
@@ -593,17 +664,29 @@ int32_t moq_connection_stop_receiving(connection *c, HQUIC s, int64_t error_code
     return QUIC_FAILED(status) ? (int32_t)status : 0;
 }
 
-int32_t moq_connection_send_datagram(connection *c, moonbit_bytes_t data, int32_t len, int64_t id) {
-    if (len < 0) return -1;
-    pthread_mutex_lock(&c->mutex);
-    int enabled = c->datagram_send_enabled;
-    uint16_t max_length = c->max_datagram_length;
-    pthread_mutex_unlock(&c->mutex);
-    if (!enabled) return 1;
-    if ((uint32_t)len > max_length) return 2;
+/* Datagram send result codes. Backend statuses are returned separately through
+ * status_out so MoonBit can decide what each outcome means. */
+#define MOQ_DATAGRAM_SEND_OK 0
+#define MOQ_DATAGRAM_SEND_ALLOC_FAILED 1
+#define MOQ_DATAGRAM_SEND_BACKEND_FAILED 2
 
+static void write_i32_le(moonbit_bytes_t out, int32_t value) {
+    if (!out) return;
+    uint8_t *p = (uint8_t *)out;
+    uint32_t v = (uint32_t)value;
+    p[0] = (uint8_t)(v & 0xff);
+    p[1] = (uint8_t)((v >> 8) & 0xff);
+    p[2] = (uint8_t)((v >> 16) & 0xff);
+    p[3] = (uint8_t)((v >> 24) & 0xff);
+}
+
+int32_t moq_connection_send_datagram(connection *c, moonbit_bytes_t data, int32_t len, int64_t id, moonbit_bytes_t status_out) {
+    if (len < 0) {
+        write_i32_le(status_out, EINVAL);
+        return MOQ_DATAGRAM_SEND_BACKEND_FAILED;
+    }
     datagram_send *send = malloc(sizeof(*send) + (size_t)len);
-    if (!send) return 3;
+    if (!send) return MOQ_DATAGRAM_SEND_ALLOC_FAILED;
     send->id = (uint64_t)id;
     send->buffer = (QUIC_BUFFER){ (uint32_t)len, send->data };
     if (len) memcpy(send->data, data, (size_t)len);
@@ -618,9 +701,10 @@ int32_t moq_connection_send_datagram(connection *c, moonbit_bytes_t data, int32_
         unlink_datagram_locked(c, send);
         pthread_mutex_unlock(&c->mutex);
         free(send);
-        return (int32_t)status;
+        write_i32_le(status_out, (int32_t)status);
+        return MOQ_DATAGRAM_SEND_BACKEND_FAILED;
     }
-    return 0;
+    return MOQ_DATAGRAM_SEND_OK;
 }
 
 int64_t moq_connection_datagram_state(connection *c) {
@@ -678,42 +762,56 @@ moonbit_bytes_t moq_connection_event_data(connection *c) {
     return data;
 }
 
-static void server_set_error(moonbit_bytes_t err, int32_t cap, const char *fmt, ...) {
-    if (!err || cap <= 0) return;
-    char *out = (char *)err;
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(out, (size_t)cap, fmt, args);
-    va_end(args);
-    out[cap - 1] = '\0';
+/* Server listen status codes. The C stub reports the failing primitive and a
+ * numeric detail; MoonBit owns the user-facing messages. */
+#define MOQ_SERVER_STATUS_OK 0
+#define MOQ_SERVER_STATUS_CERT_MISSING 1
+#define MOQ_SERVER_STATUS_CERT_INACCESSIBLE 2
+#define MOQ_SERVER_STATUS_CERT_NOT_FILE 3
+#define MOQ_SERVER_STATUS_CERT_UNREADABLE 4
+#define MOQ_SERVER_STATUS_KEY_MISSING 5
+#define MOQ_SERVER_STATUS_KEY_INACCESSIBLE 6
+#define MOQ_SERVER_STATUS_KEY_NOT_FILE 7
+#define MOQ_SERVER_STATUS_KEY_UNREADABLE 8
+#define MOQ_SERVER_STATUS_INVALID_HOST 9
+#define MOQ_SERVER_STATUS_HOST_NO_ADDRESS 10
+#define MOQ_SERVER_STATUS_OUT_OF_MEMORY 11
+#define MOQ_SERVER_STATUS_MSQUIC_OPEN 12
+#define MOQ_SERVER_STATUS_REGISTRATION 13
+#define MOQ_SERVER_STATUS_CONFIGURATION 14
+#define MOQ_SERVER_STATUS_CREDENTIAL 15
+#define MOQ_SERVER_STATUS_LISTENER_OPEN 16
+#define MOQ_SERVER_STATUS_LISTENER_START 17
+#define MOQ_SERVER_STATUS_INVALID_ARGUMENT 18
+
+static void server_write_status(moonbit_bytes_t out, int32_t code, int32_t detail) {
+    if (!out) return;
+    write_i32_le(out, code);
+    write_i32_le((moonbit_bytes_t)((uint8_t *)out + 4), detail);
 }
 
-static int validate_credential_file(const char *path, const char *label,
-                                    moonbit_bytes_t err, int32_t cap) {
-    if (!path || path[0] == '\0') {
-        server_set_error(err, cap, "%s path is empty", label);
-        return 0;
+static int32_t check_credential_file(const char *path,
+                                     int32_t missing, int32_t inaccessible,
+                                     int32_t not_file, int32_t unreadable,
+                                     int32_t *detail) {
+    if (!path) {
+        *detail = 0;
+        return missing;
     }
     struct stat st;
     if (stat(path, &st) != 0) {
-        if (errno == ENOENT)
-            server_set_error(err, cap, "%s file not found: %s", label, path);
-        else
-            server_set_error(err, cap, "%s file is inaccessible: %s (%s)",
-                             label, path, strerror(errno));
-        return 0;
+        *detail = errno;
+        return errno == ENOENT ? missing : inaccessible;
     }
     if (!S_ISREG(st.st_mode)) {
-        server_set_error(err, cap, "%s path is not a regular file: %s",
-                         label, path);
-        return 0;
+        *detail = 0;
+        return not_file;
     }
     if (access(path, R_OK) != 0) {
-        server_set_error(err, cap, "%s file is not readable: %s (%s)",
-                         label, path, strerror(errno));
-        return 0;
+        *detail = errno;
+        return unreadable;
     }
-    return 1;
+    return MOQ_SERVER_STATUS_OK;
 }
 
 static char *copy_cstr(const char *src) {
@@ -723,8 +821,8 @@ static char *copy_cstr(const char *src) {
     return copy;
 }
 
-static int resolve_bind_address(const char *host, uint16_t port, QUIC_ADDR *out,
-                                moonbit_bytes_t err, int32_t cap) {
+static int32_t resolve_bind_address(const char *host, uint16_t port,
+                                    QUIC_ADDR *out, int32_t *detail) {
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -732,9 +830,8 @@ static int resolve_bind_address(const char *host, uint16_t port, QUIC_ADDR *out,
     struct addrinfo *res = NULL;
     int rc = getaddrinfo(host, NULL, &hints, &res);
     if (rc != 0) {
-        server_set_error(err, cap, "invalid bind host '%s': %s",
-                         host, gai_strerror(rc));
-        return 0;
+        *detail = rc;
+        return MOQ_SERVER_STATUS_INVALID_HOST;
     }
     const struct addrinfo *ipv6 = NULL;
     const struct addrinfo *ipv4 = NULL;
@@ -751,10 +848,8 @@ static int resolve_bind_address(const char *host, uint16_t port, QUIC_ADDR *out,
     const struct addrinfo *chosen = ipv4 ? ipv4 : ipv6;
     if (!chosen) {
         freeaddrinfo(res);
-        server_set_error(err, cap,
-                         "bind host '%s' did not resolve to an IPv4 or IPv6 address",
-                         host);
-        return 0;
+        *detail = 0;
+        return MOQ_SERVER_STATUS_HOST_NO_ADDRESS;
     }
     memset(out, 0, sizeof(*out));
     if (chosen->ai_family == AF_INET) {
@@ -767,7 +862,7 @@ static int resolve_bind_address(const char *host, uint16_t port, QUIC_ADDR *out,
         out->Ipv6.sin6_port = htons(port);
     }
     freeaddrinfo(res);
-    return 1;
+    return MOQ_SERVER_STATUS_OK;
 }
 
 static int addr_port(const QUIC_ADDR *addr) {
@@ -816,6 +911,8 @@ static QUIC_STATUS handle_listener_event(server_state *s,
     server_activity_locked(s);
     size_t max_bytes = s->max_queued_bytes;
     unsigned max_events = s->max_queued_events;
+    size_t resume_bytes = s->resume_queued_bytes;
+    unsigned resume_events = s->resume_queued_events;
     pthread_mutex_unlock(&s->mutex);
 
     connection *c = connection_alloc();
@@ -826,6 +923,8 @@ static QUIC_STATUS handle_listener_event(server_state *s,
     c->owns_endpoint = 0;
     c->max_queued_bytes = max_bytes;
     c->max_queued_events = max_events;
+    c->resume_queued_bytes = resume_bytes;
+    c->resume_queued_events = resume_events;
     HQUIC conn = event->NEW_CONNECTION.Connection;
     c->connection = conn;
 
@@ -869,49 +968,58 @@ server_state *moq_server_listen(
     int32_t alpn_len,
     int32_t max_queued_bytes,
     int32_t max_queued_events,
-    int32_t max_streams,
+    int32_t resume_queued_bytes,
+    int32_t resume_queued_events,
+    int32_t max_peer_bidi_streams,
+    int32_t max_peer_unidi_streams,
     int32_t handshake_timeout_ms,
     int32_t idle_timeout_ms,
-    moonbit_bytes_t err_buf,
-    int32_t err_cap) {
-    if (err_buf && err_cap > 0) ((char *)err_buf)[0] = '\0';
-    if (port < 0 || port > 65535) {
-        server_set_error(err_buf, err_cap, "invalid server port %d", (int)port);
-        return NULL;
-    }
+    int32_t execution_profile_value,
+    int32_t send_buffering,
+    int32_t datagram_receive,
+    moonbit_bytes_t status_out) {
+    server_write_status(status_out, MOQ_SERVER_STATUS_OK, 0);
     const char *cert = (const char *)cert_path;
     const char *key = (const char *)key_path;
     const char *bind_host = (const char *)host;
     const char *alpn_bytes = (const char *)alpn;
-    if (!cert || cert[0] == '\0' || !key || key[0] == '\0') {
-        server_set_error(err_buf, err_cap,
-                         "certificate and private key paths must not be empty");
+    if (!cert || !key || !bind_host || !alpn || alpn_len <= 0) {
+        server_write_status(status_out, MOQ_SERVER_STATUS_INVALID_ARGUMENT, 0);
         return NULL;
     }
-    if (!bind_host || bind_host[0] == '\0') {
-        server_set_error(err_buf, err_cap, "bind host must not be empty");
+    int32_t detail = 0;
+    int32_t code = check_credential_file(
+        cert,
+        MOQ_SERVER_STATUS_CERT_MISSING,
+        MOQ_SERVER_STATUS_CERT_INACCESSIBLE,
+        MOQ_SERVER_STATUS_CERT_NOT_FILE,
+        MOQ_SERVER_STATUS_CERT_UNREADABLE,
+        &detail);
+    if (code != MOQ_SERVER_STATUS_OK) {
+        server_write_status(status_out, code, detail);
         return NULL;
     }
-    if (!alpn || alpn_len <= 0 || alpn_len > 255) {
-        server_set_error(err_buf, err_cap, "invalid ALPN");
+    code = check_credential_file(
+        key,
+        MOQ_SERVER_STATUS_KEY_MISSING,
+        MOQ_SERVER_STATUS_KEY_INACCESSIBLE,
+        MOQ_SERVER_STATUS_KEY_NOT_FILE,
+        MOQ_SERVER_STATUS_KEY_UNREADABLE,
+        &detail);
+    if (code != MOQ_SERVER_STATUS_OK) {
+        server_write_status(status_out, code, detail);
         return NULL;
     }
-    if (max_queued_bytes <= 0 || max_queued_events <= 0 || max_streams <= 0 ||
-        handshake_timeout_ms < 0 || idle_timeout_ms < 0) {
-        server_set_error(err_buf, err_cap, "invalid server limits");
-        return NULL;
-    }
-    if (!validate_credential_file(cert, "certificate", err_buf, err_cap))
-        return NULL;
-    if (!validate_credential_file(key, "private key", err_buf, err_cap))
-        return NULL;
     QUIC_ADDR addr;
-    if (!resolve_bind_address(bind_host, (uint16_t)port, &addr, err_buf, err_cap))
+    code = resolve_bind_address(bind_host, (uint16_t)port, &addr, &detail);
+    if (code != MOQ_SERVER_STATUS_OK) {
+        server_write_status(status_out, code, detail);
         return NULL;
+    }
 
     server_state *s = calloc(1, sizeof(*s));
     if (!s) {
-        server_set_error(err_buf, err_cap, "out of memory");
+        server_write_status(status_out, MOQ_SERVER_STATUS_OUT_OF_MEMORY, 0);
         return NULL;
     }
     pthread_mutex_init(&s->mutex, NULL);
@@ -919,19 +1027,26 @@ server_state *moq_server_listen(
     atomic_init(&s->refs, 1);
     s->max_queued_bytes = (size_t)max_queued_bytes;
     s->max_queued_events = (unsigned)max_queued_events;
+    s->resume_queued_bytes = (size_t)resume_queued_bytes;
+    s->resume_queued_events = (unsigned)resume_queued_events;
     s->cert_path = copy_cstr(cert);
     s->key_path = copy_cstr(key);
     if (!s->cert_path || !s->key_path) {
-        server_set_error(err_buf, err_cap, "out of memory");
+        server_write_status(status_out, MOQ_SERVER_STATUS_OUT_OF_MEMORY, 0);
         server_state_destroy(s);
         return NULL;
     }
 
-    QUIC_REGISTRATION_CONFIG reg = { "moq-mbt", QUIC_EXECUTION_PROFILE_LOW_LATENCY };
+    QUIC_REGISTRATION_CONFIG reg = { "moq-mbt", execution_profile(execution_profile_value) };
     QUIC_BUFFER alpn_buf = { (uint32_t)alpn_len, (uint8_t *)alpn_bytes };
     QUIC_SETTINGS settings = {
         .IsSet = { .SendBufferingEnabled = 1, .DatagramReceiveEnabled = 1, .PeerBidiStreamCount = 1, .PeerUnidiStreamCount = 1, .HandshakeIdleTimeoutMs = 1, .IdleTimeoutMs = 1 },
-        .SendBufferingEnabled = FALSE, .DatagramReceiveEnabled = TRUE, .PeerBidiStreamCount = (uint16_t)max_streams, .PeerUnidiStreamCount = (uint16_t)max_streams, .HandshakeIdleTimeoutMs = (uint64_t)handshake_timeout_ms, .IdleTimeoutMs = (uint64_t)idle_timeout_ms,
+        .SendBufferingEnabled = send_buffering ? TRUE : FALSE,
+        .DatagramReceiveEnabled = datagram_receive ? TRUE : FALSE,
+        .PeerBidiStreamCount = (uint16_t)max_peer_bidi_streams,
+        .PeerUnidiStreamCount = (uint16_t)max_peer_unidi_streams,
+        .HandshakeIdleTimeoutMs = (uint64_t)handshake_timeout_ms,
+        .IdleTimeoutMs = (uint64_t)idle_timeout_ms,
     };
     QUIC_CREDENTIAL_CONFIG cred = {0};
     QUIC_CERTIFICATE_FILE cert_file = {
@@ -944,37 +1059,35 @@ server_state *moq_server_listen(
 
     QUIC_STATUS status;
     if (QUIC_FAILED(status = MsQuicOpen2(&s->api))) {
-        server_set_error(err_buf, err_cap, "MsQuic open failed (status 0x%x)", (unsigned)status);
+        server_write_status(status_out, MOQ_SERVER_STATUS_MSQUIC_OPEN, (int32_t)status);
         server_state_destroy(s);
         return NULL;
     }
     if (QUIC_FAILED(status = s->api->RegistrationOpen(&reg, &s->registration))) {
-        server_set_error(err_buf, err_cap, "MsQuic registration failed (status 0x%x)", (unsigned)status);
+        server_write_status(status_out, MOQ_SERVER_STATUS_REGISTRATION, (int32_t)status);
         server_state_destroy(s);
         return NULL;
     }
     if (QUIC_FAILED(status = s->api->ConfigurationOpen(
             s->registration, &alpn_buf, 1, &settings, sizeof(settings), NULL,
             &s->configuration))) {
-        server_set_error(err_buf, err_cap, "MsQuic configuration failed (status 0x%x)", (unsigned)status);
+        server_write_status(status_out, MOQ_SERVER_STATUS_CONFIGURATION, (int32_t)status);
         server_state_destroy(s);
         return NULL;
     }
     if (QUIC_FAILED(status = s->api->ConfigurationLoadCredential(s->configuration, &cred))) {
-        server_set_error(err_buf, err_cap,
-                         "TLS credential load failed (status 0x%x); check certificate and key files",
-                         (unsigned)status);
+        server_write_status(status_out, MOQ_SERVER_STATUS_CREDENTIAL, (int32_t)status);
         server_state_destroy(s);
         return NULL;
     }
     if (QUIC_FAILED(status = s->api->ListenerOpen(
             s->registration, listener_cb, s, &s->listener))) {
-        server_set_error(err_buf, err_cap, "MsQuic listener open failed (status 0x%x)", (unsigned)status);
+        server_write_status(status_out, MOQ_SERVER_STATUS_LISTENER_OPEN, (int32_t)status);
         server_state_destroy(s);
         return NULL;
     }
     if (QUIC_FAILED(status = s->api->ListenerStart(s->listener, &alpn_buf, 1, &addr))) {
-        server_set_error(err_buf, err_cap, "MsQuic listener start failed (status 0x%x)", (unsigned)status);
+        server_write_status(status_out, MOQ_SERVER_STATUS_LISTENER_START, (int32_t)status);
         server_state_destroy(s);
         return NULL;
     }

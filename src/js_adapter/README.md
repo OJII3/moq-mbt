@@ -2,14 +2,23 @@
 
 `WebTransportConnection::connect` accepts an `https://` URL or a `moqt://` URI. For `moqt:`
 it preserves the authority, path, and query while opening the corresponding
-`https://` URL. It offers the WebTransport
+`https://` URL. URL admission is decided in MoonBit, not in the JavaScript FFI:
+the FFI only returns the browser's parsed URL components, while MoonBit
+validates the scheme, requires a host name, rejects credentials and fragments,
+and performs the `moqt:` to `https:` translation. Failures are typed as
+`WebTransportError` (`InvalidUrl`, `UnsupportedScheme`, `MissingHost`,
+`UrlHasCredentials`, `UrlHasFragment`). A missing browser API is reported as
+`WebTransportError::ApiUnavailable` instead of throwing from the FFI.
+
+It offers the WebTransport
 subprotocol `moqt-22`, as required by MOQT Draft 22. Once `ready` fulfills, the
 server-selected `protocol` must equal `moqt-22`; an empty or different selection
 returns `Err(WebTransportFailure)`. The relay must advertise and select this protocol through
 WebTransport's `WT-Available-Protocols` negotiation.
 
 WebTransport is available only in secure contexts. If the API is missing, the
-module still imports; `WebTransportConnection::connect` returns a clear constructor error.
+module still imports; `WebTransportConnection::connect` returns
+`Err(WebTransportError::ApiUnavailable)`.
 The binding also requires the `protocols` constructor option and the `protocol`
 property. As of 2026-10-23, those negotiation features are supported by Chrome
 143+, Edge 143+, Firefox 155+, and Safari 26.4+. Browser support changes over
@@ -28,6 +37,38 @@ deadline. Calling `close` while connecting cancels the connection. The returned
 `closed` promise resolves once with `LocalClose`, `PeerClose`, or `Failed`.
 `close` is idempotent, accepts only unsigned 32-bit codes, and rejects reasons
 whose UTF-8 encoding exceeds the WebTransport API's 1024-byte limit.
+Close-argument failures are also `WebTransportError` values (`InvalidCloseCode`,
+`CloseReasonTooLong`).
+
+The adapter's public surface is `WebTransportConnection`,
+`WebTransportSessionDriver`, the `BrowserClient` facade, and
+`setup_for_webtransport`. Internal JS handles and adapter state are not exposed
+as fields. `WebTransportConnection` exposes read-only transport state through
+methods such as `protocol()`, `datagram_capability()`, `stream_statistics()`,
+`negotiated_version()`, `offered_version()`, and `was_closed_locally()`. The
+facades (`WebTransportSessionDriver` and `BrowserClient`) expose the operations
+and session state applications need: `negotiated_version()`, `offered_version()`,
+`stream_statistics()`, `was_closed_locally()`, `receiving_paused()`,
+`backpressured()`, `input_backpressured()`, and `is_closed()`, along with their
+operations, notice, and stream methods. Low-level transport handles (stream writes, datagrams, and
+`next_stream_event`) are intentionally reachable only through a
+`WebTransportConnection` obtained directly from `WebTransportConnection::connect`,
+not through the facades. See
+[`docs/js-adapter.md`](../../docs/js-adapter.md) for the JavaScript boundary
+notes (byte aliasing and FFI policy).
+
+## Errors
+
+Every adapter error exposes `message()` and `Show`:
+
+- `WebTransportError` is the transport layer: URL admission, missing browser
+  API, connection setup failure, and close-argument validation.
+- `BrowserClientError` is the facade connect layer: `Connection(WebTransportError)`
+  for a failed connection or `InvalidSetup(@session.SessionError)` for a local
+  SETUP the session cannot encode. Its `message()` delegates to the wrapped
+  error, so callers can render the full cause without matching every layer.
+- `@session.SessionError` is the session layer used by `Session`,
+  `SessionOperations`, and `BrowserClientError::InvalidSetup`.
 
 ## Streams
 
@@ -87,12 +128,18 @@ waiting reads with `DatagramsClosed`.
 ## Session driver
 
 `WebTransportSessionDriver::from_setup(connection, setup)` creates a Draft 22
-`Session` and removes Native-only PATH and AUTHORITY parameters from its
-SETUP options; the WebTransport URL supplies those values. Pass
+`Session` and uses `setup_for_webtransport(setup)` to remove Native-only PATH
+and AUTHORITY parameters from its SETUP options; the WebTransport URL supplies
+those values. The same helper is public as
+`@js_adapter.setup_for_webtransport(setup)`, and the WebTransport subprotocol
+comes from `@protocol.alpn_for(Draft22)`. Pass
 `desired_subscriptions=desired` to restore subscriptions after reconnecting,
-and `config=@session.SessionConfig::default()` (or a modified
-`SessionConfig`) to override session buffer limits and the closed
-request-stream route tombstone bound.
+`config=@session.SessionConfig::default()` (or a modified `SessionConfig`) to
+override session buffer limits and retention bounds, and
+`driver_config=@driver.SessionDriverConfig::default()` (or a modified
+`SessionDriverConfig`) to set the driver's in-flight, pending, and notice
+limits. `WebTransportSessionDriver::new(connection, session)` accepts the same
+`driver_config` argument.
 Call `start()` after connection creation, then use `operations()` for MoQ
 operations and `next_notice()` to receive session notices. `operations()`
 returns a driver-owned `@driver.SessionOperations` handle: each operation
@@ -107,17 +154,32 @@ automatic action routing. Callers using a raw Sans-I/O `Session` without the
 driver must call `session.take_notices()` themselves and dispatch returned
 actions. The adapter implements
 `SessionTransport` from the shared `driver` package; action queueing,
-per-stream ordering, and retry live there, using
-`SessionDriverConfig::default()`. Exceeding a pending queue bound enters the
-terminal `PendingOverflow` failure, closes the connection, and preserves
-already-admitted notices. The transport returns `Retry` before writing when
+per-stream ordering, and retry live there. By default
+`SessionDriverConfig::pending_overflow` is `Backpressure`: output that does not
+fit the bounded notice or pending-action queues stays queued in the session or
+driver, and `SessionDriver::receive` reports `Backpressure` only when session
+notices are waiting to be drained (input backpressure). The adapter pauses its
+stream readers, incoming-stream accept loops, and datagram reader only while
+`input_backpressured()` is true, and resumes them after the application drains
+notices and opened streams; no notice or event is lost across the pause.
+Output-side backpressure reported by `backpressured()` (staged actions or
+queued notices) does not stop the adapter from reading transport events, so
+in-flight send and stream completions can still make progress.
+Setting `pending_overflow: FailSession` instead makes that overflow terminal:
+the driver enters `PendingOverflow`, closes the connection, and preserves
+already-admitted notices. `backpressured()` reports output-side state,
+`input_backpressured()` reports the notice-drain gate, and `is_closed()` reports
+a closed session or failed driver; all are available on
+`WebTransportSessionDriver` and `BrowserClient`.
+The transport returns `Retry` before writing when
 the local browser send budget is full; stream-local and queue-full write
 failures map to stream outcomes (`WriteCanceled` or `WriteReset`) instead of
 terminating the session, while connection-level failures remain `WriteFailed`.
 The driver starts the session after WebTransport negotiation succeeds.
 Pending notice byte limits count variable-length payloads across all session
 notices, not just object payloads. I/O promises feed completion or failure
-events back into the session without pausing the stream and datagram readers.
+events back into the session; backpressure alone pauses and resumes the
+stream and datagram readers.
 
 Stream opens check the adapter's pending-open and active-outgoing limits
 synchronously before returning `Accepted`. The browser's
@@ -172,7 +234,15 @@ session's `desired_subscriptions()` as
 does not access `window` or `document` during import. Certificate hashes,
 restored subscriptions, and session configuration can be supplied together as
 `BrowserClient::connect(url, setup, certificate_hashes=hashes,
-desired_subscriptions=desired, config=config)`.
+desired_subscriptions=desired, config=config, driver_config=driver_config)`.
+`BrowserClient::connect` reports a failed connection as
+`BrowserClientError::Connection(WebTransportError)` and a local SETUP error as
+`BrowserClientError::InvalidSetup(@session.SessionError)`; call `message()` or
+format with `Show` for a complete user-facing description. `backpressured()`, `input_backpressured()`,
+and `is_closed()` expose the driver state through the facade, while
+`negotiated_version()`, `offered_version()`, `was_closed_locally()`, and
+`receiving_paused()` expose the connection state that was previously reached
+through the removed `connection` / `driver` fields.
 
 See [`examples/browser`](../examples/browser) for a runnable publish /
 subscribe page.

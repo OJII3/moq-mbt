@@ -564,6 +564,7 @@ test "withdrawing a namespace leaves established track subscriptions active" {
 ///|
 test "request GOAWAY timeout terminates a namespace request through its lifetime" {
   let publisher = client_session_ready()
+  ignore(publisher.receive(Clock(0UL)))
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
     .unwrap()

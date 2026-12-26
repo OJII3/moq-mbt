@@ -289,10 +289,11 @@ fn range_filters_invalid(
 fn setup_max_filter_ranges(setup : @protocol.Setup) -> UInt64 {
   let mut result = 0UL
   for option in setup.options {
-    if option.kind == 0x06UL {
+    if option.kind == @protocol.setup_option_max_filter_ranges {
       match option.value {
         Integer(value) => result = value
         Data(_) => ()
+        @protocol.OptionValue::.. => ()
       }
     }
   }

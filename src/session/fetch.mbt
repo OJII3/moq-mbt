@@ -76,6 +76,14 @@ fn Session::terminate_fetch(
 ) -> Array[SessionAction] {
   fetch.state = Terminal
   self.retention_dirty = true
+  match fetch.pending_update_id {
+    Some(update_id) => {
+      self.release_peer_update_id(update_id)
+      fetch.pending_update_id = None
+      fetch.pending_update_parameters = []
+    }
+    None => ()
+  }
   let should_notify = !fetch.terminal_notified
   fetch.terminal_notified = true
   match fetch.data_stream {
@@ -201,6 +209,7 @@ fn fetch_range_from_location_filter(
           }),
         ),
       )
+    @protocol.LocationFilter::.. => (fetch_location(0UL, 0UL), open_end)
   }
 }
 
@@ -849,6 +858,10 @@ fn Session::receive_fetch_data(
     ) {
     return Err(BufferLimitExceeded)
   }
+  match self.ensure_session_buffer_budget(bytes.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   data.buffer.append(bytes)
   self.process_inbound_fetch_data(data, fetch)
 }
@@ -882,6 +895,13 @@ fn Session::receive_fetch_data_buffer(
     ) {
     incoming.clear()
     return Err(BufferLimitExceeded)
+  }
+  match self.ensure_session_buffer_budget(incoming.length()) {
+    Ok(_) => ()
+    Err(error) => {
+      incoming.clear()
+      return Err(error)
+    }
   }
   data.buffer.append_queue(incoming)
   self.process_inbound_fetch_data(data, fetch)
@@ -917,8 +937,8 @@ fn Session::process_inbound_fetch_data(
                 decoder.decode_next_view(
                   data.buffer.peek_prefix_view(scan.header_length),
                 ) {
-                Invalid(_) => return Err(Track(InvalidControlMessage))
-                Complete(_, _) => return Err(Track(InvalidControlMessage))
+                Invalid(error) => return Err(Decode(error))
+                Complete(_, _) => return Err(Decode(MalformedControlMessage))
                 Incomplete => {
                   data.pending_frame_length = Some(scan.total_length)
                   data.pending_header_length = Some(scan.header_length)
@@ -932,8 +952,8 @@ fn Session::process_inbound_fetch_data(
                 decoder.decode_next_view(
                   data.buffer.peek_prefix_view(validation_length),
                 ) {
-                Invalid(_) => return Err(Track(InvalidControlMessage))
-                Complete(_, _) => return Err(Track(InvalidControlMessage))
+                Invalid(error) => return Err(Decode(error))
+                Complete(_, _) => return Err(Decode(MalformedControlMessage))
                 Incomplete => ()
               }
             }
@@ -957,7 +977,7 @@ fn Session::process_inbound_fetch_data(
     }
     match decoded {
       Incomplete => return Ok(actions)
-      Invalid(_) => return Err(Track(InvalidControlMessage))
+      Invalid(error) => return Err(Decode(error))
       Complete(frame, consumed) => {
         data.buffer.consume(consumed)
         data.pending_frame_length = None
@@ -983,6 +1003,7 @@ fn Session::process_inbound_fetch_data(
               Fetch(FetchRangeEndedNotice(data.request_id, range_end)),
             )
           }
+          @protocol.FetchDataFrame::.. => return Err(UnexpectedMessage)
         }
       }
     }
@@ -1049,13 +1070,23 @@ fn Session::receive_fetch_response(
     ) {
     return Err(BufferLimitExceeded)
   }
+  match self.ensure_session_buffer_budget(bytes.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   fetch.response_buffer.append(bytes)
+  match self.ensure_clock_for_buffered_frames(stream, fetch.response_buffer) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let actions : Array[SessionAction] = []
   while true {
-    match decode_next_control_frame(fetch.response_buffer, FetchRequestStream) {
-      Incomplete => return Ok(actions)
-      Invalid(_) => return Err(UnexpectedMessage)
-      Complete(message, _) => {
+    match
+      self.decode_next_session_frame(fetch.response_buffer, FetchRequestStream) {
+      Err(error) => return Err(error)
+      Ok(Incomplete) => return Ok(actions)
+      Ok(Invalid(error)) => return Err(Decode(error))
+      Ok(Complete(message, _)) => {
         let remainder = fetch.response_buffer.take_remainder()
         let frame_actions : Array[SessionAction] = match message {
           FetchOk(response) if fetch.state.is_pending() => {
@@ -1103,16 +1134,12 @@ fn Session::receive_fetch_response(
               return Err(InvalidRequestId)
             }
             let update_request_id = RequestId(update.request_id)
-            if self.request_routing.peer_request_ids.get(update_request_id)
-              is Some(_) {
+            if self.peer_request_id_seen(update_request_id) {
               return Err(DuplicateRequestId)
             }
-            self.request_routing.peer_request_ids[update_request_id] = stream
             if fetch.pending_update_id is Some(_) {
               return Err(UnexpectedMessage)
             }
-            fetch.pending_update_id = Some(update_request_id)
-            fetch.pending_update_parameters = update.parameters
             if self.control.control_goaway_sent {
               let error = @protocol.RequestErrorMessage::{
                 code: request_error_going_away,
@@ -1124,10 +1151,19 @@ fn Session::receive_fetch_response(
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
-              fetch.pending_update_id = None
-              fetch.pending_update_parameters = []
+              match self.register_peer_update_id(update_request_id, stream) {
+                Ok(_) => ()
+                Err(error) => return Err(error)
+              }
+              self.release_peer_update_id(update_request_id)
               [SendChunk(stream, error_bytes)]
             } else {
+              match self.register_peer_update_id(update_request_id, stream) {
+                Ok(_) => ()
+                Err(error) => return Err(error)
+              }
+              fetch.pending_update_id = Some(update_request_id)
+              fetch.pending_update_parameters = update.parameters
               self.emit_notice(
                 Fetch(
                   PeerFetchUpdateRequestedNotice(
@@ -1171,7 +1207,11 @@ fn Session::receive_fetch_response(
             )
             []
           }
-          GoAway(goaway) => self.receive_request_goaway(stream, goaway)
+          GoAway(goaway) =>
+            match self.receive_request_goaway(stream, goaway) {
+              Ok(actions) => actions
+              Err(error) => return Err(error)
+            }
           _ => return Err(UnexpectedMessage)
         }
         actions.append(frame_actions)
@@ -1224,6 +1264,7 @@ pub fn Session::accept_fetch_update(
     return Err(InvalidRequestId)
   }
   fetch.pending_update_id = None
+  self.release_peer_update_id(update_id)
   fetch.parameters = merge_subscription_parameters(
     fetch.parameters,
     fetch.pending_update_parameters,
@@ -1270,6 +1311,7 @@ pub fn Session::reject_fetch_update(
   ]
   fetch.pending_update_id = None
   fetch.pending_update_parameters = []
+  self.release_peer_update_id(update_id)
   Ok(
     self.finish_actions(
       self.terminate_fetch(
@@ -1387,6 +1429,11 @@ fn resolve_fill_range(
         group: end_group,
         object: end_object,
       })
+    @protocol.LocationFilter::.. =>
+      @moq_core.fill_range_from_inclusive_bounds(
+        { group: 0UL, object: 0UL, },
+        largest_point,
+      )
   }
   match window {
     Some(resolved) => {

@@ -32,6 +32,8 @@ SESSION_EXCLUSIONS = {
     "receive": "driver feeds events through SessionDriver::receive",
     "receive_with_notices": "driver feeds events through SessionDriver::receive",
     "take_notices": "driver drains notices internally during operations",
+    "take_notices_while": "driver drains bounded notice prefixes internally",
+    "pending_notice_count": "driver observes the session notice queue for backpressure",
     "set_stream_delivery_capability": "transport capability configuration, not a session operation",
     "next_deadline_ms": "driver owns scheduling through SessionDriver::next_deadline_ms",
 }
@@ -43,6 +45,7 @@ SESSION_SPECIAL_CASES = {
     "forget_desired_subscriptions": "forget_unit",
     "open_object_group": "wrap_group_writer",
     "state": "direct",
+    "is_closed": "driver_closed",
     "desired_subscriptions": "direct",
     "max_datagram_length": "direct",
     "track_for_request": "direct",
@@ -329,6 +332,12 @@ def classify_session_method(
                     f"Session::{name} direct special case has unexpected return type {return_type}"
                 )
             return "direct", qualify(return_type)
+        if kind == "driver_closed":
+            if return_type != "Bool":
+                raise ValueError(
+                    f"Session::{name} driver_closed special case expects Bool, got {return_type}"
+                )
+            return "driver_closed", "Bool"
         if kind == "query":
             result = split_result_type(return_type)
             if result is None or result[1] != "SessionError":
@@ -531,15 +540,25 @@ def generate_session_method(
         )
     elif kind == "query":
         doc = "/// Run the session operation through the driver without routing emitted actions."
+    elif kind == "driver_closed":
+        doc = "/// Whether the owning driver or its session has reached a terminal closed state."
     else:
         doc = f"/// Forward `Session::{name}` to the underlying session state."
 
-    lines = ["///|", doc, f"pub fn SessionOperations::{name}(", "  self : SessionOperations,"]
-    lines.extend(param_lines)
-    lines.append(f") -> {return_type} {{")
+    one_line_signature = (
+        f"pub fn SessionOperations::{name}(self : SessionOperations) -> {return_type} {{"
+    )
+    if not param_lines and len(one_line_signature) <= 80:
+        lines = ["///|", doc, one_line_signature]
+    else:
+        lines = ["///|", doc, f"pub fn SessionOperations::{name}(", "  self : SessionOperations,"]
+        lines.extend(param_lines)
+        lines.append(f") -> {return_type} {{")
 
     if kind == "direct":
         lines.extend(format_call("self.session", name, args, 2))
+    elif kind == "driver_closed":
+        lines.append("  (self.is_driver_closed)()")
     elif kind == "actions":
         lines.append("  let session = self.session")
         emit_run_wrapper(lines, "self.run_actions", "session", name, args)

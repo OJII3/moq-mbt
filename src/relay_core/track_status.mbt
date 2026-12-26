@@ -27,7 +27,7 @@ fn RelayCore::reject_track_status(
   match conn.operations.reject_track_status(token, error) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => ()
+    Err(Session(error)) => self.record_session_error(conn.id, error)
   }
 }
 
@@ -69,7 +69,10 @@ fn RelayCore::handle_track_status_request(
       match conn.operations.accept_track_status(token, message) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
-        Err(Session(_)) => self.reject_track_status(conn, token, 0x0UL)
+        Err(Session(error)) => {
+          self.record_session_error(conn.id, error)
+          self.reject_track_status(conn, token, 0x0UL)
+        }
       }
   }
 }

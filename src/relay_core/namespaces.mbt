@@ -30,8 +30,81 @@ fn RelayCore::handle_control_notice(
 ) -> Unit {
   match notice {
     HandshakeCompleteNotice(_) => self.sync_namespaces_to_connection(conn)
+    ControlGoAwayReceivedNotice(_uri, _timeout_ms) =>
+      self.handle_peer_goaway(conn)
     _ => ()
   }
+}
+
+///|
+/// Handle a control GOAWAY received from the peer. The peer will not accept
+/// new requests initiated by the relay, so the relay stops starting new
+/// outgoing PUBLISH requests and upstream FETCH jobs on this connection while
+/// still serving existing work and peer-initiated requests until the session
+/// drains. No new GOAWAY is sent in response; the peer continues draining its
+/// own side.
+fn RelayCore::handle_peer_goaway(
+  self : RelayCore,
+  conn : RelayConnection,
+) -> Unit {
+  ignore(self)
+  conn.draining = true
+}
+
+///|
+/// Handle a GOAWAY received on one of the relay's request streams. The peer
+/// will not process more of that request, so the relay stops or cancels the
+/// matching outgoing PUBLISH, relayed upstream FETCH, subscription link,
+/// namespace publication, or SUBSCRIBE_TRACKS registration.
+fn RelayCore::handle_request_goaway(
+  self : RelayCore,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+  stream : @session.StreamId,
+) -> Unit {
+  if conn.outgoing_publishes.contains(request_id) {
+    self.stop_outgoing_publish(conn, request_id)
+    return
+  }
+  match conn.upstream_fetch_jobs.get(request_id) {
+    Some(job_id) =>
+      match self.upstream_fetches.get(job_id) {
+        Some(job) => {
+          let error = @protocol.RequestErrorMessage::{
+            code: 6UL,
+            retry_interval: 0UL,
+            reason: b"",
+            redirect: b"",
+          }
+          self.cancel_upstream_fetch_request(job)
+          self.fail_upstream_fetch_job(job, error)
+        }
+        None => ()
+      }
+    None => ()
+  }
+  match conn.links_by_stream.get(stream) {
+    Some(link) =>
+      if link.active && !link.done_sent && !link.stopping {
+        link.stopping = true
+        if link.pending_done is None {
+          link.pending_done = Some({ code: 2UL, reason: b"", })
+        }
+        self.try_complete_link(link)
+      }
+    None => ()
+  }
+  match conn.namespace_publishers.get(request_id) {
+    Some(key) => {
+      conn.namespace_publishers.remove(request_id)
+      self.remove_namespace_publisher_ref(conn.id, request_id, key)
+    }
+    None => ()
+  }
+  if conn.subscribe_tracks.contains(request_id) {
+    self.remove_subscribe_tracks_registration(conn, request_id)
+  }
+  self.remove_pending_subscription_by_request(conn.id, request_id)
 }
 
 ///|
@@ -49,7 +122,10 @@ fn RelayCore::send_application_namespace(
       self.queue_cleanup(conn.id)
       false
     }
-    Err(Session(_)) => true
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
+      true
+    }
   }
 }
 
@@ -106,7 +182,7 @@ fn RelayCore::broadcast_namespace_withdrawn(
     match conn.operations.withdraw_application_namespace(track_namespace) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
-      Err(Session(_)) => ()
+      Err(Session(error)) => self.record_session_error(conn.id, error)
     }
   }
 }
@@ -153,7 +229,7 @@ fn RelayCore::handle_namespace_publication(
     match conn.operations.reject_namespace_publication(token, error) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
-      Err(Session(_)) => ()
+      Err(Session(error)) => self.record_session_error(conn.id, error)
     }
     return
   }
@@ -163,7 +239,10 @@ fn RelayCore::handle_namespace_publication(
       self.queue_cleanup(conn.id)
       return
     }
-    Err(Session(_)) => return
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
+      return
+    }
   }
   let mut created = false
   match self.namespaces.get(key) {
@@ -194,7 +273,8 @@ fn RelayCore::handle_namespace_update(
   match conn.operations.accept_namespace_update(update, response) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => {
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
       let error = @protocol.RequestErrorMessage::{
         code: 0x0UL,
         retry_interval: 0UL,
@@ -204,7 +284,7 @@ fn RelayCore::handle_namespace_update(
       match conn.operations.reject_namespace_update(update, error) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
-        Err(Session(_)) => ()
+        Err(Session(error)) => self.record_session_error(conn.id, error)
       }
     }
   }
@@ -259,7 +339,7 @@ fn RelayCore::handle_namespace_subscription_requested(
   match conn.operations.accept_namespace_subscription(token, matching) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => ()
+    Err(Session(error)) => self.record_session_error(conn.id, error)
   }
 }
 
@@ -277,7 +357,8 @@ fn RelayCore::handle_namespace_subscription_update(
   match conn.operations.accept_namespace_subscription_update(update, response) {
     Ok(_) => self.advertise_matching_namespaces(conn, prefix)
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => {
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
       let error = @protocol.RequestErrorMessage::{
         code: 0x0UL,
         retry_interval: 0UL,
@@ -288,7 +369,7 @@ fn RelayCore::handle_namespace_subscription_update(
         conn.operations.reject_namespace_subscription_update(update, error) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
-        Err(Session(_)) => ()
+        Err(Session(error)) => self.record_session_error(conn.id, error)
       }
     }
   }

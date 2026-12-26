@@ -35,6 +35,7 @@ pub fn decode_fetch_header(input : Bytes) -> DecodeResult[FetchHeader] {
 ///|
 /// The direction in which Group IDs advance in a FETCH data stream.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum FetchGroupOrder {
   Ascending
   Descending
@@ -57,6 +58,7 @@ pub(all) struct FetchObject {
 ///|
 /// The reason a FETCH range ended without another Object.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum FetchRangeKind {
   EndOfNonExistentRange
   EndOfUnknownRange
@@ -75,6 +77,7 @@ pub(all) struct FetchRangeEnd {
 ///|
 /// One frame in a FETCH data stream: an Object or a range end marker.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum FetchDataFrame {
   FetchDataObject(FetchObject)
   FetchDataRangeEnd(FetchRangeEnd)

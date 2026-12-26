@@ -13,3 +13,15 @@ pub fn deadline_after(
     start + duration
   }
 }
+
+///|
+/// Return the earlier of two optional absolute deadlines. `None` means the
+/// source has no deadline, so the other side wins; two `None` values stay
+/// `None`.
+pub fn min_deadline(left : UInt64?, right : UInt64?) -> UInt64? {
+  match (left, right) {
+    (None, value) => value
+    (value, None) => value
+    (Some(a), Some(b)) => Some(if a < b { a } else { b })
+  }
+}

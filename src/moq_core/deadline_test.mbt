@@ -11,3 +11,13 @@ test "deadline addition saturates instead of wrapping" {
     0xffffffffffffffffUL,
   )
 }
+
+///|
+test "min_deadline keeps the earlier optional deadline" {
+  assert_eq(@moq_core.min_deadline(None, None), None)
+  assert_eq(@moq_core.min_deadline(Some(5UL), None), Some(5UL))
+  assert_eq(@moq_core.min_deadline(None, Some(5UL)), Some(5UL))
+  assert_eq(@moq_core.min_deadline(Some(5UL), Some(9UL)), Some(5UL))
+  assert_eq(@moq_core.min_deadline(Some(9UL), Some(5UL)), Some(5UL))
+  assert_eq(@moq_core.min_deadline(Some(5UL), Some(5UL)), Some(5UL))
+}

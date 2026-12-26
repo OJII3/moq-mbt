@@ -1,5 +1,6 @@
 ///|
 /// The direction of a WebTransport stream.
+#non_exhaustive
 pub(all) enum WebTransportStreamDirection {
   Unidirectional
   Bidirectional
@@ -8,6 +9,7 @@ pub(all) enum WebTransportStreamDirection {
 ///|
 /// Why a WebTransport stream was stopped locally.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum WebTransportStreamOverflowReason {
   EventQueueCount
   EventQueueBytes
@@ -38,6 +40,7 @@ pub(all) struct WebTransportStreamStatistics {
 
 ///|
 /// An event from a browser WebTransport stream.
+#non_exhaustive
 pub(all) enum WebTransportStreamEvent {
   StreamStarted(Int64, WebTransportStreamDirection)
   LocalStreamOpened(Int64, WebTransportStreamDirection)
@@ -65,7 +68,7 @@ priv struct WebTransportStreamState {
 }
 
 ///|
-struct WebTransportStreamManager {
+priv struct WebTransportStreamManager {
   raw : @js.Any
   locally_closed : Ref[Bool]
   streams : Map[Int64, WebTransportStreamState]
@@ -79,6 +82,8 @@ struct WebTransportStreamManager {
   pending_event_bytes : Ref[Int32]
   connection_ended : Ref[Bool]
   final_close : Ref[WebTransportClose?]
+  read_paused : Ref[Bool]
+  read_resume_waiters : @deque.Deque[(Unit) -> Unit]
   mut event_queue_count_overflows : Int32
   mut event_queue_byte_overflows : Int32
   mut active_stream_limit_overflows : Int32
@@ -133,6 +138,41 @@ fn release_writer_lock(writer : @streams.WritableStreamDefaultWriter) -> Unit {
 }
 
 ///|
+/// Pause every stream reader and incoming-stream accept loop. Events already
+/// queued in this manager remain bounded and are not discarded.
+fn WebTransportStreamManager::pause_reading(
+  self : WebTransportStreamManager,
+) -> Unit {
+  self.read_paused.val = true
+}
+
+///|
+/// Resume paused stream readers and accept loops.
+fn WebTransportStreamManager::resume_reading(
+  self : WebTransportStreamManager,
+) -> Unit {
+  self.read_paused.val = false
+  while !self.read_resume_waiters.is_empty() {
+    match self.read_resume_waiters.pop_front() {
+      Some(resolve) => resolve(())
+      None => ()
+    }
+  }
+}
+
+///|
+/// Resolve when reading is allowed to continue.
+fn WebTransportStreamManager::wait_for_read_resume(
+  self : WebTransportStreamManager,
+) -> @js.Promise[Unit] {
+  if !self.read_paused.val {
+    @js.Promise::resolve(())
+  } else {
+    Promise(fn(resolve, _reject) { self.read_resume_waiters.push_back(resolve) })
+  }
+}
+
+///|
 fn WebTransportStreamManager::connection_closed(
   self : WebTransportStreamManager,
   outcome : WebTransportClose,
@@ -140,6 +180,7 @@ fn WebTransportStreamManager::connection_closed(
   self.connection_ended.val = true
   self.final_close.val = Some(outcome)
   self.shutdown_streams()
+  self.resume_reading()
   self.enqueue_stream_event(ConnectionClosed(outcome))
 }
 
@@ -405,6 +446,7 @@ fn WebTransportStreamManager::shutdown_streams(
   self.streams.clear()
   self.active_incoming = 0
   self.active_outgoing = 0
+  self.resume_reading()
 }
 
 ///|
@@ -524,38 +566,44 @@ fn WebTransportStreamManager::start_reading(
     @js.from_async(async fn() {
       let mut ended = false
       while !ended {
-        try {
-          let result = reader.read()
-          if result["done"].cast() {
-            ended = true
-            release_reader_lock(reader)
-            match self.streams.get(stream) {
-              Some(state) if !state.read_cancelled.val =>
-                self.enqueue_stream_event(StreamFinished(stream))
-              _ => ()
+        self.wait_for_read_resume().wait()
+        if self.connection_ended.val {
+          ended = true
+          release_reader_lock(reader)
+        } else {
+          try {
+            let result = reader.read()
+            if result["done"].cast() {
+              ended = true
+              release_reader_lock(reader)
+              match self.streams.get(stream) {
+                Some(state) if !state.read_cancelled.val =>
+                  self.enqueue_stream_event(StreamFinished(stream))
+                _ => ()
+              }
+              self.release_reader(stream)
+            } else {
+              let view : @arraybuffer.Uint8Array = result["value"].cast()
+              self.enqueue_stream_event(
+                Data(
+                  stream,
+                  uint8array_to_bytes(ffi_webtransport_copy_view(view)),
+                ),
+              )
             }
-            self.release_reader(stream)
-          } else {
-            let view : @arraybuffer.Uint8Array = result["value"].cast()
-            self.enqueue_stream_event(
-              Data(
-                stream,
-                uint8array_to_bytes(ffi_webtransport_copy_view(view)),
-              ),
-            )
-          }
-        } catch {
-          error => {
-            ended = true
-            release_reader_lock(reader)
-            match self.streams.get(stream) {
-              Some(state) if !state.read_cancelled.val =>
-                self.enqueue_stream_event(
-                  StreamReset(stream, webtransport_failure(@js.any(error))),
-                )
-              _ => ()
+          } catch {
+            error => {
+              ended = true
+              release_reader_lock(reader)
+              match self.streams.get(stream) {
+                Some(state) if !state.read_cancelled.val =>
+                  self.enqueue_stream_event(
+                    StreamReset(stream, webtransport_failure(@js.any(error))),
+                  )
+                _ => ()
+              }
+              self.release_reader(stream)
             }
-            self.release_reader(stream)
           }
         }
       }
@@ -610,20 +658,26 @@ fn WebTransportStreamManager::start_accepting(
     @js.from_async(async fn() {
       let mut ended = false
       while !ended {
-        try {
-          let result = reader.read()
-          if result["done"].cast() {
-            ended = true
-            release_reader_lock(reader)
-          } else {
-            let stream : @js.Any = result["value"]
-            ignore(self.register_stream(stream, direction, false))
-          }
-        } catch {
-          error => {
-            ended = true
-            release_reader_lock(reader)
-            report_failure(@js.any(error))
+        self.wait_for_read_resume().wait()
+        if self.connection_ended.val {
+          ended = true
+          release_reader_lock(reader)
+        } else {
+          try {
+            let result = reader.read()
+            if result["done"].cast() {
+              ended = true
+              release_reader_lock(reader)
+            } else {
+              let stream : @js.Any = result["value"]
+              ignore(self.register_stream(stream, direction, false))
+            }
+          } catch {
+            error => {
+              ended = true
+              release_reader_lock(reader)
+              report_failure(@js.any(error))
+            }
           }
         }
       }

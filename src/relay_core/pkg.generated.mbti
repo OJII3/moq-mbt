@@ -5,11 +5,12 @@ import {
   "OJII3/moq-mbt/driver",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
+  "OJII3/moq-mbt/transport",
   "moonbitlang/core/debug",
 }
 
 // Values
-pub fn relay_session() -> Result[@session.Session, @protocol.CodecError]
+pub fn relay_session(config? : RelayConfig, version? : @protocol.Version) -> Result[@session.Session, @session.SessionError]
 
 // Errors
 
@@ -18,18 +19,32 @@ pub fn relay_session() -> Result[@session.Session, @protocol.CodecError]
 pub(all) struct RelayConfig {
   max_cache_bytes_per_track : UInt64
   max_cached_objects_per_track : UInt64
+  max_cache_bytes_total : UInt64
   max_tracks : UInt64
   max_pending_subscriptions : UInt64
   max_rendezvous_timeout_ms : UInt64
   max_buffered_bytes_per_destination : UInt64
+  max_buffered_bytes_total : UInt64
+  max_buffered_bytes_per_connection : UInt64
+  max_fetch_response_bytes : UInt64
+  max_link_queued_bytes : UInt64
+  link_overflow_policy : RelayLinkOverflowPolicy
   max_connections : UInt64
   max_namespaces : UInt64
   max_upstream_fetch_jobs : UInt64
   max_request_wait_ms : UInt64
+  max_filter_ranges : UInt64
+  goaway_timeout_ms : UInt64
+  publish_done_retry_ms : UInt64
+  publish_done_retry_max_ms : UInt64
+  session_config : @session.SessionConfig
+  driver_config : @driver.SessionDriverConfig
+  transport_config : @transport.TransportConfig
 }
 pub fn RelayConfig::default() -> Self
 
 type RelayConnectionPort
+pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(driver~ : D) -> Self
 pub fn RelayConnectionPort::new(operations~ : @driver.SessionOperations, failed~ : () -> Bool, receive~ : (@session.SessionEvent) -> Unit, set_time~ : (UInt64) -> Unit, tick~ : () -> Unit, next_deadline_ms~ : () -> UInt64?, take_notices~ : () -> Array[@session.SessionNotice], take_opened_streams~ : () -> Array[(@session.StreamPurpose, @session.StreamId)], close~ : () -> Unit) -> Self
 
 type RelayCore
@@ -37,15 +52,60 @@ pub fn RelayCore::add_connection(Self, RelayConnectionPort) -> Int64?
 pub fn RelayCore::advance_time(Self, UInt64) -> UInt64
 pub fn RelayCore::close(Self) -> Unit
 pub fn RelayCore::closed(Self) -> Bool
-pub fn RelayCore::connected(Self, Int64, (Bool, Int32)?) -> Unit
+pub fn RelayCore::connected(Self, Int64, @transport.DatagramSendCapability?) -> Unit
 pub fn RelayCore::connection_active(Self, Int64) -> Bool
 pub fn RelayCore::connection_exists(Self, Int64) -> Bool
 pub fn RelayCore::current_time_ms(Self) -> UInt64
 pub fn RelayCore::cycle(Self, UInt64) -> Unit
+pub fn RelayCore::drain(Self) -> Unit
+pub fn RelayCore::draining(Self) -> Bool
 pub fn RelayCore::new(RelayConfig) -> Self
 pub fn RelayCore::next_deadline_ms(Self) -> UInt64?
+pub fn RelayCore::stats(Self) -> RelayStats
+pub fn RelayCore::take_failures(Self) -> Array[RelayFailure]
 pub fn RelayCore::transport_closed(Self, Int64) -> Unit
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum RelayFailure {
+  UnexpectedSessionError(Int64, @session.SessionError)
+  DriverFailed(Int64)
+  DroppedDatagram(Int64, Int64, @session.SessionError)
+}
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum RelayLinkOverflowPolicy {
+  DropFrames
+  AbortTarget
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RelayStats {
+  unexpected_session_errors : UInt64
+  stale_session_errors : UInt64
+  driver_failures : UInt64
+  dropped_frames : UInt64
+  dropped_datagrams : UInt64
+  link_overflows : UInt64
+  cache_rejected_objects : UInt64
+  cache_bytes : UInt64
+  buffered_bytes : UInt64
+}
 
 // Type aliases
 
 // Traits
+pub(open) trait RelayConnectionDriver {
+  fn operations(Self) -> @driver.SessionOperations
+  fn failed(Self) -> Bool
+  fn receive(Self, @session.SessionEvent) -> Unit
+  fn set_time(Self, UInt64) -> Unit
+  fn tick(Self) -> Unit
+  fn next_deadline_ms(Self) -> UInt64?
+  fn take_notices(Self) -> Array[@session.SessionNotice]
+  fn take_opened_streams(Self) -> Array[(@session.StreamPurpose, @session.StreamId)]
+  fn close(Self) -> Unit
+}
+pub impl[T : @driver.SessionTransport] RelayConnectionDriver for @driver.SessionDriver[T]
+pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[T]

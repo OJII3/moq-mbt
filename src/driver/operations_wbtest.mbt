@@ -53,8 +53,12 @@ test "driver operations reject after driver failure without mutating session" {
   let transport = FakeTransport::new()
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
   let ops = driver.operations()
-  driver.receive(TransportFailed(Backend(-12L)))
+  ignore(driver.receive(TransportFailed(Backend(-12L))))
   assert_true(driver.failed())
+  assert_true(driver.is_closed())
+  assert_true(ops.is_closed())
+  assert_true(ops.failed())
+  assert_eq(driver.next_deadline_ms(), None)
   assert_eq(
     ops.forget_desired_subscriptions(track),
     Err(Driver(Transport(Backend(-12L)))),
@@ -67,12 +71,13 @@ test "driver operations reject after driver failure without mutating session" {
 }
 
 ///|
-test "driver operations map pending queue overflow to driver failure" {
+test "driver operations report pending overflow in FailSession mode" {
   let transport = FakeTransport::new()
   let session = driver_timed_publisher()
   let driver = SessionDriver::new(transport, session, {
     ..driver_config(8, 8, 8),
     max_pending_bytes: 4L,
+    pending_overflow: FailSession,
   })
   let ops = driver.operations()
   driver.set_now_ms(100UL)
@@ -93,6 +98,52 @@ test "driver operations map pending queue overflow to driver failure" {
   assert_eq(driver.take_notices(), [
     Datagram(DatagramQueuedNotice(DatagramToken(0UL))),
   ])
+}
+
+///|
+test "driver operations stage actions under backpressure and keep order" {
+  let transport = FakeTransport::new()
+  transport.datagram_acceptance = Retry
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, {
+    ..driver_config(8, 8, 8),
+    max_pending_actions: 1,
+  })
+  let ops = driver.operations()
+  driver.set_now_ms(100UL)
+  let datagram = @protocol.ObjectDatagram::{
+    track_alias: 1UL,
+    group_id: 0UL,
+    object_id: 0UL,
+    publisher_priority: None,
+    end_of_group: false,
+    properties: b"",
+    status: Normal,
+    payload: b"payload",
+  }
+  assert_eq(
+    ops.send_object_datagram(StreamId(40L), datagram),
+    Ok(DatagramToken(0UL)),
+  )
+  assert_eq(driver.pending_action_count(), 1)
+  assert_false(driver.backpressured())
+  assert_eq(
+    ops.send_object_datagram(StreamId(40L), { ..datagram, object_id: 1UL, }),
+    Ok(DatagramToken(1UL)),
+  )
+  assert_eq(driver.pending_action_count(), 1)
+  assert_true(driver.backpressured())
+  assert_true(ops.backpressured())
+  assert_false(driver.failed())
+  assert_eq(driver.take_notices(), [
+    Datagram(DatagramQueuedNotice(DatagramToken(0UL))),
+    Datagram(DatagramQueuedNotice(DatagramToken(1UL))),
+  ])
+  transport.datagram_acceptance = Accepted
+  driver.pump()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_false(driver.backpressured())
+  assert_eq(transport.datagram_callbacks.length(), 2)
 }
 
 ///|
@@ -208,4 +259,17 @@ test "driver operations forward session queries and desired subscriptions" {
     ops.subscribe_tracks_allows_track(RequestId(99UL), b""),
     Err(Session(UnknownRequest)),
   )
+}
+
+///|
+test "driver operation error message and Show agree" {
+  let pending : SessionOperationError = Driver(PendingOverflow)
+  assert_eq(pending.message(), "Driver pending queue overflow")
+  assert_eq(pending.to_string(), "Driver pending queue overflow")
+  let closed : SessionOperationError = Session(SessionClosed)
+  assert_eq(closed.message(), "Session is closed")
+  assert_eq(closed.to_string(), "Session is closed")
+  let transport_failed : SessionOperationError = Driver(Transport(Backend(-7L)))
+  assert_eq(transport_failed.message(), "Transport backend failed with code -7")
+  assert_eq(transport_failed.to_string(), transport_failed.message())
 }

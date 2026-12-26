@@ -374,6 +374,7 @@ fn Session::evict_closed_request_stream_routes(self : Session) -> Unit {
     let oldest = self.request_routing.closed_request_stream_routes.remove(0)
     self.request_routing.request_stream_routes.remove(oldest)
     self.request_routing.inbound_buffers.remove(oldest)
+    self.release_peer_update_ids_for_stream(oldest)
     let peer_ids = self.request_routing.peer_request_ids
       .iter()
       .filter_map(fn(entry) {

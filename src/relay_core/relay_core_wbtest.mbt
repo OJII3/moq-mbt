@@ -9,6 +9,76 @@ priv struct RelayHarness {
 }
 
 ///|
+/// Test wrapper that records `set_time` and `close` callbacks while delegating
+/// the rest of the relay driver surface to a `SessionDriver`.
+priv struct RelayHarnessDriver {
+  driver : @driver.SessionDriver[@test_support.ScriptedTransport]
+  set_times : Ref[Array[UInt64]]
+  closed : Ref[Bool]
+}
+
+///|
+impl RelayConnectionDriver for RelayHarnessDriver with fn operations(self) {
+  @driver.SessionDriver::operations(self.driver)
+}
+
+///|
+impl RelayConnectionDriver for RelayHarnessDriver with fn failed(self) {
+  @driver.SessionDriver::failed(self.driver)
+}
+
+///|
+impl RelayConnectionDriver for RelayHarnessDriver with fn receive(self, event) {
+  ignore(@driver.SessionDriver::receive(self.driver, event))
+}
+
+///|
+impl RelayConnectionDriver for RelayHarnessDriver with fn set_time(self, now_ms) {
+  self.set_times.val.push(now_ms)
+  @driver.SessionDriver::set_now_ms(self.driver, now_ms)
+}
+
+///|
+impl RelayConnectionDriver for RelayHarnessDriver with fn tick(self) {
+  @driver.SessionDriver::tick(self.driver)
+}
+
+///|
+impl RelayConnectionDriver for RelayHarnessDriver with fn next_deadline_ms(self) {
+  @driver.SessionDriver::next_deadline_ms(self.driver)
+}
+
+///|
+impl RelayConnectionDriver for RelayHarnessDriver with fn take_notices(self) {
+  @driver.SessionDriver::take_notices(self.driver)
+}
+
+///|
+impl RelayConnectionDriver for RelayHarnessDriver with fn take_opened_streams(
+  self,
+) {
+  @driver.SessionDriver::take_opened_streams(self.driver)
+}
+
+///|
+impl RelayConnectionDriver for RelayHarnessDriver with fn close(self) {
+  self.closed.val = true
+}
+
+///|
+fn relay_test_port(
+  driver : @driver.SessionDriver[@test_support.ScriptedTransport],
+  set_times : Ref[Array[UInt64]],
+  closed : Ref[Bool],
+) -> RelayConnectionPort {
+  RelayConnectionPort::from_driver(driver=RelayHarnessDriver::{
+    driver,
+    set_times,
+    closed,
+  })
+}
+
+///|
 fn RelayHarness::new(
   config~ : RelayConfig = RelayConfig::default(),
 ) -> RelayHarness {
@@ -20,23 +90,9 @@ fn RelayHarness::new(
   let driver = @driver.SessionDriver::new(
     transport,
     session,
-    @driver.SessionDriverConfig::default(),
+    config.driver_config,
   )
-  let operations = driver.operations()
-  let port = RelayConnectionPort::new(
-    operations~,
-    failed=fn() { driver.failed() },
-    receive=fn(event) { driver.receive(event) },
-    set_time=fn(now_ms) {
-      set_times.val.push(now_ms)
-      driver.set_now_ms(now_ms)
-    },
-    tick=fn() { driver.tick() },
-    next_deadline_ms=fn() { driver.next_deadline_ms() },
-    take_notices=fn() { driver.take_notices() },
-    take_opened_streams=fn() { driver.take_opened_streams() },
-    close=fn() { closed.val = true },
-  )
+  let port = relay_test_port(driver, set_times, closed)
   let core = RelayCore::new(config)
   let id = core.add_connection(port).unwrap()
   { core, transport, driver, set_times, id, closed, }
@@ -50,11 +106,18 @@ fn RelayHarness::complete_control_open(self : RelayHarness) -> Unit raise {
 
 ///|
 fn RelayHarness::connect(self : RelayHarness) -> Unit raise {
-  self.core.connected(self.id, Some((true, 65535)))
+  self.core.connected(self.id, Some({ enabled: true, max_length: 65535, }))
   self.complete_control_open()
-  self.driver.receive(InboundStreamStarted(StreamId(11), Unidirectional))
-  self.driver.receive(
-    StreamData(StreamId(11), @protocol.encode_setup({ options: [], }).unwrap()),
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(11),
+        @protocol.encode_setup({ options: [], }).unwrap(),
+      ),
+    ),
   )
   self.core.cycle(0UL)
   ignore(self.transport.take_calls())
@@ -68,17 +131,21 @@ fn RelayHarness::peer_publish(
   track : @protocol.TrackName,
   track_alias~ : UInt64 = 1UL,
 ) -> Unit {
-  self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional))
-  self.driver.receive(
-    StreamData(
-      StreamId(stream),
-      @protocol.encode_publish({
-        request_id,
-        track,
-        track_alias,
-        parameters: [],
-        properties: b"",
-      }).unwrap(),
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_publish({
+          request_id,
+          track,
+          track_alias,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
     ),
   )
 }
@@ -91,11 +158,15 @@ fn RelayHarness::peer_subscribe(
   track : @protocol.TrackName,
   parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Unit {
-  self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional))
-  self.driver.receive(
-    StreamData(
-      StreamId(stream),
-      @protocol.encode_subscribe({ request_id, track, parameters, }).unwrap(),
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_subscribe({ request_id, track, parameters, }).unwrap(),
+      ),
     ),
   )
 }
@@ -107,15 +178,19 @@ fn RelayHarness::peer_publish_namespace(
   request_id : UInt64,
   track_namespace : @protocol.TrackNamespace,
 ) -> Unit {
-  self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional))
-  self.driver.receive(
-    StreamData(
-      StreamId(stream),
-      @protocol.encode_publish_namespace({
-        request_id,
-        track_namespace,
-        parameters: [],
-      }).unwrap(),
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_publish_namespace({
+          request_id,
+          track_namespace,
+          parameters: [],
+        }).unwrap(),
+      ),
     ),
   )
 }
@@ -127,15 +202,19 @@ fn RelayHarness::peer_subscribe_tracks(
   request_id : UInt64,
   prefix : @protocol.TrackNamespace,
 ) -> Unit {
-  self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional))
-  self.driver.receive(
-    StreamData(
-      StreamId(stream),
-      @protocol.encode_subscribe_tracks({
-        request_id,
-        track_namespace: prefix,
-        parameters: [],
-      }).unwrap(),
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_subscribe_tracks({
+          request_id,
+          track_namespace: prefix,
+          parameters: [],
+        }).unwrap(),
+      ),
     ),
   )
 }
@@ -241,16 +320,19 @@ test "relay core owns the clamped monotonic time" {
 test "connected ignores a closing connection and a failed driver" {
   let closing = RelayHarness::new()
   closing.core.transport_closed(closing.id)
-  closing.core.connected(closing.id, Some((true, 65535)))
+  closing.core.connected(
+    closing.id,
+    Some({ enabled: true, max_length: 65535, }),
+  )
   let closing_conn = closing.core.connections.get(closing.id).unwrap()
   assert_false(closing_conn.started)
   assert_true(closing.transport.take_calls().is_empty())
 
   let failed = RelayHarness::new()
-  failed.driver.receive(TransportFailed(Unavailable))
+  ignore(failed.driver.receive(TransportFailed(Unavailable)))
   assert_true(failed.driver.failed())
   ignore(failed.transport.take_calls())
-  failed.core.connected(failed.id, Some((true, 65535)))
+  failed.core.connected(failed.id, Some({ enabled: true, max_length: 65535, }))
   let failed_conn = failed.core.connections.get(failed.id).unwrap()
   assert_false(failed_conn.started)
   assert_true(failed.transport.take_calls().is_empty())
@@ -287,11 +369,17 @@ test "outgoing target retires when its pending-open buffer exceeds the cap" {
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
   let header = test_object_header(1UL, 0UL)
-  harness.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional))
-  harness.driver.receive(
-    StreamData(
-      StreamId(50),
-      @protocol.encode_subgroup_stream(header, [test_object_frame(0UL, b"1234")]).unwrap(),
+  ignore(
+    harness.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional)),
+  )
+  ignore(
+    harness.driver.receive(
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_stream(header, [
+          test_object_frame(0UL, b"1234"),
+        ]).unwrap(),
+      ),
     ),
   )
   harness.core.cycle(0UL)
@@ -300,14 +388,16 @@ test "outgoing target retires when its pending-open buffer exceeds the cap" {
   let target = conn.targets.get(1L).unwrap()
   assert_true(target.stream is None)
   assert_eq(target.buffered_bytes, 20UL)
-  harness.driver.receive(
-    StreamData(
-      StreamId(50),
-      @protocol.encode_subgroup_frame(
-        header,
-        Some(0UL),
-        test_object_frame(1UL, b"12345678"),
-      ).unwrap(),
+  ignore(
+    harness.driver.receive(
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_frame(
+          header,
+          Some(0UL),
+          test_object_frame(1UL, b"12345678"),
+        ).unwrap(),
+      ),
     ),
   )
   harness.core.cycle(0UL)
@@ -353,11 +443,15 @@ test "zero-byte frames still count against a zero buffer cap" {
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
   let header = test_object_header(1UL, 0UL)
-  harness.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional))
-  harness.driver.receive(
-    StreamData(
-      StreamId(50),
-      @protocol.encode_subgroup_stream(header, [test_object_frame(0UL, b"")]).unwrap(),
+  ignore(
+    harness.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional)),
+  )
+  ignore(
+    harness.driver.receive(
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_stream(header, [test_object_frame(0UL, b"")]).unwrap(),
+      ),
     ),
   )
   harness.core.cycle(0UL)
@@ -501,27 +595,33 @@ test "retained track cache is reclaimed for a new track at max_tracks" {
   let key_a = track_key(track_a)
   harness.peer_publish(40, 0UL, track_a)
   harness.core.cycle(0UL)
-  harness.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional))
-  harness.driver.receive(
-    StreamData(
-      StreamId(50),
-      @protocol.encode_subgroup_stream(test_object_header(1UL, 0UL), [
-        test_object_frame(0UL, b"cached"),
-      ]).unwrap(),
+  ignore(
+    harness.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional)),
+  )
+  ignore(
+    harness.driver.receive(
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_stream(test_object_header(1UL, 0UL), [
+          test_object_frame(0UL, b"cached"),
+        ]).unwrap(),
+      ),
     ),
   )
   harness.core.cycle(0UL)
   let hub_a = harness.core.tracks.get(key_a).unwrap()
   assert_true(hub_a.cache.objects.contains("0:0"))
-  harness.driver.receive(InboundStreamFinished(StreamId(50)))
-  harness.driver.receive(
-    StreamData(
-      StreamId(40),
-      @protocol.encode_publish_done({
-        code: 0UL,
-        stream_count: 1UL,
-        reason: b"",
-      }).unwrap(),
+  ignore(harness.driver.receive(InboundStreamFinished(StreamId(50))))
+  ignore(
+    harness.driver.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_publish_done({
+          code: 0UL,
+          stream_count: 1UL,
+          reason: b"",
+        }).unwrap(),
+      ),
     ),
   )
   harness.core.cycle(0UL)
@@ -550,14 +650,16 @@ test "retained track is untouched when replacement publication is not accepted" 
   harness.core.cycle(0UL)
   let hub_a = harness.core.tracks.get(key_a).unwrap()
   hub_a.cache.put(cached_test_object(0UL, 0UL, b"cached"))
-  harness.driver.receive(
-    StreamData(
-      StreamId(40),
-      @protocol.encode_publish_done({
-        code: 0UL,
-        stream_count: 0UL,
-        reason: b"",
-      }).unwrap(),
+  ignore(
+    harness.driver.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_publish_done({
+          code: 0UL,
+          stream_count: 0UL,
+          reason: b"",
+        }).unwrap(),
+      ),
     ),
   )
   harness.core.cycle(0UL)
@@ -610,8 +712,8 @@ test "retained track reclamation picks the oldest creation sequence" {
     stream_count: 0UL,
     reason: b"",
   }).unwrap()
-  harness.driver.receive(StreamData(StreamId(40), done_a))
-  harness.driver.receive(StreamData(StreamId(42), done_b))
+  ignore(harness.driver.receive(StreamData(StreamId(40), done_a)))
+  ignore(harness.driver.receive(StreamData(StreamId(42), done_b)))
   harness.core.cycle(0UL)
   assert_true(harness.core.tracks.contains(key_a))
   assert_true(harness.core.tracks.contains(key_b))
@@ -670,12 +772,12 @@ test "retry deadline saturates instead of wrapping near max time" {
   harness.core.cycle(0UL)
   let link = harness.core.tracks[track_key(track)].links[0]
   link.pending_done = Some({ code: 2UL, reason: b"", })
-  link.retry_on_timer = true
   // Keep the link from completing so the retry timer stays pending without
   // closing the connection (closing now wakes `next_deadline_ms` immediately).
   link.active_targets[999L] = true
   let now = 0xfffffffffffffff6UL
   assert_eq(harness.core.advance_time(now), now)
+  harness.core.schedule_publish_done_retry(harness.id, link)
   harness.core.retry_pending_done()
   assert_eq(harness.core.next_deadline_ms(), Some(0xffffffffffffffffUL))
   assert_true(harness.core.next_deadline_ms().unwrap() >= now)
@@ -736,20 +838,9 @@ test "max_connections rejects an extra connection and closes its port" {
   let driver = @driver.SessionDriver::new(
     transport,
     session,
-    @driver.SessionDriverConfig::default(),
+    config.driver_config,
   )
-  let operations = driver.operations()
-  let port = RelayConnectionPort::new(
-    operations~,
-    failed=fn() { driver.failed() },
-    receive=fn(event) { driver.receive(event) },
-    set_time=fn(now_ms) { driver.set_now_ms(now_ms) },
-    tick=fn() { driver.tick() },
-    next_deadline_ms=fn() { driver.next_deadline_ms() },
-    take_notices=fn() { driver.take_notices() },
-    take_opened_streams=fn() { driver.take_opened_streams() },
-    close=fn() { closed.val = true },
-  )
+  let port = relay_test_port(driver, Ref([]), closed)
   assert_eq(harness.core.add_connection(port), None)
   assert_true(closed.val)
   assert_eq(harness.core.connection_ids(), [harness.id])
@@ -787,7 +878,10 @@ test "port set_time receives the clamped core time before connected" {
   let harness = RelayHarness::new()
   assert_eq(harness.core.advance_time(700UL), 700UL)
   harness.set_times.val.clear()
-  harness.core.connected(harness.id, Some((true, 65535)))
+  harness.core.connected(
+    harness.id,
+    Some({ enabled: true, max_length: 65535, }),
+  )
   assert_eq(harness.set_times.val, [700UL])
 }
 
@@ -939,14 +1033,15 @@ test "retry deadline is not pushed forward by unrelated cycles" {
   harness.core.cycle(0UL)
   let link = harness.core.tracks[track_key(track)].links[0]
   link.pending_done = Some({ code: 2UL, reason: b"", })
-  link.retry_on_timer = true
   link.active_targets[999L] = true
+  harness.core.schedule_publish_done_retry(harness.id, link)
   harness.core.cycle(0UL)
   assert_eq(harness.core.retry_deadline_ms, Some(10UL))
   harness.core.cycle(5UL)
   assert_eq(harness.core.retry_deadline_ms, Some(10UL))
+  // The first retry doubles the delay from 10 ms to 20 ms.
   harness.core.cycle(10UL)
-  assert_eq(harness.core.retry_deadline_ms, Some(20UL))
+  assert_eq(harness.core.retry_deadline_ms, Some(30UL))
 }
 
 ///|
@@ -959,11 +1054,15 @@ test "retry timer is scheduled when publish done becomes retryable outside retry
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
   let header = test_object_header(1UL, 0UL)
-  harness.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional))
-  harness.driver.receive(
-    StreamData(
-      StreamId(50),
-      @protocol.encode_subgroup_stream(header, [test_object_frame(0UL, b"x")]).unwrap(),
+  ignore(
+    harness.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional)),
+  )
+  ignore(
+    harness.driver.receive(
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_stream(header, [test_object_frame(0UL, b"x")]).unwrap(),
+      ),
     ),
   )
   harness.core.cycle(0UL)
@@ -991,7 +1090,7 @@ test "permanent publish done error retires the link" {
   ignore(harness.transport.take_calls())
   let link = harness.core.tracks[track_key(track)].links[0]
   link.pending_done = Some({ code: 2UL, reason: Bytes::make(1025, b'x'), })
-  harness.core.cycle(0UL)
+  harness.core.try_complete_link(link)
   assert_eq(harness.core.tracks[track_key(track)].links.length(), 0)
   assert_true(link.done_sent)
   assert_false(link.active)
@@ -1033,8 +1132,8 @@ test "republish refreshes retained track creation sequence for reclamation" {
     stream_count: 0UL,
     reason: b"",
   }).unwrap()
-  harness.driver.receive(StreamData(StreamId(40), done_a))
-  harness.driver.receive(StreamData(StreamId(42), done_b))
+  ignore(harness.driver.receive(StreamData(StreamId(40), done_a)))
+  ignore(harness.driver.receive(StreamData(StreamId(42), done_b)))
   harness.core.cycle(0UL)
   harness.peer_publish(44, 4UL, track_a, track_alias=3UL)
   harness.core.cycle(0UL)
@@ -1046,7 +1145,7 @@ test "republish refreshes retained track creation sequence for reclamation" {
     stream_count: 0UL,
     reason: b"",
   }).unwrap()
-  harness.driver.receive(StreamData(StreamId(44), done_republished))
+  ignore(harness.driver.receive(StreamData(StreamId(44), done_republished)))
   harness.core.cycle(0UL)
   let track_c = @protocol.TrackName::from_utf8_field("demo", "c")
   let key_c = track_key(track_c)
@@ -1075,7 +1174,7 @@ test "retained track referenced by a pending subscription is not reclaimed" {
     stream_count: 0UL,
     reason: b"",
   }).unwrap()
-  harness.driver.receive(StreamData(StreamId(40), done_a))
+  ignore(harness.driver.receive(StreamData(StreamId(40), done_a)))
   harness.core.cycle(0UL)
   harness.peer_subscribe(50, 2UL, track_a, parameters=[
     { kind: 0x04UL, value: VarInt(100000UL), },
@@ -1118,7 +1217,7 @@ test "skipped entries are pruned when tracks disappear" {
     stream_count: 0UL,
     reason: b"",
   }).unwrap()
-  harness.driver.receive(StreamData(StreamId(40), done_a))
+  ignore(harness.driver.receive(StreamData(StreamId(40), done_a)))
   harness.core.cycle(0UL)
   assert_true(harness.core.tracks.contains(key_a))
   let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
@@ -1141,7 +1240,7 @@ test "skipped entries are pruned when tracks disappear" {
     stream_count: 0UL,
     reason: b"",
   }).unwrap()
-  harness.driver.receive(StreamData(StreamId(44), done_b))
+  ignore(harness.driver.receive(StreamData(StreamId(44), done_b)))
   harness.core.cycle(0UL)
   assert_false(harness.core.tracks.contains(key_b))
   assert_false(registration.skipped.contains(key_b))

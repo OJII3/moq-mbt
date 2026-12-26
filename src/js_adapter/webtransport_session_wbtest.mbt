@@ -14,6 +14,7 @@ fn test_connection_with_send_budget() -> WebTransportConnection {
     ready,
     closed,
     locally_closed,
+    negotiated_version: Ref(Some(Draft22)),
     stream_manager: {
       raw: @js.undefined(),
       locally_closed,
@@ -30,6 +31,8 @@ fn test_connection_with_send_budget() -> WebTransportConnection {
       pending_event_bytes: Ref(0),
       connection_ended: Ref(false),
       final_close: Ref(None),
+      read_paused: Ref(false),
+      read_resume_waiters: @deque.from_array([]),
       event_queue_count_overflows: 0,
       event_queue_byte_overflows: 0,
       active_stream_limit_overflows: 0,
@@ -48,6 +51,8 @@ fn test_connection_with_send_budget() -> WebTransportConnection {
       receive_queue_full: Ref(false),
       receive_failure: Ref(None),
       ended: Ref(false),
+      read_paused: Ref(false),
+      read_resume_waiters: @deque.from_array([]),
     },
   }
 }
@@ -213,6 +218,39 @@ async test "web transport stream-local write errors stay stream-scoped" {
 }
 
 ///|
+test "web transport receive gate pauses only for notice backpressure" {
+  let connection = test_connection_with_send_budget()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  let driver = WebTransportSessionDriver::new(connection, session, driver_config={
+    ..@driver.SessionDriverConfig::default(),
+    max_pending_actions: 1,
+    max_pending_notices: 1,
+  })
+  driver.active = true
+  connection.stream_manager.send_budget.acquire(1024 * 1024)
+  // Fill the pending queue with a retried send, then stage another action.
+  assert_eq(driver.driver.dispatch([SendChunk(StreamId(4L), b"x")]), Accepted)
+  assert_true(driver.operations().start() is Ok(_))
+  assert_true(driver.backpressured())
+  assert_false(driver.input_backpressured())
+  driver.update_receive_pause()
+  assert_false(connection.receiving_paused())
+  // Only notices waiting for capacity pause the readers.
+  assert_eq(
+    driver.driver.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
+    Accepted,
+  )
+  assert_eq(
+    driver.driver.receive(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
+    Backpressure,
+  )
+  assert_true(driver.input_backpressured())
+  driver.update_receive_pause()
+  assert_true(connection.receiving_paused())
+  driver.finish()
+}
+
+///|
 async test "web transport session driver drains notices FIFO before none" {
   let connection = test_connection_with_send_budget()
   let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
@@ -250,9 +288,10 @@ async test "web transport session driver drains notices FIFO before none" {
 async test "web transport session driver fails on bounded notice overflow" {
   let connection = test_connection_with_send_budget()
   let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
-  let driver = WebTransportSessionDriver::with_config(connection, session, {
+  let driver = WebTransportSessionDriver::new(connection, session, driver_config={
     ..@driver.SessionDriverConfig::default(),
     max_pending_notices: 1,
+    pending_overflow: FailSession,
   })
   assert_eq(
     session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
@@ -272,6 +311,13 @@ async test "web transport session driver fails on bounded notice overflow" {
   assert_true(driver.driver.failed())
   assert_eq(driver.driver.failure(), Some(PendingOverflow))
   assert_true(connection.locally_closed.val)
+  match driver.next_notice().wait() {
+    Some(
+      Datagram(DatagramLocalWriteFailedNotice(DatagramToken(2UL), Unavailable)),
+    ) => ()
+    Some(_) => fail("unexpected second notice")
+    None => fail("missing overflowed notice")
+  }
   assert_true(driver.next_notice().wait() is None)
 }
 
@@ -351,4 +397,37 @@ test "web transport timer falls back after expired GOAWAY with only pending send
   assert_eq(driver.driver.next_deadline_ms(), None)
   assert_eq(driver.next_clock_delay_ms(), fallback_clock_interval_ms)
   assert_eq(driver.driver.operations().state(), Draining)
+}
+
+///|
+async test "web transport read gate waits for resume" {
+  let connection = test_connection_with_send_budget()
+  connection.pause_receiving()
+  assert_true(connection.receiving_paused())
+  let resumed = Ref(false)
+  ignore(
+    connection.stream_manager
+    .wait_for_read_resume()
+    .then(fn(_) {
+      resumed.val = true
+      @js.Promise::resolve(())
+    }),
+  )
+  @js.sleep(1)
+  assert_false(resumed.val)
+  connection.resume_receiving()
+  @js.sleep(1)
+  assert_true(resumed.val)
+  assert_false(connection.receiving_paused())
+}
+
+///|
+test "web transport session facade exposes connection read accessors" {
+  let connection = test_connection_with_send_budget()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  let driver = WebTransportSessionDriver::new(connection, session)
+  assert_eq(driver.negotiated_version(), Some(Draft22))
+  assert_eq(driver.offered_version(), Draft22)
+  assert_false(driver.was_closed_locally())
+  assert_false(driver.receiving_paused())
 }

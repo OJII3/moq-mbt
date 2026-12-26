@@ -6,11 +6,11 @@ struct ServerHandshake {
 ///|
 /// Validate and snapshot local SETUP before opening the transport control stream.
 /// `buffer_limit` bounds bytes buffered while receiving the SETUP frame; the
-/// default preserves the maximum Draft 22 SETUP frame size.
+/// default matches `SessionConfig::control_stream_buffer_limit`.
 pub fn ServerHandshake::new(
   version : Version,
   setup : @protocol.Setup,
-  buffer_limit~ : UInt64 = 65546UL,
+  buffer_limit~ : UInt64 = default_handshake_buffer_limit,
 ) -> Result[ServerHandshake, HandshakeError] {
   match validate_server_setup(setup) {
     Some(error) => return Err(error)
@@ -59,4 +59,9 @@ pub fn ServerHandshake::control_closed(
 ///|
 fn ServerHandshake::clear_buffer(self : ServerHandshake) -> Unit {
   self.state.clear_buffer()
+}
+
+///|
+fn ServerHandshake::buffered_bytes(self : ServerHandshake) -> Int32 {
+  self.state.buffered_bytes()
 }

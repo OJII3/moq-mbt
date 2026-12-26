@@ -113,7 +113,7 @@ fn RelayCore::healthy_publisher_for_track(
     guard self.connections.get(source.connection_id) is Some(conn) else {
       continue
     }
-    if conn.closing || conn.failed() {
+    if conn.closing || conn.failed() || conn.draining {
       continue
     }
     let valid = match conn.publishers.get(source.request_id) {
@@ -174,7 +174,10 @@ fn RelayCore::start_upstream_fetch(
     guard self.connections.get(source.connection_id) is Some(publisher) else {
       continue
     }
-    if publisher.closing || publisher.failed() {
+    if publisher.closing ||
+      publisher.failed() ||
+      publisher.draining ||
+      self.draining {
       continue
     }
     let valid = match publisher.publishers.get(source.request_id) {
@@ -225,10 +228,31 @@ fn RelayCore::start_upstream_fetch(
         self.queue_cleanup(source.connection_id)
         continue
       }
-      Err(Session(_)) => continue
+      Err(Session(error)) => {
+        self.record_session_error(publisher.id, error)
+        continue
+      }
     }
   }
   false
+}
+
+///|
+/// Drop a job's buffered frames and subtract their bytes from the aggregate
+/// relay buffer budget and the downstream connection's send-buffer budget.
+fn RelayCore::release_upstream_job_buffer(
+  self : RelayCore,
+  job : UpstreamFetchJob,
+) -> Unit {
+  let bytes = job.buffered_bytes
+  job.buffered.clear()
+  job.buffered_bytes = 0UL
+  if bytes >= self.buffered_bytes {
+    self.buffered_bytes = 0UL
+  } else {
+    self.buffered_bytes = self.buffered_bytes - bytes
+  }
+  self.subtract_connection_buffered_bytes(job.downstream_connection_id, bytes)
 }
 
 ///|
@@ -245,8 +269,7 @@ fn RelayCore::cleanup_upstream_fetch_job(
     return
   }
   job.closed = true
-  job.buffered.clear()
-  job.buffered_bytes = 0UL
+  self.release_upstream_job_buffer(job)
   match self.connections.get(job.publisher_connection_id) {
     Some(conn) =>
       match conn.upstream_fetch_jobs.get(job.upstream_request_id) {
@@ -286,7 +309,7 @@ fn RelayCore::cancel_upstream_fetch_request(
         match conn.operations.cancel_fetch(job.upstream_request_id) {
           Ok(_) => ()
           Err(Driver(_)) => self.queue_cleanup(conn.id)
-          Err(Session(_)) => ()
+          Err(Session(error)) => self.record_session_error(conn.id, error)
         }
       }
     None => ()
@@ -307,7 +330,7 @@ fn RelayCore::cancel_downstream_fetch_request(
         match conn.operations.cancel_request(job.downstream_request_id) {
           Ok(_) => ()
           Err(Driver(_)) => self.queue_cleanup(conn.id)
-          Err(Session(_)) => ()
+          Err(Session(error)) => self.record_session_error(conn.id, error)
         }
       }
     None => ()
@@ -423,6 +446,11 @@ fn RelayCore::flush_upstream_fetch_job(
     return
   }
   while !job.buffered.is_empty() {
+    // Stop flushing while the downstream driver holds backpressure; the
+    // frames stay queued and are retried from the relay cycle.
+    if conn.operations.backpressured() {
+      return
+    }
     let frame = job.buffered.remove(0)
     let frame_bytes = upstream_fetch_frame_bytes(frame)
     job.buffered_bytes = if frame_bytes >= job.buffered_bytes {
@@ -430,6 +458,15 @@ fn RelayCore::flush_upstream_fetch_job(
     } else {
       job.buffered_bytes - frame_bytes
     }
+    self.buffered_bytes = if frame_bytes >= self.buffered_bytes {
+      0UL
+    } else {
+      self.buffered_bytes - frame_bytes
+    }
+    self.subtract_connection_buffered_bytes(
+      job.downstream_connection_id,
+      frame_bytes,
+    )
     let result = match frame {
       UpstreamFetchObject(object) =>
         conn.operations.send_fetch_object(job.downstream_request_id, object)
@@ -445,7 +482,8 @@ fn RelayCore::flush_upstream_fetch_job(
         self.queue_cleanup(conn.id)
         return
       }
-      Err(Session(_)) => {
+      Err(Session(error)) => {
+        self.record_session_error(conn.id, error)
         self.abort_downstream_relayed_fetch(job, true)
         return
       }
@@ -460,7 +498,10 @@ fn RelayCore::flush_upstream_fetch_job(
       self.cleanup_upstream_fetch_job(job.id)
     }
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => self.abort_downstream_relayed_fetch(job, true)
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
+      self.abort_downstream_relayed_fetch(job, true)
+    }
   }
 }
 
@@ -478,7 +519,11 @@ fn RelayCore::enforce_upstream_fetch_buffer_cap(
 ) -> Unit {
   if !job.closed &&
     !job.finished &&
-    job.buffered_bytes > self.config.max_buffered_bytes_per_destination {
+    (
+      job.buffered_bytes > self.config.max_buffered_bytes_per_destination ||
+      self.connection_buffered_bytes(job.downstream_connection_id) >
+      self.config.max_buffered_bytes_per_connection
+    ) {
     self.abort_downstream_relayed_fetch(job, true)
   }
 }
@@ -532,6 +577,7 @@ fn RelayCore::handle_upstream_fetch_response(
       self.abort_upstream_fetch_job(job, true)
     }
     Err(Session(error)) => {
+      self.record_session_error(downstream.id, error)
       let code = match error {
         InvalidFetchRange | InvalidFilter => 0x11UL
         _ => 0x0UL
@@ -559,18 +605,30 @@ fn RelayCore::handle_upstream_fetch_object(
   job.deadline_ms = self.request_wait_deadline()
   let frame = UpstreamFetchObject(object)
   let bytes = upstream_fetch_frame_bytes(frame)
-  if upstream_fetch_frame_will_buffer(job) &&
+  if (
+      upstream_fetch_frame_will_buffer(job) &&
+      buffer_would_exceed(
+        job.buffered_bytes,
+        bytes,
+        self.config.max_buffered_bytes_per_destination,
+      )
+    ) ||
     buffer_would_exceed(
-      job.buffered_bytes,
+      self.buffered_bytes,
       bytes,
-      self.config.max_buffered_bytes_per_destination,
+      self.config.max_buffered_bytes_total,
+    ) ||
+    buffer_would_exceed(
+      self.connection_buffered_bytes(job.downstream_connection_id),
+      bytes,
+      self.config.max_buffered_bytes_per_connection,
     ) {
     self.abort_downstream_relayed_fetch(job, true)
     return
   }
   match self.tracks.get(job.track_key) {
     Some(hub) =>
-      hub.cache.put({
+      self.cache_put(hub, {
         group_id: object.group_id,
         subgroup_id: object.subgroup_id.unwrap_or(0UL),
         object_id: object.object_id,
@@ -582,6 +640,8 @@ fn RelayCore::handle_upstream_fetch_object(
   }
   job.buffered.push(frame)
   job.buffered_bytes = job.buffered_bytes + bytes
+  self.buffered_bytes = self.buffered_bytes + bytes
+  self.add_connection_buffered_bytes(job.downstream_connection_id, bytes)
   self.flush_upstream_fetch_job(job)
   self.enforce_upstream_fetch_buffer_cap(job)
 }
@@ -603,17 +663,31 @@ fn RelayCore::handle_upstream_fetch_range_end(
   job.deadline_ms = self.request_wait_deadline()
   let frame = UpstreamFetchRangeEnd(range_end)
   let bytes = upstream_fetch_frame_bytes(frame)
-  if upstream_fetch_frame_will_buffer(job) &&
+  if (
+      upstream_fetch_frame_will_buffer(job) &&
+      buffer_would_exceed(
+        job.buffered_bytes,
+        bytes,
+        self.config.max_buffered_bytes_per_destination,
+      )
+    ) ||
     buffer_would_exceed(
-      job.buffered_bytes,
+      self.buffered_bytes,
       bytes,
-      self.config.max_buffered_bytes_per_destination,
+      self.config.max_buffered_bytes_total,
+    ) ||
+    buffer_would_exceed(
+      self.connection_buffered_bytes(job.downstream_connection_id),
+      bytes,
+      self.config.max_buffered_bytes_per_connection,
     ) {
     self.abort_downstream_relayed_fetch(job, true)
     return
   }
   job.buffered.push(frame)
   job.buffered_bytes = job.buffered_bytes + bytes
+  self.buffered_bytes = self.buffered_bytes + bytes
+  self.add_connection_buffered_bytes(job.downstream_connection_id, bytes)
   self.flush_upstream_fetch_job(job)
   self.enforce_upstream_fetch_buffer_cap(job)
 }
@@ -791,7 +865,7 @@ fn RelayCore::fail_upstream_fetches_for_publisher(
     reason: b"",
     redirect: b"",
   }
-  for job_id in sorted_int64s(job_ids) {
+  for job_id in @moq_core.sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) => self.fail_upstream_fetch_job(job, error)
       None => ()
@@ -824,7 +898,7 @@ fn RelayCore::fail_upstream_fetches_for_publisher_ref(
     reason,
     redirect: b"",
   }
-  for job_id in sorted_int64s(job_ids) {
+  for job_id in @moq_core.sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) => self.fail_upstream_fetch_job(job, error)
       None => ()
@@ -843,7 +917,7 @@ fn RelayCore::release_downstream_fetches(
   for (_, job_id) in conn.downstream_fetch_jobs {
     job_ids.push(job_id)
   }
-  for job_id in sorted_int64s(job_ids) {
+  for job_id in @moq_core.sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) =>
         if !job.closed {

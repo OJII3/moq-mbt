@@ -1,11 +1,11 @@
 ///|
 fn probe_payload(group_id : UInt64, object_id : UInt64) -> Bytes {
-  @utf8.encode("group-\{group_id}-object-\{object_id}")
+  @interop_fixture.object_payload(group_id, object_id, 0)
 }
 
 ///|
 fn probe_properties() -> Bytes {
-  b"\x02\x2a"
+  @interop_fixture.object_properties()
 }
 
 ///|
@@ -17,20 +17,12 @@ fn probe_object_payload(
   object_id : UInt64,
   object_bytes : Int32,
 ) -> Bytes {
-  if object_bytes <= 0 {
-    return probe_payload(group_id, object_id)
-  }
-  let seed = @utf8.encode("group-\{group_id}-object-\{object_id}|")
-  let payload : Array[Byte] = Array::make(object_bytes, b'.')
-  for index in 0..<object_bytes {
-    payload[index] = seed[index % seed.length()]
-  }
-  Bytes::from_array(payload)
+  @interop_fixture.object_payload(group_id, object_id, object_bytes)
 }
 
 ///|
 fn take_driver_events(
-  driver : @transport.QuicSessionDriver,
+  driver : @transport.QuicSessionDriver[@transport.Connection],
 ) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) {
   (
     driver.take_notices(),
@@ -41,9 +33,48 @@ fn take_driver_events(
 }
 
 ///|
+/// Deliver one transport event through the driver and resolve driver-reported
+/// backpressure by draining output and pumping. The event is consumed before
+/// backpressure is resolved, so the caller must not deliver it again.
+fn drive_probe_transport_event(
+  driver : @transport.QuicSessionDriver[@transport.Connection],
+  event : @transport.Event,
+) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) {
+  let notices : Array[@session.SessionNotice] = []
+  let opened : Array[(@session.StreamPurpose, Int64)] = []
+  fn drain() {
+    for notice in driver.take_notices() {
+      notices.push(notice)
+    }
+    for (purpose, stream) in driver.take_opened_streams() {
+      opened.push((purpose, stream.to_int64()))
+    }
+  }
+
+  let result = driver.handle_transport_event(event)
+  drain()
+  match result {
+    Backpressure => {
+      let mut progress = true
+      while driver.backpressured() &&
+            !driver.failed() &&
+            !driver.is_closed() &&
+            progress {
+        let before = notices.length() + opened.length()
+        driver.pump()
+        drain()
+        progress = notices.length() + opened.length() > before
+      }
+    }
+    _ => ()
+  }
+  (notices, opened)
+}
+
+///|
 fn[A] drive_session_result_with_context(
   result : Result[A, @driver.SessionOperationError],
-  driver : @transport.QuicSessionDriver,
+  driver : @transport.QuicSessionDriver[@transport.Connection],
   context : String,
 ) -> (A, Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise {
   match result {
@@ -58,7 +89,7 @@ fn[A] drive_session_result_with_context(
 ///|
 fn[A] drive_session_result(
   result : Result[A, @driver.SessionOperationError],
-  driver : @transport.QuicSessionDriver,
+  driver : @transport.QuicSessionDriver[@transport.Connection],
 ) -> (A, Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise {
   drive_session_result_with_context(result, driver, "session operation failed")
 }
@@ -70,57 +101,97 @@ fn setup_client(
   path : String,
   insecure : Bool,
   timeout_ms~ : UInt64 = 10000UL,
-) -> (@transport.Connection, @transport.QuicSessionDriver) raise {
+) -> (
+  @transport.Connection,
+  @transport.QuicSessionDriver[@transport.Connection],
+) raise {
   let authority = if host.contains(":") {
     "[\{host}]:\{port}"
   } else {
     "\{host}:\{port}"
   }
+  let client = @transport.Connection::connect(host, port, insecure~)
+  let mut handed_off = false
+  defer (if !handed_off { client.close() })
+  // Wait for the QUIC handshake so the session version can be selected from
+  // the ALPN negotiated by the transport.
+  let connect_deadline = @env.now() + timeout_ms
+  let mut connected = false
+  while !connected {
+    if @env.now() >= connect_deadline {
+      fail("timed out waiting for the QUIC handshake")
+    }
+    let event = client.next_event(100)
+    match event {
+      Connected => connected = true
+      Closed(code) => fail("peer closed while connecting (code \{code})")
+      TransportClosed(status) =>
+        fail("QUIC failed while connecting (status \{status})")
+      AllocationFailed => fail("transport allocation failed")
+      Timeout => ()
+      _ => ()
+    }
+  }
+  let negotiated : Bytes? = client.negotiated_alpn() catch {
+    error => fail("could not read the negotiated ALPN: \{(error.to_repr())}")
+  }
+  let version = match negotiated {
+    Some(alpn) =>
+      match @protocol.version_from_alpn_bytes(alpn) {
+        Some(value) => value
+        None => fail("unsupported MoQT ALPN: \{@utf8.decode_lossy(alpn)}")
+      }
+    None => client.offered_version()
+  }
   let session = match
-    @session.Session::new(Client, Draft22, {
+    @session.Session::new(Client, version, {
       options: [
-        { kind: 1, value: Data(@utf8.encode(path)), },
-        { kind: 5, value: Data(@utf8.encode(authority)), },
-        { kind: 7, value: Data(@utf8.encode("moq-mbt/\{moq_mbt_version}")), },
+        { kind: @protocol.setup_option_path, value: Data(@utf8.encode(path)), },
+        {
+          kind: @protocol.setup_option_authority,
+          value: Data(@utf8.encode(authority)),
+        },
+        {
+          kind: @protocol.setup_option_moqt_implementation,
+          value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+        },
       ],
     }) {
     Ok(session) => session
     Err(error) => fail("failed to create client session: \{error.to_repr()}")
   }
-  let client = @transport.Connection::connect(host, port, insecure~)
-  let mut handed_off = false
-  defer (if !handed_off { client.close() })
   let driver = @transport.QuicSessionDriver::new(client, session)
   let operations = driver.operations()
   let capability = client.datagram_send_capability()
-  driver.receive(
-    DatagramSendCapabilityChanged(
-      enabled=capability.enabled,
-      max_length=capability.max_length,
+  ignore(
+    drive_probe_transport_event(
+      driver,
+      DatagramStateChanged({
+        enabled: capability.enabled,
+        max_length: capability.max_length,
+      }),
     ),
   )
   let mut setup_stream : Int64? = None
+  let (_, start_notices, start_opened) = drive_session_result(
+    operations.start(),
+    driver,
+  )
+  ignore(start_notices)
+  for (purpose, stream) in start_opened {
+    if purpose is Control {
+      setup_stream = Some(stream)
+    }
+  }
   let mut setup_received = false
   let mut setup_acknowledged = false
   let deadline = @env.now() + timeout_ms
   while @env.now() < deadline {
     let event = client.next_event(100)
     match event {
-      Connected => {
-        let (_, notices, opened) = drive_session_result(
-          operations.start(),
-          driver,
-        )
-        ignore(notices)
-        for (purpose, stream) in opened {
-          if purpose is Control {
-            setup_stream = Some(stream)
-          }
-        }
-      }
+      Connected => ()
       Data(_, _) => {
-        driver.handle_transport_event(event)
-        let (notices, _) = take_driver_events(driver)
+        let (notices, _) = drive_probe_transport_event(driver, event)
         for notice in notices {
           match notice {
             Control(HandshakeCompleteNotice(setup)) => {
@@ -134,10 +205,9 @@ fn setup_client(
         }
       }
       SendComplete(stream, canceled) => {
-        driver.handle_transport_event(event)
-        let (notices, _) = take_driver_events(driver)
+        let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)
-        if setup_stream == Some(stream) {
+        if setup_stream == Some(stream.to_int64()) {
           if canceled {
             fail("client SETUP send was canceled")
           }
@@ -149,30 +219,31 @@ fn setup_client(
       | StreamDataCommitted(_)
       | DatagramStateChanged(_)
       | DatagramSendStateChanged(_, _) => {
-        driver.handle_transport_event(event)
-        let (notices, _) = take_driver_events(driver)
+        let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)
       }
       StreamFinished(_)
       | StreamClosed(_)
+      | StreamDropped(_, _)
       | StreamReset(_, _)
       | SendStopped(_, _) => fail("peer control stream ended during SETUP")
       Closed(code) => {
-        driver.handle_transport_event(event)
-        let (notices, _) = take_driver_events(driver)
+        let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)
         fail("peer closed during SETUP (application code \{code})")
       }
       TransportClosed(status) => {
-        driver.handle_transport_event(event)
-        let (notices, _) = take_driver_events(driver)
+        let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)
         fail("QUIC failed during SETUP (MsQuic status \{status})")
       }
-      QueueOverflow => fail("transport event buffer overflow")
+      AllocationFailed => fail("transport allocation failed")
       Timeout => {
-        driver.handle_transport_event(event)
-        let (notices, _) = take_driver_events(driver)
+        let (notices, _) = drive_probe_transport_event(driver, event)
+        ignore(notices)
+      }
+      @transport.Event::.. => {
+        let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)
       }
     }

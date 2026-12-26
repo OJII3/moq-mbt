@@ -53,6 +53,7 @@ pub(all) struct TrackNamespace {
 /// A LOCATION_FILTER selector. Draft 22 carries an explicit type that
 /// determines which fields follow the parameter type.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum LocationFilter {
   /// No filter (type 0x00).
   Unfiltered
@@ -90,6 +91,7 @@ pub(all) struct RangeFilter {
 ///|
 /// A SUBSCRIBE parameter value. The encoding depends on the parameter kind.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum ParameterValue {
   VarInt(UInt64)
   Byte(Byte)
@@ -297,82 +299,85 @@ fn read_location_filter(
   input : Bytes,
   offset : Int32,
   end : Int32,
-) -> (LocationFilter, Int32)? {
+) -> Result[(LocationFilter, Int32), CodecError] {
   guard read_varint_at(input, offset, end) is Some((kind, after_kind)) else {
-    return None
+    return Err(MalformedControlMessage)
   }
-  let (filter, next) = match kind {
-    0UL => (Unfiltered, after_kind)
+  match kind {
+    0UL => Ok((Unfiltered, after_kind))
     1UL => {
       guard read_varint_at(input, after_kind, end) is Some((start, after)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
-      (RelativeStart(start), after)
+      Ok((RelativeStart(start), after))
     }
     2UL => {
       guard read_varint_at(input, after_kind, end)
         is Some((start_group, after_group)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
       guard read_varint_at(input, after_group, end)
         is Some((start_object, after)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
-      (AbsoluteStart(start_group, start_object), after)
+      Ok((AbsoluteStart(start_group, start_object), after))
     }
     3UL => {
       guard read_varint_at(input, after_kind, end)
         is Some((start_group, after_group)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
       guard read_varint_at(input, after_group, end)
         is Some((start_object, after_object)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
       guard read_varint_at(input, after_object, end) is Some((delta, after)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
       if delta > 0xffffffffffffffffUL - start_group {
-        return None
+        return Err(InvalidParameterValue(location_filter_parameter_kind))
       }
-      (
-        AbsoluteGroupRange(start_group, start_object, start_group + delta),
-        after,
+      Ok(
+        (
+          AbsoluteGroupRange(start_group, start_object, start_group + delta),
+          after,
+        ),
       )
     }
     4UL => {
       guard read_varint_at(input, after_kind, end)
         is Some((start_group, after_group)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
       guard read_varint_at(input, after_group, end)
         is Some((start_object, after_object)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
       guard read_varint_at(input, after_object, end)
         is Some((delta, after_delta)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
       guard read_varint_at(input, after_delta, end) is Some((end_object, after)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
       if delta > 0xffffffffffffffffUL - start_group {
-        return None
+        return Err(InvalidParameterValue(location_filter_parameter_kind))
       }
-      (
-        AbsoluteRange(
-          start_group,
-          start_object,
-          start_group + delta,
-          end_object,
+      Ok(
+        (
+          AbsoluteRange(
+            start_group,
+            start_object,
+            start_group + delta,
+            end_object,
+          ),
+          after,
         ),
-        after,
       )
     }
-    5UL => (NextObject, after_kind)
-    _ => return None
+    5UL => Ok((NextObject, after_kind))
+    _ => Err(InvalidParameterValue(location_filter_parameter_kind))
   }
-  Some((filter, next))
 }
 
 ///|
@@ -459,25 +464,25 @@ fn read_range_filter(
   offset : Int32,
   end : Int32,
   kind : UInt64,
-) -> (RangeFilter, Int32)? {
+) -> Result[(RangeFilter, Int32), CodecError] {
   guard read_varint_at(input, offset, end) is Some((length, after_length)) else {
-    return None
+    return Err(MalformedControlMessage)
   }
   if length > (end - after_length).to_uint64() {
-    return None
+    return Err(MalformedControlMessage)
   }
   let body_end = after_length + length.to_int()
   if length == 0UL {
-    return Some(({ set_id: None, property_type: None, ranges: [], }, body_end))
+    return Ok(({ set_id: None, property_type: None, ranges: [], }, body_end))
   }
   if after_length >= body_end {
-    return None
+    return Err(MalformedControlMessage)
   }
   let set_id = input[after_length]
   let mut next = after_length + 1
   let property_type = if kind == 0x28 || kind == 0x29 {
     guard read_varint_at(input, next, body_end) is Some((value, after)) else {
-      return None
+      return Err(MalformedControlMessage)
     }
     next = after
     Some(value)
@@ -488,20 +493,20 @@ fn read_range_filter(
   let mut previous = 0UL
   while next < body_end {
     guard read_varint_at(input, next, body_end) is Some((delta, after_delta)) else {
-      return None
+      return Err(MalformedControlMessage)
     }
     if delta > 0xffffffffffffffffUL - previous {
-      return None
+      return Err(InvalidParameterValue(kind))
     }
     let start = previous + delta
     next = after_delta
     let range_end = if next < body_end {
       guard read_varint_at(input, next, body_end)
         is Some((end_delta, after_end)) else {
-        return None
+        return Err(MalformedControlMessage)
       }
       if end_delta > 0xffffffffffffffffUL - start {
-        return None
+        return Err(InvalidParameterValue(kind))
       }
       next = after_end
       previous = start + end_delta
@@ -511,7 +516,7 @@ fn read_range_filter(
     }
     ranges.push({ start, end: range_end, })
   }
-  Some(({ set_id: Some(set_id), property_type, ranges, }, body_end))
+  Ok(({ set_id: Some(set_id), property_type, ranges, }, body_end))
 }
 
 ///|
@@ -523,13 +528,13 @@ fn write_parameters(
   let mut previous = 0UL
   let mut first = true
   for parameter in parameters {
-    if parameter.kind < previous ||
-      (
-        !first &&
-        parameter.kind == previous &&
-        !parameter_repeatable(parameter.kind)
-      ) {
+    if parameter.kind < previous {
       return Err(OptionsOutOfOrder)
+    }
+    if !first &&
+      parameter.kind == previous &&
+      !parameter_repeatable(parameter.kind) {
+      return Err(DuplicateParameter(parameter.kind))
     }
     writer.write_vi64(parameter.kind - previous)
     match (parameter.kind, parameter.value) {
@@ -604,41 +609,46 @@ fn parameter_repeatable(kind : UInt64) -> Bool {
 }
 
 ///|
+/// Read one Message Parameter list. `allow_fill_parameters` is true for the
+/// top-level message scope and false inside FILL_PARAMETERS, whose separate
+/// scope cannot nest another 0x23. Rejecting nested 0x23 before reading or
+/// recursing keeps parser stack depth constant for any input depth.
 fn read_parameters_at(
   input : Bytes,
   offset : Int32,
   end : Int32,
-) -> (Array[MessageParameter], Int32)? {
+  allow_fill_parameters : Bool,
+) -> Result[(Array[MessageParameter], Int32), CodecError] {
   guard read_varint_at(input, offset, end) is Some((count, first_next)) else {
-    return None
+    return Err(MalformedControlMessage)
   }
   if count > (end - first_next).to_uint64() {
-    return None
+    return Err(MalformedControlMessage)
   }
   let parameters : Array[MessageParameter] = []
   let mut previous = 0UL
   let mut next = first_next
   for i in 0..<count.to_int() {
     guard read_varint_at(input, next, end) is Some((delta, after_delta)) else {
-      return None
+      return Err(MalformedControlMessage)
     }
     if delta > 0xffffffffffffffffUL - previous {
-      return None
+      return Err(MalformedControlMessage)
     }
     let kind = previous + delta
     if i > 0 && delta == 0 && !parameter_repeatable(kind) {
-      return None
+      return Err(DuplicateParameter(kind))
     }
     let value = match kind {
       0x10 | 0x20 | 0x22 | 0x35 => {
         if after_delta >= end {
-          return None
+          return Err(MalformedControlMessage)
         }
         let byte = input[after_delta]
         if (kind == 0x10 && byte > 1) ||
           (kind == 0x22 && (byte < 1 || byte > 2)) ||
           (kind == 0x35 && byte > 1) {
-          return None
+          return Err(InvalidParameterValue(kind))
         }
         next = after_delta + 1
         Byte(byte)
@@ -646,11 +656,11 @@ fn read_parameters_at(
       0x09 => {
         guard read_varint_at(input, after_delta, end)
           is Some((group, after_group)) else {
-          return None
+          return Err(MalformedControlMessage)
         }
         guard read_varint_at(input, after_group, end)
           is Some((object, after_object)) else {
-          return None
+          return Err(MalformedControlMessage)
         }
         next = after_object
         Location(group, object)
@@ -658,7 +668,7 @@ fn read_parameters_at(
       0x02 | 0x04 | 0x06 | 0x08 | 0x0a | 0x32 => {
         guard read_varint_at(input, after_delta, end)
           is Some((value, after_value)) else {
-          return None
+          return Err(MalformedControlMessage)
         }
         next = after_value
         VarInt(value)
@@ -666,41 +676,50 @@ fn read_parameters_at(
       0x03 => {
         guard read_bytes_at(input, after_delta, end)
           is Some((value, after_value)) else {
-          return None
+          return Err(MalformedControlMessage)
         }
         next = after_value
         Data(value)
       }
       0x21 => {
-        guard read_location_filter(input, after_delta, end)
-          is Some((filter, after_filter)) else {
-          return None
+        let (filter, after_filter) = match
+          read_location_filter(input, after_delta, end) {
+          Ok(value) => value
+          Err(error) => return Err(error)
         }
         next = after_filter
         LocationFilter(filter)
       }
       0x23 => {
-        guard read_bytes_at(input, after_delta, end) is Some((body, after_body)) else {
-          return None
+        // FILL_PARAMETERS has its own parameter scope that excludes 0x23, so
+        // reject nesting before reading or recursing into the body. This keeps
+        // the parser's stack depth constant for arbitrarily nested input.
+        if !allow_fill_parameters {
+          return Err(InvalidParameterScope(kind))
         }
-        guard read_parameters_at(body, 0, body.length())
-          is Some((inner, consumed)) else {
-          return None
+        guard read_bytes_at(input, after_delta, end) is Some((body, after_body)) else {
+          return Err(MalformedControlMessage)
+        }
+        let (inner, consumed) = match
+          read_parameters_at(body, 0, body.length(), false) {
+          Ok(value) => value
+          Err(error) => return Err(error)
         }
         if consumed != body.length() {
-          return None
+          return Err(MalformedControlMessage)
         }
         match validate_parameters_scope(inner, FillParameters) {
           Ok(_) => ()
-          Err(_) => return None
+          Err(error) => return Err(error)
         }
         next = after_body
         FillParameters(inner)
       }
       0x25 | 0x26 | 0x27 | 0x28 | 0x29 => {
-        guard read_range_filter(input, after_delta, end, kind)
-          is Some((filter, after_filter)) else {
-          return None
+        let (filter, after_filter) = match
+          read_range_filter(input, after_delta, end, kind) {
+          Ok(value) => value
+          Err(error) => return Err(error)
         }
         next = after_filter
         RangeFilter(filter)
@@ -708,17 +727,17 @@ fn read_parameters_at(
       0x34 => {
         guard read_track_namespace_at(input, after_delta, end)
           is Some((track_namespace, after_namespace)) else {
-          return None
+          return Err(MalformedControlMessage)
         }
         next = after_namespace
         NamespacePrefix(track_namespace)
       }
-      _ => return None
+      _ => return Err(UnsupportedParameter(kind))
     }
     parameters.push({ kind, value, })
     previous = kind
   }
-  Some((parameters, next))
+  Ok((parameters, next))
 }
 
 ///|

@@ -1,5 +1,6 @@
 import {
   "OJII3/moq-mbt/driver",
   "OJII3/moq-mbt/session",
+  "OJII3/moq-mbt/protocol",
   "moonbitlang/core/debug",
 }

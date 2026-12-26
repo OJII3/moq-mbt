@@ -13,11 +13,12 @@ import {
 // Types and methods
 type ClientHandshake
 pub fn ClientHandshake::control_closed(Self) -> HandshakeError
-pub fn ClientHandshake::new(Version, @protocol.Setup, buffer_limit? : UInt64) -> Result[Self, @protocol.CodecError]
+pub fn ClientHandshake::new(@protocol.Version, @protocol.Setup, buffer_limit? : UInt64) -> Result[Self, HandshakeError]
 pub fn ClientHandshake::outbound_setup(Self) -> Bytes
 pub fn ClientHandshake::receive(Self, StreamId, Bytes) -> Result[HandshakeProgress, HandshakeError]
-pub fn ClientHandshake::version(Self) -> Version
+pub fn ClientHandshake::version(Self) -> @protocol.Version
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum ControlNotice {
   HandshakeCompleteNotice(@protocol.Setup)
@@ -25,6 +26,7 @@ pub(all) enum ControlNotice {
   ControlGoAwayReceivedNotice(Bytes, UInt64)
 }
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum DatagramNotice {
   ObjectDatagramReceivedNotice(RequestId, @protocol.TrackName, @protocol.ObjectDatagram)
@@ -53,6 +55,7 @@ pub fn DesiredSubscription::equal(Self, Self) -> Bool
 pub fn DesiredSubscription::not_equal(Self, Self) -> Bool
 pub fn DesiredSubscription::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum FetchNotice {
   PeerFetchRequestedNotice(InboundRequest, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter])
@@ -76,6 +79,7 @@ pub(all) enum FetchNotice {
   PeerFetchUpdateRejectedNotice(InboundRequestUpdate, @protocol.RequestErrorMessage)
 }
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum HandshakeError {
   InvalidSetup(@protocol.CodecError)
@@ -93,6 +97,7 @@ pub fn HandshakeError::equal(Self, Self) -> Bool
 pub fn HandshakeError::not_equal(Self, Self) -> Bool
 pub fn HandshakeError::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum HandshakeProgress {
   Pending
@@ -122,12 +127,14 @@ pub fn InboundRequestUpdate::request_id(Self) -> RequestId
 pub fn InboundRequestUpdate::stream(Self) -> StreamId
 pub fn InboundRequestUpdate::update_id(Self) -> RequestId
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum LifecycleNotice {
   RequestGoAwayReceivedNotice(RequestId, StreamId, Bytes, UInt64)
   SessionEndedNotice(SessionEnd)
 }
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum NamespaceNotice {
   PeerNamespacePublicationRequestedNotice(InboundRequest, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
@@ -171,6 +178,7 @@ pub fn ObjectGroupWriter::send(Self, Bytes) -> Result[Array[SessionAction], Sess
 pub fn ObjectGroupWriter::send_frame(Self, @protocol.SubgroupFrame) -> Result[Array[SessionAction], SessionError]
 pub fn ObjectGroupWriter::token(Self) -> ObjectStreamToken
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum ObjectNotice {
   ObjectReceivedNotice(RequestId, StreamId, @protocol.TrackName, @protocol.SubgroupHeader, Array[@protocol.SubgroupFrame])
@@ -195,6 +203,7 @@ type ObjectWriter
 pub fn ObjectWriter::finish(Self) -> Result[Array[SessionAction], SessionError]
 pub fn ObjectWriter::write(Self, Bytes) -> Result[Array[SessionAction], SessionError]
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum PublishNotice {
   LocalPublishAcceptedNotice(RequestId, @protocol.TrackName, TrackAlias)
@@ -220,6 +229,7 @@ pub fn RequestId::to_string(Self) -> String
 pub fn RequestId::to_uint64(Self) -> UInt64
 pub impl Show for RequestId
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SendCompletion {
   Sent
@@ -231,10 +241,10 @@ pub fn SendCompletion::to_repr(Self) -> @debug.Repr
 
 type ServerHandshake
 pub fn ServerHandshake::control_closed(Self) -> HandshakeError
-pub fn ServerHandshake::new(Version, @protocol.Setup, buffer_limit? : UInt64) -> Result[Self, HandshakeError]
+pub fn ServerHandshake::new(@protocol.Version, @protocol.Setup, buffer_limit? : UInt64) -> Result[Self, HandshakeError]
 pub fn ServerHandshake::outbound_setup(Self) -> Bytes
 pub fn ServerHandshake::receive(Self, StreamId, Bytes) -> Result[HandshakeProgress, HandshakeError]
-pub fn ServerHandshake::version(Self) -> Version
+pub fn ServerHandshake::version(Self) -> @protocol.Version
 
 type Session
 pub fn Session::abort_object_stream(Self, StreamId, UInt64) -> Result[Array[SessionAction], SessionError]
@@ -261,11 +271,13 @@ pub fn Session::finish_fetch(Self, RequestId) -> Result[Array[SessionAction], Se
 pub fn Session::finish_object_stream(Self, StreamId) -> Result[Array[SessionAction], SessionError]
 pub fn Session::finish_subscription_updates(Self, RequestId) -> Result[Array[SessionAction], SessionError]
 pub fn Session::forget_desired_subscriptions(Self, @protocol.TrackName) -> Unit
+pub fn Session::is_closed(Self) -> Bool
 pub fn Session::max_datagram_length(Self) -> Int32
-pub fn Session::new(SessionRole, Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], config? : SessionConfig) -> Result[Self, @protocol.CodecError]
+pub fn Session::new(SessionRole, @protocol.Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], config? : SessionConfig) -> Result[Self, SessionError]
 pub fn Session::next_deadline_ms(Self) -> UInt64?
 pub fn Session::open_object_group(Self, StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, Array[SessionAction]), SessionError]
 pub fn Session::open_object_stream(Self, StreamId, @protocol.SubgroupHeader) -> Result[(ObjectStreamToken, Array[SessionAction]), SessionError]
+pub fn Session::pending_notice_count(Self) -> Int32
 pub fn Session::publish_application_namespace(Self, @protocol.TrackNamespace) -> Result[Array[SessionAction], SessionError]
 pub fn Session::publish_done(Self, StreamId, UInt64, Bytes) -> Result[Array[SessionAction], SessionError]
 pub fn Session::publish_namespace(Self, @protocol.TrackNamespace, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
@@ -303,6 +315,7 @@ pub fn Session::subscribe_tracks(Self, @protocol.TrackNamespace, parameters? : A
 pub fn Session::subscribe_tracks_allows_track(Self, RequestId, Bytes) -> Result[Bool, SessionError]
 pub fn Session::subscription_track(Self, StreamId) -> @protocol.TrackName?
 pub fn Session::take_notices(Self) -> Array[SessionNotice]
+pub fn Session::take_notices_while(Self, (SessionNotice) -> Bool) -> Array[SessionNotice]
 pub fn Session::track_alias_for_request(Self, RequestId) -> TrackAlias?
 pub fn Session::track_for_request(Self, RequestId) -> @protocol.TrackName?
 pub fn Session::track_status(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
@@ -313,6 +326,7 @@ pub fn Session::update_subscribe_tracks(Self, RequestId, @protocol.TrackNamespac
 pub fn Session::update_subscription(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, Array[SessionAction]), SessionError]
 pub fn Session::withdraw_application_namespace(Self, @protocol.TrackNamespace) -> Result[Array[SessionAction], SessionError]
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionAction {
   OpenStream(StreamDirection, StreamPurpose)
@@ -338,12 +352,17 @@ pub(all) struct SessionConfig {
   max_object_buffer_bytes : UInt64
   max_closed_request_stream_routes : UInt64
   max_completed_requests : UInt64
+  max_peer_update_ids : UInt64
+  max_pending_peer_updates : UInt64
+  max_active_namespaces : UInt64
+  max_session_buffered_bytes : UInt64
 }
 pub fn SessionConfig::default() -> Self
 pub fn SessionConfig::equal(Self, Self) -> Bool
 pub fn SessionConfig::not_equal(Self, Self) -> Bool
 pub fn SessionConfig::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionEnd {
   Local(UInt64, Bytes)
@@ -354,11 +373,13 @@ pub fn SessionEnd::equal(Self, Self) -> Bool
 pub fn SessionEnd::not_equal(Self, Self) -> Bool
 pub fn SessionEnd::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionError {
   Handshake(HandshakeError)
   Track(TrackSessionError)
   Encoding(@protocol.CodecError)
+  Decode(@protocol.CodecError)
   HandshakeNotComplete
   InvalidRequestId
   DuplicateRequestId
@@ -393,6 +414,7 @@ pub fn SessionError::to_repr(Self) -> @debug.Repr
 pub fn SessionError::to_string(Self) -> String
 pub impl Show for SessionError
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionErrorCategory {
   Handshake
@@ -403,6 +425,7 @@ pub(all) enum SessionErrorCategory {
   Limit
 }
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionEvent {
   InboundStreamStarted(StreamId, StreamDirection)
@@ -427,6 +450,7 @@ pub fn SessionEvent::equal(Self, Self) -> Bool
 pub fn SessionEvent::not_equal(Self, Self) -> Bool
 pub fn SessionEvent::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionNotice {
   Control(ControlNotice)
@@ -442,6 +466,7 @@ pub(all) enum SessionNotice {
   Lifecycle(LifecycleNotice)
 }
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionRole {
   Client
@@ -451,6 +476,7 @@ pub fn SessionRole::equal(Self, Self) -> Bool
 pub fn SessionRole::not_equal(Self, Self) -> Bool
 pub fn SessionRole::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionState {
   Active
@@ -461,6 +487,7 @@ pub fn SessionState::equal(Self, Self) -> Bool
 pub fn SessionState::not_equal(Self, Self) -> Bool
 pub fn SessionState::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum StreamDirection {
   Unidirectional
@@ -470,6 +497,7 @@ pub fn StreamDirection::equal(Self, Self) -> Bool
 pub fn StreamDirection::not_equal(Self, Self) -> Bool
 pub fn StreamDirection::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum StreamDropReason {
   EventQueueCount
@@ -492,6 +520,7 @@ pub fn StreamId::to_repr(Self) -> @debug.Repr
 pub fn StreamId::to_string(Self) -> String
 pub impl Show for StreamId
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum StreamNotice {
   StreamDroppedNotice(StreamId, StreamDropReason)
@@ -499,6 +528,7 @@ pub(all) enum StreamNotice {
   StreamSendFinishedNotice(StreamId, SendCompletion)
 }
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum StreamPurpose {
   Control
@@ -510,6 +540,7 @@ pub fn StreamPurpose::equal(Self, Self) -> Bool
 pub fn StreamPurpose::not_equal(Self, Self) -> Bool
 pub fn StreamPurpose::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SubscribeNotice {
   LocalSubscribeEstablishedNotice(RequestId, TrackAlias)
@@ -526,6 +557,7 @@ pub(all) enum SubscribeNotice {
   PeerSubscriptionEndedNotice(InboundRequest, @protocol.TrackName)
 }
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SubscribeTracksNotice {
   PeerSubscribeTracksRequestedNotice(InboundRequest, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
@@ -541,6 +573,7 @@ pub(all) enum SubscribeTracksNotice {
   PeerSubscribeTracksUpdateRejectedNotice(InboundRequestUpdate, @protocol.RequestErrorMessage)
 }
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum TimedActionId {
   StreamSend(StreamId)
@@ -562,15 +595,11 @@ pub fn TrackAlias::to_string(Self) -> String
 pub fn TrackAlias::to_uint64(Self) -> UInt64
 pub impl Show for TrackAlias
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum TrackSessionError {
-  InvalidControlMessage
-  TrackMismatch
-  DuplicateSubscription
-  InvalidRequestId
   AliasMismatch
   UnexpectedMessage
-  BufferLimitExceeded
   IncompleteObjectStream
   ObjectIdNotIncreasing
   ObjectStreamsStillOpen
@@ -579,6 +608,7 @@ pub fn TrackSessionError::equal(Self, Self) -> Bool
 pub fn TrackSessionError::not_equal(Self, Self) -> Bool
 pub fn TrackSessionError::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum TrackStatusNotice {
   PeerTrackStatusRequestedNotice(InboundRequest, @protocol.TrackName, Array[@protocol.MessageParameter])
@@ -588,6 +618,7 @@ pub(all) enum TrackStatusNotice {
   LocalTrackStatusRejectedNotice(RequestId, @protocol.RequestErrorMessage)
 }
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum TransportFailure {
   Closed
@@ -600,14 +631,7 @@ pub fn TransportFailure::equal(Self, Self) -> Bool
 pub fn TransportFailure::not_equal(Self, Self) -> Bool
 pub fn TransportFailure::to_repr(Self) -> @debug.Repr
 
-#derive(Eq, @debug.Debug)
-pub(all) enum Version {
-  Draft22
-}
-pub fn Version::equal(Self, Self) -> Bool
-pub fn Version::not_equal(Self, Self) -> Bool
-pub fn Version::to_repr(Self) -> @debug.Repr
-
 // Type aliases
+pub using @protocol {type Version}
 
 // Traits

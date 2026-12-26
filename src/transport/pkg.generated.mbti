@@ -3,6 +3,7 @@ package "OJII3/moq-mbt/transport"
 
 import {
   "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "moonbitlang/core/debug",
 }
@@ -18,6 +19,7 @@ pub(all) suberror TransportError {
   ServerClosed
   SendQueueFull
   SendTooLarge(Int32, Int32)
+  StreamLimitReached
   DatagramSendUnavailable
   DatagramTooLarge(Int32, Int32)
   DatagramSendQueueFull
@@ -29,18 +31,25 @@ pub fn TransportError::to_repr(Self) -> @debug.Repr
 // Types and methods
 type Connection
 pub fn Connection::abort_send(Self, Int64, Int64) -> Unit raise TransportError
+pub fn Connection::begin_close(Self, error_code? : Int64) -> Unit
 pub fn Connection::close(Self, error_code? : Int64) -> Unit
-pub fn Connection::connect(String, Int32, insecure? : Bool) -> Self raise TransportError
+pub fn Connection::connect(String, Int32, insecure? : Bool, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn Connection::datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
 pub fn Connection::has_stream_capacity(Self) -> Bool raise TransportError
 pub fn Connection::initial_destination_connection_id(Self) -> Bytes? raise TransportError
 pub fn Connection::negotiated_alpn(Self) -> Bytes? raise TransportError
+pub fn Connection::negotiated_version(Self) -> @protocol.Version? raise TransportError
 pub fn Connection::next_event(Self, Int32) -> Event raise TransportError
+pub fn Connection::offered_version(Self) -> @protocol.Version
 pub fn Connection::open_bidi(Self) -> Int64 raise TransportError
 pub fn Connection::open_uni(Self) -> Int64 raise TransportError
+pub fn Connection::peek_event(Self, Int32) -> Event? raise TransportError
+pub fn Connection::poll_close(Self, UInt64, UInt64) -> Bool
 pub fn Connection::send(Self, Int64, Bytes, fin? : Bool) -> Unit raise TransportError
-pub fn Connection::send_datagram(Self, Bytes) -> Int64 raise TransportError
+pub fn Connection::send_datagram(Self, Bytes) -> DatagramSendId raise TransportError
 pub fn Connection::stop_receiving(Self, Int64, Int64) -> Unit raise TransportError
+pub impl ConnectionOps for Connection
+pub impl NativeConnectionOps for Connection
 
 #derive(Eq, @debug.Debug)
 pub(all) struct DatagramSendCapability {
@@ -51,6 +60,14 @@ pub fn DatagramSendCapability::equal(Self, Self) -> Bool
 pub fn DatagramSendCapability::not_equal(Self, Self) -> Bool
 pub fn DatagramSendCapability::to_repr(Self) -> @debug.Repr
 
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct DatagramSendId(Int64)
+pub fn DatagramSendId::equal(Self, Self) -> Bool
+pub fn DatagramSendId::not_equal(Self, Self) -> Bool
+pub fn DatagramSendId::to_int64(Self) -> Int64
+pub fn DatagramSendId::to_repr(Self) -> @debug.Repr
+
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum DatagramSendState {
   Unknown(Int32)
@@ -66,58 +83,129 @@ pub fn DatagramSendState::is_final(Self) -> Bool
 pub fn DatagramSendState::not_equal(Self, Self) -> Bool
 pub fn DatagramSendState::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(@debug.Debug)
 pub(all) enum Event {
   Connected
-  StreamStarted(Int64, StreamDirection)
-  Data(Int64, Bytes)
+  StreamStarted(@session.StreamId, StreamDirection)
+  Data(@session.StreamId, Bytes)
   Datagram(Bytes)
   DatagramStateChanged(DatagramSendCapability)
-  DatagramSendStateChanged(Int64, DatagramSendState)
-  StreamFinished(Int64)
-  StreamClosed(Int64)
-  StreamReset(Int64, Int64)
-  SendStopped(Int64, Int64)
-  SendComplete(Int64, Bool)
-  StreamDataCommitted(Int64)
+  DatagramSendStateChanged(DatagramSendId, DatagramSendState)
+  StreamFinished(@session.StreamId)
+  StreamClosed(@session.StreamId)
+  StreamDropped(@session.StreamId, @session.StreamDropReason)
+  StreamReset(@session.StreamId, Int64)
+  SendStopped(@session.StreamId, Int64)
+  SendComplete(@session.StreamId, Bool)
+  StreamDataCommitted(@session.StreamId)
   Closed(Int64)
   TransportClosed(Int32)
-  QueueOverflow
+  AllocationFailed
   Timeout
 }
 pub fn Event::to_repr(Self) -> @debug.Repr
 
-type QuicSessionDriver
-pub fn QuicSessionDriver::committed(Self, @session.StreamId) -> Unit
-pub fn QuicSessionDriver::complete_datagram(Self, Int64, DatagramSendState) -> Unit
-pub fn QuicSessionDriver::complete_send(Self, @session.StreamId, Bool) -> Unit
-pub fn QuicSessionDriver::failed(Self) -> Bool
-pub fn QuicSessionDriver::failure(Self) -> @driver.SessionDriverFailureReason?
-pub fn QuicSessionDriver::handle_transport_event(Self, Event) -> Unit
-pub fn QuicSessionDriver::has_pending_sends(Self, @session.StreamId) -> Bool
-pub fn QuicSessionDriver::new(Connection, @session.Session, clock? : () -> UInt64) -> Self
-pub fn QuicSessionDriver::next_deadline_ms(Self) -> UInt64?
-pub fn QuicSessionDriver::operations(Self) -> @driver.SessionOperations
-pub fn QuicSessionDriver::pump(Self) -> Unit
-pub fn QuicSessionDriver::receive(Self, @session.SessionEvent) -> Unit
-pub fn QuicSessionDriver::set_now_ms(Self, UInt64) -> Unit
-pub fn QuicSessionDriver::take_notices(Self) -> Array[@session.SessionNotice]
-pub fn QuicSessionDriver::take_opened_streams(Self) -> Array[(@session.StreamPurpose, @session.StreamId)]
-pub fn QuicSessionDriver::tick(Self) -> Unit
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum ExecutionProfile {
+  LowLatency
+  MaxThroughput
+  Scavenger
+  RealTime
+}
+pub fn ExecutionProfile::equal(Self, Self) -> Bool
+pub fn ExecutionProfile::not_equal(Self, Self) -> Bool
+pub fn ExecutionProfile::to_repr(Self) -> @debug.Repr
 
-type QuicSessionTransport
-pub fn QuicSessionTransport::complete_datagram(Self, Int64, DatagramSendState) -> Unit
-pub fn QuicSessionTransport::complete_send(Self, @session.StreamId, Bool) -> Unit
-pub fn QuicSessionTransport::new(Connection) -> Self
+type NativeClient[C]
+pub fn[C] NativeClient::backpressured(Self[C]) -> Bool
+pub fn[C : NativeConnectionOps] NativeClient::close(Self[C], error_code? : Int64) -> Unit
+pub fn[C : NativeConnectionOps] NativeClient::from_connection(C, @protocol.Setup, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[C], NativeClientError]
+pub fn[C] NativeClient::input_backpressured(Self[C]) -> Bool
+pub fn[C] NativeClient::is_closed(Self[C]) -> Bool
+pub fn[C] NativeClient::next_deadline_ms(Self[C]) -> UInt64?
+pub fn[C : NativeConnectionOps] NativeClient::next_notice(Self[C], timeout_ms? : Int32) -> Result[@session.SessionNotice?, NativeClientError]
+pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(Self[C], timeout_ms? : Int32) -> Result[(@session.StreamPurpose, @session.StreamId)?, NativeClientError]
+pub fn NativeClient::open(String, Int32, @protocol.Setup, insecure? : Bool, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
+pub fn[C : NativeConnectionOps] NativeClient::operations(Self[C]) -> @driver.SessionOperations
+pub fn[C : NativeConnectionOps] NativeClient::take_notices(Self[C]) -> Array[@session.SessionNotice]
+pub fn[C : NativeConnectionOps] NativeClient::take_opened_streams(Self[C]) -> Array[(@session.StreamPurpose, @session.StreamId)]
+pub fn[C : NativeConnectionOps] NativeClient::tick(Self[C]) -> Unit
+pub fn[C] NativeClient::version(Self[C]) -> @protocol.Version
+
+#non_exhaustive
+#derive(@debug.Debug)
+pub(all) enum NativeClientError {
+  Connection(TransportError)
+  UnsupportedAlpn(String)
+  InvalidSetup(@session.SessionError)
+  Start(@driver.SessionOperationError)
+  DriverFailed(@driver.SessionDriverFailureReason)
+  SessionEnded(@session.SessionEnd)
+  Closed(Int64)
+  Timeout
+}
+pub fn NativeClientError::message(Self) -> String
+pub fn NativeClientError::to_repr(Self) -> @debug.Repr
+pub impl Show for NativeClientError
+
+type QuicSessionDriver[T]
+pub fn[T] QuicSessionDriver::backpressured(Self[T]) -> Bool
+pub fn[T : ConnectionOps] QuicSessionDriver::deliver_transport_event(Self[T], Event, (@session.SessionNotice) -> Unit, (@session.StreamPurpose, @session.StreamId) -> Unit) -> @driver.DriverReceiveResult
+pub fn[T] QuicSessionDriver::failed(Self[T]) -> Bool
+pub fn[T] QuicSessionDriver::failure(Self[T]) -> @driver.SessionDriverFailureReason?
+pub fn[T : ConnectionOps] QuicSessionDriver::handle_transport_event(Self[T], Event) -> @driver.DriverReceiveResult
+pub fn[T] QuicSessionDriver::has_pending_sends(Self[T], @session.StreamId) -> Bool
+pub fn[T] QuicSessionDriver::input_backpressured(Self[T]) -> Bool
+pub fn[T] QuicSessionDriver::is_closed(Self[T]) -> Bool
+pub fn[T] QuicSessionDriver::new(T, @session.Session, driver_config? : @driver.SessionDriverConfig, clock? : () -> UInt64) -> Self[T]
+pub fn[T] QuicSessionDriver::next_deadline_ms(Self[T]) -> UInt64?
+pub fn[T : ConnectionOps] QuicSessionDriver::operations(Self[T]) -> @driver.SessionOperations
+pub fn[T : ConnectionOps] QuicSessionDriver::pump(Self[T]) -> Unit
+pub fn[T] QuicSessionDriver::set_now_ms(Self[T], UInt64) -> Unit
+pub fn[T : ConnectionOps] QuicSessionDriver::take_notices(Self[T]) -> Array[@session.SessionNotice]
+pub fn[T] QuicSessionDriver::take_opened_streams(Self[T]) -> Array[(@session.StreamPurpose, @session.StreamId)]
+pub fn[T : ConnectionOps] QuicSessionDriver::tick(Self[T]) -> Unit
+
+type QuicSessionPump[T]
+pub fn[T] QuicSessionPump::backpressured(Self[T]) -> Bool
+pub fn[T : ConnectionOps] QuicSessionPump::begin_close(Self[T], error_code? : Int64) -> Unit
+pub fn[T : ConnectionOps] QuicSessionPump::committed(Self[T], @session.StreamId) -> Unit
+pub fn[T] QuicSessionPump::complete_datagram(Self[T], DatagramSendId, DatagramSendState) -> Unit
+pub fn[T] QuicSessionPump::complete_send(Self[T], @session.StreamId, Bool) -> Unit
+pub fn[T] QuicSessionPump::failed(Self[T]) -> Bool
+pub fn[T] QuicSessionPump::failure(Self[T]) -> @driver.SessionDriverFailureReason?
+pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(Self[T], Event) -> @driver.DriverReceiveResult
+pub fn[T] QuicSessionPump::has_pending_sends(Self[T], @session.StreamId) -> Bool
+pub fn[T] QuicSessionPump::input_backpressured(Self[T]) -> Bool
+pub fn[T] QuicSessionPump::is_closed(Self[T]) -> Bool
+pub fn[T] QuicSessionPump::new(T, @session.Session, driver_config? : @driver.SessionDriverConfig, clock? : () -> UInt64) -> Self[T]
+pub fn[T] QuicSessionPump::next_deadline_ms(Self[T]) -> UInt64?
+pub fn[T : ConnectionOps] QuicSessionPump::operations(Self[T]) -> @driver.SessionOperations
+pub fn[T : ConnectionOps] QuicSessionPump::poll_close(Self[T], UInt64, UInt64) -> Bool
+pub fn[T : ConnectionOps] QuicSessionPump::pump(Self[T]) -> Unit
+pub fn[T : ConnectionOps] QuicSessionPump::receive(Self[T], @session.SessionEvent) -> Unit
+pub fn[T : ConnectionOps] QuicSessionPump::receive_result(Self[T], @session.SessionEvent) -> @driver.DriverReceiveResult
+pub fn[T] QuicSessionPump::set_now_ms(Self[T], UInt64) -> Unit
+pub fn[T : ConnectionOps] QuicSessionPump::take_notices(Self[T]) -> Array[@session.SessionNotice]
+pub fn[T] QuicSessionPump::take_opened_streams(Self[T]) -> Array[(@session.StreamPurpose, @session.StreamId)]
+pub fn[T : ConnectionOps] QuicSessionPump::tick(Self[T]) -> Unit
+
+type QuicSessionTransport[T]
+pub fn[T] QuicSessionTransport::complete_datagram(Self[T], DatagramSendId, DatagramSendState) -> Unit
+pub fn[T] QuicSessionTransport::complete_send(Self[T], @session.StreamId, Bool) -> Unit
+pub fn[T] QuicSessionTransport::new(T) -> Self[T]
 
 type Server
 pub fn Server::accept(Self, Int32) -> Connection? raise TransportError
 pub fn Server::activity(Self) -> UInt64 raise TransportError
 pub fn Server::close(Self) -> Unit
-pub fn Server::listen(String, String, String, Int32) -> Self raise TransportError
+pub fn Server::listen(String, String, String, Int32, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn Server::port(Self) -> Int32 raise TransportError
 pub fn Server::wait(Self, UInt64, Int32) -> UInt64 raise TransportError
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum StreamDirection {
   Unidirectional
@@ -127,6 +215,50 @@ pub fn StreamDirection::equal(Self, Self) -> Bool
 pub fn StreamDirection::not_equal(Self, Self) -> Bool
 pub fn StreamDirection::to_repr(Self) -> @debug.Repr
 
+#derive(Eq, @debug.Debug)
+pub(all) struct TransportConfig {
+  max_queued_bytes : Int32
+  max_queued_events : Int32
+  resume_queued_bytes : Int32
+  resume_queued_events : Int32
+  max_local_streams : Int32
+  max_active_incoming_streams : Int32
+  max_active_outgoing_streams : Int32
+  max_peer_bidi_streams : Int32
+  max_peer_unidi_streams : Int32
+  handshake_timeout_ms : Int32
+  idle_timeout_ms : Int32
+  max_datagram_sends : Int32
+  execution_profile : ExecutionProfile
+  send_buffering : Bool
+  datagram_receive : Bool
+  internal_shutdown_code : Int64
+  close_timeout_ms : Int32
+}
+pub fn TransportConfig::default() -> Self
+pub fn TransportConfig::equal(Self, Self) -> Bool
+pub fn TransportConfig::not_equal(Self, Self) -> Bool
+pub fn TransportConfig::to_repr(Self) -> @debug.Repr
+
 // Type aliases
 
 // Traits
+pub(open) trait ConnectionOps {
+  fn stream_capacity(Self) -> Bool raise TransportError
+  fn open_uni_stream(Self) -> Int64 raise TransportError
+  fn open_bidi_stream(Self) -> Int64 raise TransportError
+  fn send_bytes(Self, Int64, Bytes, Bool) -> Unit raise TransportError
+  fn send_datagram_bytes(Self, Bytes) -> DatagramSendId raise TransportError
+  fn abort_send_stream(Self, Int64, Int64) -> Unit raise TransportError
+  fn stop_receiving_stream(Self, Int64, Int64) -> Unit raise TransportError
+  fn close_connection(Self, Int64) -> Unit
+  fn poll_close_connection(Self, UInt64, UInt64) -> Bool
+}
+
+pub(open) trait NativeConnectionOps : ConnectionOps {
+  fn next_event(Self, Int32) -> Event raise TransportError
+  fn offered_version(Self) -> @protocol.Version
+  fn negotiated_alpn(Self) -> Bytes? raise TransportError
+  fn datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
+  fn close_connection_now(Self, Int64) -> Unit
+}

@@ -13,39 +13,73 @@ fn probe(
   } else {
     "\{host}:\{port}"
   }
+  let client = @transport.Connection::connect(host, port, insecure~)
+  let mut close_code = 0L
+  defer client.close(error_code=close_code)
+  let connect_deadline = @env.now() + 10000
+  let mut connected = false
+  while !connected {
+    if @env.now() >= connect_deadline {
+      fail("timed out waiting for the QUIC handshake")
+    }
+    match client.next_event(100) {
+      Connected => connected = true
+      Closed(code) => fail("peer closed while connecting (code \{code})")
+      TransportClosed(status) =>
+        fail("QUIC failed while connecting (status \{status})")
+      AllocationFailed => fail("transport allocation failed")
+      Timeout => ()
+      _ => ()
+    }
+  }
+  let negotiated : Bytes? = client.negotiated_alpn() catch {
+    error => fail("could not read the negotiated ALPN: \{(error.to_repr())}")
+  }
+  let version = match negotiated {
+    Some(alpn) =>
+      match @protocol.version_from_alpn_bytes(alpn) {
+        Some(value) => value
+        None => fail("unsupported MoQT ALPN: \{@utf8.decode_lossy(alpn)}")
+      }
+    None => client.offered_version()
+  }
   let handshake = match
-    @session.ClientHandshake::new(Draft22, {
+    @session.ClientHandshake::new(version, {
       options: [
-        { kind: 1, value: Data(@utf8.encode(path)), },
-        { kind: 5, value: Data(@utf8.encode(authority)), },
-        { kind: 7, value: Data(b"moq-mbt/0.1.0"), },
+        { kind: @protocol.setup_option_path, value: Data(@utf8.encode(path)), },
+        {
+          kind: @protocol.setup_option_authority,
+          value: Data(@utf8.encode(authority)),
+        },
+        {
+          kind: @protocol.setup_option_moqt_implementation,
+          value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+        },
       ],
     }) {
     Ok(handshake) => handshake
     Err(error) => fail("failed to create client handshake: \{error.to_repr()}")
   }
-  let client = @transport.Connection::connect(host, port, insecure~)
-  let mut close_code = 0L
-  defer client.close(error_code=close_code)
-  let mut outbound_stream : Int64? = None
+  let mut outbound_stream : @session.StreamId? = None
   let mut setup_received = false
   let mut setup_acknowledged = false
   let deadline = @env.now() + 10000
+  println(
+    "QUIC connected: ALPN \{@protocol.alpn_for(version)}, DATAGRAM negotiated",
+  )
+  let stream = client.open_uni()
+  outbound_stream = Some(StreamId(stream))
+  client.send(stream, handshake.outbound_setup())
   while @env.now() < deadline {
     match client.next_event(100) {
-      Connected => {
-        println("QUIC connected: ALPN moqt-22, DATAGRAM negotiated")
-        let stream = client.open_uni()
-        outbound_stream = Some(stream)
-        client.send(stream, handshake.outbound_setup())
-      }
+      Connected => ()
       StreamStarted(_, _)
       | StreamDataCommitted(_)
       | Datagram(_)
       | DatagramStateChanged(_) => ()
       DatagramSendStateChanged(_, _) => ()
       Data(stream, bytes) if !setup_received =>
-        match handshake.receive(StreamId(stream), bytes) {
+        match handshake.receive(stream, bytes) {
           Ok(Pending) => ()
           Ok(Ready(setup, trailing)) => {
             println(
@@ -60,6 +94,7 @@ fn probe(
             close_code = error.close_code().reinterpret_as_int64()
             fail("invalid peer SETUP: \{error.to_repr()}")
           }
+          Ok(@session.HandshakeProgress::..) => ()
         }
       // This probe processes only the initial SETUP, then waits for its own
       // reliable send to be acknowledged before shutting down the connection.
@@ -73,6 +108,7 @@ fn probe(
         }
       StreamFinished(_)
       | StreamClosed(_)
+      | StreamDropped(_, _)
       | StreamReset(_, _)
       | SendStopped(_, _) => {
         close_code = handshake
@@ -85,8 +121,9 @@ fn probe(
         fail("peer closed before SETUP (application code \{code})")
       TransportClosed(status) =>
         fail("QUIC failed before SETUP (MsQuic status \{status})")
-      QueueOverflow => fail("transport event buffer overflow")
+      AllocationFailed => fail("transport allocation failed")
       Timeout => ()
+      @transport.Event::.. => fail("unsupported transport event")
     }
     if setup_received && setup_acknowledged {
       println("Client SETUP acknowledged")

@@ -7,6 +7,10 @@ import {
 }
 
 // Values
+pub fn alpn_bytes_for(Version) -> Bytes
+
+pub fn alpn_for(Version) -> String
+
 pub fn control_frame_length(Bytes) -> DecodeResult[Int32]
 
 pub fn decode_control(Bytes) -> DecodeResult[ControlMessage]
@@ -91,11 +95,19 @@ pub fn forward_parameter(Bool) -> MessageParameter
 
 pub fn forward_requested(Array[MessageParameter]) -> Bool
 
+pub fn implementation_name(String) -> String
+
+pub fn implementation_name_bytes(String) -> Bytes
+
+pub let implementation_version : String
+
 pub fn include_properties_requested(Array[MessageParameter]) -> Bool
 
 pub fn join_track_namespace(TrackNamespace, TrackNamespace) -> Result[TrackNamespace, CodecError]
 
 pub let location_filter_parameter_kind : UInt64
+
+pub fn parameters_encoded_size(Array[MessageParameter]) -> Result[Int32, CodecError]
 
 pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[@moq_core.FilterSpan]) -> Result[Bool, CodecError]
 
@@ -105,15 +117,35 @@ pub fn rendezvous_timeout_parameter(UInt64) -> MessageParameter
 
 pub fn setup_frame_length(Bytes) -> DecodeResult[Int32]
 
+pub let setup_option_auth_token : UInt64
+
+pub let setup_option_authority : UInt64
+
+pub let setup_option_max_auth_token_cache_size : UInt64
+
+pub let setup_option_max_filter_ranges : UInt64
+
+pub let setup_option_max_request_updates : UInt64
+
+pub let setup_option_moqt_implementation : UInt64
+
+pub let setup_option_path : UInt64
+
+pub fn version_from_alpn(String) -> Version?
+
+pub fn version_from_alpn_bytes(Bytes) -> Version?
+
 // Errors
 
 // Types and methods
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum CodecError {
   UnexpectedMessageType(UInt64)
   MalformedOptions
   OptionTypeOverflow
   DuplicateOption(UInt64)
+  DuplicateParameter(UInt64)
   InvalidOptionValue(UInt64)
   OptionsOutOfOrder
   MessageTooLarge
@@ -132,10 +164,25 @@ pub(all) enum CodecError {
   InvalidFetchObject
   InvalidDatagram
 }
+pub fn CodecError::classification(Self) -> CodecErrorClass
 pub fn CodecError::equal(Self, Self) -> Bool
 pub fn CodecError::not_equal(Self, Self) -> Bool
+pub fn CodecError::offending_type(Self) -> UInt64?
 pub fn CodecError::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum CodecErrorClass {
+  Malformed
+  UnsupportedControlMessage
+  UnsupportedParameter
+  ParameterScope
+  InvalidValue
+  Ordering
+  TooLarge
+}
+
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum ControlMessage {
   Subscribe(SubscribeMessage)
@@ -157,10 +204,12 @@ pub(all) enum ControlMessage {
   PublishSkipped(PublishSkippedMessage)
   PublishStateNotify(PublishStateNotifyMessage)
 }
+pub fn ControlMessage::encoded_size(Self) -> Result[Int32, CodecError]
 pub fn ControlMessage::equal(Self, Self) -> Bool
 pub fn ControlMessage::not_equal(Self, Self) -> Bool
 pub fn ControlMessage::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum ControlStreamContext {
   AnyStream
@@ -200,6 +249,7 @@ pub struct FetchDataEncoder {
 pub fn FetchDataEncoder::encode(Self, FetchDataFrame) -> Result[Bytes, CodecError]
 pub fn FetchDataEncoder::new(FetchGroupOrder) -> Self
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum FetchDataFrame {
   FetchDataObject(FetchObject)
@@ -209,6 +259,7 @@ pub fn FetchDataFrame::equal(Self, Self) -> Bool
 pub fn FetchDataFrame::not_equal(Self, Self) -> Bool
 pub fn FetchDataFrame::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum FetchGroupOrder {
   Ascending
@@ -266,6 +317,7 @@ pub(all) struct FetchOkMessage {
   parameters : Array[MessageParameter]
   track_properties : Bytes
 }
+pub fn FetchOkMessage::encoded_size(Self) -> Result[Int32, CodecError]
 pub fn FetchOkMessage::equal(Self, Self) -> Bool
 pub fn FetchOkMessage::not_equal(Self, Self) -> Bool
 pub fn FetchOkMessage::to_repr(Self) -> @debug.Repr
@@ -280,6 +332,7 @@ pub fn FetchRangeEnd::equal(Self, Self) -> Bool
 pub fn FetchRangeEnd::not_equal(Self, Self) -> Bool
 pub fn FetchRangeEnd::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum FetchRangeKind {
   EndOfNonExistentRange
@@ -299,6 +352,7 @@ pub fn GoAwayMessage::equal(Self, Self) -> Bool
 pub fn GoAwayMessage::not_equal(Self, Self) -> Bool
 pub fn GoAwayMessage::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum LocationFilter {
   Unfiltered
@@ -354,6 +408,7 @@ pub fn ObjectDatagram::equal(Self, Self) -> Bool
 pub fn ObjectDatagram::not_equal(Self, Self) -> Bool
 pub fn ObjectDatagram::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum ObjectStatus {
   Normal
@@ -364,6 +419,7 @@ pub fn ObjectStatus::equal(Self, Self) -> Bool
 pub fn ObjectStatus::not_equal(Self, Self) -> Bool
 pub fn ObjectStatus::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum OptionValue {
   Integer(UInt64)
@@ -373,6 +429,7 @@ pub fn OptionValue::equal(Self, Self) -> Bool
 pub fn OptionValue::not_equal(Self, Self) -> Bool
 pub fn OptionValue::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum ParameterValue {
   VarInt(UInt64)
@@ -403,6 +460,7 @@ pub(all) struct PublishDoneMessage {
   stream_count : UInt64
   reason : Bytes
 }
+pub fn PublishDoneMessage::encoded_size(Self) -> Result[Int32, CodecError]
 pub fn PublishDoneMessage::equal(Self, Self) -> Bool
 pub fn PublishDoneMessage::not_equal(Self, Self) -> Bool
 pub fn PublishDoneMessage::to_repr(Self) -> @debug.Repr
@@ -446,6 +504,7 @@ pub fn RangeFilter::equal(Self, Self) -> Bool
 pub fn RangeFilter::not_equal(Self, Self) -> Bool
 pub fn RangeFilter::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum ReceivedDatagram {
   Object(ObjectDatagram)
@@ -462,10 +521,12 @@ pub(all) struct RequestErrorMessage {
   reason : Bytes
   redirect : Bytes
 }
+pub fn RequestErrorMessage::encoded_size(Self) -> Result[Int32, CodecError]
 pub fn RequestErrorMessage::equal(Self, Self) -> Bool
 pub fn RequestErrorMessage::not_equal(Self, Self) -> Bool
 pub fn RequestErrorMessage::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum RequestOkContext {
   Publish
@@ -484,6 +545,7 @@ pub(all) struct RequestOkMessage {
   parameters : Array[MessageParameter]
   properties : Bytes
 }
+pub fn RequestOkMessage::encoded_size(Self, RequestOkContext) -> Result[Int32, CodecError]
 pub fn RequestOkMessage::equal(Self, Self) -> Bool
 pub fn RequestOkMessage::not_equal(Self, Self) -> Bool
 pub fn RequestOkMessage::to_repr(Self) -> @debug.Repr
@@ -501,8 +563,8 @@ pub fn RequestUpdateMessage::to_repr(Self) -> @debug.Repr
 pub(all) struct Setup {
   options : Array[SetupOption]
 }
+pub fn Setup::encoded_size(Self) -> Result[Int32, CodecError]
 pub fn Setup::equal(Self, Self) -> Bool
-pub fn Setup::for_webtransport(Self) -> Self
 pub fn Setup::not_equal(Self, Self) -> Bool
 pub fn Setup::to_repr(Self) -> @debug.Repr
 
@@ -550,6 +612,7 @@ pub fn SubgroupHeader::equal(Self, Self) -> Bool
 pub fn SubgroupHeader::not_equal(Self, Self) -> Bool
 pub fn SubgroupHeader::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SubgroupIdMode {
   Zero
@@ -585,6 +648,7 @@ pub(all) struct TrackName {
   namespace_fields : Array[Bytes]
   name : Bytes
 }
+pub fn TrackName::encoded_size(Self) -> Result[Int32, CodecError]
 pub fn TrackName::equal(Self, Self) -> Bool
 pub fn TrackName::from_utf8_field(String, String) -> Self
 pub fn TrackName::from_utf8_fields(Array[String], String) -> Self
@@ -596,9 +660,16 @@ pub fn TrackName::to_repr(Self) -> @debug.Repr
 pub(all) struct TrackNamespace {
   fields : Array[Bytes]
 }
+pub fn TrackNamespace::encoded_size(Self) -> Result[Int32, CodecError]
 pub fn TrackNamespace::equal(Self, Self) -> Bool
 pub fn TrackNamespace::not_equal(Self, Self) -> Bool
 pub fn TrackNamespace::to_repr(Self) -> @debug.Repr
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum Version {
+  Draft22
+}
 
 // Type aliases
 

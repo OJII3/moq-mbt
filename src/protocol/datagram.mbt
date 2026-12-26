@@ -17,6 +17,7 @@ pub(all) struct ObjectDatagram {
 ///|
 /// A datagram received on the MOQT transport.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum ReceivedDatagram {
   Object(ObjectDatagram)
   Padding

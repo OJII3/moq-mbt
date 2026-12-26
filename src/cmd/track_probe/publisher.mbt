@@ -30,7 +30,7 @@ extern "C" fn ffi_wait_for_start() -> Int32 = "getchar"
 ///|
 fn start_probe_group(
   operations : @driver.SessionOperations,
-  driver : @transport.QuicSessionDriver,
+  driver : @transport.QuicSessionDriver[@transport.Connection],
   state : PublisherProbeState,
   group_index : Int32,
 ) -> Array[@session.SessionNotice] raise {
@@ -154,7 +154,7 @@ fn probe_datagrams(group_count : UInt64) -> Array[@protocol.ObjectDatagram] {
       end_of_group: false,
       properties: b"",
       status: Normal,
-      payload: b"track-probe-object-datagram",
+      payload: @interop_fixture.object_datagram_payload(),
     },
     {
       track_alias: 1UL,
@@ -164,7 +164,7 @@ fn probe_datagrams(group_count : UInt64) -> Array[@protocol.ObjectDatagram] {
       end_of_group: true,
       properties: b"",
       status: Normal,
-      payload: b"track-probe-last-in-group",
+      payload: @interop_fixture.last_in_group_datagram_payload(),
     },
     {
       track_alias: 1UL,
@@ -199,7 +199,7 @@ fn update_enables_forwarding(
 ///|
 fn serve_publisher_fetch(
   operations : @driver.SessionOperations,
-  driver : @transport.QuicSessionDriver,
+  driver : @transport.QuicSessionDriver[@transport.Connection],
   state : PublisherProbeState,
   request : @session.InboundRequest,
   track : @protocol.TrackName,
@@ -288,7 +288,7 @@ fn serve_publisher_fetch(
 fn handle_publisher_notices(
   operations : @driver.SessionOperations,
   notices : Array[@session.SessionNotice],
-  driver : @transport.QuicSessionDriver,
+  driver : @transport.QuicSessionDriver[@transport.Connection],
   state : PublisherProbeState,
 ) -> Unit raise {
   for notice in notices {
@@ -445,24 +445,23 @@ fn run_publisher(
     let event = client.next_event(100)
     match event {
       DatagramSendStateChanged(id, send_state) => {
-        println("Datagram send \{id} state: \{send_state.to_repr()}")
+        println("Datagram send \{id.to_int64()} state: \{send_state.to_repr()}")
         if send_state.is_final() && state.datagrams {
           state.datagram_send_final_count = state.datagram_send_final_count +
             1UL
         }
       }
-      QueueOverflow => fail("transport event buffer overflow")
+      AllocationFailed => fail("transport allocation failed")
       _ => ()
     }
-    driver.handle_transport_event(event)
-    let (notices, _) = take_driver_events(driver)
+    let (notices, _) = drive_probe_transport_event(driver, event)
     handle_publisher_notices(operations, notices, driver, state)
     match event {
       SendComplete(stream, canceled) => {
         if canceled {
           fail("publisher send was canceled")
         }
-        if state.done_stream == Some(stream) &&
+        if state.done_stream == Some(stream.to_int64()) &&
           !driver.has_pending_sends(stream) &&
           (
             !state.datagrams ||
@@ -474,7 +473,7 @@ fn run_publisher(
             let deadline = @env.now() + 120000UL
             while @env.now() < deadline {
               match client.next_event(100) {
-                Closed(_) | TransportClosed(_) => return
+                Closed(_) | TransportClosed(_) | AllocationFailed => return
                 _ => ()
               }
             }

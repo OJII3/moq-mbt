@@ -54,6 +54,7 @@ pub fn DatagramToken::to_uint64(self : DatagramToken) -> UInt64 {
 /// Transport role fixed for the session: selects Request ID parity (client
 /// even, server odd) and SETUP direction.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SessionRole {
   Client
   Server
@@ -104,6 +105,14 @@ fn SessionHandshake::clear_buffer(self : SessionHandshake) -> Unit {
   match self {
     ClientSide(handshake) => handshake.clear_buffer()
     ServerSide(handshake) => handshake.clear_buffer()
+  }
+}
+
+///|
+fn SessionHandshake::buffered_bytes(self : SessionHandshake) -> Int32 {
+  match self {
+    ClientSide(handshake) => handshake.buffered_bytes()
+    ServerSide(handshake) => handshake.buffered_bytes()
   }
 }
 
@@ -190,6 +199,7 @@ pub fn TrackAlias::to_uint64(self : TrackAlias) -> UInt64 {
 ///|
 /// Whether a local stream is unidirectional or bidirectional.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum StreamDirection {
   Unidirectional
   Bidirectional
@@ -198,6 +208,7 @@ pub(all) enum StreamDirection {
 ///|
 /// Why the session opened a local stream.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum StreamPurpose {
   Control
   /// A request stream. `Object` carries the session-local object-stream token.
@@ -210,6 +221,7 @@ pub(all) enum StreamPurpose {
 /// Why the transport discarded a stream without a peer reset. The session
 /// releases only that stream's state; a control stream still ends the session.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum StreamDropReason {
   EventQueueCount
   EventQueueBytes
@@ -219,6 +231,7 @@ pub(all) enum StreamDropReason {
 ///|
 /// The lifecycle state of a session.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SessionState {
   Active
   Draining
@@ -229,6 +242,7 @@ pub(all) enum SessionState {
 /// Why a transport operation failed or could not continue. `Backend` carries
 /// a real backend-specific numeric status, such as a MsQuic status code.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum TransportFailure {
   Closed
   Unavailable
@@ -240,6 +254,7 @@ pub(all) enum TransportFailure {
 ///|
 /// How a session ended.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SessionEnd {
   Local(UInt64, Bytes)
   Peer(UInt64)
@@ -249,6 +264,7 @@ pub(all) enum SessionEnd {
 ///|
 /// How a local stream send ended.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SendCompletion {
   Sent
   Reset
@@ -259,6 +275,7 @@ pub(all) enum SendCompletion {
 /// for transport acceptance. The driver reports this neutral identity without
 /// deciding protocol-level cancellation or cleanup behavior.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum TimedActionId {
   StreamSend(StreamId)
   DatagramSend(DatagramToken)
@@ -275,6 +292,7 @@ pub(all) enum TimedActionId {
 /// `StreamDataCommitted` is a transport acknowledgement covering all stream
 /// data and FIN; local write completion alone must not produce this event.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SessionEvent {
   InboundStreamStarted(StreamId, StreamDirection)
   StreamData(StreamId, Bytes)
@@ -300,6 +318,7 @@ pub(all) enum SessionEvent {
 ///|
 /// A transport operation the session asks the adapter to perform.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SessionAction {
   OpenStream(StreamDirection, StreamPurpose)
   SendChunk(StreamId, Bytes)
@@ -315,10 +334,12 @@ pub(all) enum SessionAction {
 ///|
 /// An error returned by session operations.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SessionError {
   Handshake(HandshakeError)
   Track(TrackSessionError)
   Encoding(@protocol.CodecError)
+  Decode(@protocol.CodecError)
   HandshakeNotComplete
   InvalidRequestId
   DuplicateRequestId
@@ -379,6 +400,10 @@ struct Session {
   mut max_datagram_length : Int32
   inbound_stream_kinds : Map[StreamId, InboundStreamKind]
   inbound_unclassified_buffers : Map[StreamId, ByteQueue]
+  /// Request streams whose buffered frames were rejected because a timed
+  /// GOAWAY needs an initialized session clock. A later `Clock` event resumes
+  /// them without requiring the caller to resend the event.
+  clock_blocked_streams : Map[StreamId, Bool]
   config : SessionConfig
   mut stream_committed_supported : Bool
   mut abort_after_fin_supported : Bool
@@ -407,7 +432,7 @@ pub fn Session::new(
   setup : @protocol.Setup,
   desired_subscriptions~ : Array[DesiredSubscription] = [],
   config~ : SessionConfig = SessionConfig::default(),
-) -> Result[Session, @protocol.CodecError] {
+) -> Result[Session, SessionError] {
   let handshake = match role {
     Client =>
       match
@@ -416,7 +441,7 @@ pub fn Session::new(
           setup,
           buffer_limit=config.control_stream_buffer_limit,
         ) {
-        Err(error) => return Err(error)
+        Err(error) => return Err(Handshake(error))
         Ok(handshake) => ClientSide(handshake)
       }
     Server =>
@@ -426,13 +451,7 @@ pub fn Session::new(
           setup,
           buffer_limit=config.control_stream_buffer_limit,
         ) {
-        Err(error) =>
-          match error {
-            InvalidSetup(codec_error) => return Err(codec_error)
-            InvalidServerPath => return Err(InvalidOptionValue(1UL))
-            InvalidServerAuthority => return Err(InvalidOptionValue(5UL))
-            _ => return Err(InvalidParameterValue(0UL))
-          }
+        Err(error) => return Err(Handshake(error))
         Ok(handshake) => ServerSide(handshake)
       }
   }
@@ -463,6 +482,7 @@ pub fn Session::new(
     max_datagram_length: 0,
     inbound_stream_kinds: {},
     inbound_unclassified_buffers: {},
+    clock_blocked_streams: {},
     control: ControlState::new(),
     request_routing: RequestRoutingState::new(),
     track_requests: TrackRequestsState::new(),
@@ -518,9 +538,14 @@ pub fn Session::start(
 
 ///|
 /// Apply one transport event to the session and return the transport actions
-/// it produces. Notices emitted while handling the event are queued; call
-/// `take_notices` to retrieve them (or use `SessionDriver`, which drains them
-/// automatically). Protocol violations are converted into terminal actions
+/// it produces. The returned array contains actions only; notices emitted
+/// while handling the event stay in the session's notice queue. A raw
+/// Sans-I/O caller must call `take_notices` after `receive` to collect them
+/// (or use `receive_with_notices`, which additionally returns exactly the
+/// notices emitted by this call without draining earlier queued ones).
+/// `SessionDriver` and the browser/native facades drain session notices
+/// automatically at their boundaries, so driver-owned sessions must not be
+/// drained manually. Protocol violations are converted into terminal actions
 /// and notices rather than returned as errors.
 pub fn Session::receive(
   self : Session,
@@ -599,7 +624,7 @@ pub fn Session::receive(
       self.pending_datagram_sends.remove(token)
       Ok([])
     }
-    Clock(now_ms) => Ok(self.clock(now_ms))
+    Clock(now_ms) => self.receive_clock(now_ms)
     PeerClosed(code) => Ok(self.end_session(Peer(code), None, b""))
     StreamDropped(stream, reason) => {
       self.retention_dirty = true
@@ -623,8 +648,10 @@ pub fn Session::receive(
 ///|
 /// Apply one transport event and return both the transport actions and exactly
 /// the notices emitted by this call. Pre-existing queued notices stay in the
-/// session queue for `take_notices`. On error no notices from this call are
-/// retained and the session keeps `receive`'s rollback semantics.
+/// session queue for `take_notices`; this is not a drain API. On error no
+/// notices from this call are retained and the session keeps `receive`'s
+/// rollback semantics. `SessionDriver` drains notices automatically and does
+/// not need this method.
 pub fn Session::receive_with_notices(
   self : Session,
   event : SessionEvent,
@@ -712,10 +739,22 @@ fn Session::protocol_error_actions(
   event : SessionEvent,
   error : SessionError,
 ) -> Array[SessionAction]? {
-  let code = match error {
-    InvalidRequestId | DuplicateRequestId => close_invalid_request_id
-    Handshake(handshake_error) => handshake_error.close_code()
-    _ => close_protocol_violation
+  // A missing clock is a local contract violation, not a peer protocol
+  // violation: leave the session open so the caller can supply `Clock` and
+  // continue with the buffered frame.
+  match error {
+    ClockNotInitialized => return None
+    _ => ()
+  }
+  let code = error.protocol_close_code().unwrap_or(close_protocol_violation)
+  // Codec decode failures are connection-level protocol violations
+  // (Draft 22 §9 / §9.20): unknown control messages and unknown or
+  // out-of-scope parameters must close the session regardless of which
+  // request stream carried them.
+  match error {
+    Decode(_) =>
+      return Some(self.end_session(Local(code, b""), Some(code), b""))
+    _ => ()
   }
   match error {
     InvalidRequestId | DuplicateRequestId | AliasInUse =>
@@ -783,15 +822,54 @@ pub fn Session::close(
 }
 
 ///|
-/// Drain notices emitted since the last call. Raw Sans-I/O users must call
-/// this after operations that can emit notices (including transport events,
-/// public request APIs, and close/session-end transitions); `SessionDriver`
-/// drains them automatically at its boundaries. Notices are not part of
-/// `SessionAction` batches and are never subject to driver admission or retry.
+/// Drain notices emitted since the last call. A raw Sans-I/O caller owns the
+/// session directly and must call this after every operation that can emit
+/// notices: transport events through `receive`, public request APIs, and
+/// close/session-end transitions. `receive` returns actions only, and
+/// `receive_with_notices` returns just that call's notices without draining
+/// earlier queued ones, so neither replaces `take_notices`. When the session is
+/// owned by a `SessionDriver` (including `SessionOperations` and the browser
+/// and native facades), the driver drains notices automatically at its
+/// boundaries and callers must not also drain the session. Notices are not
+/// part of `SessionAction` batches and are never subject to driver admission
+/// or retry.
 pub fn Session::take_notices(self : Session) -> Array[SessionNotice] {
   let notices = self.notices
   self.notices = []
   notices
+}
+
+///|
+/// Number of notices currently waiting in the session queue. Drivers use this
+/// to detect that bounded draining left notices behind.
+pub fn Session::pending_notice_count(self : Session) -> Int32 {
+  self.notices.length()
+}
+
+///|
+/// Remove and return the longest prefix of queued notices for which `fits`
+/// returns true, leaving the remaining notices queued in order. The predicate
+/// is called once per notice from oldest to newest and stops at the first
+/// notice it rejects, so a driver can move only the notices that fit its own
+/// bounded queue without losing or reordering the rest.
+pub fn Session::take_notices_while(
+  self : Session,
+  fits : (SessionNotice) -> Bool,
+) -> Array[SessionNotice] {
+  let mut count = 0
+  while count < self.notices.length() && fits(self.notices[count]) {
+    count += 1
+  }
+  if count == 0 {
+    return []
+  }
+  let taken = self.notices[0:count].to_owned()
+  if count == self.notices.length() {
+    self.notices = []
+  } else {
+    self.notices = self.notices[count:].to_owned()
+  }
+  taken
 }
 
 ///|
@@ -813,8 +891,16 @@ fn Session::receive_control(
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
   if !self.ready {
+    match self.ensure_session_buffer_budget(bytes.length()) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
+    }
     match self.handshake.receive(stream, bytes) {
-      Err(error) => Err(Handshake(error))
+      Err(error) =>
+        match error {
+          BufferLimitExceeded => Err(BufferLimitExceeded)
+          _ => Err(Handshake(error))
+        }
       Ok(Pending) => Ok([])
       Ok(Ready(setup, trailing)) => {
         self.control.peer_control_stream = Some(stream)
@@ -848,6 +934,10 @@ fn Session::receive_control(
       ) {
       return Err(BufferLimitExceeded)
     }
+    match self.ensure_session_buffer_budget(bytes.length()) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
+    }
     self.control.control_buffer.append(bytes)
     self.decode_control_messages(b"")
   }
@@ -865,13 +955,17 @@ fn Session::decode_control_messages(
     ) {
     return Err(BufferLimitExceeded)
   }
+  match self.ensure_session_buffer_budget(first.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   self.control.control_buffer.append(first)
   let actions : Array[SessionAction] = []
   while !self.control.control_buffer.is_empty() {
     match
       decode_next_control_frame(self.control.control_buffer, ControlStream) {
       Incomplete => return Ok(actions)
-      Invalid(_) => return Err(UnexpectedMessage)
+      Invalid(error) => return Err(Decode(error))
       Complete(message, _) => {
         match message {
           GoAway(goaway) => {
@@ -883,6 +977,135 @@ fn Session::decode_control_messages(
         if self.state == Closed {
           self.control.control_buffer.clear()
           return Ok(actions)
+        }
+      }
+    }
+  }
+  Ok(actions)
+}
+
+///|
+/// Decode the next request-stream control frame after checking preconditions
+/// that must hold before the frame is consumed. A timed GOAWAY needs an
+/// initialized session clock to compute its deadline; without one the frame
+/// stays buffered and the caller receives `ClockNotInitialized`.
+fn Session::decode_next_session_frame(
+  self : Session,
+  buffer : ByteQueue,
+  context : @protocol.ControlStreamContext,
+) -> Result[@protocol.DecodeResult[@protocol.ControlMessage], SessionError] {
+  match peek_next_control_frame(buffer, context) {
+    Complete(message, consumed) =>
+      match message {
+        GoAway(goaway) if goaway.timeout_ms > 0UL && !self.clock_initialized =>
+          Err(ClockNotInitialized)
+        _ => {
+          buffer.consume(consumed)
+          Ok(Complete(message, consumed))
+        }
+      }
+    Invalid(error) => Ok(Invalid(error))
+    Incomplete => Ok(Incomplete)
+  }
+}
+
+///|
+/// Reject a request-stream event before processing any of its frames when its
+/// buffer contains a timed GOAWAY and the session clock is uninitialized. This
+/// keeps the whole event atomic: no earlier frame's state, actions, or notices
+/// are committed and lost when the clock error is returned. The frame bytes
+/// stay buffered for a later `Clock` event to resume.
+fn Session::ensure_clock_for_buffered_frames(
+  self : Session,
+  stream : StreamId,
+  buffer : ByteQueue,
+) -> Result[Unit, SessionError] {
+  if !self.clock_initialized && buffer_has_timed_goaway(buffer) {
+    self.clock_blocked_streams[stream] = true
+    Err(ClockNotInitialized)
+  } else {
+    Ok(())
+  }
+}
+
+///|
+/// Whether a request stream that was blocked on an uninitialized clock still
+/// holds buffered bytes to decode.
+fn Session::clock_blocked_buffer_pending(
+  self : Session,
+  stream : StreamId,
+) -> Bool {
+  match self.request_routing.inbound_buffers.get(stream) {
+    Some(buffer) if !buffer.is_empty() => return true
+    _ => ()
+  }
+  match self.request_routing.request_stream_routes.get(stream) {
+    Some(TrackResponse(request_id) | PublicationResponse(request_id)) =>
+      match self.track_requests.requests.get(request_id) {
+        Some(request) => !request.response_buffer.is_empty()
+        None => false
+      }
+    Some(NamespaceSubscriptionResponse(request_id)) =>
+      match self.namespaces.namespace_subscriptions.get(request_id) {
+        Some(request) => !request.response_buffer.is_empty()
+        None => false
+      }
+    Some(NamespacePublicationResponse(request_id)) =>
+      match self.namespaces.namespace_requests.get(request_id) {
+        Some(request) => !request.response_buffer.is_empty()
+        None => false
+      }
+    Some(FetchResponse(request_id)) =>
+      match self.fetch.fetches.get(request_id) {
+        Some(fetch) => !fetch.response_buffer.is_empty()
+        None => false
+      }
+    Some(TrackStatusResponse(request_id)) =>
+      match self.track_status.track_status_requests.get(request_id) {
+        Some(request) => !request.response_buffer.is_empty()
+        None => false
+      }
+    Some(SubscribeTracksResponse(request_id)) =>
+      match self.subscription_tracks.subscribe_tracks_requests.get(request_id) {
+        Some(request) => !request.response_buffer.is_empty()
+        None => false
+      }
+    Some(_) | None => false
+  }
+}
+
+///|
+/// Apply a `Clock` event and resume any request streams whose frames were
+/// rejected only because the clock was uninitialized. The buffered frames are
+/// decoded through the normal stream path, so each resumed frame gets the same
+/// validation and protocol-error handling as a normal `StreamData` event.
+fn Session::receive_clock(
+  self : Session,
+  now_ms : UInt64,
+) -> Result[Array[SessionAction], SessionError] {
+  let actions = self.clock(now_ms)
+  let blocked : Array[StreamId] = []
+  for (stream, _) in self.clock_blocked_streams {
+    blocked.push(stream)
+  }
+  for stream in blocked {
+    self.clock_blocked_streams.remove(stream)
+    if self.state == Closed || !self.clock_blocked_buffer_pending(stream) {
+      continue
+    }
+    let notice_start = self.notices.length()
+    match self.receive_stream_data(stream, b"") {
+      Ok(more) => actions.append(more)
+      Err(error) => {
+        self.rollback_notices(notice_start)
+        match self.protocol_error_actions(StreamData(stream, b""), error) {
+          Some(handled) => {
+            actions.append(handled)
+            if self.state == Closed {
+              break
+            }
+          }
+          None => return Err(error)
         }
       }
     }

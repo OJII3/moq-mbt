@@ -2,7 +2,7 @@
 /// A user-facing description of the error, including available cause details.
 pub fn SessionError::message(self : SessionError) -> String {
   match self {
-    Handshake(InvalidSetup(_)) => "Peer SETUP is malformed"
+    Handshake(InvalidSetup(_)) => "SETUP is malformed or cannot be encoded"
     Handshake(DuplicateControlStream) =>
       "Peer opened more than one control stream"
     Handshake(ControlStreamClosed) => "The control stream was closed"
@@ -14,19 +14,36 @@ pub fn SessionError::message(self : SessionError) -> String {
     Handshake(AlreadyCompleted) => "The handshake has already completed"
     Handshake(BufferLimitExceeded) =>
       "Control stream receive buffer limit exceeded during SETUP"
-    Track(InvalidControlMessage) => "Track control message is malformed"
-    Track(TrackMismatch) => "Track does not match the request"
-    Track(DuplicateSubscription) => "Subscription already exists"
-    Track(InvalidRequestId) => "Track request ID is invalid"
     Track(AliasMismatch) => "Track alias does not match the request"
     Track(UnexpectedMessage) =>
       "Track message is unexpected in the current state"
-    Track(BufferLimitExceeded) => "Track receive buffer limit exceeded"
     Track(IncompleteObjectStream) =>
       "Object stream ended before it was complete"
     Track(ObjectIdNotIncreasing) => "Object IDs must be strictly increasing"
     Track(ObjectStreamsStillOpen) => "Object streams are still open"
     Encoding(_) => "Cannot encode a protocol message"
+    Decode(error) =>
+      match (error.classification(), error.offending_type()) {
+        (UnsupportedControlMessage, Some(kind)) =>
+          "Unsupported control message type \{kind}"
+        (UnsupportedControlMessage, None) => "Unsupported control message type"
+        (UnsupportedParameter, Some(kind)) =>
+          "Unsupported message parameter type \{kind}"
+        (UnsupportedParameter, None) => "Unsupported message parameter type"
+        (ParameterScope, Some(kind)) =>
+          "Message parameter \{kind} is not allowed in this message"
+        (ParameterScope, None) =>
+          "Message parameter is not allowed in this message"
+        (InvalidValue, Some(kind)) =>
+          "Invalid value for message element \{kind}"
+        (InvalidValue, None) => "Invalid value in protocol message"
+        (Ordering, Some(kind)) =>
+          "Message element \{kind} is out of order or duplicated"
+        (Ordering, None) => "Protocol message is out of order or duplicated"
+        (TooLarge, _) => "Protocol message exceeds its size limit"
+        (Malformed, _) => "Cannot decode a protocol message"
+        (@protocol.CodecErrorClass::.., _) => "Cannot decode a protocol message"
+      }
     HandshakeNotComplete => "The session handshake has not completed"
     InvalidRequestId => "Request ID is invalid for this operation"
     DuplicateRequestId => "Request ID has already been used"
@@ -76,6 +93,7 @@ pub extend SessionError with Show::{to_string}
 /// `UnexpectedMessage` is classified as `State` because it reports a message
 /// or operation that is invalid for the current session or request state.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SessionErrorCategory {
   Handshake
   Track
@@ -91,7 +109,7 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
   match self {
     Handshake(_) => Handshake
     Track(_) => Track
-    Encoding(_) => Encoding
+    Encoding(_) | Decode(_) => Encoding
     HandshakeNotComplete
     | SessionDraining
     | SessionClosed
@@ -121,10 +139,22 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
 ///|
 /// Return the MoQT connection-close code to use when an error returned from
 /// `Session::receive` terminates the connection.
+///
+/// Only errors that represent a peer protocol violation carry a close code:
+/// handshake failures, protocol decode failures, track protocol violations,
+/// invalid or duplicate peer request IDs, receive buffer limit violations, and
+/// duplicate track aliases. Local API misuse, request-state rejections,
+/// encoding failures, and stream-scoped failures return `None`; callers must
+/// not turn those into a protocol close code.
 pub fn SessionError::protocol_close_code(self : SessionError) -> UInt64? {
   match self {
     Handshake(error) => Some(error.close_code())
+    Decode(_) => Some(close_protocol_violation)
+    Track(AliasMismatch)
+    | Track(IncompleteObjectStream)
+    | Track(UnexpectedMessage) => Some(close_protocol_violation)
     InvalidRequestId | DuplicateRequestId => Some(close_invalid_request_id)
-    _ => Some(close_protocol_violation)
+    BufferLimitExceeded | AliasInUse => Some(close_protocol_violation)
+    _ => None
   }
 }

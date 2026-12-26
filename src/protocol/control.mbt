@@ -82,6 +82,7 @@ pub(all) struct GoAwayMessage {
 ///|
 /// The request type answered by a REQUEST_OK, used to select its parameter scope.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum RequestOkContext {
   Publish
   RequestUpdate
@@ -96,6 +97,7 @@ pub(all) enum RequestOkContext {
 /// Context matters for REQUEST_OK parameter scope and for GOAWAY fields that
 /// are only present on request streams.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum ControlStreamContext {
   /// Context is unknown; context-specific validation is skipped.
   AnyStream
@@ -178,6 +180,7 @@ pub(all) struct NamespaceSuffixMessage {
 ///|
 /// A control message decoded from a control stream or request stream.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum ControlMessage {
   Subscribe(SubscribeMessage)
   TrackStatus(SubscribeMessage)

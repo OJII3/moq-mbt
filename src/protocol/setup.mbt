@@ -1,6 +1,7 @@
 ///|
 /// A SETUP option value: a varint for even kinds and bytes for odd kinds.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum OptionValue {
   Integer(UInt64)
   Data(Bytes)
@@ -22,21 +23,42 @@ pub(all) struct Setup {
 }
 
 ///|
-/// Return a copy without the Native-only PATH (1) and AUTHORITY (5) options.
-/// WebTransport supplies these values through the connection URL instead.
-pub fn Setup::for_webtransport(self : Setup) -> Setup {
-  let options : Array[SetupOption] = []
-  for option in self.options {
-    if option.kind != 1UL && option.kind != 5UL {
-      options.push(option)
-    }
-  }
-  { options, }
-}
+/// SETUP option types defined by Draft 22 §9.1. Options are a separate
+/// namespace from Message Parameters.
+pub let setup_option_path : UInt64 = 0x01
+
+///|
+/// AUTHORIZATION TOKEN setup option type.
+pub let setup_option_auth_token : UInt64 = 0x03
+
+///|
+/// MAX_AUTH_TOKEN_CACHE_SIZE setup option type.
+pub let setup_option_max_auth_token_cache_size : UInt64 = 0x04
+
+///|
+/// AUTHORITY setup option type.
+pub let setup_option_authority : UInt64 = 0x05
+
+///|
+/// MAX_FILTER_RANGES setup option type.
+pub let setup_option_max_filter_ranges : UInt64 = 0x06
+
+///|
+/// MOQT_IMPLEMENTATION setup option type.
+pub let setup_option_moqt_implementation : UInt64 = 0x07
+
+///|
+/// MAX_REQUEST_UPDATES setup option type.
+pub let setup_option_max_request_updates : UInt64 = 0x08
 
 ///|
 fn unique_option(kind : UInt64) -> Bool {
-  kind == 1 || kind == 4 || kind == 5 || kind == 6 || kind == 7 || kind == 8
+  kind == setup_option_path ||
+  kind == setup_option_max_auth_token_cache_size ||
+  kind == setup_option_authority ||
+  kind == setup_option_max_filter_ranges ||
+  kind == setup_option_moqt_implementation ||
+  kind == setup_option_max_request_updates
 }
 
 ///|

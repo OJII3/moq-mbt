@@ -3,15 +3,32 @@ package "OJII3/moq-mbt/test_support"
 
 import {
   "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "moonbitlang/core/debug",
 }
 
 // Values
+pub fn client_session(setup? : @protocol.Setup, desired_subscriptions? : Array[@session.DesiredSubscription], config? : @session.SessionConfig) -> @session.Session
+
+pub fn server_session(setup? : @protocol.Setup, desired_subscriptions? : Array[@session.DesiredSubscription], config? : @session.SessionConfig) -> @session.Session
+
+pub fn[T] session_driver(T, @session.Session, config? : @driver.SessionDriverConfig) -> @driver.SessionDriver[T]
+
+pub fn[T] session_driver_with_clock(T, @session.Session, () -> UInt64, config? : @driver.SessionDriverConfig) -> @driver.SessionDriver[T]
+
+pub fn test_setup() -> @protocol.Setup
 
 // Errors
 
 // Types and methods
+type FakeClock
+pub fn FakeClock::advance(Self, UInt64) -> UInt64
+pub fn FakeClock::clock(Self) -> () -> UInt64
+pub fn FakeClock::new(now_ms? : UInt64) -> Self
+pub fn FakeClock::now(Self) -> UInt64
+pub fn FakeClock::set(Self, UInt64) -> UInt64
+
 type ScriptedTransport
 pub fn ScriptedTransport::abort_send(Self, @session.StreamId, UInt64) -> Unit
 pub fn ScriptedTransport::close_connection(Self, UInt64, Bytes) -> Unit
@@ -21,8 +38,11 @@ pub fn ScriptedTransport::complete_send(Self, @session.StreamId, @driver.Transpo
 pub fn ScriptedTransport::new() -> Self
 pub fn ScriptedTransport::open_stream(Self, @session.StreamDirection, @session.StreamPurpose, (@driver.TransportOpenOutcome) -> Unit) -> @driver.TransportAcceptance
 pub fn ScriptedTransport::script_datagram(Self, @driver.TransportAcceptance) -> Unit
+pub fn ScriptedTransport::script_datagrams(Self, Array[@driver.TransportAcceptance]) -> Unit
 pub fn ScriptedTransport::script_open(Self, @driver.TransportAcceptance) -> Unit
+pub fn ScriptedTransport::script_opens(Self, Array[@driver.TransportAcceptance]) -> Unit
 pub fn ScriptedTransport::script_send(Self, @driver.TransportAcceptance) -> Unit
+pub fn ScriptedTransport::script_sends(Self, Array[@driver.TransportAcceptance]) -> Unit
 pub fn ScriptedTransport::send(Self, @session.StreamId, Bytes, Bool, (@driver.TransportWriteOutcome) -> Unit) -> @driver.TransportAcceptance
 pub fn ScriptedTransport::send_datagram(Self, Bytes, (@driver.TransportWriteOutcome) -> Unit) -> @driver.TransportAcceptance
 pub fn ScriptedTransport::stop_receiving(Self, @session.StreamId, UInt64) -> Unit

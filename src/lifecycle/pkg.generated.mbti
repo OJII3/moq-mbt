@@ -24,6 +24,7 @@ pub fn ObjectDrainCounters::note_close(Self) -> Self
 pub fn ObjectDrainCounters::note_open(Self) -> Self
 pub fn ObjectDrainCounters::ready(Self, UInt64) -> Bool
 
+#non_exhaustive
 pub(all) enum ObjectWriteError {
   PayloadLengthMismatch
 }
@@ -62,6 +63,7 @@ pub struct RequestLifetimeActions {
   notify_end : Bool
 }
 
+#non_exhaustive
 pub(all) enum RequestLifetimeEvent {
   LocalFin
   PeerFin
