@@ -502,7 +502,9 @@ async fn run_publisher(
         start_requested = true
       }
       Some(
-        Subscribe(PeerSubscriptionUpdateRequestedNotice(update, parameters, _)),
+        Subscribe(
+          PeerSubscriptionUpdateRequestedNotice(update, _, effective_parameters),
+        ),
       ) => {
         let response = @protocol.RequestOkMessage::{
           parameters: [],
@@ -515,9 +517,7 @@ async fn run_publisher(
             return
           }
         }
-        if @protocol.forward_requested(parameters) {
-          forward_enabled = true
-        }
+        forward_enabled = @protocol.forward_requested(effective_parameters)
       }
       Some(Publish(LocalPublishRejectedNotice(id, error))) if id == publish_id => {
         ffi_set_status("failed: PUBLISH rejected \{error.code}")

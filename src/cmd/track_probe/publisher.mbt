@@ -187,10 +187,12 @@ fn probe_datagrams(group_count : UInt64) -> Array[@protocol.ObjectDatagram] {
 }
 
 ///|
-fn update_enables_forwarding(
-  parameters : Array[@protocol.MessageParameter],
-) -> Bool {
-  @protocol.forward_requested(parameters)
+fn update_enables_forwarding(notice : @session.SessionNotice) -> Bool {
+  match notice {
+    Subscribe(PeerSubscriptionUpdateRequestedNotice(_, _, effective_parameters)) =>
+      @protocol.forward_requested(effective_parameters)
+    _ => false
+  }
 }
 
 ///|
@@ -297,14 +299,14 @@ fn handle_publisher_notices(
       }
       Publish(LocalPublishRejectedNotice(_, error)) =>
         fail("PUBLISH rejected (\{error.code})")
-      Subscribe(PeerSubscriptionUpdateRequestedNotice(update, parameters, _)) => {
+      Subscribe(PeerSubscriptionUpdateRequestedNotice(update, _, _)) => {
         let request_id = update.request_id()
         let update_id = update.update_id()
         let stream = update.stream()
         eprintln(
           "PUBLISH update requested (request \{request_id}, update \{update_id}, stream \{stream})",
         )
-        let forwarding = update_enables_forwarding(parameters)
+        let forwarding = update_enables_forwarding(notice)
         state.peer_ready = forwarding
         eprintln(
           if forwarding {
@@ -434,6 +436,8 @@ fn run_publisher(
     publish_done_sent: false,
   }
   handle_publisher_notices(operations, notices, driver, state)
+  let datagrams = probe_datagrams(state.group_count)
+  let datagram_count = datagrams.length().to_uint64()
   let mut waiting_for_start = false
   let deadline = @env.now() + 60000
   while @env.now() < deadline {
@@ -460,7 +464,10 @@ fn run_publisher(
           !driver.has_pending_sends(stream) &&
           (
             !state.datagrams ||
-            state.datagram_send_final_count == state.datagram_send_count
+            (
+              state.datagram_send_count == datagram_count &&
+              state.datagram_send_final_count == state.datagram_send_count
+            )
           ) {
           println("PUBLISH_DONE send completed")
           if hold_open {
@@ -484,26 +491,37 @@ fn run_publisher(
       eprintln("PUBLISH accepted; waiting for subscriber readiness")
       ignore(ffi_wait_for_start())
       state.peer_ready = true
-      state.publish_after = @env.now() + 500UL
       eprintln("Publisher released by subscriber readiness")
+      continue
     }
     if state.publish_accepted &&
       state.peer_ready &&
       @env.now() >= state.publish_after &&
       state.datagrams &&
-      state.datagram_send_count == 0UL {
-      for datagram in probe_datagrams(state.group_count) {
-        let (_, notices, _) = drive_session_result(
+      state.datagram_send_count < datagram_count {
+      while state.peer_ready && state.datagram_send_count < datagram_count {
+        let index = state.datagram_send_count.to_int()
+        match
           operations.send_object_datagram(
             StreamId(state.publish_stream),
-            datagram,
-          ),
-          driver,
-        )
-        handle_publisher_notices(operations, notices, driver, state)
-        state.datagram_send_count = state.datagram_send_count + 1UL
+            datagrams[index],
+          ) {
+          Ok(_) => {
+            let (notices, _) = take_driver_events(driver)
+            handle_publisher_notices(operations, notices, driver, state)
+            state.datagram_send_count = state.datagram_send_count + 1UL
+          }
+          Err(Session(SubscriptionNotAccepted)) => {
+            state.peer_ready = false
+            break
+          }
+          Err(error) =>
+            fail("could not send an Object Datagram: \{error.message()}")
+        }
       }
-      println("Sent four Object Datagrams (best effort)")
+      if state.datagram_send_count == datagram_count {
+        println("Sent four Object Datagrams (best effort)")
+      }
     }
     let fetch_gate = state.fetch_after_groups > 0 &&
       state.next_group_index >= state.fetch_after_groups &&
@@ -546,7 +564,10 @@ fn run_publisher(
       (!state.wait_for_fetch || state.fetch_served) &&
       (
         !state.datagrams ||
-        state.datagram_send_final_count == state.datagram_send_count
+        (
+          state.datagram_send_count == datagram_count &&
+          state.datagram_send_final_count == state.datagram_send_count
+        )
       ) {
       state.publish_done_sent = true
       state.done_stream = Some(state.publish_stream)
