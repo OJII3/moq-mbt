@@ -7,10 +7,22 @@ priv struct SubscriberProbeState {
   expect_datagram : Bool
   next_object_ids : Map[UInt64, UInt64]
   finished_groups : Map[UInt64, Bool]
+  eot_groups : Map[UInt64, Bool]
   mut track_alias : UInt64?
   mut received_objects : UInt64
   mut received_sample_datagram : Bool
   mut publish_done_received : Bool
+}
+
+///|
+fn SubscriberProbeState::end_of_track_final_location(
+  self : SubscriberProbeState,
+) -> (UInt64, UInt64) {
+  if self.expect_datagram {
+    (self.group_count, 1UL)
+  } else {
+    (self.group_count - 1UL, self.objects_per_group - 1UL)
+  }
 }
 
 ///|
@@ -41,10 +53,22 @@ fn handle_subscriber_notices(
       Lifecycle(SessionEndedNotice(end)) =>
         fail("session ended: \{end.to_repr()}")
       Object(ObjectReceivedNotice(_, _, _, header, frames)) => {
-        guard header.group_id < state.group_count else {
-          fail("received unexpected group \{header.group_id}")
-        }
-        for frame in frames {
+        let (final_group, final_object) = state.end_of_track_final_location()
+        for index in 0..<frames.length() {
+          if stream_frame_is_end_of_track(
+              frames,
+              index,
+              header.group_id,
+              final_group,
+              final_object,
+            ) {
+            state.eot_groups[header.group_id] = true
+            continue
+          }
+          let frame = frames[index]
+          guard header.group_id < state.group_count else {
+            fail("received unexpected group \{header.group_id}")
+          }
           let expected_object_id = state.next_object_ids
             .get(header.group_id)
             .unwrap_or(0UL)
@@ -76,9 +100,6 @@ fn handle_subscriber_notices(
         }
       }
       Datagram(ObjectDatagramReceivedNotice(request_id, _, datagram)) => {
-        guard state.expect_datagram else {
-          fail("received unexpected Object Datagram")
-        }
         guard request_id.to_uint64() == state.request_id else {
           fail("Object Datagram arrived on an unexpected subscription")
         }
@@ -86,60 +107,71 @@ fn handle_subscriber_notices(
           datagram.track_alias == track_alias else {
           fail("Object Datagram Alias did not match SUBSCRIBE_OK")
         }
-        let normal_datagram_payload = @interop_fixture.object_datagram_payload()
-        let last_datagram_payload = @interop_fixture.last_in_group_datagram_payload()
-        match (datagram.status, datagram.end_of_group, datagram.payload) {
-          (Normal, false, payload) if payload == normal_datagram_payload => {
-            guard datagram.group_id == state.group_count &&
-              datagram.object_id == 0UL else {
-              fail("normal Object Datagram fields did not match")
-            }
-            state.received_sample_datagram = true
-            println("Received Object Datagram (normal payload)")
+        let (final_group, final_object) = state.end_of_track_final_location()
+        if datagram_is_end_of_track(datagram, final_group, final_object) {
+          println("Received Object Datagram (EndOfTrack status)")
+        } else {
+          guard state.expect_datagram else {
+            fail("received unexpected Object Datagram")
           }
-          (Normal, true, payload) if payload == last_datagram_payload => {
-            guard datagram.group_id == state.group_count &&
-              datagram.object_id == 1UL else {
-              fail("end-of-group Object Datagram fields did not match")
+          let normal_datagram_payload = @interop_fixture.object_datagram_payload()
+          let last_datagram_payload = @interop_fixture.last_in_group_datagram_payload()
+          match (datagram.status, datagram.end_of_group, datagram.payload) {
+            (Normal, false, payload) if payload == normal_datagram_payload => {
+              guard datagram.group_id == state.group_count &&
+                datagram.object_id == 0UL else {
+                fail("normal Object Datagram fields did not match")
+              }
+              state.received_sample_datagram = true
+              println("Received Object Datagram (normal payload)")
             }
-            println("Received Object Datagram (last object in Group)")
-          }
-          (EndOfGroup, false, b"") => {
-            guard datagram.group_id == state.group_count + 1UL &&
-              datagram.object_id == 0UL else {
-              fail("EndOfGroup Object Datagram fields did not match")
+            (Normal, true, payload) if payload == last_datagram_payload => {
+              guard datagram.group_id == state.group_count &&
+                datagram.object_id == 1UL else {
+                fail("end-of-group Object Datagram fields did not match")
+              }
+              println("Received Object Datagram (last object in Group)")
             }
-            println("Received Object Datagram (EndOfGroup status)")
-          }
-          (EndOfTrack, false, b"") => {
-            guard datagram.group_id == state.group_count + 2UL &&
-              datagram.object_id == 0UL else {
-              fail("EndOfTrack Object Datagram fields did not match")
+            (EndOfGroup, false, b"") => {
+              guard datagram.group_id == state.group_count + 1UL &&
+                datagram.object_id == 0UL else {
+                fail("EndOfGroup Object Datagram fields did not match")
+              }
+              println("Received Object Datagram (EndOfGroup status)")
             }
-            println("Received Object Datagram (EndOfTrack status)")
+            _ => fail("Object Datagram status or payload did not match")
           }
-          _ => fail("Object Datagram status or payload did not match")
         }
         if state.publish_done_received && state.received_sample_datagram {
           finished = true
         }
       }
-      Object(GroupFinishedNotice(_, group_id)) => {
-        guard group_id < state.group_count else {
-          fail("finished unexpected group \{group_id}")
+      Object(GroupFinishedNotice(_, group_id)) =>
+        if group_id >= state.group_count {
+          guard state.eot_groups.get(group_id) is Some(_) else {
+            fail("finished unexpected group \{group_id}")
+          }
+        } else if state.finished_groups.get(group_id) is Some(_) {
+          guard state.eot_groups.get(group_id) is Some(_) else {
+            fail("group \{group_id} finished more than once")
+          }
+        } else {
+          let next_object_id = state.next_object_ids
+            .get(group_id)
+            .unwrap_or(0UL)
+          if state.eot_groups.get(group_id) is Some(_) &&
+            next_object_id < state.objects_per_group {
+            ()
+          } else {
+            guard next_object_id == state.objects_per_group else {
+              fail(
+                "group \{group_id} ended after \{next_object_id} Objects; expected \{state.objects_per_group}",
+              )
+            }
+            state.finished_groups[group_id] = true
+            println("Group finished (group \{group_id})")
+          }
         }
-        guard state.finished_groups.get(group_id) is None else {
-          fail("group \{group_id} finished more than once")
-        }
-        let next_object_id = state.next_object_ids.get(group_id).unwrap_or(0UL)
-        guard next_object_id == state.objects_per_group else {
-          fail(
-            "group \{group_id} ended after \{next_object_id} Objects; expected \{state.objects_per_group}",
-          )
-        }
-        state.finished_groups[group_id] = true
-        println("Group finished (group \{group_id})")
-      }
       Object(ObjectStreamResetNotice(_, stream)) =>
         fail("object stream \{stream} was reset")
       Publish(PublishDoneNotice(_, done)) => {
@@ -205,6 +237,7 @@ fn run_subscriber(
     expect_datagram: datagrams,
     next_object_ids: {},
     finished_groups: {},
+    eot_groups: {},
     track_alias: None,
     received_objects: 0UL,
     received_sample_datagram: false,

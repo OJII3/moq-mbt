@@ -53,6 +53,55 @@ fn observation_data_frames() -> Array[@protocol.SubgroupFrame] {
 }
 
 ///|
+fn observation_datagram(
+  group_id : UInt64,
+  object_id : UInt64,
+  status : @protocol.ObjectStatus,
+  end_of_group : Bool,
+  payload : Bytes,
+  properties : Bytes,
+) -> @protocol.ObjectDatagram {
+  {
+    track_alias: 1UL,
+    group_id,
+    object_id,
+    publisher_priority: Some(128),
+    end_of_group,
+    properties,
+    status,
+    payload,
+  }
+}
+
+///|
+fn observation_datagram_notice(
+  subscription : UInt64,
+  datagram : @protocol.ObjectDatagram,
+) -> @session.SessionNotice {
+  Datagram(
+    ObjectDatagramReceivedNotice(
+      RequestId(subscription),
+      { namespace_fields: [b"moq-test"], name: b"track", },
+      datagram,
+    ),
+  )
+}
+
+///|
+fn observation_notices_accept(
+  observation : DataSubgroupObservation,
+  notices : Array[@session.SessionNotice],
+  subscription : UInt64,
+) -> Bool {
+  try {
+    observation.observe_notices(notices, subscription)
+    true
+  } catch {
+    _ => false
+  }
+}
+
+///|
 test "accepts END_OF_TRACK after the last expected object" {
   let after_group = DataSubgroupObservation::new()
   assert_true(
@@ -191,4 +240,153 @@ test "observes all fifteen expected data objects" {
   }
   assert_eq(observation.count, 15)
   assert_eq(observation.lengths.length(), 15)
+}
+
+///|
+test "accepts END_OF_TRACK object datagrams without counting them" {
+  let observation = DataSubgroupObservation::new()
+  assert_true(
+    observation_notices_accept(
+      observation,
+      [
+        observation_datagram_notice(
+          1UL,
+          observation_datagram(3UL, 0UL, EndOfTrack, false, b"", b""),
+        ),
+      ],
+      1UL,
+    ),
+  )
+  assert_true(
+    observation_notices_accept(
+      observation,
+      [
+        observation_datagram_notice(
+          1UL,
+          observation_datagram(2UL, 5UL, EndOfTrack, false, b"", b""),
+        ),
+      ],
+      1UL,
+    ),
+  )
+  assert_eq(observation.count, 0)
+  assert_true(observation.lengths.is_empty())
+}
+
+///|
+test "rejects malformed END_OF_TRACK object datagrams" {
+  let observation = DataSubgroupObservation::new()
+  let malformed = [
+    observation_datagram(3UL, 0UL, EndOfTrack, true, b"", b""),
+    observation_datagram(3UL, 0UL, EndOfTrack, false, b"x", b""),
+    observation_datagram(3UL, 0UL, EndOfTrack, false, b"", b"p"),
+    observation_datagram(2UL, 4UL, EndOfTrack, false, b"", b""),
+    observation_datagram(2UL, 0UL, EndOfTrack, false, b"", b""),
+    observation_datagram(1UL, 99UL, EndOfTrack, false, b"", b""),
+  ]
+  for datagram in malformed {
+    assert_false(
+      observation_notices_accept(
+        observation,
+        [observation_datagram_notice(1UL, datagram)],
+        1UL,
+      ),
+    )
+  }
+  assert_eq(observation.count, 0)
+  assert_true(observation.lengths.is_empty())
+}
+
+///|
+test "rejects non-END_OF_TRACK object datagrams" {
+  let observation = DataSubgroupObservation::new()
+  assert_false(
+    observation_notices_accept(
+      observation,
+      [
+        observation_datagram_notice(
+          1UL,
+          observation_datagram(
+            0UL,
+            0UL,
+            Normal,
+            false,
+            interop_data_payload(64),
+            b"",
+          ),
+        ),
+      ],
+      1UL,
+    ),
+  )
+  assert_false(
+    observation_notices_accept(
+      observation,
+      [
+        observation_datagram_notice(
+          1UL,
+          observation_datagram(3UL, 0UL, EndOfGroup, false, b"", b""),
+        ),
+      ],
+      1UL,
+    ),
+  )
+  assert_eq(observation.count, 0)
+  assert_true(observation.lengths.is_empty())
+}
+
+///|
+test "exempts END_OF_TRACK-only streams from header checks" {
+  let observation = DataSubgroupObservation::new()
+  assert_true(
+    observation_accepts(
+      observation,
+      {
+        ..observation_header(2UL),
+        subgroup_id_mode: Explicit(9UL),
+        publisher_priority: Some(7),
+      },
+      [observation_frame(5UL, EndOfTrack, b"", b"")],
+    ),
+  )
+  assert_eq(observation.count, 0)
+  assert_true(observation.lengths.is_empty())
+
+  let after_group = DataSubgroupObservation::new()
+  assert_true(
+    observation_accepts(
+      after_group,
+      {
+        ..observation_header(3UL),
+        subgroup_id_mode: Explicit(9UL),
+        publisher_priority: Some(7),
+      },
+      [observation_frame(0UL, EndOfTrack, b"", b"")],
+    ),
+  )
+  assert_eq(after_group.count, 0)
+  assert_true(after_group.lengths.is_empty())
+}
+
+///|
+test "still validates headers when a stream carries data and END_OF_TRACK" {
+  let frames = observation_data_frames()
+  frames.push(observation_frame(5UL, EndOfTrack, b"", b""))
+  assert_false(
+    observation_accepts(
+      DataSubgroupObservation::new(),
+      { ..observation_header(2UL), subgroup_id_mode: Explicit(9UL), },
+      frames,
+    ),
+  )
+  assert_false(
+    observation_accepts(
+      DataSubgroupObservation::new(),
+      { ..observation_header(2UL), publisher_priority: Some(7), },
+      frames,
+    ),
+  )
+  let group = DataSubgroupObservation::new()
+  assert_true(observation_accepts(group, observation_header(2UL), frames))
+  assert_eq(group.count, 5)
 }

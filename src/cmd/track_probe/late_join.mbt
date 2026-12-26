@@ -84,6 +84,7 @@ pub fn run_late_join(
   let mut live_objects = 0UL
   let mut group_finished = false
   let mut done = false
+  let eot_groups : Map[UInt64, Bool] = Map([])
   for notice in notices {
     match notice {
       Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value)) if id ==
@@ -114,13 +115,24 @@ pub fn run_late_join(
           guard subscribed && live_alias == Some(header.track_alias) else {
             fail("late-join Object arrived before SUBSCRIBE_OK")
           }
-          if header.group_id == 0UL {
-            continue
-          }
-          guard header.group_id == 1UL else {
-            fail("late-join live Object used group \{header.group_id}")
-          }
-          for frame in frames {
+          for index in 0..<frames.length() {
+            if stream_frame_is_end_of_track(
+                frames,
+                index,
+                header.group_id,
+                1UL,
+                1UL,
+              ) {
+              eot_groups[header.group_id] = true
+              continue
+            }
+            let frame = frames[index]
+            if header.group_id == 0UL {
+              continue
+            }
+            guard header.group_id == 1UL else {
+              fail("late-join live Object used group \{header.group_id}")
+            }
             guard frame.object_id == live_objects &&
               frame.properties == probe_properties() &&
               frame.payload == probe_payload(1UL, frame.object_id) else {
@@ -133,10 +145,15 @@ pub fn run_late_join(
           if group_id == 0UL {
             continue
           }
-          guard group_id == 1UL && live_objects == 2UL else {
-            fail("late-join live group ended before both Objects")
+          if group_id == 1UL {
+            if live_objects == 2UL {
+              group_finished = true
+            } else if eot_groups.get(group_id) is None {
+              fail("late-join live group ended before both Objects")
+            }
+          } else if eot_groups.get(group_id) is None {
+            fail("late-join live group \{group_id} ended unexpectedly")
           }
-          group_finished = true
         }
         Publish(PublishDoneNotice(id, _)) if id == subscribe_id => done = true
         Lifecycle(SessionEndedNotice(end)) =>

@@ -406,16 +406,7 @@ fn InteropObserver::observe_stream(
       }
     None => ()
   }
-  let expected_priority = self.fixture.priority_for(header.group_id)
-  let actual_priority : Byte = match header.publisher_priority {
-    Some(value) => value
-    None => (128).to_byte()
-  }
-  guard actual_priority == expected_priority else {
-    fail(
-      "group \{header.group_id} used Publisher Priority \{actual_priority}; expected \{expected_priority}",
-    )
-  }
+  let end_of_track_only = frames.length() == 1 && frames[0].status == EndOfTrack
   let first_object_id = if frames.is_empty() {
     0UL
   } else {
@@ -427,7 +418,32 @@ fn InteropObserver::observe_stream(
     FirstObject => first_object_id
     @protocol.SubgroupIdMode::.. => first_object_id
   }
-  for frame in frames {
+  if !end_of_track_only {
+    guard !self.expect_datagrams else {
+      fail("received a Subgroup Object on a datagram track")
+    }
+    let expected_priority = self.fixture.priority_for(header.group_id)
+    let actual_priority : Byte = match header.publisher_priority {
+      Some(value) => value
+      None => (128).to_byte()
+    }
+    guard actual_priority == expected_priority else {
+      fail(
+        "group \{header.group_id} used Publisher Priority \{actual_priority}; expected \{expected_priority}",
+      )
+    }
+  }
+  for index in 0..<frames.length() {
+    if stream_frame_is_end_of_track(
+        frames,
+        index,
+        header.group_id,
+        self.fixture.last_group,
+        self.fixture.last_object,
+      ) {
+      continue
+    }
+    let frame = frames[index]
     let expected_subgroup = match self.fixture.mode {
       1 => frame.object_id
       2 => frame.object_id % 2UL
@@ -453,15 +469,22 @@ fn InteropObserver::observe_datagram(
   self : InteropObserver,
   datagram : @protocol.ObjectDatagram,
 ) -> Unit raise {
-  guard self.expect_datagrams else {
-    fail("received an unexpected Object Datagram")
-  }
   match self.track_alias {
     Some(alias_value) =>
       if datagram.track_alias != alias_value {
         fail("Object Datagram Track Alias did not match SUBSCRIBE_OK")
       }
     None => ()
+  }
+  if datagram_is_end_of_track(
+      datagram,
+      self.fixture.last_group,
+      self.fixture.last_object,
+    ) {
+    return
+  }
+  guard self.expect_datagrams else {
+    fail("received an unexpected Object Datagram")
   }
   guard !datagram.end_of_group else {
     fail("Object Datagram unexpectedly set end_of_group")
@@ -502,9 +525,6 @@ fn InteropObserver::observe_notices(
         guard !self.canceled else {
           self.post_cancel_objects += 1
           fail("received an Object after cancelling the subscription")
-        }
-        guard !self.expect_datagrams else {
-          fail("received a Subgroup Object on a datagram track")
         }
         self.observe_stream(header, frames)
       }
