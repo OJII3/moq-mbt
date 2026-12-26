@@ -25,7 +25,7 @@ pub fn alpn_bytes_for(version : Version) -> Bytes {
 ///|
 /// The implementation version reported in the MOQT_IMPLEMENTATION setup
 /// option. Keep in sync with the `version` field in `moon.mod`.
-pub let implementation_version : String = "0.7.0"
+pub let implementation_version : String = "0.8.0"
 
 ///|
 /// Build the `product/version` value for the MOQT_IMPLEMENTATION setup option.

@@ -282,7 +282,7 @@ for test_case in "${runner_tests[@]}"; do
   if [[ "$(head -n 1 "$runner_log")" != "TAP version 14" ]] ||
     ! grep -Fxq "ok 1 - $test_case" "$runner_log" ||
     ! grep -Eq '^  duration_ms: [0-9]+$' "$runner_log" ||
-    ! grep -Fxq '  implementation_version: "0.7.0"' "$runner_log" ||
+    ! grep -Fxq '  implementation_version: "0.8.0"' "$runner_log" ||
     ! grep -Fxq '      moqt_version: "moqt-22"' "$runner_log" ||
     ! grep -Fxq '      transport: "quic"' "$runner_log" ||
     ! grep -Fxq '      alpn: "moqt-22"' "$runner_log"; then
