@@ -56,10 +56,12 @@ while IFS= read -r file; do
   fi
 done < "$task_tmp/after-files"
 
-# `moon info` does not emit interfaces for js-only packages. `moon check
-# --target js` writes them under _build/js; compare those with the committed
-# files.
+# `moon info` (native) does not emit interfaces for js-only packages.
+# `moon info --target js` writes them under _build/js; compare those with the
+# committed files. `moon check` alone does not emit interfaces for these
+# packages on a clean checkout.
 js_packages=(src/js_adapter src/cmd/web_interop_probe)
+moon info --target js "${js_packages[@]}" >/dev/null
 moon check --target js --deny-warn "${js_packages[@]}"
 for pkg in "${js_packages[@]}"; do
   rel=${pkg#src/}
