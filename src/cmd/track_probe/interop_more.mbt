@@ -401,17 +401,32 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
         Object(ObjectReceivedNotice(id, _, _, header, frames)) if track_subscription !=
           0UL &&
           id.to_uint64() == track_subscription => {
-          guard header.group_id == 0UL && frames.length() == 1 else {
-            fail("track Object had an unexpected Group or frame count")
+          guard !frames.is_empty() else {
+            fail("track Object had an unexpected frame count")
           }
-          let frame = frames[0]
-          guard frame.object_id == 0UL &&
-            frame.status == Normal &&
-            frame.properties.is_empty() &&
-            frame.payload == b"t" else {
-            fail("track Object did not match the one-byte fixture")
+          let mut normal_frames = 0
+          for index in 0..<frames.length() {
+            if stream_frame_is_end_of_track(
+                frames,
+                index,
+                header.group_id,
+                0UL,
+                0UL,
+              ) {
+              continue
+            }
+            let frame = frames[index]
+            normal_frames += 1
+            guard normal_frames == 1 &&
+              header.group_id == 0UL &&
+              frame.object_id == 0UL &&
+              frame.status == Normal &&
+              frame.properties.is_empty() &&
+              frame.payload == b"t" else {
+              fail("track Object did not match the one-byte fixture")
+            }
+            observer_object = true
           }
-          observer_object = true
         }
         Publish(PublishDoneNotice(id, done)) if track_subscription != 0UL &&
           id.to_uint64() == track_subscription => {

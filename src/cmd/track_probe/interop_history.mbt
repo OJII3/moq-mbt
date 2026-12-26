@@ -728,7 +728,17 @@ fn HistoryJoinReader::observe(
         self.fill_finished = true
       Object(ObjectReceivedNotice(id, _, _, header, frames)) if id.to_uint64() ==
         self.subscription =>
-        for frame in frames {
+        for frame_index in 0..<frames.length() {
+          if stream_frame_is_end_of_track(
+              frames,
+              frame_index,
+              header.group_id,
+              5UL,
+              4UL,
+            ) {
+            continue
+          }
+          let frame = frames[frame_index]
           let index = match
             self.fixture.location_index(header.group_id, frame.object_id) {
             Some(value) => value

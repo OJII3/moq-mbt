@@ -48,6 +48,7 @@ priv struct LifecycleState {
   mut done_b_send_completed : Bool
   mut done_b_received : Bool
   object_stream_requests : Map[Int64, UInt64]
+  eot_groups_b : Map[UInt64, Bool]
 }
 
 ///|
@@ -256,45 +257,73 @@ fn LifecycleState::observe_subscriber(
         } else {
           fail("Object arrived on an unknown subscription")
         }
-        guard header.track_alias == track_alias_value && frames.length() == 1 else {
-          fail("lifecycle Object alias or frame count did not match")
+        guard header.track_alias == track_alias_value else {
+          fail("lifecycle Object alias did not match")
         }
-        let frame = frames[0]
-        guard frame.object_id == 0UL &&
-          frame.status == Normal &&
-          frame.properties.is_empty() else {
-          fail("lifecycle Object fields did not match")
-        }
-        match (is_a, header.group_id) {
-          (true, 0UL) => {
-            guard frame.payload == @utf8.encode("lifecycle-a-group-0") else {
-              fail("track A group 0 payload did not match")
-            }
-            self.received_a0 = true
-            println("Received track A group 0 after forwarding resumed")
+        guard !frames.is_empty() else { fail("lifecycle Object had no frames") }
+        let mut normal_frames = 0
+        for index in 0..<frames.length() {
+          if !is_a &&
+            stream_frame_is_end_of_track(
+              frames,
+              index,
+              header.group_id,
+              1UL,
+              0UL,
+            ) {
+            self.eot_groups_b[header.group_id] = true
+            continue
           }
-          (false, 0UL) => {
-            guard frame.payload == @utf8.encode("lifecycle-b-group-0") else {
-              fail("track B group 0 payload did not match")
-            }
-            self.received_b0 = true
-            println("Received track B group 0 while track A was paused")
+          let frame = frames[index]
+          guard frame.object_id == 0UL &&
+            frame.status == Normal &&
+            frame.properties.is_empty() else {
+            fail("lifecycle Object fields did not match")
           }
-          (false, 1UL) => {
-            guard frame.payload == @utf8.encode("lifecycle-b-group-1") else {
-              fail("track B group 1 payload did not match")
-            }
-            self.received_b1 = true
-            println("Received track B group 1 after track A cancellation")
+          normal_frames += 1
+          guard normal_frames == 1 else {
+            fail("lifecycle Object frame count did not match")
           }
-          _ => fail("received an unexpected lifecycle Object")
+          match (is_a, header.group_id) {
+            (true, 0UL) => {
+              guard frame.payload == @utf8.encode("lifecycle-a-group-0") else {
+                fail("track A group 0 payload did not match")
+              }
+              self.received_a0 = true
+              println("Received track A group 0 after forwarding resumed")
+            }
+            (false, 0UL) => {
+              guard frame.payload == @utf8.encode("lifecycle-b-group-0") else {
+                fail("track B group 0 payload did not match")
+              }
+              self.received_b0 = true
+              println("Received track B group 0 while track A was paused")
+            }
+            (false, 1UL) => {
+              guard frame.payload == @utf8.encode("lifecycle-b-group-1") else {
+                fail("track B group 1 payload did not match")
+              }
+              self.received_b1 = true
+              println("Received track B group 1 after track A cancellation")
+            }
+            _ => fail("received an unexpected lifecycle Object")
+          }
         }
       }
       Object(GroupFinishedNotice(request_id, group_id)) =>
         match (request_id.to_uint64(), group_id) {
           (id, 0UL) if id == self.subscribe_a => self.finished_a0 = true
           (id, 0UL) if id == self.subscribe_b => self.finished_b0 = true
-          (id, 1UL) if id == self.subscribe_b => self.finished_b1 = true
+          (id, 1UL) if id == self.subscribe_b =>
+            if self.received_b1 {
+              self.finished_b1 = true
+            } else if self.eot_groups_b.get(group_id) is None {
+              fail("received an unexpected lifecycle Group end")
+            }
+          (id, group_id) if id == self.subscribe_b && group_id > 1UL =>
+            if self.eot_groups_b.get(group_id) is None {
+              fail("received an unexpected lifecycle Group end")
+            }
           _ => fail("received an unexpected lifecycle Group end")
         }
       Subscribe(LocalSubscriptionEndedNotice(request_id, _, _)) if request_id.to_uint64() ==
@@ -479,6 +508,7 @@ pub fn run_lifecycle(
     done_b_send_completed: false,
     done_b_received: false,
     object_stream_requests: {},
+    eot_groups_b: {},
   }
   wait_lifecycle_stage(publisher, subscriber, state, Subscribed)
   println("SUBSCRIBE tracks A and B accepted")

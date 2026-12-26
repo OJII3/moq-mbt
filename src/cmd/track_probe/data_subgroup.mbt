@@ -95,8 +95,11 @@ fn DataSubgroupObservation::observe_notices(
         subscription => fail("SUBSCRIBE rejected: \{error.to_repr()}")
       Object(ObjectReceivedNotice(id, _, _, header, frames)) if id.to_uint64() ==
         subscription => self.observe(header, frames)
-      Datagram(ObjectDatagramReceivedNotice(id, _, _)) if id.to_uint64() ==
-        subscription => fail("received an unexpected object datagram")
+      Datagram(ObjectDatagramReceivedNotice(id, _, datagram)) if id.to_uint64() ==
+        subscription =>
+        if !datagram_is_end_of_track(datagram, 2UL, 4UL) {
+          fail("received an unexpected object datagram")
+        }
       Publish(PublishDoneNotice(id, done)) if id.to_uint64() == subscription => {
         guard done.code == 2UL else {
           fail("PUBLISH_DONE used code \{done.code}; expected TRACK_ENDED (2)")
@@ -116,22 +119,32 @@ fn DataSubgroupObservation::observe(
   header : @protocol.SubgroupHeader,
   frames : Array[@protocol.SubgroupFrame],
 ) -> Unit raise {
-  match header.subgroup_id_mode {
-    Zero => ()
-    Explicit(0UL) => ()
-    _ => fail("object stream used a subgroup other than 0")
+  let end_of_track_only = frames.length() == 1 && frames[0].status == EndOfTrack
+  if !end_of_track_only {
+    match header.subgroup_id_mode {
+      Zero => ()
+      Explicit(0UL) => ()
+      _ => fail("object stream used a subgroup other than 0")
+    }
+    let priority = match header.publisher_priority {
+      Some(value) => value
+      None => 128
+    }
+    guard priority == 128 else {
+      fail("object stream used publisher priority \{priority}; expected 128")
+    }
+    guard header.group_id <= 2UL else {
+      fail("received group \{header.group_id}; expected groups 0 through 2")
+    }
   }
-  let priority = match header.publisher_priority {
-    Some(value) => value
-    None => 128
-  }
-  guard priority == 128 else {
-    fail("object stream used publisher priority \{priority}; expected 128")
-  }
-  guard header.group_id < 3UL else {
-    fail("received group \{header.group_id}; expected groups 0 through 2")
-  }
-  for frame in frames {
+  for index in 0..<frames.length() {
+    if stream_frame_is_end_of_track(frames, index, header.group_id, 2UL, 4UL) {
+      continue
+    }
+    let frame = frames[index]
+    guard header.group_id < 3UL else {
+      fail("received group \{header.group_id}; expected groups 0 through 2")
+    }
     guard frame.object_id < 5UL else {
       fail("received object \{frame.object_id}; expected objects 0 through 4")
     }
