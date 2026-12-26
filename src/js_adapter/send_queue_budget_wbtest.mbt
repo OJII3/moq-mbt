@@ -8,7 +8,6 @@ test "send budget admits exact byte boundary and does not consume rejected check
   assert_true(budget.has_capacity(4))
   budget.acquire(4)
   assert_false(budget.has_capacity(1))
-  // An empty FIN still consumes a pending operation, but no bytes.
   assert_true(budget.has_capacity(0))
   budget.acquire(0)
   assert_false(budget.has_capacity(0))
@@ -23,7 +22,6 @@ test "send budget enforces count independently and recovers after completion" {
   budget.acquire(2)
   budget.acquire(3)
   assert_false(budget.has_capacity(0))
-  // Browser promises can settle out of submission order.
   budget.release(3)
   assert_true(budget.has_capacity(98))
   assert_false(budget.has_capacity(99))

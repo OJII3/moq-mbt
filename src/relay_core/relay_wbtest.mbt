@@ -620,7 +620,7 @@ test "hub track metadata replacement clears retained cache" {
     ),
   }
   hub.cache.put(cached_test_object(0UL, 0UL, b"cached"))
-  hub.set_published_metadata(b"\x02\x2a", [new_parameter])
+  hub.set_published_metadata_and_clear_cache(b"\x02\x2a", [new_parameter])
   assert_eq(hub.properties, b"\x02\x2a")
   assert_eq(hub.parameters, [new_parameter])
   assert_true(hub.cache.objects.is_empty())

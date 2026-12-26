@@ -1,7 +1,4 @@
 ///|
-/// In-memory `ConnectionOps` fake for transport adapter tests. It records the
-/// primitive calls and lets tests script capacity and failure outcomes without
-/// loading MsQuic.
 priv struct FakeConnection {
   mut capacity : Bool
   mut open_error : TransportError?
@@ -448,13 +445,11 @@ test "closing the transport abandons stream and datagram waiters" {
   }
   @driver.SessionTransport::close_connection(transport, 7UL, b"done")
   assert_eq(fake.closed_code, Some(7L))
-  // Starting a close never waits for shutdown completion.
   assert_false(fake.close_done)
   assert_eq(stream_outcomes, [Abandoned, Abandoned])
   assert_eq(datagram_outcomes, [Abandoned])
   assert_true(transport.send_waiters.is_empty())
   assert_true(transport.datagram_waiters.is_empty())
-  // Closing again does not duplicate callbacks.
   @driver.SessionTransport::close_connection(transport, 7UL, b"done")
   assert_eq(stream_outcomes.length(), 2)
   assert_eq(datagram_outcomes.length(), 1)
@@ -579,6 +574,5 @@ test "pump close is non-blocking and completes through bounded polling" {
   assert_true(pump.poll_close(110UL, 10UL))
   assert_true(fake.close_done)
   assert_eq(fake.close_polls, 3)
-  // Polling after completion is a no-op that reports completion.
   assert_true(pump.poll_close(200UL, 10UL))
 }

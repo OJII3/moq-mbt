@@ -193,7 +193,6 @@ fn publisher_finish(
     publisher.finish_object_stream(stream),
     Ok([SendFin(StreamId(stream), b"")]),
   )
-  // Header, Objects, then FIN each produce a send completion.
   for _ in 0..<(object_count + 1) {
     assert_eq(publisher.receive(SendCompleted(StreamId(stream), Sent)), Ok([]))
     assert_eq(publisher.take_notices(), [

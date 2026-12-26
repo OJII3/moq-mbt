@@ -182,7 +182,6 @@ test "driver object writer handles route actions through the driver" {
   assert_eq(transport.opens[0].1, Object(first_token))
   transport.complete_open(Opened(StreamId(50L)))
   assert_eq(driver.take_opened_streams(), [(Object(first_token), StreamId(50L))])
-  // Opening the object stream emits its subgroup header.
   assert_eq(transport.sends.length(), 1)
   let sends_before_objects = transport.sends.length()
   assert_eq(group.send(b"one"), Ok(()))
@@ -200,7 +199,6 @@ test "driver object writer handles route actions through the driver" {
   assert_eq(transport.sends.length(), sends_before_objects + 2)
   let object = group.begin_object(4UL).unwrap()
   assert_eq(transport.sends.length(), sends_before_objects + 3)
-  // A fresh handle and clock progress do not detach the existing writer wrapper.
   let _ = driver.operations()
   driver.set_now_ms(110UL)
   assert_eq(object.write(b"da"), Ok(()))
@@ -218,7 +216,6 @@ test "driver object writer handles route actions through the driver" {
   assert_eq(transport.opens.length(), 2)
   assert_eq(transport.opens[1].1, Object(second_token))
   transport.complete_open(Opened(StreamId(51L)))
-  // The second object stream also emits its subgroup header once opened.
   assert_eq(transport.sends.length(), sends_before_objects + 7)
   assert_eq(group.finish(), Ok(()))
   assert_eq(transport.sends.length(), sends_before_objects + 8)

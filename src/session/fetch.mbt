@@ -177,8 +177,6 @@ fn location_filter_from_fetch_range(
 }
 
 ///|
-/// Convert an inclusive FETCH_OK End Location to the d18-style [start, end)
-/// representation this session keeps internally.
 fn exclusive_end_from_inclusive(
   location : @protocol.FetchLocation,
 ) -> @protocol.FetchLocation {
@@ -544,7 +542,7 @@ pub fn Session::send_fetch_range_end(
 }
 
 ///|
-/// End the Fetch data stream. The receiver reports success only after this FIN.
+/// The receiver reports success only after this FIN.
 pub fn Session::finish_fetch(
   self : Session,
   request_id : RequestId,
@@ -1355,7 +1353,6 @@ fn valid_fetch_group_order(
 }
 
 ///|
-/// The nested parameter list carried by FILL_PARAMETERS, if present.
 fn fill_parameter_list(
   parameters : Array[@protocol.MessageParameter],
 ) -> Array[@protocol.MessageParameter]? {
@@ -1371,8 +1368,6 @@ fn fill_parameter_list(
 }
 
 ///|
-/// The fill range filter: the LOCATION_FILTER inside FILL_PARAMETERS when
-/// present, then the subscription's own LOCATION_FILTER.
 fn fill_location_filter(
   fill : Array[@protocol.MessageParameter],
   subscription : Array[@protocol.MessageParameter],
@@ -1389,8 +1384,6 @@ fn fill_location_filter(
 }
 
 ///|
-/// Resolve a fill filter to the d18-style [start, end) range its fetch stream
-/// carries. None when nothing has been published or the range is empty.
 fn resolve_fill_range(
   filter : @protocol.LocationFilter,
   largest : (UInt64, UInt64)?,
@@ -1446,8 +1439,6 @@ fn resolve_fill_range(
 }
 
 ///|
-/// Create the fetch state for a fill fetch stream. Fill streams have no
-/// request stream and no FETCH_OK, so they start accepted.
 fn Session::register_fill_fetch(
   self : Session,
   subscription_request_id : RequestId,
@@ -1475,9 +1466,6 @@ fn Session::register_fill_fetch(
 }
 
 ///|
-/// Update a local fill fetch's range once SUBSCRIBE_OK reports Largest Object.
-/// Remove the fetch when the resolved range is empty so no phantom fill stream
-/// remains accepted.
 fn Session::update_local_fill_range(
   self : Session,
   request_id : RequestId,
@@ -1516,9 +1504,6 @@ fn Session::complete_fill_owner_publish_done(
 }
 
 ///|
-/// Stop fill fetches that already have an open data stream when PUBLISH_DONE
-/// arrives. Unopened fill fetches stay accepted until their FetchHeader
-/// arrives so their stream is still counted toward the subscription drain.
 fn Session::stop_open_fill_fetches_on_publish_done(
   self : Session,
   subscription_request_id : RequestId,
@@ -1549,8 +1534,6 @@ fn Session::stop_open_fill_fetches_on_publish_done(
 }
 
 ///|
-/// Discard unopened fill fetches once a subscription's PUBLISH_DONE drain has
-/// completed so they cannot linger as stale accepted requests.
 fn Session::discard_unopened_fill_fetches(
   self : Session,
   subscription_request_id : RequestId,
@@ -1568,9 +1551,6 @@ fn Session::discard_unopened_fill_fetches(
 }
 
 ///|
-/// Terminate and release every fill fetch owned by a subscription. The
-/// terminal fetch records remain as tombstones so late transport events for
-/// their fetch Request IDs can still be rejected without ending the session.
 fn Session::remove_fill_fetches(
   self : Session,
   subscription_request_id : RequestId,

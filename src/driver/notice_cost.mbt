@@ -1,8 +1,4 @@
 ///|
-/// Convert a protocol measurement to a notice cost. Protocol values carried by
-/// notices were validated when they were decoded or accepted by the session,
-/// so a measurement failure only means the value cannot be encoded; it
-/// contributes no retained wire bytes.
 fn notice_protocol_bytes(size : Result[Int32, @protocol.CodecError]) -> Int64 {
   match size {
     Ok(value) => value.to_int64()
@@ -68,9 +64,6 @@ fn notice_publish_done_bytes(message : @protocol.PublishDoneMessage) -> Int64 {
 }
 
 ///|
-/// Retained-byte cost of one notice, using protocol wire measurements for
-/// every protocol value the notice carries and raw lengths only for opaque
-/// payload and property bytes.
 fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
   match notice {
     Control(HandshakeCompleteNotice(setup)) => notice_setup_bytes(setup)

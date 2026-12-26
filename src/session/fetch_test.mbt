@@ -672,7 +672,6 @@ test "completed, failed, and peer FETCH close request stream local send once" {
   let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
   let end_location = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
 
-  // Local FETCH completes when data stream finishes after FetchOk.
   let (completed_id, _) = client
     .fetch_track(track, start, end_location, [])
     .unwrap()
@@ -719,7 +718,6 @@ test "completed, failed, and peer FETCH close request stream local send once" {
   assert_eq(client.receive(SendCompleted(StreamId(20), Sent)), Ok([]))
   assert_eq(client.take_notices(), [Stream(StreamSendFinishedNotice(20, Sent))])
 
-  // Local FETCH failed via RequestError sends SendFin once.
   let (failed_id, _) = client
     .fetch_track(track, start, end_location, [])
     .unwrap()
@@ -744,7 +742,6 @@ test "completed, failed, and peer FETCH close request stream local send once" {
   assert_eq(client.receive(InboundStreamFinished(StreamId(22))), Ok([]))
   assert_eq(client.cancel_fetch(failed_id), Ok([]))
 
-  // Cancelled local FETCH suppresses late StreamSendFinished on request stream.
   let (cancelled_id, _) = client
     .fetch_track(track, start, end_location, [])
     .unwrap()
@@ -760,7 +757,6 @@ test "completed, failed, and peer FETCH close request stream local send once" {
 
   assert_eq(client.receive(SendCompleted(StreamId(24), Sent)), Ok([]))
 
-  // Outgoing peer FETCH sends SendFin on request stream when data stream finishes.
   let server = client_session_ready()
   let peer_fetch = fetch_message(1UL, track, start, end_location)
   ignore(server.receive(InboundStreamStarted(StreamId(40), Bidirectional)))

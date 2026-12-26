@@ -1,8 +1,4 @@
 ///|
-/// Monotonic clock shared by a driver and its session. `now_ms` is the last
-/// effective monotonic time; `source` supplies observations that are clamped
-/// against it, and `configured` records whether a time source or explicit time
-/// has been installed.
 priv struct DriverClock {
   mut now_ms : UInt64
   mut source : (() -> UInt64)?
@@ -15,10 +11,6 @@ fn DriverClock::new() -> DriverClock {
 }
 
 ///|
-/// Sample the configured time source (or the explicit time when no source is
-/// installed) and clamp the observation to the previously accepted effective
-/// time. This is the single monotonic time domain used for both `Clock`
-/// events sent to the session and driver-side queue deadline checks.
 fn DriverClock::sample(self : DriverClock) -> UInt64 {
   let observed = match self.source {
     Some(source) => source()
@@ -57,17 +49,11 @@ pub fn[T] SessionDriver::set_clock(
 }
 
 ///|
-/// The driver's current effective monotonic time. It is the value most
-/// recently sampled from the installed source or explicit time, clamped so it
-/// never moves backwards. Session `Clock` events and driver queue deadlines
-/// are evaluated against this same value.
 fn[T] SessionDriver::current_time(self : SessionDriver[T]) -> UInt64 {
   self.clock.now_ms
 }
 
 ///|
-/// Sample the effective monotonic time at a driver boundary and advance the
-/// session to it. Returns true when expiry produced actions.
 fn[T : SessionTransport] SessionDriver::advance_session_clock(
   self : SessionDriver[T],
 ) -> Bool {

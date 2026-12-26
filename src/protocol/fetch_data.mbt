@@ -468,7 +468,6 @@ pub fn FetchDataEncoder::encode(
       } else {
         0x20cUL
       }
-      // Range end fields are always explicit, even if the group is unchanged.
       let capacity = vi64_width(flags) +
         vi64_width(group_delta) +
         vi64_width(object_id)

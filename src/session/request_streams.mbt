@@ -1,7 +1,4 @@
 ///|
-/// The protocol owner of a bidirectional request stream. The route is the
-/// single stream→request index; each variant points at the family payload map
-/// that owns the request state.
 priv enum RequestStreamOwner {
   TrackResponse(RequestId)
   PublicationResponse(RequestId)
@@ -36,7 +33,6 @@ fn RequestStreamOwner::request_id(self : RequestStreamOwner) -> RequestId {
 }
 
 ///|
-/// Family of an inbound request route used to validate opaque tokens.
 #derive(Eq)
 priv enum InboundRouteFamily {
   PeerPublicationRoute
@@ -48,7 +44,6 @@ priv enum InboundRouteFamily {
 }
 
 ///|
-/// How a protocol error on a request stream is handled.
 priv enum RequestStreamErrorDisposition {
   CloseSession
   CancelRequest
@@ -85,8 +80,6 @@ fn RequestStreamOwner::accepts_peer_goaway(self : RequestStreamOwner) -> Bool {
 }
 
 ///|
-/// Protocol-error policy keyed by the route owner and, for a namespace
-/// publication, whether this session initiated it.
 fn Session::request_stream_error_disposition(
   self : Session,
   stream : StreamId,
@@ -169,9 +162,6 @@ fn Session::set_request_stream_owner(
 }
 
 ///|
-/// Read and mutate the request-stream lifetime owned by `owner` in place.
-/// Returning the updated lifetime lets callers use the same transition state
-/// without duplicating the family lookup.
 fn Session::update_request_stream_route_lifetime(
   self : Session,
   stream : StreamId,
@@ -274,7 +264,6 @@ fn Session::update_request_stream_route_lifetime(
 }
 
 ///|
-/// Read the request-stream lifetime from the family map that owns `owner`.
 fn Session::request_stream_route_lifetime(
   self : Session,
   stream : StreamId,
@@ -337,8 +326,6 @@ fn Session::transition_request_stream_route_lifetime(
 }
 
 ///|
-/// Mark a route eligible for tombstone retention once both request-stream
-/// directions are closed. Active or half-closed routes stay protected.
 fn Session::refresh_request_stream_route(
   self : Session,
   stream : StreamId,
@@ -360,10 +347,6 @@ fn Session::refresh_request_stream_route(
 }
 
 ///|
-/// Evict the oldest closed request-stream routes beyond the configured bound.
-/// The evicted stream keeps a lightweight discarded marker so late data is
-/// ignored rather than parsed as a new peer request. Discarded markers share
-/// the same FIFO bound so eviction history cannot grow without limit.
 fn Session::evict_closed_request_stream_routes(self : Session) -> Unit {
   let limit = self.config.max_closed_request_stream_routes
   if limit == 0UL {
@@ -406,8 +389,6 @@ fn Session::evict_closed_request_stream_routes(self : Session) -> Unit {
 }
 
 ///|
-/// Clear a discarded stream marker, any buffered stream state, and its
-/// eviction FIFO entry when the stream reaches FIN or RESET.
 fn Session::clear_discarded_stream_marker(
   self : Session,
   stream : StreamId,
@@ -445,7 +426,7 @@ fn Session::request_stream_id(self : Session, stream : StreamId) -> RequestId {
 }
 
 ///|
-fn Session::finish_request_stream(
+fn Session::finish_non_fetch_request_stream(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError]? {
@@ -472,10 +453,7 @@ fn Session::finish_request_stream(
       Some(self.finish_track_request_stream(stream, request_id))
     Some(InboundSubscription(_)) =>
       Some(self.finish_inbound_subscription_stream(stream))
-    Some(FetchResponse(_)) =>
-      // stream_finished handles FETCH request streams before consulting the
-      // shared finish path.
-      None
+    Some(FetchResponse(_)) => None
     None => None
   }
   match result {
@@ -579,7 +557,6 @@ fn Session::request_route_cancelled(
 }
 
 ///|
-/// Close the local direction of a completed request stream exactly once.
 fn Session::request_local_fin_actions(
   self : Session,
   stream : StreamId,
@@ -604,8 +581,6 @@ fn Session::request_local_fin_actions(
 }
 
 ///|
-/// Build the transport actions for one lifetime transition. All families use
-/// the same ABORT/STOP mapping after updating their own lifetime field.
 fn lifetime_transition_actions(
   stream : StreamId,
   update : @lifecycle.RequestLifetimeUpdate,

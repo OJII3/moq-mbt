@@ -1,5 +1,5 @@
 ///|
-/// A user-facing description of the error, including available cause details.
+/// A user-facing description of the error.
 pub fn SessionError::message(self : SessionError) -> String {
   match self {
     Handshake(InvalidSetup(_)) => "SETUP is malformed or cannot be encoded"
@@ -140,12 +140,10 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
 /// Return the MoQT connection-close code to use when an error returned from
 /// `Session::receive` terminates the connection.
 ///
-/// Only errors that represent a peer protocol violation carry a close code:
-/// handshake failures, protocol decode failures, track protocol violations,
-/// invalid or duplicate peer request IDs, receive buffer limit violations, and
-/// duplicate track aliases. Local API misuse, request-state rejections,
-/// encoding failures, and stream-scoped failures return `None`; callers must
-/// not turn those into a protocol close code.
+/// Only errors caused by a peer protocol violation carry a close code.
+/// Local API misuse, request-state rejections, encoding failures, and
+/// stream-scoped failures return `None`; callers must not turn those into a
+/// protocol close code.
 pub fn SessionError::protocol_close_code(self : SessionError) -> UInt64? {
   match self {
     Handshake(error) => Some(error.close_code())

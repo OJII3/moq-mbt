@@ -207,7 +207,7 @@ fn Session::receive_peer_namespace_subscription(
 }
 
 ///|
-/// Request ns discovery on a new bidirectional stream.
+/// Request namespace discovery on a new bidirectional stream.
 pub fn Session::subscribe_namespace(
   self : Session,
   prefix : @protocol.TrackNamespace,
@@ -290,7 +290,6 @@ pub fn Session::update_namespace_subscription(
 }
 
 ///|
-/// Accept a peer ns subscription and provide application-owned names.
 /// Names already advertised through PUBLISH_NAMESPACE are included automatically.
 pub fn Session::accept_namespace_subscription(
   self : Session,
@@ -366,9 +365,6 @@ pub fn Session::accept_namespace_subscription(
       append_unique_namespace(known, ns)
     }
   }
-  // Validate every NAMESPACE that would be sent before committing the
-  // accepted state or application namespace addition, so an over-limit
-  // subscription never remains partially accepted.
   let planned : Array[(@protocol.TrackNamespace, Bytes)] = []
   for ns in known {
     match
@@ -455,9 +451,6 @@ pub fn Session::accept_namespace_subscription_update(
       append_unique_namespace(known, ns)
     }
   }
-  // The accepted update resets the active namespace set, so validate and
-  // encode the NAMESPACE messages against an empty active set before removing
-  // the pending request, releasing its ID, or changing the prefix.
   let planned : Array[(@protocol.TrackNamespace, Bytes)] = []
   let next_active : Array[@protocol.TrackNamespace] = []
   for ns in known {
@@ -533,8 +526,6 @@ pub fn Session::reject_namespace_subscription_update(
 }
 
 ///|
-/// Reject the listed pending peer updates on an inbound namespace
-/// subscription and terminate the subscription.
 fn Session::reject_namespace_subscription_updates(
   self : Session,
   stream : StreamId,
@@ -591,7 +582,7 @@ fn Session::reject_namespace_subscription_updates(
 }
 
 ///|
-/// Reject a peer ns subscription.
+/// Reject a peer namespace subscription.
 pub fn Session::reject_namespace_subscription(
   self : Session,
   request : InboundRequest,
@@ -631,7 +622,8 @@ pub fn Session::reject_namespace_subscription(
 }
 
 ///|
-/// Tell active peer subscriptions that an application-owned ns is available.
+/// Tell active peer subscriptions that an application-owned namespace is
+/// available.
 pub fn Session::publish_application_namespace(
   self : Session,
   ns : @protocol.TrackNamespace,
@@ -650,7 +642,8 @@ pub fn Session::publish_application_namespace(
 }
 
 ///|
-/// Tell active peer subscriptions that an application-owned ns is withdrawn.
+/// Tell active peer subscriptions that an application-owned namespace is
+/// withdrawn.
 pub fn Session::withdraw_application_namespace(
   self : Session,
   ns : @protocol.TrackNamespace,
@@ -691,9 +684,6 @@ fn remove_namespace(
 }
 
 ///|
-/// Validate one NAMESPACE announcement against an inbound subscription's
-/// prefix, active set, planned set, and `max_active_namespaces`. The returned
-/// plan entry is only committed after every stream's announcements validate.
 fn plan_namespace_available(
   prefix : @protocol.TrackNamespace,
   active : Array[@protocol.TrackNamespace],
@@ -755,8 +745,6 @@ fn Session::commit_namespace_available(
 }
 
 ///|
-/// Validate and encode NAMESPACE messages for every active inbound namespace
-/// subscription before any subscription state or notice is mutated.
 fn Session::plan_broadcast_namespace_available(
   self : Session,
   ns : @protocol.TrackNamespace,
@@ -1001,8 +989,6 @@ fn Session::receive_namespace_subscription_response(
               Err(_) => return Err(UnexpectedMessage)
             }
             if request.active_namespaces.contains(ns) {
-              // A relay can fan out the same namespace from several publishers,
-              // so a repeated NAMESPACE is idempotent rather than a violation.
               []
             } else {
               if self.config.max_active_namespaces > 0UL &&
@@ -1137,8 +1123,6 @@ fn Session::end_namespace_subscription(
 }
 
 ///|
-/// Cancel discovery by closing the request side with FIN. SUBSCRIBE_NAMESPACE
-/// uses FIN as cancellation, unlike SUBSCRIBE_TRACKS where FIN only ends updates.
 fn Session::cancel_namespace_subscription(
   self : Session,
   request_id : RequestId,

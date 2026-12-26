@@ -45,7 +45,6 @@ pub fn ScriptedTransport::new() -> ScriptedTransport {
 }
 
 ///|
-/// Append an acceptance result for an open attempt.
 /// Call `driver.pump()` to retry after a scripted `Retry`.
 pub fn ScriptedTransport::script_open(
   self : ScriptedTransport,

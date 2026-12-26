@@ -15,11 +15,8 @@ fn relay_setup(config : RelayConfig) -> @protocol.Setup {
 }
 
 ///|
-/// Create the server-role session used by one relay connection. The session
-/// limits and the advertised filter range count come from `config`. `version`
-/// is the version selected by the transport for this connection; the session
-/// keeps it fixed for its whole lifetime and never infers it from received
-/// data.
+/// The session keeps `version` fixed for its whole lifetime and never infers
+/// it from received data.
 pub fn relay_session(
   config~ : RelayConfig = RelayConfig::default(),
   version~ : @protocol.Version = Draft22,
@@ -190,14 +187,12 @@ pub fn RelayCore::connection_exists(self : RelayCore, id : Int64) -> Bool {
 }
 
 ///|
-/// Notify the core that the transport or driver for `id` can no longer be
-/// used. Cleanup runs during the next `cycle`.
+/// Cleanup runs during the next `cycle`.
 pub fn RelayCore::transport_closed(self : RelayCore, id : Int64) -> Unit {
   self.queue_cleanup(id)
 }
 
 ///|
-/// Deliver the transport's datagram capability and start the server session.
 /// A missing capability or a failed start schedules connection cleanup.
 pub fn RelayCore::connected(
   self : RelayCore,
@@ -211,9 +206,6 @@ pub fn RelayCore::connected(
         return
       }
       if self.draining {
-        // A connection that becomes ready after drain started cannot
-        // advertise a GOAWAY and must not carry new work; clean it up instead
-        // of leaving it behind until its drain deadline never arrives.
         self.queue_cleanup(id)
         return
       }
@@ -326,9 +318,6 @@ pub fn RelayCore::drain(self : RelayCore) -> Unit {
       continue
     }
     if !conn.started {
-      // The session cannot send a GOAWAY before it has started (for example
-      // while the handshake is still in flight). Drain must still terminate
-      // that connection, so schedule its cleanup immediately.
       self.queue_cleanup(id)
       continue
     }
@@ -362,8 +351,6 @@ pub fn RelayCore::drain(self : RelayCore) -> Unit {
 }
 
 ///|
-/// Finish a drain after every connection is gone. Clears relay state and
-/// marks the core closed without calling any port close again.
 fn RelayCore::finish_drain(self : RelayCore) -> Unit {
   if self.closed {
     return
@@ -444,9 +431,6 @@ fn RelayCore::tick_drivers(self : RelayCore) -> Unit {
 }
 
 ///|
-/// Drain queued notices and opened streams from every connection. A failed
-/// driver's remaining output is discarded (drained and ignored) so a failed
-/// connection never runs a notice handler, then the connection is cleaned up.
 fn RelayCore::drain_driver_outputs(self : RelayCore) -> Unit {
   while true {
     let mut drained = false
@@ -490,8 +474,6 @@ fn RelayCore::drain_driver_outputs(self : RelayCore) -> Unit {
       }
     }
     if drained {
-      // Handlers can enqueue more driver output for connections already
-      // visited in this pass. Drain that output before cleaning up anything.
       continue
     }
     if self.cleanup_queue.is_empty() {
@@ -502,9 +484,6 @@ fn RelayCore::drain_driver_outputs(self : RelayCore) -> Unit {
 }
 
 ///|
-/// Discard remaining driver output for a failed connection without invoking
-/// any handler. The output is drained so the driver does not retain notices
-/// that will never be processed.
 fn RelayCore::discard_driver_outputs(
   self : RelayCore,
   conn : RelayConnection,
@@ -515,7 +494,6 @@ fn RelayCore::discard_driver_outputs(
 }
 
 ///|
-/// Record a connection driver failure once per connection and count it.
 fn RelayCore::note_driver_failed(
   self : RelayCore,
   conn : RelayConnection,
@@ -529,9 +507,6 @@ fn RelayCore::note_driver_failed(
 }
 
 ///|
-/// Classify a session operation error as expected stale state or unexpected.
-/// Expected errors come from links, requests, or sessions that already ended
-/// and are only counted; unexpected errors are also queued as `RelayFailure`.
 fn relay_session_error_is_expected(error : @session.SessionError) -> Bool {
   match error {
     SessionClosed
@@ -550,7 +525,6 @@ fn relay_session_error_is_expected(error : @session.SessionError) -> Bool {
 }
 
 ///|
-/// Record a session operation error for `connection_id`.
 fn RelayCore::record_session_error(
   self : RelayCore,
   connection_id : Int64,
@@ -565,9 +539,6 @@ fn RelayCore::record_session_error(
 }
 
 ///|
-/// Record a datagram that could not be forwarded (for example because it
-/// exceeds the subscriber's datagram length) so the publisher-side drop is
-/// observable.
 fn RelayCore::record_dropped_datagram(
   self : RelayCore,
   publisher_connection_id : Int64,
@@ -582,8 +553,6 @@ fn RelayCore::record_dropped_datagram(
 }
 
 ///|
-/// Flush queued target frames and relayed upstream FETCH frames for every
-/// connection. Stops each queue while its driver reports backpressure.
 fn RelayCore::flush_pending_outputs(self : RelayCore) -> Unit {
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
@@ -794,7 +763,6 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
 }
 
 ///|
-/// Subtract a target's queued frame bytes from the aggregate relay buffer.
 fn RelayCore::release_target_buffer(
   self : RelayCore,
   target : OutgoingTarget,
@@ -811,7 +779,6 @@ fn RelayCore::release_target_buffer(
 }
 
 ///|
-/// Relay send-buffer bytes currently accounted to one connection.
 fn RelayCore::connection_buffered_bytes(
   self : RelayCore,
   connection_id : Int64,
@@ -823,7 +790,6 @@ fn RelayCore::connection_buffered_bytes(
 }
 
 ///|
-/// Charge relay send-buffer bytes to one connection.
 fn RelayCore::add_connection_buffered_bytes(
   self : RelayCore,
   connection_id : Int64,
@@ -836,7 +802,6 @@ fn RelayCore::add_connection_buffered_bytes(
 }
 
 ///|
-/// Release relay send-buffer bytes previously charged to one connection.
 fn RelayCore::subtract_connection_buffered_bytes(
   self : RelayCore,
   connection_id : Int64,
@@ -929,8 +894,6 @@ fn RelayCore::abort_downstream_target(
 }
 
 ///|
-/// Wait deadline for a relayed upstream FETCH job or an outgoing PUBLISH.
-/// `max_request_wait_ms = 0` disables the deadline.
 fn RelayCore::request_wait_deadline(self : RelayCore) -> UInt64? {
   if self.config.max_request_wait_ms == 0UL {
     None
@@ -990,10 +953,6 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
 }
 
 ///|
-/// Whether any target or relayed FETCH job has queued frames whose driver can
-/// accept them now. A backpressured driver cannot make progress by running the
-/// core again, so those queues wait for transport progress or the driver
-/// deadline instead of forcing an immediate re-run.
 fn RelayCore::has_queued_output(self : RelayCore) -> Bool {
   for (_, conn) in self.connections {
     if conn.closing || conn.failed() || conn.operations.backpressured() {

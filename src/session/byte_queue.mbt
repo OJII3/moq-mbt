@@ -1,8 +1,4 @@
 ///|
-/// FIFO of immutable byte chunks backed by a cursor into the head chunk.
-/// Appending a received chunk does not copy pending bytes, and consuming a
-/// prefix only advances the cursor. Callers materialize contiguous `Bytes`
-/// only when a decoder or handoff needs one.
 priv struct ByteQueue {
   mut chunks : Array[Bytes]
   mut head : Int32
@@ -21,10 +17,6 @@ fn ByteQueue::length(self : ByteQueue) -> Int32 {
 }
 
 ///|
-/// Bytes held by the queue's chunk array, including consumed prefixes of
-/// chunks that are still referenced. `length` only reports unread bytes, so
-/// callers that budget memory must use this value to account for partially
-/// consumed chunks whose backing `Bytes` have not been released.
 fn ByteQueue::retained_bytes(self : ByteQueue) -> Int32 {
   let mut total = 0
   for chunk in self.chunks {
@@ -156,7 +148,6 @@ fn ByteQueue::peek_prefix(self : ByteQueue, count : Int32) -> Bytes {
 }
 
 ///|
-/// Return a zero-copy view when the requested range lies within one chunk.
 fn ByteQueue::peek_contiguous_view(
   self : ByteQueue,
   offset : Int32,
@@ -186,8 +177,6 @@ fn ByteQueue::peek_contiguous_view(
 }
 
 ///|
-/// Return a view of the queue prefix, materializing it once only when it spans
-/// multiple chunks.
 fn ByteQueue::peek_prefix_view(self : ByteQueue, count : Int32) -> BytesView {
   match self.peek_contiguous_view(0, count) {
     Some(view) => view
@@ -204,8 +193,6 @@ fn ByteQueue::to_bytes(self : ByteQueue) -> Bytes {
 }
 
 ///|
-/// Remove all pending bytes into a detached queue without copying chunk data.
-/// The receiver is left empty.
 fn ByteQueue::take_remainder(self : ByteQueue) -> ByteQueue {
   let remainder = ByteQueue::{
     chunks: self.chunks,
@@ -218,8 +205,6 @@ fn ByteQueue::take_remainder(self : ByteQueue) -> ByteQueue {
 }
 
 ///|
-/// Replace this queue's contents with `other`'s pending chunks without copying
-/// chunk data. `other` is left empty.
 fn ByteQueue::replace_with(self : ByteQueue, other : ByteQueue) -> Unit {
   self.chunks = other.chunks
   self.head = other.head
@@ -252,7 +237,6 @@ fn vi64_width_from_first_byte(first : Int32) -> Int32 {
 }
 
 ///|
-/// Peek and decode a variable-length integer without materializing bytes.
 fn ByteQueue::peek_vi64(self : ByteQueue, offset : Int32) -> (UInt64, Int32)? {
   let remaining = self.total_length - offset
   if remaining <= 0 {
@@ -340,8 +324,6 @@ fn ByteQueue::peek_byte(self : ByteQueue, offset : Int32) -> Byte? {
 }
 
 ///|
-/// Decode one complete framed control message from the queue. Incomplete
-/// frames are left untouched, and only a complete frame is materialized.
 fn decode_next_control_frame(
   buffer : ByteQueue,
   context : @protocol.ControlStreamContext,
@@ -357,9 +339,6 @@ fn decode_next_control_frame(
 }
 
 ///|
-/// Decode the next control frame without consuming it from `buffer`. Callers
-/// use this to validate preconditions (such as clock initialization for a
-/// timed GOAWAY) before the frame is removed from the stream buffer.
 fn peek_next_control_frame(
   buffer : ByteQueue,
   context : @protocol.ControlStreamContext,
@@ -389,10 +368,6 @@ fn peek_next_control_frame(
 }
 
 ///|
-/// Whether the buffered complete control frames include a GOAWAY with a
-/// nonzero timeout. The scan is context-free for other frames and only
-/// decodes GOAWAY frames, so callers can reject an event before processing
-/// any of its frames when the session clock is not initialized.
 fn buffer_has_timed_goaway(buffer : ByteQueue) -> Bool {
   let mut offset = 0
   while offset < buffer.length() {
@@ -427,9 +402,6 @@ fn buffer_has_timed_goaway(buffer : ByteQueue) -> Bool {
 }
 
 ///|
-/// Framing information for one complete incremental frame. `header_length`
-/// stores the bytes needed to validate all header fields; `total_length` is the
-/// complete frame length.
 priv struct FrameScan {
   header_length : Int32
   total_length : Int32

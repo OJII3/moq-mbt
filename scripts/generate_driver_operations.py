@@ -1,17 +1,9 @@
 #!/usr/bin/env python3
 """Generate src/driver/operations_generated.mbt from the public Session API.
 
-The generated file contains the SessionOperations forwarding methods and the
-SessionObjectGroupWriter / SessionObjectWriter wrapper methods. Signatures are
-derived from src/session/pkg.generated.mbti (types and return types) and the
-public declarations in src/session/*.mbt (parameter names and defaults).
-
-Usage:
-  python3 scripts/generate_driver_operations.py
-  python3 scripts/generate_driver_operations.py --check
-
---check writes nothing and exits nonzero when the checked-in generated file is
-missing or stale.
+Signatures are derived from src/session/pkg.generated.mbti (types and return
+types) and the public declarations in src/session/*.mbt (parameter names and
+defaults).
 """
 
 from __future__ import annotations
@@ -38,8 +30,6 @@ SESSION_EXCLUSIONS = {
     "next_deadline_ms": "driver owns scheduling through SessionDriver::next_deadline_ms",
 }
 
-# Methods whose driver-side behavior is not captured by the generic return-type
-# rules below. The value is the template kind.
 SESSION_SPECIAL_CASES = {
     "close": "close",
     "forget_desired_subscriptions": "forget_unit",

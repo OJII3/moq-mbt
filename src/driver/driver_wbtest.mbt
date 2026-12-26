@@ -221,11 +221,9 @@ test "driver keeps per-stream order after a temporary refusal" {
     SendChunk(StreamId(4L), b"first"),
     SendChunk(StreamId(4L), b"second"),
   ])
-  // The second action on the refused stream is not attempted out of order.
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.pending_action_count(), 2)
   let _ = driver.dispatch([SendChunk(StreamId(5L), b"other")])
-  // Stream 4 is still blocked, but stream 5 is accepted independently.
   assert_eq(transport.sends.length(), 3)
   assert_eq(transport.sends[2].0, 5L)
   assert_eq(driver.pending_action_count(), 2)
@@ -896,10 +894,8 @@ test "driver set_now_ms replaces an installed clock source and clamps rewinds" {
   driver.set_clock(fn() { source.val })
   driver.tick()
   assert_eq(driver.current_time(), 500UL)
-  // An explicit earlier time cannot move the shared monotonic clock back.
   driver.set_now_ms(100UL)
   assert_eq(driver.current_time(), 500UL)
-  // set_now_ms replaces the installed source; the old source is not sampled.
   source.val = 900UL
   driver.set_now_ms(600UL)
   assert_eq(driver.current_time(), 600UL)
@@ -1159,8 +1155,6 @@ test "driver keeps a clock-blocked timed GOAWAY non-fatal and resumes buffered f
   }).unwrap()
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
   let chunk = namespace_frame + goaway
-  // No clock is configured on a raw SessionDriver. The event is consumed
-  // into the session buffer without failing the driver.
   assert_eq(driver.receive(StreamData(StreamId(30), chunk)), Accepted)
   assert_false(driver.failed())
   assert_eq(driver.take_notices(), [])
@@ -2155,8 +2149,6 @@ test "driver accepts events while output is staged without spinning" {
   )
   assert_true(driver.backpressured())
   assert_eq(driver.pending_action_count(), 2)
-  // Output-side backpressure does not block event delivery: the event is
-  // consumed and the driver stages actions without spinning in the pump loop.
   assert_eq(
     driver.receive(
       DatagramSendCapabilityChanged(enabled=true, max_length=65535),
@@ -2186,7 +2178,6 @@ test "driver processes events and send completions while output is staged" {
   assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"a")]), Accepted)
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.in_flight_sends, 1)
-  // Stage three more sends: two fill the pending queue and one stays deferred.
   driver.route_session_actions([
     SendChunk(StreamId(4L), b"b"),
     SendChunk(StreamId(4L), b"c"),
@@ -2197,8 +2188,6 @@ test "driver processes events and send completions while output is staged" {
   assert_false(driver.input_backpressured())
   assert_eq(driver.pending_action_count(), 2)
   assert_eq(driver.deferred_actions.length(), 1)
-  // A session event still reaches the session while output is staged; the
-  // driver does not stop consuming events because of deferred actions.
   assert_eq(
     driver.receive(
       DatagramSendCapabilityChanged(enabled=true, max_length=65535),
@@ -2206,8 +2195,6 @@ test "driver processes events and send completions while output is staged" {
     Accepted,
   )
   assert_eq(driver.events.length(), 0)
-  // Completion frees the in-flight send slot and advances pending and staged
-  // sends even though output backpressure was reported.
   transport.complete_send(StreamId(4L), Written)
   assert_eq(transport.sends.length(), 2)
   assert_eq(transport.sends[1].0, 4L)

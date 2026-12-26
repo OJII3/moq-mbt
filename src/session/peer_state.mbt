@@ -1,8 +1,4 @@
 ///|
-/// Whether `request_id` was already used by a peer request or a peer
-/// REQUEST_UPDATE. Active IDs and the bounded resolved-update history are both
-/// checked so completed updates keep rejecting duplicate reuse for the
-/// configured window.
 fn Session::peer_request_id_seen(
   self : Session,
   request_id : RequestId,
@@ -13,8 +9,6 @@ fn Session::peer_request_id_seen(
 }
 
 ///|
-/// Register an active peer REQUEST_UPDATE ID. The ID stays in the active map
-/// until the update is accepted, rejected, or its request is terminated.
 fn Session::register_peer_update_id(
   self : Session,
   update_id : RequestId,
@@ -28,8 +22,6 @@ fn Session::register_peer_update_id(
 }
 
 ///|
-/// Release a resolved peer REQUEST_UPDATE ID from the active map into the
-/// bounded duplicate-detection history window.
 fn Session::release_peer_update_id(
   self : Session,
   update_id : RequestId,
@@ -48,7 +40,6 @@ fn Session::release_peer_update_id(
 }
 
 ///|
-/// Release every listed peer REQUEST_UPDATE ID.
 fn Session::release_peer_update_ids(
   self : Session,
   update_ids : Array[RequestId],
@@ -59,7 +50,6 @@ fn Session::release_peer_update_ids(
 }
 
 ///|
-/// Release all active peer REQUEST_UPDATE IDs associated with `stream`.
 fn Session::release_peer_update_ids_for_stream(
   self : Session,
   stream : StreamId,
@@ -79,8 +69,6 @@ fn Session::release_peer_update_ids_for_stream(
 }
 
 ///|
-/// Whether a peer update can be queued on a request that already holds
-/// `queued` pending updates.
 fn Session::pending_peer_update_limit_reached(
   self : Session,
   queued : Int32,

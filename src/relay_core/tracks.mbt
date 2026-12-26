@@ -24,8 +24,6 @@ fn RelayCore::maybe_remove_empty_track(self : RelayCore, key : String) -> Unit {
 }
 
 ///|
-/// Remove `key` from every SUBSCRIBE_TRACKS registration's skipped set after
-/// the track disappears so a later incarnation is not suppressed.
 fn RelayCore::prune_skipped_track(self : RelayCore, key : String) -> Unit {
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
@@ -54,11 +52,6 @@ fn RelayCore::has_active_upstream_fetch_for_track(
 }
 
 ///|
-/// Find the oldest track that is only retaining cached Objects so a new track
-/// can use its slot. Tracks with publishers, subscriber links, pending
-/// rendezvous subscriptions, or an active upstream FETCH job are still in use
-/// and are skipped. The caller removes the returned track only after the
-/// replacement publication is accepted.
 fn RelayCore::find_reclaimable_retained_track(self : RelayCore) -> String? {
   let mut oldest_key : String? = None
   let mut oldest_seq = 0UL

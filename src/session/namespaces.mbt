@@ -445,7 +445,6 @@ pub fn Session::reject_namespace_update(
 }
 
 ///|
-/// Reject the listed pending peer updates on a namespace request and end it.
 fn Session::reject_namespace_updates(
   self : Session,
   stream : StreamId,

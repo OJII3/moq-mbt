@@ -56,7 +56,6 @@ fn batch_pending_metadata(
 }
 
 ///|
-/// Accounted count and payload bytes of the staged ordered actions.
 fn[T] SessionDriver::deferred_accounted(
   self : SessionDriver[T],
 ) -> (Int64, Int64) {
@@ -71,7 +70,6 @@ fn[T] SessionDriver::deferred_accounted(
 }
 
 ///|
-/// Earliest deadline among staged timed object actions.
 fn[T] SessionDriver::deferred_min_deadline(self : SessionDriver[T]) -> UInt64? {
   let mut earliest : UInt64? = None
   for action in self.deferred_actions {
@@ -85,10 +83,6 @@ fn[T] SessionDriver::deferred_min_deadline(self : SessionDriver[T]) -> UInt64? {
 }
 
 ///|
-/// Drop staged timed actions whose deadline has passed and notify the session
-/// through the same neutral deadline events used for pending actions. All
-/// staged sends for an expired stream are discarded; staged datagrams are
-/// dropped by token. The caller pumps again so `deliver_events` applies them.
 fn[T] SessionDriver::expire_deferred_actions(self : SessionDriver[T]) -> Unit {
   if self.deferred_actions.is_empty() {
     return
@@ -143,10 +137,6 @@ fn[T] SessionDriver::expire_deferred_actions(self : SessionDriver[T]) -> Unit {
 }
 
 ///|
-/// Move as many staged session actions into the bounded pending queue as fit,
-/// preserving order. Zero-cost control actions may pass earlier blocked data so
-/// aborts stay available; positive-cost data actions never overtake an earlier
-/// blocked data action.
 fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
   self : SessionDriver[T],
 ) -> Bool {
@@ -185,9 +175,6 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
       max_actions,
       max_bytes,
     )
-    // An empty pending queue admits one action even when that action alone
-    // exceeds the byte budget, so a large session action cannot stall or be
-    // lost. The action count limit still applies.
     let soft_single = is_data &&
       self.pending.is_empty() &&
       count > 0L &&
@@ -209,7 +196,6 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
       added = true
     } else if is_data {
       if count > max_actions {
-        // The configured action-count limit cannot admit even one action.
         self.deferred_scratch.push_back(action)
         while !self.deferred_actions.is_empty() {
           self.deferred_scratch.push_back(
@@ -225,7 +211,6 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
       self.deferred_scratch.push_back(action)
       blocked_data = true
     } else {
-      // Zero-cost control actions fit non-negative limits; retain defensively.
       self.deferred_scratch.push_back(action)
     }
   }
@@ -379,7 +364,6 @@ fn[T] SessionDriver::clear_pending(self : SessionDriver[T]) -> Unit {
 }
 
 ///|
-/// Drop staged send actions for `stream` after an abort or deadline expiry.
 fn[T] SessionDriver::drop_deferred_sends_for_stream(
   self : SessionDriver[T],
   stream : @session.StreamId,
@@ -406,7 +390,6 @@ fn[T] SessionDriver::drop_deferred_sends_for_stream(
 }
 
 ///|
-/// Drop staged send actions for every stream in `streams`.
 fn[T] SessionDriver::drop_deferred_sends_for_streams(
   self : SessionDriver[T],
   streams : Map[@session.StreamId, Bool],

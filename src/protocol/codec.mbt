@@ -51,24 +51,17 @@ pub(all) enum CodecError {
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum CodecErrorClass {
-  /// The bytes do not match the wire format.
   Malformed
-  /// The peer sent a control message type this version does not support.
   UnsupportedControlMessage
-  /// The peer sent a Message Parameter type this version does not support.
   UnsupportedParameter
-  /// A known parameter appeared in a message whose scope does not allow it.
   ParameterScope
-  /// A known field, parameter, or setup option carried an invalid value.
   InvalidValue
-  /// A message, parameter list, or option list was out of order or repeated.
   Ordering
-  /// A protocol size limit was exceeded.
   TooLarge
 }
 
 ///|
-/// Classify a `CodecError` without losing the original detail.
+/// Return the coarse class of this error.
 pub fn CodecError::classification(self : CodecError) -> CodecErrorClass {
   match self {
     UnsupportedControlMessage(_) => UnsupportedControlMessage
@@ -95,9 +88,8 @@ pub fn CodecError::classification(self : CodecError) -> CodecErrorClass {
 }
 
 ///|
-/// The wire type identified by the error, when it carries one. Callers can use
-/// this to report which control message, parameter, or setup option caused a
-/// failure without matching every `CodecError` variant.
+/// The wire type identified by the error, when it carries one, so callers can
+/// report the failing control message, parameter, or setup option.
 pub fn CodecError::offending_type(self : CodecError) -> UInt64? {
   match self {
     UnexpectedMessageType(kind)
@@ -184,8 +176,6 @@ pub fn encode_vi64(value : UInt64) -> Bytes {
 }
 
 ///|
-/// Growable byte output used by protocol encoders. Writes are bulk copies and
-/// finishing reuses the backing storage when it is exactly sized.
 priv struct ByteWriter {
   mut data : FixedArray[Byte]
   mut len : Int32
@@ -311,8 +301,6 @@ fn read_vi64(input : Bytes, offset : Int32, end : Int32) -> (UInt64, Int32)? {
 }
 
 ///|
-/// One generic Key-Value-Pair value. Even kinds carry a varint, odd kinds carry
-/// length-prefixed bytes.
 priv enum KeyValue {
   VarInt(UInt64)
   Blob
@@ -400,7 +388,6 @@ pub fn property_varint_values(
 }
 
 ///|
-/// Return whether any varint property with kind `wanted` falls in any span.
 /// `Err` reports a malformed list; odd property kinds carry bytes and do not
 /// match a varint lookup.
 pub fn property_varint_matches_spans(
@@ -432,8 +419,8 @@ pub fn property_varint_matches_spans(
 }
 
 ///|
-/// Decode one variable-length integer from the start of `input`. Returns
-/// `Incomplete` when the prefix or its payload is truncated.
+/// Decode a variable-length integer. Returns `Incomplete` when the prefix or
+/// its payload is truncated.
 pub fn decode_vi64(input : Bytes) -> DecodeResult[UInt64] {
   match read_vi64(input, 0, input.length()) {
     Some((value, end)) => Complete(value, end)

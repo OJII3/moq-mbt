@@ -187,9 +187,8 @@ impl @driver.SessionTransport for WebTransportTransport with fn close_connection
 }
 
 ///|
-/// Drives a Sans-I/O session over a WebTransport connection. Session
-/// mutations happen synchronously on the JS event loop; I/O promises feed
-/// their results back as events and never block the receive pumps.
+/// Session mutations happen synchronously on the JS event loop; I/O promises
+/// feed their results back as events and never block the receive pumps.
 struct WebTransportSessionDriver {
   connection : WebTransportConnection
   driver : @driver.SessionDriver[WebTransportTransport]
@@ -268,10 +267,10 @@ pub fn setup_for_webtransport(setup : @protocol.Setup) -> @protocol.Setup {
 }
 
 ///|
-/// Create a WebTransport driver and remove the Native-only PATH and AUTHORITY
-/// setup parameters. Their WebTransport equivalents come from the URL. Pass
-/// `desired_subscriptions` to restore those subscriptions after SETUP and
-/// `config` to override the session buffer and tombstone limits.
+/// Removes the Native-only PATH and AUTHORITY setup parameters; their
+/// WebTransport equivalents come from the URL. Pass `desired_subscriptions` to
+/// restore those subscriptions after SETUP and `config` to override the session
+/// buffer and tombstone limits.
 ///
 /// The session version comes from the WebTransport subprotocol negotiation.
 /// The browser exposes the selected subprotocol only when `ready` resolves, so
@@ -410,10 +409,7 @@ pub fn WebTransportSessionDriver::was_closed_locally(
 }
 
 ///|
-/// Whether the adapter's stream and datagram reader loops are paused because
-/// the session driver needs its session notices drained before it can accept
-/// more transport events. Output-side backpressure alone does not pause the
-/// readers.
+/// Output-side backpressure alone does not pause the readers.
 pub fn WebTransportSessionDriver::receiving_paused(
   self : WebTransportSessionDriver,
 ) -> Bool {
@@ -421,10 +417,9 @@ pub fn WebTransportSessionDriver::receiving_paused(
 }
 
 ///|
-/// Whether the driver is holding session output that does not fit its bounded
-/// queues. Stop producing new session operations and drain notices and opened
-/// streams to let the driver resume. Transport events are still read while
-/// only output is staged; see `input_backpressured` for the reader gate.
+/// Stop producing new session operations and drain notices and opened streams
+/// to let the driver resume. Transport events are still read while only output
+/// is staged; see `input_backpressured` for the reader gate.
 pub fn WebTransportSessionDriver::backpressured(
   self : WebTransportSessionDriver,
 ) -> Bool {
@@ -432,9 +427,8 @@ pub fn WebTransportSessionDriver::backpressured(
 }
 
 ///|
-/// Whether the driver needs its session notices drained before it can consume
-/// more transport events. The adapter pauses its stream and datagram readers
-/// only while this returns true.
+/// The adapter pauses its stream and datagram readers only while this returns
+/// true.
 pub fn WebTransportSessionDriver::input_backpressured(
   self : WebTransportSessionDriver,
 ) -> Bool {
@@ -460,9 +454,8 @@ pub fn WebTransportSessionDriver::operations(
 }
 
 ///|
-/// Receive the next session notice from the driver's bounded queue. The
-/// returned Promise remains pending until a notice arrives or the driver ends.
-/// Queued notices are delivered before `None` after the session ends.
+/// The returned Promise remains pending until a notice arrives or the driver
+/// ends. Queued notices are delivered before `None` after the session ends.
 pub fn WebTransportSessionDriver::next_notice(
   self : WebTransportSessionDriver,
 ) -> @js.Promise[@session.SessionNotice?] {
@@ -510,7 +503,7 @@ fn WebTransportSessionDriver::flush(self : WebTransportSessionDriver) -> Unit {
     return
   }
   self.in_flush = true
-  let mut pumped = false
+  let mut already_pumped = false
   while true {
     while !self.notice_waiters.is_empty() {
       match self.driver.pop_notice() {
@@ -537,10 +530,8 @@ fn WebTransportSessionDriver::flush(self : WebTransportSessionDriver) -> Unit {
       break
     }
     self.schedule_clock()
-    if !pumped && self.active && self.driver.backpressured() {
-      // Backpressure can be caused by staged actions that need another pump
-      // after notice capacity frees; try once, then drain any new output.
-      pumped = true
+    if !already_pumped && self.active && self.driver.backpressured() {
+      already_pumped = true
       self.driver.pump()
     } else {
       break
@@ -551,10 +542,6 @@ fn WebTransportSessionDriver::flush(self : WebTransportSessionDriver) -> Unit {
 }
 
 ///|
-/// Feed one transport event to the driver and react to its terminal or
-/// input-backpressure result. The driver retains the event on `Backpressure`,
-/// which reports session notices waiting for capacity; output-side
-/// backpressure does not return `Backpressure`.
 fn WebTransportSessionDriver::feed(
   self : WebTransportSessionDriver,
   event : @session.SessionEvent,
@@ -598,8 +585,6 @@ fn WebTransportSessionDriver::stop_receiving(
 }
 
 ///|
-/// Pause readers while the driver needs session notices drained, or resume
-/// them after the application drains notices and opened streams.
 fn WebTransportSessionDriver::update_receive_pause(
   self : WebTransportSessionDriver,
 ) -> Unit {
@@ -695,8 +680,6 @@ fn WebTransportSessionDriver::ensure_stream_reading(
             stop_reading = true
             self.fail_unavailable()
           }
-          // The connection.closed() promise carries the close cause into the
-          // session state machine. Stop this reader while it is being handled.
           ConnectionClosed(_) => stop_reading = true
         }
         if stop_reading {
@@ -828,12 +811,7 @@ fn WebTransportSessionDriver::run_clock(
 }
 
 ///|
-/// Fallback timer interval used only when the driver reports no deadline. The
-/// browser has no external wake-up for queued peer work, so the adapter still
-/// advances the shared clock once per second to expire idle session state and
-/// retry pending actions. This is a liveness cadence, not a protocol timeout;
-/// real deadlines are scheduled at their exact remaining time.
-let fallback_clock_interval_ms : Int32 = 1000
+let liveness_clock_poll_interval_ms : Int32 = 1000
 
 ///|
 let max_clock_timer_delay_ms : UInt64 = 2147483647UL
@@ -852,7 +830,7 @@ fn WebTransportSessionDriver::next_clock_delay_ms(
         delay.to_int()
       }
     }
-    None => fallback_clock_interval_ms
+    None => liveness_clock_poll_interval_ms
   }
 }
 

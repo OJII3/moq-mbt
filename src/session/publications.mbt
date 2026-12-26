@@ -75,16 +75,12 @@ pub fn Session::reject_publication(
 }
 
 ///|
-/// Register an already-accepted local publishing track without opening a
+/// Registers an already-accepted local publishing track without opening a
 /// PUBLISH request stream. The returned Track Alias is reserved for outgoing
 /// Objects of this track. `properties` and `parameters` are validated as for
 /// `publish_track`. Multiple publishing tracks for the same TrackName may
-/// coexist as long as they use distinct Track Aliases.
-///
-/// Registration does not initiate a request, so it remains available after a
-/// received GOAWAY: accepting a peer SUBSCRIBE and reserving its outgoing
-/// Track Alias is part of draining existing peer requests, not a new request.
-/// Only a closed session rejects the registration.
+/// coexist with distinct Track Aliases. Remains available after a received
+/// GOAWAY; only a closed session rejects the registration.
 pub fn Session::register_published_track(
   self : Session,
   track : @protocol.TrackName,
@@ -156,9 +152,8 @@ fn Session::insert_local_published_track(
 }
 
 ///|
-/// Retire a locally registered publishing track after all of its inbound
-/// subscriptions have reached a terminal state. Active or pending subscriptions
-/// referencing the track are rejected with `UnexpectedMessage`.
+/// Requires all inbound subscriptions referencing the track to be terminal;
+/// active or pending subscriptions are rejected with `UnexpectedMessage`.
 pub fn Session::remove_published_track(
   self : Session,
   request_id : RequestId,

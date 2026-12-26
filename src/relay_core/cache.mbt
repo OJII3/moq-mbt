@@ -83,11 +83,7 @@ fn TrackCache::evict_over_limit(self : TrackCache) -> Unit {
 }
 
 ///|
-/// Advance the track's Largest Published Location, independently of whether
-/// the Object is retained by the cache. Rejected or evicted Objects still
-/// publish a location that SUBSCRIBE_OK, REQUEST_UPDATE, TRACK_STATUS, and
-/// FETCH ranges must report.
-fn TrackCache::advance_tail(
+fn TrackCache::advance_largest_published_location(
   self : TrackCache,
   group_id : UInt64,
   object_id : UInt64,
@@ -142,7 +138,7 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
       None => ()
     }
   }
-  self.advance_tail(object.group_id, object.object_id)
+  self.advance_largest_published_location(object.group_id, object.object_id)
 }
 
 ///|
@@ -205,7 +201,6 @@ fn TrackCache::range_objects(
 }
 
 ///|
-/// The oldest (smallest) cached location, or None when the cache is empty.
 fn TrackCache::oldest_location(self : TrackCache) -> (UInt64, UInt64)? {
   let mut result : (UInt64, UInt64)? = None
   for (_, object) in self.objects {
@@ -269,8 +264,6 @@ fn fill_descending_from_parameters(
 }
 
 ///|
-/// Drop a track's retained cache and subtract its bytes from the relay's
-/// aggregate cache budget.
 fn RelayCore::clear_track_cache(self : RelayCore, hub : HubTrack) -> Unit {
   let bytes = hub.cache.bytes
   hub.cache.clear()
@@ -282,11 +275,6 @@ fn RelayCore::clear_track_cache(self : RelayCore, hub : HubTrack) -> Unit {
 }
 
 ///|
-/// Insert one Object into a track cache while respecting the aggregate cache
-/// budget. When the budget is exhausted the Object is not cached (it is still
-/// forwarded to live links) and `cache_rejected_objects` is incremented. The
-/// Largest Published Location still advances so responses and FETCH ranges do
-/// not fall back to a stale location.
 fn RelayCore::cache_put(
   self : RelayCore,
   hub : HubTrack,
@@ -297,8 +285,6 @@ fn RelayCore::cache_put(
   let existing = hub.cache.objects.get(key)
   let cacheable = hub.cache.max_objects > 0UL && size <= hub.cache.max_bytes
   if cacheable {
-    // Replacing an existing cache entry only consumes the aggregate budget by
-    // the growth over its old size; a smaller replacement frees budget.
     let increase = match existing {
       Some(old) => {
         let old_size = cached_object_bytes(old)
@@ -316,7 +302,10 @@ fn RelayCore::cache_put(
         self.config.max_cache_bytes_total,
       ) {
       self.cache_rejected_objects = self.cache_rejected_objects + 1UL
-      hub.cache.advance_tail(object.group_id, object.object_id)
+      hub.cache.advance_largest_published_location(
+        object.group_id,
+        object.object_id,
+      )
       return
     }
   }

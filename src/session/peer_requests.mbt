@@ -45,8 +45,6 @@ fn Session::receive_peer_request(
   while !buffer.is_empty() {
     match self.decode_next_session_frame(buffer, RequestStream) {
       Err(error) => {
-        // Keep the unprocessed frame buffered so the caller can supply
-        // `Clock` and resume processing the same bytes.
         self.request_routing.inbound_buffers[stream] = buffer
         return Err(error)
       }
@@ -337,9 +335,6 @@ fn Session::track_aliases_in_use(self : Session) -> FixedArray[UInt64] {
 }
 
 ///|
-/// Register an inbound SUBSCRIBE that falls under an accepted PUBLISH_NAMESPACE
-/// as a publishing track so the existing subscription and Object paths can
-/// assign a Track Alias and forward Objects.
 fn Session::register_namespace_publisher_track(
   self : Session,
   track : @protocol.TrackName,
@@ -397,9 +392,6 @@ pub fn Session::accept_subscription(
             None =>
               match self.find_namespace_publisher(inbound.track) {
                 Some(_) => {
-                  // Preview the request ID and alias that registering the
-                  // namespace publisher will allocate, so the SUBSCRIBE_OK
-                  // encoding can complete before any state changes.
                   let preview_request_id = @lifecycle.allocate_request_id(
                     self.next_request_id,
                   )
@@ -463,7 +455,6 @@ pub fn Session::accept_subscription(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  // Encoding succeeded: now commit the publisher binding and subscription.
   if create_namespace_publisher {
     publisher_request_id = self.register_namespace_publisher_track(
       inbound.track,

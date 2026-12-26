@@ -65,7 +65,6 @@ fn FetchRangeWindow::end(self : FetchRangeWindow) -> FetchPoint {
 }
 
 ///|
-/// The next object coordinate after `p`; `None` when `p` is `(max, max)`.
 fn next_object_point_impl(
   p : FetchPoint,
 ) -> FetchPoint? where {
@@ -108,8 +107,8 @@ pub fn next_object_start(
 }
 
 ///|
-/// Convert an inclusive end location to the internal end coordinate. Object
-/// `MAX` selects the end of the same group, never the next group.
+/// An inclusive end with object `MAX` maps to object 0 of the same group,
+/// never the next group.
 pub fn exclusive_end_point(
   inclusive : FetchPoint,
 ) -> FetchPoint where {
@@ -151,7 +150,6 @@ pub fn fetch_range_invalid(
 }
 
 ///|
-/// Whether an internal fetch location lies before the internal end coordinate.
 fn fetch_location_before_impl(
   location : FetchPoint,
   end_point : FetchPoint,
@@ -169,7 +167,6 @@ fn fetch_location_before_impl(
 }
 
 ///|
-/// Whether a location is at or after the inclusive range start.
 fn fetch_location_after_start_impl(
   location : FetchPoint,
   start : FetchPoint,

@@ -81,7 +81,6 @@ test "cancelled local TRACK_STATUS and SUBSCRIBE_TRACKS suppress late completes"
   assert_eq(session.receive(SendCompleted(StreamId(36), Sent)), Ok([]))
   assert_eq(session.take_notices(), [])
 
-  // Non-cancelled request routes still report SendCompleted normally.
   let (normal_status_id, _) = session.track_status(track).unwrap()
   ignore(
     session
@@ -156,7 +155,6 @@ test "cancelled inbound TRACK_STATUS and SUBSCRIBE_TRACKS suppress late complete
   assert_eq(publisher.receive(SendCompleted(StreamId(42), Sent)), Ok([]))
   assert_eq(publisher.take_notices(), [])
 
-  // Non-cancelled inbound route still reports SendCompleted normally.
   ignore(publisher.receive(InboundStreamStarted(StreamId(44), Bidirectional)))
   ignore(publisher.take_notices())
   assert_eq(
@@ -203,7 +201,6 @@ test "cancelled inbound SUBSCRIBE and SUBSCRIBE_NAMESPACE suppress late complete
   assert_eq(publisher.receive(SendCompleted(StreamId(40), Sent)), Ok([]))
   assert_eq(publisher.take_notices(), [])
 
-  // Non-cancelled inbound SUBSCRIBE still reports SendCompleted normally.
   ignore(publisher.receive(InboundStreamStarted(StreamId(42), Bidirectional)))
   ignore(publisher.take_notices())
   assert_eq(
@@ -260,7 +257,6 @@ test "cancelled inbound SUBSCRIBE and SUBSCRIBE_NAMESPACE suppress late complete
   )
   assert_eq(namespace_publisher.take_notices(), [])
 
-  // Non-cancelled inbound SUBSCRIBE_NAMESPACE still reports SendCompleted.
   ignore(
     namespace_publisher.receive(
       InboundStreamStarted(StreamId(46), Bidirectional),

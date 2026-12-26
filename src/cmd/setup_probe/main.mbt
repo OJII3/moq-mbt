@@ -96,8 +96,6 @@ fn probe(
           }
           Ok(@session.HandshakeProgress::..) => ()
         }
-      // This probe processes only the initial SETUP, then waits for its own
-      // reliable send to be acknowledged before shutting down the connection.
       Data(_, _) => ()
       SendComplete(stream, canceled) =>
         if outbound_stream == Some(stream) {

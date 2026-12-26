@@ -33,10 +33,6 @@ priv struct NamespaceProbeState {
 }
 
 ///|
-/// Accept subscription requests the relay sends to a publisher and reply to
-/// forwarding-state updates. The session refuses to open Object streams while
-/// the relay's Forward State is zero, so a publisher must service these
-/// requests before sending.
 fn namespace_service_publisher(
   peer : LifecyclePeer,
   notices : Array[@session.SessionNotice],
@@ -182,8 +178,6 @@ fn NamespaceProbeState::observe(
       }
       Namespace(LocalNamespaceNoLongerAvailableNotice(id, track_namespace)) if !publisher &&
         id.to_uint64() == self.subscription => {
-        // Cancellation also clears discoveries locally. Require this notice
-        // while discovery is still active, before cancelling the subscription.
         guard self.cancelling_publication &&
           !self.cancelling_subscription &&
           self.discovered &&
@@ -435,9 +429,6 @@ pub fn run_namespace(
       "Namespace cancellation closed the session before independent track continuation",
     )
   }
-  // The independent track publication and its subscription are separate from
-  // the namespace publication. Send one more group on the same publisher and
-  // verify that the subscription still receives it after the namespace ended.
   let (_, _, object_streams) = drive_session_result(
     publisher.operations.open_object_stream(StreamId(publish_stream), {
       track_alias: 7UL,

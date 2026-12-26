@@ -1,5 +1,4 @@
 ///|
-/// Specification of one MoQT Test fixture generated from the 16-field tuple.
 priv struct InteropFixture {
   mode : Int32
   first_group : UInt64

@@ -92,8 +92,6 @@ test "aggregate budget charges consumed chunk prefixes still retained by ByteQue
     track,
     parameters: [],
   }).unwrap()
-  // One complete request frame plus one trailing incomplete byte. The chunk
-  // stays referenced even though only one unread byte remains after decoding.
   let chunk = frame + b"\x00"
   let limit = chunk.length().to_uint64() + 64UL + 1UL
   let session = budget_wbtest_ready(limit)

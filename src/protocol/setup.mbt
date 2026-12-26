@@ -126,7 +126,6 @@ pub fn encode_setup(setup : Setup) -> Result[Bytes, CodecError] {
 }
 
 ///|
-/// Read the SETUP frame kind and length without requiring the payload.
 fn setup_frame_header(input : Bytes) -> DecodeResult[(Int32, Int32)] {
   guard read_vi64(input, 0, input.length()) is Some((kind, header)) else {
     return Incomplete

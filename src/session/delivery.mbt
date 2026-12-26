@@ -1,5 +1,4 @@
 ///|
-/// Send-stop error code applied when a Delivery Timeout expires.
 let delivery_timeout_error_code : UInt64 = 2UL
 
 ///|
@@ -8,7 +7,7 @@ fn resolve_delivery_timeout(
   parameters : Array[@protocol.MessageParameter],
   kind : UInt64,
 ) -> UInt64 {
-  let publisher_timeout = track_property_timeout(properties, kind)
+  let publisher_timeout = track_property_timeout_or_zero(properties, kind)
   for parameter in parameters {
     if parameter.kind == kind {
       if parameter.value is VarInt(value) {
@@ -157,9 +156,9 @@ fn Session::object_stream_committed(
 }
 
 ///|
-/// Describe transport guarantees. Set these before opening Object streams.
-/// A nonzero Subgroup timeout requires both acknowledgement of all data and
-/// FIN, and the ability to reset a stream after FIN has been requested.
+/// Set these before opening Object streams. A nonzero Subgroup timeout requires
+/// both acknowledgement of all data and FIN, and the ability to reset a stream
+/// after FIN has been requested.
 pub fn Session::set_stream_delivery_capability(
   self : Session,
   committed~ : Bool,
@@ -230,8 +229,10 @@ fn Session::active_published_subscription(
 }
 
 ///|
-/// Publisher Track Properties are validated when the PUBLISH is created.
-fn track_property_timeout(properties : Bytes, wanted : UInt64) -> UInt64 {
+fn track_property_timeout_or_zero(
+  properties : Bytes,
+  wanted : UInt64,
+) -> UInt64 {
   match @protocol.find_track_property_varint(properties, wanted) {
     Ok(Some(value)) => value
     _ => 0UL

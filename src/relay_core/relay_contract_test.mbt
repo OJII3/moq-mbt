@@ -1,7 +1,4 @@
 ///|
-/// Public-API contract tests for the relay core. Unlike the white-box tests,
-/// these only use `RelayCore`'s exported methods, `relay_session`,
-/// `RelayConnectionPort`, and observable stats/failures.
 priv struct ContractPeer {
   core : @relay_core.RelayCore
   transport : @test_support.ScriptedTransport

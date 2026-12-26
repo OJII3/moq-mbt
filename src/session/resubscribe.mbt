@@ -33,8 +33,8 @@ fn copy_desired_subscriptions(
 }
 
 ///|
-/// Return the current reconnect intent for this session. This snapshot can be
-/// passed as `desired_subscriptions` to `Session::new` when reconnecting.
+/// The returned snapshot can be passed as `desired_subscriptions` to
+/// `Session::new` when reconnecting.
 pub fn Session::desired_subscriptions(
   self : Session,
 ) -> Array[DesiredSubscription] {
@@ -42,8 +42,8 @@ pub fn Session::desired_subscriptions(
 }
 
 ///|
-/// Remove all desired subscriptions for a track. This can be used while the
-/// session is closed, when no request stream remains to cancel.
+/// Available while the session is closed, when no request stream remains to
+/// cancel.
 pub fn Session::forget_desired_subscriptions(
   self : Session,
   track : @protocol.TrackName,

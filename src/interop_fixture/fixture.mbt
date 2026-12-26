@@ -1,9 +1,8 @@
 ///|
 /// Deterministic Object payload shared by the native and browser probes.
 ///
-/// A non-positive `object_bytes` keeps the small identity string used by the
-/// existing scenarios; a positive size repeats the identity plus `|` to the
-/// requested length.
+/// A non-positive `object_bytes` keeps the small identity string; a positive
+/// size repeats the identity plus `|` to the requested length.
 pub fn object_payload(
   group_id : UInt64,
   object_id : UInt64,

@@ -9,9 +9,6 @@ fn probe_properties() -> Bytes {
 }
 
 ///|
-/// Build the expected payload for one Object. A zero size keeps the small
-/// identity string used by the existing scenarios; a positive size produces a
-/// deterministic pattern that still carries the Group and Object identity.
 fn probe_object_payload(
   group_id : UInt64,
   object_id : UInt64,
@@ -33,9 +30,6 @@ fn take_driver_events(
 }
 
 ///|
-/// Deliver one transport event through the driver and resolve driver-reported
-/// backpressure by draining output and pumping. The event is consumed before
-/// backpressure is resolved, so the caller must not deliver it again.
 fn drive_probe_transport_event(
   driver : @transport.QuicSessionDriver[@transport.Connection],
   event : @transport.Event,

@@ -43,7 +43,6 @@ test "M3 rejected update drains a near-full stream set across cancellation" {
     Ok(reject_actions),
   )
 
-  // The peer cancels while callbacks for the already-aborted streams are queued.
   assert_eq(
     publisher.cancel_request(1UL),
     Ok([AbortSend(StreamId(40), 1UL), StopReceiving(StreamId(40), 1UL)]),

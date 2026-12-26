@@ -46,9 +46,6 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
   _purpose,
   on_done,
 ) {
-  // The local stream table and outgoing active-stream limit are bounded.
-  // Exhaustion is a temporary backpressure condition until peer or local
-  // streams close, not a fatal connection error.
   let has_capacity = self.connection.stream_capacity() catch {
     error => return Fatal(transport_failure_from_error(error))
   }
@@ -65,9 +62,6 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
     StreamLimitReached => return Retry
     error => return Fatal(transport_failure_from_error(error))
   }
-  // Native stream opens complete synchronously. The callback runs before
-  // open_stream returns, so the driver releases its in-flight open slot here
-  // rather than counting the open until a later pump.
   on_done(Opened(StreamId(opened)))
   Accepted
 }
@@ -95,9 +89,6 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
   bytes,
   on_done,
 ) {
-  // Completion events identify datagrams by the ID returned from send, and
-  // QUIC may acknowledge or discard them out of send order. Key waiters by ID
-  // rather than assuming FIFO completion.
   let id = self.connection.send_datagram_bytes(bytes) catch {
     DatagramSendQueueFull => return Retry
     error => return Fatal(transport_failure_from_error(error))
@@ -112,8 +103,6 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
   stream,
   code,
 ) -> Unit {
-  // The session already closed this stream, so late SendComplete events are
-  // ignored. Release the in-flight slots without producing session events.
   self.abandon_send(stream)
   ignore(
     self.connection.abort_send_stream(
@@ -148,8 +137,7 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
   _reason,
 ) -> Unit {
   self.connection.close_connection(code.reinterpret_as_int64())
-  // Shutdown stops MsQuic from delivering further completion events. Release
-  // every pending callback after the native connection is closed.
+  // Shutdown stops MsQuic from delivering further completion events.
   self.abandon_all_sends()
   self.abandon_datagrams()
 }
@@ -174,11 +162,6 @@ pub fn[T] QuicSessionTransport::complete_send(
 }
 
 ///|
-/// Map a transport-reported datagram send state to the completion outcome for
-/// the pending write. Non-final states keep the waiter tracked; final states
-/// release it exactly once. QUIC acknowledgement is not application delivery.
-/// A discarded datagram is reported as `Unavailable` rather than a magic
-/// backend code, and cancellation as `WriteCanceled`.
 fn datagram_send_outcome(
   state : DatagramSendState,
 ) -> @driver.TransportWriteOutcome? {
@@ -215,10 +198,6 @@ pub fn[T] QuicSessionTransport::complete_datagram(
 }
 
 ///|
-/// Release every pending datagram waiter after the connection can no longer
-/// report completion for it. `Abandoned` only releases the driver's in-flight
-/// slots, matching stream-abort cleanup; connection termination itself is
-/// reported separately by the peer-close or transport-failure event.
 fn[T] QuicSessionTransport::abandon_datagrams(
   self : QuicSessionTransport[T],
 ) -> Unit {
@@ -269,9 +248,6 @@ fn connection_stream_direction(
 }
 
 ///|
-/// Translate a transport event that corresponds directly to one session event.
-/// Completion events and timeouts return `None` because they drive the
-/// transport or driver instead.
 fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
   match event {
     StreamStarted(stream, direction) =>
@@ -311,20 +287,14 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
 /// Application code should prefer `QuicSessionDriver`, which wraps this type
 /// and exposes only the application-facing API. Adapters such as the relay
 /// server use the pump directly.
-///
-/// The facade configures stream delivery as committed with abort after FIN,
-/// installs one monotonic clock shared with the session, and translates typed
-/// `Event` values into session events and transport completion callbacks.
 struct QuicSessionPump[T] {
   transport : QuicSessionTransport[T]
   driver : @driver.SessionDriver[QuicSessionTransport[T]]
 }
 
 ///|
-/// Create a pump with the given driver limits. `driver_config` defaults to
-/// `SessionDriverConfig::default()`. `clock` defaults to the platform
-/// monotonic clock (`monotonic_now_ms()`) and is shared with the session
-/// through the driver's single monotonic clock.
+/// The clock is shared with the session through the driver's single monotonic
+/// clock.
 pub fn[T] QuicSessionPump::new(
   connection : T,
   session : @session.Session,
@@ -519,9 +489,6 @@ pub fn[T : ConnectionOps] QuicSessionPump::committed(
 }
 
 ///|
-/// Result of a completion-only transport event: report the driver's current
-/// state without feeding a session event. `Backpressure` reports input-side
-/// backpressure (notices waiting for capacity), never deferred output alone.
 fn[T] QuicSessionPump::completion_result(
   self : QuicSessionPump[T],
 ) -> @driver.DriverReceiveResult {
@@ -575,9 +542,6 @@ pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(
       self.completion_result()
     }
     Closed(_) | TransportClosed(_) | AllocationFailed => {
-      // Terminal transport events stop further completion events. Deliver the
-      // terminal session state first, then release remaining waiters so driver
-      // in-flight slots are not stranded.
       let result = match session_event_from_transport_event(event) {
         Some(session_event) => self.driver.receive(session_event)
         None => self.completion_result()
@@ -608,10 +572,8 @@ struct QuicSessionDriver[T] {
 }
 
 ///|
-/// Create a facade with the given driver limits. `driver_config` defaults to
-/// `SessionDriverConfig::default()`. `clock` defaults to the platform
-/// monotonic clock (`monotonic_now_ms()`) and is shared with the session
-/// through the driver's single monotonic clock.
+/// The clock is shared with the session through the driver's single monotonic
+/// clock.
 pub fn[T] QuicSessionDriver::new(
   connection : T,
   session : @session.Session,
@@ -772,9 +734,6 @@ pub fn[T : ConnectionOps] QuicSessionDriver::deliver_transport_event(
         }
         self.pump.pump()
       }
-      // Input backpressure clears as soon as the session's pending notices fit
-      // in the driver queue. Drain what is already queued so the caller sees
-      // every notice produced while the event was consumed.
       for notice in self.pump.take_notices() {
         on_notice(notice)
       }

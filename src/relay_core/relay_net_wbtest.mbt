@@ -22,7 +22,6 @@ fn RelayPeer::new(core : RelayCore) -> RelayPeer {
 }
 
 ///|
-/// Create a relay peer whose driver uses the supplied limits.
 fn relay_peer_with_driver_config(
   core : RelayCore,
   driver_config : @driver.SessionDriverConfig,
@@ -824,7 +823,6 @@ test "upstream object refreshes relayed FETCH deadline and timeout serves cache"
   })
   assert_eq(job.deadline_ms, Some(90000UL))
   assert_eq(core.next_deadline_ms(), Some(90000UL))
-  // Past the original deadline but before the refreshed one, the job lives.
   core.cycle(70000UL)
   assert_eq(core.upstream_fetches.length(), 1)
   assert_false(job.closed)
@@ -1107,10 +1105,6 @@ test "fanout PUBLISH_DONE reports every object stream after late object data" {
   ignore(sub_a.transport.take_calls())
   ignore(sub_b.transport.take_calls())
 
-  // PUBLISH_DONE on the request stream can overtake data on separate Object
-  // streams. Its announced count must keep the publisher alive until both
-  // Object streams have been observed, so subscribers still receive two
-  // forwarded streams and a matching PUBLISH_DONE count.
   ignore(
     publisher.driver.receive(
       StreamData(
@@ -1205,8 +1199,6 @@ test "cached FETCH response pauses on driver backpressure and resumes in order" 
     object: 4UL,
   })
   core.cycle(0UL)
-  // The FETCH_DATA stream opens asynchronously in the scripted transport;
-  // complete the open so the relay can start emitting the cached Objects.
   assert_true(sub.transport.complete_open(Opened(StreamId(70))))
   core.cycle(0UL)
   let sub_conn = core.connections.get(sub.id).unwrap()
@@ -1217,7 +1209,6 @@ test "cached FETCH response pauses on driver backpressure and resumes in order" 
   assert_true(job.next > 0)
   assert_true(job.next < job.emissions.length())
   assert_eq(core.stats().unexpected_session_errors, 0UL)
-  // Complete in-flight sends and let relay cycles resume the queued response.
   let mut rounds = 0
   let mut idle = 0
   while rounds < 40 && idle < 3 {
@@ -1253,7 +1244,6 @@ test "cached FETCH response pauses on driver backpressure and resumes in order" 
       _ => ()
     }
   }
-  // One FetchHeader chunk plus the four cached Objects, then the FIN.
   assert_eq(object_sends, 5)
   assert_eq(fin_sends, 1)
 }

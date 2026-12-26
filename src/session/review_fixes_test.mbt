@@ -22,7 +22,6 @@ test "timed GOAWAY after a rejected FETCH frame keeps the earlier action and not
   )
   assert_eq(client.take_notices(), [])
   assert_eq(client.state(), Active)
-  // The Clock event resumes the buffered frames without another StreamData.
   let actions = client.receive(Clock(100UL)).unwrap()
   assert_true(actions.contains(SendFin(StreamId(20), b"")))
   assert_eq(client.take_notices(), [
@@ -81,11 +80,9 @@ test "unknown control message on a request stream closes the session" {
 test "unknown parameter on a request stream closes the session" {
   let session = client_session_ready()
   ignore(session.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
-  // SUBSCRIBE request_id=1, namespace ["a"], track "v", one unknown parameter
-  // 0x7f with a length-prefixed one-byte value.
-  let frame = b"\x03\x00\x0a\x01\x01\x01a\x01v\x01\x7f\x01\x00"
+  let unknown_param_frame = b"\x03\x00\x0a\x01\x01\x01a\x01v\x01\x7f\x01\x00"
   assert_eq(
-    session.receive(StreamData(StreamId(40), frame)),
+    session.receive(StreamData(StreamId(40), unknown_param_frame)),
     Ok([CloseConnection(3UL, b"")]),
   )
   assert_eq(session.take_notices(), [

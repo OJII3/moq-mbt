@@ -129,10 +129,7 @@ pub(all) struct SessionDriverConfig {
 /// pending notices, 16 MiB pending notice payload bytes, 4096 staged actions,
 /// 64 MiB staged bytes, 1024 pending opened streams, and `Backpressure` when
 /// output exceeds a pending limit. Staging overflow is always terminal
-/// (`PendingOverflow`) because ordered session output cannot be dropped. The
-/// defaults are sized for ordinary control-response bursts and data queues;
-/// a caller that expects larger bursts should pass its own limits through the
-/// facade's driver configuration.
+/// (`PendingOverflow`) because ordered session output cannot be dropped.
 pub fn SessionDriverConfig::default() -> SessionDriverConfig {
   {
     max_in_flight_opens: 8,
@@ -400,9 +397,6 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
     return DriverFailed
   }
   if !self.deferred_actions.is_empty() {
-    // Older session actions are still waiting for admission. Keep ordering by
-    // refusing a data batch the caller can retain and retry; zero-cost control
-    // actions may still pass so aborts remain available.
     let (batch_count, batch_bytes) = batch_pending_metadata(actions)
     let max_actions = self.config.max_pending_actions.to_int64()
     let max_bytes = self.config.max_pending_bytes
@@ -643,10 +637,6 @@ pub fn[T : SessionTransport] SessionDriver::pop_notice(
 }
 
 ///|
-/// Pump queued transport events after notice capacity was freed, unless the
-/// driver still needs notices drained or is already pumping. Events can be
-/// left queued when input backpressure stopped delivery; draining notices
-/// from the driving adapter is what releases that condition.
 fn[T : SessionTransport] SessionDriver::resume_blocked_events(
   self : SessionDriver[T],
 ) -> Unit {
@@ -660,8 +650,6 @@ fn[T : SessionTransport] SessionDriver::resume_blocked_events(
 
 ///|
 /// Drain streams opened since the last call in FIFO order and clear the queue.
-/// The transport reference is intentionally not exposed here; it stays opaque
-/// to the session.
 pub fn[T] SessionDriver::take_opened_streams(
   self : SessionDriver[T],
 ) -> Array[(@session.StreamPurpose, @session.StreamId)] {
@@ -726,11 +714,6 @@ pub fn[T] SessionDriver::next_deadline_ms(self : SessionDriver[T]) -> UInt64? {
 }
 
 ///|
-/// Whether one notice of `bytes` fits the bounded notice queue when `count`
-/// notices and `total` bytes are already accounted. An empty queue always
-/// accepts one notice when at least one notice is permitted, even if that
-/// single notice exceeds the byte budget, so a large notice cannot stall
-/// delivery forever or be lost.
 fn[T] SessionDriver::notice_fits_limits(
   self : SessionDriver[T],
   bytes : Int64,
@@ -751,9 +734,6 @@ fn[T] SessionDriver::notice_fits_limits(
 }
 
 ///|
-/// Move as many notices as fit from the session queue into the bounded driver
-/// notice queue. Notices that do not fit stay queued in the session in order.
-/// In `FailSession` mode a notice left behind by overflow is terminal.
 fn[T : SessionTransport] SessionDriver::drain_session_notices(
   self : SessionDriver[T],
 ) -> Unit {
@@ -876,9 +856,6 @@ pub fn[T : SessionTransport] SessionDriver::pump(
 }
 
 ///|
-/// Admit staged session actions as pending capacity becomes available, then
-/// attempt the pending queue. Loops while pending progress frees room for more
-/// staged actions.
 fn[T : SessionTransport] SessionDriver::attempt_pending(
   self : SessionDriver[T],
 ) -> Unit {
@@ -911,7 +888,6 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
   self.pending_scratch.clear()
   let timed_before = self.pending_timed_count
   let mut aborted_streams : Map[@session.StreamId, Bool]? = None
-  // Cancellation takes precedence over data already waiting in the queue.
   if self.pending_abort_count > 0 {
     for item in self.pending {
       if item.action is AbortSend(stream, _) {
@@ -924,14 +900,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
     None => ()
   }
   while !self.pending.is_empty() && !self.failed {
-    // Process synchronous completions before attempting another action. They
-    // can terminate the session or cancel a stream.
     if !self.events.is_empty() && !self.input_backpressured() {
-      // Events queued while input backpressured cannot be delivered until the
-      // caller drains session notices. Re-arming `repump` here would spin
-      // forever because `deliver_events` stops at the input backpressure
-      // check; instead, keep processing pending actions so draining can make
-      // progress.
       self.repump = true
       break
     }
@@ -1158,9 +1127,6 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
 }
 
 ///|
-/// Route session actions through the normal pending limits and keep pumping.
-/// In `Backpressure` mode actions that do not fit are staged in order and
-/// admitted later; in `FailSession` mode overflow is terminal.
 fn[T : SessionTransport] SessionDriver::route_session_actions(
   self : SessionDriver[T],
   actions : Array[@session.SessionAction],
@@ -1193,9 +1159,6 @@ fn[T : SessionTransport] SessionDriver::route_session_actions(
       self.config.max_deferred_bytes
     }
     if staged_count > max_actions || staged_bytes > max_bytes {
-      // Ordered session output that still does not fit after admitting into
-      // the pending queue cannot be dropped safely; make the overflow
-      // terminal and report PendingOverflow.
       self.fail_pending_overflow()
     }
   }
@@ -1241,12 +1204,7 @@ fn[T : SessionTransport] SessionDriver::deliver_events(
             self.drain_session_notices()
             if !self.failed {
               match error {
-                ClockNotInitialized =>
-                  // A missing clock is a local contract condition, not a
-                  // peer protocol violation. The session kept the frame
-                  // buffered; a later Clock event resumes it. The event
-                  // itself is consumed and must not be delivered again.
-                  self.mark_update()
+                ClockNotInitialized => self.mark_update()
                 _ => self.fail_session(error)
               }
             }
@@ -1378,7 +1336,6 @@ fn[T] SessionDriver::at_datagram_limit(self : SessionDriver[T]) -> Bool {
 }
 
 ///|
-/// Stop without a transport event. Used when the session rejects an event.
 fn[T] SessionDriver::abort(
   self : SessionDriver[T],
   reason : SessionDriverFailureReason,
@@ -1407,8 +1364,6 @@ fn[T : SessionTransport] SessionDriver::fail_pending_overflow(
 let close_driver_session_error : UInt64 = 1UL
 
 ///|
-/// Report an unrecoverable transport failure to the session and execute only
-/// the terminal actions, since no further I/O can be accepted.
 fn[T : SessionTransport] SessionDriver::fail(
   self : SessionDriver[T],
   status : @session.TransportFailure,

@@ -114,8 +114,6 @@ pub fn run_late_join(
           guard subscribed && live_alias == Some(header.track_alias) else {
             fail("late-join Object arrived before SUBSCRIBE_OK")
           }
-          // The relay may replay the retained group to the late subscriber.
-          // The FETCH already verified group 0, so only group 1 is counted.
           if header.group_id == 0UL {
             continue
           }

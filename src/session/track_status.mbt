@@ -21,7 +21,7 @@ priv struct InboundTrackStatus {
 
 ///|
 /// Ask a publisher for the current status of a track. The response is delivered
-/// as `LocalTrackStatusReceived` or `LocalTrackStatusRejected`.
+/// as `LocalTrackStatusReceivedNotice` or `LocalTrackStatusRejectedNotice`.
 pub fn Session::track_status(
   self : Session,
   track : @protocol.TrackName,

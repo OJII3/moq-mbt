@@ -376,7 +376,6 @@ fn interop_subscribe_namespace_lifecycle(
     }
     for notice in lifecycle_poll(publisher, 10) {
       match notice {
-        // The fixed relay closes the publisher session after withdrawal.
         Lifecycle(SessionEndedNotice(_)) => ()
         _ => ()
       }

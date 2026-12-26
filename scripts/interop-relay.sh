@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Start and stop the Draft 22 relay used by the interop scripts.
 
 : "${MOQ_INTEROP_RELAY_IMAGE:=ghcr.io/gmarzot/aiomoqt@sha256:06ebc32bd63eaf4e72cddda2fafa6c190197064506665f710c7ea67b265085a2}"
 : "${MOQ_INTEROP_PORT:=4443}"

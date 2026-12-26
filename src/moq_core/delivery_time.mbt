@@ -10,8 +10,7 @@ pub fn deadline_reached(
 }
 
 ///|
-/// Combine two optional delivery timeouts where 0 means "unset". Two unset
-/// timeouts stay 0; otherwise the smaller nonzero timeout wins.
+/// A timeout of 0 means unset.
 pub fn min_nonzero_timeout(
   first : UInt64,
   second : UInt64,
@@ -30,7 +29,7 @@ pub fn min_nonzero_timeout(
 }
 
 ///|
-/// Add a nonzero delivery timeout to a timestamp; 0 means no deadline.
+/// A duration of 0 means no deadline.
 pub fn deadline_after_optional(
   start : UInt64,
   duration : UInt64,
@@ -51,7 +50,7 @@ pub fn deadline_after_optional(
 }
 
 ///|
-/// Advance a monotonic clock with a new observation, never rewinding.
+/// The clock never rewinds.
 pub fn monotonic_clock_next(
   current : UInt64,
   observed : UInt64,

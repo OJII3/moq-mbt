@@ -30,10 +30,13 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// backpressured; a standalone FETCH whose response would exceed it is rejected
 /// with `EXCESSIVE_LOAD`, and a fill response is finished early. Zero allows no
 /// queued FETCH response data. `max_connections`, `max_namespaces`, and
-/// `max_upstream_fetch_jobs` bound aggregate relay state; `max_request_wait_ms`
-/// caps how long a relayed upstream FETCH job or an outgoing PUBLISH waits for
-/// progress before timing out (0 disables the wait deadline). Timeouts are in
-/// milliseconds.
+/// `max_upstream_fetch_jobs` bound aggregate relay state;
+/// `max_pending_subscriptions` bounds pending rendezvous subscriptions (0
+/// rejects every pending rendezvous subscription); `max_rendezvous_timeout_ms`
+/// caps the rendezvous wait (0 caps it to 0);
+/// `max_request_wait_ms` caps how long a relayed upstream FETCH job or an
+/// outgoing PUBLISH waits for progress before timing out (0 disables the wait
+/// deadline). Timeouts are in milliseconds.
 ///
 /// `session_config`, `driver_config`, and `transport_config` are passed to
 /// every connection created by the adapter; the relay's per-connection receive
@@ -41,8 +44,9 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// is both the timeout advertised in a relay-sent GOAWAY and the core drain
 /// deadline (0 advertises no timeout and relies on session drain only).
 /// `publish_done_retry_ms` is the initial retry delay for a PUBLISH_DONE that
-/// is temporarily rejected with `ObjectStreamsStillOpen`, doubling up to
-/// `publish_done_retry_max_ms`. `max_filter_ranges` is advertised in SETUP.
+/// is temporarily rejected with `ObjectStreamsStillOpen` (0 is treated as
+/// 1 ms), doubling up to `publish_done_retry_max_ms`. `max_filter_ranges` is
+/// advertised in SETUP.
 #derive(Debug, Eq)
 pub(all) struct RelayConfig {
   max_cache_bytes_per_track : UInt64
@@ -71,17 +75,7 @@ pub(all) struct RelayConfig {
 }
 
 ///|
-/// Default relay limits: 64 MiB / 65536 Objects per track cache and 256 MiB
-/// across all track caches, 1024 tracks, 256 pending rendezvous subscriptions,
-/// a 60 second rendezvous cap, 16 MiB buffered per outgoing target or relayed
-/// upstream FETCH job, 256 MiB across the relay, 64 MiB per connection, and
-/// 64 MiB of queued peer-FETCH response data per connection, a 4 MiB per-link
-/// send queue with `DropFrames` overflow handling, up to 1024 connections, 1024
-/// namespaces, 256 active relayed upstream FETCH jobs, a 60 second wait
-/// deadline for relayed requests, 64 filter ranges, a 5 second GOAWAY drain
-/// timeout, and a 10 ms to 1 s exponential PUBLISH_DONE retry delay. Component
-/// configs default to `SessionConfig::default`, `SessionDriverConfig::default`,
-/// and `TransportConfig::default`.
+/// Default relay limits and component configurations.
 pub fn RelayConfig::default() -> RelayConfig {
   {
     max_cache_bytes_per_track: 64UL * 1024UL * 1024UL,
@@ -140,8 +134,7 @@ pub(all) struct RelayStats {
 
 ///|
 /// A failure the relay could not resolve as an expected stale operation. The
-/// adapter can drain these with `RelayCore::take_failures` and report or log
-/// them; counters are also available from `RelayCore::stats`.
+/// adapter can drain these with `RelayCore::take_failures`.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum RelayFailure {
@@ -153,6 +146,8 @@ pub(all) enum RelayFailure {
 }
 
 ///|
+/// Sans-I/O relay core. Owns relay state and the monotonic clock; the
+/// transport adapter drives it through `cycle`.
 struct RelayCore {
   config : RelayConfig
   mut closed : Bool
@@ -231,28 +226,20 @@ pub fn RelayConnectionPort::new(
 ///|
 /// Callback surface a relay connection driver exposes to `RelayConnectionPort`.
 /// `SessionDriver` and `QuicSessionPump` implement this trait, so adapters can
-/// build a port from one typed handle (`RelayConnectionPort::from_driver`)
-/// instead of wiring nine labeled closures by hand.
+/// build a port from one typed handle with `RelayConnectionPort::from_driver`.
 pub(open) trait RelayConnectionDriver {
-  /// Session operations owned by the driver.
   fn operations(Self) -> @driver.SessionOperations
-  /// Whether the driver entered its terminal failure state.
   fn failed(Self) -> Bool
-  /// Deliver one session event to the driver.
   fn receive(Self, @session.SessionEvent) -> Unit
   /// Set the driver's current monotonic time in milliseconds.
   fn set_time(Self, UInt64) -> Unit
-  /// Advance the driver at its current time.
   fn tick(Self) -> Unit
-  /// Earliest driver deadline in milliseconds, if any.
   fn next_deadline_ms(Self) -> UInt64?
-  /// Drain queued session notices.
   fn take_notices(Self) -> Array[@session.SessionNotice]
-  /// Drain streams opened by the session.
   fn take_opened_streams(Self) -> Array[
     (@session.StreamPurpose, @session.StreamId),
   ]
-  /// Begin or record connection shutdown. Must not block.
+  /// Must not block.
   fn close(Self) -> Unit
 }
 
@@ -278,10 +265,7 @@ pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(
 }
 
 ///|
-/// Adapt a `SessionDriver` to the relay port callback surface. `close` is a
-/// no-op because a standalone driver does not own the connection; use
-/// `QuicSessionPump` (which closes through `ConnectionOps`) for native
-/// connections.
+/// `close` is a no-op because a standalone driver does not own the connection.
 pub impl[T : @driver.SessionTransport] RelayConnectionDriver for @driver.SessionDriver[
   T,
 ] with fn operations(self) {
@@ -345,8 +329,7 @@ pub impl[T : @driver.SessionTransport] RelayConnectionDriver for @driver.Session
 }
 
 ///|
-/// Adapt a `QuicSessionPump` to the relay port callback surface. `close`
-/// begins a non-blocking connection shutdown through `ConnectionOps`.
+/// `close` begins a non-blocking connection shutdown through `ConnectionOps`.
 pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[
   T,
 ] with fn operations(self) {
@@ -414,9 +397,6 @@ priv struct RelayConnection {
   id : Int64
   port : RelayConnectionPort
   operations : @driver.SessionOperations
-  /// Relay send-buffer bytes currently held for this connection: opened
-  /// target queues, pending-open target buffers, and relayed upstream FETCH
-  /// job buffers whose downstream connection this is.
   mut buffered_bytes : UInt64
   mut closing : Bool
   mut started : Bool
@@ -440,8 +420,6 @@ priv struct RelayConnection {
   upstream_fetch_jobs : Map[@session.RequestId, Int64]
   downstream_fetch_jobs : Map[@session.RequestId, Int64]
   fetch_responses : Map[@session.RequestId, FetchResponseJob]
-  /// Queued peer-FETCH response bytes for this connection, bounded by
-  /// `RelayConfig::max_fetch_response_bytes`.
   mut fetch_response_bytes : UInt64
 }
 
@@ -462,9 +440,7 @@ priv struct HubTrack {
 }
 
 ///|
-/// Replace the publisher metadata when a track has no publishers left and
-/// clear objects retained under the previous publisher incarnation.
-fn HubTrack::set_published_metadata(
+fn HubTrack::set_published_metadata_and_clear_cache(
   self : HubTrack,
   properties : Bytes,
   parameters : Array[@protocol.MessageParameter],
@@ -475,7 +451,6 @@ fn HubTrack::set_published_metadata(
 }
 
 ///|
-/// Whether a parameter is in the Draft 22 PUBLISH parameter scope.
 fn publish_scope_parameter(kind : UInt64) -> Bool {
   kind == 0x02UL ||
   kind == 0x03UL ||
@@ -489,7 +464,6 @@ fn publish_scope_parameter(kind : UInt64) -> Bool {
 }
 
 ///|
-/// Keep only PUBLISH-scope parameters while preserving their order.
 fn publish_scope_parameters(
   parameters : Array[@protocol.MessageParameter],
 ) -> Array[@protocol.MessageParameter] {
@@ -503,9 +477,8 @@ fn publish_scope_parameters(
 }
 
 ///|
-/// Keep only PUBLISH-scope parameters forwarded from SUBSCRIBE_TRACKS,
-/// preserving their order. AUTHORIZATION_TOKEN (0x03) is hop-by-hop and must
-/// not be copied into the resulting PUBLISH.
+/// AUTHORIZATION_TOKEN (0x03) is hop-by-hop and must not be copied into the
+/// resulting PUBLISH.
 fn subscribe_tracks_publish_parameters(
   parameters : Array[@protocol.MessageParameter],
 ) -> Array[@protocol.MessageParameter] {
@@ -681,9 +654,6 @@ priv struct FillStreamRef {
 }
 
 ///|
-/// A standalone FETCH relayed from one downstream connection to one publisher
-/// connection. The job buffers upstream data frames until the downstream
-/// FETCH has been accepted and its FETCH_DATA stream is open.
 priv struct UpstreamFetchJob {
   id : Int64
   track_key : String

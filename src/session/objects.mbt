@@ -49,7 +49,6 @@ priv struct OutgoingObjectStream {
 }
 
 ///|
-/// request_id, header, and decoder are set together once the header is routed.
 priv struct IncomingObjectStream {
   mut request_id : RequestId?
   buffer : ByteQueue
@@ -555,8 +554,8 @@ fn Session::receive_object_datagram(
 }
 
 ///|
-/// Ask the adapter to open an object stream for an accepted subscription,
-/// whether this endpoint accepted an inbound SUBSCRIBE or sent a PUBLISH.
+/// The subscription may come from an accepted inbound SUBSCRIBE or a local
+/// PUBLISH.
 pub fn Session::open_object_stream(
   self : Session,
   subscription_stream : StreamId,
@@ -607,9 +606,8 @@ pub fn Session::open_object_stream(
 }
 
 ///|
-/// Encode and send an Object on an open outgoing Subgroup stream. Timed
-/// operations use the latest Clock event; raw Sans-I/O sessions need a fresh
-/// Clock event immediately before this operation.
+/// Timed operations use the latest `Clock` event; raw Sans-I/O sessions need a
+/// fresh `Clock` event immediately before this operation.
 pub fn Session::send_object(
   self : Session,
   stream : StreamId,
@@ -773,12 +771,11 @@ pub fn Session::send_object_datagram(
 }
 
 ///|
-/// Send one Object Datagram to every active forwarding subscription of every
-/// active local Publishing request for a track. Each Datagram carries the Track
+/// Sends one Object Datagram to every active forwarding subscription of every
+/// active local Publishing request for `track`. Each Datagram carries the Track
 /// Alias of its matching Publishing request; subscriptions that do not forward
-/// or whose filter excludes the Object are skipped. Returns the tokens for the
-/// Datagrams that were queued; the token list is empty when every subscription
-/// is skipped.
+/// or whose filter excludes the Object are skipped. Returns the tokens of the
+/// queued Datagrams, empty when every subscription is skipped.
 pub fn Session::send_object_datagram_for_track(
   self : Session,
   track : @protocol.TrackName,
@@ -828,17 +825,10 @@ pub fn Session::send_object_datagram_for_track(
   let now_ms = self.current_time()
   for
     (subscription_stream, subscription) in self.track_requests.published_subscriptions {
-    // The local PUBLISH request also has a published_subscriptions entry; it
-    // is the publisher's own state, not a peer subscription.
     let inbound = match
-      self.request_routing.request_stream_routes.get(subscription_stream) {
-      Some(InboundSubscription(_)) =>
-        match
-          self.track_requests.inbound_subscriptions.get(subscription_stream) {
-          Some(value) => value
-          None => continue
-        }
-      _ => continue
+      self.inbound_subscription_for_stream(subscription_stream) {
+      Some(value) => value
+      None => continue
     }
     let publisher_request_id = match inbound.publisher_request_id {
       Some(value) => value
@@ -967,6 +957,18 @@ fn Session::subscription_matches_publisher(
 }
 
 ///|
+fn Session::inbound_subscription_for_stream(
+  self : Session,
+  stream : StreamId,
+) -> InboundSubscription? {
+  match self.request_routing.request_stream_routes.get(stream) {
+    Some(InboundSubscription(_)) =>
+      self.track_requests.inbound_subscriptions.get(stream)
+    _ => None
+  }
+}
+
+///|
 fn Session::note_published_location(
   self : Session,
   publisher_request_id : RequestId,
@@ -1023,10 +1025,10 @@ fn Session::note_published_location(
 }
 
 ///|
-/// Seed or advance the largest published location of a locally initiated,
-/// accepted, nonterminal publishing request. The location advances
-/// monotonically and pending joining subscriptions are resolved from the new
-/// tail. A location at or before the existing tail leaves all state unchanged.
+/// Advances the largest published location of a locally initiated, accepted,
+/// nonterminal publishing request monotonically and resolves pending joining
+/// subscriptions from the new tail. A location at or before the existing tail
+/// leaves all state unchanged.
 pub fn Session::set_largest_published_location(
   self : Session,
   request_id : RequestId,
@@ -1060,9 +1062,8 @@ pub fn Session::set_largest_published_location(
 }
 
 ///|
-/// Finish an outgoing Subgroup stream after all of its Objects have been sent.
-/// The Subgroup timer starts at the latest Clock event; raw Sans-I/O sessions
-/// need a fresh Clock immediately beforehand.
+/// The Subgroup timer starts at the latest `Clock` event; raw Sans-I/O sessions
+/// need a fresh `Clock` immediately beforehand.
 pub fn Session::finish_object_stream(
   self : Session,
   stream : StreamId,
@@ -1102,8 +1103,7 @@ pub fn Session::finish_object_stream(
 }
 
 ///|
-/// Abort an outgoing Object stream, closing it and updating the owning
-/// subscription's failure state.
+/// Closes the stream and updates the owning subscription's failure state.
 pub fn Session::abort_object_stream(
   self : Session,
   stream : StreamId,
@@ -1117,7 +1117,7 @@ pub fn Session::abort_object_stream(
 }
 
 ///|
-/// Send PUBLISH_DONE after all object streams for this subscription finish.
+/// Requires all object streams for this subscription to be finished.
 pub fn Session::publish_done(
   self : Session,
   subscription_stream : StreamId,

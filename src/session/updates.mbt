@@ -53,8 +53,6 @@ fn subscription_forward(parameters : Array[@protocol.MessageParameter]) -> Bool 
 }
 
 ///|
-/// Reject every pending peer update on a published subscription, terminate the
-/// subscription with UPDATE_FAILED, and release the rejected update IDs.
 fn Session::reject_published_subscription_updates(
   self : Session,
   stream : StreamId,
@@ -204,8 +202,8 @@ fn Session::receive_peer_subscription_update(
 }
 
 ///|
-/// Send REQUEST_UPDATE on an accepted local SUBSCRIBE. Only one outgoing update
-/// can be pending because its response carries no Request ID.
+/// Only one outgoing update can be pending because its response carries no
+/// Request ID.
 pub fn Session::update_subscription(
   self : Session,
   request_id : RequestId,
@@ -422,7 +420,7 @@ pub fn Session::accept_subscription_update(
 }
 
 ///|
-/// Reject a peer update and terminate the subscription with UPDATE_FAILED.
+/// Terminates the subscription with UPDATE_FAILED.
 pub fn Session::reject_subscription_update(
   self : Session,
   update : InboundRequestUpdate,

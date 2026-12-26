@@ -228,14 +228,12 @@ test "web transport receive gate pauses only for notice backpressure" {
   })
   driver.active = true
   connection.stream_manager.send_budget.acquire(1024 * 1024)
-  // Fill the pending queue with a retried send, then stage another action.
   assert_eq(driver.driver.dispatch([SendChunk(StreamId(4L), b"x")]), Accepted)
   assert_true(driver.operations().start() is Ok(_))
   assert_true(driver.backpressured())
   assert_false(driver.input_backpressured())
   driver.update_receive_pause()
   assert_false(connection.receiving_paused())
-  // Only notices waiting for capacity pause the readers.
   assert_eq(
     driver.driver.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
     Accepted,
@@ -395,7 +393,7 @@ test "web transport timer falls back after expired GOAWAY with only pending send
   now.val = 110UL
   driver.driver.tick()
   assert_eq(driver.driver.next_deadline_ms(), None)
-  assert_eq(driver.next_clock_delay_ms(), fallback_clock_interval_ms)
+  assert_eq(driver.next_clock_delay_ms(), liveness_clock_poll_interval_ms)
   assert_eq(driver.driver.operations().state(), Draining)
 }
 

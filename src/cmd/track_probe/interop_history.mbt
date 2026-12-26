@@ -197,7 +197,6 @@ fn HistoryPublisher::send_fill_objects(
           fail("could not send fill FETCH Object: \{error.to_repr()}")
       }
       job.position += 1
-      // One Object per driver step keeps fill data interleaved with live work.
       return
     }
     match peer.operations.finish_fetch(RequestId(job.request_id)) {
@@ -853,7 +852,6 @@ fn interop_run_history_scenario(
         join_reader.done &&
         history.generation_finished &&
         !history.fill_pending() {
-        // One more tick to allow final stream finishes.
         let settle = @env.now() + 100UL
         while @env.now() < settle {
           observer.observe_notices(lifecycle_poll(subscriber, 2))

@@ -43,15 +43,12 @@ interop_relay_start "$task_tmp/cert.pem" "$task_tmp/key.pem" "$port" \
 
 echo "Checking Draft 22 interoperability with the pinned aiomoqt relay"
 
-# An untrusted self-signed certificate must fail with validation enabled.
 if moon run --release --target native src/cmd/setup_probe -- \
   127.0.0.1 "$port" /interop >"$task_tmp/verify.log" 2>&1; then
   echo "the relay unexpectedly trusted the self-signed certificate" >&2
   exit 1
 fi
 
-# Disable validation only for this temporary test relay; its probe connects over
-# loopback.
 if ! moon run --release --target native src/cmd/setup_probe -- \
   127.0.0.1 "$port" /interop --insecure >"$task_tmp/probe.log" 2>&1; then
   cat "$task_tmp/probe.log" >&2
@@ -223,13 +220,10 @@ run_publish_fanout() {
   done
 }
 
-# Scale and fan-out scenarios share the relay but use distinct track names.
 run_scaled_publish_subscribe large-object 1 1 --object-bytes=2097152 --insecure
 run_publish_fanout fanout 3 2 3
 run_scaled_publish_subscribe bulk-objects 32 8 --insecure
 
-# Run every moq-interop-runner client scenario. The relay pin is chosen so
-# namespace retention and RENDEZVOUS_TIMEOUT are exercised, not skipped.
 runner_tests=(
   setup-only
   announce-only

@@ -137,7 +137,6 @@ test "accept_namespace_subscription_update rolls back on max_active_namespaces o
   assert_eq(inbound.pending_updates[0].request_id, RequestId(4UL))
   assert_true(inbound.active_namespaces.is_empty())
   assert_eq(server.take_notices(), [])
-  // The pending update and its ID are still intact, so rejecting it succeeds.
   let error = @protocol.RequestErrorMessage::{
     code: 1UL,
     retry_interval: 0UL,
@@ -170,8 +169,6 @@ test "publish_application_namespace is atomic across subscriptions" {
   assert_eq(server.namespaces.application_namespaces, [ns1])
   assert_eq(server.take_notices(), [])
 
-  // The rejected namespace was not added, so it can be published once the
-  // active slot is released.
   ignore(server.withdraw_application_namespace(ns1).unwrap())
   ignore(server.take_notices())
   let actions = server.publish_application_namespace(ns2).unwrap()

@@ -216,8 +216,6 @@ fn RelayCore::accept_subscription_for(
   hub.links.push(link)
   conn.links_by_stream[link.subscription_stream] = link
   conn.links_by_id[link.id] = link
-  // A direct subscription supersedes an active SUBSCRIBE_TRACKS-driven
-  // PUBLISH for the same connection and track.
   let outgoing_request_ids : Array[@session.RequestId] = []
   for request_id in sorted_request_id_keys(conn.outgoing_publishes) {
     guard conn.outgoing_publishes.get(request_id) is Some(state) else {
@@ -339,7 +337,6 @@ fn RelayCore::handle_subscription_update(
 }
 
 ///|
-/// Remove a pending rendezvous subscription by request ID for a connection.
 fn RelayCore::remove_pending_subscription_by_request(
   self : RelayCore,
   connection_id : Int64,
@@ -383,10 +380,6 @@ fn RelayCore::remove_pending_subscription(
 }
 
 ///|
-/// Re-evaluate a SUBSCRIBE_TRACKS registration after a stopping outgoing
-/// PUBLISH link is removed. Only registrations that still exist are considered;
-/// `push_track_to_subscribe_tracks_registration` checks the current prefix,
-/// publishers, and direct-subscription deduplication.
 fn RelayCore::restart_stopped_outgoing_publish(
   self : RelayCore,
   conn : RelayConnection,
@@ -617,10 +610,6 @@ fn RelayCore::try_release_registrations(self : RelayCore) -> Unit {
 }
 
 ///|
-/// Schedule the next PUBLISH_DONE retry for one link. The delay starts at
-/// `publish_done_retry_ms` and doubles up to `publish_done_retry_max_ms`. The
-/// retry map holds only links with pending retries, so retrying does not scan
-/// every track and link.
 fn RelayCore::schedule_publish_done_retry(
   self : RelayCore,
   connection_id : Int64,
@@ -663,8 +652,6 @@ fn RelayCore::schedule_publish_done_retry(
 }
 
 ///|
-/// Forget a link's pending PUBLISH_DONE retry and recompute the earliest retry
-/// deadline.
 fn RelayCore::clear_publish_done_retry(
   self : RelayCore,
   link : SubscriberLink,
@@ -677,8 +664,6 @@ fn RelayCore::clear_publish_done_retry(
 }
 
 ///|
-/// Recompute the earliest retry deadline from the links that still have a
-/// pending retry, dropping entries whose link no longer exists.
 fn RelayCore::recompute_retry_deadline(self : RelayCore) -> Unit {
   let mut earliest : UInt64? = None
   let stale : Array[Int64] = []
@@ -705,8 +690,6 @@ fn RelayCore::recompute_retry_deadline(self : RelayCore) -> Unit {
 }
 
 ///|
-/// Retry only the links whose PUBLISH_DONE retry is due. `retry_deadline_ms`
-/// always equals the earliest due time of the links in `retry_links`.
 fn RelayCore::retry_pending_done(self : RelayCore) -> Unit {
   if self.retry_links.is_empty() {
     self.retry_deadline_ms = None
@@ -733,9 +716,6 @@ fn RelayCore::retry_pending_done(self : RelayCore) -> Unit {
       Some(link) =>
         if link.active && !link.done_sent && link.pending_done is Some(_) {
           self.try_complete_link(link)
-          // A link that is still waiting for its targets or fill work keeps
-          // its retry pending; schedule the next backoff step when the due
-          // time has passed without a completion attempt.
           if link.active &&
             !link.done_sent &&
             link.pending_done is Some(_) &&

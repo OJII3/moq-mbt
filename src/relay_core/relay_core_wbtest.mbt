@@ -9,8 +9,6 @@ priv struct RelayHarness {
 }
 
 ///|
-/// Test wrapper that records `set_time` and `close` callbacks while delegating
-/// the rest of the relay driver surface to a `SessionDriver`.
 priv struct RelayHarnessDriver {
   driver : @driver.SessionDriver[@test_support.ScriptedTransport]
   set_times : Ref[Array[UInt64]]
@@ -772,8 +770,6 @@ test "retry deadline saturates instead of wrapping near max time" {
   harness.core.cycle(0UL)
   let link = harness.core.tracks[track_key(track)].links[0]
   link.pending_done = Some({ code: 2UL, reason: b"", })
-  // Keep the link from completing so the retry timer stays pending without
-  // closing the connection (closing now wakes `next_deadline_ms` immediately).
   link.active_targets[999L] = true
   let now = 0xfffffffffffffff6UL
   assert_eq(harness.core.advance_time(now), now)
@@ -1039,7 +1035,6 @@ test "retry deadline is not pushed forward by unrelated cycles" {
   assert_eq(harness.core.retry_deadline_ms, Some(10UL))
   harness.core.cycle(5UL)
   assert_eq(harness.core.retry_deadline_ms, Some(10UL))
-  // The first retry doubles the delay from 10 ms to 20 ms.
   harness.core.cycle(10UL)
   assert_eq(harness.core.retry_deadline_ms, Some(30UL))
 }
@@ -1067,8 +1062,6 @@ test "retry timer is scheduled when publish done becomes retryable outside retry
   )
   harness.core.cycle(0UL)
   let link = harness.core.tracks[track_key(track)].links[0]
-  // The session still holds an open object stream, but hide it from the
-  // link's active target set so `try_complete_link` reaches `publish_done`.
   link.active_targets.clear()
   link.pending_done = Some({ code: 2UL, reason: b"", })
   ignore(harness.core.advance_time(500UL))

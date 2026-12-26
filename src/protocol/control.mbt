@@ -52,8 +52,8 @@ pub(all) struct FetchLocation {
 }
 
 ///|
-/// A FETCH request for Objects in a track. Draft 22 carries the range in a
-/// LOCATION_FILTER parameter rather than in dedicated fields.
+/// Draft 22 carries the range in a LOCATION_FILTER parameter rather than in
+/// dedicated fields.
 #derive(Debug, Eq)
 pub(all) struct FetchMessage {
   request_id : UInt64
@@ -103,14 +103,12 @@ pub(all) enum ControlStreamContext {
   AnyStream
   ControlStream
   RequestStream
-  /// A response on a request stream; identifies the request type.
   RequestStreamFor(RequestOkContext)
   /// A FETCH request stream, whose REQUEST_UPDATE uses the FETCH scope.
   FetchRequestStream
 }
 
 ///|
-/// The parameter set permitted in a message.
 priv enum ParameterScope {
   Subscribe
   TrackStatus
@@ -147,7 +145,7 @@ pub(all) struct PublishDoneMessage {
 }
 
 ///|
-/// A PUBLISH_NAMESPACE or SUBSCRIBE_NAMESPACE request.
+/// A PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, or SUBSCRIBE_TRACKS request.
 #derive(Debug, Eq)
 pub(all) struct NamespaceRequestMessage {
   request_id : UInt64

@@ -10,14 +10,12 @@ fn read_i32_le(bytes : Bytes, offset : Int32) -> Int32 {
 }
 
 ///|
-/// Whether a stream was opened locally or by the peer.
 priv enum StreamOrigin {
   Local
   Peer
 }
 
 ///|
-/// How a decoded stream lifecycle event updates the local stream table.
 priv enum StreamEventAction {
   Closed(StreamOrigin?)
   Started(StreamDirection)
@@ -25,9 +23,6 @@ priv enum StreamEventAction {
 }
 
 ///|
-/// Decision for one `poll_close` step. The pure helper keeps the
-/// force-shutdown and abandon deadlines testable without a live MsQuic
-/// connection.
 priv enum CloseDecision {
   Wait
   RequestForceShutdown
@@ -59,9 +54,6 @@ fn decide_close_step(
 }
 
 ///|
-/// Whether `poll_close` may drain queued native events. A completed shutdown
-/// has no more events to apply, and a failed native event queue returns the
-/// permanent failure status on every pop, so polling it again would spin.
 fn should_drain_close_events(
   shutdown_complete : Bool,
   event_queue_failed : Bool,
@@ -76,12 +68,7 @@ fn is_failed_event(code : Int32) -> Bool {
 }
 
 ///|
-/// Pure stream-table decision shared by `next_event` and `close`.
-///
 /// Event code 10 is `SHUTDOWN_COMPLETE`; event code 11 is a peer-opened stream.
-/// The local stream table, the incoming active-stream limit, and the peer QUIC
-/// limits are distinct: this function only enforces the local table and the
-/// adapter's active incoming limit.
 fn decide_stream_event(
   event_type : Int32,
   id : Int64,
@@ -171,7 +158,6 @@ struct Connection {
   mut force_shutdown_requested : Bool
   mut force_shutdown_ms : UInt64?
   mut event_queue_failed : Bool
-  /// An event popped by `peek_event` that `next_event` will return first.
   mut pending_event : Event?
   streams : Map[Int64, RawStream]
   stream_origins : Map[Int64, StreamOrigin]
@@ -191,7 +177,6 @@ struct Connection {
 /// `Connected` before sending; the negotiated ALPN is available afterwards
 /// through `negotiated_alpn` / `negotiated_version`.
 /// Certificate validation is enabled unless `insecure=true` is explicitly supplied.
-/// `config` supplies all operational limits and FFI policy; see `TransportConfig`.
 pub fn Connection::connect(
   host : String,
   port : Int32,
@@ -299,7 +284,8 @@ pub fn Connection::has_stream_capacity(
 }
 
 ///|
-/// Current peer datagram-send capability and the maximum size of one datagram.
+/// Current peer datagram-send capability and the maximum size of one datagram
+/// in bytes.
 pub fn Connection::datagram_send_capability(
   self : Connection,
 ) -> DatagramSendCapability raise TransportError {
@@ -364,7 +350,7 @@ pub fn Connection::negotiated_alpn(
 }
 
 ///|
-/// Open a unidirectional stream. The returned value is the QUIC stream ID.
+/// The returned value is the QUIC stream ID.
 pub fn Connection::open_uni(self : Connection) -> Int64 raise TransportError {
   let raw = self.handle()
   if self.streams.length() >= self.config.max_local_streams ||
@@ -384,7 +370,7 @@ pub fn Connection::open_uni(self : Connection) -> Int64 raise TransportError {
 }
 
 ///|
-/// Open a bidirectional request stream. The returned value is the QUIC stream ID.
+/// The returned value is the QUIC stream ID.
 pub fn Connection::open_bidi(self : Connection) -> Int64 raise TransportError {
   let raw = self.handle()
   if self.streams.length() >= self.config.max_local_streams ||
@@ -513,9 +499,6 @@ pub fn Connection::stop_receiving(
 }
 
 ///|
-/// Apply stream-table bookkeeping for one raw event. Returns the decoded event
-/// for stream lifecycle event codes and `None` for other codes. `next_event`
-/// and `close` both use this so their stream tracking cannot drift.
 fn Connection::apply_stream_event(
   self : Connection,
   raw : RawConnection,
@@ -560,8 +543,6 @@ fn Connection::apply_stream_event(
     }
     Some(Dropped) => {
       let handle = native_event_stream(raw)
-      // Drop only this peer stream. Closing it also purges queued events for
-      // the same stream so late data cannot reach the session after the drop.
       native_stream_close(raw, handle, stream_event_purge_mask())
       Some(StreamDropped(StreamId(id), ActiveStreamLimit))
     }
@@ -604,8 +585,6 @@ pub fn Connection::next_event(
     4 => Closed(native_event_code(raw))
     5 => TransportClosed(native_event_code(raw).to_int())
     6 => {
-      // MoonBit owns the decision and the application error code; the stub
-      // only reports that its internal queue could not allocate memory.
       self.event_queue_failed = true
       native_shutdown(raw, self.config.internal_shutdown_code)
       AllocationFailed
@@ -671,8 +650,7 @@ pub fn Connection::peek_event(
 ///|
 /// Start closing the connection without waiting for shutdown to complete.
 /// Calling this method more than once is harmless. Adapters that must not
-/// block their event loop call this and then poll `poll_close` from the loop;
-/// `close_connection` on `ConnectionOps` uses this entry point.
+/// block their event loop call this and then poll `poll_close` from the loop.
 pub fn Connection::begin_close(
   self : Connection,
   error_code~ : Int64 = 0,
@@ -728,9 +706,6 @@ pub fn Connection::poll_close(
         break
       }
       if is_failed_event(event) {
-        // The native event queue failed permanently and will report the same
-        // status on every pop; stop draining and let the shutdown deadline
-        // force the connection closed instead of spinning.
         self.event_queue_failed = true
         native_shutdown(raw, self.config.internal_shutdown_code)
         break
@@ -759,9 +734,6 @@ pub fn Connection::poll_close(
     ) {
     Wait => false
     RequestForceShutdown => {
-      // Ask MsQuic to complete shutdown immediately, but keep the context and
-      // handle alive until its SHUTDOWN_COMPLETE callback. Release is decided
-      // on a later poll once that callback (or the abandon deadline) arrives.
       native_force_close(raw)
       self.force_shutdown_requested = true
       self.force_shutdown_ms = Some(now_ms)
@@ -788,10 +760,6 @@ pub fn Connection::poll_close(
       true
     }
     Abandon => {
-      // SHUTDOWN_COMPLETE never arrived within the grace period. Close the
-      // MsQuic handle but deliberately leak the context instead of freeing
-      // memory callbacks may still reference, and never touch the stream
-      // handles after the forced handle close.
       native_abandon(raw)
       self.streams.clear()
       self.stream_origins.clear()

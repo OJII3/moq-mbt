@@ -793,9 +793,8 @@ fn Session::take_ready_publish_done(
 }
 
 ///|
-/// Allocate the next unused Track Alias for a future local PUBLISH without
-/// creating a request record. The returned alias can be passed to
-/// `publish_track` later.
+/// Allocates the next unused Track Alias for a future local PUBLISH without
+/// creating a request record. Pass the alias to `publish_track` later.
 pub fn Session::allocate_track_alias(
   self : Session,
 ) -> Result[TrackAlias, SessionError] {
@@ -986,7 +985,7 @@ pub fn Session::finish_subscription_updates(
 }
 
 ///|
-/// Cancel a local PUBLISH/SUBSCRIBE, namespace subscription, or peer SUBSCRIBE
+/// Cancels a local PUBLISH/SUBSCRIBE, namespace subscription, or peer SUBSCRIBE
 /// by Request ID. Namespace subscriptions use request-side FIN as cancellation;
 /// track subscriptions may use FIN only to finish their update direction.
 /// Repeating cancellation after termination is a no-op.
@@ -1158,28 +1157,16 @@ fn Session::end_request_stream(
       self.end_inbound_subscription(stream, event)
     }
     Some(InboundNamespaceSubscription(_)) => {
-      // A peer reset leaves namespace GOAWAY deadlines to their timeout.
-      match event {
-        PeerReset(_) => ()
-        _ => self.request_routing.request_goaway_deadlines.remove(stream)
-      }
+      self.clear_namespace_goaway_deadline_unless_peer_reset(stream, event)
       self.end_inbound_namespace_subscription(stream, event)
     }
     Some(NamespaceSubscriptionResponse(request_id)) => {
-      // A peer reset leaves namespace GOAWAY deadlines to their timeout.
-      match event {
-        PeerReset(_) => ()
-        _ => self.request_routing.request_goaway_deadlines.remove(stream)
-      }
+      self.clear_namespace_goaway_deadline_unless_peer_reset(stream, event)
       self.end_namespace_subscription(stream, request_id, event)
     }
     Some(NamespacePublicationResponse(request_id))
     | Some(PeerNamespacePublication(request_id)) => {
-      // A peer reset leaves namespace GOAWAY deadlines to their timeout.
-      match event {
-        PeerReset(_) => ()
-        _ => self.request_routing.request_goaway_deadlines.remove(stream)
-      }
+      self.clear_namespace_goaway_deadline_unless_peer_reset(stream, event)
       self.end_namespace_request(stream, request_id, event)
     }
     Some(TrackResponse(request_id)) => {
@@ -1197,6 +1184,18 @@ fn Session::end_request_stream(
   }
   self.refresh_request_stream_route(stream)
   actions
+}
+
+///|
+fn Session::clear_namespace_goaway_deadline_unless_peer_reset(
+  self : Session,
+  stream : StreamId,
+  event : @lifecycle.RequestLifetimeEvent,
+) -> Unit {
+  match event {
+    PeerReset(_) => ()
+    _ => self.request_routing.request_goaway_deadlines.remove(stream)
+  }
 }
 
 ///|

@@ -131,8 +131,6 @@ test "resolved peer update IDs are released and history eviction forgets old IDs
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  // The history window holds only ID 5, so reusing the evicted ID 3 is
-  // accepted again.
   assert_eq(
     publisher.receive(
       StreamData(StreamId(40), request_update_bytes(3, forward_on)),
@@ -140,7 +138,6 @@ test "resolved peer update IDs are released and history eviction forgets old IDs
     Ok([]),
   )
   ignore(publisher.take_notices())
-  // ID 5 is still inside the window and is rejected as a duplicate.
   assert_eq(
     publisher.receive(
       StreamData(StreamId(40), request_update_bytes(5, forward_on)),

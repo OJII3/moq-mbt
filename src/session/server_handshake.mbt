@@ -1,4 +1,7 @@
 ///|
+/// Server-side Draft 22 SETUP handshake state. Validates local SETUP at
+/// construction and the peer SETUP while feeding ordered control-stream bytes
+/// until `Ready`.
 struct ServerHandshake {
   state : SetupHandshakeState
 }

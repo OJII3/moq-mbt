@@ -2,8 +2,7 @@
 /// Declared and written payload byte counts for one Object.
 ///
 /// The fields stay immutable so each accepted write returns a new accounting
-/// state. A rejected write leaves the caller's state usable for a later, smaller
-/// chunk.
+/// state.
 pub struct ObjectWriteState {
   declared : UInt64
   written : UInt64
@@ -17,11 +16,6 @@ pub(all) enum ObjectWriteError {
 }
 
 ///|
-/// Accounting result for one payload chunk.
-///
-/// `write` returns a `Result`, but the proof logic cannot inspect `Result`
-/// values. This private carrier keeps the accepted flag and the next state in a
-/// struct that the contracts can describe.
 priv struct ObjectWriteAttempt {
   accepted : Bool
   state : ObjectWriteState
@@ -96,11 +90,8 @@ fn ObjectWriteState::attempt(
 ///|
 /// Account one payload chunk.
 ///
-/// A chunk larger than the remaining payload is rejected with
-/// PayloadLengthMismatch, and `self` stays usable for a later, smaller chunk.
-/// The accounting step is verified on `attempt`; this wrapper only maps the
-/// accepted flag to `Ok` or `Err` because the proof logic cannot inspect
-/// `Result` values.
+/// Returns `PayloadLengthMismatch` when `chunk_length` exceeds `remaining()`,
+/// and `self` stays usable for a later, smaller chunk.
 pub fn ObjectWriteState::write(
   self : ObjectWriteState,
   chunk_length : UInt64,

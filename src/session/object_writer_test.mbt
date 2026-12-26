@@ -237,7 +237,6 @@ test "incremental Object encodes the full UInt64 payload length with Draft22 vi6
     )
     ignore(publisher.take_notices())
     let (object, actions) = group.begin_object(length).unwrap()
-    // The first Object ID is zero; the declared length occupies nine bytes.
     assert_eq(actions, [SendChunk(StreamId(50L), b"\x00" + encoded_length)])
     assert_eq(object.write(b"a"), Ok([SendChunk(StreamId(50L), b"a")]))
     assert_eq(object.finish(), Err(ObjectPayloadLengthMismatch))

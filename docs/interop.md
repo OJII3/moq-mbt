@@ -23,11 +23,9 @@ CI の実 relay checks は Native QUIC の複数 Group/Object publish/subscribe�
 
 対応する scenario は 37 個で、control-plane 14 個と data-plane 23 個（`data-subgroup-basic`、`fetch`、`fetch-descending`、`fetch-error-recovery`、`join` の 5 個と、16 field の MoQT Test tuple を使う 18 個の `moq-test-*` vector）からなる。identifier の正本は `moon run src/cmd/track_probe -- --list` で確認する。
 
-シナリオの詳細、37 個の identifier 一覧、runner interface と CLI/TAP の詳細、手動確認手順、probe の動作は [interop-local.md](interop-local.md) を参照する。
+runner interface と CLI/TAP の詳細、手動確認手順は [interop-local.md](interop-local.md) を参照する。
 
 ## moq-interop-runner クライアント
-
-`track_probe` の test client interface、TAP diagnostics、CLI と環境変数の仕様は [interop-local.md](interop-local.md) を参照する。
 
 `scripts/check-interop.sh` は固定 relay に対して、この 37 個をすべて実行し、各 log の TAP header、test point、metadata、revisioned test の `test_spec_revision` を確認する。
 
@@ -63,8 +61,6 @@ nix develop -c bash scripts/check-browser-leaks.sh
 
 interop script は Docker daemon と `docker` CLI を必要とする。relay image は初回に pull する。`MOQ_INTEROP_PORT` で host の UDP port を変更でき、`MOQ_INTEROP_RELAY_IMAGE` で image を差し替えられる。実行中の relay がある場合は終了してから実行する。Native QUIC の証明書検証失敗を確認したあと、自己署名証明書の検証を loopback probe に限って無効にする。
 
-手動での relay / publish / subscribe の例、`track_probe` の全コマンドと引数、fetch / late-join の詳細、リーク検査、ブラウザ WebTransport の手動検証と証明書 pin、probe の payload / ACK / PUBLISH_DONE の動作は [interop-local.md](interop-local.md) を参照する。
-
 ## 接続先と参照実装
 
 ~~~sh
@@ -73,13 +69,3 @@ nix develop -c moon run --release --target native src/cmd/setup_probe -- \
 ~~~
 
 引数はホスト、ポート、MoQ URI の path と query。クライアントは `protocol.alpn_for(Draft22)` が返す ALPN `moqt-22` だけを提示し、QUIC DATAGRAM の交渉を確認してから SETUP を送る。Native QUIC 用の PATH、AUTHORITY、MOQT_IMPLEMENTATION を含める。MOQT_IMPLEMENTATION は `protocol.implementation_name_bytes` が `moon.mod` の version と同期した `protocol.implementation_version` から組み立てる。接続から相手の SETUP 受信までの期限は 10 秒。相手の SETUP 受信と自分の SETUP の ACK を待ってから接続を終了する。証明書検証は既定で有効。
-
-## API とリソースの範囲
-
-`ClientHandshake` / `ServerHandshake` は I/O、時計、スレッドを持たない。バージョンは生成時に明示し、`new` は SETUP のエンコード失敗や検証失敗を `HandshakeError` として返す。受信 SETUP の保持は既定 1 MiB（`SessionConfig::control_stream_buffer_limit` と同じ上限で、`buffer_limit` 引数で変更可能）に制限し、完了時に保持領域を解放する。SETUP の受信検証は `session/setup_handshake.mbt` に共通化する。エラー後は呼び出し元が `HandshakeError::close_code()` の close code で接続を終了し、ハンドシェイクを破棄する。`SessionError::protocol_close_code()` はピアのプロトコル違反由来のエラーだけに close code を返し、ローカル API の誤用・encoding 失敗・stream 単位の失敗は `None` を返す。
-
-MsQuic の callback は C のメモリだけを操作し、受信データをキューにコピーする。MoonBit の割り当ては呼び出し元がイベントを取り出す際に行う。stream 送信 buffer は `SEND_COMPLETE` まで保持し、そのイベントは QUIC ACK / cancel を示す。Datagram buffer は最終送信状態まで保持し、`DatagramSendStateChanged` は送信、喪失、ack、cancel を区別する。acknowledged は QUIC 層の確認であり、アプリケーションの配送確認ではない。
-
-受信イベント・ローカル送信・Datagram 送信の上限、ストリーム上限、タイムアウトは `TransportConfig` で設定する（既定は受信 1 MiB / 256 件、再開しきい値 512 KiB / 128 件、ローカル stream 表 64、active incoming / outgoing 64、peer bidi / unidi 64、handshake 10 s、idle 30 s、datagram send 64、`close_timeout_ms = 1000`）。受信イベントが上限に達すると adapter は該当 stream の受信 callback を停止し、アプリケーションが event を取り出して `resume_queued_events` / `resume_queued_bytes` 以下になった時点で再開する。接続全体は停止しない。単一の receive callback が上限を超える分は、その callback の範囲で一時的に保持する。ストリーム上限や active stream 上限に達した peer stream は `Event::StreamDropped` でその stream だけを閉じ、上限超過を暗黙のデータ破棄として扱わない。上限値の根拠は `TransportConfig` のフィールドコメントを参照する。
-
-track_probe は一度に一つの track を publish または subscribe し、各 Group に一つの Subgroup stream を開く。session API は複数の track request と複数の Object stream を管理する。`transport.Connection` の操作は単一の呼び出し元から直列に行い、終了時には `close()` を呼ぶ（同期待ちは通常 shutdown と強制 shutdown を各 `TransportConfig::close_timeout_ms` で上限づけ、最大 2×）。イベントループでは `begin_close()` / `poll_close()` を使う。自動 finalizer はない。Native executable は -lmsquic -lpthread を link する。

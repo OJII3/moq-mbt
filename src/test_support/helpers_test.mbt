@@ -30,8 +30,6 @@ test "README sample compiles and runs against the current API" {
   let setup_writes = transport.take_calls()
   assert_true(setup_writes.length() > 0)
   assert_true(transport.complete_send(StreamId(10L), Written))
-  // Send completion emits a StreamSendFinished notice; drain it before
-  // asserting the terminal notice.
   ignore(driver.take_notices())
   assert_eq(driver.receive(PeerClosed(0UL)), Closed)
   assert_eq(driver.take_notices(), [Lifecycle(SessionEndedNotice(Peer(0UL)))])

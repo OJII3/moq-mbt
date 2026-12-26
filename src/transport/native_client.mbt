@@ -10,7 +10,8 @@ pub(open) trait NativeConnectionOps: ConnectionOps {
   fn offered_version(Self) -> @protocol.Version
   /// The ALPN selected by TLS, or `None` before the handshake completes.
   fn negotiated_alpn(Self) -> Bytes? raise TransportError
-  /// Current datagram-send capability.
+  /// Current peer datagram-send capability and the maximum size of one datagram
+  /// in bytes.
   fn datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
   /// Close the connection, waiting at most two transport close timeouts
   /// (normal shutdown, then forced shutdown).
@@ -113,8 +114,7 @@ struct NativeClient[C] {
 ///|
 /// Connect to a native MoQ endpoint, negotiate the version from the ALPN, and
 /// wait until the peer's SETUP has been received. `setup` is the local client
-/// SETUP; `transport_config`, `session_config`, and `driver_config` configure
-/// the connection, session, and driver limits.
+/// SETUP.
 pub fn NativeClient::open(
   host : String,
   port : Int32,
@@ -158,8 +158,6 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[C], NativeClientError] {
   let deadline = clock() + handshake_timeout_ms
-  // Wait for Connected so the TLS handshake has selected an ALPN. The session
-  // cannot be created before its version is known.
   let mut connected = false
   while !connected {
     if clock() >= deadline {
@@ -254,8 +252,6 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
     close_code: None,
   }
   client.drain_driver()
-  // Wait for the peer SETUP. Notices that arrived before it are preserved in
-  // order for the caller.
   let early : Array[@session.SessionNotice] = []
   let mut handshake_complete = false
   while !handshake_complete {
@@ -519,12 +515,6 @@ fn[C : ConnectionOps] NativeClient::drain_driver(
 }
 
 ///|
-/// Read and deliver one transport event. Returns `Ok(false)` only on
-/// `Timeout`, or while the driver needs notices drained and no further output
-/// is available. While input backpressured this function drains notices and
-/// opened streams and pumps, but does not read another transport event; once
-/// the drain clears input backpressure it continues reading events in the
-/// same call. Output-side backpressure alone does not block event reading.
 fn[C : NativeConnectionOps] NativeClient::pump_once(
   self : NativeClient[C],
   timeout_ms : Int32,

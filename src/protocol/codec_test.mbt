@@ -20,7 +20,6 @@ test "vi64 specification examples" {
 }
 
 ///|
-/// Each width transition has a pinned minimal representation.
 test "vi64 width boundaries and full UInt64 range" {
   let encodings : Array[(UInt64, Bytes)] = [
     (0UL, b"\x00"),

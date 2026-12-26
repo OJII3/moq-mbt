@@ -356,7 +356,6 @@ test "rejected SUBSCRIBE with FILL_PARAMETERS releases fill fetch and allows dra
     Subscribe(LocalSubscribeRejectedNotice(subscription_id, error)),
   ])
 
-  // A late fill data stream for the terminated subscription is discarded.
   assert_eq(
     client.receive(InboundStreamStarted(StreamId(30), Unidirectional)),
     Ok([]),
@@ -905,8 +904,6 @@ test "local SUBSCRIBE with RelativeStart(0) fill range at UInt64 maximum accepts
     Subscribe(LocalSubscribeEstablishedNotice(subscription_id, 1UL)),
   ])
 
-  // RelativeStart(0) clamps Largest.Object.Group + 1 to the UInt64 maximum,
-  // so the fill stream for the max group is valid and must be accepted.
   let fill_object = fill_relative_object(0xffffffffffffffffUL, 0UL)
   let wire = @protocol.encode_fetch_header({
       request_id: subscription_id.to_uint64(),
@@ -1616,9 +1613,6 @@ test "PUBLISH_DONE rejects a late fill FetchHeader beyond the announced stream c
   )
   assert_eq(subscriber.take_notices(), [])
 
-  // A fill FetchHeader beyond stream_count must not be counted as an observed
-  // stream; reject it like an unexpected subgroup stream without closing the
-  // session.
   assert_eq(
     subscriber.receive(InboundStreamStarted(StreamId(32), Unidirectional)),
     Ok([]),

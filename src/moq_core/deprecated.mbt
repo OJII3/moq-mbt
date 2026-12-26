@@ -1,8 +1,4 @@
 ///|
-/// Deprecated compatibility wrappers for the Range Filter and fetch-range
-/// predicates that became package-private. They will be removed in the minor
-/// release after the one that announces their deprecation; inside `moq_core`
-/// call the private `_impl` helpers instead.
 #deprecated("Internal validation helper; use range_filters_invalid_spec, value_in_filter_spans, fetch_location_in_range, or fetch_location_not_after.")
 pub fn filter_property_type_even(value : UInt64) -> Bool {
   filter_property_type_even_impl(value)

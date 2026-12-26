@@ -25,7 +25,6 @@ pub(all) struct WebTransportStreamOverflow {
 }
 
 ///|
-/// Current stream counts and overflow counters for one WebTransport connection.
 /// `active_incoming` counts peer-opened streams and `active_outgoing` counts
 /// locally opened streams, including bidirectional streams.
 #derive(Debug, Eq)
@@ -100,8 +99,6 @@ let max_stream_event_bytes : Int32 = 1024 * 1024
 let max_pending_stream_opens : Int32 = 64
 
 ///|
-/// Outgoing and incoming streams have independent limits so local subscriptions
-/// and Object streams cannot consume the capacity reserved for peer publishers.
 let max_active_incoming_streams : Int32 = 64
 
 ///|
@@ -138,8 +135,6 @@ fn release_writer_lock(writer : @streams.WritableStreamDefaultWriter) -> Unit {
 }
 
 ///|
-/// Pause every stream reader and incoming-stream accept loop. Events already
-/// queued in this manager remain bounded and are not discarded.
 fn WebTransportStreamManager::pause_reading(
   self : WebTransportStreamManager,
 ) -> Unit {
@@ -147,7 +142,6 @@ fn WebTransportStreamManager::pause_reading(
 }
 
 ///|
-/// Resume paused stream readers and accept loops.
 fn WebTransportStreamManager::resume_reading(
   self : WebTransportStreamManager,
 ) -> Unit {
@@ -161,7 +155,6 @@ fn WebTransportStreamManager::resume_reading(
 }
 
 ///|
-/// Resolve when reading is allowed to continue.
 fn WebTransportStreamManager::wait_for_read_resume(
   self : WebTransportStreamManager,
 ) -> @js.Promise[Unit] {
@@ -274,9 +267,7 @@ fn WebTransportStreamManager::record_stream_overflow(
 }
 
 ///|
-/// Stop one stream and enqueue its overflow notice even when the event queue is
-/// full. The session must learn about the drop to release that stream's state.
-fn WebTransportStreamManager::drop_stream_for_overflow(
+fn WebTransportStreamManager::drop_stream_for_overflow_bypassing_event_queue(
   self : WebTransportStreamManager,
   stream : Int64,
   reason : WebTransportStreamOverflowReason,
@@ -326,11 +317,17 @@ fn WebTransportStreamManager::enqueue_stream_event(
     StreamAcceptFailed(_) => self.events.push_back(event)
     Data(stream, bytes) if bytes.length() >
       max_stream_event_bytes - self.pending_event_bytes.val =>
-      self.drop_stream_for_overflow(stream, EventQueueBytes)
+      self.drop_stream_for_overflow_bypassing_event_queue(
+        stream,
+        EventQueueBytes,
+      )
     _ if self.events.length() >= max_stream_events - 1 => {
       let stream = stream_event_stream(event)
       if stream != 0L {
-        self.drop_stream_for_overflow(stream, EventQueueCount)
+        self.drop_stream_for_overflow_bypassing_event_queue(
+          stream,
+          EventQueueCount,
+        )
       }
     }
     Data(_, bytes) => {
@@ -381,8 +378,6 @@ fn WebTransportStreamManager::stop_stream(
 }
 
 ///|
-/// Wait for the next stream lifecycle or data event. Data chunks preserve the
-/// exact Uint8Array view range and are copied into owned MoonBit Bytes.
 fn WebTransportStreamManager::next_stream_event(
   self : WebTransportStreamManager,
 ) -> @js.Promise[WebTransportStreamEvent] {
@@ -474,7 +469,7 @@ fn WebTransportStreamManager::register_stream(
   }
   if self.active_stream_count(locally_opened) >= active_limit {
     let id = self.allocate_stream_ref()
-    self.drop_stream_for_overflow(id, ActiveStreamLimit)
+    self.drop_stream_for_overflow_bypassing_event_queue(id, ActiveStreamLimit)
     ffi_webtransport_discard_stream(
       stream,
       has_reader,
@@ -905,11 +900,7 @@ fn WebTransportStreamManager::write_stream(
   let start_write = fn() -> @js.Promise[Result[Unit, WebTransportFailure]] {
     let write_result = @js.throwable(fn() -> Result[@js.Promise[Unit], @js.Any] {
       let data = bytes_to_uint8array(bytes)
-      // Call the browser's write directly instead of the async wrapper, which
-      // awaits the write promise and serializes stream writes.
-      let write : @js.Promise[Unit] = @js.any(writer)
-        ._call("write", [data.as_any()])
-        .cast()
+      let write = write_chunk_without_awaiting(writer, data)
       Ok(write)
     }) catch {
       ThrowError(error) => Err(error)
@@ -950,10 +941,8 @@ fn WebTransportStreamManager::write_stream(
     }
   }
   @js.throwable(fn() -> @js.Promise[Result[Unit, WebTransportFailure]] {
-    // `writer.ready` is only needed when the stream has no capacity. Waiting
-    // for it unconditionally costs a promise round trip per write.
-    let desired_size : Int32 = writer.desiredSize().cast()
-    if desired_size > 0 {
+    let writable_room : Int32 = writer.desiredSize().cast()
+    if writable_room > 0 {
       start_write()
     } else {
       writer

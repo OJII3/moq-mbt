@@ -328,7 +328,6 @@ fn delivery_properties_publisher(
 
 ///|
 test "publisher Track Properties are sent and cap subscriber delivery timeouts" {
-  // Property keys are delta encoded: OBJECT=2, SUBGROUP=2+4.
   let publisher = delivery_properties_publisher(b"\x02\x05\x04\x07", 10UL, 20UL)
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50L))).unwrap())
@@ -465,7 +464,6 @@ test "finishing open group rejects timeout enabled after stream creation" {
   )
   ignore(publisher.take_notices())
   assert_eq(group.finish(), Err(DeliveryTimeoutUnsupported))
-  // Failure must not mark the writer finished or emit FIN.
   ignore(
     publisher
     .receive(

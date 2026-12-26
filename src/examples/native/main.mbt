@@ -1,18 +1,4 @@
 ///|
-/// Minimal native Draft 22 publish / subscribe client built on the
-/// `NativeClient` facade.
-///
-/// Usage:
-///   moon run --target native src/examples/native -- \
-///     subscribe HOST PORT PATH NAMESPACE TRACK [--insecure]
-///   moon run --target native src/examples/native -- \
-///     publish HOST PORT PATH NAMESPACE TRACK [--insecure]
-///
-/// Requires a Draft 22 relay such as `src/cmd/moq_relay`. The facade selects
-/// the session version from the ALPN negotiated by QUIC, completes SETUP, and
-/// pumps transport events, backpressure, notices, and opened streams behind
-/// `next_notice` / `next_opened_stream`; this example only consumes the
-/// application-facing output.
 fn usage() -> String {
   "usage: moq_native_example publish|subscribe HOST PORT PATH NAMESPACE TRACK [--insecure]"
 }
