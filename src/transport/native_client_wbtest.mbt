@@ -1,0 +1,305 @@
+///|
+impl NativeConnectionOps for FakeConnection with fn next_event(
+  self,
+  _timeout_ms,
+) {
+  if self.events.is_empty() {
+    Timeout
+  } else {
+    self.events.remove(0)
+  }
+}
+
+///|
+impl NativeConnectionOps for FakeConnection with fn offered_version(self) {
+  self.offered_version
+}
+
+///|
+impl NativeConnectionOps for FakeConnection with fn negotiated_alpn(self) {
+  self.negotiated_alpn
+}
+
+///|
+impl NativeConnectionOps for FakeConnection with fn datagram_send_capability(
+  self,
+) {
+  self.datagram_capability
+}
+
+///|
+impl NativeConnectionOps for FakeConnection with fn close_connection_now(
+  self,
+  code,
+) {
+  self.closed_code = Some(code)
+}
+
+///|
+fn native_test_setup() -> @protocol.Setup {
+  { options: [], }
+}
+
+///|
+fn native_peer_setup_events(connection : FakeConnection) -> Unit {
+  connection.events.push(Connected)
+  connection.events.push(StreamStarted(StreamId(11), Unidirectional))
+  connection.events.push(
+    Data(StreamId(11), @protocol.encode_setup({ options: [], }).unwrap()),
+  )
+}
+
+///|
+test "native client selects the version from the negotiated ALPN and completes SETUP" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  assert_eq(client.version(), Draft22)
+  assert_true(!client.is_closed())
+  // The facade started the session and sent the client SETUP on a control
+  // stream without the caller writing a transport-event loop.
+  assert_true(connection.sends.length() > 0)
+  let no_notice = match client.next_notice(timeout_ms=0) {
+    Ok(None) => true
+    _ => false
+  }
+  assert_true(no_notice)
+  client.close()
+  assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+test "native client rejects an unsupported negotiated ALPN" {
+  let connection = FakeConnection::new()
+  connection.negotiated_alpn = Some(b"moqt-21")
+  native_peer_setup_events(connection)
+  let result = NativeClient::from_connection(
+    connection,
+    native_test_setup(),
+    handshake_timeout_ms=1000UL,
+    clock=fn() { 0UL },
+  )
+  match result {
+    Err(UnsupportedAlpn(alpn)) => assert_eq(alpn, "moqt-21")
+    Ok(_) => fail("an unsupported ALPN was accepted")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+test "native client falls back to the offered version when ALPN is unavailable" {
+  let connection = FakeConnection::new()
+  connection.negotiated_alpn = None
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  assert_eq(client.version(), Draft22)
+  client.close()
+}
+
+///|
+test "native client reports handshake timeout and closes the connection" {
+  let connection = FakeConnection::new()
+  let mut now = 0UL
+  let result = NativeClient::from_connection(
+    connection,
+    native_test_setup(),
+    handshake_timeout_ms=1000UL,
+    clock=fn() {
+      now = now + 50UL
+      now
+    },
+  )
+  match result {
+    Err(Timeout) => ()
+    Ok(_) => fail("handshake timeout was not reported")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+test "native client reports peer close before Connected and closes the connection" {
+  let connection = FakeConnection::new()
+  connection.events.push(Closed(7L))
+  let result = NativeClient::from_connection(
+    connection,
+    native_test_setup(),
+    handshake_timeout_ms=1000UL,
+    clock=fn() { 0UL },
+  )
+  match result {
+    Err(Closed(7L)) => ()
+    Ok(_) => fail("peer close was not reported")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+test "native client reports transport failure before Connected" {
+  let connection = FakeConnection::new()
+  connection.events.push(TransportClosed(42))
+  let result = NativeClient::from_connection(
+    connection,
+    native_test_setup(),
+    handshake_timeout_ms=1000UL,
+    clock=fn() { 0UL },
+  )
+  match result {
+    Err(Connection(_)) => ()
+    Ok(_) => fail("transport failure was not reported")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+test "native client keeps reading transport events while output is backpressured" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  // The local SETUP send stays retried, occupying the single pending slot.
+  connection.send_error = Some(SendQueueFull)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      driver_config={
+        ..@driver.SessionDriverConfig::default(),
+        max_pending_actions: 1,
+      },
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  ignore(client.operations().subscribe_track(track).unwrap())
+  ignore(client.take_notices())
+  ignore(client.take_opened_streams())
+  assert_true(client.backpressured())
+
+  connection.events.push(StreamStarted(StreamId(50), Unidirectional))
+  connection.events.push(Data(StreamId(50), b""))
+  match client.next_notice(timeout_ms=10) {
+    Ok(_) => ()
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  // Output-side backpressure does not stop event reading, so in-flight send
+  // completions (and other transport events) can still make progress.
+  assert_eq(connection.events.length(), 0)
+
+  // Once the transport accepts again, pumping clears output backpressure.
+  connection.send_error = None
+  client.tick()
+  assert_false(client.backpressured())
+}
+
+///|
+test "native client drains notices before resuming event reads" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      driver_config={
+        ..@driver.SessionDriverConfig::default(),
+        max_pending_notices: 1,
+      },
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  ignore(client.take_notices())
+  ignore(client.take_opened_streams())
+  // A peer GOAWAY on the control stream emits two notices, overflowing the
+  // single-notice driver queue into input backpressure.
+  let goaway = @protocol.encode_goaway({ uri: b"abc", timeout_ms: 0UL, }).unwrap()
+  assert_eq(
+    client.driver.handle_transport_event(Data(StreamId(11), goaway)),
+    Backpressure,
+  )
+  assert_true(client.input_backpressured())
+  connection.events.push(StreamStarted(StreamId(50), Unidirectional))
+  connection.events.push(Data(StreamId(50), b""))
+  // Draining the queued notice resolves input backpressure before reading more
+  // transport events; the events stay queued until the next call.
+  assert_true(client.pump_once(10) is Ok(true))
+  assert_false(client.input_backpressured())
+  assert_eq(connection.events.length(), 2)
+  assert_true(client.pump_once(10) is Ok(true))
+  assert_eq(connection.events.length(), 1)
+  client.close()
+}
+
+///|
+test "native client processes send completion while output is backpressured" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  connection.send_error = Some(SendQueueFull)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      driver_config={
+        ..@driver.SessionDriverConfig::default(),
+        max_pending_actions: 1,
+        max_in_flight_sends: 1,
+      },
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  ignore(client.operations().subscribe_track(track).unwrap())
+  let other = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"audio",
+  }
+  ignore(client.operations().subscribe_track(other).unwrap())
+  ignore(client.take_notices())
+  ignore(client.take_opened_streams())
+  connection.send_error = None
+  client.tick()
+  assert_true(client.backpressured())
+  let sent_before = connection.sends.length()
+  let in_flight_stream = connection.sends[0].0
+  connection.events.push(SendComplete(StreamId(in_flight_stream), false))
+  match client.next_notice(timeout_ms=10) {
+    Ok(_) => ()
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(connection.events.length(), 0)
+  assert_true(connection.sends.length() > sent_before)
+  client.close()
+}

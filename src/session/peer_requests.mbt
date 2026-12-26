@@ -29,16 +29,33 @@ fn Session::receive_peer_request(
     ) {
     return Err(BufferLimitExceeded)
   }
+  match self.ensure_session_buffer_budget(bytes.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   buffer.append(bytes)
+  match self.ensure_clock_for_buffered_frames(stream, buffer) {
+    Ok(_) => ()
+    Err(error) => {
+      self.request_routing.inbound_buffers[stream] = buffer
+      return Err(error)
+    }
+  }
   let actions : Array[SessionAction] = []
   while !buffer.is_empty() {
-    match decode_next_control_frame(buffer, RequestStream) {
-      Incomplete => {
+    match self.decode_next_session_frame(buffer, RequestStream) {
+      Err(error) => {
+        // Keep the unprocessed frame buffered so the caller can supply
+        // `Clock` and resume processing the same bytes.
+        self.request_routing.inbound_buffers[stream] = buffer
+        return Err(error)
+      }
+      Ok(Incomplete) => {
         self.request_routing.inbound_buffers[stream] = buffer
         return Ok(actions)
       }
-      Invalid(_) => return Err(UnexpectedMessage)
-      Complete(message, _) => {
+      Ok(Invalid(error)) => return Err(Decode(error))
+      Ok(Complete(message, _)) => {
         match
           (self.request_routing.request_stream_routes.get(stream), message) {
           (None, Fetch(request)) => {
@@ -46,7 +63,7 @@ fn Session::receive_peer_request(
               return Err(InvalidRequestId)
             }
             let request_id = RequestId(request.request_id)
-            if self.request_routing.peer_request_ids.get(request_id) is Some(_) {
+            if self.peer_request_id_seen(request_id) {
               return Err(DuplicateRequestId)
             }
             self.request_routing.peer_request_ids[request_id] = stream
@@ -161,7 +178,7 @@ fn Session::receive_peer_request(
               return Err(InvalidRequestId)
             }
             let request_id = RequestId(request.request_id)
-            if self.request_routing.peer_request_ids.get(request_id) is Some(_) {
+            if self.peer_request_id_seen(request_id) {
               return Err(DuplicateRequestId)
             }
             self.request_routing.peer_request_ids[request_id] = stream
@@ -237,7 +254,10 @@ fn Session::receive_peer_request(
               Err(error) => return Err(error)
             }
           (Some(owner), GoAway(goaway)) if owner.accepts_peer_goaway() =>
-            actions.append(self.receive_request_goaway(stream, goaway))
+            match self.receive_request_goaway(stream, goaway) {
+              Ok(values) => actions.append(values)
+              Err(error) => return Err(error)
+            }
           (Some(owner), RequestUpdate(update)) => {
             let result = match owner {
               InboundSubscription(_) =>
@@ -350,8 +370,11 @@ pub fn Session::accept_subscription(
   if !inbound.state.is_pending() {
     return Err(UnexpectedMessage)
   }
-  let publisher_request_id = match inbound.publisher_request_id {
-    Some(value) => value
+  let mut publisher_request_id = RequestId(0UL)
+  let mut create_namespace_publisher = false
+  let mut preview_alias : TrackAlias? = None
+  match inbound.publisher_request_id {
+    Some(value) => publisher_request_id = value
     None =>
       match publisher {
         Some(request_id) => {
@@ -366,53 +389,91 @@ pub fn Session::accept_subscription(
             record.is_terminal() {
             return Err(TrackNotPublished)
           }
-          inbound.publisher_request_id = Some(request_id)
-          request_id
+          publisher_request_id = request_id
         }
         None =>
           match self.find_publisher(inbound.track) {
-            Some(value) => {
-              inbound.publisher_request_id = Some(value)
-              value
-            }
+            Some(value) => publisher_request_id = value
             None =>
               match self.find_namespace_publisher(inbound.track) {
                 Some(_) => {
-                  let value = self.register_namespace_publisher_track(
-                    inbound.track,
+                  // Preview the request ID and alias that registering the
+                  // namespace publisher will allocate, so the SUBSCRIBE_OK
+                  // encoding can complete before any state changes.
+                  let preview_request_id = @lifecycle.allocate_request_id(
+                    self.next_request_id,
                   )
-                  inbound.publisher_request_id = Some(value)
-                  value
+                  let preview_track_alias = @lifecycle.allocate_track_alias(
+                    self.track_requests.next_track_alias,
+                    self.track_aliases_in_use(),
+                  )
+                  publisher_request_id = RequestId(
+                    preview_request_id.request_id,
+                  )
+                  preview_alias = Some(
+                    TrackAlias(preview_track_alias.track_alias),
+                  )
+                  create_namespace_publisher = true
                 }
                 None => return Err(TrackNotPublished)
               }
           }
       }
   }
-  let publisher_request = match
-    self.track_requests.requests.get(publisher_request_id) {
-    Some(value) => value
-    None => return Err(TrackNotPublished)
+  let encode_alias = match preview_alias {
+    Some(track_alias) => track_alias
+    None =>
+      match self.track_requests.requests.get(publisher_request_id) {
+        Some(record) =>
+          match record.track_alias {
+            Some(track_alias) => track_alias
+            None => return Err(TrackNotPublished)
+          }
+        None => return Err(TrackNotPublished)
+      }
+  }
+  let encode_largest = match preview_alias {
+    Some(_) => None
+    None =>
+      self.track_requests.largest_published_locations.get(publisher_request_id)
+  }
+  let encode_properties = match preview_alias {
+    Some(_) => b""
+    None =>
+      match self.track_requests.requests.get(publisher_request_id) {
+        Some(record) =>
+          if @protocol.include_properties_requested(inbound.parameters) {
+            record.properties
+          } else {
+            b""
+          }
+        None => return Err(TrackNotPublished)
+      }
   }
   let response = match
     @protocol.encode_subscribe_ok({
-      track_alias: publisher_request.track_alias.unwrap().to_uint64(),
-      parameters: match
-        self.track_requests.largest_published_locations.get(
-          publisher_request_id,
-        ) {
+      track_alias: encode_alias.to_uint64(),
+      parameters: match encode_largest {
         Some((group_id, object_id)) =>
           [{ kind: 0x09UL, value: Location(group_id, object_id), }]
         None => []
       },
-      properties: if @protocol.include_properties_requested(inbound.parameters) {
-        publisher_request.properties
-      } else {
-        b""
-      },
+      properties: encode_properties,
     }) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
+  }
+  // Encoding succeeded: now commit the publisher binding and subscription.
+  if create_namespace_publisher {
+    publisher_request_id = self.register_namespace_publisher_track(
+      inbound.track,
+    )
+  }
+  inbound.publisher_request_id = Some(publisher_request_id)
+  let publisher_request = match
+    self.track_requests.requests.get(publisher_request_id) {
+    Some(value) => value
+    None => return Err(TrackNotPublished)
   }
   inbound.state = Accepted
   let forward = subscription_forward(inbound.parameters)

@@ -1,0 +1,211 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/js_adapter"
+
+import {
+  "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/protocol",
+  "OJII3/moq-mbt/session",
+  "mizchi/js_builtin/arraybuffer",
+  "mizchi/js_core",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn bytes_to_uint8array(Bytes) -> @arraybuffer.Uint8Array
+
+pub let moqt_protocol : String
+
+pub fn setup_for_webtransport(@protocol.Setup) -> @protocol.Setup
+
+pub fn uint8array_to_bytes(@arraybuffer.Uint8Array) -> Bytes
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror WebTransportError {
+  InvalidUrl(String)
+  UnsupportedScheme(String)
+  MissingHost(String)
+  UrlHasCredentials(String)
+  UrlHasFragment(String)
+  ApiUnavailable
+  ConnectionFailed(String)
+  InvalidCloseCode(Int64)
+  CloseReasonTooLong(Int32)
+}
+pub fn WebTransportError::equal(Self, Self) -> Bool
+pub fn WebTransportError::message(Self) -> String
+pub fn WebTransportError::not_equal(Self, Self) -> Bool
+pub fn WebTransportError::output(Self, &Logger) -> Unit
+pub fn WebTransportError::to_repr(Self) -> @debug.Repr
+pub fn WebTransportError::to_string(Self) -> String
+pub impl Show for WebTransportError
+
+// Types and methods
+type BrowserClient
+pub fn BrowserClient::backpressured(Self) -> Bool
+pub fn BrowserClient::close(Self, Int64, String) -> Result[Unit, WebTransportError]
+pub fn BrowserClient::closed(Self) -> @js_core.Promise[WebTransportClose]
+pub fn BrowserClient::connect(String, @protocol.Setup, certificate_hashes? : Array[@arraybuffer.Uint8Array], desired_subscriptions? : Array[@session.DesiredSubscription], config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig) -> Result[Self, BrowserClientError]
+pub fn BrowserClient::input_backpressured(Self) -> Bool
+pub fn BrowserClient::is_closed(Self) -> Bool
+pub fn BrowserClient::negotiated_version(Self) -> @protocol.Version?
+pub fn BrowserClient::next_notice(Self) -> @js_core.Promise[@session.SessionNotice?]
+pub fn BrowserClient::next_opened_stream(Self) -> @js_core.Promise[(@session.StreamPurpose, @session.StreamId)?]
+pub fn BrowserClient::offered_version(Self) -> @protocol.Version
+pub fn BrowserClient::operations(Self) -> @driver.SessionOperations
+pub fn BrowserClient::receiving_paused(Self) -> Bool
+pub fn BrowserClient::start(Self) -> Result[Unit, @driver.SessionDriverFailureReason]
+pub fn BrowserClient::stream_statistics(Self) -> WebTransportStreamStatistics
+pub fn BrowserClient::was_closed_locally(Self) -> Bool
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum BrowserClientError {
+  Connection(WebTransportError)
+  InvalidSetup(@session.SessionError)
+}
+pub fn BrowserClientError::equal(Self, Self) -> Bool
+pub fn BrowserClientError::message(Self) -> String
+pub fn BrowserClientError::not_equal(Self, Self) -> Bool
+pub fn BrowserClientError::output(Self, &Logger) -> Unit
+pub fn BrowserClientError::to_repr(Self) -> @debug.Repr
+pub fn BrowserClientError::to_string(Self) -> String
+pub impl Show for BrowserClientError
+
+#non_exhaustive
+pub(all) enum WebTransportClose {
+  LocalClose
+  PeerClose(WebTransportCloseInfo)
+  Failed(WebTransportFailure)
+}
+
+pub(all) struct WebTransportCloseInfo {
+  close_code : Int64
+  reason : String
+}
+
+type WebTransportConnection
+pub fn WebTransportConnection::abort_stream_write(Self, Int64, Int64) -> @js_core.Promise[Result[Unit, WebTransportFailure]]
+pub fn WebTransportConnection::cancel_stream_read(Self, Int64, Int64) -> @js_core.Promise[Result[Unit, WebTransportFailure]]
+pub fn WebTransportConnection::close(Self, Int64, String) -> Result[Unit, WebTransportError]
+pub fn WebTransportConnection::closed(Self) -> @js_core.Promise[WebTransportClose]
+pub fn WebTransportConnection::connect(String, certificate_hashes? : Array[@arraybuffer.Uint8Array]) -> Result[Self, WebTransportError]
+pub fn WebTransportConnection::datagram_capability(Self) -> WebTransportDatagramCapability
+pub fn WebTransportConnection::has_outgoing_stream_capacity(Self) -> Bool
+pub fn WebTransportConnection::has_stream_send_capacity(Self, Int32) -> Bool
+pub fn WebTransportConnection::negotiated_version(Self) -> @protocol.Version?
+pub fn WebTransportConnection::next_datagram(Self) -> @js_core.Promise[WebTransportDatagramEvent]
+pub fn WebTransportConnection::next_stream_event(Self) -> @js_core.Promise[WebTransportStreamEvent]
+pub fn WebTransportConnection::offered_version(Self) -> @protocol.Version
+pub fn WebTransportConnection::open_bidirectional(Self) -> @js_core.Promise[Result[Int64, WebTransportFailure]]
+pub fn WebTransportConnection::open_unidirectional(Self) -> @js_core.Promise[Result[Int64, WebTransportFailure]]
+pub fn WebTransportConnection::protocol(Self) -> String
+pub fn WebTransportConnection::ready(Self) -> @js_core.Promise[Result[String, WebTransportFailure]]
+pub fn WebTransportConnection::receiving_paused(Self) -> Bool
+pub fn WebTransportConnection::send_datagram(Self, Bytes) -> @js_core.Promise[Result[Unit, WebTransportDatagramError]]
+pub fn WebTransportConnection::stream_statistics(Self) -> WebTransportStreamStatistics
+pub fn WebTransportConnection::wait_ready(Self, Int32) -> @js_core.Promise[Result[Bool, WebTransportFailure]]
+pub fn WebTransportConnection::was_closed_locally(Self) -> Bool
+pub fn WebTransportConnection::write_stream(Self, Int64, Bytes, fin? : Bool) -> @js_core.Promise[Result[Unit, WebTransportFailure]]
+
+pub(all) struct WebTransportDatagramCapability {
+  enabled : Bool
+  max_length : Int32
+}
+
+#non_exhaustive
+pub(all) enum WebTransportDatagramError {
+  DatagramUnavailable
+  DatagramTooLarge(Int32, Int32)
+  DatagramQueueFull
+  DatagramConnectionClosed
+  DatagramWriteFailed(WebTransportFailure)
+}
+
+#non_exhaustive
+pub(all) enum WebTransportDatagramEvent {
+  DatagramReceived(Bytes)
+  DatagramReceiveQueueFull
+  DatagramsClosed
+  DatagramReceiveFailed(WebTransportFailure)
+}
+
+pub(all) struct WebTransportFailure {
+  name : String
+  message : String
+  source : String?
+  stream_error_code : Int64?
+}
+
+type WebTransportSessionDriver
+pub fn WebTransportSessionDriver::backpressured(Self) -> Bool
+pub fn WebTransportSessionDriver::from_setup(WebTransportConnection, @protocol.Setup, desired_subscriptions? : Array[@session.DesiredSubscription], config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig) -> Result[Self, @session.SessionError]
+pub fn WebTransportSessionDriver::input_backpressured(Self) -> Bool
+pub fn WebTransportSessionDriver::is_closed(Self) -> Bool
+pub fn WebTransportSessionDriver::negotiated_version(Self) -> @protocol.Version?
+pub fn WebTransportSessionDriver::new(WebTransportConnection, @session.Session, driver_config? : @driver.SessionDriverConfig) -> Self
+pub fn WebTransportSessionDriver::next_notice(Self) -> @js_core.Promise[@session.SessionNotice?]
+pub fn WebTransportSessionDriver::next_opened_stream(Self) -> @js_core.Promise[(@session.StreamPurpose, @session.StreamId)?]
+pub fn WebTransportSessionDriver::offered_version(Self) -> @protocol.Version
+pub fn WebTransportSessionDriver::operations(Self) -> @driver.SessionOperations
+pub fn WebTransportSessionDriver::receiving_paused(Self) -> Bool
+pub fn WebTransportSessionDriver::start(Self) -> Result[Unit, @driver.SessionDriverFailureReason]
+pub fn WebTransportSessionDriver::stream_statistics(Self) -> WebTransportStreamStatistics
+pub fn WebTransportSessionDriver::was_closed_locally(Self) -> Bool
+
+#non_exhaustive
+pub(all) enum WebTransportStreamDirection {
+  Unidirectional
+  Bidirectional
+}
+
+#non_exhaustive
+pub(all) enum WebTransportStreamEvent {
+  StreamStarted(Int64, WebTransportStreamDirection)
+  LocalStreamOpened(Int64, WebTransportStreamDirection)
+  Data(Int64, Bytes)
+  StreamFinished(Int64)
+  StreamDataCommitted(Int64)
+  StreamReset(Int64, WebTransportFailure)
+  SendStopped(Int64, WebTransportFailure)
+  StreamOverflow(Int64, WebTransportStreamOverflowReason)
+  StreamAcceptFailed(WebTransportFailure)
+  ConnectionClosed(WebTransportClose)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WebTransportStreamOverflow {
+  stream : Int64
+  reason : WebTransportStreamOverflowReason
+}
+pub fn WebTransportStreamOverflow::equal(Self, Self) -> Bool
+pub fn WebTransportStreamOverflow::not_equal(Self, Self) -> Bool
+pub fn WebTransportStreamOverflow::to_repr(Self) -> @debug.Repr
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum WebTransportStreamOverflowReason {
+  EventQueueCount
+  EventQueueBytes
+  ActiveStreamLimit
+}
+pub fn WebTransportStreamOverflowReason::equal(Self, Self) -> Bool
+pub fn WebTransportStreamOverflowReason::not_equal(Self, Self) -> Bool
+pub fn WebTransportStreamOverflowReason::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WebTransportStreamStatistics {
+  active_incoming : Int32
+  active_outgoing : Int32
+  event_queue_count_overflows : Int32
+  event_queue_byte_overflows : Int32
+  active_stream_limit_overflows : Int32
+  last_overflow : WebTransportStreamOverflow?
+}
+pub fn WebTransportStreamStatistics::equal(Self, Self) -> Bool
+pub fn WebTransportStreamStatistics::not_equal(Self, Self) -> Bool
+pub fn WebTransportStreamStatistics::to_repr(Self) -> @debug.Repr
+
+// Type aliases
+
+// Traits

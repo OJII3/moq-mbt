@@ -162,12 +162,10 @@ test "NEW_GROUP_REQUEST requires DYNAMIC_GROUPS in SUBSCRIBE_OK properties" {
   let malformed = b"\x04\x00\x03\x01\x00\x30"
   assert_eq(
     malformed_subscriber.receive(StreamData(StreamId(30), malformed)),
-    Ok([AbortSend(StreamId(30), 3UL), StopReceiving(StreamId(30), 3UL)]),
+    Ok([CloseConnection(3UL, b"")]),
   )
   assert_eq(malformed_subscriber.take_notices(), [
-    Subscribe(
-      LocalSubscriptionEndedNotice(0UL, StreamId(30), subscriber_track()),
-    ),
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
   ])
 }
 

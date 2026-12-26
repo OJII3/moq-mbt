@@ -10,8 +10,10 @@ pub fn absolute_group_range_invalid(UInt64, UInt64) -> Bool
 
 pub fn absolute_range_invalid(UInt64, UInt64, UInt64, UInt64) -> Bool
 
+#deprecated
 pub fn any_set_matches(FixedArray[Bool]) -> Bool
 
+#deprecated
 pub fn clauses_match(FixedArray[Bool]) -> Bool
 
 pub fn deadline_after(UInt64, UInt64) -> UInt64
@@ -22,8 +24,10 @@ pub fn deadline_reached(UInt64, UInt64) -> Bool
 
 pub fn exclusive_end_point(FetchPoint) -> FetchPoint
 
+#deprecated
 pub fn fetch_location_after_start(FetchPoint, FetchPoint) -> Bool
 
+#deprecated
 pub fn fetch_location_before(FetchPoint, FetchPoint) -> Bool
 
 pub fn fetch_location_in_range(FetchPoint, FetchPoint, FetchPoint) -> Bool
@@ -34,23 +38,36 @@ pub fn fetch_range_invalid(FetchPoint, FetchPoint) -> Bool
 
 pub fn fill_range_from_inclusive_bounds(FetchPoint, FetchPoint) -> FetchRangeWindow?
 
+#deprecated
 pub fn filter_clause_local_invalid(FixedArray[FilterSpan], FilterClauseSpec) -> Bool
 
+#deprecated
 pub fn filter_clause_same_key(FilterClauseSpec, FilterClauseSpec) -> Bool
 
+#deprecated
 pub fn filter_clause_spans_invalid(FixedArray[FilterSpan], FilterClauseSpec) -> Bool
 
+#deprecated
 pub fn filter_clauses_have_any_invalid(FixedArray[FilterClauseSpec], FixedArray[FilterSpan]) -> Bool
 
+#deprecated
 pub fn filter_clauses_have_duplicate(FixedArray[FilterClauseSpec]) -> Bool
 
+#deprecated
 pub fn filter_priority_span_invalid(FilterSpan) -> Bool
 
+#deprecated
 pub fn filter_property_type_even(UInt64) -> Bool
 
+#deprecated
 pub fn filter_span_end_before_start(FilterSpan) -> Bool
 
+#deprecated
 pub fn filter_span_match(UInt64, FilterSpan) -> Bool
+
+pub fn hex_encode(Bytes) -> String
+
+pub fn min_deadline(UInt64?, UInt64?) -> UInt64?
 
 pub fn min_nonzero_timeout(UInt64, UInt64) -> UInt64
 
@@ -60,6 +77,7 @@ pub fn next_chunk_end(Int32, Int32, Int32) -> Int32
 
 pub fn next_object_fill_range(FetchPoint?) -> FetchRangeWindow?
 
+#deprecated
 pub fn next_object_point(FetchPoint) -> FetchPoint?
 
 pub fn next_object_start(FetchPoint?) -> NextObjectStart
@@ -72,6 +90,7 @@ pub fn pending_totals_fit_limits(Int64, Int64, Int64, Int64, Int64, Int64) -> Bo
 
 pub fn previous_object(UInt64) -> UInt64
 
+#deprecated
 pub fn property_values_match_spans(FixedArray[UInt64]?, FixedArray[FilterSpan]) -> Bool
 
 pub fn range_filter_kind_valid(UInt64) -> Bool
@@ -81,6 +100,8 @@ pub fn range_filters_invalid_spec(FixedArray[FilterClauseSpec], FixedArray[Filte
 pub fn relative_start_group(UInt64, UInt64) -> UInt64
 
 pub fn selected_publisher_priority(UInt64?, UInt64) -> UInt64
+
+pub fn sorted_int64s(Array[Int64]) -> Array[Int64]
 
 pub fn subscription_window_allows(UInt64, UInt64, UInt64?, UInt64?, Bool, UInt64, UInt64) -> Bool
 

@@ -1,7 +1,4 @@
 ///|
-let moq_mbt_version : String = "0.7.0"
-
-///|
 let interop_test_cases : Array[String] = [
   "setup-only", "announce-only", "publish-namespace-done", "subscribe-namespace-lifecycle",
   "publish-namespace-multi-publisher-retention", "subscribe-error", "rendezvous-timeout",
@@ -70,7 +67,7 @@ fn InteropContext::connect(
   let peer = interop_peer(self.endpoint, self.insecure)
   let dcid : String? = try {
     match peer.client.initial_destination_connection_id() {
-      Some(value) => Some(encode_hex(value))
+      Some(value) => Some(@moq_core.hex_encode(value))
       None => None
     }
   } catch {
@@ -93,18 +90,6 @@ fn InteropContext::connect(
   }
   self.sessions.push({ role, initial_dcid: dcid, alpn, })
   peer
-}
-
-///|
-fn encode_hex(bytes : Bytes) -> String {
-  let digits = b"0123456789abcdef"
-  let encoded : Array[Byte] = []
-  for byte in bytes {
-    let value = byte.to_int()
-    encoded.push(digits[value >> 4])
-    encoded.push(digits[value & 0xf])
-  }
-  @utf8.decode_lossy(Bytes::from_array(encoded))
 }
 
 ///|
@@ -361,7 +346,9 @@ fn print_interop_tap_point(
   println("\{status} \{index} - \{test_case}")
   println("  ---")
   println("  duration_ms: \{duration_ms}")
-  println("  implementation_version: \{interop_yaml_quote(moq_mbt_version)}")
+  println(
+    "  implementation_version: \{interop_yaml_quote(@protocol.implementation_version)}",
+  )
   match interop_test_spec_revision(test_case) {
     Some(revision) => println("  test_spec_revision: \{revision}")
     None => ()
@@ -370,7 +357,7 @@ fn print_interop_tap_point(
     println("  sessions:")
     for session in sessions {
       println("    \{session.role}:")
-      println("      moqt_version: \"moqt-22\"")
+      println("      moqt_version: \"\{@protocol.alpn_for(Draft22)}\"")
       println("      transport: \"quic\"")
       match session.alpn {
         Some(value) => println("      alpn: \{interop_yaml_quote(value)}")
@@ -430,9 +417,11 @@ fn run_interop_client(args : Array[String]) -> Unit {
     None => interop_test_cases
   }
   println("TAP version 14")
-  println("# moq-mbt \{moq_mbt_version} Draft 22 native client")
+  println(
+    "# moq-mbt \{@protocol.implementation_version} Draft 22 native client",
+  )
   println("# Relay: \{relay_url}")
-  println("# Offered: moqt-22")
+  println("# Offered: \{@protocol.alpn_for(Draft22)}")
   println("1..\{test_cases.length()}")
   let mut failures = 0
   let mut unsupported = false

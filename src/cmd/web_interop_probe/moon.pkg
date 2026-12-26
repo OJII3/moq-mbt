@@ -8,6 +8,7 @@ import {
   "OJII3/moq-mbt/session",
   "OJII3/moq-mbt/driver",
   "OJII3/moq-mbt/js_adapter",
+  "OJII3/moq-mbt/interop_fixture",
 }
 
 pkgtype(kind: "executable")

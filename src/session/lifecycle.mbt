@@ -5,6 +5,11 @@ let request_error_going_away : UInt64 = 6UL
 let request_reset_going_away : UInt64 = 4UL
 
 ///|
+/// Draft 22 request error code EXCESSIVE_LOAD (0x9), used when a peer exceeds
+/// a configured session resource bound.
+let request_error_excessive_load : UInt64 = 0x9UL
+
+///|
 let close_protocol_violation : UInt64 = 3UL
 
 ///|
@@ -131,6 +136,7 @@ fn Session::end_session(
   self.request_routing.clear()
   self.inbound_stream_kinds.clear()
   self.inbound_unclassified_buffers.clear()
+  self.clock_blocked_streams.clear()
   self.track_requests.clear()
   self.fetch.clear()
   self.namespaces.clear()
@@ -205,15 +211,6 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
 }
 
 ///|
-fn min_deadline(left : UInt64?, right : UInt64?) -> UInt64? {
-  match (left, right) {
-    (None, value) => value
-    (value, None) => value
-    (Some(a), Some(b)) => Some(if a < b { a } else { b })
-  }
-}
-
-///|
 /// Return the earliest absolute deadline in the session clock domain, or None
 /// when the session is closed or has no pending deadlines. Past deadlines are
 /// returned unchanged so callers can process them immediately.
@@ -224,13 +221,14 @@ pub fn Session::next_deadline_ms(self : Session) -> UInt64? {
   let mut earliest = self.control.control_goaway_deadline
   if !self.request_routing.request_goaway_deadlines.is_empty() {
     for (_, deadline) in self.request_routing.request_goaway_deadlines {
-      earliest = min_deadline(earliest, Some(deadline))
+      earliest = @moq_core.min_deadline(earliest, Some(deadline))
     }
   }
   if self.object_streams.timed_outgoing_streams > 0 {
     for (_, outgoing) in self.object_streams.outgoing_object_streams {
       match outgoing.delivery_deadline_ms {
-        Some(deadline) => earliest = min_deadline(earliest, Some(deadline))
+        Some(deadline) =>
+          earliest = @moq_core.min_deadline(earliest, Some(deadline))
         None => ()
       }
     }
@@ -242,7 +240,7 @@ pub fn Session::next_deadline_ms(self : Session) -> UInt64? {
           Some(time) =>
             match self.subgroup_deadline(pending.subscription_stream, time) {
               Some(deadline) =>
-                earliest = min_deadline(earliest, Some(deadline))
+                earliest = @moq_core.min_deadline(earliest, Some(deadline))
               None => ()
             }
           None => ()
@@ -257,6 +255,18 @@ pub fn Session::next_deadline_ms(self : Session) -> UInt64? {
 /// Return the current session lifecycle state.
 pub fn Session::state(self : Session) -> SessionState {
   self.state
+}
+
+///|
+/// Whether the session reached its terminal `Closed` state.
+///
+/// The transition to `Closed` emits exactly one `SessionEndedNotice`, queued
+/// for `take_notices`. Adapters and drivers can poll `is_closed()` to observe
+/// termination without depending on notice draining. Once closed, `receive`
+/// returns `Ok([])` without emitting actions or notices, and `close` returns
+/// no actions.
+pub fn Session::is_closed(self : Session) -> Bool {
+  self.state == Closed
 }
 
 ///|
@@ -281,14 +291,31 @@ pub fn Session::send_goaway(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  let deadline = match self.deadline_after_timeout(timeout_ms) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   self.control.control_goaway_sent = true
   self.state = Draining
-  self.control.control_goaway_deadline = if timeout_ms == 0UL {
-    None
-  } else {
-    Some(@moq_core.deadline_after(self.current_time(), timeout_ms))
-  }
+  self.control.control_goaway_deadline = deadline
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
+}
+
+///|
+/// Resolve an optional timeout into an absolute deadline in the session clock
+/// domain. A nonzero timeout requires an initialized clock, matching the
+/// Object Delivery Timeout contract; zero means no deadline and needs no clock.
+fn Session::deadline_after_timeout(
+  self : Session,
+  timeout_ms : UInt64,
+) -> Result[UInt64?, SessionError] {
+  if timeout_ms == 0UL {
+    Ok(None)
+  } else if !self.clock_initialized {
+    Err(ClockNotInitialized)
+  } else {
+    Ok(Some(@moq_core.deadline_after(self.current_time(), timeout_ms)))
+  }
 }
 
 ///|
@@ -319,20 +346,24 @@ fn Session::receive_request_goaway(
   self : Session,
   stream : StreamId,
   message : @protocol.GoAwayMessage,
-) -> Array[SessionAction] {
+) -> Result[Array[SessionAction], SessionError] {
   if self.request_routing.request_goaway_streams.get(stream) is Some(_) {
-    return self.end_session(
-      Local(close_protocol_violation, b""),
-      Some(close_protocol_violation),
-      b"",
+    return Ok(
+      self.end_session(
+        Local(close_protocol_violation, b""),
+        Some(close_protocol_violation),
+        b"",
+      ),
     )
   }
+  let deadline = match self.deadline_after_timeout(message.timeout_ms) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   self.request_routing.request_goaway_streams[stream] = true
-  if message.timeout_ms > 0UL {
-    self.request_routing.request_goaway_deadlines[stream] = @moq_core.deadline_after(
-      self.current_time(),
-      message.timeout_ms,
-    )
+  match deadline {
+    Some(value) => self.request_routing.request_goaway_deadlines[stream] = value
+    None => ()
   }
   let request_id = self.request_stream_id(stream)
   self.emit_notice(
@@ -345,7 +376,7 @@ fn Session::receive_request_goaway(
       ),
     ),
   )
-  []
+  Ok([])
 }
 
 ///|

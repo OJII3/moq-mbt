@@ -95,11 +95,14 @@ async fn close_leak_client(client : @js_adapter.BrowserClient) -> String? {
   match client.close(0L, "leak check complete") {
     Err(InvalidCloseCode(code)) => Some("invalid close code \{code}")
     Err(CloseReasonTooLong(length)) => Some("close reason too long \{length}")
+    Err(error) => Some(error.message())
     Ok(_) =>
       match client.closed().wait() {
         LocalClose => None
         PeerClose(_) => Some("connection closed by the peer")
         Failed(error) => Some("connection close failed: \{error.message}")
+        @js_adapter.WebTransportClose::.. =>
+          Some("connection closed unexpectedly")
       }
   }
 }
@@ -196,12 +199,13 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
               "unexpected object order in group \{header.group_id}",
             )
           }
-          let expected = browser_object_payload(
+          let expected = @interop_fixture.object_payload(
             header.group_id,
             frame.object_id,
             object_bytes,
           )
-          if frame.payload != expected || frame.properties != b"\x02\x2a" {
+          if frame.payload != expected ||
+            frame.properties != @interop_fixture.object_properties() {
             return ffi_leak_error("Object payload or Properties mismatch")
           }
           next_object_ids[header.group_id] = expected_object_id + 1UL
@@ -218,8 +222,10 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
             "Object Datagram Alias did not match SUBSCRIBE_OK",
           )
         }
+        let normal_datagram_payload = @interop_fixture.object_datagram_payload()
+        let last_datagram_payload = @interop_fixture.last_in_group_datagram_payload()
         match (datagram.status, datagram.end_of_group, datagram.payload) {
-          (Normal, false, b"track-probe-object-datagram") => {
+          (Normal, false, payload) if payload == normal_datagram_payload => {
             if datagram.group_id != groups.to_uint64() ||
               datagram.object_id != 0UL {
               return ffi_leak_error(
@@ -228,7 +234,7 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
             }
             received_sample_datagram = true
           }
-          (Normal, true, b"track-probe-last-in-group") =>
+          (Normal, true, payload) if payload == last_datagram_payload =>
             if datagram.group_id != groups.to_uint64() ||
               datagram.object_id != 1UL {
               return ffi_leak_error(
@@ -310,7 +316,7 @@ async fn run_leak_driver_subscribe(config : @js.Any) -> @js.Any {
       @js_adapter.WebTransportConnection::connect(uri)
     }) {
     Ok(connection) => connection
-    Err(message) => return ffi_leak_error(message)
+    Err(error) => return ffi_leak_error(error.message())
   }
   let driver = match
     @js_adapter.WebTransportSessionDriver::from_setup(connection, setup) {
@@ -381,12 +387,13 @@ async fn run_leak_driver_subscribe(config : @js.Any) -> @js.Any {
           return ffi_leak_error("Object Track Alias did not match")
         }
         for frame in frames {
-          let expected = browser_object_payload(
+          let expected = @interop_fixture.object_payload(
             header.group_id,
             frame.object_id,
             object_bytes,
           )
-          if frame.payload != expected || frame.properties != b"\x02\x2a" {
+          if frame.payload != expected ||
+            frame.properties != @interop_fixture.object_properties() {
             return ffi_leak_error("Object payload mismatch")
           }
           let next_id = next_object_ids.get(header.group_id).unwrap_or(0UL)
@@ -562,7 +569,7 @@ async fn run_leak_bad_hash(config : @js.Any) -> @js.Any {
       ffi_config_hash(config),
     ]) {
     Ok(connection) => connection
-    Err(message) => return ffi_leak_error(message)
+    Err(error) => return ffi_leak_error(error.message())
   }
   let driver = match
     @js_adapter.WebTransportSessionDriver::from_setup(connection, setup) {
@@ -610,7 +617,7 @@ async fn run_leak_early_close(config : @js.Any) -> @js.Any {
       @js_adapter.WebTransportConnection::connect(uri)
     }) {
     Ok(connection) => connection
-    Err(message) => return ffi_leak_error(message)
+    Err(error) => return ffi_leak_error(error.message())
   }
   let driver = match
     @js_adapter.WebTransportSessionDriver::from_setup(connection, setup) {

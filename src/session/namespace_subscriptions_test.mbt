@@ -1090,3 +1090,152 @@ test "empty namespace prefix overlaps every active namespace subscription" {
     .unwrap()
   assert_true(has_fin_send(overlap, 62))
 }
+
+///|
+test "namespace subscription caps active namespaces" {
+  let client = client_session_ready(config={
+    ..@session.SessionConfig::default(),
+    max_active_namespaces: 1UL,
+  })
+  let prefix = test_namespace([b"example"])
+  let (request_id, _) = client.subscribe_namespace(prefix).unwrap()
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(30))))
+  ignore(client.take_notices())
+  let ok = @protocol.encode_request_ok_for(
+    { parameters: [], properties: b"", },
+    Namespace,
+  ).unwrap()
+  ignore(client.receive(StreamData(StreamId(30), ok)))
+  ignore(client.take_notices())
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(30),
+        @protocol.encode_namespace({ track_namespace: test_namespace([b"a"]), }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(client.take_notices())
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(30),
+        @protocol.encode_namespace({ track_namespace: test_namespace([b"b"]), }).unwrap(),
+      ),
+    ),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(client.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
+}
+
+///|
+test "pending namespace subscription updates are bounded and overflow rejects the subscription" {
+  let publisher = client_session_ready(config={
+    ..@session.SessionConfig::default(),
+    max_pending_peer_updates: 1UL,
+  })
+  let old_prefix = test_namespace([b"old"])
+  ignore(publisher.receive(InboundStreamStarted(StreamId(72), Bidirectional)))
+  ignore(publisher.take_notices())
+  ignore(
+    publisher.receive(
+      StreamData(
+        StreamId(72),
+        @protocol.encode_subscribe_namespace({
+          request_id: 1UL,
+          track_namespace: old_prefix,
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+  )
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .accept_namespace_subscription(@session.InboundRequest::new(1UL, 72), [])
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  let first = @protocol.encode_request_update({
+    request_id: 3UL,
+    parameters: [{ kind: 0x34UL, value: NamespacePrefix(old_prefix), }],
+  }).unwrap()
+  let second = @protocol.encode_request_update({
+    request_id: 5UL,
+    parameters: [{ kind: 0x34UL, value: NamespacePrefix(old_prefix), }],
+  }).unwrap()
+  assert_eq(publisher.receive(StreamData(StreamId(72), first)), Ok([]))
+  ignore(publisher.take_notices())
+  let excessive = @protocol.RequestErrorMessage::{
+    code: 0x9UL,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  assert_eq(
+    publisher.receive(StreamData(StreamId(72), second)),
+    Ok([
+      SendFin(StreamId(72), @protocol.encode_request_error(excessive).unwrap()),
+      StopReceiving(StreamId(72), 1UL),
+    ]),
+  )
+  let notices = publisher.take_notices()
+  assert_eq(notices.length(), 3)
+  assert_eq(
+    notices[0],
+    Namespace(
+      PeerNamespaceSubscriptionUpdateRejectedNotice(
+        @session.InboundRequestUpdate::new(1UL, 3UL, 72),
+        excessive,
+      ),
+    ),
+  )
+  assert_eq(
+    notices[1],
+    Namespace(
+      PeerNamespaceSubscriptionUpdateRejectedNotice(
+        @session.InboundRequestUpdate::new(1UL, 5UL, 72),
+        excessive,
+      ),
+    ),
+  )
+  assert_eq(
+    notices[2],
+    Namespace(
+      PeerNamespaceSubscriptionEndedNotice(
+        @session.InboundRequest::new(1UL, 72),
+      ),
+    ),
+  )
+}
+
+///|
+test "timed request GOAWAY on a namespace subscription requires an initialized clock" {
+  let client = client_session_ready()
+  let prefix = test_namespace([b"example"])
+  let (request_id, _) = client.subscribe_namespace(prefix).unwrap()
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(30))))
+  ignore(client.take_notices())
+  let ok = @protocol.encode_request_ok_for(
+    { parameters: [], properties: b"", },
+    Namespace,
+  ).unwrap()
+  ignore(client.receive(StreamData(StreamId(30), ok)))
+  ignore(client.take_notices())
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
+  assert_eq(
+    client.receive(StreamData(StreamId(30), goaway)),
+    Err(ClockNotInitialized),
+  )
+  assert_eq(client.take_notices(), [])
+  assert_eq(client.next_deadline_ms(), None)
+  ignore(client.receive(Clock(100UL)))
+  assert_eq(client.receive(StreamData(StreamId(30), b"")), Ok([]))
+  assert_eq(client.take_notices(), [
+    Lifecycle(RequestGoAwayReceivedNotice(request_id, 30, b"", 5UL)),
+  ])
+  assert_eq(client.next_deadline_ms(), Some(105UL))
+}

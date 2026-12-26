@@ -39,24 +39,6 @@ extern "js" fn ffi_datagrams() -> Bool =
   #|() => globalThis.__moqE2EConfig.datagrams ?? false
 
 ///|
-/// Match the native probe payload so both transports can share one scenario.
-fn browser_object_payload(
-  group_id : UInt64,
-  object_id : UInt64,
-  object_bytes : Int32,
-) -> Bytes {
-  if object_bytes <= 0 {
-    return @utf8.encode("group-\{group_id}-object-\{object_id}")
-  }
-  let seed = @utf8.encode("group-\{group_id}-object-\{object_id}|")
-  let payload : Array[Byte] = Array::make(object_bytes, b'.')
-  for index in 0..<object_bytes {
-    payload[index] = seed[index % seed.length()]
-  }
-  Bytes::from_array(payload)
-}
-
-///|
 extern "js" fn ffi_wait_to_start() -> @js.Promise[Unit] =
   #|() => globalThis.__moqE2EStartPromise
 
@@ -217,12 +199,13 @@ async fn run_subscriber(
             )
             return
           }
-          let expected = browser_object_payload(
+          let expected = @interop_fixture.object_payload(
             header.group_id,
             frame.object_id,
             object_bytes,
           )
-          if frame.payload != expected || frame.properties != b"\x02\x2a" {
+          if frame.payload != expected ||
+            frame.properties != @interop_fixture.object_properties() {
             ffi_set_status("failed: Object payload or Properties mismatch")
             return
           }
@@ -243,8 +226,10 @@ async fn run_subscriber(
           )
           return
         }
+        let normal_datagram_payload = @interop_fixture.object_datagram_payload()
+        let last_datagram_payload = @interop_fixture.last_in_group_datagram_payload()
         match (datagram.status, datagram.end_of_group, datagram.payload) {
-          (Normal, false, b"track-probe-object-datagram") => {
+          (Normal, false, payload) if payload == normal_datagram_payload => {
             if datagram.group_id != groups.to_uint64() ||
               datagram.object_id != 0UL {
               ffi_set_status(
@@ -255,7 +240,7 @@ async fn run_subscriber(
             received_sample_datagram = true
             ffi_set_status("datagram-sample")
           }
-          (Normal, true, b"track-probe-last-in-group") =>
+          (Normal, true, payload) if payload == last_datagram_payload =>
             if datagram.group_id != groups.to_uint64() ||
               datagram.object_id != 1UL {
               ffi_set_status(
@@ -376,8 +361,10 @@ async fn publish_group(
     let frame = @protocol.SubgroupFrame::{
       object_id,
       status: Normal,
-      properties: b"\x02\x2a",
-      payload: browser_object_payload(group_id, object_id, object_bytes),
+      properties: @interop_fixture.object_properties(),
+      payload: @interop_fixture.object_payload(
+        group_id, object_id, object_bytes,
+      ),
     }
     match client.operations().send_object(object_stream, frame) {
       Ok(_) => ()
@@ -420,6 +407,7 @@ async fn close_connection(client : @js_adapter.BrowserClient) -> Unit {
       ffi_set_status("failed: invalid close code \{code}")
     Err(CloseReasonTooLong(length)) =>
       ffi_set_status("failed: close reason too long \{length}")
+    Err(error) => ffi_set_status("failed: \{error.message()}")
     Ok(_) =>
       match client.closed().wait() {
         LocalClose => ()
@@ -430,6 +418,10 @@ async fn close_connection(client : @js_adapter.BrowserClient) -> Unit {
         Failed(error) =>
           if !ffi_status_failed() {
             ffi_set_status("failed: connection close failed: \{error.message}")
+          }
+        @js_adapter.WebTransportClose::.. =>
+          if !ffi_status_failed() {
+            ffi_set_status("failed: connection closed unexpectedly")
           }
       }
   }

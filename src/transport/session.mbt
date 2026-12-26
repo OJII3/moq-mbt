@@ -1,25 +1,27 @@
 ///|
-/// Native QUIC `SessionTransport` backed by a MsQuic `Connection`.
+/// Native QUIC `SessionTransport` backed by a `ConnectionOps` implementation
+/// (production: `Connection`; tests: an in-memory fake).
 ///
 /// Stream opens complete synchronously. Stream sends are tracked per stream and
-/// datagram sends per transport-assigned datagram send ID until the caller
-/// forwards the matching `Connection` completion event through `complete_send` or
+/// datagram sends per transport-assigned `DatagramSendId` until the caller
+/// forwards the matching completion event through `complete_send` or
 /// `complete_datagram`.
-struct QuicSessionTransport {
-  connection : Connection
-  send_waiters : Map[
+struct QuicSessionTransport[T] {
+  connection : T
+  mut send_waiters : Map[
     @session.StreamId,
     Array[(@driver.TransportWriteOutcome) -> Unit],
   ]
-  mut datagram_waiters : Map[Int64, (@driver.TransportWriteOutcome) -> Unit]
+  mut datagram_waiters : Map[
+    DatagramSendId,
+    (@driver.TransportWriteOutcome) -> Unit,
+  ]
 }
 
 ///|
 /// Completion events for the wrapped connection must be forwarded through
 /// `complete_send` / `complete_datagram` until they reach a final state.
-pub fn QuicSessionTransport::new(
-  connection : Connection,
-) -> QuicSessionTransport {
+pub fn[T] QuicSessionTransport::new(connection : T) -> QuicSessionTransport[T] {
   { connection, send_waiters: Map([]), datagram_waiters: Map([]), }
 }
 
@@ -29,7 +31,7 @@ fn transport_failure_from_error(
 ) -> @session.TransportFailure {
   match error {
     ConnectionClosed | ServerClosed => Closed
-    SendQueueFull | DatagramSendQueueFull => Unavailable
+    SendQueueFull | DatagramSendQueueFull | StreamLimitReached => Unavailable
     SendTooLarge(_, _) | DatagramTooLarge(_, _) => Internal
     DatagramSendUnavailable | DatagramSendAllocationFailed => Unavailable
     DatagramSendFailed(status) => Backend(status.to_int64())
@@ -38,15 +40,16 @@ fn transport_failure_from_error(
 }
 
 ///|
-impl @driver.SessionTransport for QuicSessionTransport with fn open_stream(
+impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] with fn open_stream(
   self,
   direction,
   _purpose,
   on_done,
 ) {
-  // The local stream table is bounded. Exhaustion is a temporary backpressure
-  // condition until peer or local streams close, not a fatal connection error.
-  let has_capacity = self.connection.has_stream_capacity() catch {
+  // The local stream table and outgoing active-stream limit are bounded.
+  // Exhaustion is a temporary backpressure condition until peer or local
+  // streams close, not a fatal connection error.
+  let has_capacity = self.connection.stream_capacity() catch {
     error => return Fatal(transport_failure_from_error(error))
   }
   if !has_capacity {
@@ -54,10 +57,12 @@ impl @driver.SessionTransport for QuicSessionTransport with fn open_stream(
   }
   let opened = try {
     match direction {
-      Unidirectional => self.connection.open_uni()
-      Bidirectional => self.connection.open_bidi()
+      Unidirectional => self.connection.open_uni_stream()
+      Bidirectional => self.connection.open_bidi_stream()
+      @session.StreamDirection::.. => return Fatal(Internal)
     }
   } catch {
+    StreamLimitReached => return Retry
     error => return Fatal(transport_failure_from_error(error))
   }
   // Native stream opens complete synchronously. The callback runs before
@@ -68,22 +73,16 @@ impl @driver.SessionTransport for QuicSessionTransport with fn open_stream(
 }
 
 ///|
-impl @driver.SessionTransport for QuicSessionTransport with fn send(
+impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] with fn send(
   self,
   stream,
   bytes,
   fin,
   on_done,
 ) {
-  let accepted = try {
-    self.connection.send(stream.to_int64(), bytes, fin~)
-    true
-  } catch {
-    SendQueueFull => false
+  self.connection.send_bytes(stream.to_int64(), bytes, fin) catch {
+    SendQueueFull => return Retry
     error => return Fatal(transport_failure_from_error(error))
-  }
-  if !accepted {
-    return Retry
   }
   let waiters = self.send_waiters.get_or_init(stream, fn() { [] })
   waiters.push(on_done)
@@ -91,7 +90,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn send(
 }
 
 ///|
-impl @driver.SessionTransport for QuicSessionTransport with fn send_datagram(
+impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] with fn send_datagram(
   self,
   bytes,
   on_done,
@@ -99,7 +98,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn send_datagram(
   // Completion events identify datagrams by the ID returned from send, and
   // QUIC may acknowledge or discard them out of send order. Key waiters by ID
   // rather than assuming FIFO completion.
-  let id = self.connection.send_datagram(bytes) catch {
+  let id = self.connection.send_datagram_bytes(bytes) catch {
     DatagramSendQueueFull => return Retry
     error => return Fatal(transport_failure_from_error(error))
   }
@@ -108,7 +107,7 @@ impl @driver.SessionTransport for QuicSessionTransport with fn send_datagram(
 }
 
 ///|
-impl @driver.SessionTransport for QuicSessionTransport with fn abort_send(
+impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] with fn abort_send(
   self,
   stream,
   code,
@@ -116,38 +115,49 @@ impl @driver.SessionTransport for QuicSessionTransport with fn abort_send(
   // The session already closed this stream, so late SendComplete events are
   // ignored. Release the in-flight slots without producing session events.
   self.abandon_send(stream)
-  self.connection.abort_send(stream.to_int64(), code.reinterpret_as_int64()) catch {
-    _ => ()
-  }
+  ignore(
+    self.connection.abort_send_stream(
+      stream.to_int64(),
+      code.reinterpret_as_int64(),
+    ) catch {
+      _ => ()
+    },
+  )
 }
 
 ///|
-impl @driver.SessionTransport for QuicSessionTransport with fn stop_receiving(
+impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] with fn stop_receiving(
   self,
   stream,
   code,
 ) -> Unit {
-  self.connection.stop_receiving(stream.to_int64(), code.reinterpret_as_int64()) catch {
-    _ => ()
-  }
+  ignore(
+    self.connection.stop_receiving_stream(
+      stream.to_int64(),
+      code.reinterpret_as_int64(),
+    ) catch {
+      _ => ()
+    },
+  )
 }
 
 ///|
-impl @driver.SessionTransport for QuicSessionTransport with fn close_connection(
+impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] with fn close_connection(
   self,
   code,
   _reason,
 ) -> Unit {
-  self.connection.close(error_code=code.reinterpret_as_int64())
-  // Shutdown stops MsQuic from delivering further datagram state events.
-  // Release any still-pending callbacks after the native connection is closed.
+  self.connection.close_connection(code.reinterpret_as_int64())
+  // Shutdown stops MsQuic from delivering further completion events. Release
+  // every pending callback after the native connection is closed.
+  self.abandon_all_sends()
   self.abandon_datagrams()
 }
 
 ///|
 /// Complete the oldest pending stream send for `stream`.
-pub fn QuicSessionTransport::complete_send(
-  self : QuicSessionTransport,
+pub fn[T] QuicSessionTransport::complete_send(
+  self : QuicSessionTransport[T],
   stream : @session.StreamId,
   canceled : Bool,
 ) -> Unit {
@@ -186,9 +196,9 @@ fn datagram_send_outcome(
 /// Non-final states leave the waiter in place, unknown IDs are ignored, and a
 /// completed waiter is removed before its callback runs so duplicate final
 /// state events cannot complete it twice.
-pub fn QuicSessionTransport::complete_datagram(
-  self : QuicSessionTransport,
-  id : Int64,
+pub fn[T] QuicSessionTransport::complete_datagram(
+  self : QuicSessionTransport[T],
+  id : DatagramSendId,
   state : DatagramSendState,
 ) -> Unit {
   match datagram_send_outcome(state) {
@@ -209,7 +219,9 @@ pub fn QuicSessionTransport::complete_datagram(
 /// report completion for it. `Abandoned` only releases the driver's in-flight
 /// slots, matching stream-abort cleanup; connection termination itself is
 /// reported separately by the peer-close or transport-failure event.
-fn QuicSessionTransport::abandon_datagrams(self : QuicSessionTransport) -> Unit {
+fn[T] QuicSessionTransport::abandon_datagrams(
+  self : QuicSessionTransport[T],
+) -> Unit {
   let waiters = self.datagram_waiters
   self.datagram_waiters = Map([])
   for _, waiter in waiters {
@@ -218,8 +230,8 @@ fn QuicSessionTransport::abandon_datagrams(self : QuicSessionTransport) -> Unit 
 }
 
 ///|
-fn QuicSessionTransport::abandon_send(
-  self : QuicSessionTransport,
+fn[T] QuicSessionTransport::abandon_send(
+  self : QuicSessionTransport[T],
   stream : @session.StreamId,
 ) -> Unit {
   match self.send_waiters.get(stream) {
@@ -230,6 +242,19 @@ fn QuicSessionTransport::abandon_send(
       }
     }
     None => ()
+  }
+}
+
+///|
+fn[T] QuicSessionTransport::abandon_all_sends(
+  self : QuicSessionTransport[T],
+) -> Unit {
+  let waiters = self.send_waiters
+  self.send_waiters = Map([])
+  for _, stream_waiters in waiters {
+    for waiter in stream_waiters {
+      waiter(Abandoned)
+    }
   }
 }
 
@@ -250,13 +275,8 @@ fn connection_stream_direction(
 fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
   match event {
     StreamStarted(stream, direction) =>
-      Some(
-        InboundStreamStarted(
-          StreamId(stream),
-          connection_stream_direction(direction),
-        ),
-      )
-    Data(stream, bytes) => Some(StreamData(StreamId(stream), bytes))
+      Some(InboundStreamStarted(stream, connection_stream_direction(direction)))
+    Data(stream, bytes) => Some(StreamData(stream, bytes))
     Datagram(bytes) => Some(DatagramReceived(bytes))
     DatagramStateChanged(capability) =>
       Some(
@@ -265,14 +285,15 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
           max_length=capability.max_length,
         ),
       )
-    StreamFinished(stream) => Some(InboundStreamFinished(StreamId(stream)))
+    StreamFinished(stream) => Some(InboundStreamFinished(stream))
+    StreamDropped(stream, reason) => Some(StreamDropped(stream, reason))
     StreamReset(stream, code) =>
-      Some(StreamReset(StreamId(stream), code.reinterpret_as_uint64()))
+      Some(StreamReset(stream, code.reinterpret_as_uint64()))
     SendStopped(stream, code) =>
-      Some(SendStopped(StreamId(stream), code.reinterpret_as_uint64()))
+      Some(SendStopped(stream, code.reinterpret_as_uint64()))
     Closed(code) => Some(PeerClosed(code.reinterpret_as_uint64()))
     TransportClosed(status) => Some(TransportFailed(Backend(status.to_int64())))
-    QueueOverflow => Some(TransportFailed(QueueOverflow))
+    AllocationFailed => Some(TransportFailed(Internal))
     Connected
     | DatagramSendStateChanged(_, _)
     | StreamClosed(_)
@@ -283,33 +304,36 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
 }
 
 ///|
-/// Native QUIC session facade that owns a `SessionDriver` and its
-/// `QuicSessionTransport`.
+/// Low-level native transport pump: owns a `QuicSessionTransport` and the
+/// portable `SessionDriver`, and exposes the plumbing operations adapters need
+/// (`handle_transport_event`, `receive`, completion callbacks, `committed`).
+///
+/// Application code should prefer `QuicSessionDriver`, which wraps this type
+/// and exposes only the application-facing API. Adapters such as the relay
+/// server use the pump directly.
 ///
 /// The facade configures stream delivery as committed with abort after FIN,
-/// installs one monotonic clock shared with the session, and translates raw
-/// `Connection` events into session events and transport completion callbacks.
-struct QuicSessionDriver {
-  transport : QuicSessionTransport
-  driver : @driver.SessionDriver[QuicSessionTransport]
+/// installs one monotonic clock shared with the session, and translates typed
+/// `Event` values into session events and transport completion callbacks.
+struct QuicSessionPump[T] {
+  transport : QuicSessionTransport[T]
+  driver : @driver.SessionDriver[QuicSessionTransport[T]]
 }
 
 ///|
-/// The driver uses the shared `SessionDriverConfig::default()` limits. `clock`
-/// defaults to the platform monotonic clock (`monotonic_now_ms()`) and is
-/// shared with the session through the driver's single monotonic clock.
-pub fn QuicSessionDriver::new(
-  connection : Connection,
+/// Create a pump with the given driver limits. `driver_config` defaults to
+/// `SessionDriverConfig::default()`. `clock` defaults to the platform
+/// monotonic clock (`monotonic_now_ms()`) and is shared with the session
+/// through the driver's single monotonic clock.
+pub fn[T] QuicSessionPump::new(
+  connection : T,
   session : @session.Session,
+  driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
-) -> QuicSessionDriver {
+) -> QuicSessionPump[T] {
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   let transport = QuicSessionTransport::new(connection)
-  let driver = @driver.SessionDriver::new(
-    transport,
-    session,
-    @driver.SessionDriverConfig::default(),
-  )
+  let driver = @driver.SessionDriver::new(transport, session, driver_config)
   driver.set_clock(clock)
   { transport, driver, }
 }
@@ -318,22 +342,24 @@ pub fn QuicSessionDriver::new(
 /// Return a driver-owned handle for running session operations. Operations
 /// share the driver clock, drain session notices, and route emitted actions
 /// through the driver's bounded pending queue and pump.
-pub fn QuicSessionDriver::operations(
-  self : QuicSessionDriver,
+pub fn[T : ConnectionOps] QuicSessionPump::operations(
+  self : QuicSessionPump[T],
 ) -> @driver.SessionOperations {
   self.driver.operations()
 }
 
 ///|
 /// Retry temporarily refused actions after transport progress.
-pub fn QuicSessionDriver::pump(self : QuicSessionDriver) -> Unit {
+pub fn[T : ConnectionOps] QuicSessionPump::pump(
+  self : QuicSessionPump[T],
+) -> Unit {
   self.driver.pump()
 }
 
 ///|
 /// Set the shared monotonic time explicitly for the next driver boundary.
-pub fn QuicSessionDriver::set_now_ms(
-  self : QuicSessionDriver,
+pub fn[T] QuicSessionPump::set_now_ms(
+  self : QuicSessionPump[T],
   now_ms : UInt64,
 ) -> Unit {
   self.driver.set_now_ms(now_ms)
@@ -342,69 +368,131 @@ pub fn QuicSessionDriver::set_now_ms(
 ///|
 /// Advance the shared monotonic clock, expire timed session state, and pump
 /// pending actions.
-pub fn QuicSessionDriver::tick(self : QuicSessionDriver) -> Unit {
+pub fn[T : ConnectionOps] QuicSessionPump::tick(
+  self : QuicSessionPump[T],
+) -> Unit {
   self.driver.tick()
 }
 
 ///|
 /// Earliest absolute deadline in the shared monotonic clock domain, or None
 /// when the driver has failed or has no pending deadlines.
-pub fn QuicSessionDriver::next_deadline_ms(self : QuicSessionDriver) -> UInt64? {
+pub fn[T] QuicSessionPump::next_deadline_ms(
+  self : QuicSessionPump[T],
+) -> UInt64? {
   self.driver.next_deadline_ms()
 }
 
 ///|
 /// Drain session notices produced since the last call.
-pub fn QuicSessionDriver::take_notices(
-  self : QuicSessionDriver,
+pub fn[T : ConnectionOps] QuicSessionPump::take_notices(
+  self : QuicSessionPump[T],
 ) -> Array[@session.SessionNotice] {
   self.driver.take_notices()
 }
 
 ///|
 /// Drain streams opened since the last call.
-pub fn QuicSessionDriver::take_opened_streams(
-  self : QuicSessionDriver,
+pub fn[T] QuicSessionPump::take_opened_streams(
+  self : QuicSessionPump[T],
 ) -> Array[(@session.StreamPurpose, @session.StreamId)] {
   self.driver.take_opened_streams()
 }
 
 ///|
 /// The reason the driver entered its terminal failure state, if any.
-pub fn QuicSessionDriver::failure(
-  self : QuicSessionDriver,
+pub fn[T] QuicSessionPump::failure(
+  self : QuicSessionPump[T],
 ) -> @driver.SessionDriverFailureReason? {
   self.driver.failure()
 }
 
 ///|
 /// Whether the driver has entered its terminal failure state.
-pub fn QuicSessionDriver::failed(self : QuicSessionDriver) -> Bool {
+pub fn[T] QuicSessionPump::failed(self : QuicSessionPump[T]) -> Bool {
   self.driver.failed()
 }
 
 ///|
+/// Begin a non-blocking close of the wrapped connection. The driver's
+/// `CloseConnection` action also uses this path, so a terminal session event
+/// never blocks the adapter event loop.
+pub fn[T : ConnectionOps] QuicSessionPump::begin_close(
+  self : QuicSessionPump[T],
+  error_code~ : Int64 = 0,
+) -> Unit {
+  self.transport.connection.close_connection(error_code)
+}
+
+///|
+/// Advance a begun close and report whether the connection is fully released.
+/// `timeout_ms` bounds the shutdown wait before the connection is force-closed.
+pub fn[T : ConnectionOps] QuicSessionPump::poll_close(
+  self : QuicSessionPump[T],
+  now_ms : UInt64,
+  timeout_ms : UInt64,
+) -> Bool {
+  self.transport.connection.poll_close_connection(now_ms, timeout_ms)
+}
+
+///|
 /// Whether a send accepted for this stream has not completed yet.
-pub fn QuicSessionDriver::has_pending_sends(
-  self : QuicSessionDriver,
+pub fn[T] QuicSessionPump::has_pending_sends(
+  self : QuicSessionPump[T],
   stream : @session.StreamId,
 ) -> Bool {
   self.driver.has_pending_sends(stream)
 }
 
 ///|
-/// Feed a session-level event directly to the driver.
-pub fn QuicSessionDriver::receive(
-  self : QuicSessionDriver,
+/// Feed a session-level event directly to the driver and return whether the
+/// driver accepted it, needs notices drained, or has closed. Adapters that
+/// receive session events from another layer use this plumbing entry point.
+pub fn[T : ConnectionOps] QuicSessionPump::receive_result(
+  self : QuicSessionPump[T],
   event : @session.SessionEvent,
-) -> Unit {
+) -> @driver.DriverReceiveResult {
   self.driver.receive(event)
 }
 
 ///|
+/// Feed a session-level event directly to the driver.
+pub fn[T : ConnectionOps] QuicSessionPump::receive(
+  self : QuicSessionPump[T],
+  event : @session.SessionEvent,
+) -> Unit {
+  ignore(self.driver.receive(event))
+}
+
+///|
+/// Whether the driver is holding session output that does not fit its bounded
+/// queues. Stop producing new session operations until draining clears this;
+/// transport events (including completion events) may still be fed unless
+/// `input_backpressured` is true.
+pub fn[T] QuicSessionPump::backpressured(self : QuicSessionPump[T]) -> Bool {
+  self.driver.backpressured()
+}
+
+///|
+/// Whether the driver needs the caller to drain session notices before it can
+/// consume more transport events. Only this condition stops event delivery;
+/// deferred output alone does not.
+pub fn[T] QuicSessionPump::input_backpressured(
+  self : QuicSessionPump[T],
+) -> Bool {
+  self.driver.input_backpressured()
+}
+
+///|
+/// Whether the driver or its session has reached a terminal closed state.
+pub fn[T] QuicSessionPump::is_closed(self : QuicSessionPump[T]) -> Bool {
+  self.driver.is_closed()
+}
+
+///|
 /// Complete the oldest pending stream send with a `SendComplete` event.
-pub fn QuicSessionDriver::complete_send(
-  self : QuicSessionDriver,
+pub fn[T] QuicSessionPump::complete_send(
+  self : QuicSessionPump[T],
   stream : @session.StreamId,
   canceled : Bool,
 ) -> Unit {
@@ -413,9 +501,9 @@ pub fn QuicSessionDriver::complete_send(
 
 ///|
 /// Complete the pending datagram send `id` from its transport state.
-pub fn QuicSessionDriver::complete_datagram(
-  self : QuicSessionDriver,
-  id : Int64,
+pub fn[T] QuicSessionPump::complete_datagram(
+  self : QuicSessionPump[T],
+  id : DatagramSendId,
   state : DatagramSendState,
 ) -> Unit {
   self.transport.complete_datagram(id, state)
@@ -423,47 +511,286 @@ pub fn QuicSessionDriver::complete_datagram(
 
 ///|
 /// Report that the peer committed all data and FIN for `stream`.
-pub fn QuicSessionDriver::committed(
-  self : QuicSessionDriver,
+pub fn[T : ConnectionOps] QuicSessionPump::committed(
+  self : QuicSessionPump[T],
   stream : @session.StreamId,
 ) -> Unit {
-  self.driver.receive(StreamDataCommitted(stream))
+  ignore(self.driver.receive(StreamDataCommitted(stream)))
 }
 
 ///|
-/// Translate and deliver one raw transport event.
+/// Result of a completion-only transport event: report the driver's current
+/// state without feeding a session event. `Backpressure` reports input-side
+/// backpressure (notices waiting for capacity), never deferred output alone.
+fn[T] QuicSessionPump::completion_result(
+  self : QuicSessionPump[T],
+) -> @driver.DriverReceiveResult {
+  if self.driver.failed() {
+    DriverFailed
+  } else if self.driver.is_closed() {
+    Closed
+  } else if self.driver.input_backpressured() {
+    Backpressure
+  } else {
+    Accepted
+  }
+}
+
+///|
+/// Translate and deliver one raw transport event and report whether the caller
+/// can continue feeding events.
 ///
 /// `SendComplete` and final `DatagramSendStateChanged` events complete the
-/// matching pending transport operation, `StreamDataCommitted` reports stream
-/// commitment, `Timeout` ticks the driver clock, and terminal transport events
-/// become session events.
-pub fn QuicSessionDriver::handle_transport_event(
-  self : QuicSessionDriver,
+/// matching pending transport operation, `StreamClosed` releases any orphaned
+/// stream waiters, `StreamDataCommitted` reports stream commitment, `Timeout`
+/// ticks the driver clock, and terminal transport events become session events
+/// after which remaining completion waiters are abandoned. A `Backpressure`
+/// result means the event was consumed and retained; stop feeding transport
+/// events, drain notices and opened streams, pump, and then resume. Output
+/// backpressure (staged actions) does not itself return `Backpressure`: the
+/// driver keeps consuming transport events, including completion events, so
+/// in-flight sends can finish while output is staged.
+pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(
+  self : QuicSessionPump[T],
   event : Event,
-) -> Unit {
+) -> @driver.DriverReceiveResult {
   match event {
-    Connected | StreamClosed(_) => ()
-    DatagramSendStateChanged(id, state) =>
+    Connected => self.completion_result()
+    StreamClosed(stream) => {
+      self.transport.abandon_send(stream)
+      self.completion_result()
+    }
+    DatagramSendStateChanged(id, state) => {
       self.transport.complete_datagram(id, state)
-    SendComplete(stream, canceled) =>
-      self.transport.complete_send(StreamId(stream), canceled)
+      self.completion_result()
+    }
+    SendComplete(stream, canceled) => {
+      self.transport.complete_send(stream, canceled)
+      self.completion_result()
+    }
     StreamDataCommitted(stream) =>
-      self.driver.receive(StreamDataCommitted(StreamId(stream)))
-    Timeout => self.driver.tick()
-    Closed(_) | TransportClosed(_) | QueueOverflow => {
+      self.driver.receive(StreamDataCommitted(stream))
+    Timeout => {
+      self.driver.tick()
+      self.completion_result()
+    }
+    Closed(_) | TransportClosed(_) | AllocationFailed => {
       // Terminal transport events stop further completion events. Deliver the
-      // terminal session state first, then release remaining datagram waiters
-      // so driver in-flight slots are not stranded.
-      match session_event_from_transport_event(event) {
+      // terminal session state first, then release remaining waiters so driver
+      // in-flight slots are not stranded.
+      let result = match session_event_from_transport_event(event) {
         Some(session_event) => self.driver.receive(session_event)
-        None => ()
+        None => self.completion_result()
       }
+      self.transport.abandon_all_sends()
       self.transport.abandon_datagrams()
+      result
     }
     _ =>
       match session_event_from_transport_event(event) {
         Some(session_event) => self.driver.receive(session_event)
-        None => ()
+        None => self.completion_result()
       }
+  }
+}
+
+///|
+/// Application-facing native QUIC session facade.
+///
+/// It owns a `QuicSessionPump` and exposes the same application API as the
+/// browser facade (`operations`, notices, opened streams, clock/deadline, and
+/// failure/backpressure state). Plumbing entry points (`receive`,
+/// `complete_send`, `complete_datagram`, `committed`) stay on
+/// `QuicSessionPump`; applications drive the event loop with typed `Event`
+/// values and `handle_transport_event`.
+struct QuicSessionDriver[T] {
+  pump : QuicSessionPump[T]
+}
+
+///|
+/// Create a facade with the given driver limits. `driver_config` defaults to
+/// `SessionDriverConfig::default()`. `clock` defaults to the platform
+/// monotonic clock (`monotonic_now_ms()`) and is shared with the session
+/// through the driver's single monotonic clock.
+pub fn[T] QuicSessionDriver::new(
+  connection : T,
+  session : @session.Session,
+  driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
+) -> QuicSessionDriver[T] {
+  { pump: QuicSessionPump::new(connection, session, driver_config~, clock~), }
+}
+
+///|
+/// Return a driver-owned handle for running session operations.
+pub fn[T : ConnectionOps] QuicSessionDriver::operations(
+  self : QuicSessionDriver[T],
+) -> @driver.SessionOperations {
+  self.pump.operations()
+}
+
+///|
+/// Retry temporarily refused actions after transport progress.
+pub fn[T : ConnectionOps] QuicSessionDriver::pump(
+  self : QuicSessionDriver[T],
+) -> Unit {
+  self.pump.pump()
+}
+
+///|
+/// Set the shared monotonic time explicitly for the next driver boundary.
+pub fn[T] QuicSessionDriver::set_now_ms(
+  self : QuicSessionDriver[T],
+  now_ms : UInt64,
+) -> Unit {
+  self.pump.set_now_ms(now_ms)
+}
+
+///|
+/// Advance the shared monotonic clock, expire timed session state, and pump
+/// pending actions.
+pub fn[T : ConnectionOps] QuicSessionDriver::tick(
+  self : QuicSessionDriver[T],
+) -> Unit {
+  self.pump.tick()
+}
+
+///|
+/// Earliest absolute deadline in the shared monotonic clock domain, or None
+/// when the driver has failed or has no pending deadlines.
+pub fn[T] QuicSessionDriver::next_deadline_ms(
+  self : QuicSessionDriver[T],
+) -> UInt64? {
+  self.pump.next_deadline_ms()
+}
+
+///|
+/// Drain session notices produced since the last call.
+pub fn[T : ConnectionOps] QuicSessionDriver::take_notices(
+  self : QuicSessionDriver[T],
+) -> Array[@session.SessionNotice] {
+  self.pump.take_notices()
+}
+
+///|
+/// Drain streams opened since the last call.
+pub fn[T] QuicSessionDriver::take_opened_streams(
+  self : QuicSessionDriver[T],
+) -> Array[(@session.StreamPurpose, @session.StreamId)] {
+  self.pump.take_opened_streams()
+}
+
+///|
+/// The reason the driver entered its terminal failure state, if any.
+pub fn[T] QuicSessionDriver::failure(
+  self : QuicSessionDriver[T],
+) -> @driver.SessionDriverFailureReason? {
+  self.pump.failure()
+}
+
+///|
+/// Whether the driver has entered its terminal failure state.
+pub fn[T] QuicSessionDriver::failed(self : QuicSessionDriver[T]) -> Bool {
+  self.pump.failed()
+}
+
+///|
+/// Whether a send accepted for this stream has not completed yet.
+pub fn[T] QuicSessionDriver::has_pending_sends(
+  self : QuicSessionDriver[T],
+  stream : @session.StreamId,
+) -> Bool {
+  self.pump.has_pending_sends(stream)
+}
+
+///|
+/// Whether the driver is holding session output that does not fit its bounded
+/// queues. Stop producing new session operations until draining clears this;
+/// transport events may still be fed unless `input_backpressured` is true.
+pub fn[T] QuicSessionDriver::backpressured(self : QuicSessionDriver[T]) -> Bool {
+  self.pump.backpressured()
+}
+
+///|
+/// Whether the driver needs the caller to drain session notices before it can
+/// consume more transport events. Only this condition stops event delivery.
+pub fn[T] QuicSessionDriver::input_backpressured(
+  self : QuicSessionDriver[T],
+) -> Bool {
+  self.pump.input_backpressured()
+}
+
+///|
+/// Whether the driver or its session has reached a terminal closed state.
+pub fn[T] QuicSessionDriver::is_closed(self : QuicSessionDriver[T]) -> Bool {
+  self.pump.is_closed()
+}
+
+///|
+/// Translate and deliver one typed transport event. Returns `Backpressure` when
+/// session notices need draining: stop feeding events, drain notices and
+/// opened streams, pump, and then resume. Output-side backpressure alone does
+/// not stop event delivery.
+pub fn[T : ConnectionOps] QuicSessionDriver::handle_transport_event(
+  self : QuicSessionDriver[T],
+  event : Event,
+) -> @driver.DriverReceiveResult {
+  self.pump.handle_transport_event(event)
+}
+
+///|
+/// Deliver one typed transport event and resolve input-side backpressure by
+/// draining notices and opened streams through the supplied callbacks and
+/// pumping until the driver can accept events again. This is the native counterpart of the
+/// browser facade's event loop helper: applications that do not need the
+/// low-level pump can keep their event loop to "next connection event ->
+/// deliver".
+pub fn[T : ConnectionOps] QuicSessionDriver::deliver_transport_event(
+  self : QuicSessionDriver[T],
+  event : Event,
+  on_notice : (@session.SessionNotice) -> Unit,
+  on_opened : (@session.StreamPurpose, @session.StreamId) -> Unit,
+) -> @driver.DriverReceiveResult {
+  match self.pump.handle_transport_event(event) {
+    Backpressure => {
+      let mut progress = true
+      while progress && self.pump.input_backpressured() {
+        progress = false
+        let notices = self.pump.take_notices()
+        if !notices.is_empty() {
+          progress = true
+        }
+        for notice in notices {
+          on_notice(notice)
+        }
+        let opened = self.pump.take_opened_streams()
+        if !opened.is_empty() {
+          progress = true
+        }
+        for entry in opened {
+          on_opened(entry.0, entry.1)
+        }
+        self.pump.pump()
+      }
+      // Input backpressure clears as soon as the session's pending notices fit
+      // in the driver queue. Drain what is already queued so the caller sees
+      // every notice produced while the event was consumed.
+      for notice in self.pump.take_notices() {
+        on_notice(notice)
+      }
+      for entry in self.pump.take_opened_streams() {
+        on_opened(entry.0, entry.1)
+      }
+      if self.pump.failed() {
+        DriverFailed
+      } else if self.pump.is_closed() {
+        Closed
+      } else if self.pump.input_backpressured() {
+        Backpressure
+      } else {
+        Accepted
+      }
+    }
+    result => result
   }
 }

@@ -1215,3 +1215,37 @@ test "dropping the control stream ends the session locally" {
   )
   assert_eq(client.state(), Closed)
 }
+
+///|
+test "closed session exposes explicit closure and ignores later events" {
+  let session = client_session_ready()
+  assert_false(session.is_closed())
+  assert_eq(session.close(0UL, b"done"), [CloseConnection(0UL, b"done")])
+  assert_true(session.is_closed())
+  assert_eq(session.state(), Closed)
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(0UL, b"done"))),
+  ])
+  // A repeated close is a no-op and never emits a second end notice.
+  assert_eq(session.close(1UL, b"again"), [])
+  assert_eq(session.take_notices(), [])
+  // Events after closure produce no actions or notices.
+  assert_eq(session.receive(Clock(5UL)), Ok([]))
+  assert_eq(session.receive(StreamData(StreamId(10), b"x")), Ok([]))
+  assert_eq(session.take_notices(), [])
+  // Local operations reject explicitly with SessionClosed.
+  assert_eq(session.start(), Err(SessionClosed))
+  assert_eq(session.send_goaway(0UL), Err(SessionClosed))
+  assert_eq(session.close(0UL, b""), [])
+}
+
+///|
+test "peer close emits one end notice and is observable through is_closed" {
+  let session = client_session_ready()
+  assert_eq(session.receive(PeerClosed(7UL)), Ok([]))
+  assert_true(session.is_closed())
+  assert_eq(session.state(), Closed)
+  assert_eq(session.take_notices(), [Lifecycle(SessionEndedNotice(Peer(7UL)))])
+  assert_eq(session.receive(PeerClosed(8UL)), Ok([]))
+  assert_eq(session.take_notices(), [])
+}

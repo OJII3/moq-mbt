@@ -1,14 +1,10 @@
 ///|
 /// Errors from request-stream and track state handling.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum TrackSessionError {
-  InvalidControlMessage
-  TrackMismatch
-  DuplicateSubscription
-  InvalidRequestId
   AliasMismatch
   UnexpectedMessage
-  BufferLimitExceeded
   IncompleteObjectStream
   ObjectIdNotIncreasing
   ObjectStreamsStillOpen

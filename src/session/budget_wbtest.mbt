@@ -1,0 +1,108 @@
+///|
+fn budget_wbtest_ready(max_session_buffered_bytes : UInt64) -> Session {
+  let session = Session::new(Client, Draft22, { options: [], }, config={
+    ..SessionConfig::default(),
+    max_session_buffered_bytes,
+  }).unwrap()
+  ignore(
+    session.receive(
+      DatagramSendCapabilityChanged(enabled=true, max_length=65535),
+    ),
+  )
+  ignore(session.take_notices())
+  ignore(session.start())
+  ignore(session.take_notices())
+  ignore(session.receive(StreamOpened(Control, StreamId(10))))
+  ignore(session.take_notices())
+  ignore(session.receive(InboundStreamStarted(StreamId(11), Unidirectional)))
+  ignore(session.take_notices())
+  ignore(session.receive(StreamData(StreamId(11), b"\xaf\x00\x00\x00")))
+  ignore(session.take_notices())
+  session
+}
+
+///|
+test "session aggregate receive budget rejects accumulation across streams" {
+  let session = budget_wbtest_ready(5UL)
+  assert_eq(session.session_buffered_bytes(), 0UL)
+  ignore(session.receive(InboundStreamStarted(StreamId(40), Unidirectional)))
+  ignore(session.receive(InboundStreamStarted(StreamId(42), Unidirectional)))
+  assert_eq(session.receive(StreamData(StreamId(40), b"\xff\x00\x00")), Ok([]))
+  assert_eq(session.session_buffered_bytes(), 3UL)
+  assert_eq(
+    session.receive(StreamData(StreamId(42), b"\xff\x00\x00")),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_true(session.is_closed())
+}
+
+///|
+test "session aggregate receive budget is released when a stream buffer is dropped" {
+  let session = budget_wbtest_ready(5UL)
+  ignore(session.receive(InboundStreamStarted(StreamId(40), Unidirectional)))
+  ignore(session.receive(InboundStreamStarted(StreamId(42), Unidirectional)))
+  assert_eq(session.receive(StreamData(StreamId(40), b"\xff\x00\x00")), Ok([]))
+  assert_eq(session.receive(StreamReset(StreamId(40), 0UL)), Ok([]))
+  assert_eq(session.session_buffered_bytes(), 0UL)
+  assert_eq(session.receive(StreamData(StreamId(42), b"\xff\x00\x00")), Ok([]))
+}
+
+///|
+test "session aggregate budget charges retained tombstones and request records" {
+  let session = budget_wbtest_ready(64UL)
+  assert_eq(session.session_buffered_bytes(), 0UL)
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let (request_id, _) = session.track_status(track).unwrap()
+  ignore(session.receive(StreamOpened(Request(request_id), StreamId(20))))
+  ignore(session.take_notices())
+  ignore(session.cancel_request(request_id))
+  ignore(session.take_notices())
+  assert_true(session.session_buffered_bytes() >= 64UL)
+  assert_eq(
+    session.receive(StreamData(StreamId(11), b"\x10\x00")),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+}
+
+///|
+test "default handshake buffer limit matches the default SessionConfig limit" {
+  let client = ClientHandshake::new(Draft22, { options: [], }).unwrap()
+  let server = ServerHandshake::new(Draft22, { options: [], }).unwrap()
+  assert_eq(
+    client.state.buffer_limit,
+    SessionConfig::default().control_stream_buffer_limit,
+  )
+  assert_eq(
+    server.state.buffer_limit,
+    SessionConfig::default().control_stream_buffer_limit,
+  )
+}
+
+///|
+test "aggregate budget charges consumed chunk prefixes still retained by ByteQueue" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let frame = @protocol.encode_subscribe({
+    request_id: 1UL,
+    track,
+    parameters: [],
+  }).unwrap()
+  // One complete request frame plus one trailing incomplete byte. The chunk
+  // stays referenced even though only one unread byte remains after decoding.
+  let chunk = frame + b"\x00"
+  let limit = chunk.length().to_uint64() + 64UL + 1UL
+  let session = budget_wbtest_ready(limit)
+  ignore(session.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
+  assert_eq(session.receive(StreamData(StreamId(40), chunk)), Ok([]))
+  assert_eq(session.session_buffered_bytes(), chunk.length().to_uint64() + 64UL)
+  ignore(session.receive(InboundStreamStarted(StreamId(42), Unidirectional)))
+  assert_eq(
+    session.receive(StreamData(StreamId(42), b"\xff\x00")),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+}

@@ -16,9 +16,15 @@ extern "C" fn native_connect(
   insecure : Bool,
   max_queued_bytes : Int32,
   max_queued_events : Int32,
-  max_streams : Int32,
+  resume_queued_bytes : Int32,
+  resume_queued_events : Int32,
+  max_peer_bidi_streams : Int32,
+  max_peer_unidi_streams : Int32,
   handshake_timeout_ms : Int32,
   idle_timeout_ms : Int32,
+  execution_profile : Int32,
+  send_buffering : Bool,
+  datagram_receive : Bool,
 ) -> RawConnection = "moq_connection_connect"
 
 ///|
@@ -56,6 +62,7 @@ extern "C" fn native_negotiated_alpn(
 extern "C" fn native_stream_close(
   connection : RawConnection,
   stream : RawStream,
+  purge_mask : Int32,
 ) -> Unit = "moq_connection_stream_close"
 
 ///|
@@ -83,12 +90,13 @@ extern "C" fn native_stop_receiving(
 ) -> Int32 = "moq_connection_stop_receiving"
 
 ///|
-#borrow(data)
+#borrow(data, status_out)
 extern "C" fn native_send_datagram(
   connection : RawConnection,
   data : Bytes,
   length : Int32,
   id : Int64,
+  status_out : Bytes,
 ) -> Int32 = "moq_connection_send_datagram"
 
 ///|
@@ -125,6 +133,12 @@ extern "C" fn native_shutdown(
 extern "C" fn native_shutdown_complete(connection : RawConnection) -> Bool = "moq_connection_shutdown_complete"
 
 ///|
+extern "C" fn native_force_close(connection : RawConnection) -> Unit = "moq_connection_force_close"
+
+///|
+extern "C" fn native_abandon(connection : RawConnection) -> Unit = "moq_connection_abandon"
+
+///|
 extern "C" fn native_free(connection : RawConnection) -> Unit = "moq_connection_free"
 
 ///|
@@ -145,7 +159,7 @@ pub fn monotonic_now_ms() -> UInt64 {
 priv type RawServer
 
 ///|
-#borrow(cert_path, key_path, host, alpn, err_buf)
+#borrow(cert_path, key_path, host, alpn, status_out)
 extern "C" fn native_server_listen(
   cert_path : Bytes,
   key_path : Bytes,
@@ -155,11 +169,16 @@ extern "C" fn native_server_listen(
   alpn_len : Int32,
   max_queued_bytes : Int32,
   max_queued_events : Int32,
-  max_streams : Int32,
+  resume_queued_bytes : Int32,
+  resume_queued_events : Int32,
+  max_peer_bidi_streams : Int32,
+  max_peer_unidi_streams : Int32,
   handshake_timeout_ms : Int32,
   idle_timeout_ms : Int32,
-  err_buf : Bytes,
-  err_cap : Int32,
+  execution_profile : Int32,
+  send_buffering : Bool,
+  datagram_receive : Bool,
+  status_out : Bytes,
 ) -> RawServer = "moq_server_listen"
 
 ///|

@@ -70,21 +70,27 @@ test "Session rejects a second initial response after either request is accepted
     reason: b"no",
     redirect: b"",
   }).unwrap()
-  for response in [publish_ok, rejected] {
-    let session = publisher_announced()
-    assert_eq(
-      session.receive(StreamData(StreamId(20), response)),
-      Ok([AbortSend(StreamId(20), 3), StopReceiving(StreamId(20), 3)]),
-    )
-    assert_eq(session.take_notices(), [
-      Subscribe(
-        LocalSubscriptionEndedNotice(0, 20, {
-          namespace_fields: [b"demo"],
-          name: b"video",
-        }),
-      ),
-    ])
-  }
+  let request_ok_session = publisher_announced()
+  assert_eq(
+    request_ok_session.receive(StreamData(StreamId(20), publish_ok)),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(request_ok_session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
+  let rejected_session = publisher_announced()
+  assert_eq(
+    rejected_session.receive(StreamData(StreamId(20), rejected)),
+    Ok([AbortSend(StreamId(20), 3), StopReceiving(StreamId(20), 3)]),
+  )
+  assert_eq(rejected_session.take_notices(), [
+    Subscribe(
+      LocalSubscriptionEndedNotice(0, 20, {
+        namespace_fields: [b"demo"],
+        name: b"video",
+      }),
+    ),
+  ])
   for response in [subscribe_ok, rejected] {
     let session = subscriber_started()
     assert_eq(

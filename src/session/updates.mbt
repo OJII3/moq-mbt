@@ -53,6 +53,55 @@ fn subscription_forward(parameters : Array[@protocol.MessageParameter]) -> Bool 
 }
 
 ///|
+/// Reject every pending peer update on a published subscription, terminate the
+/// subscription with UPDATE_FAILED, and release the rejected update IDs.
+fn Session::reject_published_subscription_updates(
+  self : Session,
+  stream : StreamId,
+  subscription : PublishedSubscription,
+  owner : SubscriptionPublisher,
+  rejected_updates : Array[RequestId],
+  error : @protocol.RequestErrorMessage,
+) -> Result[Array[SessionAction], SessionError] {
+  let bytes = match @protocol.encode_request_error(error) {
+    Ok(value) => value
+    Err(value) => return Err(Encoding(value))
+  }
+  let request_id = owner.subscription_request_id
+  subscription.pending_updates = []
+  if owner.local_publish() {
+    if self.track_requests.requests.get(request_id) is Some(request) {
+      request.mark_terminal(self)
+    }
+  } else if self.track_requests.inbound_subscriptions.get(stream)
+    is Some(inbound) {
+    inbound.state = Terminal
+  }
+  subscription.pending_failure = Some({
+    code: 8UL,
+    stream_count: subscription.opened_stream_count,
+    reason: b"",
+  })
+  let actions : Array[SessionAction] = []
+  for rejected_id in rejected_updates {
+    actions.push(SendChunk(stream, bytes))
+    self.emit_notice(
+      Subscribe(
+        PeerSubscriptionUpdateRejectedNotice(
+          InboundRequestUpdate::new(request_id, rejected_id, stream),
+          error,
+        ),
+      ),
+    )
+  }
+  actions.append(self.remove_fill_fetches(request_id, error.code))
+  actions.append(self.stop_subscription_object_sends(stream, 0UL))
+  actions.append(self.finish_failed_subscription(stream))
+  self.release_peer_update_ids(rejected_updates)
+  Ok(actions)
+}
+
+///|
 fn Session::receive_peer_subscription_update(
   self : Session,
   stream : StreamId,
@@ -62,7 +111,7 @@ fn Session::receive_peer_subscription_update(
     return Err(InvalidRequestId)
   }
   let update_id = RequestId(message.request_id)
-  if self.request_routing.peer_request_ids.get(update_id) is Some(_) {
+  if self.peer_request_id_seen(update_id) {
     return Err(DuplicateRequestId)
   }
   let owner = match self.active_subscription_publisher(stream) {
@@ -74,52 +123,47 @@ fn Session::receive_peer_subscription_update(
     is Some(subscription) else {
     return Err(SubscriptionNotAccepted)
   }
-  self.request_routing.peer_request_ids[update_id] = stream
+  match self.register_peer_update_id(update_id, stream) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   if self.control.control_goaway_sent {
-    let error = @protocol.RequestErrorMessage::{
-      code: request_error_going_away,
-      retry_interval: 0UL,
-      reason: b"",
-      redirect: b"",
-    }
-    let bytes = match @protocol.encode_request_error(error) {
-      Ok(value) => value
-      Err(value) => return Err(Encoding(value))
-    }
     let rejected_updates = subscription.pending_updates.map(fn(pending) {
       pending.request_id
     })
     rejected_updates.push(update_id)
-    subscription.pending_updates = []
-    if owner.local_publish() {
-      if self.track_requests.requests.get(request_id) is Some(request) {
-        request.mark_terminal(self)
-      }
-    } else if self.track_requests.inbound_subscriptions.get(stream)
-      is Some(inbound) {
-      inbound.state = Terminal
-    }
-    subscription.pending_failure = Some({
-      code: 8UL,
-      stream_count: subscription.opened_stream_count,
-      reason: b"",
+    return self.reject_published_subscription_updates(
+      stream,
+      subscription,
+      owner,
+      rejected_updates,
+      {
+        code: request_error_going_away,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      },
+    )
+  }
+  if self.pending_peer_update_limit_reached(
+      subscription.pending_updates.length(),
+    ) {
+    let rejected_updates = subscription.pending_updates.map(fn(pending) {
+      pending.request_id
     })
-    let actions : Array[SessionAction] = []
-    for update_id in rejected_updates {
-      actions.push(SendChunk(stream, bytes))
-      self.emit_notice(
-        Subscribe(
-          PeerSubscriptionUpdateRejectedNotice(
-            InboundRequestUpdate::new(request_id, update_id, stream),
-            error,
-          ),
-        ),
-      )
-    }
-    actions.append(self.remove_fill_fetches(request_id, error.code))
-    actions.append(self.stop_subscription_object_sends(stream, 0UL))
-    actions.append(self.finish_failed_subscription(stream))
-    return Ok(actions)
+    rejected_updates.push(update_id)
+    return self.reject_published_subscription_updates(
+      stream,
+      subscription,
+      owner,
+      rejected_updates,
+      {
+        code: request_error_excessive_load,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      },
+    )
   }
   let previous = if subscription.pending_updates.is_empty() {
     subscription.parameters
@@ -300,7 +344,16 @@ pub fn Session::accept_subscription_update(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  let fill_track = match pending.fill {
+    Some(_) =>
+      match self.track_requests.requests.get(publisher_request_id) {
+        Some(request) => Some(request.track)
+        None => return Err(UnknownRequest)
+      }
+    None => None
+  }
   ignore(subscription.pending_updates.remove(0))
+  self.release_peer_update_id(pending.request_id)
   self.retention_dirty = true
   subscription.parameters = pending.effective_parameters
   subscription.forward = forwarding
@@ -343,10 +396,7 @@ pub fn Session::accept_subscription_update(
     actions.append(self.stop_subscription_object_sends(stream, 0UL))
   }
   if pending.fill is Some(fill) {
-    let track = match self.track_requests.requests.get(publisher_request_id) {
-      Some(request) => request.track
-      None => return Err(UnknownRequest)
-    }
+    let track = fill_track.unwrap()
     let filter = fill_location_filter(fill, subscription.parameters)
     match resolve_fill_range(filter, response_largest) {
       Some((start, end)) => {
@@ -403,7 +453,11 @@ pub fn Session::reject_subscription_update(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  let rejected_updates = subscription.pending_updates.map(fn(pending) {
+    pending.request_id
+  })
   subscription.pending_updates = []
+  self.release_peer_update_ids(rejected_updates)
   self.retention_dirty = true
   match self.subscription_stream_publisher(stream) {
     Some(owner) if !owner.local_publish() =>

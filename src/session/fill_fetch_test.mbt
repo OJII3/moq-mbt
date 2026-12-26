@@ -1137,6 +1137,7 @@ test "resetting or stopping local PUBLISH aborts its update-created fill fetch" 
 ///|
 test "GOAWAY timeout on local PUBLISH removes update-created fill fetch and allows drain" {
   let publisher = fill_test_local_publish_update()
+  ignore(publisher.receive(Clock(0UL)))
   assert_eq(
     publisher.send_goaway(0UL),
     Ok([

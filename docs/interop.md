@@ -72,14 +72,14 @@ nix develop -c moon run --release --target native src/cmd/setup_probe -- \
   relay.example.com 443 /moq
 ~~~
 
-引数はホスト、ポート、MoQ URI の path と query。クライアントは ALPN moqt-22 だけを提示し、QUIC DATAGRAM の交渉を確認してから SETUP を送る。Native QUIC 用の PATH、AUTHORITY、MOQT_IMPLEMENTATION を含める。接続から相手の SETUP 受信までの期限は 10 秒。相手の SETUP 受信と自分の SETUP の ACK を待ってから接続を終了する。証明書検証は既定で有効。
+引数はホスト、ポート、MoQ URI の path と query。クライアントは `protocol.alpn_for(Draft22)` が返す ALPN `moqt-22` だけを提示し、QUIC DATAGRAM の交渉を確認してから SETUP を送る。Native QUIC 用の PATH、AUTHORITY、MOQT_IMPLEMENTATION を含める。MOQT_IMPLEMENTATION は `protocol.implementation_name_bytes` が `moon.mod` の version と同期した `protocol.implementation_version` から組み立てる。接続から相手の SETUP 受信までの期限は 10 秒。相手の SETUP 受信と自分の SETUP の ACK を待ってから接続を終了する。証明書検証は既定で有効。
 
 ## API とリソースの範囲
 
-ClientHandshake は I/O、時計、スレッドを持たない。バージョンは生成時に明示する。受信 SETUP の保持は最大 65,546 bytes に制限し、完了時に保持領域を解放する。エラー後は呼び出し元が対応する close code で接続を終了し、ハンドシェイクを破棄する。
+`ClientHandshake` / `ServerHandshake` は I/O、時計、スレッドを持たない。バージョンは生成時に明示し、`new` は SETUP のエンコード失敗や検証失敗を `HandshakeError` として返す。受信 SETUP の保持は既定 1 MiB（`SessionConfig::control_stream_buffer_limit` と同じ上限で、`buffer_limit` 引数で変更可能）に制限し、完了時に保持領域を解放する。SETUP の受信検証は `session/setup_handshake.mbt` に共通化する。エラー後は呼び出し元が `HandshakeError::close_code()` の close code で接続を終了し、ハンドシェイクを破棄する。`SessionError::protocol_close_code()` はピアのプロトコル違反由来のエラーだけに close code を返し、ローカル API の誤用・encoding 失敗・stream 単位の失敗は `None` を返す。
 
 MsQuic の callback は C のメモリだけを操作し、受信データをキューにコピーする。MoonBit の割り当ては呼び出し元がイベントを取り出す際に行う。stream 送信 buffer は `SEND_COMPLETE` まで保持し、そのイベントは QUIC ACK / cancel を示す。Datagram buffer は最終送信状態まで保持し、`DatagramSendStateChanged` は送信、喪失、ack、cancel を区別する。acknowledged は QUIC 層の確認であり、アプリケーションの配送確認ではない。
 
-受信イベントは 1 MiB / 256 件を目安に保持する。この上限に達すると adapter は該当 stream の受信 callback を停止し、アプリケーションが event を取り出して半分以下になった時点で再開する。接続全体は停止しない。単一の receive callback が上限を超える分は、その callback の範囲で一時的に保持する。stream 送信は 1 MiB / 256 件、Datagram 送信は 1 MiB / 64 件まで保持する。ストリーム上限は同時 64 本。上限超過を暗黙のデータ破棄として扱わない。
+受信イベント・ローカル送信・Datagram 送信の上限、ストリーム上限、タイムアウトは `TransportConfig` で設定する（既定は受信 1 MiB / 256 件、再開しきい値 512 KiB / 128 件、ローカル stream 表 64、active incoming / outgoing 64、peer bidi / unidi 64、handshake 10 s、idle 30 s、datagram send 64、`close_timeout_ms = 1000`）。受信イベントが上限に達すると adapter は該当 stream の受信 callback を停止し、アプリケーションが event を取り出して `resume_queued_events` / `resume_queued_bytes` 以下になった時点で再開する。接続全体は停止しない。単一の receive callback が上限を超える分は、その callback の範囲で一時的に保持する。ストリーム上限や active stream 上限に達した peer stream は `Event::StreamDropped` でその stream だけを閉じ、上限超過を暗黙のデータ破棄として扱わない。上限値の根拠は `TransportConfig` のフィールドコメントを参照する。
 
-track_probe は一度に一つの track を publish または subscribe し、各 Group に一つの Subgroup stream を開く。session API は複数の track request と複数の Object stream を管理する。transport.Connection の操作は単一の呼び出し元から直列に行い、終了時には close() を呼ぶ。自動 finalizer はない。Native executable は -lmsquic -lpthread を link する。
+track_probe は一度に一つの track を publish または subscribe し、各 Group に一つの Subgroup stream を開く。session API は複数の track request と複数の Object stream を管理する。`transport.Connection` の操作は単一の呼び出し元から直列に行い、終了時には `close()` を呼ぶ（同期待ちは通常 shutdown と強制 shutdown を各 `TransportConfig::close_timeout_ms` で上限づけ、最大 2×）。イベントループでは `begin_close()` / `poll_close()` を使う。自動 finalizer はない。Native executable は -lmsquic -lpthread を link する。

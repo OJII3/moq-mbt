@@ -2,26 +2,129 @@
 /// Call `close` when finished; methods run on the calling thread.
 struct Server {
   mut raw : RawServer?
+  config : TransportConfig
+  version : @protocol.Version
 }
 
 ///|
-fn server_error_message(bytes : Bytes) -> String {
-  let array = bytes.to_array()
-  let mut length = 0
-  while length < array.length() && array[length] != b'\x00' {
-    length += 1
+/// Status codes written by the native stub. The stub only reports which
+/// primitive operation failed and a numeric detail; user-facing messages are
+/// formatted here in MoonBit.
+let server_status_cert_missing : Int32 = 1
+
+///|
+let server_status_cert_inaccessible : Int32 = 2
+
+///|
+let server_status_cert_not_file : Int32 = 3
+
+///|
+let server_status_cert_unreadable : Int32 = 4
+
+///|
+let server_status_key_missing : Int32 = 5
+
+///|
+let server_status_key_inaccessible : Int32 = 6
+
+///|
+let server_status_key_not_file : Int32 = 7
+
+///|
+let server_status_key_unreadable : Int32 = 8
+
+///|
+let server_status_invalid_host : Int32 = 9
+
+///|
+let server_status_host_no_address : Int32 = 10
+
+///|
+let server_status_out_of_memory : Int32 = 11
+
+///|
+let server_status_msquic_open : Int32 = 12
+
+///|
+let server_status_registration : Int32 = 13
+
+///|
+let server_status_configuration : Int32 = 14
+
+///|
+let server_status_credential : Int32 = 15
+
+///|
+let server_status_listener_open : Int32 = 16
+
+///|
+let server_status_listener_start : Int32 = 17
+
+///|
+let server_status_invalid_argument : Int32 = 18
+
+///|
+/// Format the native listener failure status into a user-facing message.
+fn server_listen_error_message(
+  code : Int32,
+  detail : Int32,
+  cert_path : String,
+  key_path : String,
+  bind_host : String,
+) -> String {
+  if code == server_status_cert_missing {
+    "certificate file not found: \{cert_path}"
+  } else if code == server_status_cert_inaccessible {
+    "certificate file is inaccessible: \{cert_path} (errno \{detail})"
+  } else if code == server_status_cert_not_file {
+    "certificate path is not a regular file: \{cert_path}"
+  } else if code == server_status_cert_unreadable {
+    "certificate file is not readable: \{cert_path} (errno \{detail})"
+  } else if code == server_status_key_missing {
+    "private key file not found: \{key_path}"
+  } else if code == server_status_key_inaccessible {
+    "private key file is inaccessible: \{key_path} (errno \{detail})"
+  } else if code == server_status_key_not_file {
+    "private key path is not a regular file: \{key_path}"
+  } else if code == server_status_key_unreadable {
+    "private key file is not readable: \{key_path} (errno \{detail})"
+  } else if code == server_status_invalid_host {
+    "invalid bind host '\{bind_host}': resolution error \{detail}"
+  } else if code == server_status_host_no_address {
+    "bind host '\{bind_host}' did not resolve to an IPv4 or IPv6 address"
+  } else if code == server_status_out_of_memory {
+    "out of memory"
+  } else if code == server_status_msquic_open {
+    "MsQuic open failed (status \{detail})"
+  } else if code == server_status_registration {
+    "MsQuic registration failed (status \{detail})"
+  } else if code == server_status_configuration {
+    "MsQuic configuration failed (status \{detail})"
+  } else if code == server_status_credential {
+    "TLS credential load failed (status \{detail}); check certificate and key files"
+  } else if code == server_status_listener_open {
+    "MsQuic listener open failed (status \{detail})"
+  } else if code == server_status_listener_start {
+    "MsQuic listener start failed (status \{detail})"
+  } else if code == server_status_invalid_argument {
+    "invalid server configuration"
+  } else {
+    "MsQuic server initialization failed"
   }
-  @utf8.decode_lossy(bytes[:length])
 }
 
 ///|
-/// Start a QUIC listener using ALPN `moqt-22` and the given PEM certificate and
-/// private key files. `port` may be 0 to bind an ephemeral UDP port.
+/// Start a QUIC listener offering the ALPN for `version` and the given PEM
+/// certificate and private key files. `port` may be 0 to bind an ephemeral UDP
+/// port. `config` supplies all operational limits and FFI policy; see
+/// `TransportConfig`.
 pub fn Server::listen(
   cert_path : String,
   key_path : String,
   bind_host : String,
   port : Int32,
+  config~ : TransportConfig = TransportConfig::default(),
+  version~ : @protocol.Version = Draft22,
 ) -> Server raise TransportError {
   if cert_path.is_empty() || cert_path.contains("\u0000") {
     raise TransportError("invalid certificate path")
@@ -37,11 +140,12 @@ pub fn Server::listen(
   if port < 0 || port > 65535 {
     raise TransportError("invalid server port")
   }
+  config.validate()
   let cert_cstr = @utf8.encode(cert_path) + b"\x00"
   let key_cstr = @utf8.encode(key_path) + b"\x00"
   let host_cstr = @utf8.encode(bind_host) + b"\x00"
-  let alpn = b"moqt-22"
-  let error_buffer = Bytes::make(512, 0)
+  let alpn = @protocol.alpn_bytes_for(version)
+  let status_buffer = Bytes::make(8, 0)
   let raw = native_server_listen(
     cert_cstr,
     key_cstr,
@@ -49,25 +153,27 @@ pub fn Server::listen(
     port,
     alpn,
     alpn.length(),
-    max_bytes,
-    max_events,
-    max_streams,
-    handshake_timeout_ms,
-    idle_timeout_ms,
-    error_buffer,
-    error_buffer.length(),
+    config.max_queued_bytes,
+    config.max_queued_events,
+    config.resume_queued_bytes,
+    config.resume_queued_events,
+    config.max_peer_bidi_streams,
+    config.max_peer_unidi_streams,
+    config.handshake_timeout_ms,
+    config.idle_timeout_ms,
+    config.execution_profile.code(),
+    config.send_buffering,
+    config.datagram_receive,
+    status_buffer,
   )
   if !native_server_valid(raw) {
-    let message = server_error_message(error_buffer)
+    let code = read_i32_le(status_buffer, 0)
+    let detail = read_i32_le(status_buffer, 4)
     raise TransportError(
-      if message.is_empty() {
-        "MsQuic server initialization failed"
-      } else {
-        message
-      },
+      server_listen_error_message(code, detail, cert_path, key_path, bind_host),
     )
   }
-  { raw: Some(raw), }
+  { raw: Some(raw), config, version, }
 }
 
 ///|
@@ -89,7 +195,7 @@ pub fn Server::accept(
   if !native_connection_valid(connection) {
     None
   } else {
-    Some(Connection::from_raw(connection))
+    Some(Connection::from_raw(connection, self.config, self.version))
   }
 }
 

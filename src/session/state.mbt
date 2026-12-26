@@ -35,6 +35,8 @@ priv struct RequestRoutingState {
   discarded_request_stream_routes : Array[StreamId]
   inbound_buffers : Map[StreamId, ByteQueue]
   peer_request_ids : Map[RequestId, StreamId]
+  peer_update_ids : Map[RequestId, StreamId]
+  peer_update_id_history : Array[RequestId]
   request_goaway_streams : Map[StreamId, Bool]
   request_goaway_deadlines : Map[StreamId, UInt64]
 }
@@ -47,6 +49,8 @@ fn RequestRoutingState::new() -> RequestRoutingState {
     discarded_request_stream_routes: [],
     inbound_buffers: {},
     peer_request_ids: {},
+    peer_update_ids: {},
+    peer_update_id_history: [],
     request_goaway_streams: {},
     request_goaway_deadlines: {},
   }
@@ -59,6 +63,8 @@ fn RequestRoutingState::clear(self : RequestRoutingState) -> Unit {
   self.discarded_request_stream_routes.clear()
   self.inbound_buffers.clear()
   self.peer_request_ids.clear()
+  self.peer_update_ids.clear()
+  self.peer_update_id_history.clear()
   self.request_goaway_streams.clear()
   self.request_goaway_deadlines.clear()
 }

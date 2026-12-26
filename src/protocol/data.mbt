@@ -1,6 +1,7 @@
 ///|
 /// How the Subgroup ID is represented by a Subgroup stream header.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SubgroupIdMode {
   Zero
   FirstObject
@@ -10,6 +11,7 @@ pub(all) enum SubgroupIdMode {
 ///|
 /// Status values defined by Draft 22 for subscription Objects.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum ObjectStatus {
   Normal
   EndOfGroup

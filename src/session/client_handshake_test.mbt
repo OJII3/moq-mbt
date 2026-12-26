@@ -125,3 +125,27 @@ test "maximum SETUP frame preserves bytes beyond the receive buffer limit" {
     Ok(Ready(setup, b"next message")),
   )
 }
+
+///|
+test "client handshake reports local SETUP encode failures as handshake errors" {
+  match
+    @session.ClientHandshake::new(Draft22, {
+      options: [
+        { kind: 5, value: Data(b"example.test"), },
+        { kind: 1, value: Data(b"/moq"), },
+      ],
+    }) {
+    Err(InvalidSetup(OptionsOutOfOrder)) => ()
+    _ => fail("expected InvalidSetup(OptionsOutOfOrder)")
+  }
+  match
+    @session.Session::new(Client, Draft22, {
+      options: [
+        { kind: 5, value: Data(b"example.test"), },
+        { kind: 1, value: Data(b"/moq"), },
+      ],
+    }) {
+    Err(Handshake(InvalidSetup(OptionsOutOfOrder))) => ()
+    _ => fail("expected Handshake(InvalidSetup(OptionsOutOfOrder))")
+  }
+}

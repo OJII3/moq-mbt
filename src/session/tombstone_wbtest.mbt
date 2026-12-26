@@ -10,6 +10,10 @@ fn tombstone_session_config(
     max_object_buffer_bytes: 16UL * 1024UL * 1024UL,
     max_closed_request_stream_routes,
     max_completed_requests: 1024UL,
+    max_peer_update_ids: 1024UL,
+    max_pending_peer_updates: 16UL,
+    max_active_namespaces: 1024UL,
+    max_session_buffered_bytes: 64UL * 1024UL * 1024UL,
   }
 }
 
@@ -227,6 +231,7 @@ test "many evictions keep discarded markers bounded and newest tombstones absorb
 ///|
 test "evicting a peer request stream clears request GOAWAY indexes" {
   let session = tombstone_session_ready(1UL)
+  ignore(session.receive(Clock(0UL)))
   let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
   for (stream_id, request_id) in [(50L, 1UL), (52L, 3UL)] {

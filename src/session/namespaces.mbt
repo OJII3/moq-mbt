@@ -40,7 +40,7 @@ fn Session::receive_peer_namespace_publication(
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)
-  if self.request_routing.peer_request_ids.get(request_id) is Some(_) {
+  if self.peer_request_id_seen(request_id) {
     return Err(DuplicateRequestId)
   }
   self.request_routing.peer_request_ids[request_id] = stream
@@ -398,6 +398,7 @@ pub fn Session::accept_namespace_update(
     Err(error) => return Err(Encoding(error))
   }
   ignore(stored.pending_updates.remove(0))
+  self.release_peer_update_id(update_id)
   stored.parameters = merge_namespace_parameters(
     stored.parameters,
     update_parameters,
@@ -437,11 +438,26 @@ pub fn Session::reject_namespace_update(
     stored.pending_updates[0].0 != update_id {
     return Err(UnexpectedMessage)
   }
+  let rejected_updates = stored.pending_updates.map(fn(pending) { pending.0 })
+  self.reject_namespace_updates(
+    stream, request_id, stored, rejected_updates, error,
+  )
+}
+
+///|
+/// Reject the listed pending peer updates on a namespace request and end it.
+fn Session::reject_namespace_updates(
+  self : Session,
+  stream : StreamId,
+  request_id : RequestId,
+  stored : NamespaceRequest,
+  rejected_updates : Array[RequestId],
+  error : @protocol.RequestErrorMessage,
+) -> Result[Array[SessionAction], SessionError] {
   let bytes = match @protocol.encode_request_error(error) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  let rejected_updates = stored.pending_updates.map(fn(pending) { pending.0 })
   stored.pending_updates = []
   stored.state = Terminal
   stored.ignore_late_bytes = true
@@ -457,6 +473,7 @@ pub fn Session::reject_namespace_update(
     )
   }
   let actions = self.end_namespace_request(stream, request_id, Cancel(1UL))
+  self.release_peer_update_ids(rejected_updates)
   Ok(self.finish_actions([SendFin(stream, bytes)] + actions))
 }
 
@@ -487,7 +504,15 @@ fn Session::receive_namespace_response(
     ) {
     return Err(BufferLimitExceeded)
   }
+  match self.ensure_session_buffer_budget(bytes.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   request.response_buffer.append(bytes)
+  match self.ensure_clock_for_buffered_frames(stream, request.response_buffer) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let actions : Array[SessionAction] = []
   while true {
     let context = if request.state.is_pending() {
@@ -497,27 +522,36 @@ fn Session::receive_namespace_response(
     } else {
       RequestStream
     }
-    match decode_next_control_frame(request.response_buffer, context) {
-      Incomplete => return Ok(actions)
-      Invalid(_) => return Err(UnexpectedMessage)
-      Complete(message, _) => {
+    match self.decode_next_session_frame(request.response_buffer, context) {
+      Err(error) => return Err(error)
+      Ok(Incomplete) => return Ok(actions)
+      Ok(Invalid(error)) => return Err(Decode(error))
+      Ok(Complete(message, _)) => {
         let remainder = request.response_buffer.take_remainder()
         let frame_actions = match (request.state, message) {
           (Pending, RequestOk(_)) => {
+            let plans = match
+              self.plan_broadcast_namespace_available(request.track_namespace) {
+              Ok(value) => value
+              Err(error) => return Err(error)
+            }
             request.state = Accepted
             self.emit_notice(
               Namespace(
                 LocalNamespacePublicationAcceptedNotice(request_id, stream),
               ),
             )
-            match self.broadcast_namespace_available(request.track_namespace) {
-              Ok(extra) => extra
-              Err(error) => return Err(error)
-            }
+            let extra : Array[SessionAction] = []
+            self.commit_broadcast_namespace_available(plans, extra)
+            extra
           }
           (Pending, RequestError(error)) => {
             request.state = Terminal
+            let pending_ids = request.pending_updates.map(fn(pending) {
+              pending.0
+            })
             request.pending_updates = []
+            self.release_peer_update_ids(pending_ids)
             let fin_actions = self.request_local_fin_actions(stream)
             self.emit_notice(
               Namespace(
@@ -559,7 +593,10 @@ fn Session::receive_namespace_response(
             actions
           }
           (Accepted, GoAway(goaway)) =>
-            self.receive_request_goaway(stream, goaway)
+            match self.receive_request_goaway(stream, goaway) {
+              Ok(actions) => actions
+              Err(error) => return Err(error)
+            }
           _ => return Err(UnexpectedMessage)
         }
         actions.append(frame_actions)
@@ -610,13 +647,16 @@ fn Session::receive_peer_namespace_update(
     return Err(InvalidRequestId)
   }
   let update_id = RequestId(update.request_id)
-  if self.request_routing.peer_request_ids.get(update_id) is Some(_) {
+  if self.peer_request_id_seen(update_id) {
     return Err(DuplicateRequestId)
   }
   if request.locally_initiated {
     return Err(UnexpectedMessage)
   }
-  self.request_routing.peer_request_ids[update_id] = stream
+  match self.register_peer_update_id(update_id, stream) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   if self.control.control_goaway_sent {
     let error = @protocol.RequestErrorMessage::{
       code: request_error_going_away,
@@ -628,6 +668,8 @@ fn Session::receive_peer_namespace_update(
       Ok(value) => value
       Err(value) => return Err(Encoding(value))
     }
+    let rejected_updates = request.pending_updates.map(fn(pending) { pending.0 })
+    rejected_updates.push(update_id)
     request.pending_updates = []
     request.state = Terminal
     ignore(
@@ -649,7 +691,24 @@ fn Session::receive_peer_namespace_update(
       request_id,
       Cancel(request_reset_going_away),
     )
+    self.release_peer_update_ids(rejected_updates)
     return Ok(self.finish_actions([SendFin(stream, bytes)] + actions))
+  }
+  if self.pending_peer_update_limit_reached(request.pending_updates.length()) {
+    let rejected_updates = request.pending_updates.map(fn(pending) { pending.0 })
+    rejected_updates.push(update_id)
+    return self.reject_namespace_updates(
+      stream,
+      request_id,
+      request,
+      rejected_updates,
+      {
+        code: request_error_excessive_load,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      },
+    )
   }
   request.pending_updates.push((update_id, update.parameters))
   self.emit_notice(
@@ -707,7 +766,9 @@ fn Session::end_namespace_request(
   request.state = Terminal
   request.ignore_late_bytes = true
   request.response_buffer.clear()
+  let pending_ids = request.pending_updates.map(fn(pending) { pending.0 })
   request.pending_updates = []
+  self.release_peer_update_ids(pending_ids)
   request.pending_local_update_id = None
   request.pending_local_update_parameters = []
   self.request_routing.inbound_buffers.remove(stream)

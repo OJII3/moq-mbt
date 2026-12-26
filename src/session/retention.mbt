@@ -359,6 +359,7 @@ fn Session::clear_request_stream_companions(
   self : Session,
   stream : StreamId,
 ) -> Unit {
+  self.release_peer_update_ids_for_stream(stream)
   self.request_routing.inbound_buffers.remove(stream)
   self.request_routing.request_goaway_streams.remove(stream)
   self.request_routing.request_goaway_deadlines.remove(stream)
@@ -559,7 +560,14 @@ fn Session::evict_completed_request(
 }
 
 ///|
-fn Session::completed_request_record_count(self : Session) -> UInt64 {
+
+///|
+/// Count every retained request record, including active requests. The
+/// aggregate receive budget charges all of them as retained metadata: active
+/// records pin the same state and companion route entries as completed ones,
+/// so limiting the charge to terminal records would let peer-driven active
+/// requests bypass `max_session_buffered_bytes`.
+fn Session::retained_request_record_count(self : Session) -> UInt64 {
   self.track_requests.requests.length().to_uint64() +
   self.track_requests.inbound_subscriptions.length().to_uint64() +
   self.track_requests.published_subscriptions.length().to_uint64() +
@@ -583,7 +591,7 @@ fn Session::evict_completed_requests(self : Session) -> Unit {
     return
   }
   self.retention_dirty = false
-  if self.completed_request_record_count() <= limit {
+  if self.retained_request_record_count() <= limit {
     return
   }
   ignore(self.collect_completed_requests())
@@ -604,7 +612,7 @@ fn Session::evict_completed_requests(self : Session) -> Unit {
       break
     }
     if self.completed_requests.length().to_uint64() <= limit &&
-      self.completed_request_record_count() <= limit {
+      self.retained_request_record_count() <= limit {
       break
     }
     if !self.collect_completed_requests() &&

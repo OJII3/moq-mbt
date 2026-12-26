@@ -14,6 +14,16 @@ pub fn uint8array_to_bytes(view : @arraybuffer.Uint8Array) -> Bytes {
 }
 
 ///|
+/// The MoQ version the browser adapter offers in WebTransport subprotocol
+/// negotiation. The browser exposes the server-selected subprotocol only when
+/// the `ready` promise resolves; `WebTransportConnection::negotiated_version`
+/// maps that result through the protocol version table.
+let webtransport_offered_version : @protocol.Version = Draft22
+
+///|
 /// WebTransport uses the WebTransport protocol negotiation extension for the
-/// application protocol. Draft 22 identifies MOQT with "moqt-22".
-pub let moqt_protocol : String = "moqt-22"
+/// application protocol. The protocol identifier comes from the version table
+/// in the protocol package.
+pub let moqt_protocol : String = @protocol.alpn_for(
+  webtransport_offered_version,
+)

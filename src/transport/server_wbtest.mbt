@@ -51,18 +51,62 @@ test "server listen validates paths, host, and port before native setup" {
 }
 
 ///|
-test "server error buffer decoding stops at NUL" {
+test "server listen status codes format user-facing messages" {
   assert_eq(
-    server_error_message(b"useful message\x00ignored"),
-    "useful message",
+    server_listen_error_message(
+      server_status_cert_missing, 0, "cert.pem", "key.pem", "127.0.0.1",
+    ),
+    "certificate file not found: cert.pem",
   )
-  assert_eq(server_error_message(b"\x00"), "")
-  assert_eq(server_error_message(b""), "")
+  assert_eq(
+    server_listen_error_message(
+      server_status_cert_inaccessible, 13, "cert.pem", "key.pem", "127.0.0.1",
+    ),
+    "certificate file is inaccessible: cert.pem (errno 13)",
+  )
+  assert_eq(
+    server_listen_error_message(
+      server_status_key_not_file, 0, "cert.pem", "key.pem", "127.0.0.1",
+    ),
+    "private key path is not a regular file: key.pem",
+  )
+  assert_eq(
+    server_listen_error_message(
+      server_status_key_unreadable, 13, "cert.pem", "key.pem", "127.0.0.1",
+    ),
+    "private key file is not readable: key.pem (errno 13)",
+  )
+  assert_eq(
+    server_listen_error_message(
+      server_status_invalid_host, -2, "cert.pem", "key.pem", "bad.example",
+    ),
+    "invalid bind host 'bad.example': resolution error -2",
+  )
+  assert_eq(
+    server_listen_error_message(
+      server_status_host_no_address, 0, "cert.pem", "key.pem", "bad.example",
+    ),
+    "bind host 'bad.example' did not resolve to an IPv4 or IPv6 address",
+  )
+  assert_eq(
+    server_listen_error_message(
+      server_status_credential, 42, "cert.pem", "key.pem", "127.0.0.1",
+    ),
+    "TLS credential load failed (status 42); check certificate and key files",
+  )
+  assert_eq(
+    server_listen_error_message(999, 0, "cert.pem", "key.pem", "127.0.0.1"),
+    "MsQuic server initialization failed",
+  )
 }
 
 ///|
 test "closed server rejects lifecycle operations" {
-  let server = Server::{ raw: None, }
+  let server = Server::{
+    raw: None,
+    config: TransportConfig::default(),
+    version: Draft22,
+  }
   server.close()
   server.close()
   let accept_closed = try {

@@ -5,6 +5,184 @@ priv enum FetchEmission {
 }
 
 ///|
+/// A queued peer-FETCH response. Emissions are generated from the cached
+/// objects when the response is accepted and drained only while the driver is
+/// not backpressured, so a slow transport cannot pile actions into the driver.
+priv struct FetchResponseJob {
+  emissions : Array[FetchEmission]
+  mut next : Int32
+  mut buffered_bytes : UInt64
+  /// Set when the FETCH_DATA stream opened by the session has been reported
+  /// back through `handle_opened_stream`. Emissions wait for it so an
+  /// asynchronous stream open never turns into `UnknownStream`.
+  mut stream_open : Bool
+}
+
+///|
+fn fetch_emission_bytes(emission : FetchEmission) -> UInt64 {
+  match emission {
+    FetchEmissionObject(object) =>
+      frame_buffer_overhead_bytes +
+      object.properties.length().to_uint64() +
+      object.payload.length().to_uint64()
+    FetchEmissionRangeEnd(_) => frame_buffer_overhead_bytes
+  }
+}
+
+///|
+fn fetch_emissions_bytes(emissions : Array[FetchEmission]) -> UInt64 {
+  let mut total = 0UL
+  for emission in emissions {
+    total = total + fetch_emission_bytes(emission)
+  }
+  total
+}
+
+///|
+/// Remove a queued peer-FETCH response and release its remaining byte budget.
+fn RelayCore::drop_fetch_response(
+  self : RelayCore,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+) -> Unit {
+  ignore(self)
+  match conn.fetch_responses.remove_and_get(request_id) {
+    Some(job) => {
+      let bytes = job.buffered_bytes
+      if bytes >= conn.fetch_response_bytes {
+        conn.fetch_response_bytes = 0UL
+      } else {
+        conn.fetch_response_bytes = conn.fetch_response_bytes - bytes
+      }
+      job.buffered_bytes = 0UL
+    }
+    None => ()
+  }
+}
+
+///|
+/// Queue a peer-FETCH response and start draining it while the driver is not
+/// backpressured. The response bytes count against the connection's
+/// `max_fetch_response_bytes` budget until each emission is handed to the
+/// driver.
+fn RelayCore::enqueue_fetch_response(
+  self : RelayCore,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+  emissions : Array[FetchEmission],
+) -> Unit {
+  let bytes = fetch_emissions_bytes(emissions)
+  self.drop_fetch_response(conn, request_id)
+  conn.fetch_responses[request_id] = {
+    emissions,
+    next: 0,
+    buffered_bytes: bytes,
+    stream_open: false,
+  }
+  conn.fetch_response_bytes = conn.fetch_response_bytes + bytes
+  self.flush_fetch_response(conn, request_id)
+}
+
+///|
+/// Send queued peer-FETCH emissions while the driver is not backpressured and
+/// then finish the FETCH data stream. The relay cycle resumes this after
+/// transport progress clears backpressure.
+fn RelayCore::flush_fetch_response(
+  self : RelayCore,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+) -> Unit {
+  if conn.closing || conn.failed() {
+    return
+  }
+  let job = match conn.fetch_responses.get(request_id) {
+    Some(job) => job
+    None => return
+  }
+  if !job.stream_open {
+    return
+  }
+  while job.next < job.emissions.length() {
+    if conn.operations.backpressured() {
+      return
+    }
+    let emission = job.emissions[job.next]
+    job.next = job.next + 1
+    let bytes = fetch_emission_bytes(emission)
+    job.buffered_bytes = if bytes >= job.buffered_bytes {
+      0UL
+    } else {
+      job.buffered_bytes - bytes
+    }
+    conn.fetch_response_bytes = if bytes >= conn.fetch_response_bytes {
+      0UL
+    } else {
+      conn.fetch_response_bytes - bytes
+    }
+    let result = match emission {
+      FetchEmissionObject(object) =>
+        conn.operations.send_fetch_object(request_id, {
+          group_id: object.group_id,
+          subgroup_id: Some(object.subgroup_id),
+          object_id: object.object_id,
+          publisher_priority: object.publisher_priority,
+          datagram_forwarding: false,
+          properties: object.properties,
+          payload: object.payload,
+        })
+      FetchEmissionRangeEnd(range_end) =>
+        conn.operations.send_fetch_range_end(request_id, range_end)
+    }
+    match result {
+      Ok(_) => ()
+      Err(Driver(_)) => {
+        self.drop_fetch_response(conn, request_id)
+        self.queue_cleanup(conn.id)
+        return
+      }
+      Err(Session(error)) => self.record_session_error(conn.id, error)
+    }
+    if conn.closing || conn.failed() {
+      return
+    }
+  }
+  if conn.operations.backpressured() {
+    return
+  }
+  match conn.operations.finish_fetch(request_id) {
+    Ok(_) => self.drop_fetch_response(conn, request_id)
+    Err(Driver(_)) => {
+      self.drop_fetch_response(conn, request_id)
+      self.queue_cleanup(conn.id)
+    }
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
+      self.drop_fetch_response(conn, request_id)
+      self.finish_fill_for_request(conn, request_id)
+    }
+  }
+}
+
+///|
+/// Finish a peer FETCH whose response could not be queued within the
+/// per-connection fetch response budget, so its stream terminates instead of
+/// stalling. The receiver sees an empty response.
+fn RelayCore::finish_fetch_without_response(
+  self : RelayCore,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+) -> Unit {
+  match conn.operations.finish_fetch(request_id) {
+    Ok(_) => ()
+    Err(Driver(_)) => self.queue_cleanup(conn.id)
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
+      self.finish_fill_for_request(conn, request_id)
+    }
+  }
+}
+
+///|
 fn fetch_inclusive_end(
   end : @protocol.FetchLocation,
 ) -> @protocol.FetchLocation {
@@ -275,6 +453,24 @@ fn RelayCore::serve_cached_peer_fetch(
   } else {
     0
   }
+  let plan = plan_fetch_range(
+    objects,
+    start,
+    fetch_internal_end(end_location),
+    descending,
+  )
+  let plan_bytes = fetch_emissions_bytes(plan)
+  if buffer_would_exceed(
+      conn.fetch_response_bytes,
+      plan_bytes,
+      self.config.max_fetch_response_bytes,
+    ) {
+    // Queueing this response would exceed the relay's per-connection FETCH
+    // response budget. Reject before accepting instead of piling emissions
+    // into the driver or holding unbounded cached payloads.
+    self.reject_fetch(conn, token, 0x9UL)
+    return
+  }
   let response = @protocol.FetchOkMessage::{
     end_of_track,
     end_location,
@@ -288,53 +484,13 @@ fn RelayCore::serve_cached_peer_fetch(
       self.queue_cleanup(conn.id)
       return
     }
-    Err(Session(_)) => {
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
       self.reject_fetch(conn, token, 0x11UL)
       return
     }
   }
-  let plan = plan_fetch_range(
-    objects,
-    start,
-    fetch_internal_end(end_location),
-    descending,
-  )
-  for emission in plan {
-    match emission {
-      FetchEmissionObject(object) =>
-        match
-          conn.operations.send_fetch_object(request_id, {
-            group_id: object.group_id,
-            subgroup_id: Some(object.subgroup_id),
-            object_id: object.object_id,
-            publisher_priority: object.publisher_priority,
-            datagram_forwarding: false,
-            properties: object.properties,
-            payload: object.payload,
-          }) {
-          Ok(_) => ()
-          Err(Driver(_)) => {
-            self.queue_cleanup(conn.id)
-            return
-          }
-          Err(Session(_)) => ()
-        }
-      FetchEmissionRangeEnd(range_end) =>
-        match conn.operations.send_fetch_range_end(request_id, range_end) {
-          Ok(_) => ()
-          Err(Driver(_)) => {
-            self.queue_cleanup(conn.id)
-            return
-          }
-          Err(Session(_)) => ()
-        }
-    }
-  }
-  match conn.operations.finish_fetch(request_id) {
-    Ok(_) => ()
-    Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => ()
-  }
+  self.enqueue_fetch_response(conn, request_id, plan)
 }
 
 ///|
@@ -396,7 +552,7 @@ fn RelayCore::reject_fetch_with_error(
   match conn.operations.reject_fetch(token, error) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => ()
+    Err(Session(error)) => self.record_session_error(conn.id, error)
   }
 }
 
@@ -407,8 +563,10 @@ fn RelayCore::handle_peer_fetch_reset(
   request_id : @session.RequestId,
   stream : @session.StreamId,
 ) -> Unit {
+  self.drop_fetch_response(conn, request_id)
   match conn.fill_stream_refs.remove_and_get(stream) {
     Some(entry) => {
+      self.drop_fetch_response(conn, entry.request_id)
       match conn.fill_request_links.get(entry.request_id) {
         Some(owner) =>
           if owner == entry.link_id {
@@ -454,7 +612,7 @@ fn RelayCore::reject_fetch_update_request(
   match conn.operations.reject_fetch_update(update, error) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => ()
+    Err(Session(error)) => self.record_session_error(conn.id, error)
   }
 }
 
@@ -473,7 +631,8 @@ fn RelayCore::handle_fetch_update(
   match conn.operations.accept_fetch_update(update) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => {
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
       self.reject_fetch_update_request(conn, update, 0x0UL)
       self.handle_downstream_fetch_cancelled(conn, update.request_id())
     }
@@ -496,48 +655,19 @@ fn RelayCore::serve_fill_objects(
   }
   let objects = hub.cache.range_objects(start, end, descending)
   let plan = plan_fetch_range(objects, start, end, descending)
-  for emission in plan {
-    if conn.closing || conn.failed() {
-      return
-    }
-    match emission {
-      FetchEmissionObject(object) =>
-        match
-          conn.operations.send_fetch_object(request_id, {
-            group_id: object.group_id,
-            subgroup_id: Some(object.subgroup_id),
-            object_id: object.object_id,
-            publisher_priority: object.publisher_priority,
-            datagram_forwarding: false,
-            properties: object.properties,
-            payload: object.payload,
-          }) {
-          Ok(_) => ()
-          Err(Driver(_)) => {
-            self.queue_cleanup(conn.id)
-            return
-          }
-          Err(Session(_)) => ()
-        }
-      FetchEmissionRangeEnd(range_end) =>
-        match conn.operations.send_fetch_range_end(request_id, range_end) {
-          Ok(_) => ()
-          Err(Driver(_)) => {
-            self.queue_cleanup(conn.id)
-            return
-          }
-          Err(Session(_)) => ()
-        }
-    }
-  }
-  if conn.closing || conn.failed() {
+  let plan_bytes = fetch_emissions_bytes(plan)
+  if buffer_would_exceed(
+      conn.fetch_response_bytes,
+      plan_bytes,
+      self.config.max_fetch_response_bytes,
+    ) {
+    // A fill response is already part of an accepted subscription, so it
+    // cannot be rejected. Finish the fetch data stream without queueing the
+    // oversized response instead of retaining cached payloads without bound.
+    self.finish_fetch_without_response(conn, request_id)
     return
   }
-  match conn.operations.finish_fetch(request_id) {
-    Ok(_) => ()
-    Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => self.finish_fill_for_request(conn, request_id)
-  }
+  self.enqueue_fetch_response(conn, request_id, plan)
 }
 
 ///|
@@ -546,6 +676,7 @@ fn RelayCore::finish_fill_for_request(
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {
+  self.drop_fetch_response(conn, request_id)
   let streams : Array[@session.StreamId] = []
   let mut link_id : Int64? = None
   for (stream, entry) in conn.fill_stream_refs {

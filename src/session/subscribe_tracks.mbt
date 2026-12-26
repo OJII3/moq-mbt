@@ -57,7 +57,7 @@ fn Session::receive_peer_subscribe_tracks(
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)
-  if self.request_routing.peer_request_ids.get(request_id) is Some(_) {
+  if self.peer_request_id_seen(request_id) {
     return Err(DuplicateRequestId)
   }
   self.request_routing.peer_request_ids[request_id] = stream
@@ -165,6 +165,7 @@ fn Session::reject_inbound_subscribe_tracks_updates(
   inbound.pending_updates = []
   inbound.state = Terminal
   self.note_request_local_fin(stream)
+  self.release_peer_update_ids(rejected)
   for rejected_id in rejected {
     self.emit_notice(
       SubscribeTracks(
@@ -208,7 +209,7 @@ fn Session::receive_peer_subscribe_tracks_update(
     return Err(InvalidRequestId)
   }
   let update_id = RequestId(update.request_id)
-  if self.request_routing.peer_request_ids.get(update_id) is Some(_) {
+  if self.peer_request_id_seen(update_id) {
     return Err(DuplicateRequestId)
   }
   guard self.request_routing.request_stream_routes.get(stream)
@@ -245,7 +246,23 @@ fn Session::receive_peer_subscribe_tracks_update(
       )
     }
   }
-  self.request_routing.peer_request_ids[update_id] = stream
+  match self.register_peer_update_id(update_id, stream) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  if self.pending_peer_update_limit_reached(inbound.pending_updates.length()) {
+    return self.reject_inbound_subscribe_tracks_updates(
+      inbound,
+      stream,
+      Some(update_id),
+      {
+        code: request_error_excessive_load,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      },
+    )
+  }
   inbound.pending_updates.push((update_id, prefix))
   if self.control.control_goaway_sent {
     return self.reject_inbound_subscribe_tracks_updates(inbound, stream, None, {
@@ -363,7 +380,15 @@ fn Session::receive_subscribe_tracks_response(
     ) {
     return Err(BufferLimitExceeded)
   }
+  match self.ensure_session_buffer_budget(bytes.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   request.response_buffer.append(bytes)
+  match self.ensure_clock_for_buffered_frames(stream, request.response_buffer) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let actions : Array[SessionAction] = []
   while true {
     let context = if request.state.is_accepted() &&
@@ -374,10 +399,11 @@ fn Session::receive_subscribe_tracks_response(
     } else {
       RequestStreamFor(SubscribeTracks)
     }
-    match decode_next_control_frame(request.response_buffer, context) {
-      Incomplete => return Ok(actions)
-      Invalid(_) => return Err(UnexpectedMessage)
-      Complete(message, _) => {
+    match self.decode_next_session_frame(request.response_buffer, context) {
+      Err(error) => return Err(error)
+      Ok(Incomplete) => return Ok(actions)
+      Ok(Invalid(error)) => return Err(Decode(error))
+      Ok(Complete(message, _)) => {
         let remainder = request.response_buffer.take_remainder()
         let frame_actions = match (request.state, message) {
           (Pending, RequestOk(_)) => {
@@ -439,7 +465,11 @@ fn Session::receive_subscribe_tracks_response(
             )
             fin_actions
           }
-          (_, GoAway(goaway)) => self.receive_request_goaway(stream, goaway)
+          (_, GoAway(goaway)) =>
+            match self.receive_request_goaway(stream, goaway) {
+              Ok(actions) => actions
+              Err(error) => return Err(error)
+            }
           _ => return Err(UnexpectedMessage)
         }
         actions.append(frame_actions)
@@ -652,6 +682,7 @@ pub fn Session::accept_subscribe_tracks_update(
     Err(error) => return Err(Encoding(error))
   }
   ignore(inbound.pending_updates.remove(0))
+  self.release_peer_update_id(update_id)
   inbound.prefix = prefix
   self.emit_notice(
     SubscribeTracks(PeerSubscribeTracksUpdateAcceptedNotice(update, response)),
@@ -864,7 +895,9 @@ fn Session::end_inbound_subscribe_tracks_request(
   }
   let was_terminal = inbound.state.is_terminal()
   inbound.state = Terminal
+  let pending_ids = inbound.pending_updates.map(fn(pending) { pending.0 })
   inbound.pending_updates = []
+  self.release_peer_update_ids(pending_ids)
   self.request_routing.inbound_buffers.remove(stream)
   let actions = lifetime_transition_actions(stream, update)
   if !was_terminal {

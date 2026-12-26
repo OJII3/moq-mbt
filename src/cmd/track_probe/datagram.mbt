@@ -6,7 +6,7 @@ fn padding_datagram(length : Int32) -> Bytes {
 ///|
 fn wait_for_datagram_final(
   client : @transport.Connection,
-  id : Int64,
+  id : @transport.DatagramSendId,
 ) -> @transport.DatagramSendState raise {
   let deadline = @env.now() + 10000UL
   while @env.now() < deadline {
@@ -15,7 +15,7 @@ fn wait_for_datagram_final(
         if state.is_final() {
           return state
         }
-      QueueOverflow => fail("transport event buffer overflow")
+      AllocationFailed => fail("transport allocation failed")
       Closed(code) => fail("relay closed connection (\{code})")
       TransportClosed(status) => fail("QUIC failed (MsQuic status \{status})")
       _ => ()

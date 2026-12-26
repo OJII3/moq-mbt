@@ -14,9 +14,10 @@ test "datagram send states distinguish interim and final results" {
 
 ///|
 test "datagram send preflight reports disabled, size, and queue limits" {
+  let config = TransportConfig::default()
   let capability = DatagramSendCapability::{ enabled: false, max_length: 0, }
   let disabled = try {
-    validate_datagram_send(1, capability, 0, 0)
+    validate_datagram_send(1, capability, 0, 0, config)
     0
   } catch {
     DatagramSendUnavailable => 1
@@ -26,7 +27,7 @@ test "datagram send preflight reports disabled, size, and queue limits" {
 
   let capability = DatagramSendCapability::{ enabled: true, max_length: 5, }
   let oversized = try {
-    validate_datagram_send(6, capability, 0, 0)
+    validate_datagram_send(6, capability, 0, 0, config)
     0
   } catch {
     DatagramTooLarge(actual, maximum) if actual == 6 && maximum == 5 => 1
@@ -35,7 +36,7 @@ test "datagram send preflight reports disabled, size, and queue limits" {
   assert_eq(oversized, 1)
 
   let queue_full = try {
-    validate_datagram_send(1, capability, 0, max_datagram_sends)
+    validate_datagram_send(1, capability, 0, config.max_datagram_sends, config)
     0
   } catch {
     DatagramSendQueueFull => 1
@@ -51,7 +52,18 @@ test "stream send completion releases only its matching queued buffer" {
   send_sizes[11L] = @deque.from_array([6])
   let connection = Connection::{
     raw: None,
+    config: TransportConfig::default(),
+    version: Draft22,
+    closing: false,
+    close_started_ms: None,
+    force_shutdown_requested: false,
+    force_shutdown_ms: None,
+    event_queue_failed: false,
+    pending_event: None,
     streams: {},
+    stream_origins: {},
+    active_incoming: 0,
+    active_outgoing: 0,
     send_sizes,
     datagram_send_sizes: {},
     next_datagram_id: 1L,
@@ -85,7 +97,18 @@ test "stream send completion releases only its matching queued buffer" {
 test "interim datagram states retain buffers and final states release them" {
   let connection = Connection::{
     raw: None,
+    config: TransportConfig::default(),
+    version: Draft22,
+    closing: false,
+    close_started_ms: None,
+    force_shutdown_requested: false,
+    force_shutdown_ms: None,
+    event_queue_failed: false,
+    pending_event: None,
     streams: {},
+    stream_origins: {},
+    active_incoming: 0,
+    active_outgoing: 0,
     send_sizes: {},
     datagram_send_sizes: {},
     next_datagram_id: 3L,

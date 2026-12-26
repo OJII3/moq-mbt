@@ -1,9 +1,150 @@
 ///|
+/// In-memory `ConnectionOps` fake for transport adapter tests. It records the
+/// primitive calls and lets tests script capacity and failure outcomes without
+/// loading MsQuic.
+priv struct FakeConnection {
+  mut capacity : Bool
+  mut open_error : TransportError?
+  mut send_error : TransportError?
+  mut datagram_error : TransportError?
+  mut next_open : Int64
+  mut next_datagram : Int64
+  mut closed_code : Int64?
+  mut close_polls : Int32
+  mut close_polls_until_done : Int32
+  mut close_done : Bool
+  aborts : Array[(Int64, Int64)]
+  stops : Array[(Int64, Int64)]
+  sends : Array[(Int64, Bytes, Bool)]
+  datagrams : Array[Bytes]
+  events : Array[Event]
+  mut negotiated_alpn : Bytes?
+  offered_version : @protocol.Version
+  datagram_capability : DatagramSendCapability
+}
+
+///|
+fn FakeConnection::new() -> FakeConnection {
+  {
+    capacity: true,
+    open_error: None,
+    send_error: None,
+    datagram_error: None,
+    next_open: 1L,
+    next_datagram: 1L,
+    closed_code: None,
+    close_polls: 0,
+    close_polls_until_done: 1,
+    close_done: false,
+    aborts: [],
+    stops: [],
+    sends: [],
+    datagrams: [],
+    events: [],
+    negotiated_alpn: Some(b"moqt-22"),
+    offered_version: Draft22,
+    datagram_capability: { enabled: true, max_length: 1200, },
+  }
+}
+
+///|
+impl ConnectionOps for FakeConnection with fn stream_capacity(self) {
+  self.capacity
+}
+
+///|
+impl ConnectionOps for FakeConnection with fn open_uni_stream(self) {
+  match self.open_error {
+    Some(error) => raise error
+    None => {
+      let id = self.next_open
+      self.next_open += 4L
+      id
+    }
+  }
+}
+
+///|
+impl ConnectionOps for FakeConnection with fn open_bidi_stream(self) {
+  match self.open_error {
+    Some(error) => raise error
+    None => {
+      let id = self.next_open
+      self.next_open += 4L
+      id
+    }
+  }
+}
+
+///|
+impl ConnectionOps for FakeConnection with fn send_bytes(
+  self,
+  stream,
+  bytes,
+  fin,
+) {
+  match self.send_error {
+    Some(error) => raise error
+    None => self.sends.push((stream, bytes, fin))
+  }
+}
+
+///|
+impl ConnectionOps for FakeConnection with fn send_datagram_bytes(self, bytes) {
+  match self.datagram_error {
+    Some(error) => raise error
+    None => {
+      let id = self.next_datagram
+      self.next_datagram += 1L
+      self.datagrams.push(bytes)
+      DatagramSendId(id)
+    }
+  }
+}
+
+///|
+impl ConnectionOps for FakeConnection with fn abort_send_stream(
+  self,
+  stream,
+  code,
+) {
+  self.aborts.push((stream, code))
+}
+
+///|
+impl ConnectionOps for FakeConnection with fn stop_receiving_stream(
+  self,
+  stream,
+  code,
+) {
+  self.stops.push((stream, code))
+}
+
+///|
+impl ConnectionOps for FakeConnection with fn close_connection(self, code) {
+  self.closed_code = Some(code)
+}
+
+///|
+impl ConnectionOps for FakeConnection with fn poll_close_connection(
+  self,
+  _now_ms,
+  _timeout_ms,
+) {
+  self.close_polls += 1
+  if self.close_polls >= self.close_polls_until_done {
+    self.close_done = true
+  }
+  self.close_done
+}
+
+///|
 test "transport errors map to typed session failures" {
   assert_eq(transport_failure_from_error(DatagramSendFailed(-7)), Backend(-7L))
   assert_eq(transport_failure_from_error(ConnectionClosed), Closed)
   assert_eq(transport_failure_from_error(ServerClosed), Closed)
   assert_eq(transport_failure_from_error(SendQueueFull), Unavailable)
+  assert_eq(transport_failure_from_error(StreamLimitReached), Unavailable)
   assert_eq(transport_failure_from_error(DatagramSendUnavailable), Unavailable)
   assert_eq(
     transport_failure_from_error(DatagramSendAllocationFailed),
@@ -17,16 +158,20 @@ test "transport errors map to typed session failures" {
 ///|
 test "transport events translate to session events" {
   assert_eq(
-    session_event_from_transport_event(StreamStarted(4L, Unidirectional)),
-    Some(InboundStreamStarted(4L, Unidirectional)),
+    session_event_from_transport_event(
+      StreamStarted(StreamId(4L), Unidirectional),
+    ),
+    Some(InboundStreamStarted(StreamId(4L), Unidirectional)),
   )
   assert_eq(
-    session_event_from_transport_event(StreamStarted(6L, Bidirectional)),
-    Some(InboundStreamStarted(6L, Bidirectional)),
+    session_event_from_transport_event(
+      StreamStarted(StreamId(6L), Bidirectional),
+    ),
+    Some(InboundStreamStarted(StreamId(6L), Bidirectional)),
   )
   assert_eq(
-    session_event_from_transport_event(Data(4L, b"bytes")),
-    Some(StreamData(4L, b"bytes")),
+    session_event_from_transport_event(Data(StreamId(4L), b"bytes")),
+    Some(StreamData(StreamId(4L), b"bytes")),
   )
   assert_eq(
     session_event_from_transport_event(Datagram(b"datagram")),
@@ -39,16 +184,28 @@ test "transport events translate to session events" {
     Some(DatagramSendCapabilityChanged(enabled=true, max_length=1200)),
   )
   assert_eq(
-    session_event_from_transport_event(StreamFinished(4L)),
-    Some(InboundStreamFinished(4L)),
+    session_event_from_transport_event(StreamFinished(StreamId(4L))),
+    Some(InboundStreamFinished(StreamId(4L))),
   )
   assert_eq(
-    session_event_from_transport_event(StreamReset(4L, 7L)),
-    Some(StreamReset(4L, 7UL)),
+    session_event_from_transport_event(
+      StreamDropped(StreamId(4L), ActiveStreamLimit),
+    ),
+    Some(StreamDropped(StreamId(4L), ActiveStreamLimit)),
   )
   assert_eq(
-    session_event_from_transport_event(SendStopped(4L, 8L)),
-    Some(SendStopped(4L, 8UL)),
+    session_event_from_transport_event(
+      StreamDropped(StreamId(5L), EventQueueCount),
+    ),
+    Some(StreamDropped(StreamId(5L), EventQueueCount)),
+  )
+  assert_eq(
+    session_event_from_transport_event(StreamReset(StreamId(4L), 7L)),
+    Some(StreamReset(StreamId(4L), 7UL)),
+  )
+  assert_eq(
+    session_event_from_transport_event(SendStopped(StreamId(4L), 8L)),
+    Some(SendStopped(StreamId(4L), 8UL)),
   )
   assert_eq(
     session_event_from_transport_event(Closed(9L)),
@@ -59,46 +216,136 @@ test "transport events translate to session events" {
     Some(TransportFailed(Backend(-10L))),
   )
   assert_eq(
-    session_event_from_transport_event(QueueOverflow),
-    Some(TransportFailed(QueueOverflow)),
+    session_event_from_transport_event(AllocationFailed),
+    Some(TransportFailed(Internal)),
   )
 }
 
 ///|
 test "completion and timeout events are handled by the driver facade" {
   assert_eq(session_event_from_transport_event(Connected), None)
-  assert_eq(session_event_from_transport_event(StreamClosed(4L)), None)
-  assert_eq(session_event_from_transport_event(SendComplete(4L, true)), None)
+  assert_eq(
+    session_event_from_transport_event(StreamClosed(StreamId(4L))),
+    None,
+  )
+  assert_eq(
+    session_event_from_transport_event(SendComplete(StreamId(4L), true)),
+    None,
+  )
   assert_eq(
     session_event_from_transport_event(
-      DatagramSendStateChanged(1L, Acknowledged),
+      DatagramSendStateChanged(DatagramSendId(1L), Acknowledged),
     ),
     None,
   )
-  assert_eq(session_event_from_transport_event(StreamDataCommitted(4L)), None)
+  assert_eq(
+    session_event_from_transport_event(StreamDataCommitted(StreamId(4L))),
+    None,
+  )
   assert_eq(session_event_from_transport_event(Timeout), None)
 }
 
 ///|
-fn closed_test_connection() -> Connection {
-  {
-    raw: None,
-    streams: {},
-    send_sizes: {},
-    datagram_send_sizes: {},
-    next_datagram_id: 1L,
-    pending_sends: 0,
-    pending_send_bytes: 0,
-    pending_datagram_bytes: 0,
-    pending_datagrams: 0,
-  }
+test "stream opens report retry on capacity exhaustion" {
+  let fake = FakeConnection::new()
+  let transport = QuicSessionTransport::new(fake)
+  let outcomes : Array[@driver.TransportOpenOutcome] = []
+  let on_done = fn(outcome) { outcomes.push(outcome) }
+  fake.capacity = false
+  assert_eq(
+    @driver.SessionTransport::open_stream(
+      transport,
+      Unidirectional,
+      Control,
+      on_done,
+    ),
+    Retry,
+  )
+  assert_eq(outcomes, [])
+  fake.capacity = true
+  fake.open_error = Some(StreamLimitReached)
+  assert_eq(
+    @driver.SessionTransport::open_stream(
+      transport,
+      Unidirectional,
+      Control,
+      on_done,
+    ),
+    Retry,
+  )
+  assert_eq(outcomes, [])
+  fake.open_error = None
+  assert_eq(
+    @driver.SessionTransport::open_stream(
+      transport,
+      Bidirectional,
+      Control,
+      on_done,
+    ),
+    Accepted,
+  )
+  assert_eq(outcomes, [Opened(StreamId(1L))])
+}
+
+///|
+test "stream sends return retry when the local queue is full" {
+  let fake = FakeConnection::new()
+  let transport = QuicSessionTransport::new(fake)
+  let outcomes : Array[@driver.TransportWriteOutcome] = []
+  let on_done = fn(outcome) { outcomes.push(outcome) }
+  fake.send_error = Some(SendQueueFull)
+  assert_eq(
+    @driver.SessionTransport::send(
+      transport,
+      StreamId(4L),
+      b"abc",
+      false,
+      on_done,
+    ),
+    Retry,
+  )
+  assert_eq(outcomes, [])
+  fake.send_error = None
+  assert_eq(
+    @driver.SessionTransport::send(
+      transport,
+      StreamId(4L),
+      b"abc",
+      true,
+      on_done,
+    ),
+    Accepted,
+  )
+  assert_eq(fake.sends.length(), 1)
+  transport.complete_send(StreamId(4L), false)
+  assert_eq(outcomes, [Written])
+}
+
+///|
+test "datagram sends return retry when the local queue is full" {
+  let fake = FakeConnection::new()
+  let transport = QuicSessionTransport::new(fake)
+  let outcomes : Array[@driver.TransportWriteOutcome] = []
+  let on_done = fn(outcome) { outcomes.push(outcome) }
+  fake.datagram_error = Some(DatagramSendQueueFull)
+  assert_eq(
+    @driver.SessionTransport::send_datagram(transport, b"d", on_done),
+    Retry,
+  )
+  assert_eq(outcomes, [])
+  fake.datagram_error = None
+  assert_eq(
+    @driver.SessionTransport::send_datagram(transport, b"d", on_done),
+    Accepted,
+  )
+  assert_eq(transport.datagram_waiters.length(), 1)
 }
 
 ///|
 test "session transport pairs stream completions in order" {
-  let transport = QuicSessionTransport::new(closed_test_connection())
+  let transport = QuicSessionTransport::new(FakeConnection::new())
   let outcomes : Array[@driver.TransportWriteOutcome] = []
-  transport.send_waiters[4L] = [
+  transport.send_waiters[StreamId(4L)] = [
     fn(outcome) { outcomes.push(outcome) },
     fn(outcome) { outcomes.push(outcome) },
   ]
@@ -106,12 +353,14 @@ test "session transport pairs stream completions in order" {
   transport.complete_send(StreamId(4L), true)
   transport.complete_send(StreamId(4L), false)
   assert_eq(outcomes, [Written, WriteCanceled])
-  assert_true(transport.send_waiters.get(4L) is None)
+  assert_true(transport.send_waiters.get(StreamId(4L)) is None)
 
-  transport.send_waiters[5L] = [fn(outcome) { outcomes.push(outcome) }]
-  transport.abandon_send(5L)
+  transport.send_waiters[StreamId(5L)] = [
+    fn(outcome) { outcomes.push(outcome) },
+  ]
+  transport.abandon_send(StreamId(5L))
   assert_eq(outcomes[2], Abandoned)
-  assert_true(transport.send_waiters.get(5L) is None)
+  assert_true(transport.send_waiters.get(StreamId(5L)) is None)
 }
 
 ///|
@@ -131,57 +380,180 @@ test "datagram send states map to transport write outcomes" {
 
 ///|
 test "datagram completions are keyed by send ID and released once" {
-  let transport = QuicSessionTransport::new(closed_test_connection())
+  let transport = QuicSessionTransport::new(FakeConnection::new())
   let outcomes : Array[(Int64, @driver.TransportWriteOutcome)] = []
-  transport.datagram_waiters[10L] = fn(outcome) {
+  transport.datagram_waiters[DatagramSendId(10L)] = fn(outcome) {
     outcomes.push((10L, outcome))
   }
-  transport.datagram_waiters[20L] = fn(outcome) {
+  transport.datagram_waiters[DatagramSendId(20L)] = fn(outcome) {
     outcomes.push((20L, outcome))
   }
-  transport.complete_datagram(20L, Sent)
-  transport.complete_datagram(20L, LostSuspect)
-  transport.complete_datagram(20L, Unknown(7))
+  transport.complete_datagram(DatagramSendId(20L), Sent)
+  transport.complete_datagram(DatagramSendId(20L), LostSuspect)
+  transport.complete_datagram(DatagramSendId(20L), Unknown(7))
   assert_true(outcomes.is_empty())
   assert_eq(transport.datagram_waiters.length(), 2)
 
-  transport.complete_datagram(20L, LostDiscarded)
-  transport.complete_datagram(20L, Acknowledged)
-  transport.complete_datagram(99L, Canceled)
+  transport.complete_datagram(DatagramSendId(20L), LostDiscarded)
+  transport.complete_datagram(DatagramSendId(20L), Acknowledged)
+  transport.complete_datagram(DatagramSendId(99L), Canceled)
   assert_eq(outcomes, [(20L, WriteFailed(Unavailable))])
-  assert_true(transport.datagram_waiters.get(20L) is None)
+  assert_true(transport.datagram_waiters.get(DatagramSendId(20L)) is None)
 
-  transport.complete_datagram(10L, AcknowledgedSpurious)
+  transport.complete_datagram(DatagramSendId(10L), AcknowledgedSpurious)
   assert_eq(outcomes, [(20L, WriteFailed(Unavailable)), (10L, Written)])
   assert_true(transport.datagram_waiters.is_empty())
 
-  transport.datagram_waiters[30L] = fn(outcome) {
+  transport.datagram_waiters[DatagramSendId(30L)] = fn(outcome) {
     outcomes.push((30L, outcome))
   }
-  transport.complete_datagram(30L, Canceled)
+  transport.complete_datagram(DatagramSendId(30L), Canceled)
   assert_eq(outcomes[2], (30L, WriteCanceled))
 }
 
 ///|
 test "abandoning datagrams releases every pending waiter once" {
-  let transport = QuicSessionTransport::new(closed_test_connection())
+  let transport = QuicSessionTransport::new(FakeConnection::new())
   let first : Array[@driver.TransportWriteOutcome] = []
   let second : Array[@driver.TransportWriteOutcome] = []
-  transport.datagram_waiters[1L] = fn(outcome) { first.push(outcome) }
-  transport.datagram_waiters[2L] = fn(outcome) { second.push(outcome) }
+  transport.datagram_waiters[DatagramSendId(1L)] = fn(outcome) {
+    first.push(outcome)
+  }
+  transport.datagram_waiters[DatagramSendId(2L)] = fn(outcome) {
+    second.push(outcome)
+  }
   transport.abandon_datagrams()
   transport.abandon_datagrams()
   assert_eq(first, [Abandoned])
   assert_eq(second, [Abandoned])
   assert_true(transport.datagram_waiters.is_empty())
-  transport.complete_datagram(1L, Acknowledged)
+  transport.complete_datagram(DatagramSendId(1L), Acknowledged)
   assert_eq(first, [Abandoned])
+}
+
+///|
+test "closing the transport abandons stream and datagram waiters" {
+  let fake = FakeConnection::new()
+  let transport = QuicSessionTransport::new(fake)
+  let stream_outcomes : Array[@driver.TransportWriteOutcome] = []
+  let datagram_outcomes : Array[@driver.TransportWriteOutcome] = []
+  transport.send_waiters[StreamId(4L)] = [
+    fn(outcome) { stream_outcomes.push(outcome) },
+  ]
+  transport.send_waiters[StreamId(8L)] = [
+    fn(outcome) { stream_outcomes.push(outcome) },
+  ]
+  transport.datagram_waiters[DatagramSendId(3L)] = fn(outcome) {
+    datagram_outcomes.push(outcome)
+  }
+  @driver.SessionTransport::close_connection(transport, 7UL, b"done")
+  assert_eq(fake.closed_code, Some(7L))
+  // Starting a close never waits for shutdown completion.
+  assert_false(fake.close_done)
+  assert_eq(stream_outcomes, [Abandoned, Abandoned])
+  assert_eq(datagram_outcomes, [Abandoned])
+  assert_true(transport.send_waiters.is_empty())
+  assert_true(transport.datagram_waiters.is_empty())
+  // Closing again does not duplicate callbacks.
+  @driver.SessionTransport::close_connection(transport, 7UL, b"done")
+  assert_eq(stream_outcomes.length(), 2)
+  assert_eq(datagram_outcomes.length(), 1)
+}
+
+///|
+test "abort and stop operations forward raw stream IDs and codes" {
+  let fake = FakeConnection::new()
+  let transport = QuicSessionTransport::new(fake)
+  transport.send_waiters[StreamId(4L)] = [fn(_) { () }]
+  @driver.SessionTransport::abort_send(transport, StreamId(4L), 9UL)
+  @driver.SessionTransport::stop_receiving(transport, StreamId(4L), 10UL)
+  assert_eq(fake.aborts, [(4L, 9L)])
+  assert_eq(fake.stops, [(4L, 10L)])
+}
+
+///|
+test "pump delivers stream drops as notices" {
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  let pump = QuicSessionPump::new(FakeConnection::new(), session)
+  let result = pump.handle_transport_event(
+    StreamDropped(StreamId(4L), ActiveStreamLimit),
+  )
+  assert_eq(result, Accepted)
+  assert_true(
+    pump
+    .take_notices()
+    .contains(Stream(StreamDroppedNotice(StreamId(4L), ActiveStreamLimit))),
+  )
+}
+
+///|
+test "pump abandons waiters on stream close and terminal failure" {
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  let pump = QuicSessionPump::new(FakeConnection::new(), session)
+  let outcomes : Array[@driver.TransportWriteOutcome] = []
+  pump.transport.send_waiters[StreamId(4L)] = [
+    fn(outcome) { outcomes.push(outcome) },
+  ]
+  pump.transport.datagram_waiters[DatagramSendId(2L)] = fn(outcome) {
+    outcomes.push(outcome)
+  }
+  let closed = pump.handle_transport_event(StreamClosed(StreamId(4L)))
+  assert_eq(closed, Accepted)
+  assert_eq(outcomes, [Abandoned])
+
+  pump.transport.send_waiters[StreamId(8L)] = [
+    fn(outcome) { outcomes.push(outcome) },
+  ]
+  pump.transport.datagram_waiters[DatagramSendId(3L)] = fn(outcome) {
+    outcomes.push(outcome)
+  }
+  let terminal = pump.handle_transport_event(AllocationFailed)
+  assert_eq(terminal, DriverFailed)
+  assert_true(pump.failed())
+  assert_true(pump.is_closed())
+  assert_eq(outcomes.length(), 4)
+  assert_true(
+    outcomes[1] == Abandoned &&
+    outcomes[2] == Abandoned &&
+    outcomes[3] == Abandoned,
+  )
+  assert_true(pump.transport.send_waiters.is_empty())
+  assert_true(pump.transport.datagram_waiters.is_empty())
+}
+
+///|
+test "driver helper resolves notice backpressure by draining" {
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  let config : @driver.SessionDriverConfig = {
+    ..@driver.SessionDriverConfig::default(),
+    max_pending_notices: 1,
+  }
+  let driver = QuicSessionDriver::new(
+    FakeConnection::new(),
+    session,
+    driver_config=config,
+  )
+  let notices : Array[@session.SessionNotice] = []
+  let first = driver.deliver_transport_event(
+    StreamDropped(StreamId(4L), ActiveStreamLimit),
+    fn(notice) { notices.push(notice) },
+    fn(_, _) { () },
+  )
+  assert_eq(first, Accepted)
+  let second = driver.deliver_transport_event(
+    StreamDropped(StreamId(8L), EventQueueCount),
+    fn(notice) { notices.push(notice) },
+    fn(_, _) { () },
+  )
+  assert_eq(second, Accepted)
+  assert_eq(notices.length(), 2)
+  assert_true(!driver.backpressured())
 }
 
 ///|
 test "QuicSessionDriver forwards next_deadline_ms" {
   let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
-  let driver = QuicSessionDriver::new(closed_test_connection(), session)
+  let driver = QuicSessionDriver::new(FakeConnection::new(), session)
   assert_eq(driver.next_deadline_ms(), None)
 }
 
@@ -191,4 +563,22 @@ test "transport monotonic clock advances" {
   native_sleep_ms(2)
   let second = monotonic_now_ms()
   assert_true(second > first)
+}
+
+///|
+test "pump close is non-blocking and completes through bounded polling" {
+  let fake = FakeConnection::new()
+  fake.close_polls_until_done = 3
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  let pump = QuicSessionPump::new(fake, session)
+  pump.begin_close(error_code=7L)
+  assert_eq(fake.closed_code, Some(7L))
+  assert_false(fake.close_done)
+  assert_false(pump.poll_close(100UL, 10UL))
+  assert_false(pump.poll_close(105UL, 10UL))
+  assert_true(pump.poll_close(110UL, 10UL))
+  assert_true(fake.close_done)
+  assert_eq(fake.close_polls, 3)
+  // Polling after completion is a no-op that reports completion.
+  assert_true(pump.poll_close(200UL, 10UL))
 }

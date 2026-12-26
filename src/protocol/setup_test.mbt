@@ -1,4 +1,15 @@
 ///|
+test "SETUP option constants match Draft 22" {
+  assert_eq(@protocol.setup_option_path, 0x01UL)
+  assert_eq(@protocol.setup_option_auth_token, 0x03UL)
+  assert_eq(@protocol.setup_option_max_auth_token_cache_size, 0x04UL)
+  assert_eq(@protocol.setup_option_authority, 0x05UL)
+  assert_eq(@protocol.setup_option_max_filter_ranges, 0x06UL)
+  assert_eq(@protocol.setup_option_moqt_implementation, 0x07UL)
+  assert_eq(@protocol.setup_option_max_request_updates, 0x08UL)
+}
+
+///|
 /// moq5 tests/unit/test_d18_setup_options.c pins this vi64 KVP boundary.
 test "moq5 cache and URI golden bytes" {
   let cache = @protocol.Setup::{ options: [{ kind: 4, value: Integer(100), }], }

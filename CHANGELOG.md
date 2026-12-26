@@ -1,0 +1,429 @@
+# Changelog
+
+## Unreleased (after `draft22-v0.7.0`)
+
+This release completes the design-review fixes. It contains breaking API
+changes; update callers against the migration notes below. The implementation
+version reported in `MOQT_IMPLEMENTATION` is kept in sync with `moon.mod` by
+`scripts/check-version-sync.sh`.
+
+### Breaking changes
+
+- **Public enum evolution (`#non_exhaustive`)**
+  - Public enums that protocol revisions or new session states can extend now
+    carry `#non_exhaustive`: `protocol` (`Version`, `ControlMessage`,
+    `ParameterValue`, `OptionValue`, `LocationFilter`, `CodecError`,
+    `CodecErrorClass`, `SubgroupIdMode`, `ObjectStatus`, `FetchGroupOrder`,
+    `FetchRangeKind`, `FetchDataFrame`, `ReceivedDatagram`,
+    `RequestOkContext`, `ControlStreamContext`), `session` (all public notice,
+    event, action, state, error, and role enums), `driver`
+    (`TransportAcceptance`, `TransportOpenOutcome`, `TransportWriteOutcome`,
+    `SessionDriverFailureReason`, `SessionDriverOverflowPolicy`,
+    `DriverDispatchResult`, `DriverReceiveResult`), `transport` (`Event`,
+    `StreamDirection`, `DatagramSendState`, `ExecutionProfile`), `js_adapter`
+    (browser-facing enums), `relay_core` (`RelayFailure`,
+    `RelayLinkOverflowPolicy`), and `lifecycle` (`RequestLifetimeEvent`,
+    `ObjectWriteError`).
+  - Migration: in downstream packages, add one fallback arm of the form
+    `EnumName::.. => ...` (or `@package.EnumName::.. => ...`) after matching the
+    known variants. MoonBit requires this arm for `#non_exhaustive` enums;
+    a plain `_` arm produces an `unused_pattern` warning. Matches inside the
+    defining package are unchanged. `protocol.DecodeResult` and
+    `driver.SessionOperationError` intentionally stay exhaustive because their
+    complete value set is part of the result-classification contract.
+  - `SessionNotice` families still carry `@protocol` message and parameter
+    types directly. Wrapping all of them is out of scope; compatibility is
+    covered by the non-exhaustive attribute above and documented in
+    `docs/architecture.md`.
+
+- **Session construction and errors**
+  - `Session::new(role, version, setup, ...)` now returns
+    `Result[Session, SessionError]`.
+  - `ClientHandshake::new` and `ServerHandshake::new` now return
+    `Result[..., HandshakeError]`.
+  - `SessionError::Decode(CodecError)` was added for received protocol decode
+    failures.
+  - A request-stream decode failure now closes the session with
+    `PROTOCOL_VIOLATION` (close code 3) regardless of the request route. The
+    previous behavior cancelled the request or stopped the stream; any caller
+    that relied on a decode failure being scoped to one request must treat the
+    session as closed. `UnexpectedMessage` keeps its route-dependent handling.
+  - `ClockNotInitialized` is a uniform contract across `Session` and
+    `SessionDriver`. A raw `Session` rejects an event atomically with
+    `Err(ClockNotInitialized)` when no `Clock` has been received and keeps the
+    received frame buffered; a later `Clock` event re-processes it. The driver
+    treats `ClockNotInitialized` as non-terminal and resumes on `tick` / `pump`
+    after a clock is installed. `SessionDriver::new` starts without a clock and
+    the native / browser facades install a monotonic clock by default.
+  - Namespace accept / update / publish requests now validate and commit
+    atomically: a failed validation or budget check leaves namespace,
+    publisher, and link state unchanged and returns the error.
+  - `SessionError::close_code()` was replaced by
+    `SessionError::protocol_close_code() -> UInt64?`. Only peer protocol
+    violations carry a close code (handshake failures, decode failures, track
+    protocol violations, invalid/duplicate request IDs, `BufferLimitExceeded`,
+    and `AliasInUse`). Local API misuse, request-state rejections, encoding
+    failures, and stream-scoped failures return `None`; `SessionDriver` closes
+    those with internal error code 1.
+  - `Session::is_closed()`, `Session::pending_notice_count()`, and
+    `Session::take_notices_while(fits)` were added.
+  - Documentation only (no behavior change): `Session::receive` now documents
+    that it returns actions only and leaves notices queued for
+    `take_notices`; `take_notices` documents that raw sessions must drain it
+    after operations while `SessionDriver` and facades drain automatically, and
+    that `receive_with_notices` does not drain earlier notices. The shared SETUP receive
+    validation now lives in `session/setup_handshake.mbt`, and the default
+    handshake buffer limit is 1 MiB, matching
+    `SessionConfig::control_stream_buffer_limit`.
+  - `SessionConfig` gained `max_peer_update_ids` (1024),
+    `max_pending_peer_updates` (16), `max_active_namespaces` (1024), and the
+    aggregate `max_session_buffered_bytes` budget (64 MiB). Every retained
+    request record (active as well as completed) is charged 64 bytes, and
+    received-chunk retention is charged too. Zero means unlimited for the first
+    three and zero capacity for the aggregate byte budget.
+  - `TrackSessionError` no longer has `InvalidControlMessage`,
+    `TrackMismatch`, `DuplicateSubscription`, `InvalidRequestId`, or
+    `BufferLimitExceeded`. Migrate: `Track(InvalidControlMessage)` ->
+    `Decode(CodecError)` (control-frame decode failures now surface as
+    `SessionError::Decode`), `Track(BufferLimitExceeded)` ->
+    `SessionError::BufferLimitExceeded`, and `Track(InvalidRequestId)` ->
+    `SessionError::InvalidRequestId`. `TrackMismatch` and
+    `DuplicateSubscription` are no longer produced; use
+    `UnexpectedMessage` / `DuplicateRequestId` / `AliasInUse` where the
+    corresponding error remains, and remove stale match arms.
+    `TrackSessionError` and `SessionError` are `#non_exhaustive`, so external
+    matches need the `..` fallback arm (`session` package).
+  - `Version` and its `Draft22` constructor moved from `session` to `protocol`
+    (`src/protocol/version.mbt`). `@session.Version` remains a type re-export
+    in `session`, but `@session.Draft22` no longer resolves. Migrate to
+    `@protocol.Version` and `@protocol.Draft22` (or unqualified `Draft22` when
+    `protocol` is imported); `protocol` now owns the version, ALPN, and
+    implementation-name helpers (`protocol`, `session` packages).
+
+- **Session driver**
+  - `SessionDriverConfig` gained `pending_overflow : SessionDriverOverflowPolicy`
+    (default `Backpressure`; `FailSession` preserves the old terminal failure
+    behavior).
+  - `SessionDriverConfig` gained `max_deferred_actions : Int32` (default 4096)
+    and `max_deferred_bytes : Int64` (default 64 MiB). They bound the ordered
+    staging queue used for session actions that do not fit the pending queue
+    while the driver is backpressured. Zero or a negative value disables
+    staging (a negative value is treated as zero): any positive-cost action
+    still waiting after the pending queue is filled terminates the driver with
+    `PendingOverflow`; exceeding either staging limit also terminates with
+    `PendingOverflow`. A negative value now behaves exactly like zero instead
+    of failing every staged action. These are public
+    struct fields, so struct-literal constructions must add them or spread
+    `SessionDriverConfig::default()`:
+    `{ ..SessionDriverConfig::default(), max_deferred_actions: n }`
+    (`driver` package).
+  - `SessionDriver::receive` now returns `DriverReceiveResult`
+    (`Accepted | Backpressure | Closed | DriverFailed`). `Backpressure` reports
+    input-side backpressure: session notices are waiting for notice capacity.
+  - Backpressure is split into output and input conditions.
+    `SessionDriver::backpressured()` and
+    `SessionOperations::backpressured()` remain the output-side gate (deferred
+    actions or unreturned session notices) for stopping new operations and
+    gating relay target/FETCH emission. The new
+    `SessionDriver::input_backpressured()` is the input-side gate (session
+    notices waiting for capacity) that stops transport-event delivery.
+    Output-side staging alone does not stop event processing, so completion
+    events still release in-flight sends while output is staged; previously a
+    backpressured driver stopped reading transport events and could stall
+    forever when the head of the transport FIFO was a session event.
+    `take_notices` / `pop_notice` pump queued events after notice capacity is
+    freed. `SessionDriver::is_closed()`,
+    `SessionOperations::failed()`, and `SessionOperations::is_closed()` were
+    added.
+  - The driver now owns one effective monotonic clock (`DriverClock`), depends
+    on `protocol` measurement for notice costs, and is split into
+    `clock.mbt`, `notice_cost.mbt`, and `pending_queue.mbt`.
+  - `SessionDriver::pump` no longer spins when a driver holds both pending
+    actions and queued session events; with input backpressure the event stays
+    retained and `receive` reports `Backpressure` until the caller drains
+    notices.
+  - `Session::new` and handshake buffer limits are configurable; see above.
+
+- **Native transport**
+  - `Connection::connect` and `Server::listen` gained `version~ : Version`
+    (default `Draft22`); `Connection` records the offered version and exposes
+    `offered_version()` and `negotiated_version()` (mapped from the negotiated
+    ALPN through `protocol.version_from_alpn_bytes`). `relay_session` gained
+    `version~ : Version` (default `Draft22`). The relay adapter selects the
+    session version from the negotiated ALPN when it is available at accept,
+    otherwise from the version the listener offered, and verifies the
+    negotiated ALPN against that version when `Connected` arrives; an
+    unsupported negotiated ALPN closes the connection without creating a
+    session.
+  - `NativeClient` was added as the minimal blocking native facade
+    (`NativeClient::open`, `from_connection`, `operations`, `next_notice`,
+    `next_opened_stream`, `take_notices`, `take_opened_streams`,
+    `next_deadline_ms`, `tick`, `backpressured`, `is_closed`, `close`,
+    `version`). It waits for `Connected`, selects the session version from the
+    negotiated ALPN, starts the driver, and waits for `HandshakeComplete`, so
+    applications do not need to write a transport-event/backpressure loop.
+    `NativeConnectionOps` abstracts the connection for facade tests. While
+    the driver has input-side backpressure, `next_notice` /
+    `next_opened_stream` drain notices and opened streams and `pump` the driver
+    but do not read transport events; the timeout variants return `Ok(None)`.
+    Output-side backpressure alone does not stop event reading, so completion
+    events can release in-flight sends. `NativeClient::input_backpressured()`
+    was added alongside `backpressured()`.
+  - `TransportConfig` was added and is passed as `config~` to
+    `Connection::connect` and `Server::listen`. It includes queue, stream,
+    timeout, execution-profile, and close settings (`close_timeout_ms`).
+  - `ConnectionOps` was added as the mockable primitive boundary;
+    `QuicSessionTransport[T : ConnectionOps]`,
+    `QuicSessionPump[T : ConnectionOps]`, and
+    `QuicSessionDriver[T : ConnectionOps]` replace the previous concrete
+    driver. `QuicSessionDriver` owns a `QuicSessionPump` and exposes only the
+    application-facing API. `QuicSessionDriver::new` and
+    `QuicSessionPump::new` accept `driver_config~` and `clock~`.
+  - `Event` stream identifiers are `@session.StreamId` and datagram send
+    identifiers are `DatagramSendId`. `Event::StreamDropped` replaces implicit
+    drops, and `Event::AllocationFailed` replaces the old queue-overflow
+    signal. `DatagramSendStateChanged` carries a `DatagramSendId`.
+    `Connection::send_datagram` now returns `DatagramSendId` (previously raw
+    `Int64`); convert with `DatagramSendId::to_int64()` when a raw ID is still
+    needed.
+  - `QuicSessionDriver::handle_transport_event` now returns
+    `DriverReceiveResult` (`Accepted | Backpressure | Closed | DriverFailed`;
+    previously `Unit`), and the plumbing `committed(stream)` method moved from
+    `QuicSessionDriver` to `QuicSessionPump`. Migration: match the returned
+    result to stop feeding events on `Backpressure`/terminal states (or use
+    `deliver_transport_event`), and call `pump.committed(stream)` through
+    `QuicSessionPump` when reporting committed stream data (`transport`
+    package). `QuicSessionPump::handle_transport_event` exposes the same
+    typed event translation, and both facades gained
+    `input_backpressured()`.
+  - `Connection::begin_close()` / `poll_close(now_ms, timeout_ms)` provide a
+    two-stage non-blocking shutdown: after the first `close_timeout_ms`, the
+    connection requests a silent shutdown and waits one more `close_timeout_ms`
+    for `SHUTDOWN_COMPLETE`. If it never arrives, the handle is closed without
+    touching stream handles and the MsQuic context is intentionally leaked
+    because callbacks may still reference it. `Connection::close()` uses the
+    same two stages, so a stalled close waits at most twice
+    `TransportConfig::close_timeout_ms` (documentation now matches the
+    implementation; the behavior is unchanged).
+  - `Connection::peek_event(timeout_ms)` was added so an adapter can inspect the
+    next event kind before consuming it; `next_event` returns a peeked event.
+    Releasing or abandoning a connection during close discards a peeked event,
+    so neither `next_event` nor `peek_event` returns stale events after close.
+  - `Connection::peek_event` remains public, but the relay adapter no longer
+    selects completion-only events with it; see the relay notes below.
+  - `msquic.c` no longer owns operational policy; timeouts, queue limits,
+    buffering, execution profile, datagram receive, and shutdown code are
+    passed from MoonBit. Listen errors carry numeric statuses and MoonBit
+    formats user-facing messages. Stream-close event-queue purge now receives a
+    bit mask of stream-owned event types computed in MoonBit; the C stub only
+    applies that mask to its queue.
+  - The relay adapter uses `QuicSessionPump`. It stops reading transport
+    events only while the driver reports input-side backpressure
+    (`input_backpressured()`); the relay cycle drains driver notices every
+    pass, clearing that condition. Output-side backpressure (staged actions)
+    no longer stops event reading, so session events and completion events are
+    consumed in FIFO order and a session event at the head cannot block
+    completions behind it. The completion-only event selection and
+    `peek_event`-based relay filter were removed.
+  - Terminal transport events still close the relay connection when
+    `handle_transport_event` returns `Backpressure`: the adapter now treats any
+    terminal event or terminal driver result as `transport_closed` regardless
+    of the backpressure result.
+
+- **Relay**
+  - `RelayCore::connected(id, capability)` now takes
+    `@transport.DatagramSendCapability?` instead of `(Bool, Int32)?`. Migration:
+    pass `Some(DatagramSendCapability::{ enabled, max_length })` or `None`
+    (`relay_core` package). `relay_session(config~, version~)` now returns
+    `Result[Session, SessionError]` (previously `Result[Session, CodecError]`);
+    match `SessionError` (including `Handshake(...)`) instead of a codec error
+    (`relay_core` package).
+  - `RelayConfig` gained `max_cache_bytes_total` (256 MiB),
+    `max_buffered_bytes_total` (256 MiB), `max_link_queued_bytes` (4 MiB),
+    `max_buffered_bytes_per_connection` (64 MiB; 0 allows no relay send
+    buffering on that connection),
+    `max_fetch_response_bytes` (64 MiB per connection; 0 allows no queued
+    peer-FETCH response data),
+    `link_overflow_policy` (`DropFrames` by default; `AbortTarget` retires the
+    target), `max_filter_ranges` (64), `goaway_timeout_ms` (5000),
+    `publish_done_retry_ms` (10), `publish_done_retry_max_ms` (1000), and
+    `session_config` / `driver_config` / `transport_config`. `RelayConfig` is a
+    public struct with public fields; construct it as
+    `{ ..RelayConfig::default(), max_fetch_response_bytes: n }` so new fields do
+    not break callers (`relay_core` and `relay` packages).
+  - Peer `FETCH` responses (standalone `FETCH` and fill fetch) are queued in a
+    bounded per-connection queue and are drained only while
+    `SessionOperations::backpressured()` is false. A standalone `FETCH` whose
+    response would exceed `max_fetch_response_bytes` is rejected with
+    `EXCESSIVE_LOAD`; a fill response that does not fit is finished early
+    (FIN) instead of being queued. The queue resumes from the relay cycle.
+  - `RelayCore::drain()` now cleans up connections whose session has not
+    started (GOAWAY cannot be sent) immediately, and `connected()` after drain
+    schedules cleanup instead of starting the session. Previously an unstarted
+    connection could remain forever and keep `RelayServer::run` blocked.
+  - `RelayCore::next_deadline_ms()` no longer returns the current time merely
+    because a driver is backpressured; only queued cleanup, closing
+    connections, and drain completion do. The relay adapter waits for transport
+    activity or a driver deadline instead of spinning.
+  - `RelayServer::poll` and `run` keep polling `closing_connections` after the
+    relay core closes and close the listener only once every pending shutdown
+    completes; previously a close begun on the drain-completion cycle could be
+    abandoned when `run` returned.
+  - The relay adapter exposes no new public behavior through
+    `RelayConnectionPort`; `max_fetch_response_bytes` is also available on the
+    `moq_relay` CLI as `--max-fetch-response-bytes`.
+  - Added `RelayLinkOverflowPolicy`, `RelayStats`, `RelayFailure`,
+    `RelayCore::drain()`, `draining()`, `stats()`, `take_failures()`,
+    `RelayServer::drain()`, and `RelayServer::draining()`.
+  - `RelayCore` now tracks closing connections; the native adapter uses
+    `Connection::begin_close` / `poll_close`, and `RelayServer` keeps pending
+    closes in `closing_connections`. `Connection` shutdown waits up to two
+    `close_timeout_ms` stages (normal then forced); `RelayServer::close()` is
+    bounded by both stages. Cache replacement of an existing
+    `(group_id, object_id)` now checks aggregate budget against the size
+    increase (zero for a smaller replacement); a replacement that would exceed
+    `max_cache_bytes_total` is rejected without removing the old Object, and
+    `cache.tail` still advances.
+  - Added `RelayConnectionDriver` and
+    `RelayConnectionPort::from_driver(driver~)` so adapters build a port from
+    one typed `SessionDriver` / `QuicSessionPump` handle; the old
+    `RelayConnectionPort::new` callback constructor remains.
+  - `RelayServer`'s event loop moved to a generic `RelayEngine[C]` with
+    `RelayConnectionOps` and listener callbacks, so `cycle`/`poll` run against
+    fake listeners and connections in white-box tests. The per-connection send
+    buffer budget aggregates opened link queues, pending-open target buffers,
+    and relayed upstream FETCH job buffers; pending-open and FETCH overflow
+    always abort the target/job, and `link_overflow_policy` applies only to
+    opened Object-stream send queues.
+  - `RelayCore` split from `tracks.mbt` into `publication.mbt`,
+    `subscription.mbt`, `target.mbt`, `notices.mbt`, `cache.mbt`, and
+    `tracks.mbt` without behavior changes.
+  - `TrackCache` is created with explicit limits (`TrackCache::with_limits`)
+    and duplicate default constants were removed. `relay_session(config~)` uses
+    the shared configuration, and the internal `relay_setup(config)` honors
+    `max_filter_ranges`.
+  - `PUBLISH_DONE` retries are event-driven with exponential backoff, and
+    notices from a failed driver are discarded before cleanup. Failed drivers
+    and unexpected session errors are observable through `RelayStats` and
+    `RelayFailure`.
+  - `src/cmd/moq_relay` exposes the new limits and timeouts as CLI flags,
+    including `--max-buffered-bytes-per-connection`,
+    `--max-session-buffered-bytes`, and
+    `--pending-overflow=backpressure|fail-session`; other `session_config` /
+    `driver_config` fields are set through `RelayConfig`.
+
+- **Browser / JavaScript adapter**
+  - `WebTransportConnection` now records the negotiated subprotocol version
+    when its `ready` promise resolves (`negotiated_version()`) and exposes the
+    offered version (`offered_version()`). `WebTransportSessionDriver::from_setup`
+    uses the negotiated version when resolved and the offered version before
+    `ready`; an unsupported subprotocol still rejects `ready` with
+    `ProtocolError` and leaves `negotiated_version()` as `None`.
+  - `WebTransportConnection`, `WebTransportSessionDriver`, and `BrowserClient`
+    are opaque public types; internal JS handles are not exposed as fields.
+    The previously readable `BrowserClient::connection` and
+    `BrowserClient::driver` fields were removed, as was
+    `WebTransportSessionDriver::connection`. Migration: use the facade methods
+    (`operations()`, `next_notice()`, `next_opened_stream()`, `start()`,
+    `close()`, `closed()`, `stream_statistics()`, `backpressured()`,
+    `is_closed()`, and the new `negotiated_version()`, `offered_version()`,
+    `was_closed_locally()`, and `receiving_paused()`).
+    `BrowserClient::negotiated_version()`, `offered_version()`,
+    `was_closed_locally()`, and `receiving_paused()` were added for state that
+    was previously reached through `BrowserClient::connection`; the same
+    read-only methods were added to `WebTransportSessionDriver`. Low-level
+    WebTransport operations remain available on a `WebTransportConnection`
+    obtained directly from `WebTransportConnection::connect`, but not through
+    the facades.
+  - `WebTransportError` gained URL admission, API availability, and
+    connection-setup variants. It is an exhaustive `suberror` (not
+    `#non_exhaustive`): the old variants `InvalidCloseCode(Int64)` and
+    `CloseReasonTooLong(Int32)` remain, and the new variants are
+    `InvalidUrl(String)`, `UnsupportedScheme(String)`, `MissingHost(String)`,
+    `UrlHasCredentials(String)`, `UrlHasFragment(String)`, `ApiUnavailable`,
+    and `ConnectionFailed(String)`. Exhaustive matches must add arms for the
+    new variants (or a fallback arm). `WebTransportConnection::connect` now
+    returns `Result[WebTransportConnection, WebTransportError]` instead of
+    raising/returning a bare string message; use `message()` / `Show` on the
+    error.
+  - `WebTransportSessionDriver::from_setup` now returns
+    `Result[WebTransportSessionDriver, @session.SessionError]` (previously
+    `Result[WebTransportSessionDriver, @protocol.CodecError]`), accepts
+    `driver_config~`, and selects the session version from the negotiated
+    subprotocol when available. Migration: handle
+    `Err(error : @session.SessionError)` and render it with `message()` /
+    `Show` (for example `error.protocol_close_code()` remains available).
+  - `BrowserClientError` changed from `Connection(String)` /
+    `InvalidSetup(@protocol.CodecError)` to `Connection(WebTransportError)` /
+    `InvalidSetup(@session.SessionError)`, and `BrowserClient::connect` accepts
+    `driver_config~`. Migration: match `BrowserClientError::Connection(error)`
+    and render `error.message()`, or match `InvalidSetup(error :
+    @session.SessionError)`; use the wrapped error type for structured
+    handling instead of the old string / codec-error payloads.
+  - Backpressure pauses and resumes stream/datagram reading without losing
+    events. URL validation and `moqt:` to `https:` translation moved into
+    MoonBit; the JavaScript FFI only parses URLs and returns statuses.
+  - `src/js_adapter/pkg.generated.mbti` and
+    `src/cmd/web_interop_probe/pkg.generated.mbti` are now committed; CI checks
+    JS-only interfaces against `moon check --target js` output.
+  - `Setup::for_webtransport` moved out of `protocol` to `js_adapter` as
+    `setup_for_webtransport(setup)`; use
+    `@js_adapter.setup_for_webtransport(setup)`.
+
+- **Protocol, core, and build**
+  - `protocol` gained `measure.mbt` (encoded-size measurement),
+    `version.mbt` (`Version::Draft22`, `alpn_for`, `alpn_bytes_for`,
+    `version_from_alpn`, `version_from_alpn_bytes`,
+    `implementation_version`, `implementation_name`,
+    `implementation_name_bytes`), and SETUP option constants. The version,
+    ALPN, and implementation name have a single source; keep
+    `implementation_version` in sync with `moon.mod`. Tests derive the
+    implementation names from `protocol`, so a version bump only updates
+    `moon.mod` and `protocol/version.mbt`.
+  - `moq_core`'s public API was narrowed; shared helpers such as
+    `min_deadline`, `hex_encode`, and `sorted_int64s` were added, and duplicate
+    helpers were consolidated. The previous public helpers
+    `filter_property_type_even`, `filter_span_end_before_start`,
+    `filter_priority_span_invalid`, `filter_clause_spans_invalid`,
+    `filter_clause_local_invalid`, `filter_clause_same_key`,
+    `filter_clauses_have_any_invalid`, `filter_clauses_have_duplicate`,
+    `filter_span_match`, `property_values_match_spans`, `clauses_match`,
+    `any_set_matches`, `next_object_point`, `fetch_location_before`, and
+    `fetch_location_after_start` are kept as `#deprecated` wrappers in
+    `moq_core/deprecated.mbt` for one minor release and will be removed in the
+    minor release after this one. Migration: filter validation →
+    `range_filters_invalid_spec`; matching → `value_in_filter_spans` /
+    `optional_value_in_filter_spans`; fetch-range →
+    `fetch_location_in_range` / `fetch_location_not_after` /
+    `exclusive_end_point`. `clauses_match` and `any_set_matches` are boolean
+    aggregation helpers with no direct public replacement; implement the
+    aggregation at the call site.
+  - `protocol` depends on `moq_core` / `vi64`; `driver` depends on `protocol`;
+    `relay_core` depends on `transport` for `DatagramSendCapability`.
+  - Added `src/interop_fixture` for the deterministic payloads, properties, and
+    datagram payloads shared by the native and browser probes.
+  - Added `src/examples/native` (compile-checked native publish/subscribe
+    example, now built on `NativeClient`), `test_support` fake-clock / session
+    / driver helpers, and `scripts/check-interfaces.sh` /
+    `scripts/check-version-sync.sh` in CI.
+  - `track_probe` and `setup_probe` now wait for the QUIC handshake and select
+    their client session version from the negotiated ALPN instead of always
+    using `Draft22`; an unsupported ALPN is an explicit failure.
+  - The relay test suite gained a deterministic fan-out regression test for
+    `PUBLISH_DONE` arriving before late Object stream data, asserting that each
+    subscriber receives `stream_count` matching the forwarded streams.
+
+### Deprecations
+
+The following APIs are deprecated in this release and will be removed in the
+next minor release:
+
+- `moq_core` — the 15 wrappers listed above (`filter_*`, `clauses_match`,
+  `any_set_matches`, `next_object_point`, `fetch_location_before`,
+  `fetch_location_after_start`). Use the replacements listed there. Keeping the
+  wrappers gives downstream callers one minor release to migrate; see
+  `src/moq_core/deprecated.mbt`.
+
+Other old entry points covered by the breaking changes above were replaced
+rather than silently retained. Future deprecations are kept in a per-package
+`deprecated.mbt` and announced in this file before removal; see `AGENTS.md`.

@@ -1,7 +1,7 @@
 ///|
 /// A small browser-facing handle that owns the WebTransport connection and
 /// the Sans-I/O session driver.
-pub struct BrowserClient {
+struct BrowserClient {
   connection : WebTransportConnection
   driver : WebTransportSessionDriver
 }
@@ -9,19 +9,20 @@ pub struct BrowserClient {
 ///|
 /// Why `BrowserClient::connect` could not create a session.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum BrowserClientError {
-  /// The WebTransport constructor or URL conversion failed.
-  Connection(String)
-  /// The local SETUP could not be encoded for a Draft 22 client.
-  InvalidSetup(@protocol.CodecError)
+  /// The WebTransport URL, API, or connection setup failed.
+  Connection(WebTransportError)
+  /// The local SETUP could not be encoded for the negotiated client version.
+  InvalidSetup(@session.SessionError)
 }
 
 ///|
 /// Return a user-facing description of the error.
 pub fn BrowserClientError::message(self : BrowserClientError) -> String {
   match self {
-    Connection(message) => message
-    InvalidSetup(error) => "invalid client setup: \{error.to_repr()}"
+    Connection(error) => error.message()
+    InvalidSetup(error) => "invalid client setup: \{error.message()}"
   }
 }
 
@@ -31,7 +32,9 @@ pub impl Show for BrowserClientError with fn output(self, logger) {
 }
 
 ///|
-/// Open a WebTransport connection and create a Draft 22 session.
+/// Open a WebTransport connection and create a MoQ session for the version
+/// negotiated through the WebTransport subprotocol (or offered when the
+/// connection is created before `ready` resolves).
 /// Optional certificate hashes enable certificate pinning; desired
 /// subscriptions are restored after SETUP; `config` overrides the session
 /// buffer and closed request-route tombstone limits.
@@ -45,11 +48,12 @@ pub fn BrowserClient::connect(
   certificate_hashes~ : Array[@arraybuffer.Uint8Array] = [],
   desired_subscriptions~ : Array[@session.DesiredSubscription] = [],
   config~ : @session.SessionConfig = @session.SessionConfig::default(),
+  driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
 ) -> Result[BrowserClient, BrowserClientError] {
   let connection = match
     WebTransportConnection::connect(url, certificate_hashes~) {
     Ok(connection) => connection
-    Err(message) => return Err(Connection(message))
+    Err(error) => return Err(Connection(error))
   }
   match
     WebTransportSessionDriver::from_setup(
@@ -57,6 +61,7 @@ pub fn BrowserClient::connect(
       setup,
       desired_subscriptions~,
       config~,
+      driver_config~,
     ) {
     Ok(driver) => Ok({ connection, driver, })
     Err(error) => {
@@ -82,6 +87,60 @@ pub fn BrowserClient::operations(
   self : BrowserClient,
 ) -> @driver.SessionOperations {
   self.driver.operations()
+}
+
+///|
+/// Whether the driver is holding session output that does not fit its bounded
+/// queues. Stop producing new session operations and drain notices and opened
+/// streams so the driver resumes. Transport events are still read while only
+/// output is staged; see `input_backpressured` for the reader gate.
+pub fn BrowserClient::backpressured(self : BrowserClient) -> Bool {
+  self.driver.backpressured()
+}
+
+///|
+/// Whether the driver needs its session notices drained before it can consume
+/// more transport events. The adapter pauses stream and datagram readers only
+/// while this returns true.
+pub fn BrowserClient::input_backpressured(self : BrowserClient) -> Bool {
+  self.driver.input_backpressured()
+}
+
+///|
+/// Whether the session or the driver reached a terminal state.
+pub fn BrowserClient::is_closed(self : BrowserClient) -> Bool {
+  self.driver.is_closed()
+}
+
+///|
+/// The MoQ version selected by the WebTransport subprotocol negotiation.
+/// Returns `None` until the connection's `ready` promise resolves with an
+/// accepted subprotocol.
+pub fn BrowserClient::negotiated_version(
+  self : BrowserClient,
+) -> @protocol.Version? {
+  self.connection.negotiated_version()
+}
+
+///|
+/// The MoQ version this client offered for the WebTransport subprotocol.
+pub fn BrowserClient::offered_version(
+  self : BrowserClient,
+) -> @protocol.Version {
+  self.connection.offered_version()
+}
+
+///|
+/// Whether the local endpoint initiated the close.
+pub fn BrowserClient::was_closed_locally(self : BrowserClient) -> Bool {
+  self.connection.was_closed_locally()
+}
+
+///|
+/// Whether the adapter's stream and datagram reader loops are paused because
+/// the session driver needs its session notices drained.
+pub fn BrowserClient::receiving_paused(self : BrowserClient) -> Bool {
+  self.connection.receiving_paused()
 }
 
 ///|

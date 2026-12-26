@@ -160,7 +160,7 @@ fn RelayCore::handle_subscribe_tracks_requested(
       conn.operations.reject_subscribe_tracks(token, prefix_overlap_error()) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
-      Err(Session(_)) => ()
+      Err(Session(error)) => self.record_session_error(conn.id, error)
     }
     return
   }
@@ -170,7 +170,10 @@ fn RelayCore::handle_subscribe_tracks_requested(
       self.queue_cleanup(conn.id)
       return
     }
-    Err(Session(_)) => return
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
+      return
+    }
   }
   let request_id = token.request_id()
   let registration = subscribe_tracks_registration(
@@ -199,7 +202,7 @@ fn RelayCore::handle_subscribe_tracks_update_requested(
       ) {
       Ok(_) => self.remove_subscribe_tracks_registration(conn, request_id)
       Err(Driver(_)) => self.queue_cleanup(conn.id)
-      Err(Session(_)) => ()
+      Err(Session(error)) => self.record_session_error(conn.id, error)
     }
     return
   }
@@ -223,7 +226,8 @@ fn RelayCore::handle_subscribe_tracks_update_requested(
         _ => ()
       }
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => {
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
       let error = @protocol.RequestErrorMessage::{
         code: 0x0UL,
         retry_interval: 0UL,
@@ -233,7 +237,7 @@ fn RelayCore::handle_subscribe_tracks_update_requested(
       match conn.operations.reject_subscribe_tracks_update(update, error) {
         Ok(_) => self.remove_subscribe_tracks_registration(conn, request_id)
         Err(Driver(_)) => self.queue_cleanup(conn.id)
-        Err(Session(_)) => ()
+        Err(Session(error)) => self.record_session_error(conn.id, error)
       }
     }
   }
@@ -295,7 +299,7 @@ fn RelayCore::stop_outgoing_publish(
     match conn.operations.cancel_request(request_id) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
-      Err(Session(_)) => ()
+      Err(Session(error)) => self.record_session_error(conn.id, error)
     }
     return
   }
@@ -359,7 +363,7 @@ fn RelayCore::expire_outgoing_publishes(self : RelayCore) -> Unit {
           match conn.operations.cancel_request(request_id) {
             Ok(_) => ()
             Err(Driver(_)) => self.queue_cleanup(conn.id)
-            Err(Session(_)) => ()
+            Err(Session(error)) => self.record_session_error(conn.id, error)
           }
         }
       }
@@ -374,7 +378,7 @@ fn RelayCore::push_matching_tracks_to_registration(
   registration : SubscribeTracksRegistration,
 ) -> Unit {
   for key in sorted_string_keys(self.tracks) {
-    if conn.closing || conn.failed() {
+    if conn.closing || conn.failed() || conn.draining {
       break
     }
     guard self.tracks.get(key) is Some(hub) else { continue }
@@ -417,7 +421,10 @@ fn RelayCore::push_track_to_subscribe_tracks_registration(
         self.queue_cleanup(conn.id)
         return
       }
-      Err(Session(_)) => return
+      Err(Session(error)) => {
+        self.record_session_error(conn.id, error)
+        return
+      }
     }
   }
   if allows {
@@ -441,7 +448,7 @@ fn RelayCore::send_publish_skipped(
   match conn.operations.publish_skipped(registration.request_id, track) {
     Ok(_) => registration.skipped[key] = true
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => ()
+    Err(Session(error)) => self.record_session_error(conn.id, error)
   }
 }
 
@@ -453,13 +460,21 @@ fn RelayCore::start_outgoing_publish(
   key : String,
   hub : HubTrack,
 ) -> Unit {
+  // A peer that sent GOAWAY or a core that is draining must not initiate new
+  // PUBLISH requests.
+  if conn.draining || self.draining {
+    return
+  }
   let track_alias = match conn.operations.allocate_track_alias() {
     Ok(value) => value
     Err(Driver(_)) => {
       self.queue_cleanup(conn.id)
       return
     }
-    Err(Session(_)) => return
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
+      return
+    }
   }
   let request_id = match
     conn.operations.publish_track(
@@ -473,7 +488,10 @@ fn RelayCore::start_outgoing_publish(
       self.queue_cleanup(conn.id)
       return
     }
-    Err(Session(_)) => return
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
+      return
+    }
   }
   conn.outgoing_publishes[request_id] = {
     track_key: key,
@@ -502,11 +520,11 @@ fn RelayCore::publish_track_to_subscribe_tracks(
   }
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.closing || conn.failed() {
+    if conn.closing || conn.failed() || conn.draining {
       continue
     }
     for request_id in sorted_request_id_keys(conn.subscribe_tracks) {
-      if conn.closing || conn.failed() {
+      if conn.closing || conn.failed() || conn.draining {
         break
       }
       guard conn.subscribe_tracks.get(request_id) is Some(registration) else {
@@ -569,7 +587,7 @@ fn RelayCore::finish_unlinked_outgoing_publish(
   match conn.operations.publish_done(stream, 2UL, b"") {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(_)) => ()
+    Err(Session(error)) => self.record_session_error(conn.id, error)
   }
 }
 
@@ -609,6 +627,8 @@ fn RelayCore::maybe_create_outgoing_publish_link(
     kind: OutgoingPublishSubscription(request_id),
     stopping: false,
     retry_on_timer: false,
+    retry_delay_ms: 0UL,
+    retry_due_ms: 0UL,
     active: true,
     done_sent: false,
     active_targets: {},
@@ -664,7 +684,9 @@ fn RelayCore::handle_local_subscription_ended(
       None => ()
     }
     remove_link_maps(conn, link)
-    remove_fill_mappings_for_link(conn, link.id)
+    for fill_request_id in remove_fill_mappings_for_link(conn, link.id) {
+      self.drop_fetch_response(conn, fill_request_id)
+    }
     link.fill_pending = 0
   } else {
     remove_link_maps(conn, link)

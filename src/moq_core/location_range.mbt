@@ -66,7 +66,7 @@ fn FetchRangeWindow::end(self : FetchRangeWindow) -> FetchPoint {
 
 ///|
 /// The next object coordinate after `p`; `None` when `p` is `(max, max)`.
-pub fn next_object_point(
+fn next_object_point_impl(
   p : FetchPoint,
 ) -> FetchPoint? where {
   proof_ensure: result => {
@@ -100,7 +100,7 @@ pub fn next_object_start(
   match largest {
     None => { group: 0UL, object: 0UL, impossible: false, }
     Some(p) =>
-      match next_object_point(p) {
+      match next_object_point_impl(p) {
         Some(r) => { group: r.group, object: r.object, impossible: false, }
         None => { group: 0UL, object: 0UL, impossible: true, }
       }
@@ -152,7 +152,7 @@ pub fn fetch_range_invalid(
 
 ///|
 /// Whether an internal fetch location lies before the internal end coordinate.
-pub fn fetch_location_before(
+fn fetch_location_before_impl(
   location : FetchPoint,
   end_point : FetchPoint,
 ) -> Bool where {
@@ -170,7 +170,7 @@ pub fn fetch_location_before(
 
 ///|
 /// Whether a location is at or after the inclusive range start.
-pub fn fetch_location_after_start(
+fn fetch_location_after_start_impl(
   location : FetchPoint,
   start : FetchPoint,
 ) -> Bool where {
@@ -196,8 +196,8 @@ pub fn fetch_location_in_range(
     result == fetch_location_in_range_pred(start, end_point, location)
   },
 } {
-  fetch_location_after_start(location, start) &&
-  fetch_location_before(location, end_point)
+  fetch_location_after_start_impl(location, start) &&
+  fetch_location_before_impl(location, end_point)
 }
 
 ///|

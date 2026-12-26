@@ -27,12 +27,6 @@ fn sorted_strings(values : Array[String]) -> Array[String] {
 }
 
 ///|
-fn sorted_int64s(values : Array[Int64]) -> Array[Int64] {
-  values.sort_by(compare_int64)
-  values
-}
-
-///|
 fn sorted_request_ids(
   values : Array[@session.RequestId],
 ) -> Array[@session.RequestId] {
@@ -63,7 +57,7 @@ fn[V] sorted_int64_keys(map : Map[Int64, V]) -> Array[Int64] {
   for (key, _) in map {
     keys.push(key)
   }
-  sorted_int64s(keys)
+  @moq_core.sorted_int64s(keys)
 }
 
 ///|

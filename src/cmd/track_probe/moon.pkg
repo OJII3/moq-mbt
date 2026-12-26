@@ -2,9 +2,11 @@ supported_targets = "native"
 
 import {
   "OJII3/moq-mbt/protocol",
+  "OJII3/moq-mbt/moq_core",
   "OJII3/moq-mbt/session",
   "OJII3/moq-mbt/driver",
   "OJII3/moq-mbt/transport",
+  "OJII3/moq-mbt/interop_fixture",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
   "moonbitlang/core/random",

@@ -1,0 +1,256 @@
+///|
+fn stream_action_name(action : StreamEventAction?) -> String {
+  match action {
+    None => "none"
+    Some(Closed(Some(Local))) => "closed-local"
+    Some(Closed(Some(Peer))) => "closed-peer"
+    Some(Closed(None)) => "closed-unknown"
+    Some(Started(Unidirectional)) => "started-uni"
+    Some(Started(Bidirectional)) => "started-bidi"
+    Some(Dropped) => "dropped"
+  }
+}
+
+///|
+fn close_decision_name(decision : CloseDecision) -> String {
+  match decision {
+    Wait => "wait"
+    RequestForceShutdown => "force"
+    Release => "release"
+    Abandon => "abandon"
+  }
+}
+
+///|
+test "close polling waits, requests force shutdown, then releases or abandons" {
+  assert_eq(
+    close_decision_name(decide_close_step(false, false, 50UL, 100UL, 0UL)),
+    "wait",
+  )
+  assert_eq(
+    close_decision_name(decide_close_step(false, false, 100UL, 100UL, 0UL)),
+    "force",
+  )
+  // The force request itself does not release a still-live connection.
+  assert_eq(
+    close_decision_name(decide_close_step(false, true, 100UL, 100UL, 0UL)),
+    "wait",
+  )
+  assert_eq(
+    close_decision_name(decide_close_step(false, true, 200UL, 100UL, 100UL)),
+    "abandon",
+  )
+  // A zero timeout requests force shutdown on the first poll, then abandons on
+  // the next poll if SHUTDOWN_COMPLETE still has not arrived.
+  assert_eq(
+    close_decision_name(decide_close_step(false, false, 0UL, 0UL, 0UL)),
+    "force",
+  )
+  assert_eq(
+    close_decision_name(decide_close_step(false, true, 0UL, 0UL, 0UL)),
+    "abandon",
+  )
+  // SHUTDOWN_COMPLETE releases even after a force request was pending.
+  assert_eq(
+    close_decision_name(decide_close_step(true, true, 200UL, 100UL, 100UL)),
+    "release",
+  )
+}
+
+///|
+test "failed native event queue stops close draining instead of spinning" {
+  assert_true(should_drain_close_events(false, false))
+  assert_false(should_drain_close_events(false, true))
+  assert_false(should_drain_close_events(true, false))
+  assert_false(should_drain_close_events(true, true))
+  assert_true(is_failed_event(6))
+  assert_false(is_failed_event(0))
+  assert_false(is_failed_event(4))
+}
+
+///|
+test "stream event decoding separates table, active, and peer limits" {
+  let config = TransportConfig::default()
+  // Bit 1 of a QUIC stream ID marks unidirectional streams.
+  assert_eq(
+    stream_action_name(decide_stream_event(11, 2L, None, 0, 0, config)),
+    "started-uni",
+  )
+  assert_eq(
+    stream_action_name(decide_stream_event(11, 4L, None, 0, 0, config)),
+    "started-bidi",
+  )
+  // The local stream table is full: drop only the peer stream.
+  assert_eq(
+    stream_action_name(
+      decide_stream_event(11, 4L, None, config.max_local_streams, 0, config),
+    ),
+    "dropped",
+  )
+  // The incoming active-stream limit is full: drop only the peer stream.
+  assert_eq(
+    stream_action_name(
+      decide_stream_event(
+        11,
+        4L,
+        None,
+        0,
+        config.max_active_incoming_streams,
+        config,
+      ),
+    ),
+    "dropped",
+  )
+  // Outgoing active limits do not affect incoming streams.
+  assert_eq(
+    stream_action_name(
+      decide_stream_event(11, 4L, None, 0, 0, {
+        ..config,
+        max_active_outgoing_streams: 1,
+      }),
+    ),
+    "started-bidi",
+  )
+  assert_eq(
+    stream_action_name(decide_stream_event(10, 4L, Some(Local), 0, 0, config)),
+    "closed-local",
+  )
+  assert_eq(
+    stream_action_name(decide_stream_event(10, 4L, Some(Peer), 0, 0, config)),
+    "closed-peer",
+  )
+  assert_eq(
+    stream_action_name(decide_stream_event(10, 4L, None, 0, 0, config)),
+    "closed-unknown",
+  )
+  assert_eq(
+    stream_action_name(decide_stream_event(2, 4L, None, 0, 0, config)),
+    "none",
+  )
+}
+
+///|
+test "transport config defaults preserve existing limits and policy" {
+  let config = TransportConfig::default()
+  assert_eq(config.max_queued_bytes, 1024 * 1024)
+  assert_eq(config.max_queued_events, 256)
+  assert_eq(config.resume_queued_bytes, 512 * 1024)
+  assert_eq(config.resume_queued_events, 128)
+  assert_eq(config.max_local_streams, 64)
+  assert_eq(config.max_active_incoming_streams, 64)
+  assert_eq(config.max_active_outgoing_streams, 64)
+  assert_eq(config.max_peer_bidi_streams, 64)
+  assert_eq(config.max_peer_unidi_streams, 64)
+  assert_eq(config.handshake_timeout_ms, 10000)
+  assert_eq(config.idle_timeout_ms, 30000)
+  assert_eq(config.max_datagram_sends, 64)
+  assert_true(config.execution_profile == LowLatency)
+  assert_true(!config.send_buffering)
+  assert_true(config.datagram_receive)
+  assert_eq(config.internal_shutdown_code, 1L)
+  assert_eq(config.close_timeout_ms, 1000)
+  config.validate()
+}
+
+///|
+test "transport config validation rejects unusable limits" {
+  let base = TransportConfig::default()
+  let invalid : Array[TransportConfig] = [
+    { ..base, max_queued_bytes: 0, },
+    { ..base, max_queued_events: 0, },
+    { ..base, resume_queued_bytes: -1, },
+    { ..base, resume_queued_bytes: base.max_queued_bytes + 1, },
+    { ..base, resume_queued_events: base.max_queued_events + 1, },
+    { ..base, max_local_streams: 0, },
+    { ..base, max_active_incoming_streams: 0, },
+    { ..base, max_active_outgoing_streams: 0, },
+    { ..base, max_peer_bidi_streams: -1, },
+    { ..base, max_peer_bidi_streams: 65536, },
+    { ..base, max_peer_unidi_streams: 65536, },
+    { ..base, handshake_timeout_ms: 0, },
+    { ..base, idle_timeout_ms: 0, },
+    { ..base, max_datagram_sends: 0, },
+    { ..base, internal_shutdown_code: -1L, },
+    { ..base, internal_shutdown_code: 4611686018427387904L, },
+    { ..base, close_timeout_ms: 0, },
+  ]
+  for config in invalid {
+    let rejected = try {
+      config.validate()
+      false
+    } catch {
+      TransportError(_) => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+}
+
+///|
+test "execution profiles map to stable native codes" {
+  assert_eq(LowLatency.code(), 0)
+  assert_eq(MaxThroughput.code(), 1)
+  assert_eq(Scavenger.code(), 2)
+  assert_eq(RealTime.code(), 3)
+}
+
+///|
+test "stream close purge mask selects only stream-scoped native events" {
+  let mask = stream_event_purge_mask()
+  for event_type in [2, 3, 7, 8, 9, 10, 15] {
+    assert_true((mask & (1 << event_type)) != 0)
+  }
+  // Event 11 is peer-stream creation, not queued stream data/state; the
+  // connection event loop owns it separately.
+  assert_true((mask & (1 << 11)) == 0)
+}
+
+///|
+fn closed_connection_with_pending_event(event : Event) -> Connection {
+  {
+    raw: None,
+    config: TransportConfig::default(),
+    version: Draft22,
+    closing: false,
+    close_started_ms: None,
+    force_shutdown_requested: false,
+    force_shutdown_ms: None,
+    event_queue_failed: false,
+    pending_event: Some(event),
+    streams: {},
+    stream_origins: {},
+    active_incoming: 0,
+    active_outgoing: 0,
+    send_sizes: {},
+    datagram_send_sizes: {},
+    next_datagram_id: 1L,
+    pending_sends: 0,
+    pending_send_bytes: 0,
+    pending_datagram_bytes: 0,
+    pending_datagrams: 0,
+  }
+}
+
+///|
+test "closed connection discards stale peeked events consistently" {
+  let connection = closed_connection_with_pending_event(Closed(0L))
+  let next_raised = try {
+    ignore(connection.next_event(0))
+    false
+  } catch {
+    ConnectionClosed => true
+    _ => false
+  }
+  assert_true(next_raised)
+  assert_true(connection.pending_event is None)
+  let peeked = closed_connection_with_pending_event(Closed(0L))
+  let peek_raised = try {
+    ignore(peeked.peek_event(0))
+    false
+  } catch {
+    ConnectionClosed => true
+    _ => false
+  }
+  assert_true(peek_raised)
+  assert_true(peeked.pending_event is None)
+}

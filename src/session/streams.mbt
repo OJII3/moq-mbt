@@ -27,6 +27,10 @@ fn Session::receive_stream_data(
         ) {
         return Err(BufferLimitExceeded)
       }
+      match self.ensure_session_buffer_budget(bytes.length()) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
       buffer.append(bytes)
       self.classify_unclassified_stream(stream, buffer)
     }
@@ -77,7 +81,7 @@ fn Session::classify_unclassified_stream(
           self.inbound_unclassified_buffers[stream] = buffer
           Ok([])
         }
-        Invalid(_) => Err(UnexpectedMessage)
+        Invalid(error) => Err(Decode(error))
         Complete(header, consumed) => {
           self.inbound_stream_kinds[stream] = FetchData
           buffer.consume(consumed)
@@ -195,6 +199,7 @@ fn Session::stream_opened(
           Zero => Some(0UL)
           Explicit(subgroup_id) => Some(subgroup_id)
           FirstObject => None
+          @protocol.SubgroupIdMode::.. => None
         },
         partial_object: None,
         finishing: pending.finish_requested,

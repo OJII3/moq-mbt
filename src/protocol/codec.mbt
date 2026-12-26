@@ -1,11 +1,30 @@
 ///|
 /// Early Draft 22 codecs, using vi64 rather than QUIC's 62-bit varint.
+///
+/// Decode failures keep the offending wire type so callers can report which
+/// control message, parameter, or setup option failed. The handling policy for
+/// unknown wire elements is uniform across the protocol layer:
+///
+/// - An unknown control message type fails decoding with
+///   `UnsupportedControlMessage(kind)`. The session must close with
+///   PROTOCOL_VIOLATION (Draft 22 §9).
+/// - An unknown Message Parameter type fails decoding with
+///   `UnsupportedParameter(kind)`. The session must close with
+///   PROTOCOL_VIOLATION (Draft 22 §9.20).
+/// - A known parameter in a message that does not allow it fails with
+///   `InvalidParameterScope(kind)`; an invalid value fails with
+///   `InvalidParameterValue(kind)`, matching the encoder's classification.
+/// - An unknown SETUP option is not an error: `decode_setup` retains it in
+///   `Setup.options` and the session/application ignores it. Duplicates of
+///   unknown options are allowed; known unique options are not (Draft 22 §9.1).
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum CodecError {
   UnexpectedMessageType(UInt64)
   MalformedOptions
   OptionTypeOverflow
   DuplicateOption(UInt64)
+  DuplicateParameter(UInt64)
   InvalidOptionValue(UInt64)
   OptionsOutOfOrder
   MessageTooLarge
@@ -23,6 +42,74 @@ pub(all) enum CodecError {
   InvalidSubgroup
   InvalidFetchObject
   InvalidDatagram
+}
+
+///|
+/// Coarse classification of a `CodecError` for callers that route failures to
+/// a MoQT connection error or a user-facing message. The original
+/// `CodecError` retains the offending type or kind.
+#derive(Debug, Eq)
+#non_exhaustive
+pub(all) enum CodecErrorClass {
+  /// The bytes do not match the wire format.
+  Malformed
+  /// The peer sent a control message type this version does not support.
+  UnsupportedControlMessage
+  /// The peer sent a Message Parameter type this version does not support.
+  UnsupportedParameter
+  /// A known parameter appeared in a message whose scope does not allow it.
+  ParameterScope
+  /// A known field, parameter, or setup option carried an invalid value.
+  InvalidValue
+  /// A message, parameter list, or option list was out of order or repeated.
+  Ordering
+  /// A protocol size limit was exceeded.
+  TooLarge
+}
+
+///|
+/// Classify a `CodecError` without losing the original detail.
+pub fn CodecError::classification(self : CodecError) -> CodecErrorClass {
+  match self {
+    UnsupportedControlMessage(_) => UnsupportedControlMessage
+    UnsupportedParameter(_) => UnsupportedParameter
+    InvalidParameterScope(_) => ParameterScope
+    InvalidOptionValue(_)
+    | InvalidParameterValue(_)
+    | InvalidRequestOkProperties
+    | InvalidFetchRange
+    | InvalidEndOfTrack
+    | InvalidTrackProperties
+    | InvalidGoAwayUri
+    | InvalidTrackName
+    | InvalidSubgroup
+    | InvalidFetchObject
+    | OptionTypeOverflow => InvalidValue
+    DuplicateOption(_) | DuplicateParameter(_) | OptionsOutOfOrder => Ordering
+    MessageTooLarge => TooLarge
+    UnexpectedMessageType(_)
+    | MalformedOptions
+    | MalformedControlMessage
+    | InvalidDatagram => Malformed
+  }
+}
+
+///|
+/// The wire type identified by the error, when it carries one. Callers can use
+/// this to report which control message, parameter, or setup option caused a
+/// failure without matching every `CodecError` variant.
+pub fn CodecError::offending_type(self : CodecError) -> UInt64? {
+  match self {
+    UnexpectedMessageType(kind)
+    | DuplicateOption(kind)
+    | DuplicateParameter(kind)
+    | InvalidOptionValue(kind)
+    | UnsupportedControlMessage(kind)
+    | UnsupportedParameter(kind)
+    | InvalidParameterScope(kind)
+    | InvalidParameterValue(kind) => Some(kind)
+    _ => None
+  }
 }
 
 ///|

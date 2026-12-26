@@ -1,47 +1,71 @@
 # Public session test support
 
-Import `OJII3/moq-mbt/test_support`, `OJII3/moq-mbt/driver`, and
-`OJII3/moq-mbt/session` in the consumer's test package. `ScriptedTransport`
-implements the public `SessionTransport` contract without network I/O and works
-with the real `SessionDriver` on both native and JavaScript targets.
+Import `OJII3/moq-mbt/test_support`, `OJII3/moq-mbt/driver`,
+`OJII3/moq-mbt/session`, and `OJII3/moq-mbt/protocol` in the consumer's test
+package. `ScriptedTransport` implements the public `SessionTransport` contract
+without network I/O and works with the real `SessionDriver` on both native and
+JavaScript targets. The helpers in `helpers.mbt` create sessions, drivers, and a
+controllable monotonic clock.
+
+## Quick start
 
 ```moonbit
-let session = @session.Session::new(
-  @session.Draft22,
-  { options: [] },
-).unwrap()
-// Pass config=session_config to override buffer limits or the closed
-// request-stream route tombstone bound; the default is SessionConfig::default().
-```
+let session = @test_support.client_session()
 let transport = @test_support.ScriptedTransport::new()
-let driver = @driver.SessionDriver::new(transport, session, {
-  max_in_flight_opens: 1,
-  max_in_flight_sends: 1,
-  max_in_flight_datagrams: 1,
-})
+let driver = @test_support.session_driver(transport, session)
 
 driver.dispatch(session.start().unwrap())
 assert_eq(transport.take_calls(), [
-  @test_support.OpenStream(@session.Unidirectional, @session.Control),
+  OpenStream(Unidirectional, Control),
 ])
-assert_true(transport.complete_open(@driver.Opened(@session.StreamId(10L))))
+assert_true(transport.complete_open(Opened(StreamId(10L))))
 let setup_writes = transport.take_calls()
 assert_true(setup_writes.length() > 0)
-assert_true(transport.complete_send(@session.StreamId(10L), @driver.Written))
+assert_true(transport.complete_send(StreamId(10L), Written))
+// Send completion emits a StreamSendFinished notice.
+ignore(driver.take_notices())
 
 // Inject peer input, clock ticks, capability changes, or errors through the
 // driver's existing public event API; inspect its notices and failure state.
-driver.receive(@session.PeerClosed(0UL))
+driver.receive(PeerClosed(0UL))
 assert_eq(driver.take_notices(), [
-  @session.SessionEnded(@session.Peer(0UL)),
+  Lifecycle(SessionEndedNotice(Peer(0UL))),
 ])
 ```
 
+This sample is mirrored by the `README sample compiles and runs against the
+current API` test in `helpers_test.mbt`.
+
+## Helpers
+
+- `client_session(setup~, desired_subscriptions~, config~)` and
+  `server_session(...)` create Draft 22 sessions with an empty SETUP by default.
+  Pass `setup` when the test needs PATH, AUTHORITY, or other SETUP options.
+  They unwrap `Session::new`; call `Session::new` directly to test its
+  `Result[Session, SessionError]` error path.
+- `session_driver(transport, session, config~)` creates a `SessionDriver` with
+  `SessionDriverConfig::default()` unless `config` overrides it.
+- `session_driver_with_clock(transport, session, clock, config~)` also installs
+  the shared monotonic clock.
+- `FakeClock::new(now_ms~)`, `now()`, `set(now_ms)`, `advance(delta_ms)`, and
+  `clock()` provide a monotonic, injectable time source. `set` clamps so the
+  clock never moves backwards; pass `clock.clock()` to `clock~` parameters or
+  `SessionDriver::set_clock`.
+
+Use `SessionConfig` to exercise receive budgets and `SessionDriverConfig` to
+exercise driver limits. For example, notice-overflow tests can use
+`{ ..@driver.SessionDriverConfig::default(), max_pending_notices: 1 }` with
+`pending_overflow: Backpressure` or `FailSession`.
+
+## Scripted transport
+
 `script_open`, `script_send`, and `script_datagram` append FIFO acceptance
-results for the corresponding operation kind. Scripts are consumed per attempt,
-including retries, and default to `Accepted` once exhausted. For example,
-`transport.script_send(@driver.Retry)` refuses the next send; `driver.pump()`
-retries it. `Fatal(failure)` exercises the driver's transport failure path.
+results for the corresponding operation kind. `script_opens`, `script_sends`,
+and `script_datagrams` append an array of results in one call. Scripts are
+consumed per attempt, including retries, and default to `Accepted` once
+exhausted. For example, `transport.script_send(@driver.Retry)` refuses the next
+send; `driver.pump()` retries it. `Fatal(failure)` exercises the driver's
+transport failure path.
 
 `take_calls()` drains all attempted transport operations, including refused
 attempts, aborts, receive stops, and connection closes. It does not drain pending
@@ -56,3 +80,7 @@ operations. Tests can explicitly complete those operations with cancellation,
 reset, failure, or `Abandoned` outcomes from `driver`. Session parsing, event
 handling, notices, and state transitions always belong to the existing session
 and driver packages.
+
+`helpers_test.mbt` covers Retry ordering, `Fatal`, pending limits (`QueueFull`
+and `TooLarge`), and notice overflow in both `Backpressure` and `FailSession`
+modes.

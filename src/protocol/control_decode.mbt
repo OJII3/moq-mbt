@@ -67,12 +67,14 @@ pub fn decode_control_with_context(
       guard read_track_at(input, offset, end) is Some((track, offset)) else {
         return invalid
       }
-      guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
-        return invalid
+      let (parameters, offset) = match
+        read_parameters_at(input, offset, end, true) {
+        Ok(value) => value
+        Err(error) => return Invalid(error)
       }
       match validate_parameters_scope(parameters, Subscribe) {
         Ok(_) => ()
-        Err(_) => return invalid
+        Err(error) => return Invalid(error)
       }
       if offset != end {
         return invalid
@@ -92,12 +94,14 @@ pub fn decode_control_with_context(
       guard read_varint_at(input, offset, end) is Some((track_alias, offset)) else {
         return invalid
       }
-      guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
-        return invalid
+      let (parameters, offset) = match
+        read_parameters_at(input, offset, end, true) {
+        Ok(value) => value
+        Err(error) => return Invalid(error)
       }
       match validate_parameters_scope(parameters, Publish) {
         Ok(_) => ()
-        Err(_) => return invalid
+        Err(error) => return Invalid(error)
       }
       let properties = input[offset:end].to_owned()
       if !valid_object_properties(properties) {
@@ -115,12 +119,14 @@ pub fn decode_control_with_context(
       guard read_varint_at(input, start, end) is Some((track_alias, offset)) else {
         return invalid
       }
-      guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
-        return invalid
+      let (parameters, offset) = match
+        read_parameters_at(input, offset, end, true) {
+        Ok(value) => value
+        Err(error) => return Invalid(error)
       }
       match validate_parameters_scope(parameters, SubscribeOk) {
         Ok(_) => ()
-        Err(_) => return invalid
+        Err(error) => return Invalid(error)
       }
       let properties = input[offset:end].to_owned()
       if !valid_object_properties(properties) {
@@ -129,8 +135,10 @@ pub fn decode_control_with_context(
       Complete(SubscribeOk({ track_alias, parameters, properties, }), end)
     }
     7 => {
-      guard read_parameters_at(input, start, end) is Some((parameters, offset)) else {
-        return invalid
+      let (parameters, offset) = match
+        read_parameters_at(input, start, end, true) {
+        Ok(value) => value
+        Err(error) => return Invalid(error)
       }
       let message = RequestOkMessage::{
         parameters,
@@ -146,12 +154,12 @@ pub fn decode_control_with_context(
         Some(value) =>
           match validate_request_ok(message, value) {
             Ok(_) => ()
-            Err(_) => return invalid
+            Err(error) => return Invalid(error)
           }
         None =>
           match validate_request_ok_any_stream(message) {
             Ok(_) => ()
-            Err(_) => return invalid
+            Err(error) => return Invalid(error)
           }
       }
       Complete(RequestOk(message), end)
@@ -163,8 +171,10 @@ pub fn decode_control_with_context(
       guard read_varint_at(input, start, end) is Some((request_id, offset)) else {
         return invalid
       }
-      guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
-        return invalid
+      let (parameters, offset) = match
+        read_parameters_at(input, offset, end, true) {
+        Ok(value) => value
+        Err(error) => return Invalid(error)
       }
       let update_context = match context {
         FetchRequestStream => ParameterScope::FetchUpdate
@@ -172,7 +182,7 @@ pub fn decode_control_with_context(
       }
       match validate_parameters_scope(parameters, update_context) {
         Ok(_) => ()
-        Err(_) => return invalid
+        Err(error) => return Invalid(error)
       }
       if offset != end {
         return invalid
@@ -189,12 +199,14 @@ pub fn decode_control_with_context(
       guard read_track_at(input, offset, end) is Some((track, offset)) else {
         return invalid
       }
-      guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
-        return invalid
+      let (parameters, offset) = match
+        read_parameters_at(input, offset, end, true) {
+        Ok(value) => value
+        Err(error) => return Invalid(error)
       }
       match validate_parameters_scope(parameters, TrackStatus) {
         Ok(_) => ()
-        Err(_) => return invalid
+        Err(error) => return Invalid(error)
       }
       if offset != end {
         return invalid
@@ -211,12 +223,14 @@ pub fn decode_control_with_context(
       guard read_track_at(input, offset, end) is Some((track, offset)) else {
         return invalid
       }
-      guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
-        return invalid
+      let (parameters, offset) = match
+        read_parameters_at(input, offset, end, true) {
+        Ok(value) => value
+        Err(error) => return Invalid(error)
       }
       match validate_parameters_scope(parameters, Fetch) {
         Ok(_) => ()
-        Err(_) => return invalid
+        Err(error) => return Invalid(error)
       }
       if offset != end {
         return invalid
@@ -239,12 +253,14 @@ pub fn decode_control_with_context(
       guard read_varint_at(input, offset, end) is Some((end_object, offset)) else {
         return invalid
       }
-      guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
-        return invalid
+      let (parameters, offset) = match
+        read_parameters_at(input, offset, end, true) {
+        Ok(value) => value
+        Err(error) => return Invalid(error)
       }
       match validate_parameters_scope(parameters, FetchOk) {
         Ok(_) => ()
-        Err(_) => return invalid
+        Err(error) => return Invalid(error)
       }
       let track_properties = input[offset:end].to_owned()
       if !valid_object_properties(track_properties) {
@@ -330,8 +346,10 @@ pub fn decode_control_with_context(
         is Some((track_namespace, offset)) else {
         return invalid
       }
-      guard read_parameters_at(input, offset, end) is Some((parameters, offset)) else {
-        return invalid
+      let (parameters, offset) = match
+        read_parameters_at(input, offset, end, true) {
+        Ok(value) => value
+        Err(error) => return Invalid(error)
       }
       let scope = if kind == 0x51 {
         ParameterScope::SubscribeTracks
@@ -340,7 +358,7 @@ pub fn decode_control_with_context(
       }
       match validate_parameters_scope(parameters, scope) {
         Ok(_) => ()
-        Err(_) => return invalid
+        Err(error) => return Invalid(error)
       }
       if offset != end {
         return invalid
@@ -395,12 +413,14 @@ pub fn decode_control_with_context(
       if context == ControlStream {
         return invalid
       }
-      guard read_parameters_at(input, start, end) is Some((parameters, offset)) else {
-        return invalid
+      let (parameters, offset) = match
+        read_parameters_at(input, start, end, true) {
+        Ok(value) => value
+        Err(error) => return Invalid(error)
       }
       match validate_parameters_scope(parameters, PublishStateNotify) {
         Ok(_) => ()
-        Err(_) => return invalid
+        Err(error) => return Invalid(error)
       }
       if offset != end {
         return invalid

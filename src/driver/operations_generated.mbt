@@ -271,6 +271,12 @@ pub fn SessionOperations::forget_desired_subscriptions(
 }
 
 ///|
+/// Whether the owning driver or its session has reached a terminal closed state.
+pub fn SessionOperations::is_closed(self : SessionOperations) -> Bool {
+  (self.is_driver_closed)()
+}
+
+///|
 /// Forward `Session::max_datagram_length` to the underlying session state.
 pub fn SessionOperations::max_datagram_length(
   self : SessionOperations,

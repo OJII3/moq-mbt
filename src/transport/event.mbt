@@ -8,6 +8,9 @@ pub(all) suberror TransportError {
   ServerClosed
   SendQueueFull
   SendTooLarge(Int32, Int32)
+  /// The local stream table or outgoing active-stream limit is full.
+  /// Adapters translate this to `Retry`, not a fatal connection error.
+  StreamLimitReached
   DatagramSendUnavailable
   DatagramTooLarge(Int32, Int32)
   DatagramSendQueueFull
@@ -21,6 +24,7 @@ pub extend TransportError with @moonbitlang/core/debug.Debug::{to_repr}
 ///|
 /// The direction of a stream opened by a local or remote endpoint.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum StreamDirection {
   Unidirectional
   Bidirectional
@@ -49,6 +53,7 @@ pub extend DatagramSendCapability with Eq::{equal, not_equal}
 ///|
 /// The transport-reported state of a queued datagram send.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum DatagramSendState {
   Unknown(Int32)
   Sent
@@ -75,6 +80,27 @@ pub fn DatagramSendState::is_final(self : DatagramSendState) -> Bool {
 }
 
 ///|
+/// Backend-assigned identifier for one queued datagram send. The raw integer
+/// representation is an implementation detail of the native transport; callers
+/// keep the typed value from `Connection::send_datagram` and compare it with
+/// `Event::DatagramSendStateChanged`.
+#derive(Debug, Eq, Hash)
+pub(all) struct DatagramSendId(Int64)
+
+///|
+/// Return the raw native datagram send identifier. Backend-facing code uses
+/// this only at the FFI boundary.
+pub fn DatagramSendId::to_int64(self : DatagramSendId) -> Int64 {
+  self.0
+}
+
+///|
+pub extend DatagramSendId with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub extend DatagramSendId with Eq::{equal, not_equal}
+
+///|
 fn datagram_send_state_from_code(code : Int32) -> DatagramSendState {
   match code {
     1 => Sent
@@ -91,25 +117,32 @@ fn datagram_send_state_from_code(code : Int32) -> DatagramSendState {
 /// Events drained from one connection's queue; `Timeout` means no event was
 /// available within the requested timeout.
 #derive(Debug)
+#non_exhaustive
 pub(all) enum Event {
   Connected
-  StreamStarted(Int64, StreamDirection)
-  Data(Int64, Bytes)
+  StreamStarted(@session.StreamId, StreamDirection)
+  Data(@session.StreamId, Bytes)
   Datagram(Bytes)
   DatagramStateChanged(DatagramSendCapability)
-  DatagramSendStateChanged(Int64, DatagramSendState)
-  StreamFinished(Int64)
+  DatagramSendStateChanged(DatagramSendId, DatagramSendState)
+  StreamFinished(@session.StreamId)
   /// MsQuic reported QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE for the stream.
-  StreamClosed(Int64)
-  StreamReset(Int64, Int64)
-  SendStopped(Int64, Int64)
+  StreamClosed(@session.StreamId)
+  /// The adapter stopped one stream because a local limit was reached.
+  /// Unlike `TransportClosed`, this does not end the connection.
+  StreamDropped(@session.StreamId, @session.StreamDropReason)
+  StreamReset(@session.StreamId, Int64)
+  SendStopped(@session.StreamId, Int64)
   /// Local send-buffer release; this is not peer acknowledgement.
-  SendComplete(Int64, Bool)
+  SendComplete(@session.StreamId, Bool)
   /// The peer acknowledged all stream data and the final offset.
-  StreamDataCommitted(Int64)
+  StreamDataCommitted(@session.StreamId)
   Closed(Int64)
   TransportClosed(Int32)
-  QueueOverflow
+  /// The native event queue could not allocate memory. This is a genuine
+  /// connection-level failure, not an event/byte limit; those limits pause
+  /// receive callbacks and resume after draining.
+  AllocationFailed
   Timeout
 }
 

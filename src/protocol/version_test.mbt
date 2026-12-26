@@ -1,0 +1,30 @@
+///|
+test "Draft 22 version table maps ALPN and implementation names" {
+  assert_eq(@protocol.alpn_for(Draft22), "moqt-22")
+  assert_eq(@protocol.alpn_bytes_for(Draft22), b"moqt-22")
+  assert_true(@protocol.implementation_version.length() > 0)
+  assert_eq(
+    @protocol.implementation_name("moq-mbt"),
+    "moq-mbt/\{@protocol.implementation_version}",
+  )
+  assert_eq(
+    @protocol.implementation_name_bytes("moq-mbt-relay"),
+    @utf8.encode("moq-mbt-relay/\{@protocol.implementation_version}"),
+  )
+}
+
+///|
+test "ALPN negotiation result maps back to the version table" {
+  assert_eq(@protocol.version_from_alpn("moqt-22"), Some(Draft22))
+  assert_eq(@protocol.version_from_alpn_bytes(b"moqt-22"), Some(Draft22))
+  assert_eq(@protocol.version_from_alpn("moqt-21"), None)
+  assert_eq(@protocol.version_from_alpn(""), None)
+  assert_eq(@protocol.version_from_alpn_bytes(b"moqt-99"), None)
+  assert_eq(@protocol.version_from_alpn_bytes(b"\xff\xfe"), None)
+  // The round trip stays in one table: whatever is offered maps back to the
+  // same version.
+  assert_eq(
+    @protocol.version_from_alpn(@protocol.alpn_for(Draft22)),
+    Some(Draft22),
+  )
+}

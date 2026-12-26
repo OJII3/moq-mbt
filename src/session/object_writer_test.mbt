@@ -194,6 +194,10 @@ test "Object receive buffer rejects configured limit" {
     max_object_buffer_bytes: 8UL,
     max_closed_request_stream_routes: 1024UL,
     max_completed_requests: 1024UL,
+    max_peer_update_ids: 1024UL,
+    max_pending_peer_updates: 16UL,
+    max_active_namespaces: 1024UL,
+    max_session_buffered_bytes: 64UL * 1024UL * 1024UL,
   }
   let subscriber = client_session_ready(config~)
   ignore(subscriber.subscribe_track(subscriber_track()).unwrap())

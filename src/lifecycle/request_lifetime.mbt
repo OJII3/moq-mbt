@@ -1,5 +1,6 @@
 ///|
 /// Transport or peer event that changes a request lifecycle.
+#non_exhaustive
 pub(all) enum RequestLifetimeEvent {
   LocalFin
   PeerFin

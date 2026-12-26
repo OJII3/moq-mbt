@@ -1,8 +1,56 @@
 ///|
-/// An error for invalid WebTransport close arguments.
+/// An error from a WebTransport adapter operation.
+///
+/// URL admission, API availability, connection setup, and close-argument
+/// validation are decided in MoonBit. The JavaScript FFI only parses inputs
+/// and reports primitive success or failure.
+#derive(Debug, Eq)
 pub(all) suberror WebTransportError {
+  /// The browser URL parser rejected the input as an absolute URL.
+  InvalidUrl(String)
+  /// The URL scheme is neither `https:` nor `moqt:`.
+  UnsupportedScheme(String)
+  /// The URL has no host name.
+  MissingHost(String)
+  /// The URL embeds a user name or password.
+  UrlHasCredentials(String)
+  /// The URL carries a fragment.
+  UrlHasFragment(String)
+  /// The browser does not expose the `WebTransport` constructor.
+  ApiUnavailable
+  /// Creating or initializing the browser connection failed.
+  ConnectionFailed(String)
+  /// The close code does not fit the Web API's unsigned 32-bit range.
   InvalidCloseCode(Int64)
+  /// The UTF-8 close reason exceeds the Web API's 1024-byte limit.
   CloseReasonTooLong(Int32)
+}
+
+///|
+/// Return a user-facing description of the error.
+pub fn WebTransportError::message(self : WebTransportError) -> String {
+  match self {
+    InvalidUrl(url) => "invalid WebTransport URL: \{url}"
+    UnsupportedScheme(scheme) =>
+      "expected an https:// or moqt:// URL, got scheme \{scheme}"
+    MissingHost(url) => "WebTransport URL has no host name: \{url}"
+    UrlHasCredentials(url) =>
+      "WebTransport URL must not contain credentials: \{url}"
+    UrlHasFragment(url) =>
+      "WebTransport URL must not contain a fragment: \{url}"
+    ApiUnavailable =>
+      "WebTransport API is unavailable; use a supporting browser in a secure context"
+    ConnectionFailed(message) => "WebTransport connection failed: \{message}"
+    InvalidCloseCode(code) =>
+      "WebTransport close code must be an unsigned 32-bit integer, got \{code}"
+    CloseReasonTooLong(length) =>
+      "WebTransport close reason is \{length} UTF-8 bytes; the limit is 1024"
+  }
+}
+
+///|
+pub impl Show for WebTransportError with fn output(self, logger) {
+  logger.write_string(self.message())
 }
 
 ///|
@@ -23,6 +71,7 @@ pub(all) struct WebTransportCloseInfo {
 
 ///|
 /// How a WebTransport session closed.
+#non_exhaustive
 pub(all) enum WebTransportClose {
   LocalClose
   PeerClose(WebTransportCloseInfo)
@@ -31,13 +80,17 @@ pub(all) enum WebTransportClose {
 
 ///|
 /// Browser WebTransport session for MOQT draft-22.
-/// `closed` resolves once with the local or peer close and rejects on failure.
-/// Closing while `ready` is pending cancels that connection.
-pub struct WebTransportConnection {
+/// `closed` resolves once with the local or peer close, or with
+/// `WebTransportClose::Failed` when the connection ends with a failure; it
+/// does not reject. Closing while `ready` is pending cancels that connection.
+struct WebTransportConnection {
   raw : @js.Any
   ready : @js.Promise[Result[String, WebTransportFailure]]
   closed : @js.Promise[WebTransportClose]
   locally_closed : Ref[Bool]
+  /// The version selected by the subprotocol negotiation; `None` until the
+  /// connection's `ready` promise resolves.
+  negotiated_version : Ref[@protocol.Version?]
   stream_manager : WebTransportStreamManager
   datagram_manager : WebTransportDatagramManager
 }
@@ -47,19 +100,29 @@ pub struct WebTransportConnection {
 /// MOQT URI, its path and query are preserved while replacing `moqt:` with
 /// `https:`. An empty hash list uses the browser's default Web PKI validation;
 /// supplying SHA-256 hashes pins the server certificate.
+#warnings("-result_error_return")
 pub fn WebTransportConnection::connect(
   moqt_uri : String,
   certificate_hashes~ : Array[@arraybuffer.Uint8Array] = [],
-) -> Result[WebTransportConnection, String] {
+) -> Result[WebTransportConnection, WebTransportError] {
+  let url = match resolve_webtransport_url(moqt_uri) {
+    Ok(url) => url
+    Err(error) => return Err(error)
+  }
   let connection_box : Ref[WebTransportConnection?] = Ref(None)
   let raw_box : Ref[@js.Any?] = Ref(None)
+  let api_unavailable = Ref(false)
+  let negotiated_version : Ref[@protocol.Version?] = Ref(None)
   let _result = @js.try_sync(fn() {
-    let url = ffi_webtransport_url(moqt_uri)
     let raw = ffi_webtransport_new(
       url,
       moqt_protocol,
       FixedArray::from_array(certificate_hashes),
     )
+    if @js.is_nullish(raw) {
+      api_unavailable.val = true
+      return @js.undefined()
+    }
     raw_box.val = Some(raw)
     let ready_raw : @js.Any = raw["ready"]
     let closed_raw : @js.Any = raw["closed"]
@@ -93,6 +156,9 @@ pub fn WebTransportConnection::connect(
             }
             @js.Promise::resolve(Err(error))
           } else {
+            // `selected` matched the ALPN we offered, so the reverse table
+            // records the version the session must use.
+            negotiated_version.val = @protocol.version_from_alpn(selected)
             @js.Promise::resolve(Ok(selected))
           }
         }
@@ -164,6 +230,7 @@ pub fn WebTransportConnection::connect(
       ready,
       closed,
       locally_closed: locally_closed_box,
+      negotiated_version,
       stream_manager: {
         raw,
         locally_closed: locally_closed_box,
@@ -180,6 +247,8 @@ pub fn WebTransportConnection::connect(
         pending_event_bytes: Ref(0),
         connection_ended: Ref(false),
         final_close: Ref(None),
+        read_paused: Ref(false),
+        read_resume_waiters: @deque.from_array([]),
         event_queue_count_overflows: 0,
         event_queue_byte_overflows: 0,
         active_stream_limit_overflows: 0,
@@ -205,13 +274,38 @@ pub fn WebTransportConnection::connect(
           )
         None => ()
       }
-      return Err(message)
+      return Err(ConnectionFailed(message))
     }
+  }
+  if api_unavailable.val {
+    return Err(ApiUnavailable)
   }
   match connection_box.val {
     Some(connection) => Ok(connection)
-    None => Err("WebTransport constructor returned no connection")
+    None =>
+      Err(ConnectionFailed("WebTransport constructor returned no connection"))
   }
+}
+
+///|
+/// The MoQ version selected by the WebTransport subprotocol negotiation.
+/// Returns `None` until the connection's `ready` promise resolves with an
+/// accepted subprotocol. An unsupported selection rejects `ready` and leaves
+/// this value `None`.
+pub fn WebTransportConnection::negotiated_version(
+  self : WebTransportConnection,
+) -> @protocol.Version? {
+  self.negotiated_version.val
+}
+
+///|
+/// The MoQ version this client offered for the WebTransport subprotocol.
+/// Because the adapter accepts only the offered identifier, a successful
+/// negotiation always selects this version.
+pub fn WebTransportConnection::offered_version(
+  _self : WebTransportConnection,
+) -> @protocol.Version {
+  webtransport_offered_version
 }
 
 ///|
@@ -377,7 +471,9 @@ pub fn WebTransportConnection::ready(
 }
 
 ///|
-/// Resolve once with the local or peer close, or reject with a failure.
+/// Resolve once with the local close, the peer close, or
+/// `WebTransportClose::Failed` when the connection ends with a failure. The
+/// returned promise always resolves; inspect the `WebTransportClose` variant.
 pub fn WebTransportConnection::closed(
   self : WebTransportConnection,
 ) -> @js.Promise[WebTransportClose] {
@@ -394,56 +490,72 @@ pub fn WebTransportConnection::protocol(
 
 ///|
 fn webtransport_failure(error : @js.Any) -> WebTransportFailure {
-  let fallback_message = ffi_webtransport_fallback_message(error)
   if @js.is_nullish(error) {
     return {
       name: "Error",
-      message: fallback_message,
+      message: "unknown WebTransport error",
       source: None,
       stream_error_code: None,
     }
   }
-  let name_value = @js.throwable(fn() -> @js.Any { error["name"] }) catch {
-    ThrowError(_) => @js.undefined()
+  let name = js_string_property(error, "name").unwrap_or("Error")
+  let message = match js_string_property(error, "message") {
+    Some(message) => message
+    None =>
+      match js_string_property(error, "_0") {
+        Some(message) => message
+        None =>
+          match @js.typeof_(error) {
+            "string" | "number" | "boolean" | "bigint" =>
+              @js.Any::to_string(error)
+            _ => "unknown WebTransport error"
+          }
+      }
   }
-  let message_value = @js.throwable(fn() -> @js.Any { error["message"] }) catch {
-    ThrowError(_) => @js.undefined()
-  }
-  let source_value = @js.throwable(fn() -> @js.Any { error["source"] }) catch {
-    ThrowError(_) => @js.undefined()
-  }
-  let code_value = @js.throwable(fn() -> @js.Any { error["streamErrorCode"] }) catch {
-    ThrowError(_) => @js.undefined()
-  }
-  let name = if @js.typeof_(name_value) == "string" {
-    name_value.cast()
-  } else {
-    "Error"
-  }
-  let message = if @js.typeof_(message_value) == "string" {
-    message_value.cast()
-  } else {
-    fallback_message
-  }
-  let source = if @js.typeof_(source_value) == "string" {
-    Some(source_value.cast())
-  } else {
-    None
-  }
-  let stream_error_code = if @js.is_nullish(code_value) {
-    None
-  } else {
-    let code_result = @js.throwable(fn() -> Result[Int64, @js.Any] {
-      Ok(ffi_webtransport_stream_error_code(code_value))
-    }) catch {
-      ThrowError(_) => Err(@js.undefined())
+  let source = js_string_property(error, "source")
+  let stream_error_code = match js_any_property(error, "streamErrorCode") {
+    Some(code_value) if !@js.is_nullish(code_value) => {
+      let code_result = @js.throwable(fn() -> Result[Int64, @js.Any] {
+        Ok(ffi_webtransport_stream_error_code(code_value))
+      }) catch {
+        ThrowError(_) => Err(@js.undefined())
+      }
+      match code_result {
+        Ok(code) => Some(code)
+        Err(_) => None
+      }
     }
-    match code_result {
-      Ok(code) => Some(code)
-      Err(_) => None
-    }
+    _ => None
   }
   { name, message, source, stream_error_code, }
+}
+
+///|
+/// Read a string property from an arbitrary JavaScript value, returning None
+/// for missing, non-string, or inaccessible properties.
+fn js_string_property(value : @js.Any, key : String) -> String? {
+  match js_any_property(value, key) {
+    Some(raw) =>
+      if @js.typeof_(raw) == "string" {
+        Some(raw.cast())
+      } else {
+        None
+      }
+    None => None
+  }
+}
+
+///|
+/// Read a property from an arbitrary JavaScript value, returning None when the
+/// property access throws.
+fn js_any_property(value : @js.Any, key : String) -> @js.Any? {
+  let result = @js.throwable(fn() -> Result[@js.Any, @js.Any] { Ok(value[key]) }) catch {
+    ThrowError(_) => Err(@js.undefined())
+  }
+  match result {
+    Ok(raw) => Some(raw)
+    Err(_) => None
+  }
 }
 
 ///|
@@ -478,14 +590,101 @@ pub fn WebTransportConnection::was_closed_locally(
 }
 
 ///|
-extern "js" fn ffi_webtransport_url(moqt_uri : String) -> String =
-  #| (moqtUri) => {
-  #|   const url = new URL(moqtUri);
-  #|   if (!["moqt:", "https:"].includes(url.protocol) || !url.hostname || url.hash || url.username || url.password) {
-  #|     throw new TypeError("expected an https:// or moqt:// URL without credentials or fragment");
-  #|   }
-  #|   return url.href.replace(/^moqt:/, "https:");
+/// Pause the adapter's stream and datagram reader loops while the session
+/// driver needs session notices drained before it can accept more events.
+fn WebTransportConnection::pause_receiving(
+  self : WebTransportConnection,
+) -> Unit {
+  self.stream_manager.pause_reading()
+  self.datagram_manager.pause_reading()
+}
+
+///|
+/// Resume the adapter's stream and datagram reader loops.
+fn WebTransportConnection::resume_receiving(
+  self : WebTransportConnection,
+) -> Unit {
+  self.stream_manager.resume_reading()
+  self.datagram_manager.resume_reading()
+}
+
+///|
+/// Whether the adapter's stream and datagram reader loops are paused because
+/// the session driver needs session notices drained.
+pub fn WebTransportConnection::receiving_paused(
+  self : WebTransportConnection,
+) -> Bool {
+  self.stream_manager.read_paused.val || self.datagram_manager.read_paused.val
+}
+
+///|
+/// The parsed components of a URL accepted by the WebTransport adapter.
+priv struct WebTransportUrl {
+  scheme : String
+  host : String
+  hostname : String
+  path : String
+  query : String
+  username : String
+  password : String
+  fragment : String
+}
+
+///|
+/// Validate an `https://` or `moqt://` URL and return the URL passed to the
+/// WebTransport constructor. The FFI parses the input; scheme admission,
+/// authority checks, and `moqt:` to `https:` translation happen here so the
+/// JavaScript layer makes no policy decision.
+#warnings("-result_error_return")
+fn resolve_webtransport_url(
+  moqt_uri : String,
+) -> Result[String, WebTransportError] {
+  let parsed = ffi_webtransport_parse_url(moqt_uri)
+  if @js.is_nullish(parsed) {
+    return Err(InvalidUrl(moqt_uri))
+  }
+  let url = WebTransportUrl::{
+    scheme: ffi_webtransport_url_part(parsed, "protocol"),
+    host: ffi_webtransport_url_part(parsed, "host"),
+    hostname: ffi_webtransport_url_part(parsed, "hostname"),
+    path: ffi_webtransport_url_part(parsed, "pathname"),
+    query: ffi_webtransport_url_part(parsed, "search"),
+    username: ffi_webtransport_url_part(parsed, "username"),
+    password: ffi_webtransport_url_part(parsed, "password"),
+    fragment: ffi_webtransport_url_part(parsed, "hash"),
+  }
+  if url.scheme != "moqt:" && url.scheme != "https:" {
+    return Err(UnsupportedScheme(url.scheme))
+  }
+  if url.hostname == "" {
+    return Err(MissingHost(moqt_uri))
+  }
+  if url.username != "" || url.password != "" {
+    return Err(UrlHasCredentials(moqt_uri))
+  }
+  if url.fragment != "" {
+    return Err(UrlHasFragment(moqt_uri))
+  }
+  // WebTransport accepts only HTTP(S). Preserve the authority, path, and
+  // query exactly as the browser parsed them.
+  Ok("https://" + url.host + url.path + url.query)
+}
+
+///|
+/// Parse an absolute URL with the browser parser. Returns null when the input
+/// is not a valid URL; URL admission stays in MoonBit.
+extern "js" fn ffi_webtransport_parse_url(input : String) -> @js.Any =
+  #| input => {
+  #|   try { return new URL(input); } catch (_) { return null; }
   #| }
+
+///|
+/// Read one string component from a parsed URL object.
+extern "js" fn ffi_webtransport_url_part(
+  url : @js.Any,
+  part : String,
+) -> String =
+  #| (url, part) => String(url[part])
 
 ///|
 extern "js" fn ffi_webtransport_new(
@@ -495,9 +694,7 @@ extern "js" fn ffi_webtransport_new(
 ) -> @js.Any =
   #| (url, protocol, certificateHashes) => {
   #|   const WebTransport = globalThis["WebTransport"];
-  #|   if (typeof WebTransport !== "function") {
-  #|     throw new Error("WebTransport API is unavailable; use a supporting browser in a secure context");
-  #|   }
+  #|   if (typeof WebTransport !== "function") return null;
   #|   return new WebTransport(url, {
   #|     protocols: [protocol],
   #|     serverCertificateHashes: certificateHashes.map(value => ({ algorithm: "sha-256", value })),
@@ -521,35 +718,19 @@ extern "js" fn ffi_webtransport_stream_error_code(code : @js.Any) -> Int64 =
   #| (code) => BigInt(code)
 
 ///|
-extern "js" fn ffi_webtransport_fallback_message(error : @js.Any) -> String =
-  #| (error) => {
-  #|   try {
-  #|     if (error === null || error === undefined) return "unknown WebTransport error";
-  #|     if (typeof error === "string") return error;
-  #|     if (typeof error === "number" || typeof error === "boolean" || typeof error === "bigint") {
-  #|       return String(error);
-  #|     }
-  #|     if (typeof error === "object") {
-  #|       if (typeof error.message === "string") return error.message;
-  #|       if (typeof error._0 === "string") return error._0;
-  #|     }
-  #|   } catch (_) {}
-  #|   return "unknown WebTransport error";
-  #| }
-
-///|
 extern "js" fn ffi_webtransport_settle(
   promise : @js.Any,
 ) -> @js.Promise[@js.Any] =
   #| (promise) => Promise.resolve(promise).then(
   #|   value => ({ ok: true, value }),
-  #|   error => ({
-  #|     ok: false,
-  #|     error: {
-  #|       name: String(error?.name ?? "Error"),
-  #|       message: String(error?.message ?? error),
-  #|       source: error?.source ?? null,
-  #|       streamErrorCode: error?.streamErrorCode ?? null,
-  #|     },
-  #|   }),
+  #|   error => ({ ok: false, error }),
   #| )
+
+///|
+pub extend WebTransportError with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub extend WebTransportError with Eq::{equal, not_equal}
+
+///|
+pub extend WebTransportError with Show::{to_string, output}

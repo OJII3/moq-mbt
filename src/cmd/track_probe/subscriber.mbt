@@ -86,8 +86,10 @@ fn handle_subscriber_notices(
           datagram.track_alias == track_alias else {
           fail("Object Datagram Alias did not match SUBSCRIBE_OK")
         }
+        let normal_datagram_payload = @interop_fixture.object_datagram_payload()
+        let last_datagram_payload = @interop_fixture.last_in_group_datagram_payload()
         match (datagram.status, datagram.end_of_group, datagram.payload) {
-          (Normal, false, b"track-probe-object-datagram") => {
+          (Normal, false, payload) if payload == normal_datagram_payload => {
             guard datagram.group_id == state.group_count &&
               datagram.object_id == 0UL else {
               fail("normal Object Datagram fields did not match")
@@ -95,7 +97,7 @@ fn handle_subscriber_notices(
             state.received_sample_datagram = true
             println("Received Object Datagram (normal payload)")
           }
-          (Normal, true, b"track-probe-last-in-group") => {
+          (Normal, true, payload) if payload == last_datagram_payload => {
             guard datagram.group_id == state.group_count &&
               datagram.object_id == 1UL else {
               fail("end-of-group Object Datagram fields did not match")
@@ -222,17 +224,16 @@ fn run_subscriber(
   while @env.now() < deadline {
     let event = client.next_event(100)
     match event {
-      QueueOverflow => fail("transport event buffer overflow")
+      AllocationFailed => fail("transport allocation failed")
       _ => ()
     }
-    driver.handle_transport_event(event)
-    let (notices, _) = take_driver_events(driver)
+    let (notices, _) = drive_probe_transport_event(driver, event)
     if handle_subscriber_notices(notices, state) {
       return
     }
     match event {
       SendComplete(stream, canceled) =>
-        if canceled && stream == request_stream {
+        if canceled && stream.to_int64() == request_stream {
           fail("SUBSCRIBE send was canceled")
         }
       _ => ()

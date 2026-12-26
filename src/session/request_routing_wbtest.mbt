@@ -75,6 +75,7 @@ test "protocol error disposition is keyed by route owner family" {
 ///|
 test "namespace reset preserves request GOAWAY deadline while track reset clears it" {
   let session = tombstone_session_ready(1024UL)
+  ignore(session.receive(Clock(0UL)))
   let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
   let (namespace_subscription_id, _) = session
     .subscribe_namespace(prefix)

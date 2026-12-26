@@ -8,7 +8,6 @@ priv struct RelayPeer {
 
 ///|
 fn RelayPeer::new(core : RelayCore) -> RelayPeer {
-  let closed : Ref[Bool] = Ref(false)
   let transport = @test_support.ScriptedTransport::new()
   let session = relay_session().unwrap()
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
@@ -17,30 +16,41 @@ fn RelayPeer::new(core : RelayCore) -> RelayPeer {
     session,
     @driver.SessionDriverConfig::default(),
   )
-  let operations = driver.operations()
-  let port = RelayConnectionPort::new(
-    operations~,
-    failed=fn() { driver.failed() },
-    receive=fn(event) { driver.receive(event) },
-    set_time=fn(now_ms) { driver.set_now_ms(now_ms) },
-    tick=fn() { driver.tick() },
-    next_deadline_ms=fn() { driver.next_deadline_ms() },
-    take_notices=fn() { driver.take_notices() },
-    take_opened_streams=fn() { driver.take_opened_streams() },
-    close=fn() { closed.val = true },
-  )
+  let port = RelayConnectionPort::from_driver(driver~)
+  let id = core.add_connection(port).unwrap()
+  { core, transport, driver, id, }
+}
+
+///|
+/// Create a relay peer whose driver uses the supplied limits.
+fn relay_peer_with_driver_config(
+  core : RelayCore,
+  driver_config : @driver.SessionDriverConfig,
+) -> RelayPeer {
+  let transport = @test_support.ScriptedTransport::new()
+  let session = relay_session().unwrap()
+  session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
+  let driver = @driver.SessionDriver::new(transport, session, driver_config)
+  let port = RelayConnectionPort::from_driver(driver~)
   let id = core.add_connection(port).unwrap()
   { core, transport, driver, id, }
 }
 
 ///|
 fn RelayPeer::connect(self : RelayPeer) -> Unit raise {
-  self.core.connected(self.id, Some((true, 65535)))
+  self.core.connected(self.id, Some({ enabled: true, max_length: 65535, }))
   assert_true(self.transport.complete_open(Opened(StreamId(10))))
   ignore(self.transport.complete_send(StreamId(10), Written))
-  self.driver.receive(InboundStreamStarted(StreamId(11), Unidirectional))
-  self.driver.receive(
-    StreamData(StreamId(11), @protocol.encode_setup({ options: [], }).unwrap()),
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(11),
+        @protocol.encode_setup({ options: [], }).unwrap(),
+      ),
+    ),
   )
   self.core.cycle(0UL)
   ignore(self.transport.take_calls())
@@ -53,17 +63,21 @@ fn RelayPeer::publish(
   request_id : UInt64,
   track : @protocol.TrackName,
 ) -> Unit {
-  self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional))
-  self.driver.receive(
-    StreamData(
-      StreamId(stream),
-      @protocol.encode_publish({
-        request_id,
-        track,
-        track_alias: 1UL,
-        parameters: [],
-        properties: b"",
-      }).unwrap(),
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_publish({
+          request_id,
+          track,
+          track_alias: 1UL,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
     ),
   )
 }
@@ -75,11 +89,15 @@ fn RelayPeer::subscribe(
   request_id : UInt64,
   track : @protocol.TrackName,
 ) -> Unit {
-  self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional))
-  self.driver.receive(
-    StreamData(
-      StreamId(stream),
-      @protocol.encode_subscribe({ request_id, track, parameters: [], }).unwrap(),
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_subscribe({ request_id, track, parameters: [], }).unwrap(),
+      ),
     ),
   )
 }
@@ -91,15 +109,19 @@ fn RelayPeer::subscribe_tracks(
   request_id : UInt64,
   prefix : @protocol.TrackNamespace,
 ) -> Unit {
-  self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional))
-  self.driver.receive(
-    StreamData(
-      StreamId(stream),
-      @protocol.encode_subscribe_tracks({
-        request_id,
-        track_namespace: prefix,
-        parameters: [],
-      }).unwrap(),
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_subscribe_tracks({
+          request_id,
+          track_namespace: prefix,
+          parameters: [],
+        }).unwrap(),
+      ),
     ),
   )
 }
@@ -111,13 +133,15 @@ fn RelayPeer::subscribe_tracks_update(
   update_id : UInt64,
   prefix : @protocol.TrackNamespace,
 ) -> Unit {
-  self.driver.receive(
-    StreamData(
-      StreamId(stream),
-      @protocol.encode_request_update({
-        request_id: update_id,
-        parameters: [{ kind: 0x34UL, value: NamespacePrefix(prefix), }],
-      }).unwrap(),
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_request_update({
+          request_id: update_id,
+          parameters: [{ kind: 0x34UL, value: NamespacePrefix(prefix), }],
+        }).unwrap(),
+      ),
     ),
   )
 }
@@ -136,25 +160,31 @@ fn RelayPeer::fetch(
   } else {
     AbsoluteRange(start.group, start.object, end.group, end.object - 1UL)
   }
-  self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional))
-  self.driver.receive(
-    StreamData(
-      StreamId(stream),
-      @protocol.encode_fetch({
-        request_id,
-        track,
-        parameters: [{ kind: 0x21UL, value: LocationFilter(filter), }],
-      }).unwrap(),
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_fetch({
+          request_id,
+          track,
+          parameters: [{ kind: 0x21UL, value: LocationFilter(filter), }],
+        }).unwrap(),
+      ),
     ),
   )
 }
 
 ///|
 fn peer_accept_local_publish(peer : RelayPeer, stream : Int64) -> Unit {
-  peer.driver.receive(
-    StreamData(
-      StreamId(stream),
-      @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
+  ignore(
+    peer.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
+      ),
     ),
   )
 }
@@ -275,6 +305,27 @@ fn transport_publish_done_code(
 }
 
 ///|
+fn transport_publish_done_stream_count(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> UInt64? {
+  for call in calls {
+    match call {
+      Send(StreamId(id), bytes, _) =>
+        if id == stream {
+          match @protocol.decode_control(bytes) {
+            Complete(PublishDone(message), _) =>
+              return Some(message.stream_count)
+            _ => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
 fn transport_bytes_send_count(
   calls : Array[@test_support.TransportCall],
   stream : Int64,
@@ -314,13 +365,17 @@ test "stopping link opens no new targets and completes PUBLISH_DONE after drain"
   assert_eq(core.tracks[track_key(track)].links.length(), 1)
 
   let header = test_object_header(1UL, 0UL)
-  publisher.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional))
-  publisher.driver.receive(
-    StreamData(
-      StreamId(50),
-      @protocol.encode_subgroup_stream(header, [
-        test_object_frame(0UL, b"first"),
-      ]).unwrap(),
+  ignore(
+    publisher.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional)),
+  )
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_stream(header, [
+          test_object_frame(0UL, b"first"),
+        ]).unwrap(),
+      ),
     ),
   )
   core.cycle(0UL)
@@ -330,7 +385,7 @@ test "stopping link opens no new targets and completes PUBLISH_DONE after drain"
   core.cycle(0UL)
   ignore(sub.transport.take_calls())
 
-  sub.driver.receive(StreamReset(StreamId(40), 7UL))
+  ignore(sub.driver.receive(StreamReset(StreamId(40), 7UL)))
   core.cycle(0UL)
   let link = core.tracks[track_key(track)].links[0]
   assert_true(link.stopping)
@@ -338,22 +393,26 @@ test "stopping link opens no new targets and completes PUBLISH_DONE after drain"
   assert_false(link.done_sent)
 
   let later_header = test_object_header(1UL, 1UL)
-  publisher.driver.receive(InboundStreamStarted(StreamId(51), Unidirectional))
-  publisher.driver.receive(
-    StreamData(
-      StreamId(51),
-      @protocol.encode_subgroup_stream(later_header, [
-        test_object_frame(0UL, b"second"),
-      ]).unwrap(),
+  ignore(
+    publisher.driver.receive(InboundStreamStarted(StreamId(51), Unidirectional)),
+  )
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(51),
+        @protocol.encode_subgroup_stream(later_header, [
+          test_object_frame(0UL, b"second"),
+        ]).unwrap(),
+      ),
     ),
   )
   core.cycle(0UL)
   assert_eq(sub_conn.targets.length(), 1)
   assert_eq(transport_open_count(sub.transport.take_calls()), 0)
 
-  publisher.driver.receive(InboundStreamFinished(StreamId(50)))
+  ignore(publisher.driver.receive(InboundStreamFinished(StreamId(50))))
   core.cycle(0UL)
-  sub.driver.receive(StreamDataCommitted(StreamId(30)))
+  ignore(sub.driver.receive(StreamDataCommitted(StreamId(30))))
   core.cycle(0UL)
   let done_calls = sub.transport.take_calls()
   assert_true(transport_has_publish_done(done_calls, 20))
@@ -404,13 +463,17 @@ fn setup_restarted_subscribe_tracks(
   assert_eq(core.tracks[key].links.length(), 1)
 
   let header = test_object_header(1UL, 0UL)
-  publisher.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional))
-  publisher.driver.receive(
-    StreamData(
-      StreamId(50),
-      @protocol.encode_subgroup_stream(header, [
-        test_object_frame(0UL, b"first"),
-      ]).unwrap(),
+  ignore(
+    publisher.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional)),
+  )
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_stream(header, [
+          test_object_frame(0UL, b"first"),
+        ]).unwrap(),
+      ),
     ),
   )
   core.cycle(0UL)
@@ -444,9 +507,9 @@ test "prefix update that re-adds a track republishes after the old link drains" 
   let (sub_conn, key) = setup_restarted_subscribe_tracks(
     core, sub, publisher, track,
   )
-  publisher.driver.receive(InboundStreamFinished(StreamId(50)))
+  ignore(publisher.driver.receive(InboundStreamFinished(StreamId(50))))
   core.cycle(0UL)
-  sub.driver.receive(StreamDataCommitted(StreamId(30)))
+  ignore(sub.driver.receive(StreamDataCommitted(StreamId(30))))
   core.cycle(0UL)
   let calls = sub.transport.take_calls()
   assert_true(transport_open_count(calls) >= 1)
@@ -471,7 +534,7 @@ test "peer-ended stopping PUBLISH republishes when the registration still matche
   let (sub_conn, key) = setup_restarted_subscribe_tracks(
     core, sub, publisher, track,
   )
-  sub.driver.receive(StreamReset(StreamId(20), 7UL))
+  ignore(sub.driver.receive(StreamReset(StreamId(20), 7UL)))
   core.cycle(0UL)
   let calls = sub.transport.take_calls()
   assert_true(transport_open_count(calls) >= 1)
@@ -507,7 +570,7 @@ test "peer-ended non-stopping PUBLISH does not republish" {
   assert_eq(core.tracks[key].links.length(), 1)
   ignore(sub.transport.take_calls())
 
-  sub.driver.receive(StreamReset(StreamId(20), 7UL))
+  ignore(sub.driver.receive(StreamReset(StreamId(20), 7UL)))
   core.cycle(0UL)
   let sub_conn = core.connections.get(sub.id).unwrap()
   assert_eq(transport_open_count(sub.transport.take_calls()), 0)
@@ -531,14 +594,16 @@ test "closing publisher drains queued PUBLISH_DONE before cleanup" {
   assert_eq(core.tracks[key].links.length(), 1)
   ignore(sub.transport.take_calls())
 
-  publisher.driver.receive(
-    StreamData(
-      StreamId(41),
-      @protocol.encode_publish_done({
-        code: 0UL,
-        stream_count: 0UL,
-        reason: b"",
-      }).unwrap(),
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(41),
+        @protocol.encode_publish_done({
+          code: 0UL,
+          stream_count: 0UL,
+          reason: b"",
+        }).unwrap(),
+      ),
     ),
   )
   core.transport_closed(publisher.id)
@@ -583,13 +648,17 @@ test "direct subscription stops an active SUBSCRIBE_TRACKS PUBLISH" {
   assert_eq(transport_publish_done_code(calls, 20), Some(2UL))
 
   let object_header = test_object_header(1UL, 0UL)
-  publisher.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional))
-  publisher.driver.receive(
-    StreamData(
-      StreamId(50),
-      @protocol.encode_subgroup_stream(object_header, [
-        test_object_frame(0UL, b"payload"),
-      ]).unwrap(),
+  ignore(
+    publisher.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional)),
+  )
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_stream(object_header, [
+          test_object_frame(0UL, b"payload"),
+        ]).unwrap(),
+      ),
     ),
   )
   core.cycle(0UL)
@@ -643,13 +712,17 @@ test "SUBSCRIBE_TRACKS push is suppressed by an active direct subscription" {
   assert_eq(transport_open_count(sub.transport.take_calls()), 0)
 
   let object_header = test_object_header(1UL, 0UL)
-  publisher.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional))
-  publisher.driver.receive(
-    StreamData(
-      StreamId(50),
-      @protocol.encode_subgroup_stream(object_header, [
-        test_object_frame(0UL, b"payload"),
-      ]).unwrap(),
+  ignore(
+    publisher.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional)),
+  )
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_stream(object_header, [
+          test_object_frame(0UL, b"payload"),
+        ]).unwrap(),
+      ),
     ),
   )
   core.cycle(0UL)
@@ -794,15 +867,17 @@ test "relayed upstream FETCH timeout after downstream acceptance cancels both si
   let job_id = sub_conn.downstream_fetch_jobs.get(RequestId(2UL)).unwrap()
   let job = core.upstream_fetches.get(job_id).unwrap()
   assert_eq(job.deadline_ms, Some(60000UL))
-  publisher.driver.receive(
-    StreamData(
-      StreamId(60),
-      @protocol.encode_fetch_ok({
-        end_of_track: 0,
-        end_location: { group: 0UL, object: 4UL, },
-        parameters: [],
-        track_properties: b"",
-      }).unwrap(),
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(60),
+        @protocol.encode_fetch_ok({
+          end_of_track: 0,
+          end_location: { group: 0UL, object: 4UL, },
+          parameters: [],
+          track_properties: b"",
+        }).unwrap(),
+      ),
     ),
   )
   core.cycle(0UL)
@@ -946,10 +1021,12 @@ test "stopping link rejects REQUEST_UPDATE and retires" {
   ignore(sub.transport.take_calls())
   let old_request_id = sorted_request_id_keys(sub_conn.outgoing_publishes)[0]
   let old_link = core.tracks[key].links[0]
-  sub.driver.receive(
-    StreamData(
-      StreamId(20),
-      @protocol.encode_request_update({ request_id: 6UL, parameters: [], }).unwrap(),
+  ignore(
+    sub.driver.receive(
+      StreamData(
+        StreamId(20),
+        @protocol.encode_request_update({ request_id: 6UL, parameters: [], }).unwrap(),
+      ),
     ),
   )
   core.cycle(0UL)
@@ -986,23 +1063,233 @@ test "stopping link preserves its stop PUBLISH_DONE code when the publisher ends
     core, sub, publisher, track,
   )
   ignore(sub.transport.take_calls())
-  publisher.driver.receive(InboundStreamFinished(StreamId(50)))
+  ignore(publisher.driver.receive(InboundStreamFinished(StreamId(50))))
   core.cycle(0UL)
-  publisher.driver.receive(
-    StreamData(
-      StreamId(41),
-      @protocol.encode_publish_done({
-        code: 0UL,
-        stream_count: 1UL,
-        reason: b"",
-      }).unwrap(),
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(41),
+        @protocol.encode_publish_done({
+          code: 0UL,
+          stream_count: 1UL,
+          reason: b"",
+        }).unwrap(),
+      ),
     ),
   )
   core.cycle(0UL)
   assert_eq(core.tracks[key].links.length(), 1)
-  sub.driver.receive(StreamDataCommitted(StreamId(30)))
+  ignore(sub.driver.receive(StreamDataCommitted(StreamId(30))))
   core.cycle(0UL)
   let calls = sub.transport.take_calls()
   assert_eq(transport_publish_done_code(calls, 20), Some(2UL))
   assert_eq(core.tracks[key].links.length(), 0)
+}
+
+///|
+test "fanout PUBLISH_DONE reports every object stream after late object data" {
+  let core = RelayCore::new(RelayConfig::default())
+  let publisher = RelayPeer::new(core)
+  let sub_a = RelayPeer::new(core)
+  let sub_b = RelayPeer::new(core)
+  publisher.connect()
+  sub_a.connect()
+  sub_b.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  sub_a.subscribe(40, 0UL, track)
+  sub_b.subscribe(42, 2UL, track)
+  core.cycle(0UL)
+  let key = track_key(track)
+  assert_eq(core.tracks[key].links.length(), 2)
+  ignore(publisher.transport.take_calls())
+  ignore(sub_a.transport.take_calls())
+  ignore(sub_b.transport.take_calls())
+
+  // PUBLISH_DONE on the request stream can overtake data on separate Object
+  // streams. Its announced count must keep the publisher alive until both
+  // Object streams have been observed, so subscribers still receive two
+  // forwarded streams and a matching PUBLISH_DONE count.
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(41),
+        @protocol.encode_publish_done({
+          code: 2UL,
+          stream_count: 2UL,
+          reason: b"",
+        }).unwrap(),
+      ),
+    ),
+  )
+  core.cycle(0UL)
+  assert_eq(core.tracks[key].links.length(), 2)
+  for (stream_id, group_id) in [(50L, 0UL), (51L, 1UL)] {
+    let header = test_object_header(1UL, group_id)
+    ignore(
+      publisher.driver.receive(
+        InboundStreamStarted(StreamId(stream_id), Unidirectional),
+      ),
+    )
+    ignore(
+      publisher.driver.receive(
+        StreamData(
+          StreamId(stream_id),
+          @protocol.encode_subgroup_stream(header, [
+            test_object_frame(0UL, b"payload"),
+          ]).unwrap(),
+        ),
+      ),
+    )
+  }
+  core.cycle(0UL)
+  assert_eq(core.tracks[key].cache.objects.length(), 2)
+  assert_eq(core.connections.get(sub_a.id).unwrap().targets.length(), 2)
+  assert_true(sub_a.transport.complete_open(Opened(StreamId(20))))
+  assert_true(sub_a.transport.complete_open(Opened(StreamId(22))))
+  assert_true(sub_b.transport.complete_open(Opened(StreamId(20))))
+  assert_true(sub_b.transport.complete_open(Opened(StreamId(22))))
+  core.cycle(0UL)
+  ignore(publisher.driver.receive(InboundStreamFinished(StreamId(50))))
+  ignore(publisher.driver.receive(InboundStreamFinished(StreamId(51))))
+  core.cycle(0UL)
+  ignore(sub_a.driver.receive(StreamDataCommitted(StreamId(20))))
+  ignore(sub_a.driver.receive(StreamDataCommitted(StreamId(22))))
+  ignore(sub_b.driver.receive(StreamDataCommitted(StreamId(20))))
+  ignore(sub_b.driver.receive(StreamDataCommitted(StreamId(22))))
+  core.cycle(0UL)
+  assert_eq(core.tracks[key].links.length(), 0)
+  let sub_a_calls = sub_a.transport.take_calls()
+  let sub_b_calls = sub_b.transport.take_calls()
+  assert_eq(transport_publish_done_stream_count(sub_a_calls, 40), Some(2UL))
+  assert_eq(transport_publish_done_stream_count(sub_b_calls, 42), Some(2UL))
+}
+
+///|
+test "cached FETCH response pauses on driver backpressure and resumes in order" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = relay_peer_with_driver_config(core, {
+    ..@driver.SessionDriverConfig::default(),
+    max_in_flight_sends: 1,
+    max_pending_actions: 2,
+  })
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  let header = test_object_header(1UL, 0UL)
+  ignore(
+    publisher.driver.receive(InboundStreamStarted(StreamId(60), Unidirectional)),
+  )
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(60),
+        @protocol.encode_subgroup_stream(header, [
+          test_object_frame(0UL, b"a"),
+          test_object_frame(1UL, b"b"),
+          test_object_frame(2UL, b"c"),
+          test_object_frame(3UL, b"d"),
+        ]).unwrap(),
+      ),
+    ),
+  )
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((0UL, 3UL)))
+  ignore(sub.transport.take_calls())
+  sub.fetch(50, 2UL, track, { group: 0UL, object: 0UL, }, {
+    group: 0UL,
+    object: 4UL,
+  })
+  core.cycle(0UL)
+  // The FETCH_DATA stream opens asynchronously in the scripted transport;
+  // complete the open so the relay can start emitting the cached Objects.
+  assert_true(sub.transport.complete_open(Opened(StreamId(70))))
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  assert_true(sub.driver.backpressured())
+  assert_eq(sub_conn.fetch_responses.length(), 1)
+  let job = sub_conn.fetch_responses.get(RequestId(2UL)).unwrap()
+  assert_true(job.stream_open)
+  assert_true(job.next > 0)
+  assert_true(job.next < job.emissions.length())
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+  // Complete in-flight sends and let relay cycles resume the queued response.
+  let mut rounds = 0
+  let mut idle = 0
+  while rounds < 40 && idle < 3 {
+    let completed = if sub.transport.complete_send(StreamId(50), Written) {
+      true
+    } else {
+      sub.transport.complete_send(StreamId(70), Written)
+    }
+    if completed {
+      idle = 0
+    } else {
+      idle = idle + 1
+    }
+    sub.driver.pump()
+    core.cycle(0UL)
+    rounds = rounds + 1
+  }
+  assert_true(sub_conn.fetch_responses.is_empty())
+  assert_eq(sub_conn.fetch_response_bytes, 0UL)
+  assert_false(sub.driver.backpressured())
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+  let calls = sub.transport.take_calls()
+  let mut object_sends = 0
+  let mut fin_sends = 0
+  for call in calls {
+    match call {
+      Send(StreamId(70), _, fin) =>
+        if fin {
+          fin_sends = fin_sends + 1
+        } else {
+          object_sends = object_sends + 1
+        }
+      _ => ()
+    }
+  }
+  // One FetchHeader chunk plus the four cached Objects, then the FIN.
+  assert_eq(object_sends, 5)
+  assert_eq(fin_sends, 1)
+}
+
+///|
+test "cached FETCH over the response budget is rejected with EXCESSIVE_LOAD" {
+  let config = { ..RelayConfig::default(), max_fetch_response_bytes: 1UL, }
+  let core = RelayCore::new(config)
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  let header = test_object_header(1UL, 0UL)
+  ignore(
+    publisher.driver.receive(InboundStreamStarted(StreamId(60), Unidirectional)),
+  )
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(60),
+        @protocol.encode_subgroup_stream(header, [test_object_frame(0UL, b"a")]).unwrap(),
+      ),
+    ),
+  )
+  core.cycle(0UL)
+  ignore(sub.transport.take_calls())
+  sub.fetch(50, 2UL, track, { group: 0UL, object: 0UL, }, {
+    group: 0UL,
+    object: 1UL,
+  })
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  assert_true(sub_conn.fetch_responses.is_empty())
+  let calls = sub.transport.take_calls()
+  assert_true(transport_has_request_error(calls, 50, 0x9UL))
 }

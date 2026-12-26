@@ -8,5 +8,8 @@ options(
 
 import {
   "OJII3/moq-mbt/relay_core",
+  "OJII3/moq-mbt/driver",
   "OJII3/moq-mbt/transport",
+  "OJII3/moq-mbt/moq_core",
+  "OJII3/moq-mbt/protocol",
 }

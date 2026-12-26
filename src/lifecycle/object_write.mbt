@@ -11,6 +11,7 @@ pub struct ObjectWriteState {
 
 ///|
 /// Why an Object payload write was rejected.
+#non_exhaustive
 pub(all) enum ObjectWriteError {
   PayloadLengthMismatch
 }

@@ -100,8 +100,15 @@ test "ServerHandshake rejects local server PATH and AUTHORITY options" {
     @session.Session::new(Server, Draft22, {
       options: [{ kind: 1, value: Data(b"/moq"), }],
     }) {
-    Err(InvalidOptionValue(1UL)) => ()
-    _ => fail("expected InvalidOptionValue(1)")
+    Err(Handshake(InvalidServerPath)) => ()
+    _ => fail("expected Handshake(InvalidServerPath)")
+  }
+  match
+    @session.Session::new(Server, Draft22, {
+      options: [{ kind: 5, value: Data(b"example.test"), }],
+    }) {
+    Err(Handshake(InvalidServerAuthority)) => ()
+    _ => fail("expected Handshake(InvalidServerAuthority)")
   }
 }
 

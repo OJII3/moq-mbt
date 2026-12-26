@@ -655,6 +655,7 @@ test "sent control GOAWAY still allows initiating requests per Draft 22" {
 ///|
 test "sent control GOAWAY timeout does not fire while only pending sends remain" {
   let subscriber = client_session_ready()
+  ignore(subscriber.receive(Clock(0UL)))
   assert_eq(
     subscriber.send_goaway(10UL),
     Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 10UL, b""))]),
@@ -675,6 +676,7 @@ test "sent control GOAWAY timeout does not fire while only pending sends remain"
 ///|
 test "sent control GOAWAY times out while requests remain" {
   let publisher = client_session_ready()
+  ignore(publisher.receive(Clock(0UL)))
   let (_, _) = publisher
     .publish_track(client_track(b"video"), TrackAlias(1UL))
     .unwrap()
@@ -837,4 +839,53 @@ test "aborting a request releases its pending sends for drain" {
   ])
 
   assert_eq(subscriber.state(), Closed)
+}
+
+///|
+test "received GOAWAY still allows registering an accepted subscription alias" {
+  let server = server_session_ready()
+  let track = client_track(b"video")
+  let request = @session.InboundRequest::new(2UL, 40)
+  assert_eq(
+    server.receive(InboundStreamStarted(StreamId(40), Bidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    server.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subscribe({ request_id: 2UL, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(server.take_notices())
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
+  assert_eq(server.receive(StreamData(StreamId(11), goaway)), Ok([]))
+  ignore(server.take_notices())
+  assert_eq(server.state(), Draining)
+  // Reserving the outgoing Track Alias for an accepted peer SUBSCRIBE is part
+  // of draining existing peer requests, not a new request.
+  let (request_id, track_alias) = server
+    .register_published_track(track)
+    .unwrap()
+  assert_eq(track_alias, TrackAlias(1UL))
+  assert_eq(
+    server.accept_subscription(request, publisher=Some(request_id)),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_subscribe_ok({
+          track_alias: track_alias.to_uint64(),
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    ]),
+  )
+  // Starting new requests remains blocked after receiving GOAWAY.
+  assert_eq(
+    server.publish_track(client_track(b"audio"), TrackAlias(9UL)),
+    Err(SessionDraining),
+  )
 }

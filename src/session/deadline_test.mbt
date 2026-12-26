@@ -9,6 +9,7 @@ test "next_deadline_ms reports none without deadlines and after close" {
 ///|
 test "next_deadline_ms clears an expired control GOAWAY deadline with no active requests" {
   let session = client_session_ready()
+  ignore(session.receive(Clock(0UL)))
   ignore(session.send_goaway(10UL).unwrap())
   assert_eq(session.next_deadline_ms(), Some(10UL))
   assert_eq(session.receive(Clock(100UL)), Ok([]))
@@ -21,6 +22,7 @@ test "next_deadline_ms clears an expired control GOAWAY deadline with no active 
 ///|
 test "expired control GOAWAY with only pending sends does not leave a past deadline" {
   let session = client_session_ready()
+  ignore(session.receive(Clock(0UL)))
   ignore(session.send_goaway(10UL).unwrap())
   for now in [10UL, 11UL, 12UL] {
     assert_eq(session.receive(Clock(now)), Ok([]))
@@ -71,4 +73,48 @@ test "next_deadline_ms reports a pending unopened object stream deadline" {
   let (group, _) = writer_group_open(publisher, 0UL)
   ignore(group.finish().unwrap())
   assert_eq(publisher.next_deadline_ms(), Some(120UL))
+}
+
+///|
+test "send_goaway with a timeout requires an initialized clock" {
+  let session = client_session_ready()
+  assert_eq(session.send_goaway(10UL), Err(ClockNotInitialized))
+  assert_eq(session.state(), Active)
+  assert_eq(session.take_notices(), [])
+  assert_eq(session.next_deadline_ms(), None)
+  assert_eq(
+    session.send_goaway(0UL),
+    Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 0UL, b""))]),
+  )
+}
+
+///|
+test "send_goaway with a timeout sets a deadline after the clock is initialized" {
+  let session = client_session_ready()
+  ignore(session.receive(Clock(40UL)))
+  ignore(session.send_goaway(10UL).unwrap())
+  assert_eq(session.next_deadline_ms(), Some(50UL))
+  assert_eq(session.receive(Clock(50UL)), Ok([]))
+  assert_eq(session.next_deadline_ms(), None)
+  assert_eq(session.state(), Draining)
+}
+
+///|
+test "timed request GOAWAY requires an initialized clock and keeps the frame buffered" {
+  let subscriber = subscriber_pending()
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
+  assert_eq(
+    subscriber.receive(StreamData(StreamId(30), goaway)),
+    Err(ClockNotInitialized),
+  )
+  assert_eq(subscriber.take_notices(), [])
+  assert_eq(subscriber.next_deadline_ms(), None)
+  ignore(subscriber.receive(Clock(100UL)))
+  assert_eq(subscriber.receive(StreamData(StreamId(30), b"")), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    Lifecycle(
+      RequestGoAwayReceivedNotice(RequestId(0UL), StreamId(30), b"", 5UL),
+    ),
+  ])
+  assert_eq(subscriber.next_deadline_ms(), Some(105UL))
 }

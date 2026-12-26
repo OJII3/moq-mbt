@@ -115,17 +115,26 @@ fn Session::receive_track_status_response(
     ) {
     return Err(BufferLimitExceeded)
   }
+  match self.ensure_session_buffer_budget(bytes.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   request.response_buffer.append(bytes)
+  match self.ensure_clock_for_buffered_frames(stream, request.response_buffer) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let actions : Array[SessionAction] = []
   while true {
     match
-      decode_next_control_frame(
+      self.decode_next_session_frame(
         request.response_buffer,
         RequestStreamFor(TrackStatus),
       ) {
-      Incomplete => return Ok(actions)
-      Invalid(_) => return Err(UnexpectedMessage)
-      Complete(message, _) => {
+      Err(error) => return Err(error)
+      Ok(Incomplete) => return Ok(actions)
+      Ok(Invalid(error)) => return Err(Decode(error))
+      Ok(Complete(message, _)) => {
         let remainder = request.response_buffer.take_remainder()
         let frame_actions = match message {
           RequestOk(response) => {
@@ -249,7 +258,7 @@ fn Session::receive_peer_track_status(
     return Err(InvalidRequestId)
   }
   let request_id = RequestId(message.request_id)
-  if self.request_routing.peer_request_ids.get(request_id) is Some(_) {
+  if self.peer_request_id_seen(request_id) {
     return Err(DuplicateRequestId)
   }
   self.request_routing.peer_request_ids[request_id] = stream

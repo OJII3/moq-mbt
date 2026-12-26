@@ -1,6 +1,7 @@
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum ControlNotice {
   HandshakeCompleteNotice(@protocol.Setup)
   ControlMessageReceivedNotice(@protocol.ControlMessage)
@@ -10,6 +11,7 @@ pub(all) enum ControlNotice {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum PublishNotice {
   LocalPublishAcceptedNotice(RequestId, @protocol.TrackName, TrackAlias)
   LocalPublishRejectedNotice(RequestId, @protocol.RequestErrorMessage)
@@ -33,6 +35,7 @@ pub(all) enum PublishNotice {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SubscribeNotice {
   LocalSubscribeEstablishedNotice(RequestId, TrackAlias)
   LocalSubscribeRejectedNotice(RequestId, @protocol.RequestErrorMessage)
@@ -73,6 +76,7 @@ pub(all) enum SubscribeNotice {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SubscribeTracksNotice {
   PeerSubscribeTracksRequestedNotice(
     InboundRequest,
@@ -114,6 +118,7 @@ pub(all) enum SubscribeTracksNotice {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum FetchNotice {
   PeerFetchRequestedNotice(
     InboundRequest,
@@ -163,6 +168,7 @@ pub(all) enum FetchNotice {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum NamespaceNotice {
   PeerNamespacePublicationRequestedNotice(
     InboundRequest,
@@ -254,6 +260,7 @@ pub(all) enum NamespaceNotice {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum TrackStatusNotice {
   PeerTrackStatusRequestedNotice(
     InboundRequest,
@@ -269,6 +276,7 @@ pub(all) enum TrackStatusNotice {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum ObjectNotice {
   ObjectReceivedNotice(
     RequestId,
@@ -285,6 +293,7 @@ pub(all) enum ObjectNotice {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum DatagramNotice {
   ObjectDatagramReceivedNotice(
     RequestId,
@@ -298,6 +307,7 @@ pub(all) enum DatagramNotice {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum StreamNotice {
   StreamDroppedNotice(StreamId, StreamDropReason)
   ObjectStreamSendFinishedNotice(StreamId)
@@ -307,6 +317,7 @@ pub(all) enum StreamNotice {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum LifecycleNotice {
   RequestGoAwayReceivedNotice(RequestId, StreamId, Bytes, UInt64)
   SessionEndedNotice(SessionEnd)
@@ -327,6 +338,7 @@ pub(all) enum LifecycleNotice {
 /// SUBSCRIBE). Data, object, stream, handshake, and control notices keep their
 /// direction-neutral names.
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum SessionNotice {
   Control(ControlNotice)
   Publish(PublishNotice)

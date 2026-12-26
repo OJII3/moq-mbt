@@ -426,6 +426,7 @@ fn InteropObserver::observe_stream(
     Zero => 0UL
     Explicit(value) => value
     FirstObject => first_object_id
+    @protocol.SubgroupIdMode::.. => first_object_id
   }
   for frame in frames {
     let expected_subgroup = match self.fixture.mode {

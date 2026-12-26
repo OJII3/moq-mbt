@@ -2,7 +2,7 @@
 priv struct LifecyclePeer {
   client : @transport.Connection
   operations : @driver.SessionOperations
-  driver : @transport.QuicSessionDriver
+  driver : @transport.QuicSessionDriver[@transport.Connection]
   closed_streams : Map[Int64, Bool]
 }
 
@@ -96,18 +96,21 @@ fn lifecycle_poll(
 ) -> Array[@session.SessionNotice] raise {
   let event = peer.client.next_event(timeout_ms)
   match event {
-    QueueOverflow => fail("transport event buffer overflow")
+    AllocationFailed => fail("transport allocation failed")
     Connected => return []
     StreamClosed(stream) => {
-      peer.closed_streams[stream] = true
+      peer.closed_streams[stream.to_int64()] = true
+      return []
+    }
+    StreamDropped(stream, _) => {
+      peer.closed_streams[stream.to_int64()] = true
       return []
     }
     DatagramSendStateChanged(_, send_state) if !send_state.is_final() =>
       return []
     _ => ()
   }
-  peer.driver.handle_transport_event(event)
-  let (notices, _) = take_driver_events(peer.driver)
+  let (notices, _) = drive_probe_transport_event(peer.driver, event)
   notices
 }
 

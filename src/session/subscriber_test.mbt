@@ -220,11 +220,14 @@ test "subscriber rejects unknown aliases and invalid object status" {
     b"\x00\x00\x01"
   assert_eq(
     subscriber.receive(StreamData(StreamId(41), invalid_status)),
-    Ok([StopReceiving(StreamId(41), 3)]),
+    Ok([CloseConnection(3UL, b"")]),
   )
+  assert_eq(subscriber.state(), Closed)
+  assert_eq(subscriber.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
   assert_eq(subscriber.receive(StreamData(StreamId(41), b"queued")), Ok([]))
   assert_eq(subscriber.receive(StreamReset(StreamId(41), 1)), Ok([]))
-  assert_eq(subscriber.state(), Active)
 }
 
 ///|

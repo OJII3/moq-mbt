@@ -21,6 +21,7 @@ pub fn SessionOperationError::message(self : SessionOperationError) -> String {
         QueueOverflow => "Transport queue overflowed"
         Internal => "Transport failed internally"
         Backend(code) => "Transport backend failed with code \{code}"
+        @session.TransportFailure::.. => "Transport failed"
       }
     Driver(PendingOverflow) => "Driver pending queue overflow"
   }
@@ -43,6 +44,11 @@ pub extend SessionOperationError with Show::{to_string}
 /// driver, the shared clock is advanced at operation boundaries, and emitted
 /// actions are routed through the driver's bounded queue and pump instead of
 /// being returned to the caller.
+/// When the driver is backpressured, operation actions are retained in order
+/// by the driver; callers observe `backpressured()` and stop issuing new
+/// operations until draining clears it. `is_closed()` reports either a closed
+/// session or a failed driver, while `failed()` reports only the driver's
+/// terminal failure state.
 ///
 /// `Session` remains the raw Sans-I/O API for callers that manage actions
 /// themselves.
@@ -51,6 +57,25 @@ struct SessionOperations {
   prepare : () -> SessionOperationError?
   commit : (Array[@session.SessionAction]) -> SessionOperationError?
   fail : (@session.SessionError) -> SessionOperationError
+  is_driver_closed : () -> Bool
+  is_backpressured : () -> Bool
+  is_driver_failed : () -> Bool
+}
+
+///|
+/// Whether the owning driver has entered its terminal failure state. This is
+/// independent of the session's own closed state; `is_closed` reports either.
+pub fn SessionOperations::failed(self : SessionOperations) -> Bool {
+  (self.is_driver_failed)()
+}
+
+///|
+/// Whether the owning driver is holding session output that does not fit its
+/// bounded queues. While true, stop issuing new operations and drain notices,
+/// opened streams, and pending work until this returns false. Operations
+/// already accepted are retained in order and are never duplicated.
+pub fn SessionOperations::backpressured(self : SessionOperations) -> Bool {
+  (self.is_backpressured)()
 }
 
 ///|
@@ -124,6 +149,9 @@ pub fn[T : SessionTransport] SessionDriver::operations(
     prepare: fn() { self.prepare_session_operation() },
     commit: fn(actions) { self.commit_session_operation(actions) },
     fail: fn(error) { self.fail_session_operation(error) },
+    is_driver_closed: fn() { self.is_closed() },
+    is_backpressured: fn() { self.backpressured() },
+    is_driver_failed: fn() { self.failed() },
   }
 }
 

@@ -25,7 +25,10 @@ test "canonical track keys preserve namespace fields and exact bytes" {
 
 ///|
 test "track cache deduplicates, tracks tail, and filters half-open ranges" {
-  let cache = TrackCache::new()
+  let cache = TrackCache::with_limits(
+    RelayConfig::default().max_cache_bytes_per_track,
+    RelayConfig::default().max_cached_objects_per_track,
+  )
   cache.put({
     group_id: 0UL,
     subgroup_id: 0UL,
@@ -136,12 +139,15 @@ test "parameter helpers decode fetch order, rendezvous timeout, and fill order" 
 
 ///|
 test "relay setup advertises the relay options in ascending order" {
-  let setup = relay_setup()
+  let setup = relay_setup(RelayConfig::default())
   assert_eq(setup.options.length(), 2)
   assert_eq(setup.options[0].kind, 6UL)
   assert_eq(setup.options[0].value, Integer(64UL))
   assert_eq(setup.options[1].kind, 7UL)
-  assert_eq(setup.options[1].value, Data(b"moq-mbt-relay/0.7.0"))
+  assert_eq(
+    setup.options[1].value,
+    Data(@protocol.implementation_name_bytes("moq-mbt-relay")),
+  )
 }
 
 ///|
@@ -233,7 +239,10 @@ test "relay excludes a track from subscribers that publish it themselves" {
     parameters: [],
     publishers: [],
     links: [],
-    cache: TrackCache::new(),
+    cache: TrackCache::with_limits(
+      RelayConfig::default().max_cache_bytes_per_track,
+      RelayConfig::default().max_cached_objects_per_track,
+    ),
   }
   assert_false(relay_track_can_be_pushed_to(hub, 1L))
   hub.publishers.push({ connection_id: 1L, request_id: RequestId(2UL), })
@@ -257,7 +266,10 @@ test "track status response reports track properties and cached tail" {
     parameters: [],
     publishers: [],
     links: [],
-    cache: TrackCache::new(),
+    cache: TrackCache::with_limits(
+      RelayConfig::default().max_cache_bytes_per_track,
+      RelayConfig::default().max_cached_objects_per_track,
+    ),
   }
   let empty = track_status_response(hub, [])
   assert_true(empty.parameters.is_empty())
@@ -382,7 +394,10 @@ test "hub track with a retained tail is not removable when empty" {
     parameters: [],
     publishers: [],
     links: [],
-    cache: TrackCache::new(),
+    cache: TrackCache::with_limits(
+      RelayConfig::default().max_cache_bytes_per_track,
+      RelayConfig::default().max_cached_objects_per_track,
+    ),
   }
   assert_true(hub_track_is_removable(empty))
 
@@ -599,7 +614,10 @@ test "hub track metadata replacement clears retained cache" {
     parameters: [old_parameter],
     publishers: [],
     links: [],
-    cache: TrackCache::new(),
+    cache: TrackCache::with_limits(
+      RelayConfig::default().max_cache_bytes_per_track,
+      RelayConfig::default().max_cached_objects_per_track,
+    ),
   }
   hub.cache.put(cached_test_object(0UL, 0UL, b"cached"))
   hub.set_published_metadata(b"\x02\x2a", [new_parameter])
@@ -646,7 +664,10 @@ test "subscribe tracks registration carries include properties and push paramete
     parameters: [],
     publishers: [],
     links: [],
-    cache: TrackCache::new(),
+    cache: TrackCache::with_limits(
+      RelayConfig::default().max_cache_bytes_per_track,
+      RelayConfig::default().max_cached_objects_per_track,
+    ),
   }
   assert_eq(outgoing_publish_properties(hidden, hub), b"")
   let shown = subscribe_tracks_registration(
@@ -674,6 +695,8 @@ test "direct subscription helpers detect links and pending requests" {
     kind: RegisteredSubscription,
     stopping: false,
     retry_on_timer: false,
+    retry_delay_ms: 0UL,
+    retry_due_ms: 0UL,
     active: true,
     done_sent: false,
     active_targets: {},
@@ -762,7 +785,10 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
     parameters: [],
     publishers: [],
     links: [],
-    cache: TrackCache::new(),
+    cache: TrackCache::with_limits(
+      RelayConfig::default().max_cache_bytes_per_track,
+      RelayConfig::default().max_cached_objects_per_track,
+    ),
   }
   let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
   let end_before_tail = @protocol.FetchLocation::{ group: 0UL, object: 6UL, }
@@ -784,7 +810,10 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
     parameters: [],
     publishers: [],
     links: [],
-    cache: TrackCache::new(),
+    cache: TrackCache::with_limits(
+      RelayConfig::default().max_cache_bytes_per_track,
+      RelayConfig::default().max_cached_objects_per_track,
+    ),
   }
   early_hub.cache.put(cached_test_object(1UL, 0UL, b"one-zero"))
   let before_start = @protocol.FetchLocation::{ group: 0UL, object: 5UL, }
@@ -810,7 +839,10 @@ test "upstream fetch response preserves bounds and filters properties and end-of
     parameters: [],
     publishers: [],
     links: [],
-    cache: TrackCache::new(),
+    cache: TrackCache::with_limits(
+      RelayConfig::default().max_cache_bytes_per_track,
+      RelayConfig::default().max_cached_objects_per_track,
+    ),
   }
   let response = @protocol.FetchOkMessage::{
     end_of_track: 1,

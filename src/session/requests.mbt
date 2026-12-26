@@ -370,7 +370,15 @@ fn Session::receive_response(
     ) {
     return Err(BufferLimitExceeded)
   }
+  match self.ensure_session_buffer_budget(bytes.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   request.response_buffer.append(bytes)
+  match self.ensure_clock_for_buffered_frames(stream, request.response_buffer) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let actions : Array[SessionAction] = []
   while true {
     let context = match (request.kind, request.is_accepted()) {
@@ -379,10 +387,11 @@ fn Session::receive_response(
         RequestStreamFor(RequestUpdate)
       _ => RequestStream
     }
-    match decode_next_control_frame(request.response_buffer, context) {
-      Incomplete => return Ok(actions)
-      Invalid(_) => return Err(UnexpectedMessage)
-      Complete(message, _) => {
+    match self.decode_next_session_frame(request.response_buffer, context) {
+      Err(error) => return Err(error)
+      Ok(Incomplete) => return Ok(actions)
+      Ok(Invalid(error)) => return Err(Decode(error))
+      Ok(Complete(message, _)) => {
         let remainder = request.response_buffer.take_remainder()
         let frame_actions = match (request.kind, message) {
           (Publishing, RequestOk(response)) if !request.is_accepted() => {
@@ -606,7 +615,11 @@ fn Session::receive_response(
               Ok(values) => values
               Err(error) => return Err(error)
             }
-          (_, GoAway(goaway)) => self.receive_request_goaway(stream, goaway)
+          (_, GoAway(goaway)) =>
+            match self.receive_request_goaway(stream, goaway) {
+              Ok(actions) => actions
+              Err(error) => return Err(error)
+            }
           _ => return Err(UnexpectedMessage)
         }
         actions.append(frame_actions)
@@ -660,6 +673,13 @@ fn Session::remember_cancelled_subscribe_alias(
     ) {
     request.response_buffer.clear()
     return
+  }
+  match self.ensure_session_buffer_budget(bytes.length()) {
+    Ok(_) => ()
+    Err(_) => {
+      request.response_buffer.clear()
+      return
+    }
   }
   request.response_buffer.append(bytes)
   match decode_next_control_frame(request.response_buffer, RequestStream) {
@@ -1334,7 +1354,11 @@ fn Session::cancel_outgoing_object_streams(
 ) -> Array[SessionAction] {
   match self.track_requests.published_subscriptions.get(subscription_stream) {
     Some(subscription) => {
+      let pending_ids = subscription.pending_updates.map(fn(pending) {
+        pending.request_id
+      })
       subscription.pending_updates = []
+      self.release_peer_update_ids(pending_ids)
       subscription.pending_failure = None
       self.remove_pending_joining_location(
         subscription.publisher_request_id,

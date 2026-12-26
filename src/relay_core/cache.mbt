@@ -2,12 +2,6 @@
 let cache_object_overhead_bytes : UInt64 = 64UL
 
 ///|
-let default_cache_bytes_per_track : UInt64 = 64UL * 1024UL * 1024UL
-
-///|
-let default_cached_objects_per_track : UInt64 = 65536UL
-
-///|
 priv struct CachedObject {
   group_id : UInt64
   subgroup_id : UInt64
@@ -25,13 +19,6 @@ priv struct TrackCache {
   max_objects : UInt64
   mut bytes : UInt64
   mut tail : (UInt64, UInt64)?
-}
-
-///|
-fn TrackCache::new() -> TrackCache {
-  TrackCache::with_limits(
-    default_cache_bytes_per_track, default_cached_objects_per_track,
-  )
 }
 
 ///|
@@ -96,6 +83,28 @@ fn TrackCache::evict_over_limit(self : TrackCache) -> Unit {
 }
 
 ///|
+/// Advance the track's Largest Published Location, independently of whether
+/// the Object is retained by the cache. Rejected or evicted Objects still
+/// publish a location that SUBSCRIBE_OK, REQUEST_UPDATE, TRACK_STATUS, and
+/// FETCH ranges must report.
+fn TrackCache::advance_tail(
+  self : TrackCache,
+  group_id : UInt64,
+  object_id : UInt64,
+) -> Unit {
+  self.tail = match self.tail {
+    None => Some((group_id, object_id))
+    Some((tail_group, tail_object)) =>
+      if group_id > tail_group ||
+        (group_id == tail_group && object_id > tail_object) {
+        Some((group_id, object_id))
+      } else {
+        Some((tail_group, tail_object))
+      }
+  }
+}
+
+///|
 fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
   let key = cache_object_key(object.group_id, object.object_id)
   let size = cached_object_bytes(object)
@@ -133,16 +142,7 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
       None => ()
     }
   }
-  self.tail = match self.tail {
-    None => Some((object.group_id, object.object_id))
-    Some((group_id, object_id)) =>
-      if object.group_id > group_id ||
-        (object.group_id == group_id && object.object_id > object_id) {
-        Some((object.group_id, object.object_id))
-      } else {
-        Some((group_id, object_id))
-      }
-  }
+  self.advance_tail(object.group_id, object.object_id)
 }
 
 ///|
@@ -266,4 +266,71 @@ fn fill_descending_from_parameters(
     }
   }
   false
+}
+
+///|
+/// Drop a track's retained cache and subtract its bytes from the relay's
+/// aggregate cache budget.
+fn RelayCore::clear_track_cache(self : RelayCore, hub : HubTrack) -> Unit {
+  let bytes = hub.cache.bytes
+  hub.cache.clear()
+  if bytes >= self.cache_bytes {
+    self.cache_bytes = 0UL
+  } else {
+    self.cache_bytes = self.cache_bytes - bytes
+  }
+}
+
+///|
+/// Insert one Object into a track cache while respecting the aggregate cache
+/// budget. When the budget is exhausted the Object is not cached (it is still
+/// forwarded to live links) and `cache_rejected_objects` is incremented. The
+/// Largest Published Location still advances so responses and FETCH ranges do
+/// not fall back to a stale location.
+fn RelayCore::cache_put(
+  self : RelayCore,
+  hub : HubTrack,
+  object : CachedObject,
+) -> Unit {
+  let key = cache_object_key(object.group_id, object.object_id)
+  let size = cached_object_bytes(object)
+  let existing = hub.cache.objects.get(key)
+  let cacheable = hub.cache.max_objects > 0UL && size <= hub.cache.max_bytes
+  if cacheable {
+    // Replacing an existing cache entry only consumes the aggregate budget by
+    // the growth over its old size; a smaller replacement frees budget.
+    let increase = match existing {
+      Some(old) => {
+        let old_size = cached_object_bytes(old)
+        if size > old_size {
+          size - old_size
+        } else {
+          0UL
+        }
+      }
+      None => size
+    }
+    if buffer_would_exceed(
+        self.cache_bytes,
+        increase,
+        self.config.max_cache_bytes_total,
+      ) {
+      self.cache_rejected_objects = self.cache_rejected_objects + 1UL
+      hub.cache.advance_tail(object.group_id, object.object_id)
+      return
+    }
+  }
+  let before = hub.cache.bytes
+  hub.cache.put(object)
+  let after = hub.cache.bytes
+  if after >= before {
+    self.cache_bytes = self.cache_bytes + (after - before)
+  } else {
+    let freed = before - after
+    self.cache_bytes = if freed >= self.cache_bytes {
+      0UL
+    } else {
+      self.cache_bytes - freed
+    }
+  }
 }
