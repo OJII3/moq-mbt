@@ -1,8 +1,6 @@
 ///|
-/// Deterministic Object payload shared by the native and browser probes.
-///
-/// A non-positive `object_bytes` keeps the small identity string; a positive
-/// size repeats the identity plus `|` to the requested length.
+/// A non-positive `object_bytes` returns the identity string; a positive value
+/// repeats the identity plus `|` to exactly `object_bytes` bytes.
 pub fn object_payload(
   group_id : UInt64,
   object_id : UInt64,
@@ -20,19 +18,19 @@ pub fn object_payload(
 }
 
 ///|
-/// Object properties used by both probes.
+#warnings("-missing_doc")
 pub fn object_properties() -> Bytes {
   b"\x02\x2a"
 }
 
 ///|
-/// Normal Object Datagram payload used by both probes.
+#warnings("-missing_doc")
 pub fn object_datagram_payload() -> Bytes {
   b"track-probe-object-datagram"
 }
 
 ///|
-/// End-of-group Object Datagram payload used by both probes.
+#warnings("-missing_doc")
 pub fn last_in_group_datagram_payload() -> Bytes {
   b"track-probe-last-in-group"
 }

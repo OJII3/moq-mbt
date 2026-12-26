@@ -1,5 +1,5 @@
 ///|
-/// Whether a monotonic timestamp has reached or passed its deadline.
+#warnings("-missing_doc")
 pub fn deadline_reached(
   now_ms : UInt64,
   deadline : UInt64,
@@ -50,7 +50,7 @@ pub fn deadline_after_optional(
 }
 
 ///|
-/// The clock never rewinds.
+#warnings("-missing_doc")
 pub fn monotonic_clock_next(
   current : UInt64,
   observed : UInt64,

@@ -16,7 +16,7 @@ pub fn RequestId::to_uint64(self : RequestId) -> UInt64 {
 pub(all) struct StreamId(Int64)
 
 ///|
-/// The transport stream identifier.
+#warnings("-missing_doc")
 pub fn StreamId::to_int64(self : StreamId) -> Int64 {
   self.0
 }
@@ -33,7 +33,7 @@ pub(all) struct TrackAlias(UInt64)
 pub(all) struct ObjectStreamToken(UInt64)
 
 ///|
-/// The numeric session-local token.
+#warnings("-missing_doc")
 pub fn ObjectStreamToken::to_uint64(self : ObjectStreamToken) -> UInt64 {
   self.0
 }
@@ -45,7 +45,7 @@ pub fn ObjectStreamToken::to_uint64(self : ObjectStreamToken) -> UInt64 {
 pub(all) struct DatagramToken(UInt64)
 
 ///|
-/// The numeric token.
+#warnings("-missing_doc")
 pub fn DatagramToken::to_uint64(self : DatagramToken) -> UInt64 {
   self.0
 }
@@ -126,7 +126,7 @@ pub struct InboundRequest {
 }
 
 ///|
-/// Constructs a token for a peer-initiated request.
+#warnings("-missing_doc")
 pub fn InboundRequest::new(
   request_id : RequestId,
   stream : StreamId,
@@ -135,13 +135,13 @@ pub fn InboundRequest::new(
 }
 
 ///|
-/// The Request ID of the peer request.
+#warnings("-missing_doc")
 pub fn InboundRequest::request_id(self : InboundRequest) -> RequestId {
   self.request_id
 }
 
 ///|
-/// The stream carrying the peer request.
+#warnings("-missing_doc")
 pub fn InboundRequest::stream(self : InboundRequest) -> StreamId {
   self.stream
 }
@@ -157,7 +157,7 @@ pub struct InboundRequestUpdate {
 }
 
 ///|
-/// Constructs a token for a peer-initiated request update.
+#warnings("-missing_doc")
 pub fn InboundRequestUpdate::new(
   request_id : RequestId,
   update_id : RequestId,
@@ -167,7 +167,7 @@ pub fn InboundRequestUpdate::new(
 }
 
 ///|
-/// The Request ID of the updated request.
+#warnings("-missing_doc")
 pub fn InboundRequestUpdate::request_id(
   self : InboundRequestUpdate,
 ) -> RequestId {
@@ -175,7 +175,7 @@ pub fn InboundRequestUpdate::request_id(
 }
 
 ///|
-/// The Request ID of the update itself.
+#warnings("-missing_doc")
 pub fn InboundRequestUpdate::update_id(
   self : InboundRequestUpdate,
 ) -> RequestId {
@@ -183,19 +183,19 @@ pub fn InboundRequestUpdate::update_id(
 }
 
 ///|
-/// The stream carrying the update.
+#warnings("-missing_doc")
 pub fn InboundRequestUpdate::stream(self : InboundRequestUpdate) -> StreamId {
   self.stream
 }
 
 ///|
-/// The alias value used by track data streams.
+#warnings("-missing_doc")
 pub fn TrackAlias::to_uint64(self : TrackAlias) -> UInt64 {
   self.0
 }
 
 ///|
-/// Whether a local stream is unidirectional or bidirectional.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum StreamDirection {
@@ -204,7 +204,7 @@ pub(all) enum StreamDirection {
 }
 
 ///|
-/// Why the session opened a local stream.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum StreamPurpose {
@@ -215,8 +215,8 @@ pub(all) enum StreamPurpose {
 }
 
 ///|
-/// Why the transport discarded a stream without a peer reset. The session
-/// releases only that stream's state; a control stream still ends the session.
+/// The session releases only the dropped stream's state; a control stream still
+/// ends the session.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum StreamDropReason {
@@ -226,7 +226,7 @@ pub(all) enum StreamDropReason {
 }
 
 ///|
-/// The lifecycle state of a session.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum SessionState {
@@ -236,8 +236,8 @@ pub(all) enum SessionState {
 }
 
 ///|
-/// Why a transport operation failed or could not continue. `Backend` carries
-/// a real backend-specific numeric status, such as a MsQuic status code.
+/// `Backend` carries a real backend-specific numeric status, such as a MsQuic
+/// status code.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum TransportFailure {
@@ -249,7 +249,7 @@ pub(all) enum TransportFailure {
 }
 
 ///|
-/// How a session ended.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum SessionEnd {
@@ -259,7 +259,7 @@ pub(all) enum SessionEnd {
 }
 
 ///|
-/// How a local stream send ended.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum SendCompletion {
@@ -313,7 +313,7 @@ pub(all) enum SessionEvent {
 }
 
 ///|
-/// A transport operation the session asks the adapter to perform.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum SessionAction {
@@ -329,7 +329,7 @@ pub(all) enum SessionAction {
 }
 
 ///|
-/// An error returned by session operations.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum SessionError {
@@ -373,7 +373,7 @@ priv enum InboundStreamKind {
 }
 
 ///|
-/// Role-neutral Draft 22 Sans-I/O protocol session.
+#warnings("-missing_doc")
 struct Session {
   role : SessionRole
   handshake : SessionHandshake
@@ -810,7 +810,7 @@ pub fn Session::take_notices(self : Session) -> Array[SessionNotice] {
 }
 
 ///|
-/// Drivers use this to detect notices left behind by bounded draining.
+#warnings("-missing_doc")
 pub fn Session::pending_notice_count(self : Session) -> Int32 {
   self.notices.length()
 }

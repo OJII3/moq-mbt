@@ -76,16 +76,13 @@ fn[C] RelayEngine::new(
 }
 
 ///|
-/// Native Draft 22 MoQ relay listener. Protocol state lives in `RelayCore`;
-/// this type owns the QUIC listener, connections, and the clock. Connection
-/// shutdown is polled without blocking the event loop.
 struct RelayServer {
   listener : @transport.Server
   engine : RelayEngine[@transport.Connection]
 }
 
 ///|
-/// Re-export the relay limits configured on the native server.
+#warnings("-missing_doc")
 pub type RelayConfig = @relay_core.RelayConfig
 
 ///|
@@ -166,7 +163,7 @@ pub fn RelayServer::drain(self : RelayServer) -> Unit {
 }
 
 ///|
-/// Whether the server is draining after `drain` was called.
+#warnings("-missing_doc")
 pub fn RelayServer::draining(self : RelayServer) -> Bool {
   self.engine.draining()
 }

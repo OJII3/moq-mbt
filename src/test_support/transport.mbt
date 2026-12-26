@@ -17,7 +17,6 @@ pub(all) enum TransportCall {
 /// Each operation kind consumes its own FIFO script of acceptance results and
 /// defaults to `Accepted` when its script is empty. Accepted operations remain
 /// pending until explicitly completed; `Retry` and `Fatal` retain no callback.
-/// No protocol or session behavior is implemented here.
 struct ScriptedTransport {
   open_script : Array[@driver.TransportAcceptance]
   send_script : Array[@driver.TransportAcceptance]
@@ -31,7 +30,7 @@ struct ScriptedTransport {
 }
 
 ///|
-/// Create an empty scripted transport.
+#warnings("-missing_doc")
 pub fn ScriptedTransport::new() -> ScriptedTransport {
   {
     open_script: [],
@@ -45,7 +44,7 @@ pub fn ScriptedTransport::new() -> ScriptedTransport {
 }
 
 ///|
-/// Call `driver.pump()` to retry after a scripted `Retry`.
+#warnings("-missing_doc")
 pub fn ScriptedTransport::script_open(
   self : ScriptedTransport,
   acceptance : @driver.TransportAcceptance,
@@ -54,7 +53,7 @@ pub fn ScriptedTransport::script_open(
 }
 
 ///|
-/// Append an acceptance result for a send attempt, across all streams.
+#warnings("-missing_doc")
 pub fn ScriptedTransport::script_send(
   self : ScriptedTransport,
   acceptance : @driver.TransportAcceptance,
@@ -63,7 +62,7 @@ pub fn ScriptedTransport::script_send(
 }
 
 ///|
-/// Append an acceptance result for a datagram send attempt.
+#warnings("-missing_doc")
 pub fn ScriptedTransport::script_datagram(
   self : ScriptedTransport,
   acceptance : @driver.TransportAcceptance,

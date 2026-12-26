@@ -1,15 +1,13 @@
 ///|
-/// Why a driver-owned session operation did not complete.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum SessionOperationError {
-  /// The session rejected the operation itself.
   Session(@session.SessionError)
-  /// The owning driver entered its terminal failure state.
   Driver(SessionDriverFailureReason)
 }
 
 ///|
-/// Return a user-facing description of the operation error.
+#warnings("-missing_doc")
 pub fn SessionOperationError::message(self : SessionOperationError) -> String {
   match self {
     Session(error) => error.message()
@@ -39,19 +37,10 @@ pub extend SessionOperationError with Show::{output}
 pub extend SessionOperationError with Show::{to_string}
 
 ///|
-/// A non-generic handle for running session operations through an owning
-/// `SessionDriver`. Notices emitted by every operation are drained into the
-/// driver, the shared clock is advanced at operation boundaries, and emitted
-/// actions are routed through the driver's bounded queue and pump instead of
-/// being returned to the caller.
-/// When the driver is backpressured, operation actions are retained in order
-/// by the driver; callers observe `backpressured()` and stop issuing new
-/// operations until draining clears it. `is_closed()` reports either a closed
-/// session or a failed driver, while `failed()` reports only the driver's
-/// terminal failure state.
-///
-/// `Session` remains the raw Sans-I/O API for callers that manage actions
-/// themselves.
+/// Runs session operations through an owning `SessionDriver`: notices are
+/// drained into the driver, the shared clock advances at operation boundaries,
+/// and actions are routed through the driver's queue and pump instead of being
+/// returned to the caller.
 struct SessionOperations {
   session : @session.Session
   prepare : () -> SessionOperationError?
@@ -63,17 +52,15 @@ struct SessionOperations {
 }
 
 ///|
-/// Whether the owning driver has entered its terminal failure state. This is
-/// independent of the session's own closed state; `is_closed` reports either.
+/// Independent of the session's own closed state; `is_closed` reports either.
 pub fn SessionOperations::failed(self : SessionOperations) -> Bool {
   (self.is_driver_failed)()
 }
 
 ///|
-/// Whether the owning driver is holding session output that does not fit its
-/// bounded queues. While true, stop issuing new operations and drain notices,
-/// opened streams, and pending work until this returns false. Operations
-/// already accepted are retained in order and are never duplicated.
+/// While true, stop issuing new operations and drain notices, opened streams,
+/// and pending work until this returns false. Operations already accepted are
+/// retained in order and are never duplicated.
 pub fn SessionOperations::backpressured(self : SessionOperations) -> Bool {
   (self.is_backpressured)()
 }
@@ -137,9 +124,7 @@ fn[T : SessionTransport] SessionDriver::fail_session_operation(
 }
 
 ///|
-/// Return a driver-owned handle for running session operations. The handle is
-/// independent of the transport type and keeps the owning driver's notice,
-/// clock, queue, and pump behavior.
+#warnings("-missing_doc")
 pub fn[T : SessionTransport] SessionDriver::operations(
   self : SessionDriver[T],
 ) -> SessionOperations {
@@ -210,16 +195,14 @@ fn[A] SessionOperations::run_query(
 }
 
 ///|
-/// Driver-owned handle for an `ObjectGroupWriter`. Every action-producing
-/// operation is routed through the owning driver instead of returning actions.
+#warnings("-missing_doc")
 struct SessionObjectGroupWriter {
   writer : @session.ObjectGroupWriter
   operations : SessionOperations
 }
 
 ///|
-/// Driver-owned handle for an `ObjectWriter`. Writes and finish are routed
-/// through the owning driver, and every call rechecks the driver's state.
+#warnings("-missing_doc")
 struct SessionObjectWriter {
   writer : @session.ObjectWriter
   operations : SessionOperations

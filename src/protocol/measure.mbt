@@ -5,8 +5,7 @@
 /// allocate an encoded buffer.
 
 ///|
-/// Encoded byte length of a track name, including its namespace field count,
-/// field lengths, and the track name length prefix.
+#warnings("-missing_doc")
 pub fn TrackName::encoded_size(self : TrackName) -> Result[Int32, CodecError] {
   if self.namespace_fields.length() > 32 {
     return Err(InvalidTrackName)
@@ -33,8 +32,7 @@ pub fn TrackName::encoded_size(self : TrackName) -> Result[Int32, CodecError] {
 }
 
 ///|
-/// Encoded byte length of a track namespace, including its field count and
-/// each field length prefix.
+#warnings("-missing_doc")
 pub fn TrackNamespace::encoded_size(
   self : TrackNamespace,
 ) -> Result[Int32, CodecError] {
@@ -167,9 +165,7 @@ fn parameter_value_encoded_size(
 }
 
 ///|
-/// Encoded byte length of a Message Parameter list, including its parameter
-/// count. Validates ordering, duplicates, and each value's encoding rules like
-/// `write_parameters`.
+#warnings("-missing_doc")
 pub fn parameters_encoded_size(
   parameters : Array[MessageParameter],
 ) -> Result[Int32, CodecError] {
@@ -199,9 +195,7 @@ pub fn parameters_encoded_size(
 }
 
 ///|
-/// Encoded byte length of a SETUP frame, including its message type and
-/// two-byte length header. Validates option ordering, parity, uniqueness, and
-/// the payload size limit like `encode_setup`.
+#warnings("-missing_doc")
 pub fn Setup::encoded_size(self : Setup) -> Result[Int32, CodecError] {
   let mut payload = 0
   let mut previous = 0UL
@@ -572,7 +566,7 @@ fn publish_state_notify_encoded_size(
 }
 
 ///|
-/// Encoded byte length of a REQUEST_ERROR frame.
+#warnings("-missing_doc")
 pub fn RequestErrorMessage::encoded_size(
   self : RequestErrorMessage,
 ) -> Result[Int32, CodecError] {
@@ -580,7 +574,7 @@ pub fn RequestErrorMessage::encoded_size(
 }
 
 ///|
-/// Encoded byte length of a REQUEST_OK frame for the given response context.
+#warnings("-missing_doc")
 pub fn RequestOkMessage::encoded_size(
   self : RequestOkMessage,
   context : RequestOkContext,
@@ -589,7 +583,7 @@ pub fn RequestOkMessage::encoded_size(
 }
 
 ///|
-/// Encoded byte length of a FETCH_OK frame.
+#warnings("-missing_doc")
 pub fn FetchOkMessage::encoded_size(
   self : FetchOkMessage,
 ) -> Result[Int32, CodecError] {
@@ -597,7 +591,7 @@ pub fn FetchOkMessage::encoded_size(
 }
 
 ///|
-/// Encoded byte length of a PUBLISH_DONE frame.
+#warnings("-missing_doc")
 pub fn PublishDoneMessage::encoded_size(
   self : PublishDoneMessage,
 ) -> Result[Int32, CodecError] {
@@ -605,9 +599,9 @@ pub fn PublishDoneMessage::encoded_size(
 }
 
 ///|
-/// Encoded byte length of a control message frame. REQUEST_OK uses the
-/// `Publish` response context, matching `encode_request_ok`; callers that know
-/// another context use `RequestOkMessage::encoded_size` directly.
+/// REQUEST_OK uses the `Publish` response context, matching
+/// `encode_request_ok`; callers that know another context use
+/// `RequestOkMessage::encoded_size` directly.
 pub fn ControlMessage::encoded_size(
   self : ControlMessage,
 ) -> Result[Int32, CodecError] {

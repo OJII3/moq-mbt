@@ -1,8 +1,7 @@
 ///|
 /// MsQuic execution profile requested by the native adapter.
 ///
-/// The numeric order matches `QUIC_EXECUTION_PROFILE`; the C stub only maps
-/// this value to the MsQuic enum and does not choose a profile itself.
+/// The numeric order matches MsQuic `QUIC_EXECUTION_PROFILE`.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum ExecutionProfile {
@@ -35,23 +34,10 @@ fn ExecutionProfile::code(self : ExecutionProfile) -> Int32 {
 ///|
 /// Operational limits and FFI policy for one native QUIC connection or listener.
 ///
-/// Peer QUIC limits, the local stream table, and the adapter active-stream
-/// limits are deliberately separate:
-/// - `max_peer_bidi_streams` / `max_peer_unidi_streams` are the QUIC transport
-///   parameters advertised to the peer.
-/// - `max_local_streams` bounds the raw stream handles retained by
-///   `Connection`; exhaustion refuses a local open (`Retry` from the adapter)
-///   or drops one peer stream instead of closing the connection.
-/// - `max_active_incoming_streams` / `max_active_outgoing_streams` bound the
-///   streams the adapter keeps active in each direction. Reaching an incoming
-///   limit drops only that stream with `StreamDropped(ActiveStreamLimit)`;
-///   reaching an outgoing limit makes local opens wait for capacity.
-///
-/// Event queue limits pause receive callbacks instead of failing the
-/// connection. Receive callbacks resume only after the queue drains to the
-/// resume thresholds, which avoids repeatedly pausing and resuming at the
-/// limit boundary. The local send and datagram queues use `max_queued_bytes`
-/// and `max_queued_events` as well.
+/// Exhausting `max_local_streams` or `max_active_outgoing_streams` refuses a
+/// local open; exhausting `max_active_incoming_streams` drops only that peer
+/// stream with `StreamDropped(ActiveStreamLimit)`. Reaching a queue limit pauses
+/// receive callbacks until the queue drains to the resume thresholds.
 #derive(Debug, Eq)
 pub(all) struct TransportConfig {
   /// Maximum bytes queued for receive events and local pending sends.
@@ -68,15 +54,18 @@ pub(all) struct TransportConfig {
   /// Queue event count at which paused receive callbacks resume. Default half
   /// of `max_queued_events` for the same hysteresis reason.
   resume_queued_events : Int32
-  /// Maximum raw stream handles retained in `Connection`. Default 64 matches
-  /// the browser adapter's active stream limit and bounds native memory per
-  /// connection without imposing a small QUIC peer limit.
+  /// Maximum raw stream handles retained in `Connection`. Exhaustion refuses a
+  /// local open or drops one peer stream. Default 64 matches the browser
+  /// adapter's active stream limit and bounds native memory per connection
+  /// without imposing a small QUIC peer limit.
   max_local_streams : Int32
-  /// Maximum peer-initiated streams the adapter keeps active. Default 64
-  /// matches the browser adapter's incoming stream limit.
+  /// Maximum peer-initiated streams the adapter keeps active. Reaching it drops
+  /// the stream with `StreamDropped(ActiveStreamLimit)`. Default 64 matches the
+  /// browser adapter's incoming stream limit.
   max_active_incoming_streams : Int32
-  /// Maximum locally opened streams the adapter keeps active. Default 64
-  /// matches the browser adapter's outgoing stream limit.
+  /// Maximum locally opened streams the adapter keeps active. Reaching it makes
+  /// local opens wait for capacity. Default 64 matches the browser adapter's
+  /// outgoing stream limit.
   max_active_outgoing_streams : Int32
   /// QUIC peer-initiated bidirectional stream limit. Default 64.
   max_peer_bidi_streams : Int32
@@ -106,14 +95,12 @@ pub(all) struct TransportConfig {
   /// allocation failure must shut the connection down. Default 1; the decision
   /// itself stays in MoonBit.
   internal_shutdown_code : Int64
-  /// Per-stage shutdown wait used by `Connection::poll_close` and
-  /// `Connection::close`. Default 1000 ms. The non-blocking
-  /// `begin_close`/`poll_close` pair does not wait at all; the adapter polls it
-  /// from its event loop. After one `close_timeout_ms` without shutdown
+  /// Per-stage shutdown wait (default 1000 ms) used by `Connection::poll_close`
+  /// and `Connection::close`. After one `close_timeout_ms` without shutdown
   /// completion the connection requests an immediate silent shutdown, then
   /// waits up to one more `close_timeout_ms` for `SHUTDOWN_COMPLETE` before
-  /// abandoning the connection context, so a stalled close takes at most
-  /// twice `close_timeout_ms`.
+  /// abandoning the connection context, so a stalled close takes at most twice
+  /// `close_timeout_ms`.
   close_timeout_ms : Int32
 }
 
@@ -124,8 +111,7 @@ pub extend TransportConfig with @moonbitlang/core/debug.Debug::{to_repr}
 pub extend TransportConfig with Eq::{equal, not_equal}
 
 ///|
-/// Default limits for one native connection or listener. See each field's
-/// documentation for the rationale behind the default value.
+#warnings("-missing_doc")
 pub fn TransportConfig::default() -> TransportConfig {
   {
     max_queued_bytes: 1024 * 1024,

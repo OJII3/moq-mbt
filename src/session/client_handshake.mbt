@@ -1,20 +1,16 @@
 ///|
-/// Re-export the protocol version type so callers can keep using
-/// `@session.Version` and the unqualified `Draft22` constructor.
+#warnings("-missing_doc")
 pub using @protocol {type Version}
 
 ///|
-/// Client-side Draft 22 SETUP handshake state. Validates local SETUP at
-/// construction and the peer SETUP while feeding ordered control-stream bytes
-/// until `Ready`.
 struct ClientHandshake {
   state : SetupHandshakeState
 }
 
 ///|
-/// Validate and snapshot local SETUP before opening the transport control stream.
 /// `buffer_limit` bounds bytes buffered while receiving the SETUP frame; the
-/// default matches `SessionConfig::control_stream_buffer_limit`.
+/// default matches `SessionConfig::control_stream_buffer_limit`. Construct
+/// before opening the transport control stream.
 pub fn ClientHandshake::new(
   version : Version,
   setup : @protocol.Setup,

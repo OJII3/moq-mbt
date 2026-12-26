@@ -688,9 +688,9 @@ pub fn Session::send_object(
 }
 
 ///|
-/// Send one Object Datagram for an active local or peer subscription. Returns
-/// the token identifying this send; `DatagramQueued` and
-/// `DatagramLocalWriteFailed` notices refer to the same token.
+/// Send one Object Datagram for an active local or peer subscription. The
+/// `DatagramQueued` and `DatagramLocalWriteFailed` notices refer to the returned
+/// token.
 pub fn Session::send_object_datagram(
   self : Session,
   subscription_stream : StreamId,
@@ -780,10 +780,8 @@ pub fn Session::send_object_datagram(
 
 ///|
 /// Sends one Object Datagram to every active forwarding subscription of every
-/// active local Publishing request for `track`. Each Datagram carries the Track
-/// Alias of its matching Publishing request; subscriptions that do not forward
-/// or whose filter excludes the Object are skipped. Returns the tokens of the
-/// queued Datagrams, empty when every subscription is skipped.
+/// active local Publishing request for `track`. Subscriptions whose filter
+/// excludes the Object are skipped; returns the tokens of the queued Datagrams.
 pub fn Session::send_object_datagram_for_track(
   self : Session,
   track : @protocol.TrackName,
@@ -1111,7 +1109,9 @@ pub fn Session::finish_object_stream(
 }
 
 ///|
-/// Closes the stream and updates the owning subscription's failure state.
+/// Aborts an outgoing Object stream, closing it and releasing its stream state.
+/// If the owning subscription has a pending failure and no Object streams
+/// remain, the subscription finishes with PUBLISH_DONE.
 pub fn Session::abort_object_stream(
   self : Session,
   stream : StreamId,

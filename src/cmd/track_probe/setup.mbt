@@ -107,8 +107,6 @@ fn setup_client(
   let client = @transport.Connection::connect(host, port, insecure~)
   let mut handed_off = false
   defer (if !handed_off { client.close() })
-  // Wait for the QUIC handshake so the session version can be selected from
-  // the ALPN negotiated by the transport.
   let connect_deadline = @env.now() + timeout_ms
   let mut connected = false
   while !connected {

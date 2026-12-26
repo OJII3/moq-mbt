@@ -1,11 +1,11 @@
 ///|
-/// A controllable monotonic clock for driver and session tests.
+#warnings("-missing_doc")
 struct FakeClock {
   mut now_ms : UInt64
 }
 
 ///|
-/// Create a fake clock starting at `now_ms` (default 0).
+#warnings("-missing_doc")
 pub fn FakeClock::new(now_ms~ : UInt64 = 0UL) -> FakeClock {
   { now_ms, }
 }
@@ -17,7 +17,8 @@ pub fn FakeClock::now(self : FakeClock) -> UInt64 {
 }
 
 ///|
-/// Set the fake time. The value is clamped so the clock never moves backwards.
+/// Set the fake time; values below the current time are ignored, so the clock
+/// never moves backwards.
 pub fn FakeClock::set(self : FakeClock, now_ms : UInt64) -> UInt64 {
   if now_ms > self.now_ms {
     self.now_ms = now_ms
@@ -26,31 +27,27 @@ pub fn FakeClock::set(self : FakeClock, now_ms : UInt64) -> UInt64 {
 }
 
 ///|
-/// Advance the fake time by `delta_ms` and return the new time.
+#warnings("-missing_doc")
 pub fn FakeClock::advance(self : FakeClock, delta_ms : UInt64) -> UInt64 {
   self.now_ms = self.now_ms + delta_ms
   self.now_ms
 }
 
 ///|
-/// Return a clock source suitable for `clock~` parameters and
-/// `SessionDriver::set_clock`.
+#warnings("-missing_doc")
 pub fn FakeClock::clock(self : FakeClock) -> () -> UInt64 {
   fn() { self.now_ms }
 }
 
 ///|
-/// Empty Draft 22 SETUP used by the test helpers.
+#warnings("-missing_doc")
 pub fn test_setup() -> @protocol.Setup {
   { options: [], }
 }
 
 ///|
-/// Create a Draft 22 client session with an empty SETUP by default.
-///
-/// The default SETUP cannot fail to construct, so this helper unwraps the
-/// result. Pass a custom `setup` to `Session::new` directly when testing a
-/// SETUP error.
+/// Panics when `setup` cannot be encoded; use `Session::new` to test SETUP
+/// errors.
 pub fn client_session(
   setup~ : @protocol.Setup = test_setup(),
   desired_subscriptions~ : Array[@session.DesiredSubscription] = [],
@@ -60,7 +57,8 @@ pub fn client_session(
 }
 
 ///|
-/// Create a Draft 22 server session with an empty SETUP by default.
+/// Panics when `setup` is invalid for a server or cannot be encoded; use
+/// `Session::new` to test SETUP errors.
 pub fn server_session(
   setup~ : @protocol.Setup = test_setup(),
   desired_subscriptions~ : Array[@session.DesiredSubscription] = [],
@@ -70,8 +68,7 @@ pub fn server_session(
 }
 
 ///|
-/// Build a `SessionDriver` for `transport` and `session` with the default
-/// driver configuration unless `config` overrides it.
+#warnings("-missing_doc")
 pub fn[T] session_driver(
   transport : T,
   session : @session.Session,
@@ -81,8 +78,7 @@ pub fn[T] session_driver(
 }
 
 ///|
-/// Build a `SessionDriver` and install `clock` as its shared monotonic clock.
-/// Use `FakeClock::clock` for a controllable time source.
+#warnings("-missing_doc")
 pub fn[T] session_driver_with_clock(
   transport : T,
   session : @session.Session,
@@ -95,7 +91,7 @@ pub fn[T] session_driver_with_clock(
 }
 
 ///|
-/// Append acceptance results for successive open attempts.
+#warnings("-missing_doc")
 pub fn ScriptedTransport::script_opens(
   self : ScriptedTransport,
   acceptances : Array[@driver.TransportAcceptance],
@@ -106,7 +102,7 @@ pub fn ScriptedTransport::script_opens(
 }
 
 ///|
-/// Append acceptance results for successive send attempts, across all streams.
+#warnings("-missing_doc")
 pub fn ScriptedTransport::script_sends(
   self : ScriptedTransport,
   acceptances : Array[@driver.TransportAcceptance],
@@ -117,7 +113,7 @@ pub fn ScriptedTransport::script_sends(
 }
 
 ///|
-/// Append acceptance results for successive datagram send attempts.
+#warnings("-missing_doc")
 pub fn ScriptedTransport::script_datagrams(
   self : ScriptedTransport,
   acceptances : Array[@driver.TransportAcceptance],

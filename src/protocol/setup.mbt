@@ -16,7 +16,7 @@ pub(all) struct SetupOption {
 }
 
 ///|
-/// The options carried by a SETUP frame, in wire order.
+/// In wire order.
 #derive(Debug, Eq)
 pub(all) struct Setup {
   options : Array[SetupOption]
@@ -28,27 +28,27 @@ pub(all) struct Setup {
 pub let setup_option_path : UInt64 = 0x01
 
 ///|
-/// AUTHORIZATION TOKEN setup option type.
+#warnings("-missing_doc")
 pub let setup_option_auth_token : UInt64 = 0x03
 
 ///|
-/// MAX_AUTH_TOKEN_CACHE_SIZE setup option type.
+#warnings("-missing_doc")
 pub let setup_option_max_auth_token_cache_size : UInt64 = 0x04
 
 ///|
-/// AUTHORITY setup option type.
+#warnings("-missing_doc")
 pub let setup_option_authority : UInt64 = 0x05
 
 ///|
-/// MAX_FILTER_RANGES setup option type.
+#warnings("-missing_doc")
 pub let setup_option_max_filter_ranges : UInt64 = 0x06
 
 ///|
-/// MOQT_IMPLEMENTATION setup option type.
+#warnings("-missing_doc")
 pub let setup_option_moqt_implementation : UInt64 = 0x07
 
 ///|
-/// MAX_REQUEST_UPDATES setup option type.
+#warnings("-missing_doc")
 pub let setup_option_max_request_updates : UInt64 = 0x08
 
 ///|

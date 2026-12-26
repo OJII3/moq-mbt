@@ -8,23 +8,6 @@ Media over QUIC (MoQ) Transport implementation in [MoonBit](https://www.moonbitl
 - **Sans-I/O**: protocol codec and session state machine are decoupled from network I/O, timers, and platform runtimes
 - **Interop**: verified against a pinned aiomoqt relay, including Native ↔ relay ↔ Browser paths
 
-## Packages
-
-| Package | Description | Target |
-| :--- | :--- | :--- |
-| `OJII3/moq-mbt/moq_core` | Pure sans-I/O protocol rules shared by `protocol`, `session`, `driver`, `relay_core`, and `js_adapter` (filters, fetch ranges, pending budgets, delivery deadlines, hex/sort helpers) | Native, JS |
-| `OJII3/moq-mbt/vi64` | Draft 22 vi64 width calculation and validation | Native, JS |
-| `OJII3/moq-mbt/lifecycle` | Small proof-enabled lifecycle rules: request ID / track alias allocation, request lifetime, object drain and write accounting | Native, JS |
-| `OJII3/moq-mbt/protocol` | Framing, message serialization, SETUP option constants, version / ALPN / implementation name, and encoded-size measurement | Native, JS |
-| `OJII3/moq-mbt/session` | Session state machine, SETUP handshake, request lifecycles, and receive budgets | Native, JS |
-| `OJII3/moq-mbt/driver` | Portable session action pump with one monotonic clock, bounded queues, and backpressure shared by native and browser adapters | Native, JS |
-| `OJII3/moq-mbt/transport` | Native QUIC `Connection`, `Server` listener, `TransportConfig`, `ConnectionOps`, `QuicSessionTransport` / `QuicSessionPump` / `QuicSessionDriver` | Native |
-| `OJII3/moq-mbt/relay_core` | Sans-I/O relay state machine: connections, subscriptions, fan-out, cache, fetch logic, drain, and bounded buffers | Native |
-| `OJII3/moq-mbt/relay` | Native Draft 22 relay server over raw QUIC | Native |
-| `OJII3/moq-mbt/test_support` | Scripted transport, fake clock, and session / driver test helpers | Native, JS |
-| `OJII3/moq-mbt/js_adapter` | WebTransport adapter, opaque connection / driver types, browser session facade, and `setup_for_webtransport` | JS (Browser) |
-| `OJII3/moq-mbt/interop_fixture` | Deterministic Object payloads, properties, and datagram payloads shared by the native and browser probes | Native, JS |
-
 ## Quick Start
 
 Run `nix develop` for the full toolchain. Without Nix, install the [MoonBit CLI](https://www.moonbitlang.com/download/), `libmsquic` (native), Node.js 20+ with Chromium (browser), and Docker (interop scripts).
@@ -70,21 +53,7 @@ Use the publish/subscribe commands above with `--insecure` (loopback only). See 
 
 ### Browser sample
 
-Start the local interop relay in one terminal:
-
-```sh
-nix develop -c scripts/serve-interop-relay.sh
-```
-
-Start the sample in another:
-
-```sh
-cd src/examples/browser
-npm install
-npm run dev
-```
-
-Open the Vite URL in two tabs and follow the [browser sample guide](src/examples/browser/README.md).
+See the [browser sample guide](src/examples/browser/README.md) for the local relay, Vite server, and publish/subscribe steps.
 
 ## Usage
 
@@ -102,11 +71,11 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 
 ### Native session driver
 
-Applications that want a blocking-loop facade can use `NativeClient` (`NativeClient::open`, `operations()`, `next_notice`, `next_opened_stream`, `tick`, `close`), which wraps the pieces below. For direct control, create a `@transport.Connection` with `@transport.Connection::connect` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@transport.QuicSessionDriver::new(connection, session, driver_config=..., clock=...)`. `@session.Session::new(role, @protocol.Draft22, setup, config=...)` returns a `Result[Session, SessionError]`, and `@session.ClientHandshake::new` / `@session.ServerHandshake::new` return `Result[..., HandshakeError]`. Server connections come from `@transport.Server::listen` (with `config=@transport.TransportConfig`) and `accept`, and use a `Server`-role session. `QuicSessionDriver` owns a `QuicSessionPump` for the transport-facing plumbing; applications use `operations()` for MoQ operations and object writers, feed typed `@transport.Event` values to `handle_transport_event` (or `deliver_transport_event` to resolve backpressure automatically), and drain `take_notices()` / `take_opened_streams()`. `pump()` / `tick()` advance pending work, `next_deadline_ms()` reports the shared monotonic clock deadline, and `failure()` / `backpressured()` / `input_backpressured()` / `is_closed()` report driver state. The lower-level `QuicSessionPump` exposes `receive` / `receive_result`, `complete_send`, `complete_datagram`, `committed`, and `begin_close` / `poll_close` for adapters such as the relay. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
+Applications can use the blocking `NativeClient` facade (`NativeClient::open` and `client.operations()`), as in the [native example](src/examples/native/main.mbt). For direct control, create a `@transport.Connection` with `@transport.Connection::connect` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@transport.QuicSessionDriver::new(...)`. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
 
 ### Native publish/subscribe example
 
-[`src/examples/native`](src/examples/native/main.mbt) is a minimal compile-checked Draft 22 client built on the blocking `NativeClient` facade (`NativeClient::open` and `client.operations()`). The facade internally performs `Connection::connect`, `Session::new`, and `QuicSessionDriver` setup, waits for the handshake, and pumps transport events and backpressure, so the example does not manage transport events itself. It publishes one Object and one `PUBLISH_DONE`, or subscribes and prints received Objects:
+[`src/examples/native`](src/examples/native/main.mbt) is a minimal compile-checked Draft 22 client built on the blocking `NativeClient` facade (`NativeClient::open` and `client.operations()`). It publishes one Object and one `PUBLISH_DONE`, or subscribes and prints received Objects:
 
 ```sh
 moon run --target native src/examples/native -- \
@@ -127,7 +96,7 @@ let client_result = @js_adapter.BrowserClient::connect(
 )
 ```
 
-`BrowserClient::connect` returns `Result[BrowserClient, BrowserClientError]` (`Connection(WebTransportError)` for a failed connection, `InvalidSetup(SessionError)` for a local SETUP error). Pass `config=@session.SessionConfig`, `driver_config=@driver.SessionDriverConfig`, `desired_subscriptions=...`, and `certificate_hashes=...` as needed. Call `start()`, wait for the `SessionNotice::Control(ControlNotice::HandshakeCompleteNotice(...))` notice, then use `operations()`, `next_notice()`, and `next_opened_stream()`; `backpressured()`, `input_backpressured()`, and `is_closed()` report driver state, `negotiated_version()`, `offered_version()`, `was_closed_locally()`, and `receiving_paused()` read connection state, and `close(code, reason)` / `closed()` end the connection. See [`src/js_adapter/README.md`](src/js_adapter/README.md) for configuration, certificate pinning, subscription restoration, and adapter details.
+`BrowserClient::connect` returns `Result[BrowserClient, BrowserClientError]`. Call `start()`, wait for the `HandshakeCompleteNotice`, then use `operations()`, `next_notice()`, and `next_opened_stream()`. See [`src/js_adapter/README.md`](src/js_adapter/README.md) for configuration, certificate pinning, subscription restoration, and adapter details.
 
 ### Configuration and errors
 
@@ -135,7 +104,6 @@ let client_result = @js_adapter.BrowserClient::connect(
 - `SessionDriverConfig::pending_overflow` defaults to `Backpressure`; `FailSession` turns queue overflow into a terminal `PendingOverflow` failure. Actions that do not fit the pending queue are staged in order up to `max_deferred_actions` (4096) and `max_deferred_bytes` (64 MiB); zero or a negative value disables staging, and a staging overflow terminates the driver with `PendingOverflow`. `SessionDriver::receive` returns `DriverReceiveResult::{Accepted, Backpressure, Closed, DriverFailed}`.
 - `TransportConfig` owns native queue, stream, timeout, execution-profile, and close settings (including `close_timeout_ms`). `Event` carries typed `@session.StreamId` and `DatagramSendId` values.
 - `RelayConfig` owns relay cache, buffer, link-queue, per-connection peer-FETCH response (`max_fetch_response_bytes`), filter, GOAWAY, `PUBLISH_DONE` retry, and component (`session_config`, `driver_config`, `transport_config`) settings.
-- `SessionError::protocol_close_code()` returns a connection close code only for peer protocol violations; local API misuse, encoding failures, and stream-scoped failures return `None`, and the driver closes those with internal error code 1.
 
 ## Testing
 

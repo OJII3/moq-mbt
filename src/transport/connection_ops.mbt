@@ -1,24 +1,19 @@
 ///|
-/// Primitive connection operations used by `QuicSessionTransport`.
-///
-/// The trait is the mock boundary for the native adapter: production code
-/// implements it for `Connection`, while tests can supply an in-memory fake
-/// without MsQuic. Adapters translate the raised `TransportError` values into
-/// retry/fatal decisions; the primitives themselves do not decide policy.
+#warnings("-missing_doc")
 pub(open) trait ConnectionOps {
   /// Whether the local stream table and outgoing active-stream limit have room.
   fn stream_capacity(Self) -> Bool raise TransportError
-  /// Open a locally initiated unidirectional stream and return its raw ID.
+  /// Return the raw QUIC stream ID.
   fn open_uni_stream(Self) -> Int64 raise TransportError
-  /// Open a locally initiated bidirectional stream and return its raw ID.
+  /// Return the raw QUIC stream ID.
   fn open_bidi_stream(Self) -> Int64 raise TransportError
-  /// Copy bytes into the local send buffer for one raw stream.
+  #warnings("-missing_doc")
   fn send_bytes(Self, Int64, Bytes, Bool) -> Unit raise TransportError
-  /// Queue one unreliable datagram and return its backend send ID.
+  /// Return the backend send ID.
   fn send_datagram_bytes(Self, Bytes) -> DatagramSendId raise TransportError
-  /// Abort the local send side of one raw stream.
+  #warnings("-missing_doc")
   fn abort_send_stream(Self, Int64, Int64) -> Unit raise TransportError
-  /// Stop receiving on one raw stream.
+  #warnings("-missing_doc")
   fn stop_receiving_stream(Self, Int64, Int64) -> Unit raise TransportError
   /// Begin closing the connection with an application error code. The call
   /// must not wait for shutdown to complete; poll `poll_close_connection` from

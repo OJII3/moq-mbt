@@ -23,8 +23,6 @@ fn RequestIdAllocation::next(self : RequestIdAllocation) -> UInt64 {
 }
 
 ///|
-/// Reserve the current Request ID and advance the cursor by two.
-///
 /// The cursor precondition keeps `next + 2` representable as a UInt64, and the
 /// postcondition preserves the caller's even or odd Request ID parity.
 pub fn allocate_request_id(
@@ -37,7 +35,7 @@ pub fn allocate_request_id(
 }
 
 ///|
-/// Read the request ID that the next allocation returns without advancing.
+#warnings("-missing_doc")
 pub fn peek_request_id(
   next : UInt64,
 ) -> UInt64 where {

@@ -1,5 +1,5 @@
 ///|
-/// Whether one action batch fits the configured pending action and byte limits.
+#warnings("-missing_doc")
 pub fn pending_batch_fits_limits(
   count : Int64,
   bytes : Int64,
@@ -19,7 +19,7 @@ pub fn pending_batch_fits_limits(
 }
 
 ///|
-/// Whether a batch plus the already-pending queue fits both pending limits.
+#warnings("-missing_doc")
 pub fn pending_totals_fit_limits(
   count : Int64,
   bytes : Int64,
@@ -62,8 +62,7 @@ pub fn pending_totals_fit_limits(
 }
 
 ///|
-/// Compute the exclusive end of the next stream-write chunk starting at
-/// `offset`.
+/// The returned end is exclusive.
 pub fn next_chunk_end(
   offset : Int32,
   length : Int32,

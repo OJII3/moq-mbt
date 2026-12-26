@@ -1,9 +1,5 @@
 ///|
-/// An error from a WebTransport adapter operation.
-///
-/// URL admission, API availability, connection setup, and close-argument
-/// validation are decided in MoonBit. The JavaScript FFI only parses inputs
-/// and reports primitive success or failure.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) suberror WebTransportError {
   /// The browser URL parser rejected the input as an absolute URL.
@@ -27,7 +23,7 @@ pub(all) suberror WebTransportError {
 }
 
 ///|
-/// Return a user-facing description of the error.
+#warnings("-missing_doc")
 pub fn WebTransportError::message(self : WebTransportError) -> String {
   match self {
     InvalidUrl(url) => "invalid WebTransport URL: \{url}"
@@ -70,7 +66,7 @@ pub(all) struct WebTransportCloseInfo {
 }
 
 ///|
-/// How a WebTransport session closed.
+#warnings("-missing_doc")
 #non_exhaustive
 pub(all) enum WebTransportClose {
   LocalClose
@@ -79,10 +75,6 @@ pub(all) enum WebTransportClose {
 }
 
 ///|
-/// Browser WebTransport session for MOQT draft-22.
-/// `closed` resolves once with the local or peer close, or with
-/// `WebTransportClose::Failed` when the connection ends with a failure; it
-/// does not reject. Closing while `ready` is pending cancels that connection.
 struct WebTransportConnection {
   raw : @js.Any
   ready : @js.Promise[Result[String, WebTransportFailure]]
@@ -414,7 +406,7 @@ pub fn WebTransportConnection::cancel_stream_read(
 }
 
 ///|
-/// Abort the send side with a WebTransport stream error code.
+#warnings("-missing_doc")
 pub fn WebTransportConnection::abort_stream_write(
   self : WebTransportConnection,
   stream : Int64,
@@ -476,7 +468,7 @@ pub fn WebTransportConnection::closed(
 }
 
 ///|
-/// Return the WebTransport subprotocol selected by the server.
+#warnings("-missing_doc")
 pub fn WebTransportConnection::protocol(
   self : WebTransportConnection,
 ) -> String {
@@ -582,7 +574,7 @@ pub fn WebTransportConnection::close(
 }
 
 ///|
-/// Whether the local endpoint initiated the close.
+#warnings("-missing_doc")
 pub fn WebTransportConnection::was_closed_locally(
   self : WebTransportConnection,
 ) -> Bool {

@@ -1,12 +1,12 @@
 ///|
-/// Whether datagrams are available and the maximum payload length.
+/// Maximum payload length is in bytes.
 pub(all) struct WebTransportDatagramCapability {
   enabled : Bool
   max_length : Int32
 }
 
 ///|
-/// An error from browser WebTransport datagram operations.
+#warnings("-missing_doc")
 #non_exhaustive
 pub(all) enum WebTransportDatagramError {
   DatagramUnavailable
@@ -17,7 +17,7 @@ pub(all) enum WebTransportDatagramError {
 }
 
 ///|
-/// An event from the browser WebTransport datagram stream.
+#warnings("-missing_doc")
 #non_exhaustive
 pub(all) enum WebTransportDatagramEvent {
   DatagramReceived(Bytes)

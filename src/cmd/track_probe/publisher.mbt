@@ -48,9 +48,6 @@ fn start_probe_group(
       (writer, notices, opened)
     }
     Err(Session(SubscriptionNotAccepted)) => {
-      // A relay pauses the publication with REQUEST_UPDATE FORWARD=0 until a
-      // subscriber forwards. Opening an Object stream now would be rejected,
-      // so wait for the next update instead of failing the probe.
       eprintln("Publishing paused by the relay; waiting for forwarding")
       state.peer_ready = false
       return notices
@@ -307,8 +304,6 @@ fn handle_publisher_notices(
         eprintln(
           "PUBLISH update requested (request \{request_id}, update \{update_id}, stream \{stream})",
         )
-        // REQUEST_UPDATE replaces the subscription's parameters, so an absent
-        // FORWARD means forwarding is enabled again.
         let forwarding = update_enables_forwarding(parameters)
         state.peer_ready = forwarding
         eprintln(
@@ -489,9 +484,6 @@ fn run_publisher(
       eprintln("PUBLISH accepted; waiting for subscriber readiness")
       ignore(ffi_wait_for_start())
       state.peer_ready = true
-      // Let the main loop process the relay's REQUEST_UPDATE forward=1 before
-      // the first Object stream is opened. The session rejects Object streams
-      // while the Forward State is still zero.
       state.publish_after = @env.now() + 500UL
       eprintln("Publisher released by subscriber readiness")
     }

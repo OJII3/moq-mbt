@@ -36,10 +36,8 @@ pub fn[T] SessionDriver::set_now_ms(
 
 ///|
 /// Supply the monotonic clock shared by the driver and its session. The
-/// source is sampled at each driver boundary and clamped to the effective
-/// monotonic time. Session `Clock` events and driver-side queue deadline
-/// checks both use the sampled effective time. A later `set_now_ms` replaces
-/// this source with an explicit time.
+/// source is sampled at each driver boundary and clamped so the shared time
+/// never moves backwards. A later `set_now_ms` replaces this source.
 pub fn[T] SessionDriver::set_clock(
   self : SessionDriver[T],
   clock : () -> UInt64,

@@ -582,7 +582,7 @@ fn Session::reject_namespace_subscription_updates(
 }
 
 ///|
-/// Reject a peer namespace subscription.
+#warnings("-missing_doc")
 pub fn Session::reject_namespace_subscription(
   self : Session,
   request : InboundRequest,

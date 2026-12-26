@@ -3,8 +3,9 @@
 /// consumed count belong to the next control message on the same stream.
 ///
 /// This entry point assumes `AnyStream`. Use `decode_control_with_context`
-/// when the stream position is known: `REQUEST_OK` parameter scope and
-/// `GOAWAY` layout differ between the control stream and request streams.
+/// when the stream position is known: `REQUEST_OK`/`REQUEST_UPDATE` parameter
+/// scope and message placement differ by context; GOAWAY has one layout and is
+/// not context-validated.
 pub fn decode_control(input : Bytes) -> DecodeResult[ControlMessage] {
   decode_control_with_context(input, AnyStream)
 }
@@ -34,8 +35,9 @@ pub fn control_frame_length(input : Bytes) -> DecodeResult[Int32] {
 }
 
 ///|
-/// Use this entry point for GOAWAY and REQUEST_OK so their context-specific
-/// fields are checked instead of inferred from the payload.
+/// Decode one complete control message using `context` for message placement
+/// and REQUEST_OK/REQUEST_UPDATE parameter scope. GOAWAY has one layout
+/// (Draft 22 §9.2) and is not context-validated.
 pub fn decode_control_with_context(
   input : Bytes,
   context : ControlStreamContext,

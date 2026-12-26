@@ -1,5 +1,5 @@
 ///|
-/// One full track name. Namespace fields and track names are opaque bytes.
+/// Namespace fields and track names are opaque bytes.
 #derive(Debug, Eq)
 pub(all) struct TrackName {
   namespace_fields : Array[Bytes]
@@ -7,8 +7,7 @@ pub(all) struct TrackName {
 }
 
 ///|
-/// Build a track name with a single namespace field, for the common
-/// `namespace/track` shape.
+#warnings("-missing_doc")
 pub fn TrackName::from_utf8_field(
   namespace_field : String,
   name : String,
@@ -20,7 +19,7 @@ pub fn TrackName::from_utf8_field(
 }
 
 ///|
-/// Build a track name from UTF-8 strings when the namespace has several fields.
+#warnings("-missing_doc")
 pub fn TrackName::from_utf8_fields(
   namespace_fields : Array[String],
   name : String,
@@ -50,8 +49,8 @@ pub(all) struct TrackNamespace {
 }
 
 ///|
-/// A LOCATION_FILTER selector. Draft 22 carries an explicit type that
-/// determines which fields follow the parameter type.
+/// Draft 22 carries an explicit type that determines which fields follow the
+/// parameter type.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum LocationFilter {
@@ -70,8 +69,8 @@ pub(all) enum LocationFilter {
 }
 
 ///|
-/// One inclusive Range in a Range Filter. Only the last Range may omit its
-/// end, which leaves the filter open-ended.
+/// Inclusive range; only the last range may omit its end, leaving the filter
+/// open-ended.
 #derive(Debug, Eq)
 pub(all) struct PropertyRange {
   start : UInt64
@@ -79,8 +78,8 @@ pub(all) struct PropertyRange {
 }
 
 ///|
-/// A Range Filter parameter. A nil set_id is the zero-length form that removes
-/// the filter in REQUEST_UPDATE.
+/// A nil `set_id` is the zero-length form that removes the filter in
+/// REQUEST_UPDATE.
 #derive(Debug, Eq)
 pub(all) struct RangeFilter {
   set_id : Byte?
@@ -89,7 +88,7 @@ pub(all) struct RangeFilter {
 }
 
 ///|
-/// A Message Parameter value. The encoding depends on the parameter kind.
+/// The encoding depends on the parameter kind.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum ParameterValue {
@@ -104,7 +103,7 @@ pub(all) enum ParameterValue {
 }
 
 ///|
-/// One key-value parameter attached to a control message.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct MessageParameter {
   kind : UInt64
@@ -115,16 +114,15 @@ pub(all) struct MessageParameter {
 let forward_parameter_kind : UInt64 = 0x10
 
 ///|
-/// Location Filter parameter type.
+#warnings("-missing_doc")
 pub let location_filter_parameter_kind : UInt64 = 0x21
 
 ///|
-/// Fill Parameters parameter type.
+#warnings("-missing_doc")
 pub let fill_parameters_parameter_kind : UInt64 = 0x23
 
 ///|
-/// Whether a subscription asks the publisher to forward Objects. The FORWARD
-/// parameter defaults to true when it is absent.
+/// The FORWARD parameter defaults to true when it is absent.
 pub fn forward_requested(parameters : Array[MessageParameter]) -> Bool {
   for parameter in parameters {
     if parameter.kind == forward_parameter_kind {
@@ -138,8 +136,7 @@ pub fn forward_requested(parameters : Array[MessageParameter]) -> Bool {
 }
 
 ///|
-/// Whether a request asks for Track Properties in its response. The
-/// INCLUDE_PROPERTIES parameter defaults to 1 when absent; a value of 0
+/// The INCLUDE_PROPERTIES parameter defaults to 1 when absent; a value of 0
 /// requests an empty Properties field while still applying filters against the
 /// publisher's real properties.
 pub fn include_properties_requested(
@@ -157,7 +154,7 @@ pub fn include_properties_requested(
 }
 
 ///|
-/// Build the FORWARD parameter used by SUBSCRIBE and REQUEST_UPDATE.
+#warnings("-missing_doc")
 pub fn forward_parameter(enabled : Bool) -> MessageParameter {
   { kind: forward_parameter_kind, value: Byte(if enabled { 1 } else { 0 }), }
 }

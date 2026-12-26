@@ -1,5 +1,5 @@
 ///|
-/// How the Subgroup ID is represented by a Subgroup stream header.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum SubgroupIdMode {
@@ -9,7 +9,7 @@ pub(all) enum SubgroupIdMode {
 }
 
 ///|
-/// Status values defined by Draft 22 for subscription Objects.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum ObjectStatus {
@@ -19,8 +19,8 @@ pub(all) enum ObjectStatus {
 }
 
 ///|
-/// The decoded Subgroup stream header. A nil publisher priority means the
-/// stream inherits the priority negotiated by the subscription.
+/// A nil publisher priority means the stream inherits the priority negotiated
+/// by the subscription.
 #derive(Debug, Eq)
 pub(all) struct SubgroupHeader {
   track_alias : UInt64
@@ -33,8 +33,8 @@ pub(all) struct SubgroupHeader {
 }
 
 ///|
-/// One Object frame on a Subgroup stream. object_id is absolute in memory;
-/// the wire format encodes it as an ID or a delta depending on stream position.
+/// object_id is absolute in memory; the wire format encodes it as an ID or a
+/// delta depending on stream position.
 #derive(Debug, Eq)
 pub(all) struct SubgroupFrame {
   object_id : UInt64
@@ -96,7 +96,7 @@ fn write_subgroup_header(writer : ByteWriter, header : SubgroupHeader) -> Unit {
 }
 
 ///|
-/// Encode a Subgroup stream header according to Draft 22.
+#warnings("-missing_doc")
 pub fn encode_subgroup_header(header : SubgroupHeader) -> Bytes {
   let writer = ByteWriter::new(capacity=subgroup_header_wire_length(header))
   write_subgroup_header(writer, header)
@@ -141,8 +141,7 @@ fn read_bytes_view(
 }
 
 ///|
-/// Decode a Subgroup stream header from a view and report the number of
-/// consumed bytes.
+#warnings("-missing_doc")
 pub fn decode_subgroup_header_view(
   input : BytesView,
 ) -> DecodeResult[SubgroupHeader] {
@@ -202,13 +201,13 @@ pub fn decode_subgroup_header_view(
 }
 
 ///|
-/// Decode a Subgroup stream header and report the number of consumed bytes.
+#warnings("-missing_doc")
 pub fn decode_subgroup_header(input : Bytes) -> DecodeResult[SubgroupHeader] {
   decode_subgroup_header_view(input.exact_view())
 }
 
 ///|
-/// Stateful decoder for the Object frames following one Subgroup header.
+#warnings("-missing_doc")
 pub struct SubgroupDecoder {
   header : SubgroupHeader
   priv mut previous_object_id : UInt64?
@@ -216,7 +215,7 @@ pub struct SubgroupDecoder {
 }
 
 ///|
-/// Create a decoder for the Object frames that follow `header`.
+#warnings("-missing_doc")
 pub fn SubgroupDecoder::new(header : SubgroupHeader) -> SubgroupDecoder {
   let resolved_subgroup_id = match header.subgroup_id_mode {
     Zero => Some(0UL)
@@ -234,8 +233,8 @@ pub fn SubgroupDecoder::subgroup_id(self : SubgroupDecoder) -> UInt64? {
 }
 
 ///|
-/// Decode the next complete Object frame. Incomplete input does not advance
-/// the decoder, so callers can append bytes and retry the same frame.
+/// Incomplete input does not advance the decoder, so callers can append bytes
+/// and retry the same frame.
 pub fn SubgroupDecoder::decode_next(
   self : SubgroupDecoder,
   input : Bytes,
@@ -244,8 +243,7 @@ pub fn SubgroupDecoder::decode_next(
 }
 
 ///|
-/// Decode the next complete Object frame from a byte view. Only the frame's
-/// properties and payload are copied out.
+/// Only the frame's properties and payload are copied out.
 pub fn SubgroupDecoder::decode_next_view(
   self : SubgroupDecoder,
   input : BytesView,
@@ -254,9 +252,8 @@ pub fn SubgroupDecoder::decode_next_view(
 }
 
 ///|
-/// Decode the next Object frame from its header view and an already-owned
-/// payload. The header must end immediately before the payload, or include
-/// the status varint for zero-length payloads.
+/// The header must end immediately before the payload, or include the status
+/// varint for zero-length payloads.
 pub fn SubgroupDecoder::decode_next_with_payload(
   self : SubgroupDecoder,
   header : BytesView,
@@ -421,8 +418,8 @@ fn write_subgroup_frame_with_delta(
 }
 
 ///|
-/// Encode one Object frame after a Subgroup header. Object IDs are absolute in
-/// memory and encoded as Draft 22 deltas on the wire.
+/// Object IDs are absolute in memory and encoded as Draft 22 deltas on the
+/// wire.
 pub fn encode_subgroup_frame(
   header : SubgroupHeader,
   previous_object_id : UInt64?,
@@ -440,7 +437,6 @@ pub fn encode_subgroup_frame(
 }
 
 ///|
-/// Encode the header of a normal Object whose payload is written separately.
 /// The caller must append exactly `payload_length` bytes before another frame.
 pub fn encode_subgroup_object_header(
   header : SubgroupHeader,
@@ -484,8 +480,8 @@ pub fn encode_subgroup_object_header(
 }
 
 ///|
-/// Encode one or more Objects with a Subgroup header. Object IDs are absolute
-/// in `frames` and encoded as Draft 22 deltas on the wire.
+/// Object IDs are absolute in `frames` and encoded as Draft 22 deltas on the
+/// wire.
 pub fn encode_subgroup_stream(
   header : SubgroupHeader,
   frames : Array[SubgroupFrame],

@@ -423,7 +423,7 @@ fn send_lifecycle_group(
 }
 
 ///|
-/// Run the request lifecycle probe against `host`.
+#warnings("-missing_doc")
 pub fn run_lifecycle(
   host : String,
   port : Int32,

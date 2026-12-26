@@ -1,8 +1,5 @@
 ///|
-/// Connection surface the native client facade needs. `ConnectionOps` covers
-/// the primitive I/O boundary; this trait adds the event source, ALPN
-/// negotiation result, and blocking close that only a real or fake connection
-/// can provide.
+#warnings("-missing_doc")
 pub(open) trait NativeConnectionOps: ConnectionOps {
   /// Block for the next transport event, or return `Timeout`.
   fn next_event(Self, Int32) -> Event raise TransportError
@@ -10,8 +7,7 @@ pub(open) trait NativeConnectionOps: ConnectionOps {
   fn offered_version(Self) -> @protocol.Version
   /// The ALPN selected by TLS, or `None` before the handshake completes.
   fn negotiated_alpn(Self) -> Bytes? raise TransportError
-  /// Current peer datagram-send capability and the maximum size of one datagram
-  /// in bytes.
+  /// Maximum size of one datagram in bytes.
   fn datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
   /// Close the connection, waiting at most two transport close timeouts
   /// (normal shutdown, then forced shutdown).
@@ -76,7 +72,7 @@ pub(all) enum NativeClientError {
 pub extend NativeClientError with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
-/// Return a user-facing description of the failure.
+#warnings("-missing_doc")
 pub fn NativeClientError::message(self : NativeClientError) -> String {
   match self {
     Connection(error) => "QUIC connection failed: \{(error.to_repr())}"
@@ -92,15 +88,6 @@ pub fn NativeClientError::message(self : NativeClientError) -> String {
 }
 
 ///|
-/// Minimal application-facing native client facade.
-///
-/// It owns one native `Connection` and its `QuicSessionDriver`, selects the
-/// session version from the ALPN negotiated by the transport, completes the
-/// MoQ SETUP handshake, and pumps transport events, backpressure, notices, and
-/// opened streams behind blocking `next_notice` / `next_opened_stream` calls.
-/// Applications using this facade do not write a transport-event loop; the
-/// lower-level `QuicSessionDriver` remains available when custom event
-/// scheduling is needed.
 struct NativeClient[C] {
   connection : C
   driver : QuicSessionDriver[C]
@@ -303,7 +290,7 @@ pub fn[C] NativeClient::version(self : NativeClient[C]) -> @protocol.Version {
 }
 
 ///|
-/// Return a driver-owned handle for publish, subscribe, and other operations.
+#warnings("-missing_doc")
 pub fn[C : NativeConnectionOps] NativeClient::operations(
   self : NativeClient[C],
 ) -> @driver.SessionOperations {
@@ -345,13 +332,13 @@ pub fn[C] NativeClient::input_backpressured(self : NativeClient[C]) -> Bool {
 }
 
 ///|
-/// Whether the session or driver has reached a terminal state.
+#warnings("-missing_doc")
 pub fn[C] NativeClient::is_closed(self : NativeClient[C]) -> Bool {
   self.driver.is_closed()
 }
 
 ///|
-/// Close the connection and release its transport resources.
+#warnings("-missing_doc")
 pub fn[C : NativeConnectionOps] NativeClient::close(
   self : NativeClient[C],
   error_code~ : Int64 = 0,

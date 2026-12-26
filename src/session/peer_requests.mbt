@@ -355,7 +355,7 @@ fn Session::preview_namespace_publisher(
 }
 
 ///|
-/// Accept a peer SUBSCRIBE that targets one of this session's published tracks.
+/// The peer SUBSCRIBE must target one of this session's published tracks.
 pub fn Session::accept_subscription(
   self : Session,
   request : InboundRequest,
@@ -551,7 +551,7 @@ pub fn Session::accept_subscription(
 }
 
 ///|
-/// Reject a peer SUBSCRIBE with REQUEST_ERROR.
+#warnings("-missing_doc")
 pub fn Session::reject_subscription(
   self : Session,
   request : InboundRequest,

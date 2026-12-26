@@ -20,8 +20,8 @@ priv struct InboundTrackStatus {
 }
 
 ///|
-/// Ask a publisher for the current status of a track. The response is delivered
-/// as `LocalTrackStatusReceivedNotice` or `LocalTrackStatusRejectedNotice`.
+/// The response is delivered as `LocalTrackStatusReceivedNotice` or
+/// `LocalTrackStatusRejectedNotice`.
 pub fn Session::track_status(
   self : Session,
   track : @protocol.TrackName,
@@ -183,7 +183,7 @@ fn Session::receive_track_status_response(
 }
 
 ///|
-/// Sends TRACK_STATUS_OK and FINs the request stream.
+/// FINs the request stream.
 pub fn Session::accept_track_status(
   self : Session,
   request : InboundRequest,
@@ -216,7 +216,7 @@ pub fn Session::accept_track_status(
 }
 
 ///|
-/// Sends TRACK_STATUS_ERROR and FINs the request stream.
+/// FINs the request stream.
 pub fn Session::reject_track_status(
   self : Session,
   request : InboundRequest,

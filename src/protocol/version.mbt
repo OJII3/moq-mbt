@@ -1,6 +1,5 @@
 ///|
-/// The MoQT draft version implemented by this package. The transport selects
-/// the version before constructing a handshake.
+/// The transport selects the version before constructing a handshake.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum Version {
@@ -8,8 +7,7 @@ pub(all) enum Version {
 }
 
 ///|
-/// The ALPN protocol identifier for a MoQT version. WebTransport uses this
-/// string for protocol negotiation.
+/// WebTransport uses this string for protocol negotiation.
 pub fn alpn_for(version : Version) -> String {
   match version {
     Draft22 => "moqt-22"
@@ -17,7 +15,7 @@ pub fn alpn_for(version : Version) -> String {
 }
 
 ///|
-/// The ALPN protocol identifier as bytes for native QUIC.
+#warnings("-missing_doc")
 pub fn alpn_bytes_for(version : Version) -> Bytes {
   @utf8.encode(alpn_for(version))
 }
@@ -52,8 +50,7 @@ pub fn version_from_alpn(alpn : String) -> Version? {
 }
 
 ///|
-/// Map negotiated ALPN bytes back to a `Version`. Non-UTF-8 and unknown
-/// identifiers both return `None`.
+/// Non-UTF-8 and unknown identifiers both return `None`.
 pub fn version_from_alpn_bytes(alpn : Bytes) -> Version? {
   let text = @utf8.decode(alpn) catch { _ => return None }
   version_from_alpn(text)

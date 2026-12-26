@@ -7,9 +7,8 @@ struct Server {
 }
 
 ///|
-/// Status codes written by the native stub. The stub only reports which
-/// primitive operation failed and a numeric detail; user-facing messages are
-/// formatted here in MoonBit.
+/// Server status codes 1..18 must stay in sync with `MOQ_SERVER_STATUS_*` in
+/// `src/transport/msquic.c`.
 let server_status_cert_missing : Int32 = 1
 
 ///|
@@ -181,9 +180,9 @@ fn Server::handle(self : Server) -> RawServer raise TransportError {
 }
 
 ///|
-/// Accept the next incoming connection. A non-positive timeout polls without
-/// blocking; a positive timeout waits up to `timeout_ms`; a negative timeout
-/// waits until a connection is accepted or the server closes.
+/// Accept the next incoming connection. A timeout of 0 polls without blocking;
+/// a positive timeout waits up to `timeout_ms`; a negative timeout waits until
+/// a connection is accepted or the server closes.
 pub fn Server::accept(
   self : Server,
   timeout_ms : Int32,

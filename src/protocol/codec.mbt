@@ -61,7 +61,7 @@ pub(all) enum CodecErrorClass {
 }
 
 ///|
-/// Return the coarse class of this error.
+#warnings("-missing_doc")
 pub fn CodecError::classification(self : CodecError) -> CodecErrorClass {
   match self {
     UnsupportedControlMessage(_) => UnsupportedControlMessage
@@ -335,7 +335,6 @@ fn read_key_value_at(
 }
 
 ///|
-/// Find a varint value by kind in a Track Properties Key-Value-Pair list.
 /// `Err` reports a malformed list; `Ok(None)` means the kind is absent.
 pub fn find_track_property_varint(
   properties : Bytes,
@@ -419,8 +418,7 @@ pub fn property_varint_matches_spans(
 }
 
 ///|
-/// Decode a variable-length integer. Returns `Incomplete` when the prefix or
-/// its payload is truncated.
+/// Returns `Incomplete` when the prefix or its payload is truncated.
 pub fn decode_vi64(input : Bytes) -> DecodeResult[UInt64] {
   match read_vi64(input, 0, input.length()) {
     Some((value, end)) => Complete(value, end)

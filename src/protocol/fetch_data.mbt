@@ -1,13 +1,12 @@
 ///|
-/// FETCH data streams begin with a request-scoped header instead of a
-/// Track Alias routed Subgroup header.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct FetchHeader {
   request_id : UInt64
 }
 
 ///|
-/// Encode the FETCH_HEADER that starts a FETCH data stream.
+#warnings("-missing_doc")
 pub fn encode_fetch_header(header : FetchHeader) -> Bytes {
   let writer = ByteWriter::new(
     capacity=vi64_width(0x05UL) + vi64_width(header.request_id),
@@ -18,7 +17,7 @@ pub fn encode_fetch_header(header : FetchHeader) -> Bytes {
 }
 
 ///|
-/// Decode a FETCH_HEADER and report the number of consumed bytes.
+#warnings("-missing_doc")
 pub fn decode_fetch_header(input : Bytes) -> DecodeResult[FetchHeader] {
   guard read_vi64(input, 0, input.length()) is Some((kind, after_kind)) else {
     return Incomplete
@@ -33,7 +32,7 @@ pub fn decode_fetch_header(input : Bytes) -> DecodeResult[FetchHeader] {
 }
 
 ///|
-/// The direction in which Group IDs advance in a FETCH data stream.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum FetchGroupOrder {
@@ -42,8 +41,8 @@ pub(all) enum FetchGroupOrder {
 }
 
 ///|
-/// Object contents carried by a FETCH data stream. `subgroup_id` is nil for
-/// datagram-forwarded Objects; publisher priority is resolved from stream state.
+/// `subgroup_id` is nil for datagram-forwarded Objects; publisher priority is
+/// resolved from stream state.
 #derive(Debug, Eq)
 pub(all) struct FetchObject {
   group_id : UInt64
@@ -56,7 +55,7 @@ pub(all) struct FetchObject {
 }
 
 ///|
-/// The reason a FETCH range ended without another Object.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum FetchRangeKind {
@@ -66,7 +65,7 @@ pub(all) enum FetchRangeKind {
 }
 
 ///|
-/// An explicit end marker for a FETCH range.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct FetchRangeEnd {
   group_id : UInt64
@@ -75,7 +74,7 @@ pub(all) struct FetchRangeEnd {
 }
 
 ///|
-/// One frame in a FETCH data stream: an Object or a range end marker.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum FetchDataFrame {
@@ -84,11 +83,11 @@ pub(all) enum FetchDataFrame {
 }
 
 ///|
-/// FETCH frame flag bit carrying an explicit group delta.
+#warnings("-missing_doc")
 pub let fetch_group_delta_flag : UInt64 = 0x08UL
 
 ///|
-/// FETCH frame flag bit carrying an explicit object delta.
+#warnings("-missing_doc")
 pub let fetch_object_delta_flag : UInt64 = 0x04UL
 
 ///|
@@ -117,9 +116,8 @@ pub fn fetch_range_end_kind(flags : UInt64) -> FetchRangeKind? {
 }
 
 ///|
-/// Stateful parser for the sequence following a FETCH_HEADER. Each call
-/// consumes at most one complete frame; incomplete input leaves all state
-/// unchanged so the same bytes can be retried after more data arrives.
+/// Each call consumes at most one complete frame; incomplete input leaves all
+/// state unchanged so the same bytes can be retried after more data arrives.
 pub struct FetchDataDecoder {
   group_order : FetchGroupOrder
   priv mut previous_group_id : UInt64?
@@ -129,7 +127,7 @@ pub struct FetchDataDecoder {
 }
 
 ///|
-/// Create a decoder for the frames that follow a FETCH_HEADER.
+#warnings("-missing_doc")
 pub fn FetchDataDecoder::new(group_order : FetchGroupOrder) -> FetchDataDecoder {
   {
     group_order,
@@ -141,8 +139,8 @@ pub fn FetchDataDecoder::new(group_order : FetchGroupOrder) -> FetchDataDecoder 
 }
 
 ///|
-/// Decode the next complete frame. Incomplete input does not advance the
-/// decoder, so callers can append bytes and retry the same frame.
+/// Incomplete input does not advance the decoder, so callers can append bytes
+/// and retry the same frame.
 pub fn FetchDataDecoder::decode_next(
   self : FetchDataDecoder,
   input : Bytes,
@@ -151,8 +149,7 @@ pub fn FetchDataDecoder::decode_next(
 }
 
 ///|
-/// Decode the next complete frame from a byte view. Only the frame's
-/// properties and payload are copied out.
+/// Only the frame's properties and payload are copied out.
 pub fn FetchDataDecoder::decode_next_view(
   self : FetchDataDecoder,
   input : BytesView,
@@ -161,7 +158,6 @@ pub fn FetchDataDecoder::decode_next_view(
 }
 
 ///|
-/// Decode the next frame from its header view and an already-owned payload.
 /// The header must end immediately before the payload.
 pub fn FetchDataDecoder::decode_next_with_payload(
   self : FetchDataDecoder,
@@ -410,7 +406,7 @@ pub fn FetchDataDecoder::finish(
 }
 
 ///|
-/// Stateful encoder counterpart to FetchDataDecoder.
+#warnings("-missing_doc")
 pub struct FetchDataEncoder {
   group_order : FetchGroupOrder
   priv mut previous_group_id : UInt64?
@@ -420,7 +416,7 @@ pub struct FetchDataEncoder {
 }
 
 ///|
-/// Create an encoder for the frames that follow a FETCH_HEADER.
+#warnings("-missing_doc")
 pub fn FetchDataEncoder::new(group_order : FetchGroupOrder) -> FetchDataEncoder {
   {
     group_order,
@@ -432,7 +428,7 @@ pub fn FetchDataEncoder::new(group_order : FetchGroupOrder) -> FetchDataEncoder 
 }
 
 ///|
-/// Encode one frame and advance the encoder's delta state.
+/// Advances the encoder's delta state.
 pub fn FetchDataEncoder::encode(
   self : FetchDataEncoder,
   frame : FetchDataFrame,

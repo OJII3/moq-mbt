@@ -1,7 +1,4 @@
 ///|
-/// Server-side Draft 22 SETUP handshake state. Validates local SETUP at
-/// construction and the peer SETUP while feeding ordered control-stream bytes
-/// until `Ready`.
 struct ServerHandshake {
   state : SetupHandshakeState
 }
@@ -34,7 +31,6 @@ pub fn ServerHandshake::version(self : ServerHandshake) -> Version {
 
 ///|
 /// Write once to a newly opened unidirectional control stream, without FIN.
-/// SETUP's message type is also the stream type; no extra prefix is required.
 pub fn ServerHandshake::outbound_setup(self : ServerHandshake) -> Bytes {
   self.state.outbound_setup()
 }
@@ -42,7 +38,7 @@ pub fn ServerHandshake::outbound_setup(self : ServerHandshake) -> Bytes {
 ///|
 /// Feed ordered bytes from the client's unidirectional control stream.
 /// Call only until Ready. The returned trailing bytes belong to the next
-/// control-message handler, which is outside this initial handshake scope.
+/// control-message handler.
 pub fn ServerHandshake::receive(
   self : ServerHandshake,
   stream : StreamId,

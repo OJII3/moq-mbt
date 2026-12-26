@@ -292,7 +292,7 @@ fn filter_clauses_have_duplicate_impl(
 }
 
 ///|
-/// Validate normalized Range Filter clauses against the peer's range budget.
+#warnings("-missing_doc")
 pub fn range_filters_invalid_spec(
   clauses : FixedArray[FilterClauseSpec],
   spans : FixedArray[FilterSpan],
@@ -313,7 +313,7 @@ pub fn range_filters_invalid_spec(
 }
 
 ///|
-/// Pick the publisher priority for filtering.
+#warnings("-missing_doc")
 pub fn selected_publisher_priority(
   priority : UInt64?,
   default_priority : UInt64,
@@ -349,7 +349,7 @@ fn filter_span_match_impl(
 }
 
 ///|
-/// Whether `value` lies in any span.
+#warnings("-missing_doc")
 pub fn value_in_filter_spans(
   value : UInt64,
   spans : FixedArray[FilterSpan],
@@ -372,7 +372,7 @@ pub fn value_in_filter_spans(
 }
 
 ///|
-/// Match an optional value (SUBGROUP_ID) against spans; `None` never matches.
+/// A `None` value (SUBGROUP_ID) never matches.
 pub fn optional_value_in_filter_spans(
   value : UInt64?,
   spans : FixedArray[FilterSpan],

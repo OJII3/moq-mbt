@@ -1,5 +1,5 @@
 ///|
-/// The direction of a WebTransport stream.
+#warnings("-missing_doc")
 #non_exhaustive
 pub(all) enum WebTransportStreamDirection {
   Unidirectional
@@ -17,7 +17,7 @@ pub(all) enum WebTransportStreamOverflowReason {
 }
 
 ///|
-/// The stream and local limit that stopped it.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct WebTransportStreamOverflow {
   stream : Int64
@@ -38,7 +38,7 @@ pub(all) struct WebTransportStreamStatistics {
 }
 
 ///|
-/// An event from a browser WebTransport stream.
+#warnings("-missing_doc")
 #non_exhaustive
 pub(all) enum WebTransportStreamEvent {
   StreamStarted(Int64, WebTransportStreamDirection)

@@ -203,8 +203,6 @@ impl @driver.SessionTransport for WebTransportTransport with fn close_connection
 }
 
 ///|
-/// Session mutations happen synchronously on the JS event loop; I/O promises
-/// feed their results back as events and never block the receive pumps.
 struct WebTransportSessionDriver {
   connection : WebTransportConnection
   driver : @driver.SessionDriver[WebTransportTransport]
@@ -283,10 +281,8 @@ pub fn setup_for_webtransport(setup : @protocol.Setup) -> @protocol.Setup {
 }
 
 ///|
-/// Removes the Native-only PATH and AUTHORITY setup parameters; their
-/// WebTransport equivalents come from the URL. Pass `desired_subscriptions` to
-/// restore those subscriptions after SETUP and `config` to override the session
-/// buffer and tombstone limits.
+/// Pass `desired_subscriptions` to restore those subscriptions after SETUP and
+/// `config` to override the session buffer and tombstone limits.
 ///
 /// The session version comes from the WebTransport subprotocol negotiation.
 /// The browser exposes the selected subprotocol only when `ready` resolves, so
@@ -409,7 +405,7 @@ pub fn WebTransportSessionDriver::negotiated_version(
 }
 
 ///|
-/// The MoQ version this client offered for the WebTransport subprotocol.
+#warnings("-missing_doc")
 pub fn WebTransportSessionDriver::offered_version(
   self : WebTransportSessionDriver,
 ) -> @protocol.Version {
@@ -417,7 +413,7 @@ pub fn WebTransportSessionDriver::offered_version(
 }
 
 ///|
-/// Whether the local endpoint initiated the close.
+#warnings("-missing_doc")
 pub fn WebTransportSessionDriver::was_closed_locally(
   self : WebTransportSessionDriver,
 ) -> Bool {
@@ -452,7 +448,7 @@ pub fn WebTransportSessionDriver::input_backpressured(
 }
 
 ///|
-/// Whether the session or the driver reached a terminal state.
+#warnings("-missing_doc")
 pub fn WebTransportSessionDriver::is_closed(
   self : WebTransportSessionDriver,
 ) -> Bool {
@@ -460,9 +456,7 @@ pub fn WebTransportSessionDriver::is_closed(
 }
 
 ///|
-/// Return a driver-owned handle for running session operations. Operations
-/// share the driver clock, drain session notices, and route emitted actions
-/// through the driver's bounded pending queue and pump.
+#warnings("-missing_doc")
 pub fn WebTransportSessionDriver::operations(
   self : WebTransportSessionDriver,
 ) -> @driver.SessionOperations {

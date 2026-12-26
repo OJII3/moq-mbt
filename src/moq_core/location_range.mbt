@@ -1,5 +1,5 @@
 ///|
-/// One Object/Group coordinate.
+#warnings("-missing_doc")
 #derive(Eq, Debug)
 pub(all) struct FetchPoint {
   group : UInt64
@@ -19,8 +19,7 @@ fn FetchPoint::object(self : FetchPoint) -> UInt64 {
 }
 
 ///|
-/// Resolved start of a NextObject subscription, including the impossible
-/// state when Largest.Object is (UInt64::max, UInt64::max).
+/// `impossible` is true when Largest.Object is `(UInt64::max, UInt64::max)`.
 pub(all) struct NextObjectStart {
   group : UInt64
   object : UInt64
@@ -85,7 +84,7 @@ fn next_object_point_impl(
 }
 
 ///|
-/// Resolve a NextObject subscription start from Largest Object.
+#warnings("-missing_doc")
 pub fn next_object_start(
   largest : FetchPoint?,
 ) -> NextObjectStart where {
@@ -133,7 +132,7 @@ pub fn previous_object(
 }
 
 ///|
-/// Whether `[start, end)` is an invalid internal fetch range.
+#warnings("-missing_doc")
 pub fn fetch_range_invalid(
   start : FetchPoint,
   end_point : FetchPoint,
@@ -198,7 +197,7 @@ pub fn fetch_location_in_range(
 }
 
 ///|
-/// Whether an internal end coordinate does not extend past the requested end.
+#warnings("-missing_doc")
 pub fn fetch_location_not_after(
   end_point : FetchPoint,
   requested_end : FetchPoint,
@@ -219,7 +218,7 @@ pub fn fetch_location_not_after(
 }
 
 ///|
-/// Whether an AbsoluteGroupRange has end group before start group.
+#warnings("-missing_doc")
 pub fn absolute_group_range_invalid(
   start_group : UInt64,
   end_group : UInt64,
@@ -232,7 +231,7 @@ pub fn absolute_group_range_invalid(
 }
 
 ///|
-/// Whether an AbsoluteRange ends before its start location.
+#warnings("-missing_doc")
 pub fn absolute_range_invalid(
   start_group : UInt64,
   start_object : UInt64,
@@ -253,9 +252,8 @@ pub fn absolute_range_invalid(
 }
 
 ///|
-/// Whether a location lies in a resolved subscription window. Subscription
-/// RelativeStart leaves the end unbounded; Absolute ranges use inclusive
-/// start and inclusive end bounds.
+/// Subscription RelativeStart leaves the end unbounded; Absolute ranges use
+/// inclusive start and inclusive end bounds.
 pub fn subscription_window_allows(
   start_group : UInt64,
   start_object : UInt64,
@@ -334,8 +332,7 @@ pub fn fill_range_from_inclusive_bounds(
 }
 
 ///|
-/// A fill fetch starting at NextObject up to Largest Object is always empty:
-/// NextObject begins after `largest`, and `(max, max)` has no next object.
+#warnings("-missing_doc")
 pub fn next_object_fill_range(
   largest : FetchPoint?,
 ) -> FetchRangeWindow? where {

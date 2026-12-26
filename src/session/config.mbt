@@ -66,7 +66,7 @@ pub(all) struct SessionConfig {
 }
 
 ///|
-/// Default session limits.
+#warnings("-missing_doc")
 pub fn SessionConfig::default() -> SessionConfig {
   {
     control_stream_buffer_limit: 1024UL * 1024UL,

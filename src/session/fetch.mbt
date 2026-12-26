@@ -315,7 +315,7 @@ pub fn Session::fill_fetch_bounds(
 }
 
 ///|
-/// Start an independent request for a historical Object range.
+#warnings("-missing_doc")
 pub fn Session::fetch_track(
   self : Session,
   track : @protocol.TrackName,

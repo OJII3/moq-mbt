@@ -33,8 +33,7 @@ while IFS= read -r file; do
 done < "$task_tmp/files"
 
 # `moon info` writes the canonical interface (native for packages that support
-# native, js for packages that support only js). Compare without mutating the
-# checked-in files on failure.
+# native, js for packages that support only js).
 moon info
 find src -name 'pkg.generated.mbti' | sort > "$task_tmp/after-files"
 

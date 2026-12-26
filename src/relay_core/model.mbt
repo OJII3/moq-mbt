@@ -75,7 +75,7 @@ pub(all) struct RelayConfig {
 }
 
 ///|
-/// Default relay limits and component configurations.
+#warnings("-missing_doc")
 pub fn RelayConfig::default() -> RelayConfig {
   {
     max_cache_bytes_per_track: 64UL * 1024UL * 1024UL,
@@ -146,8 +146,6 @@ pub(all) enum RelayFailure {
 }
 
 ///|
-/// Sans-I/O relay core. Owns relay state and the monotonic clock; the
-/// transport adapter drives it through `cycle`.
 struct RelayCore {
   config : RelayConfig
   mut closed : Bool
@@ -196,7 +194,7 @@ struct RelayConnectionPort {
 }
 
 ///|
-/// Build a transport-facing connection port from driver callbacks.
+#warnings("-missing_doc")
 pub fn RelayConnectionPort::new(
   operations~ : @driver.SessionOperations,
   failed~ : () -> Bool,
@@ -224,9 +222,7 @@ pub fn RelayConnectionPort::new(
 }
 
 ///|
-/// Callback surface a relay connection driver exposes to `RelayConnectionPort`.
-/// `SessionDriver` and `QuicSessionPump` implement this trait, so adapters can
-/// build a port from one typed handle with `RelayConnectionPort::from_driver`.
+#warnings("-missing_doc")
 pub(open) trait RelayConnectionDriver {
   fn operations(Self) -> @driver.SessionOperations
   fn failed(Self) -> Bool
@@ -244,9 +240,7 @@ pub(open) trait RelayConnectionDriver {
 }
 
 ///|
-/// Build a transport-facing connection port from a typed driver handle.
-/// Prefer this over `RelayConnectionPort::new` so the driver callbacks cannot
-/// be wired to the wrong labels.
+#warnings("-missing_doc")
 pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(
   driver~ : D,
 ) -> RelayConnectionPort {

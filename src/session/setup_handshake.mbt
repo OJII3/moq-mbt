@@ -181,8 +181,6 @@ fn SetupHandshakeState::receive(
 }
 
 ///|
-/// Validate the SETUP a server sends to a client: PATH and AUTHORITY are
-/// client-only options.
 fn validate_server_setup(setup : @protocol.Setup) -> HandshakeError? {
   for option in setup.options {
     if option.kind == @protocol.setup_option_path {
@@ -196,8 +194,6 @@ fn validate_server_setup(setup : @protocol.Setup) -> HandshakeError? {
 }
 
 ///|
-/// Validate the SETUP a client sends to a server: PATH and AUTHORITY are
-/// optional, but when present their values must be well formed.
 fn validate_client_peer_setup(setup : @protocol.Setup) -> HandshakeError? {
   for option in setup.options {
     if option.kind == @protocol.setup_option_path {

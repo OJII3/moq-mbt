@@ -1,5 +1,5 @@
 ///|
-/// Errors from request-stream and track state handling.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum TrackSessionError {

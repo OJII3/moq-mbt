@@ -1,6 +1,6 @@
 ///|
-/// Run the FETCH probe for an Object range against `host`. An end object of 0
-/// means the end of the end group, matching the publisher's group boundary.
+/// An end object of 0 means the end of the end group, matching the publisher's
+/// group boundary.
 pub fn run_fetch(
   host : String,
   port : Int32,

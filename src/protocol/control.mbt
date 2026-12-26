@@ -1,5 +1,5 @@
 ///|
-/// A SUBSCRIBE request identifying the track to subscribe to.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct SubscribeMessage {
   request_id : UInt64
@@ -8,7 +8,7 @@ pub(all) struct SubscribeMessage {
 }
 
 ///|
-/// A PUBLISH request that announces a track and the alias used by its data streams.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct PublishMessage {
   request_id : UInt64
@@ -19,7 +19,7 @@ pub(all) struct PublishMessage {
 }
 
 ///|
-/// A SUBSCRIBE_OK response carrying the Track Alias assigned by the publisher.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct SubscribeOkMessage {
   track_alias : UInt64
@@ -28,7 +28,7 @@ pub(all) struct SubscribeOkMessage {
 }
 
 ///|
-/// A REQUEST_OK response carrying request-scoped parameters and properties.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct RequestOkMessage {
   parameters : Array[MessageParameter]
@@ -36,7 +36,7 @@ pub(all) struct RequestOkMessage {
 }
 
 ///|
-/// A REQUEST_UPDATE that supplies a new Request ID and replacement parameters.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct RequestUpdateMessage {
   request_id : UInt64
@@ -44,7 +44,7 @@ pub(all) struct RequestUpdateMessage {
 }
 
 ///|
-/// A Group and Object position in a FETCH range.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct FetchLocation {
   group : UInt64
@@ -52,7 +52,7 @@ pub(all) struct FetchLocation {
 }
 
 ///|
-/// Draft 22 carries the range in a LOCATION_FILTER parameter rather than in
+/// Draft 22 carries the range in a `LOCATION_FILTER` parameter rather than in
 /// dedicated fields.
 #derive(Debug, Eq)
 pub(all) struct FetchMessage {
@@ -62,7 +62,7 @@ pub(all) struct FetchMessage {
 }
 
 ///|
-/// A FETCH_OK response with the end location and track properties.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct FetchOkMessage {
   end_of_track : Byte
@@ -72,7 +72,7 @@ pub(all) struct FetchOkMessage {
 }
 
 ///|
-/// A GOAWAY sent on the control stream or on a request stream.
+/// Sent on the control stream or on a request stream.
 #derive(Debug, Eq)
 pub(all) struct GoAwayMessage {
   uri : Bytes
@@ -80,7 +80,7 @@ pub(all) struct GoAwayMessage {
 }
 
 ///|
-/// The request type answered by a REQUEST_OK, used to select its parameter scope.
+/// Selects the permitted parameter scope for a REQUEST_OK.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum RequestOkContext {
@@ -93,9 +93,9 @@ pub(all) enum RequestOkContext {
 }
 
 ///|
-/// Where a control message was read from, and which request a response answers.
-/// Context matters for REQUEST_OK parameter scope and for GOAWAY fields that
-/// are only present on request streams.
+/// Context affects only REQUEST_OK/REQUEST_UPDATE parameter scope and message
+/// placement; GOAWAY has one layout (Draft 22 §9.2) and is not
+/// context-validated.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum ControlStreamContext {
@@ -126,7 +126,7 @@ priv enum ParameterScope {
 }
 
 ///|
-/// A REQUEST_ERROR response with a code, retry interval, reason, and redirect.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct RequestErrorMessage {
   code : UInt64
@@ -136,7 +136,7 @@ pub(all) struct RequestErrorMessage {
 }
 
 ///|
-/// A PUBLISH_DONE notification that ends a subscription and reports its stream count.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct PublishDoneMessage {
   code : UInt64
@@ -145,7 +145,7 @@ pub(all) struct PublishDoneMessage {
 }
 
 ///|
-/// A PUBLISH_NAMESPACE, SUBSCRIBE_NAMESPACE, or SUBSCRIBE_TRACKS request.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct NamespaceRequestMessage {
   request_id : UInt64
@@ -154,14 +154,14 @@ pub(all) struct NamespaceRequestMessage {
 }
 
 ///|
-/// A PUBLISH_STATE_NOTIFY notification carrying the parameters that changed.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct PublishStateNotifyMessage {
   parameters : Array[MessageParameter]
 }
 
 ///|
-/// A PUBLISH_SKIPPED notification for a track under a SUBSCRIBE_TRACKS prefix.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct PublishSkippedMessage {
   track_namespace_suffix : TrackNamespace
@@ -169,14 +169,14 @@ pub(all) struct PublishSkippedMessage {
 }
 
 ///|
-/// A NAMESPACE or NAMESPACE_DONE notification for a namespace suffix.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) struct NamespaceSuffixMessage {
   track_namespace : TrackNamespace
 }
 
 ///|
-/// A control message decoded from a control stream or request stream.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum ControlMessage {

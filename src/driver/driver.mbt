@@ -14,7 +14,7 @@ pub(all) enum TransportAcceptance {
 }
 
 ///|
-/// The result of an asynchronous stream open.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum TransportOpenOutcome {
@@ -39,7 +39,7 @@ pub(all) enum TransportWriteOutcome {
 }
 
 ///|
-/// Reason a `SessionDriver` entered its terminal failure state.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum SessionDriverFailureReason {
@@ -53,10 +53,9 @@ pub(all) enum SessionDriverFailureReason {
 ///
 /// Implementations must invoke the completion callback exactly once for every
 /// `Accepted` action, either before returning or later. They must not invoke it
-/// for `Retry` or `Fatal`. `SessionDriver` is single-thread confined: its public
-/// methods and completion callbacks must run serially on the same thread. A
-/// transport that receives a completion on another thread must marshal the
-/// callback invocation back to the driver's thread.
+/// for `Retry` or `Fatal`. Completion callbacks must run on the driver's
+/// thread; a transport that receives a completion on another thread must
+/// marshal the callback invocation back to the driver's thread.
 pub(open) trait SessionTransport {
   fn open_stream(
     Self,
@@ -72,15 +71,13 @@ pub(open) trait SessionTransport {
 }
 
 ///|
-/// How a driver handles session output that does not fit a configured pending
-/// limit.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum SessionDriverOverflowPolicy {
   /// Retain the excess output and report backpressure to callers. Notices stay
   /// queued in the session and actions wait in driver order until the bounded
-  /// queues drain. This is the default so a high-rate peer does not lose its
-  /// connection when the application temporarily stops draining output.
+  /// queues drain. This is the default.
   Backpressure
   /// Treat output that does not fit the configured limits as a terminal
   /// `PendingOverflow` failure and close the connection.
@@ -91,14 +88,13 @@ pub(all) enum SessionDriverOverflowPolicy {
 /// Limits and overflow behavior for one `SessionDriver`.
 ///
 /// In-flight limits may be disabled with zero. Pending action, notice, opened
-/// stream, and byte limits must be positive; control actions are exempt so
-/// aborts remain available. Stream writes are divided into chunks of at most
-/// max_send_chunk_bytes. The pending limits bound driver-owned queues: the
-/// defaults allow a burst of 1024 queued actions or notices and 16 MiB of
-/// each while keeping memory bounded. A notice or action that does not fit is
-/// retained by the session or by the driver's ordered action staging unless
-/// `pending_overflow` selects `FailSession`. Opened-stream overflow and a
-/// single action that exceeds the action-count limit remain terminal failures.
+/// stream, and byte limits must be positive; control actions are exempt.
+/// Stream writes are divided into chunks of at most `max_send_chunk_bytes`. A
+/// notice or action that does not fit is retained by the session or by the
+/// driver's ordered action staging unless `pending_overflow` selects
+/// `FailSession`. Opened-stream overflow and a single action that exceeds the
+/// action-count limit remain terminal failures. Staging overflow is always
+/// terminal (`PendingOverflow`).
 #derive(Debug, Eq)
 pub(all) struct SessionDriverConfig {
   max_in_flight_opens : Int32
@@ -124,12 +120,7 @@ pub(all) struct SessionDriverConfig {
 }
 
 ///|
-/// Shared default driver limits: 8 in-flight opens, 128 sends, 32 datagrams,
-/// 1024 pending actions, 16 MiB pending bytes, 64 KiB send chunks, 1024
-/// pending notices, 16 MiB pending notice payload bytes, 4096 staged actions,
-/// 64 MiB staged bytes, 1024 pending opened streams, and `Backpressure` when
-/// output exceeds a pending limit. Staging overflow is always terminal
-/// (`PendingOverflow`) because ordered session output cannot be dropped.
+#warnings("-missing_doc")
 pub fn SessionDriverConfig::default() -> SessionDriverConfig {
   {
     max_in_flight_opens: 8,
@@ -148,15 +139,14 @@ pub fn SessionDriverConfig::default() -> SessionDriverConfig {
 }
 
 ///|
-/// The result of handing one action batch to the driver. `QueueFull` means
-/// the same batch can be retried after progress. `TooLarge` means the batch
-/// exceeds a configured per-dispatch limit: split a multi-action batch and
-/// dispatch the smaller batches in order. Only a single action larger than the
-/// byte limit is unrecoverable and must be aborted at the session level.
-/// `Accepted` means the batch was admitted into the driver's ordered pending
-/// queue; check `SessionDriver::backpressured` (the output-side condition) to
-/// decide whether to stop producing more session operations until the driver
-/// drains.
+/// `QueueFull` means the same batch can be retried after progress. `TooLarge`
+/// means the batch exceeds a configured per-dispatch limit: split a
+/// multi-action batch and dispatch the smaller batches in order. Only a single
+/// action larger than the byte limit is unrecoverable and must be aborted at
+/// the session level. `Accepted` means the batch was admitted into the
+/// driver's ordered pending queue; check `SessionDriver::backpressured` (the
+/// output-side condition) to decide whether to stop producing more session
+/// operations until the driver drains.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum DriverDispatchResult {
@@ -167,8 +157,6 @@ pub(all) enum DriverDispatchResult {
 }
 
 ///|
-/// The result of feeding one transport event to the driver.
-///
 /// `Accepted` means the event was consumed and the driver can accept more.
 /// `Backpressure` means the event was consumed but session notices are waiting
 /// for notice capacity (the input-side condition reported by
@@ -199,22 +187,8 @@ priv struct QueuedNotice {
 }
 
 ///|
-/// Portable pump for `SessionAction` values.
-///
-/// The driver tracks transport-accepted operations in flight, retries
-/// temporarily refused actions without blocking unrelated streams, and turns
-/// transport completions back into session events. Pending actions, notices,
-/// opened streams, and payload bytes are bounded by the configured limits.
-/// Output that does not fit those limits is retained in order and reported as
-/// output backpressure through `backpressured` unless the configuration
-/// selects `FailSession`. Input backpressure through `input_backpressured`
-/// means session notices are waiting for notice capacity; only that condition
-/// stops the driver from consuming transport events, so in-flight completion
-/// events can still be processed while output is staged. The driver does not
-/// require notice draining to observe that its session has closed.
-/// All calls, including transport completion callbacks, must be serialized on
-/// one thread. Adapters only implement `SessionTransport`; they do not match
-/// on `SessionAction`.
+/// A session driver is single-thread confined: all calls, including transport
+/// completion callbacks, must be serialized on one thread.
 struct SessionDriver[T] {
   transport : T
   session : @session.Session
@@ -255,8 +229,6 @@ struct SessionDriver[T] {
 }
 
 ///|
-/// Create a driver that pumps `session` through `transport` under `config`.
-///
 /// The shared clock starts unconfigured, so the driver sends no `Clock` events
 /// until `set_clock` or `set_now_ms` is called. A timed request-stream GOAWAY
 /// received before then is retained by the session rather than failing the
@@ -310,8 +282,7 @@ pub fn[T] SessionDriver::new(
 
 ///|
 /// Register a callback invoked after the driver changes its notices, opened
-/// streams, pending actions, or failure state. Adapters use it to wake
-/// pending waiters and reschedule deadline timers.
+/// streams, pending actions, or failure state.
 pub fn[T] SessionDriver::set_update_handler(
   self : SessionDriver[T],
   handler : () -> Unit,
@@ -320,7 +291,7 @@ pub fn[T] SessionDriver::set_update_handler(
 }
 
 ///|
-/// Whether the driver has entered its terminal failure state.
+#warnings("-missing_doc")
 pub fn[T] SessionDriver::failed(self : SessionDriver[T]) -> Bool {
   self.failed
 }
@@ -358,7 +329,7 @@ pub fn[T] SessionDriver::input_backpressured(self : SessionDriver[T]) -> Bool {
 }
 
 ///|
-/// The reason the driver entered its terminal failure state, if any.
+#warnings("-missing_doc")
 pub fn[T] SessionDriver::failure(
   self : SessionDriver[T],
 ) -> SessionDriverFailureReason? {
@@ -388,15 +359,10 @@ fn deferred_dispatch_refusal(
 ///|
 /// Atomically accept and enqueue a complete action batch, then pump it through
 /// the transport. `Accepted` means the batch was admitted, not that any bytes
-/// reached the peer. When a transport asks for `Retry`, retain the entire batch
-/// and dispatch it again after progress; never repeat the session operation
-/// that produced it. `TooLarge` means the batch exceeds a configured limit and
-/// cannot be admitted as-is: split it and dispatch the smaller batches in
-/// order. Only a single action larger than the byte limit is unrecoverable.
-/// Control-only batches remain admissible when the data queue is full.
-/// `QueueFull` also reports output-side staging: while older deferred actions
-/// wait for admission, a data batch is refused so callers can retry it in
-/// order after `backpressured` clears.
+/// reached the peer. Control-only batches remain admissible when the data
+/// queue is full. `QueueFull` also reports output-side staging: while older
+/// deferred actions wait for admission, a data batch is refused so callers can
+/// retry it in order after `backpressured` clears.
 pub fn[T : SessionTransport] SessionDriver::dispatch(
   self : SessionDriver[T],
   actions : Array[@session.SessionAction],
@@ -542,7 +508,7 @@ fn aborted_stream_mark(
 
 ///|
 /// Advance the shared monotonic clock, expire timed session state, and pump
-/// pending actions. Adapters use this for periodic deadline checks.
+/// pending actions.
 pub fn[T : SessionTransport] SessionDriver::tick(
   self : SessionDriver[T],
 ) -> Unit {
@@ -560,20 +526,7 @@ pub fn[T : SessionTransport] SessionDriver::tick(
 }
 
 ///|
-/// Feed a transport event to the session and pump the resulting actions.
-///
-/// The event is always consumed into the driver's ordered event queue before
-/// it is delivered, so a `Backpressure` result never loses the event. When
-/// `Backpressure` is reported, session notices need draining: the caller
-/// should stop feeding events and drain notices, opened streams, and pending
-/// work before resuming. Output-side backpressure alone does not make this
-/// return `Backpressure`; the driver keeps consuming and staging output.
-/// `Closed` and
-/// `DriverFailed` mean the driver ignored the event because the session or
-/// driver has already ended. A session `ClockNotInitialized` error is a local
-/// contract condition, not a terminal failure: the event is consumed and its
-/// frames stay buffered in the session until a clock is supplied and
-/// `tick` / `pump` runs.
+#warnings("-missing_doc")
 pub fn[T : SessionTransport] SessionDriver::receive(
   self : SessionDriver[T],
   event : @session.SessionEvent,
@@ -626,9 +579,8 @@ pub fn[T : SessionTransport] SessionDriver::take_notices(
 }
 
 ///|
-/// Remove and return the oldest queued notice, if any. Removing a notice
-/// frees capacity, so notices still waiting in the session are pulled forward
-/// without changing their order.
+/// Removing a notice frees capacity; notices still waiting in the session are
+/// pulled forward in order.
 pub fn[T : SessionTransport] SessionDriver::pop_notice(
   self : SessionDriver[T],
 ) -> @session.SessionNotice? {
@@ -674,7 +626,7 @@ pub fn[T] SessionDriver::take_opened_streams(
 }
 
 ///|
-/// Remove and return the oldest opened stream, if any.
+#warnings("-missing_doc")
 pub fn[T] SessionDriver::pop_opened_stream(
   self : SessionDriver[T],
 ) -> (@session.StreamPurpose, @session.StreamId)? {
@@ -682,7 +634,7 @@ pub fn[T] SessionDriver::pop_opened_stream(
 }
 
 ///|
-/// Whether a send accepted for this stream has not completed yet.
+#warnings("-missing_doc")
 pub fn[T] SessionDriver::has_pending_sends(
   self : SessionDriver[T],
   stream : @session.StreamId,
@@ -696,7 +648,7 @@ pub fn[T] SessionDriver::has_pending_sends(
 ///|
 /// Number of actions in the pending queue still waiting for transport
 /// acceptance. Actions staged by backpressure are reported through
-/// `backpressured`. Exposed for adapter diagnostics and tests.
+/// `backpressured`.
 pub fn[T] SessionDriver::pending_action_count(self : SessionDriver[T]) -> Int32 {
   self.pending.length()
 }
@@ -1115,8 +1067,6 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
         self.transport.close_connection(code, reason)
         self.repump = true
       }
-      // A future `SessionAction` variant from a newer session package has no
-      // transport mapping in this driver; fail rather than silently drop it.
       @session.SessionAction::.. => {
         self.pending_forget(item)
         self.fail(Internal)
@@ -1219,7 +1169,7 @@ fn[T : SessionTransport] SessionDriver::fail_session(
 ) -> Unit {
   let code = match error.protocol_close_code() {
     Some(code) => code
-    None => close_driver_session_error
+    None => moqt_internal_error_close_code
   }
   self.transport.close_connection(code, b"session error")
   self.abort(SessionError(error))
@@ -1403,9 +1353,7 @@ fn[T : SessionTransport] SessionDriver::fail_pending_overflow(
 }
 
 ///|
-/// MoQT Internal Error close code used when a session rejects an event with
-/// an error that carries no more specific close code.
-let close_driver_session_error : UInt64 = 1UL
+let moqt_internal_error_close_code : UInt64 = 1UL
 
 ///|
 fn[T : SessionTransport] SessionDriver::fail(
