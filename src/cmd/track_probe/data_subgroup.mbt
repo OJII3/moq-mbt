@@ -128,10 +128,31 @@ fn DataSubgroupObservation::observe(
   guard priority == 128 else {
     fail("object stream used publisher priority \{priority}; expected 128")
   }
-  guard header.group_id < 3UL else {
+  // Draft 22 §11.1.1: END_OF_TRACK marks a Location with no Objects at or
+  // after it; moq-interop-runner data-plane rules exclude non-Normal status
+  // Objects from data-object counts.
+  if header.group_id > 2UL &&
+    !(frames.length() == 1 && frames[0].status == EndOfTrack) {
     fail("received group \{header.group_id}; expected groups 0 through 2")
   }
-  for frame in frames {
+  for index in 0..<frames.length() {
+    let frame = frames[index]
+    if frame.status == EndOfTrack {
+      guard index + 1 == frames.length() else {
+        fail("END_OF_TRACK was not the final object on its stream")
+      }
+      guard header.group_id > 2UL ||
+        (header.group_id == 2UL && frame.object_id > 4UL) else {
+        fail("END_OF_TRACK was placed at or before the final expected object")
+      }
+      guard frame.payload.is_empty() && frame.properties.is_empty() else {
+        fail("END_OF_TRACK carried a payload or properties")
+      }
+      return
+    }
+    guard header.group_id < 3UL else {
+      fail("received group \{header.group_id}; expected groups 0 through 2")
+    }
     guard frame.object_id < 5UL else {
       fail("received object \{frame.object_id}; expected objects 0 through 4")
     }
