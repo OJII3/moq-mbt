@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (after `draft22-v0.7.0`)
+## draft22-v0.8.0
 
 This release completes the design-review fixes. It contains breaking API
 changes; update callers against the migration notes below. The implementation
