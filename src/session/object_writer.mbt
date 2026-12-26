@@ -7,7 +7,8 @@ priv struct PartialObject {
 
 ///|
 /// Incremental payload writer. Each write returns its own send action and does
-/// not retain payload bytes in the session. Finish validates the declared length.
+/// not retain payload bytes in the session. Finish validates the declared
+/// length.
 struct ObjectWriter {
   session : Session
   stream : StreamId
@@ -16,12 +17,11 @@ struct ObjectWriter {
 }
 
 ///|
-/// Begin a normal Object with a declared payload length. The subgroup stream
-/// must already be open; ObjectStreamNotReady asks the caller to retry after
-/// StreamOpened. Properties require has_properties=true on open_object_group.
-/// The returned actions contain only the Object header. The delivery timer
-/// starts with the first nonempty payload write, using the latest explicit
-/// Clock event.
+/// Returns `ObjectStreamNotReady` until the subgroup stream is open via
+/// `StreamOpened`. Properties require `has_properties=true` on
+/// `open_object_group`. The returned actions contain only the Object header;
+/// the delivery timer starts with the first nonempty payload write using the
+/// latest explicit `Clock` event.
 pub fn ObjectGroupWriter::begin_object(
   self : ObjectGroupWriter,
   payload_length : UInt64,
@@ -102,10 +102,9 @@ pub fn ObjectGroupWriter::begin_object(
 }
 
 ///|
-/// Append payload bytes without exceeding the declared length. Empty writes
-/// produce no action and do not start the Object delivery timer. Timed writes
-/// use the latest Clock event; raw Sans-I/O sessions need a fresh Clock event
-/// immediately before every nonempty write.
+/// Empty writes produce no action and do not start the Object delivery timer.
+/// Timed writes use the latest `Clock` event; raw Sans-I/O sessions need a
+/// fresh `Clock` event immediately before every nonempty write.
 pub fn ObjectWriter::write(
   self : ObjectWriter,
   chunk : Bytes,
@@ -167,8 +166,9 @@ pub fn ObjectWriter::write(
 }
 
 ///|
-/// End this Object after exactly its declared payload length has been written.
-/// An incomplete Object can still be written after this returns a length error.
+/// Returns `ObjectPayloadLengthMismatch` unless exactly the declared payload
+/// length has been written. An incomplete Object can still be written after
+/// that error.
 pub fn ObjectWriter::finish(
   self : ObjectWriter,
 ) -> Result[Array[SessionAction], SessionError] {

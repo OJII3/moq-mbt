@@ -38,8 +38,6 @@ pub(all) enum HandshakeProgress {
 }
 
 ///|
-/// The default SETUP receive buffer limit matches
-/// `SessionConfig::control_stream_buffer_limit`.
 let default_handshake_buffer_limit : UInt64 = 1024UL * 1024UL
 
 ///|

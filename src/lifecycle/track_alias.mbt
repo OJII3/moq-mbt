@@ -1,6 +1,4 @@
 ///|
-/// One track alias allocation step.
-///
 /// The alias is the first value at or above `start` that is absent from the
 /// active aliases, and `next` is the value to use as the next `start`.
 pub struct TrackAliasAllocation {
@@ -21,8 +19,6 @@ fn TrackAliasAllocation::next(self : TrackAliasAllocation) -> UInt64 {
 }
 
 ///|
-/// Reserve the first track alias at or above `start` that is not in `used`.
-///
 /// The proof contract requires `start + used.length() + 1` to fit in UInt64.
 pub fn allocate_track_alias(
   start : UInt64,

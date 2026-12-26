@@ -864,8 +864,6 @@ test "received GOAWAY still allows registering an accepted subscription alias" {
   assert_eq(server.receive(StreamData(StreamId(11), goaway)), Ok([]))
   ignore(server.take_notices())
   assert_eq(server.state(), Draining)
-  // Reserving the outgoing Track Alias for an accepted peer SUBSCRIBE is part
-  // of draining existing peer requests, not a new request.
   let (request_id, track_alias) = server
     .register_published_track(track)
     .unwrap()
@@ -883,7 +881,6 @@ test "received GOAWAY still allows registering an accepted subscription alias" {
       ),
     ]),
   )
-  // Starting new requests remains blocked after receiving GOAWAY.
   assert_eq(
     server.publish_track(client_track(b"audio"), TrackAlias(9UL)),
     Err(SessionDraining),

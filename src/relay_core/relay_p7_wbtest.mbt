@@ -67,7 +67,6 @@ test "per-connection buffer budget applies to opened link queues" {
   harness.core.cycle(0UL)
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
-  // One pending-open target frame holds 36 bytes on this connection.
   p7_feed_object_stream(harness, 50, [
     test_object_frame(0UL, Bytes::make(20, b'a')),
   ])
@@ -75,8 +74,6 @@ test "per-connection buffer budget applies to opened link queues" {
   let conn = harness.core.connections.get(harness.id).unwrap()
   let target = conn.targets.get(1L).unwrap()
   assert_eq(target.buffered_bytes, 36UL)
-  // The opened-stream send queue is charged to the same per-connection budget:
-  // 36 + 17 bytes exceeds 40, so DropFrames discards the new frame.
   assert_false(
     harness.core.enqueue_target_frame(
       target,
@@ -171,7 +168,6 @@ test "per-connection buffer budget aggregates target and FETCH job buffers" {
   harness.core.cycle(0UL)
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
-  // A relayed FETCH job on this downstream connection buffers 16 bytes.
   let token = @session.InboundRequest::new(8UL, 52)
   let (conn, job) = harness.start_test_upstream_fetch(track, token)
   let upstream_request = job.upstream_request_id
@@ -188,8 +184,6 @@ test "per-connection buffer budget aggregates target and FETCH job buffers" {
   harness.core.handle_upstream_fetch_object(conn, upstream_request, small)
   assert_eq(job.buffered_bytes, 16UL)
   assert_eq(conn.buffered_bytes, 16UL)
-  // A 36-byte pending-open target frame on the same connection would exceed
-  // the 40-byte budget, so the target is retired and the job's bytes remain.
   p7_feed_object_stream(harness, 50, [
     test_object_frame(0UL, Bytes::make(20, b'a')),
   ])

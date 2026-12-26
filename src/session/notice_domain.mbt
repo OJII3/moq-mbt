@@ -324,19 +324,12 @@ pub(all) enum LifecycleNotice {
 }
 
 ///|
-/// A protocol event the session reports to the application.
-///
-/// Request lifecycle notices carry an explicit direction prefix: `Local`
-/// notices report outcomes or progress for a request this session started or
-/// sent, while `Peer` notices report requests or updates initiated by the peer.
-/// Peer request lifecycle notices carry opaque `InboundRequest` /
-/// `InboundRequestUpdate` tokens; pass them back to the matching accept/reject
-/// API instead of reconstructing raw IDs. `PeerFetchReset` is the exception:
-/// it reports a reset of an outgoing fetch data stream, so its `StreamId` is
-/// the data stream rather than the request stream and its `RequestId`
-/// identifies the owning fetch (including a fill fetch for a peer
-/// SUBSCRIBE). Data, object, stream, handshake, and control notices keep their
-/// direction-neutral names.
+/// `Local` notices report outcomes or progress for a request this session
+/// started or sent; `Peer` notices report requests or updates initiated by the
+/// peer. `PeerFetchResetNotice` is the exception: its `StreamId` is the reset
+/// outgoing fetch data stream rather than the request stream, and its
+/// `RequestId` identifies the owning fetch (including a fill fetch for a peer
+/// SUBSCRIBE).
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum SessionNotice {

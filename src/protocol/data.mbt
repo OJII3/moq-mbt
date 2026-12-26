@@ -104,8 +104,6 @@ pub fn encode_subgroup_header(header : SubgroupHeader) -> Bytes {
 }
 
 ///|
-/// Read one variable-length integer from a byte view without materializing
-/// the input.
 fn read_vi64_view(
   input : BytesView,
   offset : Int32,
@@ -127,7 +125,6 @@ fn read_vi64_view(
 }
 
 ///|
-/// Read a length-prefixed byte field from a view, copying only that field.
 fn read_bytes_view(
   input : BytesView,
   offset : Int32,

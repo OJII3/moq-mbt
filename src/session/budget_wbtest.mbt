@@ -68,6 +68,33 @@ test "session aggregate budget charges retained tombstones and request records" 
 }
 
 ///|
+test "session aggregate budget charges active request records" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let frame = @protocol.encode_subscribe({
+    request_id: 1UL,
+    track,
+    parameters: [],
+  }).unwrap()
+  let session = budget_wbtest_ready(frame.length().to_uint64())
+  assert_eq(session.session_buffered_bytes(), 0UL)
+  let stream = StreamId(40)
+  ignore(session.receive(InboundStreamStarted(stream, Bidirectional)))
+  assert_eq(session.receive(StreamData(stream, frame)), Ok([]))
+  let inbound = session.track_requests.inbound_subscriptions
+    .get(stream)
+    .unwrap()
+  assert_true(inbound.state.is_pending())
+  assert_eq(session.session_buffered_bytes(), 64UL)
+  assert_eq(
+    session.receive(StreamData(StreamId(11), b"\x10\x00")),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+}
+
+///|
 test "default handshake buffer limit matches the default SessionConfig limit" {
   let client = ClientHandshake::new(Draft22, { options: [], }).unwrap()
   let server = ServerHandshake::new(Draft22, { options: [], }).unwrap()
@@ -92,8 +119,6 @@ test "aggregate budget charges consumed chunk prefixes still retained by ByteQue
     track,
     parameters: [],
   }).unwrap()
-  // One complete request frame plus one trailing incomplete byte. The chunk
-  // stays referenced even though only one unread byte remains after decoding.
   let chunk = frame + b"\x00"
   let limit = chunk.length().to_uint64() + 64UL + 1UL
   let session = budget_wbtest_ready(limit)

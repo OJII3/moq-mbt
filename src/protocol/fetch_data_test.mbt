@@ -340,6 +340,43 @@ test "FETCH timed-out range marker uses Draft 22 flags" {
 }
 
 ///|
+test "FETCH range end encoder always sets explicit group and object delta flags" {
+  let object = @protocol.FetchObject::{
+    group_id: 5,
+    subgroup_id: Some(2),
+    object_id: 8,
+    publisher_priority: 9,
+    datagram_forwarding: false,
+    properties: b"",
+    payload: b"x",
+  }
+  for
+    kind in [
+      @protocol.FetchRangeKind::EndOfNonExistentRange,
+      EndOfUnknownRange,
+      EndOfTimedOutRange,
+    ] {
+    let encoder = @protocol.FetchDataEncoder::new(Ascending)
+    let object_wire = encoder.encode(FetchDataObject(object)).unwrap()
+    let marker = @protocol.FetchRangeEnd::{ group_id: 5, object_id: 9, kind, }
+    let wire = encoder.encode(FetchDataRangeEnd(marker)).unwrap()
+    let flags = match @protocol.decode_vi64(wire) {
+      Complete(flags, _) => flags
+      _ => 0UL
+    }
+    assert_true(flags > 0x7fUL)
+    assert_eq(flags & 0x08UL, 0x08UL)
+    assert_eq(flags & 0x04UL, 0x04UL)
+    let decoder = @protocol.FetchDataDecoder::new(Ascending)
+    assert_true(decoder.decode_next(object_wire) is Complete(_, _))
+    assert_eq(
+      decoder.decode_next(wire),
+      Complete(FetchDataRangeEnd(marker), wire.length()),
+    )
+  }
+}
+
+///|
 test "FETCH object properties must be valid KVP lists" {
   let object = @protocol.FetchObject::{
     group_id: 1,

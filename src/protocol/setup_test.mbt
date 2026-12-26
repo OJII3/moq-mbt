@@ -55,11 +55,12 @@ test "SETUP unknown options and repeatable tokens retain all values" {
 ///|
 test "SETUP malformed payload differs from incomplete frame" {
   assert_eq(@protocol.decode_setup(b"\xaf\x00\x00\x01"), Incomplete)
+  let truncated_type_delta = b"\xaf\x00\x00\x01\x80"
+  let missing_integer_value = b"\xaf\x00\x00\x01\x04"
+  let missing_byte_value = b"\xaf\x00\x00\x02\x01\x02"
+  let length_over_65535 = b"\xaf\x00\x00\x04\x01\xc1\x00\x00"
   let malformed : Array[Bytes] = [
-    b"\xaf\x00\x00\x01\x80", // Truncated type delta.
-     b"\xaf\x00\x00\x01\x04", // Missing integer value.
-     b"\xaf\x00\x00\x02\x01\x02", // Missing byte value.
-     b"\xaf\x00\x00\x04\x01\xc1\x00\x00", // Length > 65535.
+    truncated_type_delta, missing_integer_value, missing_byte_value, length_over_65535,
   ]
   for bytes in malformed {
     assert_eq(@protocol.decode_setup(bytes), Invalid(MalformedOptions))
@@ -102,7 +103,10 @@ test "SETUP encoder rejects invalid parity order duplicates and size" {
     }),
     Err(MessageTooLarge),
   )
-  // The option value can fit its own limit while exceeding the message limit.
+}
+
+///|
+test "SETUP option within its own limit still exceeds the message limit" {
   assert_eq(
     @protocol.encode_setup({
       options: [{ kind: 9, value: Data(Bytes::make(65535, 0)), }],

@@ -144,8 +144,7 @@ pub fn BrowserClient::receiving_paused(self : BrowserClient) -> Bool {
 }
 
 ///|
-/// Count active streams by direction and report why the adapter last stopped
-/// a stream. Stream drops appear separately as session notices.
+/// Stream drops appear separately as session notices.
 pub fn BrowserClient::stream_statistics(
   self : BrowserClient,
 ) -> WebTransportStreamStatistics {
@@ -153,7 +152,7 @@ pub fn BrowserClient::stream_statistics(
 }
 
 ///|
-/// Wait for the next session notice. Resolves to `None` when the session ends.
+/// Resolves to `None` when the session ends.
 pub fn BrowserClient::next_notice(
   self : BrowserClient,
 ) -> @js.Promise[@session.SessionNotice?] {

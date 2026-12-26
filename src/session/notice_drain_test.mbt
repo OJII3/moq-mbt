@@ -31,8 +31,6 @@ test "raw receive queues notices that only take_notices drains" {
   let subscriber = subscriber_started()
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
   let actions = subscriber.receive(StreamData(StreamId(11), goaway)).unwrap()
-  // The action batch is separate from the notice queue. This is the raw
-  // Sans-I/O contract documented on `Session::receive` and `take_notices`.
   assert_eq(actions, [])
   assert_eq(subscriber.pending_notice_count(), 2)
   let queued = subscriber.take_notices()

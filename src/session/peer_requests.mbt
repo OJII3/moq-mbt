@@ -45,8 +45,6 @@ fn Session::receive_peer_request(
   while !buffer.is_empty() {
     match self.decode_next_session_frame(buffer, RequestStream) {
       Err(error) => {
-        // Keep the unprocessed frame buffered so the caller can supply
-        // `Clock` and resume processing the same bytes.
         self.request_routing.inbound_buffers[stream] = buffer
         return Err(error)
       }
@@ -337,14 +335,23 @@ fn Session::track_aliases_in_use(self : Session) -> FixedArray[UInt64] {
 }
 
 ///|
-/// Register an inbound SUBSCRIBE that falls under an accepted PUBLISH_NAMESPACE
-/// as a publishing track so the existing subscription and Object paths can
-/// assign a Track Alias and forward Objects.
 fn Session::register_namespace_publisher_track(
   self : Session,
   track : @protocol.TrackName,
 ) -> RequestId {
   self.insert_local_published_track(track, b"", [], false, true).0
+}
+
+///|
+fn Session::preview_namespace_publisher(
+  self : Session,
+) -> (RequestId, TrackAlias) {
+  let request_id = @lifecycle.allocate_request_id(self.next_request_id)
+  let track_alias = @lifecycle.allocate_track_alias(
+    self.track_requests.next_track_alias,
+    self.track_aliases_in_use(),
+  )
+  (RequestId(request_id.request_id), TrackAlias(track_alias.track_alias))
 }
 
 ///|
@@ -371,8 +378,7 @@ pub fn Session::accept_subscription(
     return Err(UnexpectedMessage)
   }
   let mut publisher_request_id = RequestId(0UL)
-  let mut create_namespace_publisher = false
-  let mut preview_alias : TrackAlias? = None
+  let mut namespace_preview : (RequestId, TrackAlias)? = None
   match inbound.publisher_request_id {
     Some(value) => publisher_request_id = value
     None =>
@@ -397,31 +403,17 @@ pub fn Session::accept_subscription(
             None =>
               match self.find_namespace_publisher(inbound.track) {
                 Some(_) => {
-                  // Preview the request ID and alias that registering the
-                  // namespace publisher will allocate, so the SUBSCRIBE_OK
-                  // encoding can complete before any state changes.
-                  let preview_request_id = @lifecycle.allocate_request_id(
-                    self.next_request_id,
-                  )
-                  let preview_track_alias = @lifecycle.allocate_track_alias(
-                    self.track_requests.next_track_alias,
-                    self.track_aliases_in_use(),
-                  )
-                  publisher_request_id = RequestId(
-                    preview_request_id.request_id,
-                  )
-                  preview_alias = Some(
-                    TrackAlias(preview_track_alias.track_alias),
-                  )
-                  create_namespace_publisher = true
+                  let preview = self.preview_namespace_publisher()
+                  publisher_request_id = preview.0
+                  namespace_preview = Some(preview)
                 }
                 None => return Err(TrackNotPublished)
               }
           }
       }
   }
-  let encode_alias = match preview_alias {
-    Some(track_alias) => track_alias
+  let encode_alias = match namespace_preview {
+    Some((_, track_alias)) => track_alias
     None =>
       match self.track_requests.requests.get(publisher_request_id) {
         Some(record) =>
@@ -432,12 +424,12 @@ pub fn Session::accept_subscription(
         None => return Err(TrackNotPublished)
       }
   }
-  let encode_largest = match preview_alias {
+  let encode_largest = match namespace_preview {
     Some(_) => None
     None =>
       self.track_requests.largest_published_locations.get(publisher_request_id)
   }
-  let encode_properties = match preview_alias {
+  let encode_properties = match namespace_preview {
     Some(_) => b""
     None =>
       match self.track_requests.requests.get(publisher_request_id) {
@@ -463,8 +455,7 @@ pub fn Session::accept_subscription(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  // Encoding succeeded: now commit the publisher binding and subscription.
-  if create_namespace_publisher {
+  if namespace_preview is Some(_) {
     publisher_request_id = self.register_namespace_publisher_track(
       inbound.track,
     )

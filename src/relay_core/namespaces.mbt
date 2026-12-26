@@ -37,12 +37,8 @@ fn RelayCore::handle_control_notice(
 }
 
 ///|
-/// Handle a control GOAWAY received from the peer. The peer will not accept
-/// new requests initiated by the relay, so the relay stops starting new
-/// outgoing PUBLISH requests and upstream FETCH jobs on this connection while
-/// still serving existing work and peer-initiated requests until the session
-/// drains. No new GOAWAY is sent in response; the peer continues draining its
-/// own side.
+/// Draft 22 §9.2: after a control GOAWAY the endpoint SHOULD NOT initiate
+/// new requests, while existing subscription state is unaffected.
 fn RelayCore::handle_peer_goaway(
   self : RelayCore,
   conn : RelayConnection,
@@ -52,10 +48,8 @@ fn RelayCore::handle_peer_goaway(
 }
 
 ///|
-/// Handle a GOAWAY received on one of the relay's request streams. The peer
-/// will not process more of that request, so the relay stops or cancels the
-/// matching outgoing PUBLISH, relayed upstream FETCH, subscription link,
-/// namespace publication, or SUBSCRIBE_TRACKS registration.
+/// Draft 22 §9.2: a GOAWAY on a request stream migrates only that request;
+/// the receiver closes the old stream with FIN, reset, or PUBLISH_DONE.
 fn RelayCore::handle_request_goaway(
   self : RelayCore,
   conn : RelayConnection,

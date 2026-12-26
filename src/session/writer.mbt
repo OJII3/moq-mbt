@@ -14,19 +14,17 @@ struct ObjectGroupWriter {
 }
 
 ///|
-/// The session-local token for the group currently owned by this writer.
-/// `StreamOpened(Object(token), stream)` reports the transport stream that
-/// accepts the group's Objects. `rotate` replaces the token with the next
-/// group's token.
+/// Matches the token reported by `StreamOpened` for this group; `rotate`
+/// replaces it with the next group's token.
 pub fn ObjectGroupWriter::token(self : ObjectGroupWriter) -> ObjectStreamToken {
   self.token
 }
 
 ///|
-/// Start a new Object group on an accepted subscription. The returned actions
-/// contain the `OpenStream` request. Use `ObjectGroupWriter::token` to match the
-/// StreamOpened event for this group. Wait for StreamOpened before submitting
-/// Objects; earlier sends return ObjectStreamNotReady without retaining payload.
+/// The returned actions contain the `OpenStream` request. Use `token()` to
+/// match the `StreamOpened` event for this group. Wait for `StreamOpened`
+/// before submitting Objects; earlier sends return `ObjectStreamNotReady`
+/// without retaining payload.
 pub fn Session::open_object_group(
   self : Session,
   subscription_stream : StreamId,
@@ -78,9 +76,9 @@ pub fn Session::open_object_group(
 }
 
 ///|
-/// Send one normal Object. The Object ID is allocated by the writer. Timed
-/// operations use the latest Clock event; raw Sans-I/O sessions need a fresh
-/// monotonic Clock event immediately before this operation.
+/// The Object ID is allocated by the writer. Timed operations use the latest
+/// `Clock` event; raw Sans-I/O sessions need a fresh monotonic `Clock` event
+/// immediately before this operation.
 pub fn ObjectGroupWriter::send(
   self : ObjectGroupWriter,
   payload : Bytes,
@@ -94,9 +92,8 @@ pub fn ObjectGroupWriter::send(
 }
 
 ///|
-/// Send one Object with an explicit status and properties. `frame.object_id`
-/// must be the writer's next Object ID. Raw Sans-I/O sessions need a fresh
-/// Clock before sending; `SessionDriver` supplies it.
+/// `frame.object_id` must be the writer's next Object ID. Raw Sans-I/O sessions
+/// need a fresh `Clock` before sending; `SessionDriver` supplies it.
 pub fn ObjectGroupWriter::send_frame(
   self : ObjectGroupWriter,
   frame : @protocol.SubgroupFrame,
@@ -122,8 +119,7 @@ pub fn ObjectGroupWriter::send_frame(
 }
 
 ///|
-/// Finish the current group and start the next one with an incremented group
-/// ID. The returned actions contain the FIN and the next `OpenStream`.
+/// The returned actions contain the FIN and the next `OpenStream`.
 pub fn ObjectGroupWriter::rotate(
   self : ObjectGroupWriter,
 ) -> Result[Array[SessionAction], SessionError] {
@@ -152,8 +148,8 @@ pub fn ObjectGroupWriter::rotate(
 }
 
 ///|
-/// Finish the current group. The Subgroup delivery timer starts at the latest
-/// Clock event; raw Sans-I/O sessions need a fresh Clock immediately beforehand.
+/// The Subgroup delivery timer starts at the latest `Clock` event; raw Sans-I/O
+/// sessions need a fresh `Clock` immediately beforehand.
 pub fn ObjectGroupWriter::finish(
   self : ObjectGroupWriter,
 ) -> Result[Array[SessionAction], SessionError] {
@@ -171,8 +167,9 @@ pub fn ObjectGroupWriter::finish(
 }
 
 ///|
-/// Abort the group, including after FIN was requested while delivery is pending.
-/// Repeated aborts and aborts after the stream has completed are harmless.
+/// Aborts the group, including after FIN was requested while delivery is
+/// pending. Repeated aborts and aborts after the stream has completed are
+/// harmless.
 pub fn ObjectGroupWriter::abort(
   self : ObjectGroupWriter,
   code : UInt64,

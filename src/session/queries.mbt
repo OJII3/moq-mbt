@@ -1,6 +1,5 @@
 ///|
-/// Resolve the track a request was made for. Covers PUBLISH, SUBSCRIBE, and
-/// FETCH requests so applications do not need to keep their own reverse map.
+/// Covers PUBLISH, SUBSCRIBE, and FETCH requests.
 pub fn Session::track_for_request(
   self : Session,
   request_id : RequestId,
@@ -16,8 +15,8 @@ pub fn Session::track_for_request(
 }
 
 ///|
-/// Resolve the publisher-side track of an accepted subscription stream. Both
-/// peer SUBSCRIBE requests and local PUBLISH requests are covered.
+/// Covers accepted subscriptions from peer SUBSCRIBE and local PUBLISH
+/// requests.
 pub fn Session::subscription_track(
   self : Session,
   subscription_stream : StreamId,
@@ -37,7 +36,7 @@ pub fn Session::subscription_track(
 }
 
 ///|
-/// The Track Alias assigned to a local PUBLISH or SUBSCRIBE request.
+/// Returns the Track Alias of a local PUBLISH or SUBSCRIBE request.
 pub fn Session::track_alias_for_request(
   self : Session,
   request_id : RequestId,

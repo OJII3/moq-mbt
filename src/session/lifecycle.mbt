@@ -5,8 +5,7 @@ let request_error_going_away : UInt64 = 6UL
 let request_reset_going_away : UInt64 = 4UL
 
 ///|
-/// Draft 22 request error code EXCESSIVE_LOAD (0x9), used when a peer exceeds
-/// a configured session resource bound.
+/// Draft 22 request error code EXCESSIVE_LOAD (0x9).
 let request_error_excessive_load : UInt64 = 0x9UL
 
 ///|
@@ -65,9 +64,6 @@ fn Session::finish_actions(
       }
       SendDatagram(token, _) | SendObjectDatagram(token, _, _) =>
         self.pending_datagram_sends[token] = true
-      // An aborted stream will never accept another send. Late SendCompleted
-      // events are ignored by note_send_complete, so release the slot now to
-      // let GOAWAY drain finish.
       AbortSend(stream, _) => {
         self.pending_sends.remove(stream)
         self.retention_dirty = true
@@ -145,8 +141,6 @@ fn Session::end_session(
   self.object_streams.clear()
   self.completed_requests.clear()
   self.retention_dirty = false
-  // Retain desired_subscriptions so reconnect snapshots remain available after
-  // the session closes.
   let actions : Array[SessionAction] = []
   if close_code is Some(code) {
     actions.push(CloseConnection(code, reason))
@@ -162,8 +156,6 @@ fn Session::update_time(self : Session, now_ms : UInt64) -> Unit {
 }
 
 ///|
-/// Read the monotonic time from the latest explicit Clock event. The session
-/// clock never rewinds.
 fn Session::current_time(self : Session) -> UInt64 {
   self.now_ms
 }
@@ -302,9 +294,6 @@ pub fn Session::send_goaway(
 }
 
 ///|
-/// Resolve an optional timeout into an absolute deadline in the session clock
-/// domain. A nonzero timeout requires an initialized clock, matching the
-/// Object Delivery Timeout contract; zero means no deadline and needs no clock.
 fn Session::deadline_after_timeout(
   self : Session,
   timeout_ms : UInt64,
@@ -331,8 +320,8 @@ fn Session::receive_control_goaway(
     )
   }
   self.control.control_goaway_received = true
-  // Draft 22 removes the Request ID boundary. Stop initiating new requests,
-  // but leave in-flight requests to their normal responses.
+  // Draft 22 removes the Request ID boundary: a received control GOAWAY stops
+  // new requests while in-flight requests continue to their normal responses.
   self.control.peer_goaway_boundary = Some(0UL)
   self.state = Draining
   self.emit_notice(

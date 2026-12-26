@@ -457,10 +457,10 @@ test "REQUEST_UPDATE validates parameter scope, order, and duplicates" {
     Err(InvalidParameterValue(0x21)),
   )
   let invalid : Array[(Bytes, @protocol.CodecError)] = [
-    (b"\x02\x00\x04\x04\x01\x11\x00", UnsupportedParameter(0x11)), // Unknown parameter.
-    (b"\x02\x00\x04\x04\x01\x10\x02", InvalidParameterValue(0x10)), // FORWARD is 0 or 1.
-    (b"\x02\x00\x06\x02\x02\x10\x01\x00\x00", DuplicateParameter(0x10)), // Duplicate FORWARD.
-    (b"\x02\x00\x04\x02\x01\x21\x06", InvalidParameterValue(0x21)), // Unknown Location Filter Type.
+    (b"\x02\x00\x04\x04\x01\x11\x00", UnsupportedParameter(0x11)),
+    (b"\x02\x00\x04\x04\x01\x10\x02", InvalidParameterValue(0x10)),
+    (b"\x02\x00\x06\x02\x02\x10\x01\x00\x00", DuplicateParameter(0x10)),
+    (b"\x02\x00\x04\x02\x01\x21\x06", InvalidParameterValue(0x21)),
   ]
   for entry in invalid {
     let (wire, expected) = entry
@@ -502,10 +502,11 @@ test "LOCATION_FILTER covers every form and rejects malformed shapes" {
     }),
     Err(InvalidParameterValue(0x21)),
   )
+  let truncated_filter_fields = b"\x02\x00\x05\x02\x01\x21\x03\x01"
+  let trailing_field_after_type_2 = b"\x02\x00\x07\x02\x01\x21\x02\x01\x00\x00"
+  let trailing_field_after_type_5 = b"\x02\x00\x05\x02\x01\x21\x05\x00"
   let malformed : Array[Bytes] = [
-    b"\x02\x00\x05\x02\x01\x21\x03\x01", // Truncated filter fields.
-     b"\x02\x00\x07\x02\x01\x21\x02\x01\x00\x00", // Trailing field after type 2.
-     b"\x02\x00\x05\x02\x01\x21\x05\x00", // Trailing field after type 5.
+    truncated_filter_fields, trailing_field_after_type_2, trailing_field_after_type_5,
   ]
   for wire in malformed {
     assert_eq(@protocol.decode_control(wire), Invalid(MalformedControlMessage))
@@ -549,12 +550,10 @@ test "GOAWAY validates URI length boundaries" {
     @protocol.encode_goaway({ uri: Bytes::make(8193, 0x61), timeout_ms: 0, }),
     Err(InvalidGoAwayUri),
   )
-  for
-    malformed in [
-      b"\x10\x00\x01\x02", // URI length exceeds the payload.
-       b"\x10\x00\x01\x00", // Missing timeout.
-       b"\x10\x00\x03\x00\x00\x01", // Trailing byte.
-    ] {
+  let uri_length_exceeds_payload = b"\x10\x00\x01\x02"
+  let missing_timeout = b"\x10\x00\x01\x00"
+  let trailing_byte = b"\x10\x00\x03\x00\x00\x01"
+  for malformed in [uri_length_exceeds_payload, missing_timeout, trailing_byte] {
     assert_eq(
       @protocol.decode_control_with_context(malformed, ControlStream),
       Invalid(MalformedControlMessage),
@@ -767,9 +766,10 @@ test "PUBLISH validates Track Properties KVP syntax" {
     @protocol.encode_publish({ ..publish, properties: b"\x02", }),
     Err(InvalidTrackProperties),
   )
-  let bad_publish = wire[0:wire.length() - 1].to_owned() + b"\xff" // truncated property value
+  let publish_with_truncated_property_value = wire[0:wire.length() - 1].to_owned() +
+    b"\xff"
   assert_eq(
-    @protocol.decode_control(bad_publish),
+    @protocol.decode_control(publish_with_truncated_property_value),
     Invalid(MalformedControlMessage),
   )
   let ok = @protocol.SubscribeOkMessage::{

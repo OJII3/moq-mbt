@@ -31,7 +31,6 @@ test "close polling waits, requests force shutdown, then releases or abandons" {
     close_decision_name(decide_close_step(false, false, 100UL, 100UL, 0UL)),
     "force",
   )
-  // The force request itself does not release a still-live connection.
   assert_eq(
     close_decision_name(decide_close_step(false, true, 100UL, 100UL, 0UL)),
     "wait",
@@ -40,8 +39,6 @@ test "close polling waits, requests force shutdown, then releases or abandons" {
     close_decision_name(decide_close_step(false, true, 200UL, 100UL, 100UL)),
     "abandon",
   )
-  // A zero timeout requests force shutdown on the first poll, then abandons on
-  // the next poll if SHUTDOWN_COMPLETE still has not arrived.
   assert_eq(
     close_decision_name(decide_close_step(false, false, 0UL, 0UL, 0UL)),
     "force",
@@ -50,7 +47,6 @@ test "close polling waits, requests force shutdown, then releases or abandons" {
     close_decision_name(decide_close_step(false, true, 0UL, 0UL, 0UL)),
     "abandon",
   )
-  // SHUTDOWN_COMPLETE releases even after a force request was pending.
   assert_eq(
     close_decision_name(decide_close_step(true, true, 200UL, 100UL, 100UL)),
     "release",
@@ -63,15 +59,14 @@ test "failed native event queue stops close draining instead of spinning" {
   assert_false(should_drain_close_events(false, true))
   assert_false(should_drain_close_events(true, false))
   assert_false(should_drain_close_events(true, true))
-  assert_true(is_failed_event(6))
-  assert_false(is_failed_event(0))
-  assert_false(is_failed_event(4))
+  assert_true(is_event_queue_failed_code(6))
+  assert_false(is_event_queue_failed_code(0))
+  assert_false(is_event_queue_failed_code(4))
 }
 
 ///|
 test "stream event decoding separates table, active, and peer limits" {
   let config = TransportConfig::default()
-  // Bit 1 of a QUIC stream ID marks unidirectional streams.
   assert_eq(
     stream_action_name(decide_stream_event(11, 2L, None, 0, 0, config)),
     "started-uni",
@@ -80,14 +75,12 @@ test "stream event decoding separates table, active, and peer limits" {
     stream_action_name(decide_stream_event(11, 4L, None, 0, 0, config)),
     "started-bidi",
   )
-  // The local stream table is full: drop only the peer stream.
   assert_eq(
     stream_action_name(
       decide_stream_event(11, 4L, None, config.max_local_streams, 0, config),
     ),
     "dropped",
   )
-  // The incoming active-stream limit is full: drop only the peer stream.
   assert_eq(
     stream_action_name(
       decide_stream_event(
@@ -101,7 +94,6 @@ test "stream event decoding separates table, active, and peer limits" {
     ),
     "dropped",
   )
-  // Outgoing active limits do not affect incoming streams.
   assert_eq(
     stream_action_name(
       decide_stream_event(11, 4L, None, 0, 0, {
@@ -110,6 +102,26 @@ test "stream event decoding separates table, active, and peer limits" {
       }),
     ),
     "started-bidi",
+  )
+  assert_eq(
+    stream_action_name(
+      decide_stream_event(11, 4L, None, 0, 0, {
+        ..config,
+        max_peer_bidi_streams: 0,
+        max_peer_unidi_streams: 0,
+      }),
+    ),
+    "started-bidi",
+  )
+  assert_eq(
+    stream_action_name(
+      decide_stream_event(11, 2L, None, 0, 0, {
+        ..config,
+        max_peer_bidi_streams: 0,
+        max_peer_unidi_streams: 0,
+      }),
+    ),
+    "started-uni",
   )
   assert_eq(
     stream_action_name(decide_stream_event(10, 4L, Some(Local), 0, 0, config)),
@@ -127,6 +139,9 @@ test "stream event decoding separates table, active, and peer limits" {
     stream_action_name(decide_stream_event(2, 4L, None, 0, 0, config)),
     "none",
   )
+  assert_true(is_stream_lifecycle_event_code(10))
+  assert_true(is_stream_lifecycle_event_code(11))
+  assert_false(is_stream_lifecycle_event_code(2))
 }
 
 ///|
@@ -200,8 +215,6 @@ test "stream close purge mask selects only stream-scoped native events" {
   for event_type in [2, 3, 7, 8, 9, 10, 15] {
     assert_true((mask & (1 << event_type)) != 0)
   }
-  // Event 11 is peer-stream creation, not queued stream data/state; the
-  // connection event loop owns it separately.
   assert_true((mask & (1 << 11)) == 0)
 }
 

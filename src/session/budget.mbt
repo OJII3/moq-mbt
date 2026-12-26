@@ -1,7 +1,4 @@
 ///|
-/// Bytes currently held in every receive buffer plus a fixed charge for
-/// retained metadata (closed route tombstones, discarded markers, request
-/// records, and resolved peer update IDs).
 fn Session::session_buffered_bytes(self : Session) -> UInt64 {
   let mut total = self.control.control_buffer.retained_bytes().to_uint64() +
     self.handshake.buffered_bytes().to_uint64()
@@ -45,8 +42,6 @@ fn Session::session_buffered_bytes(self : Session) -> UInt64 {
 }
 
 ///|
-/// Check the session-wide receive buffer budget before appending bytes to any
-/// receive buffer. Per-buffer limits are checked separately first.
 fn Session::ensure_session_buffer_budget(
   self : Session,
   incoming_length : Int32,

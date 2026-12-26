@@ -64,7 +64,6 @@ let server_status_listener_start : Int32 = 17
 let server_status_invalid_argument : Int32 = 18
 
 ///|
-/// Format the native listener failure status into a user-facing message.
 fn server_listen_error_message(
   code : Int32,
   detail : Int32,
@@ -116,8 +115,7 @@ fn server_listen_error_message(
 ///|
 /// Start a QUIC listener offering the ALPN for `version` and the given PEM
 /// certificate and private key files. `port` may be 0 to bind an ephemeral UDP
-/// port. `config` supplies all operational limits and FFI policy; see
-/// `TransportConfig`.
+/// port.
 pub fn Server::listen(
   cert_path : String,
   key_path : String,

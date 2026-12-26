@@ -86,3 +86,59 @@ test "accept_subscription leaves state unchanged when SUBSCRIBE_OK encoding fail
     server.track_requests.published_subscriptions.get(stream) is Some(_),
   )
 }
+
+///|
+test "accept_subscription previews namespace publisher allocation before committing" {
+  let server = accept_wbtest_server()
+  let namespace_name = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  let (namespace_request, _) = server
+    .publish_namespace(namespace_name, [])
+    .unwrap()
+  ignore(server.receive(StreamOpened(Request(namespace_request), StreamId(20))))
+  ignore(server.take_notices())
+  let accepted = @protocol.encode_request_ok_for(
+    { parameters: [], properties: b"", },
+    Namespace,
+  ).unwrap()
+  ignore(server.receive(StreamData(StreamId(20), accepted)))
+  ignore(server.take_notices())
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let stream = StreamId(40)
+  ignore(server.receive(InboundStreamStarted(stream, Bidirectional)))
+  assert_eq(
+    server.receive(
+      StreamData(
+        stream,
+        @protocol.encode_subscribe({ request_id: 2UL, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(server.take_notices())
+  let next_request_id = server.next_request_id
+  let next_track_alias = server.track_requests.next_track_alias
+  let (preview_id, preview_alias) = server.preview_namespace_publisher()
+  assert_eq(server.next_request_id, next_request_id)
+  assert_eq(server.track_requests.next_track_alias, next_track_alias)
+  let actions = server
+    .accept_subscription(InboundRequest::new(2UL, stream))
+    .unwrap()
+  let inbound = server.track_requests.inbound_subscriptions.get(stream).unwrap()
+  assert_eq(inbound.publisher_request_id, Some(preview_id))
+  let publisher = server.track_requests.requests.get(preview_id).unwrap()
+  assert_true(publisher.namespace_publisher)
+  assert_eq(publisher.track_alias, Some(preview_alias))
+  assert_eq(actions, [
+    SendChunk(
+      stream,
+      @protocol.encode_subscribe_ok({
+        track_alias: preview_alias.to_uint64(),
+        parameters: [],
+        properties: b"",
+      }).unwrap(),
+    ),
+  ])
+}

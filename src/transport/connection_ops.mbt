@@ -31,7 +31,6 @@ pub(open) trait ConnectionOps {
 }
 
 ///|
-/// `Connection` is the production implementation of the adapter boundary.
 pub impl ConnectionOps for Connection with fn stream_capacity(self) {
   self.has_stream_capacity()
 }

@@ -1,14 +1,12 @@
 ///|
-/// Connection primitives the relay event loop needs beyond `ConnectionOps`:
-/// polling the next raw transport event and reading the datagram send
-/// capability. Production implements this for `@transport.Connection`; tests
-/// implement it for an in-memory fake.
+let closing_connection_poll_interval_ms : Int32 = 5
+
+///|
 priv trait RelayConnectionOps: @transport.ConnectionOps {
   fn next_event(Self) -> @transport.Event raise @transport.TransportError
   fn datagram_send_capability(Self) -> @transport.DatagramSendCapability raise @transport.TransportError
   /// The ALPN negotiated by TLS, or `None` before the handshake completes.
   fn negotiated_alpn(Self) -> Bytes? raise @transport.TransportError
-  /// The version this connection offered before negotiation.
   fn offered_version(Self) -> @protocol.Version
 }
 
@@ -35,8 +33,6 @@ impl RelayConnectionOps for @transport.Connection with fn offered_version(self) 
 }
 
 ///|
-/// One accepted relay connection: the transport connection and the session
-/// pump driving it.
 priv struct RelayConnectionEntry[C] {
   connection : C
   driver : @transport.QuicSessionPump[C]
@@ -44,9 +40,6 @@ priv struct RelayConnectionEntry[C] {
 }
 
 ///|
-/// Listener callbacks used by the relay event loop. Production wires these to
-/// `@transport.Server`; tests supply an in-memory listener with the same
-/// accept/wait/activity/close contract.
 priv struct RelayListener[C] {
   activity : () -> UInt64 raise @transport.TransportError
   accept : (Int32) -> C? raise @transport.TransportError
@@ -55,9 +48,6 @@ priv struct RelayListener[C] {
 }
 
 ///|
-/// Sans-QUIC relay event loop: owns the relay core, the accepted connections,
-/// their drivers, the clock, and the closing-connection poll list. The listener
-/// and connection types are abstracted so the loop can run against fakes.
 priv struct RelayEngine[C] {
   listener : RelayListener[C]
   core : @relay_core.RelayCore
@@ -69,8 +59,6 @@ priv struct RelayEngine[C] {
 }
 
 ///|
-/// Create an engine with the given listener callbacks, relay configuration,
-/// and monotonic millisecond clock.
 fn[C] RelayEngine::new(
   listener : RelayListener[C],
   config : RelayConfig,
@@ -89,10 +77,8 @@ fn[C] RelayEngine::new(
 
 ///|
 /// Native Draft 22 MoQ relay listener. Protocol state lives in `RelayCore`;
-/// this type owns the QUIC listener, connections, and the clock. Connections
-/// are closed without blocking the event loop: shutdown starts with
-/// `begin_close` and the adapter polls `poll_close` in each cycle until the
-/// configured normal and forced close timeout stages expire.
+/// this type owns the QUIC listener, connections, and the clock. Connection
+/// shutdown is polled without blocking the event loop.
 struct RelayServer {
   listener : @transport.Server
   engine : RelayEngine[@transport.Connection]
@@ -195,11 +181,6 @@ pub fn RelayServer::close(self : RelayServer) -> Unit {
 }
 
 ///|
-/// Drive one relay cycle with the fake or native listener and connection
-/// types. The core owns the single monotonic clock and calls each port's
-/// `set_time` before callbacks that observe time. Sample once, apply the
-/// clamped effective time to the transport event path as well, then let the
-/// core drive its connections with the same time.
 fn[C : RelayConnectionOps] RelayEngine::cycle(
   self : RelayEngine[C],
 ) -> Unit raise @transport.TransportError {
@@ -213,8 +194,6 @@ fn[C : RelayConnectionOps] RelayEngine::cycle(
 }
 
 ///|
-/// Drive one event-loop iteration: sample activity, run a cycle, compute the
-/// next wait from the core deadline, and block in the listener.
 fn[C : RelayConnectionOps] RelayEngine::poll(
   self : RelayEngine[C],
   timeout_ms : Int32,
@@ -226,8 +205,6 @@ fn[C : RelayConnectionOps] RelayEngine::poll(
   let activity = (self.listener.activity)()
   self.cycle()
   if self.core.closed() {
-    // The cycle already polled closing connections with its effective time;
-    // only wait for shutdown completion and release them before returning.
     self.poll_closing_after_close(timeout_ms, false)
     return
   }
@@ -250,10 +227,9 @@ fn[C : RelayConnectionOps] RelayEngine::poll(
     }
     None => ()
   }
-  if !self.closing_connections.is_empty() && (wait_ms < 0 || wait_ms > 5) {
-    // Closing connections still need a bounded poll to observe shutdown
-    // completion without blocking the loop.
-    wait_ms = 5
+  if !self.closing_connections.is_empty() &&
+    (wait_ms < 0 || wait_ms > closing_connection_poll_interval_ms) {
+    wait_ms = closing_connection_poll_interval_ms
   }
   if wait_ms == 0 {
     return
@@ -262,11 +238,6 @@ fn[C : RelayConnectionOps] RelayEngine::poll(
 }
 
 ///|
-/// Advance closing connections after the relay core has closed and release the
-/// listener only once every shutdown has completed. `poll_now` is false when
-/// the closing connections were already polled by this cycle. Waiting stays
-/// bounded to the same 5 ms cadence used by the running loop so a finished
-/// close is observed without blocking on the listener.
 fn[C : RelayConnectionOps] RelayEngine::poll_closing_after_close(
   self : RelayEngine[C],
   timeout_ms : Int32,
@@ -286,8 +257,9 @@ fn[C : RelayConnectionOps] RelayEngine::poll_closing_after_close(
     return
   }
   let activity = (self.listener.activity)()
-  let wait_ms : Int32 = if timeout_ms < 0 || timeout_ms > 5 {
-    5
+  let wait_ms : Int32 = if timeout_ms < 0 ||
+    timeout_ms > closing_connection_poll_interval_ms {
+    closing_connection_poll_interval_ms
   } else {
     timeout_ms
   }
@@ -295,16 +267,12 @@ fn[C : RelayConnectionOps] RelayEngine::poll_closing_after_close(
 }
 
 ///|
-/// Block until the relay core closes while driving cycles.
 fn[C : RelayConnectionOps] RelayEngine::run(
   self : RelayEngine[C],
 ) -> Unit raise @transport.TransportError {
   while !self.core.closed() {
     self.poll(-1)
   }
-  // The core can close on the same cycle that starts the final connection
-  // shutdown. Keep advancing those connections without blocking the listener
-  // wait list until their shutdown completes, then release the listener.
   while !self.closing_connections.is_empty() {
     self.poll_closing_after_close(-1, true)
   }
@@ -312,7 +280,6 @@ fn[C : RelayConnectionOps] RelayEngine::run(
 }
 
 ///|
-/// Begin a graceful drain on the relay core.
 fn[C] RelayEngine::drain(self : RelayEngine[C]) -> Unit {
   if self.core.closed() {
     return
@@ -321,15 +288,11 @@ fn[C] RelayEngine::drain(self : RelayEngine[C]) -> Unit {
 }
 
 ///|
-/// Whether the relay core is draining.
 fn[C] RelayEngine::draining(self : RelayEngine[C]) -> Bool {
   self.core.draining()
 }
 
 ///|
-/// Close the listener and every active connection immediately. `close_now`
-/// performs the adapter-specific bounded shutdown (native `Connection::close`
-/// in production; a recording fake in tests). Idempotent.
 fn[C] RelayEngine::close(
   self : RelayEngine[C],
   close_now : (C) -> Unit,
@@ -397,9 +360,6 @@ fn[C : RelayConnectionOps] RelayEngine::sync_connections(
   for id in removed {
     match self.connections.remove_and_get(id) {
       Some(conn) => {
-        // The core already asked the port to begin closing; start the
-        // shutdown again idempotently in case cleanup bypassed the port, and
-        // keep polling until shutdown completes.
         conn.driver.begin_close()
         self.closing_connections.push(conn.connection)
       }
@@ -409,8 +369,6 @@ fn[C : RelayConnectionOps] RelayEngine::sync_connections(
 }
 
 ///|
-/// Advance every closing connection without waiting. Completed connections are
-/// released here, which bounds the number of shutdown waits in flight.
 fn[C : RelayConnectionOps] RelayEngine::poll_closing_connections(
   self : RelayEngine[C],
   now_ms : UInt64,
@@ -439,8 +397,6 @@ fn[C : RelayConnectionOps] RelayEngine::accept_pending(
     match (self.listener.accept)(0) {
       Some(connection) =>
         if self.core.draining() {
-          // New connections are refused while draining; begin a non-blocking
-          // close and let the cycle poll it.
           @transport.ConnectionOps::close_connection(connection, 0)
           self.closing_connections.push(connection)
         } else {
@@ -457,10 +413,6 @@ fn[C : RelayConnectionOps] RelayEngine::add_connection(
   connection : C,
   now_ms : UInt64,
 ) -> Unit {
-  // Prefer the negotiated ALPN. An accepted QUIC connection may still be
-  // waiting for the TLS handshake, in which case the ALPN is not exposed yet;
-  // use the version the listener offered and verify the negotiated ALPN when
-  // `Connected` arrives. An ALPN that names no supported version is refused.
   let negotiated : Bytes? = connection.negotiated_alpn() catch { _ => None }
   let version = match negotiated {
     Some(alpn) =>
@@ -491,18 +443,11 @@ fn[C : RelayConnectionOps] RelayEngine::add_connection(
   let port = @relay_core.RelayConnectionPort::from_driver(driver~)
   match self.core.add_connection(port) {
     Some(id) => self.connections[id] = { connection, driver, version, }
-    None =>
-      // The core rejected the connection and already called `port.close`,
-      // which began a non-blocking shutdown. Keep polling it to completion.
-      self.closing_connections.push(connection)
+    None => self.closing_connections.push(connection)
   }
 }
 
 ///|
-/// Whether handling one transport event must close the relay connection.
-/// Terminal events close even when the driver reports `Backpressure` (for
-/// example because notices are still waiting), so terminal closures are never
-/// lost to the stop-feeding result.
 fn driver_event_closes_connection(
   result : @driver.DriverReceiveResult,
   terminal : Bool,
@@ -519,25 +464,13 @@ fn driver_event_closes_connection(
 }
 
 ///|
-/// Result of one non-blocking attempt to pull a transport event for a relay
-/// connection.
 priv enum RelayEventPull {
   Event(@transport.Event)
-  /// The driver needs its session notices drained before it can consume more
-  /// transport events; they stay queued in the transport.
   Blocked
-  /// The transport reported a failure while pulling.
   Closed
 }
 
 ///|
-/// Pull one transport event. Events are not read while the driver needs its
-/// session notices drained, because transport events are ordered and a
-/// session event would otherwise be retained ahead of completion events.
-/// Output-side backpressure from staged actions does not stop event reading:
-/// the driver keeps consuming events (including completion events) and stages
-/// resulting actions in order. The relay cycle drains notices every pass, so
-/// input backpressure clears before the next event pull.
 fn[C : RelayConnectionOps] RelayEngine::pull_connection_event(
   self : RelayEngine[C],
   conn : RelayConnectionEntry[C],
@@ -571,8 +504,6 @@ fn[C : RelayConnectionOps] RelayEngine::drain_transport_events(
         Blocked => running = false
         Event(Timeout) => running = false
         Event(Connected) => {
-          // The TLS handshake has now selected an ALPN. Verify that the
-          // session version fixed at accept time matches the negotiated one.
           let negotiated : Bytes? = conn.connection.negotiated_alpn() catch {
             _ => None
           }

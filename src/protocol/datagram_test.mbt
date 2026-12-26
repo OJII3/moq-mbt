@@ -231,11 +231,12 @@ test "Draft 22 OBJECT_DATAGRAM validates type range and property KVP syntax" {
   let overflowing_properties = @protocol.encode_vi64(0xffffffffffffffffUL) +
     @protocol.encode_vi64(0UL) +
     @protocol.encode_vi64(1UL)
+  let even_type_without_varint_value = b"\x02"
+  let odd_type_without_length = b"\x01"
+  let odd_type_with_overrunning_length = b"\x01\x02x"
   let malformed_properties = [
-    b"\x02", // Even type is missing its varint value.
-     b"\x01", // Odd type is missing its length.
-     b"\x01\x02x", // Odd type declares more bytes than provided.
-     overflowing_properties, // Type delta overflows.
+    even_type_without_varint_value, odd_type_without_length, odd_type_with_overrunning_length,
+    overflowing_properties,
   ]
   for properties in malformed_properties {
     let wire = b"\x0d\x01\x02" +

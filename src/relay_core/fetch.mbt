@@ -5,16 +5,10 @@ priv enum FetchEmission {
 }
 
 ///|
-/// A queued peer-FETCH response. Emissions are generated from the cached
-/// objects when the response is accepted and drained only while the driver is
-/// not backpressured, so a slow transport cannot pile actions into the driver.
 priv struct FetchResponseJob {
   emissions : Array[FetchEmission]
   mut next : Int32
   mut buffered_bytes : UInt64
-  /// Set when the FETCH_DATA stream opened by the session has been reported
-  /// back through `handle_opened_stream`. Emissions wait for it so an
-  /// asynchronous stream open never turns into `UnknownStream`.
   mut stream_open : Bool
 }
 
@@ -39,7 +33,6 @@ fn fetch_emissions_bytes(emissions : Array[FetchEmission]) -> UInt64 {
 }
 
 ///|
-/// Remove a queued peer-FETCH response and release its remaining byte budget.
 fn RelayCore::drop_fetch_response(
   self : RelayCore,
   conn : RelayConnection,
@@ -61,10 +54,6 @@ fn RelayCore::drop_fetch_response(
 }
 
 ///|
-/// Queue a peer-FETCH response and start draining it while the driver is not
-/// backpressured. The response bytes count against the connection's
-/// `max_fetch_response_bytes` budget until each emission is handed to the
-/// driver.
 fn RelayCore::enqueue_fetch_response(
   self : RelayCore,
   conn : RelayConnection,
@@ -84,9 +73,6 @@ fn RelayCore::enqueue_fetch_response(
 }
 
 ///|
-/// Send queued peer-FETCH emissions while the driver is not backpressured and
-/// then finish the FETCH data stream. The relay cycle resumes this after
-/// transport progress clears backpressure.
 fn RelayCore::flush_fetch_response(
   self : RelayCore,
   conn : RelayConnection,
@@ -164,9 +150,6 @@ fn RelayCore::flush_fetch_response(
 }
 
 ///|
-/// Finish a peer FETCH whose response could not be queued within the
-/// per-connection fetch response budget, so its stream terminates instead of
-/// stalling. The receiver sees an empty response.
 fn RelayCore::finish_fetch_without_response(
   self : RelayCore,
   conn : RelayConnection,
@@ -211,8 +194,6 @@ fn fetch_internal_end(
 }
 
 ///|
-/// Internal `[start, end)` range validity, matching the session's fetch range
-/// checks.
 fn fetch_range_valid(
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
@@ -227,8 +208,6 @@ fn fetch_range_valid(
 }
 
 ///|
-/// Clamp the requested inclusive end to the Largest Object. Returns None when
-/// the range starts after the Largest Object.
 fn clamp_fetch_end_location(
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
@@ -274,8 +253,6 @@ fn fetch_traversal_bounds(
 }
 
 ///|
-/// The location immediately preceding `location` in the response traversal
-/// order, or None when `location` is the first expected location.
 fn fetch_predecessor(
   location : @protocol.FetchLocation,
   start : @protocol.FetchLocation,
@@ -323,8 +300,6 @@ fn fetch_predecessor(
 }
 
 ///|
-/// Build the ordered FETCH data stream frames for cached objects. Missing
-/// spans are explicitly marked as unknown ranges instead of being omitted.
 fn plan_fetch_range(
   objects : Array[CachedObject],
   start : @protocol.FetchLocation,
@@ -417,8 +392,6 @@ fn fetch_track_properties(
 }
 
 ///|
-/// Serve a peer FETCH from the track cache. Rejects with INVALID_RANGE when no
-/// cached Object covers the request or the requested end cannot be clamped.
 fn RelayCore::serve_cached_peer_fetch(
   self : RelayCore,
   conn : RelayConnection,
@@ -465,9 +438,6 @@ fn RelayCore::serve_cached_peer_fetch(
       plan_bytes,
       self.config.max_fetch_response_bytes,
     ) {
-    // Queueing this response would exceed the relay's per-connection FETCH
-    // response budget. Reject before accepting instead of piling emissions
-    // into the driver or holding unbounded cached payloads.
     self.reject_fetch(conn, token, 0x9UL)
     return
   }
@@ -661,9 +631,6 @@ fn RelayCore::serve_fill_objects(
       plan_bytes,
       self.config.max_fetch_response_bytes,
     ) {
-    // A fill response is already part of an accepted subscription, so it
-    // cannot be rejected. Finish the fetch data stream without queueing the
-    // oversized response instead of retaining cached payloads without bound.
     self.finish_fetch_without_response(conn, request_id)
     return
   }

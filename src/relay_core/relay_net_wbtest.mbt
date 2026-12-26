@@ -22,7 +22,6 @@ fn RelayPeer::new(core : RelayCore) -> RelayPeer {
 }
 
 ///|
-/// Create a relay peer whose driver uses the supplied limits.
 fn relay_peer_with_driver_config(
   core : RelayCore,
   driver_config : @driver.SessionDriverConfig,
@@ -824,7 +823,6 @@ test "upstream object refreshes relayed FETCH deadline and timeout serves cache"
   })
   assert_eq(job.deadline_ms, Some(90000UL))
   assert_eq(core.next_deadline_ms(), Some(90000UL))
-  // Past the original deadline but before the refreshed one, the job lives.
   core.cycle(70000UL)
   assert_eq(core.upstream_fetches.length(), 1)
   assert_false(job.closed)
@@ -950,6 +948,63 @@ test "outgoing PUBLISH wait timeout cancels the local request and removes its st
   let sub_calls = sub.transport.take_calls()
   assert_true(transport_has_abort_on(sub_calls, 20))
   assert_true(core.next_deadline_ms() != Some(60000UL))
+}
+
+///|
+test "expired outgoing PUBLISH accepted without a link cancels the request" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  sub.subscribe_tracks(40, 0UL, prefix)
+  core.cycle(0UL)
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  assert_true(transport_open_count(sub.transport.take_calls()) >= 1)
+  assert_true(sub.transport.complete_open(Opened(StreamId(20))))
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  let request_id = sorted_request_id_keys(sub_conn.outgoing_publishes)[0]
+  let state = sub_conn.outgoing_publishes.get(request_id).unwrap()
+  state.accepted = true
+  state.link_created = false
+  assert_eq(state.deadline_ms, Some(60000UL))
+  ignore(sub.transport.take_calls())
+  core.cycle(60000UL)
+  assert_true(sub_conn.outgoing_publishes.is_empty())
+  assert_true(transport_has_abort_on(sub.transport.take_calls(), 20))
+}
+
+///|
+test "expired outgoing PUBLISH with a stale linked state is removed without cancelling" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  sub.subscribe_tracks(40, 0UL, prefix)
+  core.cycle(0UL)
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  assert_true(transport_open_count(sub.transport.take_calls()) >= 1)
+  assert_true(sub.transport.complete_open(Opened(StreamId(20))))
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  let request_id = sorted_request_id_keys(sub_conn.outgoing_publishes)[0]
+  let state = sub_conn.outgoing_publishes.get(request_id).unwrap()
+  state.accepted = true
+  state.link_created = true
+  state.link_id = Some(999L)
+  assert_eq(state.deadline_ms, Some(60000UL))
+  ignore(sub.transport.take_calls())
+  core.cycle(60000UL)
+  assert_true(sub_conn.outgoing_publishes.is_empty())
+  assert_false(transport_has_abort_on(sub.transport.take_calls(), 20))
 }
 
 ///|
@@ -1107,10 +1162,6 @@ test "fanout PUBLISH_DONE reports every object stream after late object data" {
   ignore(sub_a.transport.take_calls())
   ignore(sub_b.transport.take_calls())
 
-  // PUBLISH_DONE on the request stream can overtake data on separate Object
-  // streams. Its announced count must keep the publisher alive until both
-  // Object streams have been observed, so subscribers still receive two
-  // forwarded streams and a matching PUBLISH_DONE count.
   ignore(
     publisher.driver.receive(
       StreamData(
@@ -1205,8 +1256,6 @@ test "cached FETCH response pauses on driver backpressure and resumes in order" 
     object: 4UL,
   })
   core.cycle(0UL)
-  // The FETCH_DATA stream opens asynchronously in the scripted transport;
-  // complete the open so the relay can start emitting the cached Objects.
   assert_true(sub.transport.complete_open(Opened(StreamId(70))))
   core.cycle(0UL)
   let sub_conn = core.connections.get(sub.id).unwrap()
@@ -1217,7 +1266,6 @@ test "cached FETCH response pauses on driver backpressure and resumes in order" 
   assert_true(job.next > 0)
   assert_true(job.next < job.emissions.length())
   assert_eq(core.stats().unexpected_session_errors, 0UL)
-  // Complete in-flight sends and let relay cycles resume the queued response.
   let mut rounds = 0
   let mut idle = 0
   while rounds < 40 && idle < 3 {
@@ -1253,9 +1301,130 @@ test "cached FETCH response pauses on driver backpressure and resumes in order" 
       _ => ()
     }
   }
-  // One FetchHeader chunk plus the four cached Objects, then the FIN.
   assert_eq(object_sends, 5)
   assert_eq(fin_sends, 1)
+}
+
+///|
+test "relayed upstream FETCH pauses on downstream backpressure and resumes" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = relay_peer_with_driver_config(core, {
+    ..@driver.SessionDriverConfig::default(),
+    max_in_flight_sends: 1,
+    max_pending_actions: 2,
+  })
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  ignore(publisher.transport.take_calls())
+  ignore(sub.transport.take_calls())
+  sub.fetch(50, 2UL, track, { group: 0UL, object: 0UL, }, {
+    group: 0UL,
+    object: 5UL,
+  })
+  core.cycle(0UL)
+  assert_true(publisher.transport.complete_open(Opened(StreamId(60))))
+  core.cycle(0UL)
+  ignore(
+    publisher.driver.receive(
+      StreamData(
+        StreamId(60),
+        @protocol.encode_fetch_ok({
+          end_of_track: 0,
+          end_location: { group: 0UL, object: 4UL, },
+          parameters: [],
+          track_properties: b"",
+        }).unwrap(),
+      ),
+    ),
+  )
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  let publisher_conn = core.connections.get(publisher.id).unwrap()
+  let job_id = sub_conn.downstream_fetch_jobs.get(RequestId(2UL)).unwrap()
+  let job = core.upstream_fetches.get(job_id).unwrap()
+  assert_true(job.downstream_accepted)
+  assert_false(job.downstream_stream_open)
+  for object_id in 0..<5 {
+    core.handle_upstream_fetch_object(publisher_conn, job.upstream_request_id, {
+      group_id: 0UL,
+      subgroup_id: Some(0UL),
+      object_id: object_id.to_uint64(),
+      publisher_priority: 0,
+      datagram_forwarding: false,
+      properties: b"",
+      payload: b"payload",
+    })
+  }
+  core.handle_upstream_fetch_finished(publisher_conn, job.upstream_request_id)
+  assert_eq(job.buffered.length(), 5)
+  ignore(sub.transport.take_calls())
+  assert_true(sub.transport.complete_open(Opened(StreamId(70))))
+  core.cycle(0UL)
+  assert_true(sub.driver.backpressured())
+  assert_true(!job.buffered.is_empty())
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+  let mut rounds = 0
+  let mut idle = 0
+  while rounds < 40 && idle < 3 {
+    let completed = if sub.transport.complete_send(StreamId(50), Written) {
+      true
+    } else {
+      sub.transport.complete_send(StreamId(70), Written)
+    }
+    if completed {
+      idle = 0
+    } else {
+      idle = idle + 1
+    }
+    sub.driver.pump()
+    core.cycle(0UL)
+    rounds = rounds + 1
+  }
+  assert_true(job.buffered.is_empty())
+  assert_true(job.finished)
+  assert_true(job.closed)
+  assert_true(sub_conn.downstream_fetch_jobs.is_empty())
+  assert_true(publisher_conn.upstream_fetch_jobs.is_empty())
+  assert_true(core.upstream_fetches.is_empty())
+  assert_false(sub.driver.backpressured())
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+  let calls = sub.transport.take_calls()
+  let mut fin_sends = 0
+  let mut stream_bytes : Bytes = b""
+  for call in calls {
+    match call {
+      Send(StreamId(70), bytes, fin) =>
+        if fin {
+          fin_sends = fin_sends + 1
+        } else {
+          stream_bytes = stream_bytes + bytes
+        }
+      _ => ()
+    }
+  }
+  assert_eq(fin_sends, 1)
+  match @protocol.decode_fetch_header(stream_bytes) {
+    Complete(header, header_bytes) => {
+      assert_eq(header.request_id, 2UL)
+      let decoder = @protocol.FetchDataDecoder::new(Ascending)
+      let mut remaining = stream_bytes[header_bytes:].to_owned()
+      for object_id in 0..<5 {
+        match decoder.decode_next(remaining) {
+          Complete(FetchDataObject(object), frame_bytes) => {
+            assert_eq(object.object_id, object_id.to_uint64())
+            remaining = remaining[frame_bytes:].to_owned()
+          }
+          _ => fail("expected a FETCH object frame")
+        }
+      }
+      assert_true(remaining.is_empty())
+    }
+    _ => fail("expected a FETCH_HEADER")
+  }
 }
 
 ///|

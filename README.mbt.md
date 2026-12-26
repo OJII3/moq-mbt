@@ -135,7 +135,7 @@ let client_result = @js_adapter.BrowserClient::connect(
 - `SessionDriverConfig::pending_overflow` defaults to `Backpressure`; `FailSession` turns queue overflow into a terminal `PendingOverflow` failure. Actions that do not fit the pending queue are staged in order up to `max_deferred_actions` (4096) and `max_deferred_bytes` (64 MiB); zero or a negative value disables staging, and a staging overflow terminates the driver with `PendingOverflow`. `SessionDriver::receive` returns `DriverReceiveResult::{Accepted, Backpressure, Closed, DriverFailed}`.
 - `TransportConfig` owns native queue, stream, timeout, execution-profile, and close settings (including `close_timeout_ms`). `Event` carries typed `@session.StreamId` and `DatagramSendId` values.
 - `RelayConfig` owns relay cache, buffer, link-queue, per-connection peer-FETCH response (`max_fetch_response_bytes`), filter, GOAWAY, `PUBLISH_DONE` retry, and component (`session_config`, `driver_config`, `transport_config`) settings.
-- `SessionError::protocol_close_code()` returns a connection close code only for peer protocol violations; local API misuse, encoding failures, and stream-scoped failures return `None`, and the driver closes those with internal error code 1. See [CHANGELOG.md](CHANGELOG.md) for the breaking changes in this release.
+- `SessionError::protocol_close_code()` returns a connection close code only for peer protocol violations; local API misuse, encoding failures, and stream-scoped failures return `None`, and the driver closes those with internal error code 1.
 
 ## Testing
 

@@ -37,7 +37,7 @@ pub extend StreamDirection with @moonbitlang/core/debug.Debug::{to_repr}
 pub extend StreamDirection with Eq::{equal, not_equal}
 
 ///|
-/// Whether datagrams can be sent and the maximum payload length.
+/// Whether datagrams can be sent and the maximum payload length in bytes.
 #derive(Debug, Eq)
 pub(all) struct DatagramSendCapability {
   enabled : Bool
@@ -114,8 +114,7 @@ fn datagram_send_state_from_code(code : Int32) -> DatagramSendState {
 }
 
 ///|
-/// Events drained from one connection's queue; `Timeout` means no event was
-/// available within the requested timeout.
+/// `Timeout` means no event was available within the requested timeout.
 #derive(Debug)
 #non_exhaustive
 pub(all) enum Event {

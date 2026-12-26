@@ -56,7 +56,7 @@ fn Session::has_incoming_object_stream_for(
   request_id : RequestId,
 ) -> Bool {
   for (_, incoming) in self.object_streams.incoming_object_streams {
-    if incoming.request_id == Some(request_id) {
+    if incoming.route is Some(route) && route.request_id == request_id {
       return true
     }
   }
@@ -562,11 +562,6 @@ fn Session::evict_completed_request(
 ///|
 
 ///|
-/// Count every retained request record, including active requests. The
-/// aggregate receive budget charges all of them as retained metadata: active
-/// records pin the same state and companion route entries as completed ones,
-/// so limiting the charge to terminal records would let peer-driven active
-/// requests bypass `max_session_buffered_bytes`.
 fn Session::retained_request_record_count(self : Session) -> UInt64 {
   self.track_requests.requests.length().to_uint64() +
   self.track_requests.inbound_subscriptions.length().to_uint64() +

@@ -1,5 +1,4 @@
 ///|
-/// Convert protocol bytes to a JavaScript Uint8Array view.
 /// The returned view aliases the immutable MoonBit Bytes storage.
 pub fn bytes_to_uint8array(bytes : Bytes) -> @arraybuffer.Uint8Array {
   @arraybuffer.Uint8Array::from_bytes(bytes)
@@ -14,10 +13,6 @@ pub fn uint8array_to_bytes(view : @arraybuffer.Uint8Array) -> Bytes {
 }
 
 ///|
-/// The MoQ version the browser adapter offers in WebTransport subprotocol
-/// negotiation. The browser exposes the server-selected subprotocol only when
-/// the `ready` promise resolves; `WebTransportConnection::negotiated_version`
-/// maps that result through the protocol version table.
 let webtransport_offered_version : @protocol.Version = Draft22
 
 ///|

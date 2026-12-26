@@ -13,8 +13,6 @@ fn upstream_fetch_parameter_allowed(kind : UInt64) -> Bool {
 }
 
 ///|
-/// Keep only FETCH-scope parameters that are safe to relay upstream while
-/// preserving their order.
 fn upstream_fetch_parameters(
   parameters : Array[@protocol.MessageParameter],
 ) -> Array[@protocol.MessageParameter] {
@@ -28,11 +26,6 @@ fn upstream_fetch_parameters(
 }
 
 ///|
-/// Whether a relayed FETCH needs an upstream request instead of being served
-/// from the track cache alone. The cache keeps no coverage bitmap, so use a
-/// conservative predicate: an upstream request is needed when the request
-/// starts before the oldest retained Object, ends after the cached tail, or
-/// finds no cached Object at all.
 fn fetch_request_needs_upstream(
   hub : HubTrack,
   start : @protocol.FetchLocation,
@@ -63,10 +56,6 @@ fn fetch_request_needs_upstream(
 }
 
 ///|
-/// Adapt an upstream FETCH_OK for the downstream request. The inclusive end
-/// location is preserved, the response properties follow the downstream
-/// INCLUDE_PROPERTIES choice, and end-of-track is never claimed while this
-/// hub still retains Objects after the reported end location.
 fn upstream_fetch_ok_for_downstream(
   response : @protocol.FetchOkMessage,
   parameters : Array[@protocol.MessageParameter],
@@ -103,7 +92,6 @@ fn upstream_fetch_ok_for_downstream(
 }
 
 ///|
-/// The first healthy publisher for a track hub in publication order.
 fn RelayCore::healthy_publisher_for_track(
   self : RelayCore,
   hub : HubTrack,
@@ -152,9 +140,6 @@ fn RelayCore::find_downstream_fetch_by_request(
 }
 
 ///|
-/// Issue an upstream FETCH on the first healthy publisher connection. Returns
-/// true when a job was created; returns false when no publisher accepted the
-/// request so the caller can fall back to the local cache.
 fn RelayCore::start_upstream_fetch(
   self : RelayCore,
   conn : RelayConnection,
@@ -238,8 +223,6 @@ fn RelayCore::start_upstream_fetch(
 }
 
 ///|
-/// Drop a job's buffered frames and subtract their bytes from the aggregate
-/// relay buffer budget and the downstream connection's send-buffer budget.
 fn RelayCore::release_upstream_job_buffer(
   self : RelayCore,
   job : UpstreamFetchJob,
@@ -256,7 +239,6 @@ fn RelayCore::release_upstream_job_buffer(
 }
 
 ///|
-/// Remove every mapping for a job. Idempotent.
 fn RelayCore::cleanup_upstream_fetch_job(
   self : RelayCore,
   job_id : Int64,
@@ -338,10 +320,6 @@ fn RelayCore::cancel_downstream_fetch_request(
 }
 
 ///|
-/// End an upstream FETCH job because its upstream side failed, reset, was
-/// cancelled, or the publishing request disappeared. Before the downstream
-/// FETCH was accepted, serve cached Objects when available instead of
-/// rejecting; after acceptance, cancel the downstream request. Idempotent.
 fn RelayCore::fail_upstream_fetch_job(
   self : RelayCore,
   job : UpstreamFetchJob,
@@ -422,8 +400,6 @@ fn RelayCore::abort_downstream_relayed_fetch(
 }
 
 ///|
-/// Send buffered upstream frames downstream in order, then finish the FETCH
-/// once the upstream FIN was observed and the queue is drained.
 fn RelayCore::flush_upstream_fetch_job(
   self : RelayCore,
   job : UpstreamFetchJob,
@@ -446,8 +422,6 @@ fn RelayCore::flush_upstream_fetch_job(
     return
   }
   while !job.buffered.is_empty() {
-    // Stop flushing while the downstream driver holds backpressure; the
-    // frames stay queued and are retried from the relay cycle.
     if conn.operations.backpressured() {
       return
     }
@@ -511,8 +485,6 @@ fn upstream_fetch_frame_will_buffer(job : UpstreamFetchJob) -> Bool {
 }
 
 ///|
-/// Abort a relayed FETCH job whose remaining buffered frames would exceed the
-/// per-destination cap after a flush that could not drain them.
 fn RelayCore::enforce_upstream_fetch_buffer_cap(
   self : RelayCore,
   job : UpstreamFetchJob,
@@ -711,11 +683,6 @@ fn RelayCore::handle_upstream_fetch_finished(
 }
 
 ///|
-/// Expire relayed upstream FETCH jobs that have not made progress within
-/// `max_request_wait_ms`. Before downstream acceptance the downstream request
-/// is served from cache or rejected with TIMEOUT; after acceptance it is
-/// cancelled. The upstream request is always cancelled and every mapping and
-/// buffered frame is released.
 fn RelayCore::expire_upstream_fetches(self : RelayCore) -> Unit {
   if self.upstream_fetches.is_empty() {
     return
@@ -798,8 +765,6 @@ fn RelayCore::handle_upstream_fetch_cancelled(
 }
 
 ///|
-/// Clean up a relayed FETCH when the downstream request is cancelled or its
-/// response stream is reset.
 fn RelayCore::handle_downstream_fetch_cancelled(
   self : RelayCore,
   conn : RelayConnection,
@@ -829,8 +794,6 @@ fn RelayCore::handle_downstream_fetch_finished(
 }
 
 ///|
-/// Flush buffered upstream FETCH frames once the downstream FETCH_DATA stream
-/// has been opened by the driver.
 fn RelayCore::handle_downstream_fetch_stream_opened(
   self : RelayCore,
   conn : RelayConnection,
@@ -850,7 +813,6 @@ fn RelayCore::handle_downstream_fetch_stream_opened(
 }
 
 ///|
-/// Fail relayed FETCH jobs whose publisher connection is being cleaned up.
 fn RelayCore::fail_upstream_fetches_for_publisher(
   self : RelayCore,
   conn : RelayConnection,
@@ -874,9 +836,6 @@ fn RelayCore::fail_upstream_fetches_for_publisher(
 }
 
 ///|
-/// Fail upstream FETCH jobs issued on one publisher request that is being
-/// removed, so the downstream side is not left pending and no Objects from the
-/// stale upstream job can be cached after this returns.
 fn RelayCore::fail_upstream_fetches_for_publisher_ref(
   self : RelayCore,
   conn : RelayConnection,
@@ -907,8 +866,6 @@ fn RelayCore::fail_upstream_fetches_for_publisher_ref(
 }
 
 ///|
-/// Cancel upstream FETCH requests when their downstream connection is being
-/// cleaned up.
 fn RelayCore::release_downstream_fetches(
   self : RelayCore,
   conn : RelayConnection,

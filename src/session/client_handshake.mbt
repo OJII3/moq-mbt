@@ -4,6 +4,9 @@
 pub using @protocol {type Version}
 
 ///|
+/// Client-side Draft 22 SETUP handshake state. Validates local SETUP at
+/// construction and the peer SETUP while feeding ordered control-stream bytes
+/// until `Ready`.
 struct ClientHandshake {
   state : SetupHandshakeState
 }
@@ -40,7 +43,7 @@ pub fn ClientHandshake::outbound_setup(self : ClientHandshake) -> Bytes {
 ///|
 /// Feed ordered bytes from the peer's unidirectional control stream.
 /// Call only until Ready. The returned trailing bytes belong to the next
-/// control-message handler, which is outside this initial handshake scope.
+/// control-message handler.
 pub fn ClientHandshake::receive(
   self : ClientHandshake,
   stream : StreamId,

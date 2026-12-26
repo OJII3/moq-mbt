@@ -65,8 +65,6 @@ test "native client selects the version from the negotiated ALPN and completes S
   }
   assert_eq(client.version(), Draft22)
   assert_true(!client.is_closed())
-  // The facade started the session and sent the client SETUP on a control
-  // stream without the caller writing a transport-event loop.
   assert_true(connection.sends.length() > 0)
   let no_notice = match client.next_notice(timeout_ms=0) {
     Ok(None) => true
@@ -176,7 +174,6 @@ test "native client reports transport failure before Connected" {
 test "native client keeps reading transport events while output is backpressured" {
   let connection = FakeConnection::new()
   native_peer_setup_events(connection)
-  // The local SETUP send stays retried, occupying the single pending slot.
   connection.send_error = Some(SendQueueFull)
   let client = match
     NativeClient::from_connection(
@@ -207,14 +204,38 @@ test "native client keeps reading transport events while output is backpressured
     Ok(_) => ()
     Err(error) => fail("unexpected error: \{error.to_repr()}")
   }
-  // Output-side backpressure does not stop event reading, so in-flight send
-  // completions (and other transport events) can still make progress.
   assert_eq(connection.events.length(), 0)
 
-  // Once the transport accepts again, pumping clears output backpressure.
   connection.send_error = None
   client.tick()
   assert_false(client.backpressured())
+}
+
+///|
+test "native client preserves notices received before SETUP in order" {
+  let connection = FakeConnection::new()
+  connection.events.push(Connected)
+  connection.events.push(StreamDropped(StreamId(5L), ActiveStreamLimit))
+  connection.events.push(StreamDropped(StreamId(7L), EventQueueCount))
+  connection.events.push(StreamStarted(StreamId(11), Unidirectional))
+  connection.events.push(
+    Data(StreamId(11), @protocol.encode_setup({ options: [], }).unwrap()),
+  )
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  assert_eq(client.take_notices(), [
+    Stream(StreamDroppedNotice(StreamId(5L), ActiveStreamLimit)),
+    Stream(StreamDroppedNotice(StreamId(7L), EventQueueCount)),
+  ])
+  client.close()
 }
 
 ///|
@@ -237,8 +258,6 @@ test "native client drains notices before resuming event reads" {
   }
   ignore(client.take_notices())
   ignore(client.take_opened_streams())
-  // A peer GOAWAY on the control stream emits two notices, overflowing the
-  // single-notice driver queue into input backpressure.
   let goaway = @protocol.encode_goaway({ uri: b"abc", timeout_ms: 0UL, }).unwrap()
   assert_eq(
     client.driver.handle_transport_event(Data(StreamId(11), goaway)),
@@ -247,13 +266,30 @@ test "native client drains notices before resuming event reads" {
   assert_true(client.input_backpressured())
   connection.events.push(StreamStarted(StreamId(50), Unidirectional))
   connection.events.push(Data(StreamId(50), b""))
-  // Draining the queued notice resolves input backpressure before reading more
-  // transport events; the events stay queued until the next call.
-  assert_true(client.pump_once(10) is Ok(true))
+  assert_true(client.pump_once(10) is Ok(Progressed))
   assert_false(client.input_backpressured())
   assert_eq(connection.events.length(), 2)
-  assert_true(client.pump_once(10) is Ok(true))
+  assert_true(client.pump_once(10) is Ok(Progressed))
   assert_eq(connection.events.length(), 1)
+  client.close()
+}
+
+///|
+test "native client pump_once reports timeout without an event" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  ignore(client.take_notices())
+  assert_true(client.pump_once(0) is Ok(TimedOut))
   client.close()
 }
 

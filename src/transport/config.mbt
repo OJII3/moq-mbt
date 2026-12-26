@@ -6,8 +6,7 @@
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum ExecutionProfile {
-  /// Favor latency over throughput. This is the default because MoQ control
-  /// messages, request streams, and Object chunks are latency-sensitive.
+  /// Favor latency over throughput.
   LowLatency
   /// Favor throughput over latency for bulk Object transfers.
   MaxThroughput
@@ -24,7 +23,6 @@ pub extend ExecutionProfile with @moonbitlang/core/debug.Debug::{to_repr}
 pub extend ExecutionProfile with Eq::{equal, not_equal}
 
 ///|
-/// Return the value passed to the native stub for this execution profile.
 fn ExecutionProfile::code(self : ExecutionProfile) -> Int32 {
   match self {
     LowLatency => 0
@@ -80,11 +78,9 @@ pub(all) struct TransportConfig {
   /// Maximum locally opened streams the adapter keeps active. Default 64
   /// matches the browser adapter's outgoing stream limit.
   max_active_outgoing_streams : Int32
-  /// QUIC peer-initiated bidirectional stream limit. Default 64 preserves the
-  /// existing Draft 22 relay/probe behavior.
+  /// QUIC peer-initiated bidirectional stream limit. Default 64.
   max_peer_bidi_streams : Int32
-  /// QUIC peer-initiated unidirectional stream limit. Default 64 preserves the
-  /// existing Draft 22 relay/probe behavior.
+  /// QUIC peer-initiated unidirectional stream limit. Default 64.
   max_peer_unidi_streams : Int32
   /// QUIC handshake timeout. Default 10 s bounds a stalled TLS/QUIC handshake
   /// while leaving room for slower interop peers.
@@ -101,14 +97,14 @@ pub(all) struct TransportConfig {
   execution_profile : ExecutionProfile
   /// Whether MsQuic buffers stream sends internally. Default `false` keeps the
   /// local send-buffer lifetime under MoonBit's control (`SendComplete`
-  /// releases it) and matches the existing behavior.
+  /// releases it).
   send_buffering : Bool
   /// Whether QUIC DATAGRAM receive callbacks are enabled. Default `true` so
   /// Object Datagrams can be received.
   datagram_receive : Bool
   /// Application error code passed to MsQuic when MoonBit decides an internal
-  /// allocation failure must shut the connection down. Default 1 matches the
-  /// previous native behavior; the decision itself stays in MoonBit.
+  /// allocation failure must shut the connection down. Default 1; the decision
+  /// itself stays in MoonBit.
   internal_shutdown_code : Int64
   /// Per-stage shutdown wait used by `Connection::poll_close` and
   /// `Connection::close`. Default 1000 ms. The non-blocking
@@ -153,9 +149,6 @@ pub fn TransportConfig::default() -> TransportConfig {
 }
 
 ///|
-/// Reject values that cannot be handed to the native stub. The C stub only
-/// performs primitive operations and returns status; all configuration
-/// decisions and user-facing messages live here.
 fn TransportConfig::validate(
   self : TransportConfig,
 ) -> Unit raise TransportError {

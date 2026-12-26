@@ -215,8 +215,6 @@ pub fn decode_datagram(input : Bytes) -> DecodeResult[ReceivedDatagram] {
 }
 
 ///|
-/// Validate the generic Key-Value-Pair syntax used by Object Properties.
-/// Unknown property types remain valid when their wire structure is valid.
 fn valid_object_properties(input : Bytes) -> Bool {
   let mut next = 0
   let mut previous = 0UL

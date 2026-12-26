@@ -52,8 +52,6 @@ fn exercise_wire_input(input : Bytes) -> Bool {
 }
 
 ///|
-/// Deterministic malformed-input smoke corpus for the public wire decoders.
-/// The fixed seed makes any discovered failure straightforward to reproduce.
 test "wire decoders tolerate deterministic arbitrary byte inputs" {
   let mut state = 0x6d6f712d6d6274UL
   for _ in 0..<1024 {

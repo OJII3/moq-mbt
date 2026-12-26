@@ -177,8 +177,6 @@ fn location_filter_from_fetch_range(
 }
 
 ///|
-/// Convert an inclusive FETCH_OK End Location to the d18-style [start, end)
-/// representation this session keeps internally.
 fn exclusive_end_from_inclusive(
   location : @protocol.FetchLocation,
 ) -> @protocol.FetchLocation {
@@ -288,7 +286,7 @@ priv struct InboundFetchDataStream {
   request_id : RequestId
   buffer : ByteQueue
   mut pending_frame_length : Int32?
-  mut pending_header_length : Int32?
+  mut pending_header_validation_length : Int32?
   decoder : @protocol.FetchDataDecoder?
 }
 
@@ -544,7 +542,7 @@ pub fn Session::send_fetch_range_end(
 }
 
 ///|
-/// End the Fetch data stream. The receiver reports success only after this FIN.
+/// The receiver reports success only after this FIN.
 pub fn Session::finish_fetch(
   self : Session,
   request_id : RequestId,
@@ -715,7 +713,7 @@ fn Session::start_inbound_fetch_data(
     request_id,
     buffer: ByteQueue::new(),
     pending_frame_length: None,
-    pending_header_length: None,
+    pending_header_validation_length: None,
     decoder: Some(decoder),
   }
   Ok([])
@@ -919,29 +917,31 @@ fn Session::process_inbound_fetch_data(
       return Ok(actions)
     }
     let decoder = data.decoder.unwrap()
-    let (frame_length, frame_header_length) : (Int32, Int32) = match
+    let (frame_length, frame_header_validation_length) : (Int32, Int32) = match
       data.pending_frame_length {
       Some(length) => {
         if data.buffer.length() < length {
           return Ok(actions)
         }
-        (length, data.pending_header_length.unwrap_or(length))
+        (length, data.pending_header_validation_length.unwrap_or(length))
       }
       None =>
         match scan_fetch_data_frame(data.buffer) {
           FrameScanReady(scan) =>
             if data.buffer.length() >= scan.total_length {
-              (scan.total_length, scan.header_length)
+              (scan.total_length, scan.header_validation_length)
             } else {
               match
                 decoder.decode_next_view(
-                  data.buffer.peek_prefix_view(scan.header_length),
+                  data.buffer.peek_prefix_view(scan.header_validation_length),
                 ) {
                 Invalid(error) => return Err(Decode(error))
                 Complete(_, _) => return Err(Decode(MalformedControlMessage))
                 Incomplete => {
                   data.pending_frame_length = Some(scan.total_length)
-                  data.pending_header_length = Some(scan.header_length)
+                  data.pending_header_validation_length = Some(
+                    scan.header_validation_length,
+                  )
                   return Ok(actions)
                 }
               }
@@ -964,11 +964,13 @@ fn Session::process_inbound_fetch_data(
     let decoded = match data.buffer.peek_contiguous_view(0, frame_length) {
       Some(view) => decoder.decode_next_view(view)
       None =>
-        if frame_header_length < frame_length {
-          let header_view = data.buffer.peek_prefix_view(frame_header_length)
+        if frame_header_validation_length < frame_length {
+          let header_view = data.buffer.peek_prefix_view(
+            frame_header_validation_length,
+          )
           let payload = data.buffer.peek_range(
-            frame_header_length,
-            frame_length - frame_header_length,
+            frame_header_validation_length,
+            frame_length - frame_header_validation_length,
           )
           decoder.decode_next_with_payload(header_view, payload)
         } else {
@@ -981,7 +983,7 @@ fn Session::process_inbound_fetch_data(
       Complete(frame, consumed) => {
         data.buffer.consume(consumed)
         data.pending_frame_length = None
-        data.pending_header_length = None
+        data.pending_header_validation_length = None
         match frame {
           FetchDataObject(object) => {
             if !fetch_object_in_range(fetch, object) {
@@ -1355,7 +1357,6 @@ fn valid_fetch_group_order(
 }
 
 ///|
-/// The nested parameter list carried by FILL_PARAMETERS, if present.
 fn fill_parameter_list(
   parameters : Array[@protocol.MessageParameter],
 ) -> Array[@protocol.MessageParameter]? {
@@ -1371,8 +1372,6 @@ fn fill_parameter_list(
 }
 
 ///|
-/// The fill range filter: the LOCATION_FILTER inside FILL_PARAMETERS when
-/// present, then the subscription's own LOCATION_FILTER.
 fn fill_location_filter(
   fill : Array[@protocol.MessageParameter],
   subscription : Array[@protocol.MessageParameter],
@@ -1389,8 +1388,6 @@ fn fill_location_filter(
 }
 
 ///|
-/// Resolve a fill filter to the d18-style [start, end) range its fetch stream
-/// carries. None when nothing has been published or the range is empty.
 fn resolve_fill_range(
   filter : @protocol.LocationFilter,
   largest : (UInt64, UInt64)?,
@@ -1446,8 +1443,6 @@ fn resolve_fill_range(
 }
 
 ///|
-/// Create the fetch state for a fill fetch stream. Fill streams have no
-/// request stream and no FETCH_OK, so they start accepted.
 fn Session::register_fill_fetch(
   self : Session,
   subscription_request_id : RequestId,
@@ -1475,9 +1470,6 @@ fn Session::register_fill_fetch(
 }
 
 ///|
-/// Update a local fill fetch's range once SUBSCRIBE_OK reports Largest Object.
-/// Remove the fetch when the resolved range is empty so no phantom fill stream
-/// remains accepted.
 fn Session::update_local_fill_range(
   self : Session,
   request_id : RequestId,
@@ -1516,9 +1508,6 @@ fn Session::complete_fill_owner_publish_done(
 }
 
 ///|
-/// Stop fill fetches that already have an open data stream when PUBLISH_DONE
-/// arrives. Unopened fill fetches stay accepted until their FetchHeader
-/// arrives so their stream is still counted toward the subscription drain.
 fn Session::stop_open_fill_fetches_on_publish_done(
   self : Session,
   subscription_request_id : RequestId,
@@ -1549,8 +1538,6 @@ fn Session::stop_open_fill_fetches_on_publish_done(
 }
 
 ///|
-/// Discard unopened fill fetches once a subscription's PUBLISH_DONE drain has
-/// completed so they cannot linger as stale accepted requests.
 fn Session::discard_unopened_fill_fetches(
   self : Session,
   subscription_request_id : RequestId,
@@ -1568,9 +1555,6 @@ fn Session::discard_unopened_fill_fetches(
 }
 
 ///|
-/// Terminate and release every fill fetch owned by a subscription. The
-/// terminal fetch records remain as tombstones so late transport events for
-/// their fetch Request IDs can still be rejected without ending the session.
 fn Session::remove_fill_fetches(
   self : Session,
   subscription_request_id : RequestId,

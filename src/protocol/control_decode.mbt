@@ -10,9 +10,6 @@ pub fn decode_control(input : Bytes) -> DecodeResult[ControlMessage] {
 }
 
 ///|
-/// Read the framing header shared by every control message: a vi64 message
-/// kind followed by a two-byte payload length. Returns the kind, payload start
-/// offset, and total frame length. Only the leading header bytes are required.
 fn control_frame_header(input : Bytes) -> (UInt64, Int32, Int32)? {
   guard read_vi64(input, 0, input.length()) is Some((kind, header)) else {
     return None
@@ -37,14 +34,8 @@ pub fn control_frame_length(input : Bytes) -> DecodeResult[Int32] {
 }
 
 ///|
-/// Decode one control message using its stream and response context. Use this
-/// entry point for GOAWAY and REQUEST_OK so their context-specific fields are
-/// checked instead of inferred from the payload.
-///
-/// Context is required when the same message type has a different shape
-/// depending on where it appears. `RequestStreamFor(context)` tells the decoder
-/// which request type a REQUEST_OK answers; `FetchRequestStream` selects the
-/// FETCH update parameter scope.
+/// Use this entry point for GOAWAY and REQUEST_OK so their context-specific
+/// fields are checked instead of inferred from the payload.
 pub fn decode_control_with_context(
   input : Bytes,
   context : ControlStreamContext,

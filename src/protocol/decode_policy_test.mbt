@@ -4,8 +4,6 @@ fn u16_be(value : Int32) -> Bytes {
 }
 
 ///|
-/// Build a REQUEST_UPDATE parameter list with `depth` nested FILL_PARAMETERS
-/// values around an empty innermost list.
 fn nested_fill_parameters(depth : Int32) -> Bytes {
   let lengths : Array[Int32] = [1]
   for _ in 1..<=depth {
@@ -53,10 +51,9 @@ test "unknown parameters fail with UnsupportedParameter" {
 
 ///|
 test "parameters outside the message scope fail with InvalidParameterScope" {
-  // SUBSCRIBE carrying the PUBLISH-only DELIVERY_TIMEOUT parameter (0x08).
-  let wire = b"\x03\x00\x06\x00\x00\x00\x01\x08\x01"
+  let subscribe_with_publish_only_delivery_timeout = b"\x03\x00\x06\x00\x00\x00\x01\x08\x01"
   assert_eq(
-    @protocol.decode_control(wire),
+    @protocol.decode_control(subscribe_with_publish_only_delivery_timeout),
     Invalid(InvalidParameterScope(0x08)),
   )
 }

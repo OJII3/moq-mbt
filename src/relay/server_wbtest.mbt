@@ -1,7 +1,4 @@
 ///|
-/// In-memory connection for the relay adapter event-loop tests. It implements
-/// the primitive `ConnectionOps` boundary and the relay-specific event and
-/// datagram-capability surface without MsQuic.
 priv struct FakeRelayConnection {
   events : Array[@transport.Event]
   sent : Array[(Int64, Bytes, Bool)]
@@ -171,8 +168,6 @@ impl RelayConnectionOps for FakeRelayConnection with fn offered_version(self) {
 }
 
 ///|
-/// In-memory listener with the same accept/wait/activity/close contract as
-/// `@transport.Server`.
 priv struct FakeRelayListener {
   accepted : Array[FakeRelayConnection]
   mut activity_counter : UInt64
@@ -289,8 +284,6 @@ test "relay engine accepts a connection and drives transport events" {
   assert_eq(engine.connections.length(), 1)
   assert_true(engine.core.connection_exists(1L))
   assert_true(engine.core.connection_active(1L))
-  // The server session opened its control stream and sent SETUP through the
-  // fake connection.
   assert_eq(connection.sent.length(), 1)
   assert_eq(connection.sent[0].0, 10L)
   assert_eq(engine.core.stats().unexpected_session_errors, 0UL)
@@ -313,8 +306,6 @@ test "relay engine rejects an accepted connection with an unsupported negotiated
 test "relay engine verifies a deferred ALPN negotiation when Connected arrives" {
   let listener = FakeRelayListener::new()
   let connection = FakeRelayConnection::new()
-  // The handshake has not completed at accept time, so the relay starts the
-  // session with the offered version and verifies the selected ALPN later.
   connection.negotiated_alpn = None
   listener.push(connection)
   let engine = fake_relay_engine(listener~, fn() { 0UL })
@@ -340,10 +331,6 @@ fn fake_publish_bytes(request_id : UInt64, track_alias : UInt64) -> Bytes {
 }
 
 ///|
-/// Build an engine whose single connection is already backpressured. The first
-/// PUBLISH response blocks on the in-flight send limit and fills the single
-/// pending-action slot, so the second PUBLISH response cannot be admitted and
-/// stays in the driver's deferred queue after the core drains notices.
 fn backpressured_relay_engine() -> (
   RelayEngine[FakeRelayConnection],
   FakeRelayConnection,
@@ -381,9 +368,6 @@ test "relay engine keeps consuming events and completes sends while output is st
   assert_false(driver.input_backpressured())
   assert_true(connection.events.is_empty())
   let sent_before = connection.sent.length()
-  // Output-side backpressure (staged actions) does not stop the relay from
-  // feeding session events: the driver consumes them and stages the resulting
-  // actions in order.
   for attempt = 0; attempt < 5; attempt = attempt + 1 {
     let stream : Int64 = 22L + attempt.to_int64()
     connection.push_event(StreamStarted(StreamId(stream), Bidirectional))
@@ -402,9 +386,6 @@ test "relay engine keeps consuming events and completes sends while output is st
     assert_true(engine.core.connection_active(1L))
   }
   assert_eq(connection.sent.length(), sent_before)
-  // A session event ahead of a completion event in the transport FIFO must
-  // not stall the completion: both are consumed and the completion releases
-  // the in-flight send so pending output can advance.
   let completion_stream = connection.sent[0].0
   connection.push_event(StreamStarted(StreamId(28), Bidirectional))
   connection.push_event(Data(StreamId(28), fake_publish_bytes(14UL, 8UL)))
@@ -434,8 +415,6 @@ test "relay engine waits instead of spinning while the driver is backpressured" 
   engine.poll(100)
   assert_eq(listener.waits.length(), 1)
   assert_true(listener.waits[0].1 > 0)
-  // A negative timeout waits for transport activity instead of returning at
-  // zero delay.
   engine.poll(-1)
   assert_eq(listener.waits.length(), 2)
   assert_eq(listener.waits[1].1, -1)
@@ -449,8 +428,6 @@ test "relay engine polls closing connections after the core closes" {
   let engine = fake_relay_engine(listener~, fn() { 0UL })
   engine.cycle()
   assert_eq(engine.connections.length(), 1)
-  // An unstarted connection is cleaned up by drain, closing the core while its
-  // non-blocking shutdown is still pending.
   engine.drain()
   engine.cycle()
   assert_true(engine.core.closed())
@@ -459,7 +436,6 @@ test "relay engine polls closing connections after the core closes" {
   engine.poll(0)
   assert_false(engine.closing_connections.is_empty())
   assert_false(listener.closed)
-  // The pending shutdown keeps being polled after the core closed.
   let polls_before = connection.close_polls.length()
   connection.close_ready = true
   engine.poll(0)
@@ -485,8 +461,6 @@ test "relay engine run waits for closing connections before returning" {
   engine.cycle()
   assert_eq(engine.connections.length(), 1)
   engine.drain()
-  // `run` must not return until the pending shutdown completes even though the
-  // core closes on the first cycle.
   engine.run()
   assert_true(engine.core.closed())
   assert_true(engine.closing_connections.is_empty())
@@ -502,7 +476,6 @@ test "relay engine polls closing connections without blocking" {
   let engine = fake_relay_engine(listener~, fn() { now.val })
   engine.cycle()
   assert_eq(engine.connections.length(), 1)
-  // Simulate the core deciding to clean the connection up (transport closed).
   engine.core.transport_closed(1L)
   now.val = 7UL
   engine.cycle()
@@ -514,20 +487,41 @@ test "relay engine polls closing connections without blocking" {
   assert_eq(connection.close_polls.length(), 1)
   assert_eq(connection.close_polls[0].0, 7UL)
   assert_eq(connection.close_polls[0].1, timeout)
-  // Polling is bounded to 5 ms while a shutdown is pending.
   engine.poll(100)
   assert_eq(listener.waits.length(), 1)
   assert_eq(listener.waits[0].1, 5)
   assert_eq(engine.closing_connections.length(), 1)
-  // A zero timeout still runs a cycle but never waits.
   engine.poll(0)
   assert_eq(listener.waits.length(), 1)
-  // Once the fake reports shutdown completion, the connection is released.
   connection.close_ready = true
   now.val = 8UL
   engine.cycle()
   assert_true(engine.closing_connections.is_empty())
   assert_eq(connection.close_polls.length(), 4)
+}
+
+///|
+test "relay engine treats repeated begin_close as one shutdown" {
+  let listener = FakeRelayListener::new()
+  let connection = FakeRelayConnection::new()
+  listener.push(connection)
+  let engine = fake_relay_engine(listener~, fn() { 0UL })
+  engine.cycle()
+  let entry = engine.connections.get(1L).unwrap()
+  entry.driver.begin_close()
+  entry.driver.begin_close()
+  assert_true(connection.closing)
+  assert_eq(connection.close_calls, 1)
+  engine.core.transport_closed(1L)
+  engine.cycle()
+  assert_eq(engine.connections.length(), 0)
+  assert_eq(engine.closing_connections.length(), 1)
+  assert_eq(connection.close_calls, 1)
+  assert_eq(connection.close_polls.length(), 1)
+  connection.close_ready = true
+  engine.cycle()
+  assert_true(engine.closing_connections.is_empty())
+  assert_eq(connection.close_calls, 1)
 }
 
 ///|
@@ -546,9 +540,7 @@ test "relay engine does not block on connections rejected by max_connections" {
   assert_false(engine.core.connection_exists(2L))
   assert_true(second.closing)
   assert_eq(second.close_calls, 1)
-  // The rejected connection was polled non-blockingly once in this cycle.
   assert_eq(second.close_polls.length(), 1)
-  // The pending close keeps the listener wait bounded instead of blocking.
   engine.poll(100)
   assert_eq(listener.waits.length(), 1)
   assert_eq(listener.waits[0].1, 5)
@@ -626,7 +618,6 @@ test "relay engine closes listener and connections on close" {
   assert_true(engine.core.closed())
   assert_true(engine.connections.is_empty())
   assert_true(listener.closed)
-  // Idempotent.
   let second_close = Ref(0)
   engine.close(fn(_c) { second_close.val = second_close.val + 1 })
   assert_eq(second_close.val, 0)

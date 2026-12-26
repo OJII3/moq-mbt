@@ -94,7 +94,6 @@ fn WebTransportDatagramManager::new(
 }
 
 ///|
-/// Pause the datagram reader loop. Datagrams already queued remain bounded.
 fn WebTransportDatagramManager::pause_reading(
   self : WebTransportDatagramManager,
 ) -> Unit {
@@ -102,7 +101,6 @@ fn WebTransportDatagramManager::pause_reading(
 }
 
 ///|
-/// Resume the paused datagram reader loop.
 fn WebTransportDatagramManager::resume_reading(
   self : WebTransportDatagramManager,
 ) -> Unit {
@@ -116,7 +114,6 @@ fn WebTransportDatagramManager::resume_reading(
 }
 
 ///|
-/// Resolve when reading is allowed to continue.
 fn WebTransportDatagramManager::wait_for_read_resume(
   self : WebTransportDatagramManager,
 ) -> @js.Promise[Unit] {
@@ -301,27 +298,19 @@ fn WebTransportDatagramManager::send_datagram(
       Err(DatagramTooLarge(bytes.length(), max_length)),
     )
   }
-  if !self.send_budget.has_capacity(bytes.length()) {
+  guard self.send_budget.try_acquire(bytes.length()) is Some(reservation) else {
     return @js.Promise::resolve(Err(DatagramQueueFull))
-  }
-  self.send_budget.acquire(bytes.length())
-  let released = Ref(false)
-  let release_budget = fn() -> Unit {
-    if !released.val {
-      released.val = true
-      self.send_budget.release(bytes.length())
-    }
   }
   let complete = fn(
     result : Result[Unit, WebTransportDatagramError],
   ) -> @js.Promise[Result[Unit, WebTransportDatagramError]] {
-    release_budget()
+    reservation.release()
     @js.Promise::resolve(result)
   }
   let fail_send = fn(
     error : @js.Any,
   ) -> @js.Promise[Result[Unit, WebTransportDatagramError]] {
-    release_budget()
+    reservation.release()
     @js.Promise::resolve(Err(DatagramWriteFailed(webtransport_failure(error))))
   }
   let start_write = fn() -> @js.Promise[Result[Unit, WebTransportDatagramError]] {
@@ -345,11 +334,7 @@ fn WebTransportDatagramManager::send_datagram(
             @js.Any,
           ] {
             let data = bytes_to_uint8array(bytes)
-            // Call the browser's write directly instead of the async wrapper,
-            // which awaits the write promise and serializes datagram sends.
-            let write : @js.Promise[Unit] = @js.any(writer)
-              ._call("write", [data.as_any()])
-              .cast()
+            let write = write_chunk_without_awaiting(writer, data)
             Ok(write)
           }) catch {
             ThrowError(error) => Err(error)
@@ -365,10 +350,8 @@ fn WebTransportDatagramManager::send_datagram(
     }
   }
   @js.throwable(fn() -> @js.Promise[Result[Unit, WebTransportDatagramError]] {
-    // `writer.ready` is only needed when the stream has no capacity. Waiting
-    // for it unconditionally costs a promise round trip per datagram.
-    let desired_size : Int32 = writer.desiredSize().cast()
-    if desired_size > 0 {
+    let writable_room : Int32 = writer.desiredSize().cast()
+    if writable_room > 0 {
       start_write()
     } else {
       writer

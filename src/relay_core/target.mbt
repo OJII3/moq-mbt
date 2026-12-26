@@ -152,10 +152,6 @@ fn RelayCore::open_downstream_target(
 }
 
 ///|
-/// Queue one frame for a target, enforcing the per-destination or per-link
-/// byte cap, the per-connection send-buffer budget, and the aggregate relay
-/// buffer budget. Returns false when the frame was dropped or the target was
-/// retired.
 fn RelayCore::enqueue_target_frame(
   self : RelayCore,
   target : OutgoingTarget,
@@ -201,10 +197,6 @@ fn RelayCore::enqueue_target_frame(
 }
 
 ///|
-/// Queue a frame for one target and, once its Object stream is open, hand as
-/// many queued frames to the session as the driver accepts without
-/// backpressure. Frames stay queued while the driver is backpressured so a
-/// slow subscriber is throttled instead of ending its connection.
 fn RelayCore::forward_frame_to_target(
   self : RelayCore,
   target : OutgoingTarget,
@@ -234,9 +226,6 @@ fn RelayCore::forward_frame_to_target(
 }
 
 ///|
-/// Flush queued frames for an open target while the driver is not
-/// backpressured. Retires the target on a driver failure or session error and
-/// finishes the Object stream once the queue drained.
 fn RelayCore::flush_target(self : RelayCore, target : OutgoingTarget) -> Unit {
   if target.retired || target.dead {
     return
@@ -289,9 +278,6 @@ fn RelayCore::flush_target(self : RelayCore, target : OutgoingTarget) -> Unit {
 }
 
 ///|
-/// Finish a target's Object stream once all queued frames have been handed to
-/// the session. If frames are still queued (for example while backpressured)
-/// the finish is deferred until `flush_target` drains them.
 fn RelayCore::finish_target_stream(
   self : RelayCore,
   target : OutgoingTarget,

@@ -79,7 +79,6 @@ pub fn range_filter_kind_valid(
 }
 
 ///|
-/// Whether a Range Filter property type is even, as required for 0x28/0x29.
 fn filter_property_type_even_impl(
   value : UInt64,
 ) -> Bool where {
@@ -89,7 +88,6 @@ fn filter_property_type_even_impl(
 }
 
 ///|
-/// Whether a span has an inclusive end below its start.
 fn filter_span_end_before_start_impl(
   span : FilterSpan,
 ) -> Bool where {
@@ -102,7 +100,6 @@ fn filter_span_end_before_start_impl(
 }
 
 ///|
-/// Whether a 0x27 PRIORITY span leaves the 0..255 priority domain.
 fn filter_priority_span_invalid_impl(
   span : FilterSpan,
 ) -> Bool where {
@@ -119,7 +116,6 @@ fn filter_priority_span_invalid_impl(
 }
 
 ///|
-/// Check every span of one clause: end >= start and, for 0x27, <= 255.
 fn filter_clause_spans_invalid_impl(
   spans : FixedArray[FilterSpan],
   c : FilterClauseSpec,
@@ -148,7 +144,6 @@ fn filter_clause_spans_invalid_impl(
 }
 
 ///|
-/// Check the per-clause Range Filter validity rules (a), (b), (c), (e), (f).
 fn filter_clause_local_invalid_impl(
   spans : FixedArray[FilterSpan],
   c : FilterClauseSpec,
@@ -197,7 +192,6 @@ fn filter_clause_property_type_invalid(
 }
 
 ///|
-/// Whether two clauses have the same (kind, set_id, property_type) key.
 fn filter_clause_same_key_impl(
   a : FilterClauseSpec,
   b : FilterClauseSpec,
@@ -225,7 +219,6 @@ fn filter_clause_same_key_impl(
 }
 
 ///|
-/// Whether any clause fails the local validity rules.
 fn filter_clauses_have_any_invalid_impl(
   clauses : FixedArray[FilterClauseSpec],
   spans : FixedArray[FilterSpan],
@@ -263,8 +256,6 @@ fn filter_duplicate_prefix_step(
 }
 
 ///|
-/// Whether any two non-removal clauses share a (kind, set_id, property_type)
-/// key.
 fn filter_clauses_have_duplicate_impl(
   clauses : FixedArray[FilterClauseSpec],
 ) -> Bool where {
@@ -341,7 +332,6 @@ pub fn selected_publisher_priority(
 }
 
 ///|
-/// Whether `value` lies in one inclusive span.
 fn filter_span_match_impl(
   value : UInt64,
   span : FilterSpan,
@@ -401,7 +391,6 @@ pub fn optional_value_in_filter_spans(
 }
 
 ///|
-/// Match a property's varint values against spans; `None` never matches.
 #warnings("-unused_value")
 fn property_values_match_spans_impl(
   values : FixedArray[UInt64]?,
@@ -435,7 +424,6 @@ fn property_values_match_spans_impl(
 }
 
 ///|
-/// AND of clause match results within one set (vacuously true when empty).
 #warnings("-unused_value")
 fn clauses_match_impl(
   matches : FixedArray[Bool],
@@ -457,7 +445,6 @@ fn clauses_match_impl(
 }
 
 ///|
-/// Callers handle the no-set case (always allow).
 #warnings("-unused_value")
 fn any_set_matches_impl(
   matches : FixedArray[Bool],

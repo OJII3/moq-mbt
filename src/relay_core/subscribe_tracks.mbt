@@ -53,8 +53,6 @@ fn pending_subscriptions_hold_track(
 }
 
 ///|
-/// Whether the connection already holds or awaits a direct subscription for
-/// `track_key`, so a SUBSCRIBE_TRACKS-driven PUBLISH would duplicate it.
 fn RelayCore::connection_has_direct_subscription(
   self : RelayCore,
   conn : RelayConnection,
@@ -318,11 +316,6 @@ fn RelayCore::stop_outgoing_publish(
 }
 
 ///|
-/// Expire outgoing PUBLISH requests that have not created their link within
-/// `max_request_wait_ms`, including accepted-but-unlinked cases. When a link
-/// exists for the request, clear its deadline and let `stop_outgoing_publish`
-/// stop it so the link drains consistently. Otherwise drop the wait state and
-/// cancel the local request unless it was already linked.
 fn RelayCore::expire_outgoing_publishes(self : RelayCore) -> Unit {
   let now = self.now_ms
   for id in self.connection_ids() {
@@ -355,9 +348,6 @@ fn RelayCore::expire_outgoing_publishes(self : RelayCore) -> Unit {
         state.deadline_ms = None
         self.stop_outgoing_publish(conn, request_id)
       } else {
-        // No link is available to drain; drop the wait state so it cannot
-        // expire again. A stale accepted+linked state has no local request
-        // left to cancel.
         conn.outgoing_publishes.remove(request_id)
         if !(state.accepted && state.link_created) {
           match conn.operations.cancel_request(request_id) {
@@ -460,8 +450,6 @@ fn RelayCore::start_outgoing_publish(
   key : String,
   hub : HubTrack,
 ) -> Unit {
-  // A peer that sent GOAWAY or a core that is draining must not initiate new
-  // PUBLISH requests.
   if conn.draining || self.draining {
     return
   }

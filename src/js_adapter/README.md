@@ -92,9 +92,8 @@ does not expose QUIC acknowledgement for this operation. Call
 `abort_stream_write(reference, error_code)` to reset the send side.
 
 The adapter bounds active incoming streams and active outgoing streams
-independently (64 each) and pending local stream opens (64). Separating the
-limits keeps local subscriptions from consuming the capacity reserved for peer
-publishers. Queued writes are bounded by 256 operations and 1 MiB; queued
+independently (64 each) and pending local stream opens (64). Queued writes are
+bounded by 256 operations and 1 MiB; queued
 stream events by 256 events and 1 MiB of data. Exceeding an event or active
 stream limit stops only the affected stream and emits `StreamOverflow` with
 `EventQueueCount`, `EventQueueBytes`, or `ActiveStreamLimit`. The session turns
@@ -175,11 +174,6 @@ The transport returns `Retry` before writing when
 the local browser send budget is full; stream-local and queue-full write
 failures map to stream outcomes (`WriteCanceled` or `WriteReset`) instead of
 terminating the session, while connection-level failures remain `WriteFailed`.
-The driver starts the session after WebTransport negotiation succeeds.
-Pending notice byte limits count variable-length payloads across all session
-notices, not just object payloads. I/O promises feed completion or failure
-events back into the session; backpressure alone pauses and resumes the
-stream and datagram readers.
 
 Stream opens check the adapter's pending-open and active-outgoing limits
 synchronously before returning `Accepted`. The browser's
@@ -241,8 +235,7 @@ desired_subscriptions=desired, config=config, driver_config=driver_config)`.
 format with `Show` for a complete user-facing description. `backpressured()`, `input_backpressured()`,
 and `is_closed()` expose the driver state through the facade, while
 `negotiated_version()`, `offered_version()`, `was_closed_locally()`, and
-`receiving_paused()` expose the connection state that was previously reached
-through the removed `connection` / `driver` fields.
+`receiving_paused()` expose the connection state.
 
 See [`examples/browser`](../examples/browser) for a runnable publish /
 subscribe page.

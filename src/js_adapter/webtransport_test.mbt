@@ -185,7 +185,6 @@ async test "WebTransport connection and session lifecycle" {
   for pending in excess_writes {
     assert_true(pending.wait() is Ok(_))
   }
-  // Byte pressure is independent of the number of pending writes.
   ffi_fake_delay_stream_writes()
   let full_byte_budget = connection.write_stream(
     stream,
@@ -340,8 +339,6 @@ async test "WebTransport connection and session lifecycle" {
   assert_true(
     outgoing_full.last_overflow is Some({ reason: ActiveStreamLimit, .. }),
   )
-  // Incoming publisher streams have their own budget, so a full outgoing table
-  // does not prevent the peer from opening more streams.
   for _ in 0..<64 {
     ffi_fake_push_peer_unidirectional_idle()
   }
@@ -403,8 +400,6 @@ async test "WebTransport connection and session lifecycle" {
   assert_eq(capability.max_length, 7)
   assert_true(connection.send_datagram(b"1234567").wait() is Ok(_))
   assert_eq(ffi_fake_datagram_write(), "1234567")
-  // With free stream capacity the write starts without waiting for
-  // `writer.ready`, so the browser write is issued in the same turn.
   ignore(connection.send_datagram(b"sync"))
   assert_eq(ffi_fake_datagram_write(), "sync")
   match connection.send_datagram(b"12345678").wait() {
@@ -427,8 +422,6 @@ async test "WebTransport connection and session lifecycle" {
     _ => fail("datagram above the reduced maximum was accepted")
   }
   ffi_fake_set_max_datagram_size(7)
-  // Force backpressure so the next send waits for `writer.ready` and rechecks
-  // the maximum after that wait.
   ffi_fake_delay_datagram_writes()
   let blocking_write = connection.send_datagram(b"block")
   let pending_size_check = connection.send_datagram(b"1234567")
@@ -467,7 +460,6 @@ async test "WebTransport connection and session lifecycle" {
       fail("unexpected datagram event")
   }
 
-  // The byte limit must reject overflow and recover after completion.
   ffi_fake_set_max_datagram_size(1024 * 1024)
   ffi_fake_delay_datagram_writes()
   let full_byte_budget = connection.send_datagram(Bytes::make(1024 * 1024, 0))
@@ -487,7 +479,6 @@ async test "WebTransport connection and session lifecycle" {
     _ => fail("datagram write rejection was reported as success")
   }
   ffi_fake_allow_datagram_writes()
-  // A failed WritableStream stays errored, but its send budget must be freed.
   for _ in 0..<2 {
     match connection.send_datagram(Bytes::make(1024 * 1024, 0)).wait() {
       Err(DatagramWriteFailed(_)) => ()
@@ -732,7 +723,6 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
     None => fail("session driver stopped before control stream opened")
   }
 
-  // StreamReset without streamErrorCode on a known request stream must not kill the session.
   let track1 = @protocol.TrackName::{
     namespace_fields: [b"demo"],
     name: b"video",
@@ -759,7 +749,6 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   }
   assert_eq(driver.operations().state(), Active)
 
-  // SendStopped without streamErrorCode on a known request stream must not kill the session.
   let track2 = @protocol.TrackName::{
     namespace_fields: [b"demo"],
     name: b"audio",
@@ -786,7 +775,6 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
   }
   assert_eq(driver.operations().state(), Active)
 
-  // Stream write failure without streamErrorCode and non-session source maps to WriteCanceled.
   ffi_fake_reject_next_bidi_write()
   let track3 = @protocol.TrackName::{
     namespace_fields: [b"demo"],
@@ -832,7 +820,6 @@ async fn webtransport_reports_event_byte_overflow() -> Unit {
     Ok(stream) => stream
     Err(error) => fail(error.message)
   }
-  // Leave StreamStarted queued, then exceed the queued data byte limit.
   ffi_fake_push_created_data(
     @js_adapter.bytes_to_uint8array(Bytes::make(1024 * 1024 + 1, 0)),
   )
@@ -882,8 +869,6 @@ async fn webtransport_session_driver_drops_only_overflowed_stream() -> Unit {
     None => fail("session driver stopped before SETUP completed")
   }
 
-  // The control stream already occupies one incoming slot. Fill the rest, then
-  // let one more peer stream arrive; only that stream is dropped.
   for _ in 0..<64 {
     ffi_fake_push_peer_unidirectional_idle()
   }
@@ -970,7 +955,6 @@ async fn drain_driver_notices(
 async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   ffi_install_timer_tracker()
   errdefer ffi_uninstall_timer_tracker()
-  // 1. Clean local close clears clock_timer.
   ffi_install_fake_webtransport("moqt-22", false, false)
   let clean_conn = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/clean") {
@@ -993,7 +977,6 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   drain_driver_notices(clean_driver)
   assert_eq(ffi_active_timer_count(), 0)
 
-  // 2. PeerClose clears clock_timer.
   ffi_install_fake_webtransport("moqt-22", false, false)
   let peer_conn = match
     @js_adapter.WebTransportConnection::connect(
@@ -1017,7 +1000,6 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   drain_driver_notices(peer_driver)
   assert_eq(ffi_active_timer_count(), 0)
 
-  // 3. Ready rejection clears clock_timer.
   ffi_install_fake_webtransport("moqt-22", false, true)
   let fail_conn = match
     @js_adapter.WebTransportConnection::connect(
@@ -1040,7 +1022,6 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
   assert_eq(ffi_active_timer_count(), 0)
   ffi_uninstall_timer_tracker()
 
-  // 4. Sequential outgoing and incoming unidirectional streams leave the stream table empty.
   ffi_install_fake_webtransport("moqt-22", false, false)
   let stream_conn = match
     @js_adapter.WebTransportConnection::connect("moqt://example.test/stream-gc") {

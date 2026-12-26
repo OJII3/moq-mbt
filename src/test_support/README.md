@@ -33,9 +33,6 @@ assert_eq(driver.take_notices(), [
 ])
 ```
 
-This sample is mirrored by the `README sample compiles and runs against the
-current API` test in `helpers_test.mbt`.
-
 ## Helpers
 
 - `client_session(setup~, desired_subscriptions~, config~)` and
@@ -80,7 +77,3 @@ operations. Tests can explicitly complete those operations with cancellation,
 reset, failure, or `Abandoned` outcomes from `driver`. Session parsing, event
 handling, notices, and state transitions always belong to the existing session
 and driver packages.
-
-`helpers_test.mbt` covers Retry ordering, `Fatal`, pending limits (`QueueFull`
-and `TooLarge`), and notice overflow in both `Backpressure` and `FailSession`
-modes.

@@ -90,7 +90,6 @@ test "closed request-stream routes evict oldest tombstones but keep active route
     !session.request_routing.closed_request_stream_routes.contains(StreamId(20)),
   )
 
-  // The evicted stream ignores late events without parsing them as a new request.
   assert_eq(session.receive(StreamData(first_stream, b"late")), Ok([]))
   assert_eq(session.receive(SendCompleted(first_stream, Sent)), Ok([]))
   assert_eq(session.receive(InboundStreamFinished(first_stream)), Ok([]))
@@ -98,7 +97,6 @@ test "closed request-stream routes evict oldest tombstones but keep active route
   assert_eq(session.receive(SendStopped(first_stream, 1UL)), Ok([]))
   assert_eq(session.take_notices(), [])
 
-  // Newest closed tombstones still absorb late events.
   assert_eq(session.receive(StreamData(second_stream, b"late")), Ok([]))
   assert_eq(session.receive(StreamData(third_stream, b"late")), Ok([]))
   assert_eq(session.take_notices(), [])
@@ -172,7 +170,6 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
     session.request_routing.peer_request_ids.get(RequestId(7UL)) is None,
   )
 
-  // The newest closed route still absorbs late bytes rather than creating a request.
   let late_newest_request = @protocol.encode_subscribe({
     request_id: 9UL,
     track: { namespace_fields: [b"demo"], name: b"late", },
@@ -220,8 +217,6 @@ test "many evictions keep discarded markers bounded and newest tombstones absorb
     ),
   )
 
-  // The newest evicted discarded markers and retained closed routes still
-  // absorb late data without turning it into a new peer request.
   for index = 8; index < 12; index = index + 1 {
     assert_eq(session.receive(StreamData(streams[index], b"late")), Ok([]))
   }

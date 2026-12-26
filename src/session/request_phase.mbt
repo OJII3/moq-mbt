@@ -1,7 +1,4 @@
 ///|
-/// Shared request lifecycle phase. Families use Pending before the peer
-/// accepts the request, Accepted while the request is operational, and Terminal
-/// once no protocol response or update can move it further.
 #derive(Eq)
 priv enum RequestPhase {
   Pending

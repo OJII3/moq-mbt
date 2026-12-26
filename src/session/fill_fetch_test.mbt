@@ -356,7 +356,6 @@ test "rejected SUBSCRIBE with FILL_PARAMETERS releases fill fetch and allows dra
     Subscribe(LocalSubscribeRejectedNotice(subscription_id, error)),
   ])
 
-  // A late fill data stream for the terminated subscription is discarded.
   assert_eq(
     client.receive(InboundStreamStarted(StreamId(30), Unidirectional)),
     Ok([]),
@@ -905,8 +904,6 @@ test "local SUBSCRIBE with RelativeStart(0) fill range at UInt64 maximum accepts
     Subscribe(LocalSubscribeEstablishedNotice(subscription_id, 1UL)),
   ])
 
-  // RelativeStart(0) clamps Largest.Object.Group + 1 to the UInt64 maximum,
-  // so the fill stream for the max group is valid and must be accepted.
   let fill_object = fill_relative_object(0xffffffffffffffffUL, 0UL)
   let wire = @protocol.encode_fetch_header({
       request_id: subscription_id.to_uint64(),
@@ -1616,9 +1613,6 @@ test "PUBLISH_DONE rejects a late fill FetchHeader beyond the announced stream c
   )
   assert_eq(subscriber.take_notices(), [])
 
-  // A fill FetchHeader beyond stream_count must not be counted as an observed
-  // stream; reject it like an unexpected subgroup stream without closing the
-  // session.
   assert_eq(
     subscriber.receive(InboundStreamStarted(StreamId(32), Unidirectional)),
     Ok([]),
@@ -1786,4 +1780,34 @@ test "fill_fetch_bounds reports peer update fills but not local fills" {
     .unwrap()
   assert_eq(subscriber.fill_fetch_bounds(subscription_id), None)
   assert_eq(subscriber.fill_fetch_bounds(RequestId(99UL)), None)
+}
+
+///|
+test "FILL_PARAMETERS LOCATION_FILTER takes precedence over subscription LOCATION_FILTER" {
+  let publisher = publisher_announced()
+  ignore(
+    publisher.set_largest_published_location(RequestId(0UL), 5UL, 3UL).unwrap(),
+  )
+  let subscription_filter = @protocol.MessageParameter::{
+    kind: @protocol.location_filter_parameter_kind,
+    value: LocationFilter(AbsoluteStart(0UL, 0UL)),
+  }
+  let fill_filter = @protocol.MessageParameter::{
+    kind: @protocol.location_filter_parameter_kind,
+    value: LocationFilter(AbsoluteStart(4UL, 2UL)),
+  }
+  let fill = @protocol.MessageParameter::{
+    kind: @protocol.fill_parameters_parameter_kind,
+    value: FillParameters([fill_filter]),
+  }
+  let actions = accept_peer_filter_subscription(publisher, 3UL, 42, [
+    subscription_filter, fill,
+  ])
+  assert_true(
+    actions.contains(OpenStream(Unidirectional, FetchData(RequestId(3UL)))),
+  )
+  assert_eq(
+    publisher.fill_fetch_bounds(RequestId(3UL)),
+    Some(({ group: 4UL, object: 2UL, }, { group: 5UL, object: 4UL, })),
+  )
 }

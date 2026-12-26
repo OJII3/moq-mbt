@@ -1,15 +1,6 @@
 ///|
-/// Operational limits for one `Session`.
-///
-/// Byte limits are maximum buffered bytes and use the same `UInt64` width.
 /// A zero byte limit gives the corresponding buffer zero capacity, so incoming
-/// buffered bytes fail with a buffer-limit protocol error. The control stream
-/// buffer limit applies during the SETUP handshake as well as after SETUP.
-/// `max_closed_request_stream_routes` bounds both retained closed request-stream
-/// route tombstones and the lightweight discarded markers kept for evicted
-/// routes in separate FIFOs of that size; zero means unlimited retention.
-/// `max_completed_requests` bounds completed request records across request
-/// families; zero means unlimited retention.
+/// buffered bytes fail with a buffer-limit protocol error.
 #derive(Debug, Eq)
 pub(all) struct SessionConfig {
   /// Maximum buffered bytes on the peer control stream, including the SETUP
@@ -67,20 +58,15 @@ pub(all) struct SessionConfig {
   max_active_namespaces : UInt64
   /// Aggregate byte budget across all receive buffers plus retained metadata:
   /// closed request-stream route tombstones, discarded markers, retained
-  /// request records, and resolved peer update ID history each cost a fixed
-  /// 64 bytes. Appends that would exceed the budget fail with
-  /// `BufferLimitExceeded`; the per-buffer limits still apply first. Zero
-  /// gives the session zero buffered capacity. Default 64 MiB.
+  /// request records (active as well as completed), and resolved peer update
+  /// ID history each cost a fixed 64 bytes. Appends that would exceed the
+  /// budget fail with `BufferLimitExceeded`; the per-buffer limits still apply
+  /// first. Zero gives the session zero buffered capacity. Default 64 MiB.
   max_session_buffered_bytes : UInt64
 }
 
 ///|
-/// Default session limits: 1 MiB control buffer, 65546 byte request-stream
-/// buffer, 1 MiB fetch data buffer, 1 MiB unclassified stream header buffer,
-/// 16 MiB object buffer, 1024 closed request-stream route tombstones, 1024
-/// completed request records, 1024 resolved peer update ID history entries,
-/// 16 pending peer updates per request, 1024 active namespaces per namespace
-/// subscription, and a 64 MiB aggregate receive budget.
+/// Default session limits.
 pub fn SessionConfig::default() -> SessionConfig {
   {
     control_stream_buffer_limit: 1024UL * 1024UL,
@@ -113,6 +99,4 @@ fn buffer_limit_exceeded(
 }
 
 ///|
-/// Fixed aggregate-budget charge for one retained tombstone, marker,
-/// completed request record, or resolved peer update ID.
 let session_retained_entry_cost : UInt64 = 64UL

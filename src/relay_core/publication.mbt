@@ -87,7 +87,7 @@ fn RelayCore::handle_publication(
   }
   if hub.publishers.is_empty() {
     self.clear_track_cache(hub)
-    hub.set_published_metadata(properties, parameters)
+    hub.set_published_metadata_and_clear_cache(properties, parameters)
     hub.creation_seq = self.next_track_seq
     self.next_track_seq = self.next_track_seq + 1UL
   }

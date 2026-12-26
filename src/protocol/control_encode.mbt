@@ -153,6 +153,7 @@ pub fn encode_request_update(
 
 ///|
 /// Encode a REQUEST_UPDATE using the request type's permitted parameter scope.
+/// Fails on the control stream.
 pub fn encode_request_update_for(
   message : RequestUpdateMessage,
   context : ControlStreamContext,
@@ -179,8 +180,8 @@ pub fn encode_request_update_for(
 }
 
 ///|
-/// Encode a FETCH request (type 0x16). The range travels in a
-/// LOCATION_FILTER parameter.
+/// Encode a FETCH request (type 0x16).
+/// The range travels in a LOCATION_FILTER parameter.
 pub fn encode_fetch(message : FetchMessage) -> Result[Bytes, CodecError] {
   match validate_parameters_scope(message.parameters, Fetch) {
     Ok(_) => ()
@@ -359,7 +360,7 @@ pub fn encode_publish_state_notify(
 }
 
 ///|
-/// Encode REQUEST_ERROR (type 0x5). Redirect is present only for REDIRECT.
+/// Redirect is present only for REDIRECT.
 pub fn encode_request_error(
   message : RequestErrorMessage,
 ) -> Result[Bytes, CodecError] {

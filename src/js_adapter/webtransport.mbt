@@ -88,17 +88,20 @@ struct WebTransportConnection {
   ready : @js.Promise[Result[String, WebTransportFailure]]
   closed : @js.Promise[WebTransportClose]
   locally_closed : Ref[Bool]
-  /// The version selected by the subprotocol negotiation; `None` until the
-  /// connection's `ready` promise resolves.
   negotiated_version : Ref[@protocol.Version?]
   stream_manager : WebTransportStreamManager
   datagram_manager : WebTransportDatagramManager
 }
 
 ///|
-/// Create a WebTransport session from an HTTPS URL or an MOQT URI. For an
-/// MOQT URI, its path and query are preserved while replacing `moqt:` with
-/// `https:`. An empty hash list uses the browser's default Web PKI validation;
+/// Create a WebTransport session from an `https:` URL or a `moqt:` URI. Only
+/// `https:` and `moqt:` are accepted; `http:` and other schemes are rejected.
+/// For an MOQT URI, its authority, path, and query are preserved while
+/// replacing `moqt:` with `https:`, as required by
+/// [MoQ Transport draft 22 §6.2.1](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-6.2.1);
+/// the browser WebTransport constructor accepts only `https:` URLs
+/// ([W3C WebTransport §6.2](https://www.w3.org/TR/webtransport/#webtransport-constructor)).
+/// An empty hash list uses the browser's default Web PKI validation;
 /// supplying SHA-256 hashes pins the server certificate.
 #warnings("-result_error_return")
 pub fn WebTransportConnection::connect(
@@ -156,8 +159,6 @@ pub fn WebTransportConnection::connect(
             }
             @js.Promise::resolve(Err(error))
           } else {
-            // `selected` matched the ALPN we offered, so the reverse table
-            // records the version the session must use.
             negotiated_version.val = @protocol.version_from_alpn(selected)
             @js.Promise::resolve(Ok(selected))
           }
@@ -309,8 +310,8 @@ pub fn WebTransportConnection::offered_version(
 }
 
 ///|
-/// Wait for the next stream lifecycle or data event. Data chunks preserve the
-/// exact Uint8Array view range and are copied into owned MoonBit Bytes.
+/// Data chunks preserve the exact Uint8Array view range and are copied into
+/// owned MoonBit Bytes.
 pub fn WebTransportConnection::next_stream_event(
   self : WebTransportConnection,
 ) -> @js.Promise[WebTransportStreamEvent] {
@@ -318,8 +319,7 @@ pub fn WebTransportConnection::next_stream_event(
 }
 
 ///|
-/// Count active streams by direction and report why the adapter last stopped
-/// a stream. Incoming and outgoing streams have separate limits.
+/// Incoming and outgoing streams have separate limits.
 pub fn WebTransportConnection::stream_statistics(
   self : WebTransportConnection,
 ) -> WebTransportStreamStatistics {
@@ -327,8 +327,7 @@ pub fn WebTransportConnection::stream_statistics(
 }
 
 ///|
-/// Whether another locally opened stream can be registered without exceeding
-/// the outgoing stream limit. Pending opens count against the limit.
+/// Pending opens count against the limit.
 pub fn WebTransportConnection::has_outgoing_stream_capacity(
   self : WebTransportConnection,
 ) -> Bool {
@@ -336,10 +335,8 @@ pub fn WebTransportConnection::has_outgoing_stream_capacity(
 }
 
 ///|
-/// Synchronously report whether a stream write of `bytes_len` bytes fits the
-/// local pending-send budget. Callers on the JS thread can check this before
-/// `write_stream` so a full local queue becomes backpressure instead of a
-/// stream failure.
+/// Callers on the JS thread can check this before `write_stream` so a full
+/// local queue becomes backpressure instead of a stream failure.
 pub fn WebTransportConnection::has_stream_send_capacity(
   self : WebTransportConnection,
   bytes_len : Int32,
@@ -357,8 +354,8 @@ pub fn WebTransportConnection::datagram_capability(
 }
 
 ///|
-/// Wait for one incoming datagram. Each event preserves the browser's original
-/// datagram boundary; payload bytes are copied into MoonBit-owned storage.
+/// Each event preserves the browser's original datagram boundary; payload bytes
+/// are copied into MoonBit-owned storage.
 pub fn WebTransportConnection::next_datagram(
   self : WebTransportConnection,
 ) -> @js.Promise[WebTransportDatagramEvent] {
@@ -377,7 +374,6 @@ pub fn WebTransportConnection::send_datagram(
 }
 
 ///|
-/// Open a local unidirectional stream and return its opaque session reference.
 /// The corresponding StreamStarted event is queued before any data event.
 pub fn WebTransportConnection::open_unidirectional(
   self : WebTransportConnection,
@@ -408,8 +404,7 @@ pub fn WebTransportConnection::write_stream(
 }
 
 ///|
-/// Cancel the receive side. This maps to reader.cancel and reports a stream
-/// reset only when the browser rejects the operation.
+/// Reports a stream reset only when the browser rejects the operation.
 pub fn WebTransportConnection::cancel_stream_read(
   self : WebTransportConnection,
   stream : Int64,
@@ -531,8 +526,6 @@ fn webtransport_failure(error : @js.Any) -> WebTransportFailure {
 }
 
 ///|
-/// Read a string property from an arbitrary JavaScript value, returning None
-/// for missing, non-string, or inaccessible properties.
 fn js_string_property(value : @js.Any, key : String) -> String? {
   match js_any_property(value, key) {
     Some(raw) =>
@@ -546,8 +539,6 @@ fn js_string_property(value : @js.Any, key : String) -> String? {
 }
 
 ///|
-/// Read a property from an arbitrary JavaScript value, returning None when the
-/// property access throws.
 fn js_any_property(value : @js.Any, key : String) -> @js.Any? {
   let result = @js.throwable(fn() -> Result[@js.Any, @js.Any] { Ok(value[key]) }) catch {
     ThrowError(_) => Err(@js.undefined())
@@ -559,8 +550,17 @@ fn js_any_property(value : @js.Any, key : String) -> @js.Any? {
 }
 
 ///|
+fn write_chunk_without_awaiting(
+  writer : @streams.WritableStreamDefaultWriter,
+  data : @arraybuffer.Uint8Array,
+) -> @js.Promise[Unit] {
+  @js.any(writer)._call("write", [data.as_any()]).cast()
+}
+
+///|
 /// Close the session once. Close codes must fit the Web API's unsigned-long
-/// range and reason must fit its 1024-byte UTF-8 limit.
+/// range and reason must fit its 1024-byte UTF-8 limit. Closing while `ready`
+/// is pending cancels that connection.
 #warnings("-result_error_return")
 pub fn WebTransportConnection::close(
   self : WebTransportConnection,
@@ -590,8 +590,6 @@ pub fn WebTransportConnection::was_closed_locally(
 }
 
 ///|
-/// Pause the adapter's stream and datagram reader loops while the session
-/// driver needs session notices drained before it can accept more events.
 fn WebTransportConnection::pause_receiving(
   self : WebTransportConnection,
 ) -> Unit {
@@ -600,7 +598,6 @@ fn WebTransportConnection::pause_receiving(
 }
 
 ///|
-/// Resume the adapter's stream and datagram reader loops.
 fn WebTransportConnection::resume_receiving(
   self : WebTransportConnection,
 ) -> Unit {
@@ -610,7 +607,7 @@ fn WebTransportConnection::resume_receiving(
 
 ///|
 /// Whether the adapter's stream and datagram reader loops are paused because
-/// the session driver needs session notices drained.
+/// the session driver needs its session notices drained.
 pub fn WebTransportConnection::receiving_paused(
   self : WebTransportConnection,
 ) -> Bool {
@@ -618,7 +615,6 @@ pub fn WebTransportConnection::receiving_paused(
 }
 
 ///|
-/// The parsed components of a URL accepted by the WebTransport adapter.
 priv struct WebTransportUrl {
   scheme : String
   host : String
@@ -631,10 +627,6 @@ priv struct WebTransportUrl {
 }
 
 ///|
-/// Validate an `https://` or `moqt://` URL and return the URL passed to the
-/// WebTransport constructor. The FFI parses the input; scheme admission,
-/// authority checks, and `moqt:` to `https:` translation happen here so the
-/// JavaScript layer makes no policy decision.
 #warnings("-result_error_return")
 fn resolve_webtransport_url(
   moqt_uri : String,
@@ -665,21 +657,16 @@ fn resolve_webtransport_url(
   if url.fragment != "" {
     return Err(UrlHasFragment(moqt_uri))
   }
-  // WebTransport accepts only HTTP(S). Preserve the authority, path, and
-  // query exactly as the browser parsed them.
   Ok("https://" + url.host + url.path + url.query)
 }
 
 ///|
-/// Parse an absolute URL with the browser parser. Returns null when the input
-/// is not a valid URL; URL admission stays in MoonBit.
 extern "js" fn ffi_webtransport_parse_url(input : String) -> @js.Any =
   #| input => {
   #|   try { return new URL(input); } catch (_) { return null; }
   #| }
 
 ///|
-/// Read one string component from a parsed URL object.
 extern "js" fn ffi_webtransport_url_part(
   url : @js.Any,
   part : String,

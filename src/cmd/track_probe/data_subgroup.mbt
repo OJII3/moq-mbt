@@ -1,12 +1,10 @@
 ///|
-/// The 16-field MoQT Test tuple for the canonical `data-subgroup-basic` case.
 let interop_data_subgroup_tuple : Array[String] = [
   "moq-test-00", "0", "0", "0", "2", "4", "5", "64", "32", "2", "1", "1", "0", "-1",
   "-1", "0",
 ]
 
 ///|
-/// Build a collision-resistant run identifier: 16 random bytes as lowercase hex.
 fn interop_run_id() -> String {
   let generator = @random.Rand()
   let digits = b"0123456789abcdef"
@@ -39,7 +37,6 @@ fn interop_bytes_are(bytes : Bytes, expected : Byte) -> Bool {
 }
 
 ///|
-/// Wait between data objects so the publisher paces delivery as the tuple asks.
 fn interop_pace(milliseconds : UInt64) -> Unit {
   let deadline = @env.now() + milliseconds
   while @env.now() < deadline {
@@ -74,6 +71,14 @@ priv struct DataSubgroupObservation {
 ///|
 fn DataSubgroupObservation::new() -> DataSubgroupObservation {
   { lengths: {}, count: 0, established: false, done: None, }
+}
+
+///|
+/// Draft 22 §9.9: PUBLISH_DONE can arrive before late-arriving objects.
+fn DataSubgroupObservation::delivery_complete(
+  self : DataSubgroupObservation,
+) -> Bool {
+  self.done is Some(_) && self.count == 15
 }
 
 ///|
@@ -153,7 +158,6 @@ fn DataSubgroupObservation::observe(
 }
 
 ///|
-/// Accept the upstream SUBSCRIBE so the relay can establish the downstream one.
 fn interop_accept_data_subscription(
   peer : LifecyclePeer,
   request : @session.InboundRequest,
@@ -172,8 +176,6 @@ fn interop_accept_data_subscription(
 }
 
 ///|
-/// Send the canonical object set and finish the track, as the controlled
-/// publisher in the `data-subgroup-basic` specification.
 fn interop_publish_data_subgroup(
   peer : LifecyclePeer,
   subscription_stream : @session.StreamId,
@@ -310,10 +312,7 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
     fail("timed out waiting for SUBSCRIBE_OK")
   }
   guard published else { fail("timed out waiting for the upstream SUBSCRIBE") }
-  // Downstream PUBLISH_DONE may precede late-arriving data, so keep polling
-  // until both PUBLISH_DONE and the complete 15-object set are observed.
-  while @env.now() < delivery_deadline &&
-        (observation.done is None || observation.count < 15) {
+  while @env.now() < delivery_deadline && !observation.delivery_complete() {
     observation.observe_notices(lifecycle_poll(subscriber, 10), subscription)
   }
   match observation.done {

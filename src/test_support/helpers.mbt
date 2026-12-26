@@ -11,7 +11,7 @@ pub fn FakeClock::new(now_ms~ : UInt64 = 0UL) -> FakeClock {
 }
 
 ///|
-/// Current fake time.
+/// Current fake time in milliseconds.
 pub fn FakeClock::now(self : FakeClock) -> UInt64 {
   self.now_ms
 }

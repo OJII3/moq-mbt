@@ -1,24 +1,14 @@
 # Draft 22 相互接続のローカル検証と詳細
 
-固定 relay と CI の範囲、シナリオの概要は [interop notes](interop.md) を参照する。この文書は手動確認、`track_probe` のコマンド、probe の動作、シナリオと runner interface の詳細をまとめる。
+固定 relay と CI の範囲、シナリオの概要は [interop notes](interop.md) を参照する。この文書は手動確認、`track_probe` のコマンド、runner interface の詳細をまとめる。
 
-## シナリオの詳細
+## シナリオ
 
-対応する scenario は 37 個である。control-plane は `setup-only`、`announce-only`、`publish-namespace-done`、`subscribe-namespace-lifecycle`、`publish-namespace-multi-publisher-retention`、`subscribe-error`、`rendezvous-timeout`、`announce-subscribe`、`subscribe-before-announce`、`publish-track-only`、`publish-track-subscribe`、`publish-namespace-done-track`、`subscribe-cancel-live`、`namespace-discovery`。data-plane は `data-subgroup-basic`、`fetch`、`fetch-descending`、`fetch-error-recovery`、`join` と、16 field の MoQT Test tuple を使う 18 個の `moq-test-*` vector（`moq-test-subgroup-per-group-eog`、`moq-test-subgroup-per-group-no-eog`、`moq-test-subgroup-per-group-nonzero-start`、`moq-test-subgroup-per-object`、`moq-test-subgroup-per-object-sparse-ids`、`moq-test-two-subgroups-eog`、`moq-test-two-subgroups-no-eog`、`moq-test-datagram`、`moq-test-datagram-nonzero-start`、`moq-test-datagram-sparse-ids`、`moq-test-datagram-eog`、`moq-test-extensions`、`moq-test-extensions-integer-only`、`moq-test-extensions-variable-only`、`moq-test-object-fragmentation`、`moq-test-object-large-id`、`moq-test-increments`、`moq-test-forward-zero`）である。
+対応する scenario の identifier は `moon run src/cmd/track_probe -- --list` を正本とする。各 scenario の検証内容は `scripts/check-interop.sh` と probe のテストが持つ。
 
-standalone FETCH は publisher が live PUBLISH 中に relay からの upstream FETCH request へ応答し、Group 0–1 の Object を返す。`track_probe fetch` は group と object の範囲を指定できる。relay は要求された object offset を保持し、client は要求範囲の外にある Object を `InvalidFetchRange` として拒否する。CI は group 0 object 1 から group 1 object 1 までを取得し、2 Objects を確認する。
-
-late join は publisher が group 0 を公開した後に upstream FETCH を待機し、group 0 を返してから group 1 を live subscription へ送る。relay が保持済みの group 0 を自身で返す場合は upstream FETCH を送らないため、publisher は FETCH の到着か 10 秒の cache window の経過で group 1 へ進む。subscriber は同じ session で FETCH の group 0 と live の group 1 を確認する。publisher 側の待機は `--wait-for-fetch --fetch-after-groups=1` で有効にする。CI は publisher が group 0 を送れるよう、先に同じ track へ warm-up subscriber を接続する。
-
-Namespace withdrawal は既定で実行する。publisher が namespace を撤回した後も独立 track の subscription と Object 配送が継続することを確認する。publisher は relay からの `SUBSCRIBE` と `REQUEST_UPDATE` を受理してから Object stream を開く。session は Forward State が 0 の間、Object stream の開設を拒否する。
-
-fill fetch の状態遷移と Object 範囲は `src/session/fetch.mbt` と Sans-I/O tests で確認する。
-
-Playwright Chromium と WebTransport 実装も Nix flake で固定する。workflow は実行時にバージョンをログへ出す。一時 ECDSA P-256 証明書の正しい SHA-256 pin で接続し、誤った pin の拒否を確認する。WebTransport の URL path は `/` とする。Origin allowlist は relay の設定対象ではなく、この repo では扱わない。
+Playwright Chromium と WebTransport 実装も Nix flake で固定する。workflow は実行時にバージョンをログへ出す。一時 ECDSA P-256 証明書の正しい SHA-256 pin で接続し、誤った pin の拒否を確認する。WebTransport の URL path は `/` とする。
 
 仕様は [Draft 22](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.txt) に固定する。vi64 は QUIC の 62-bit varint と異なり、1〜9 bytes で UInt64 全域を表現する。SETUP の type 0x2f00 は制御ストリームの type も兼ねるので、別のストリームヘッダーを付けない。制御ストリームは SETUP の後も開いたままにする。
-
-`data-subgroup-basic` は revision 2 に合わせ、publisher が routing prefix だけを PUBLISH_NAMESPACE し、subscriber が 16 field の MoQT Test tuple を namespace に持つ SUBSCRIBE を送り、publisher が tuple から導いた 15 objects を subgroup stream で返す。subscriber は downstream の `PUBLISH_DONE` が遅着 object より先に届く場合に備え、`PUBLISH_DONE(TRACK_ENDED)` と 15 objects の両方を確認するまで polling を続け、request ID で notice を照合する。`moq-test-*` vector は直接 PUBLISH した track に tuple が指定する subgroup / datagram / extension / object fragmentation / sparse ID を流し、`moq-test-forward-zero` では `FORWARD=0` の間 object が届かず `PUBLISH_DONE(TRACK_ENDED)` だけが届くことを確認する。`fetch`、`fetch-descending`、`fetch-error-recovery` と `join` は、11 objects 公開後に停止する publisher と live subscriber を用意し、cache / upstream FETCH / fill fetch の順序と `INVALID_RANGE` からの復帰を確認する。`publish-namespace-done-track` は track の `PUBLISH_DONE` が namespace withdrawal より先に届くことを確認する。`namespace-discovery` は `SUBSCRIBE_NAMESPACE` と `SUBSCRIBE_TRACKS` から一致する `PUBLISH` を受け取ることを確認する。media fixture の生成と decode は client の `--list` に含めない。
 
 ## moq-interop-runner クライアントの詳細
 
@@ -65,7 +55,7 @@ moon run src/cmd/track_probe -- late-join 127.0.0.1 4443 /interop my-namespace t
 moon run src/cmd/track_probe -- datagram-smoke 127.0.0.1 4443 /interop --insecure
 ~~~
 
-`fetch` は `START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP` を取る。end object の `0` は end group の末尾を意味する。`late-join` は group 0 を FETCH してから group 1 の live track に参加する。対応する publisher は `--wait-for-fetch --fetch-after-groups=1` を使う。
+`fetch` は `START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP` を取る。end object の `0` は end group の末尾を意味する。`late-join` は group 0 を FETCH してから group 1 の live track に参加する。対応する publisher は `--wait-for-fetch --fetch-after-groups=1` を使う。CI は publisher が group 0 を送れるよう、先に同じ track へ warm-up subscriber を接続する。
 
 ## ネイティブ client のメモリリーク検査
 
@@ -96,12 +86,4 @@ const transport = new WebTransport("https://127.0.0.1:4443/", {
 await transport.ready
 ~~~
 
-Origin allowlist はこの repo の対象外とする。証明書 pin の拒否は自動確認する。接続成功はリスナー起動や TLS 成立だけでは判断せず、WebTransport `ready` の後に MoQ Draft 22 SETUP を受信することまで確認する。
-
-## probe の動作詳細
-
-CLI の末尾には Group 数と各 Group の Object 数を指定する。probe は `group-<group id>-object-<object id>` 形式の payload を生成し、subscriber 側で各 Group の Object ID 順と payload を照合する。`--object-bytes=BYTES` を指定すると、同じ指定長の決定的な payload を incremental writer で送り、subscriber が長さと内容を照合する。SETUP はどちらのピアからも先に送れるため、probe は相手 SETUP の受信と、自分の SETUP の QUIC ACK の両方を待つ。続く REQUEST_OK と SUBSCRIBE_OK も確認し、control request が relay を通ることを検証する。publisher は全 Subgroup stream の ACK 後に PUBLISH_DONE を送り、subscriber は各 Object stream の FIN、Object 数、Group 終了、PUBLISH_DONE の stream 数がそろった時点で成功する。
-
-有限 batch の publisher は `PUBLISH_DONE(TRACK_ENDED)` で終了する。subscriber probe は購読 request stream を開いたまま応答と Object を受信し、`PUBLISH_DONE` 後に接続を閉じる。購読更新を検証する lifecycle probe も更新方向を開いたままにする。
-
-publisher は REQUEST_OK 後に 1 秒待ってから有限 batch を送る。この間に別プロセスの subscriber が relay に接続し、PUBLISH_DONE を含む完了通知を受け取れる。
+証明書 pin の拒否は自動確認する。接続成功はリスナー起動や TLS 成立だけでは判断せず、WebTransport `ready` の後に MoQ Draft 22 SETUP を受信することまで確認する。

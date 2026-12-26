@@ -87,6 +87,12 @@ pub fn encode_track_status(SubscribeMessage) -> Result[Bytes, CodecError]
 
 pub fn encode_vi64(UInt64) -> Bytes
 
+pub let fetch_group_delta_flag : UInt64
+
+pub let fetch_object_delta_flag : UInt64
+
+pub fn fetch_range_end_kind(UInt64) -> FetchRangeKind?
+
 pub let fill_parameters_parameter_kind : UInt64
 
 pub fn find_track_property_varint(Bytes, UInt64) -> Result[UInt64?, CodecError]

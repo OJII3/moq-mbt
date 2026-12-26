@@ -21,8 +21,6 @@ test "ALPN negotiation result maps back to the version table" {
   assert_eq(@protocol.version_from_alpn(""), None)
   assert_eq(@protocol.version_from_alpn_bytes(b"moqt-99"), None)
   assert_eq(@protocol.version_from_alpn_bytes(b"\xff\xfe"), None)
-  // The round trip stays in one table: whatever is offered maps back to the
-  // same version.
   assert_eq(
     @protocol.version_from_alpn(@protocol.alpn_for(Draft22)),
     Some(Draft22),

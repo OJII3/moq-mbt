@@ -60,6 +60,7 @@ test "peer control GOAWAY still accepts a peer SUBSCRIBE" {
   harness.core.cycle(0UL)
   let conn = harness.core.connections.get(harness.id).unwrap()
   assert_true(conn.draining)
+  assert_false(p5_transport_has_goaway(harness.transport.take_calls(), 10))
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
   assert_eq(harness.core.tracks[track_key(track)].links.length(), 1)
@@ -76,8 +77,6 @@ test "peer GOAWAY stops new SUBSCRIBE_TRACKS PUBLISH requests" {
   let track = @protocol.TrackName::from_utf8_field("demo", "video")
   publisher.publish(41, 0UL, track)
   core.cycle(0UL)
-  // Keep the subscriber session draining with existing work while the peer
-  // sends GOAWAY and then a new SUBSCRIBE_TRACKS request.
   subscriber.publish(
     43,
     4UL,
@@ -186,8 +185,6 @@ test "relay drain cleans up a connection whose session has not started" {
   let conn = harness.core.connections.get(harness.id).unwrap()
   assert_false(conn.started)
   assert_true(conn.closing)
-  // Draining an unstarted connection schedules cleanup instead of waiting for
-  // a GOAWAY it can never send.
   harness.core.cycle(0UL)
   assert_false(harness.core.connection_exists(harness.id))
   assert_true(harness.closed.val)
@@ -199,8 +196,6 @@ test "relay drain cleans up a connection whose session has not started" {
 test "connected after drain cleans up instead of starting the session" {
   let harness = RelayHarness::new()
   harness.core.drain()
-  // A connection accepted before drain that becomes ready afterwards must not
-  // start now; it is cleaned up with the rest of the drain.
   harness.core.connected(
     harness.id,
     Some({ enabled: true, max_length: 65535, }),
@@ -263,8 +258,6 @@ test "relay cache respects the aggregate cache byte budget" {
   assert_eq(stats.cache_rejected_objects, 1UL)
   let hub = harness.core.tracks[track_key(track)]
   assert_eq(harness.core.tracks[track_key(track)].cache.objects.length(), 1)
-  // The rejected second Object still advances the Largest Published Location,
-  // so status and subscribe responses do not report the stale cached Object.
   assert_eq(hub.cache.tail, Some((0UL, 1UL)))
   let response = track_status_response(hub, [])
   match response.parameters {
@@ -287,7 +280,6 @@ test "relay cache checks the aggregate budget on replacement growth" {
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
   let key = cache_object_key(0UL, 0UL)
-  // First Object fits: 64 bytes of overhead + 50 payload bytes.
   let header = test_object_header(1UL, 0UL)
   ignore(
     harness.driver.receive(InboundStreamStarted(StreamId(50), Unidirectional)),
@@ -304,9 +296,6 @@ test "relay cache checks the aggregate budget on replacement growth" {
   )
   harness.core.cycle(0UL)
   assert_eq(harness.core.stats().cache_bytes, 114UL)
-  // Replacing the same location with a larger payload would grow the
-  // aggregate cache past 200 bytes, so the replacement is rejected and the
-  // existing cached Object stays in place.
   let larger = { ..header, subgroup_id_mode: Explicit(1UL), }
   ignore(
     harness.driver.receive(InboundStreamStarted(StreamId(51), Unidirectional)),
@@ -328,7 +317,6 @@ test "relay cache checks the aggregate budget on replacement growth" {
   assert_eq(hub.cache.objects.length(), 1)
   assert_eq(hub.cache.objects[key].payload.length(), 50)
   assert_eq(hub.cache.tail, Some((0UL, 0UL)))
-  // A smaller replacement frees aggregate budget and is retained.
   let smaller = { ..header, subgroup_id_mode: Explicit(2UL), }
   ignore(
     harness.driver.receive(InboundStreamStarted(StreamId(52), Unidirectional)),
@@ -424,9 +412,6 @@ test "slow subscriber backpressure queues frames and resumes without closing" {
   let target = harness.core.connections.get(harness.id).unwrap().targets
     .get(1L)
     .unwrap()
-  // Feed later frames while the driver is still accepting so their notices
-  // are queued, then refuse sends so the first forwarded frame fills the
-  // pending action limit and the driver reports backpressure.
   for object_id = 1UL; object_id < 5UL; object_id = object_id + 1UL {
     p5_feed_frame(
       harness.driver,
@@ -445,7 +430,6 @@ test "slow subscriber backpressure queues frames and resumes without closing" {
   assert_true(harness.core.connection_active(harness.id))
   assert_true(target.buffered.length() > 0)
   assert_eq(harness.core.stats().dropped_frames, 0UL)
-  // Transport progress clears backpressure; the queued frames then drain.
   for attempt = 0; attempt < 10; attempt = attempt + 1 {
     ignore(attempt)
     harness.driver.pump()
@@ -563,8 +547,6 @@ test "failed driver notices are discarded and counted as a driver failure" {
   harness.connect()
   let track = @protocol.TrackName::from_utf8_field("demo", "video")
   harness.peer_publish(40, 0UL, track)
-  // Queue a notice that would create the track, then fail the driver before
-  // the core drains it.
   ignore(harness.driver.receive(TransportFailed(Unavailable)))
   harness.core.cycle(0UL)
   assert_false(harness.core.tracks.contains(track_key(track)))

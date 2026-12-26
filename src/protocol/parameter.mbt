@@ -89,7 +89,7 @@ pub(all) struct RangeFilter {
 }
 
 ///|
-/// A SUBSCRIBE parameter value. The encoding depends on the parameter kind.
+/// A Message Parameter value. The encoding depends on the parameter kind.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum ParameterValue {
@@ -163,8 +163,8 @@ pub fn forward_parameter(enabled : Bool) -> MessageParameter {
 }
 
 ///|
-/// Build the RENDEZVOUS_TIMEOUT parameter used by SUBSCRIBE. The value is the
-/// time in milliseconds the subscriber is willing to wait for a publisher.
+/// The value is the time in milliseconds the subscriber is willing to wait for
+/// a publisher.
 pub fn rendezvous_timeout_parameter(milliseconds : UInt64) -> MessageParameter {
   { kind: 0x04, value: VarInt(milliseconds), }
 }
@@ -609,10 +609,6 @@ fn parameter_repeatable(kind : UInt64) -> Bool {
 }
 
 ///|
-/// Read one Message Parameter list. `allow_fill_parameters` is true for the
-/// top-level message scope and false inside FILL_PARAMETERS, whose separate
-/// scope cannot nest another 0x23. Rejecting nested 0x23 before reading or
-/// recursing keeps parser stack depth constant for any input depth.
 fn read_parameters_at(
   input : Bytes,
   offset : Int32,
@@ -691,9 +687,6 @@ fn read_parameters_at(
         LocationFilter(filter)
       }
       0x23 => {
-        // FILL_PARAMETERS has its own parameter scope that excludes 0x23, so
-        // reject nesting before reading or recursing into the body. This keeps
-        // the parser's stack depth constant for arbitrarily nested input.
         if !allow_fill_parameters {
           return Err(InvalidParameterScope(kind))
         }

@@ -49,14 +49,28 @@ priv struct OutgoingObjectStream {
 }
 
 ///|
-/// request_id, header, and decoder are set together once the header is routed.
+priv struct IncomingObjectRoute {
+  request_id : RequestId
+  header : @protocol.SubgroupHeader
+  decoder : @protocol.SubgroupDecoder
+}
+
+///|
 priv struct IncomingObjectStream {
-  mut request_id : RequestId?
   buffer : ByteQueue
   mut pending_frame_length : Int32?
-  mut pending_header_length : Int32?
-  mut header : @protocol.SubgroupHeader?
-  mut decoder : @protocol.SubgroupDecoder?
+  mut pending_header_validation_length : Int32?
+  mut route : IncomingObjectRoute?
+}
+
+///|
+fn IncomingObjectStream::new() -> IncomingObjectStream {
+  {
+    buffer: ByteQueue::new(),
+    pending_frame_length: None,
+    pending_header_validation_length: None,
+    route: None,
+  }
 }
 
 ///|
@@ -302,14 +316,7 @@ fn Session::receive_subgroup(
     return Ok([])
   }
   let state = self.object_streams.incoming_object_streams.get_or_init(stream, fn() {
-    {
-      request_id: None,
-      buffer: ByteQueue::new(),
-      pending_frame_length: None,
-      pending_header_length: None,
-      header: None,
-      decoder: None,
-    }
+    IncomingObjectStream::new()
   })
   if state.buffer.length().to_uint64() > self.config.max_object_buffer_bytes ||
     bytes.length().to_uint64() >
@@ -335,14 +342,7 @@ fn Session::receive_subgroup_buffer(
     return Ok([])
   }
   let state = self.object_streams.incoming_object_streams.get_or_init(stream, fn() {
-    {
-      request_id: None,
-      buffer: ByteQueue::new(),
-      pending_frame_length: None,
-      pending_header_length: None,
-      header: None,
-      decoder: None,
-    }
+    IncomingObjectStream::new()
   })
   if state.buffer.length().to_uint64() > self.config.max_object_buffer_bytes ||
     incoming.length().to_uint64() >
@@ -367,7 +367,7 @@ fn Session::process_incoming_object_stream(
   stream : StreamId,
   state : IncomingObjectStream,
 ) -> Result[Array[SessionAction], SessionError] {
-  match state.header {
+  match state.route {
     None => {
       let header_bytes = state.buffer.peek_prefix_view(
         Int32::min(state.buffer.length(), 40),
@@ -402,49 +402,54 @@ fn Session::process_incoming_object_stream(
           if !request.object_drain.can_observe_stream() {
             return Err(UnexpectedMessage)
           }
-          state.request_id = Some(request_id)
-          state.header = Some(header)
-          state.decoder = Some(@protocol.SubgroupDecoder::new(header))
+          state.route = Some({
+            request_id,
+            header,
+            decoder: @protocol.SubgroupDecoder::new(header),
+          })
           state.buffer.consume(consumed)
           state.pending_frame_length = None
-          state.pending_header_length = None
+          state.pending_header_validation_length = None
           self.note_request_object_stream_opened(request_id)
         }
       }
     }
     Some(_) => ()
   }
-  let request_id = state.request_id.unwrap()
-  let header = state.header.unwrap()
-  let decoder = state.decoder.unwrap()
+  let route = state.route.unwrap()
+  let request_id = route.request_id
+  let header = route.header
+  let decoder = route.decoder
   let mut frames : Array[@protocol.SubgroupFrame]? = None
   while true {
     if state.buffer.is_empty() {
       break
     }
-    let (frame_length, frame_header_length) : (Int32, Int32) = match
+    let (frame_length, frame_header_validation_length) : (Int32, Int32) = match
       state.pending_frame_length {
       Some(length) =>
         if state.buffer.length() < length {
           break
         } else {
-          (length, state.pending_header_length.unwrap_or(length))
+          (length, state.pending_header_validation_length.unwrap_or(length))
         }
       None =>
         match scan_subgroup_frame(state.buffer, header.has_properties) {
           FrameScanReady(scan) =>
             if state.buffer.length() >= scan.total_length {
-              (scan.total_length, scan.header_length)
+              (scan.total_length, scan.header_validation_length)
             } else {
               match
                 decoder.decode_next_view(
-                  state.buffer.peek_prefix_view(scan.header_length),
+                  state.buffer.peek_prefix_view(scan.header_validation_length),
                 ) {
                 Invalid(error) => return Err(Decode(error))
                 Complete(_, _) => return Err(Decode(MalformedControlMessage))
                 Incomplete => {
                   state.pending_frame_length = Some(scan.total_length)
-                  state.pending_header_length = Some(scan.header_length)
+                  state.pending_header_validation_length = Some(
+                    scan.header_validation_length,
+                  )
                   break
                 }
               }
@@ -467,11 +472,13 @@ fn Session::process_incoming_object_stream(
     let decoded = match state.buffer.peek_contiguous_view(0, frame_length) {
       Some(view) => decoder.decode_next_view(view)
       None =>
-        if frame_header_length < frame_length {
-          let header_view = state.buffer.peek_prefix_view(frame_header_length)
+        if frame_header_validation_length < frame_length {
+          let header_view = state.buffer.peek_prefix_view(
+            frame_header_validation_length,
+          )
           let payload = state.buffer.peek_range(
-            frame_header_length,
-            frame_length - frame_header_length,
+            frame_header_validation_length,
+            frame_length - frame_header_validation_length,
           )
           decoder.decode_next_with_payload(header_view, payload)
         } else {
@@ -484,7 +491,7 @@ fn Session::process_incoming_object_stream(
       Complete(frame, consumed) => {
         state.buffer.consume(consumed)
         state.pending_frame_length = None
-        state.pending_header_length = None
+        state.pending_header_validation_length = None
         match frames {
           Some(existing) => existing.push(frame)
           None => frames = Some([frame])
@@ -555,8 +562,8 @@ fn Session::receive_object_datagram(
 }
 
 ///|
-/// Ask the adapter to open an object stream for an accepted subscription,
-/// whether this endpoint accepted an inbound SUBSCRIBE or sent a PUBLISH.
+/// The subscription may come from an accepted inbound SUBSCRIBE or a local
+/// PUBLISH.
 pub fn Session::open_object_stream(
   self : Session,
   subscription_stream : StreamId,
@@ -607,9 +614,8 @@ pub fn Session::open_object_stream(
 }
 
 ///|
-/// Encode and send an Object on an open outgoing Subgroup stream. Timed
-/// operations use the latest Clock event; raw Sans-I/O sessions need a fresh
-/// Clock event immediately before this operation.
+/// Timed operations use the latest `Clock` event; raw Sans-I/O sessions need a
+/// fresh `Clock` event immediately before this operation.
 pub fn Session::send_object(
   self : Session,
   stream : StreamId,
@@ -773,12 +779,11 @@ pub fn Session::send_object_datagram(
 }
 
 ///|
-/// Send one Object Datagram to every active forwarding subscription of every
-/// active local Publishing request for a track. Each Datagram carries the Track
+/// Sends one Object Datagram to every active forwarding subscription of every
+/// active local Publishing request for `track`. Each Datagram carries the Track
 /// Alias of its matching Publishing request; subscriptions that do not forward
-/// or whose filter excludes the Object are skipped. Returns the tokens for the
-/// Datagrams that were queued; the token list is empty when every subscription
-/// is skipped.
+/// or whose filter excludes the Object are skipped. Returns the tokens of the
+/// queued Datagrams, empty when every subscription is skipped.
 pub fn Session::send_object_datagram_for_track(
   self : Session,
   track : @protocol.TrackName,
@@ -828,17 +833,10 @@ pub fn Session::send_object_datagram_for_track(
   let now_ms = self.current_time()
   for
     (subscription_stream, subscription) in self.track_requests.published_subscriptions {
-    // The local PUBLISH request also has a published_subscriptions entry; it
-    // is the publisher's own state, not a peer subscription.
     let inbound = match
-      self.request_routing.request_stream_routes.get(subscription_stream) {
-      Some(InboundSubscription(_)) =>
-        match
-          self.track_requests.inbound_subscriptions.get(subscription_stream) {
-          Some(value) => value
-          None => continue
-        }
-      _ => continue
+      self.inbound_subscription_for_stream(subscription_stream) {
+      Some(value) => value
+      None => continue
     }
     let publisher_request_id = match inbound.publisher_request_id {
       Some(value) => value
@@ -967,6 +965,18 @@ fn Session::subscription_matches_publisher(
 }
 
 ///|
+fn Session::inbound_subscription_for_stream(
+  self : Session,
+  stream : StreamId,
+) -> InboundSubscription? {
+  match self.request_routing.request_stream_routes.get(stream) {
+    Some(InboundSubscription(_)) =>
+      self.track_requests.inbound_subscriptions.get(stream)
+    _ => None
+  }
+}
+
+///|
 fn Session::note_published_location(
   self : Session,
   publisher_request_id : RequestId,
@@ -1023,10 +1033,10 @@ fn Session::note_published_location(
 }
 
 ///|
-/// Seed or advance the largest published location of a locally initiated,
-/// accepted, nonterminal publishing request. The location advances
-/// monotonically and pending joining subscriptions are resolved from the new
-/// tail. A location at or before the existing tail leaves all state unchanged.
+/// Advances the largest published location of a locally initiated, accepted,
+/// nonterminal publishing request monotonically and resolves pending joining
+/// subscriptions from the new tail. A location at or before the existing tail
+/// leaves all state unchanged.
 pub fn Session::set_largest_published_location(
   self : Session,
   request_id : RequestId,
@@ -1060,9 +1070,8 @@ pub fn Session::set_largest_published_location(
 }
 
 ///|
-/// Finish an outgoing Subgroup stream after all of its Objects have been sent.
-/// The Subgroup timer starts at the latest Clock event; raw Sans-I/O sessions
-/// need a fresh Clock immediately beforehand.
+/// The Subgroup timer starts at the latest `Clock` event; raw Sans-I/O sessions
+/// need a fresh `Clock` immediately beforehand.
 pub fn Session::finish_object_stream(
   self : Session,
   stream : StreamId,
@@ -1102,8 +1111,7 @@ pub fn Session::finish_object_stream(
 }
 
 ///|
-/// Abort an outgoing Object stream, closing it and updating the owning
-/// subscription's failure state.
+/// Closes the stream and updates the owning subscription's failure state.
 pub fn Session::abort_object_stream(
   self : Session,
   stream : StreamId,
@@ -1117,7 +1125,7 @@ pub fn Session::abort_object_stream(
 }
 
 ///|
-/// Send PUBLISH_DONE after all object streams for this subscription finish.
+/// Requires all object streams for this subscription to be finished.
 pub fn Session::publish_done(
   self : Session,
   subscription_stream : StreamId,

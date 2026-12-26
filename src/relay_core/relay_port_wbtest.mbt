@@ -1,6 +1,4 @@
 ///|
-/// Test driver that records which relay-port callback was invoked while
-/// delegating the session behavior to a real `SessionDriver`.
 priv struct CountingRelayDriver {
   driver : @driver.SessionDriver[@test_support.ScriptedTransport]
   calls : Ref[Array[String]]

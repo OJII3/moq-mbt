@@ -87,7 +87,10 @@ fn assert_frame_scan_matches(
     FrameScanReady(actual_scan) =>
       match expected {
         FrameScanReady(expected_scan) => {
-          assert_eq(actual_scan.header_length, expected_scan.header_length)
+          assert_eq(
+            actual_scan.header_validation_length,
+            expected_scan.header_validation_length,
+          )
           assert_eq(actual_scan.total_length, expected_scan.total_length)
         }
         _ => fail("frame scan mismatch")
@@ -134,6 +137,17 @@ test "ByteQueue subgroup frame scans agree across chunk splits" {
 }
 
 ///|
+fn encode_fetch_range_end(
+  group_id : UInt64,
+  object_id : UInt64,
+  kind : @protocol.FetchRangeKind,
+) -> Bytes {
+  @protocol.FetchDataEncoder::new(Ascending)
+  .encode(FetchDataRangeEnd({ group_id, object_id, kind, }))
+  .unwrap()
+}
+
+///|
 test "ByteQueue fetch frame scans agree across chunk splits" {
   let object = @protocol.FetchObject::{
     group_id: 5UL,
@@ -146,16 +160,13 @@ test "ByteQueue fetch frame scans agree across chunk splits" {
   }
   let encoder = @protocol.FetchDataEncoder::new(Ascending)
   let object_wire = encoder.encode(FetchDataObject(object)).unwrap()
-  let range_wire = @protocol.FetchDataEncoder::new(Ascending)
-    .encode(
-      FetchDataRangeEnd({
-        group_id: 0UL,
-        object_id: 0UL,
-        kind: EndOfNonExistentRange,
-      }),
-    )
-    .unwrap()
-  for wire in [object_wire, range_wire] {
+  for
+    wire in [
+      object_wire,
+      encode_fetch_range_end(0UL, 0UL, EndOfNonExistentRange),
+      encode_fetch_range_end(1UL, 2UL, EndOfUnknownRange),
+      encode_fetch_range_end(3UL, 4UL, EndOfTimedOutRange),
+    ] {
     for cut = 0; cut <= wire.length(); cut = cut + 1 {
       let contiguous = ByteQueue::new()
       contiguous.append(wire[:cut].to_owned())
