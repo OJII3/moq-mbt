@@ -1,6 +1,5 @@
 ///|
-/// Object stream accounting for one request that drains before PUBLISH_DONE
-/// is delivered.
+#warnings("-missing_doc")
 pub struct ObjectDrainCounters {
   observed_streams : UInt64
   active_streams : UInt64
@@ -34,7 +33,7 @@ pub fn ObjectDrainCounters::from_counts(
 }
 
 ///|
-/// Accounting with no observed Object streams.
+#warnings("-missing_doc")
 pub fn ObjectDrainCounters::new() -> ObjectDrainCounters where {
   proof_ensure: result => object_drain_new_post(result),
 } {
@@ -42,7 +41,7 @@ pub fn ObjectDrainCounters::new() -> ObjectDrainCounters where {
 }
 
 ///|
-/// Account for a newly observed Object stream.
+#warnings("-missing_doc")
 pub fn ObjectDrainCounters::note_open(
   self : ObjectDrainCounters,
 ) -> ObjectDrainCounters where {
@@ -58,7 +57,7 @@ pub fn ObjectDrainCounters::note_open(
 }
 
 ///|
-/// Account for a closed Object stream.
+#warnings("-missing_doc")
 pub fn ObjectDrainCounters::note_close(
   self : ObjectDrainCounters,
 ) -> ObjectDrainCounters where {
@@ -73,7 +72,7 @@ pub fn ObjectDrainCounters::note_close(
 }
 
 ///|
-/// Callers use `true` while no PUBLISH_DONE is pending.
+#warnings("-missing_doc")
 pub fn ObjectDrainCounters::can_observe_stream(
   self : ObjectDrainCounters,
   done_stream_count : UInt64,
@@ -86,8 +85,8 @@ pub fn ObjectDrainCounters::can_observe_stream(
 }
 
 ///|
-/// Whether a PUBLISH_DONE counting `done_stream_count` streams may begin
-/// draining. A count below `observed_streams` is inconsistent.
+/// Returns false when `done_stream_count` is below `observed_streams`; such a
+/// count is inconsistent.
 pub fn ObjectDrainCounters::can_begin(
   self : ObjectDrainCounters,
   done_stream_count : UInt64,
@@ -100,8 +99,7 @@ pub fn ObjectDrainCounters::can_begin(
 }
 
 ///|
-/// Whether every stream counted by PUBLISH_DONE has been observed and every
-/// observed stream has closed.
+#warnings("-missing_doc")
 pub fn ObjectDrainCounters::ready(
   self : ObjectDrainCounters,
   done_stream_count : UInt64,
@@ -114,7 +112,7 @@ pub fn ObjectDrainCounters::ready(
 }
 
 ///|
-/// Whether the request still has drain work.
+#warnings("-missing_doc")
 pub fn ObjectDrainCounters::has_work(
   self : ObjectDrainCounters,
   has_pending_done : Bool,

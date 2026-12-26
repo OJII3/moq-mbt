@@ -1,11 +1,4 @@
 ///|
-/// Native QUIC `SessionTransport` backed by a `ConnectionOps` implementation
-/// (production: `Connection`; tests: an in-memory fake).
-///
-/// Stream opens complete synchronously. Stream sends are tracked per stream and
-/// datagram sends per transport-assigned `DatagramSendId` until the caller
-/// forwards the matching completion event through `complete_send` or
-/// `complete_datagram`.
 struct QuicSessionTransport[T] {
   connection : T
   mut send_waiters : Map[
@@ -137,7 +130,9 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
   _reason,
 ) -> Unit {
   self.connection.close_connection(code.reinterpret_as_int64())
-  // Shutdown stops MsQuic from delivering further completion events.
+  // Connection shutdown stops MsQuic from delivering further completion
+  // events, so pending sends and datagrams are abandoned immediately:
+  // https://microsoft.github.io/msquic/msquicdocs/docs/api/ConnectionShutdown.html
   self.abandon_all_sends()
   self.abandon_datagrams()
 }
@@ -280,13 +275,6 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
 }
 
 ///|
-/// Low-level native transport pump: owns a `QuicSessionTransport` and the
-/// portable `SessionDriver`, and exposes the plumbing operations adapters need
-/// (`handle_transport_event`, `receive`, completion callbacks, `committed`).
-///
-/// Application code should prefer `QuicSessionDriver`, which wraps this type
-/// and exposes only the application-facing API. Adapters such as the relay
-/// server use the pump directly.
 struct QuicSessionPump[T] {
   transport : QuicSessionTransport[T]
   driver : @driver.SessionDriver[QuicSessionTransport[T]]
@@ -309,9 +297,7 @@ pub fn[T] QuicSessionPump::new(
 }
 
 ///|
-/// Return a driver-owned handle for running session operations. Operations
-/// share the driver clock, drain session notices, and route emitted actions
-/// through the driver's bounded pending queue and pump.
+#warnings("-missing_doc")
 pub fn[T : ConnectionOps] QuicSessionPump::operations(
   self : QuicSessionPump[T],
 ) -> @driver.SessionOperations {
@@ -378,7 +364,7 @@ pub fn[T] QuicSessionPump::failure(
 }
 
 ///|
-/// Whether the driver has entered its terminal failure state.
+#warnings("-missing_doc")
 pub fn[T] QuicSessionPump::failed(self : QuicSessionPump[T]) -> Bool {
   self.driver.failed()
 }
@@ -426,7 +412,7 @@ pub fn[T : ConnectionOps] QuicSessionPump::receive_result(
 }
 
 ///|
-/// Feed a session-level event directly to the driver.
+#warnings("-missing_doc")
 pub fn[T : ConnectionOps] QuicSessionPump::receive(
   self : QuicSessionPump[T],
   event : @session.SessionEvent,
@@ -454,7 +440,7 @@ pub fn[T] QuicSessionPump::input_backpressured(
 }
 
 ///|
-/// Whether the driver or its session has reached a terminal closed state.
+#warnings("-missing_doc")
 pub fn[T] QuicSessionPump::is_closed(self : QuicSessionPump[T]) -> Bool {
   self.driver.is_closed()
 }
@@ -470,7 +456,7 @@ pub fn[T] QuicSessionPump::complete_send(
 }
 
 ///|
-/// Complete the pending datagram send `id` from its transport state.
+#warnings("-missing_doc")
 pub fn[T] QuicSessionPump::complete_datagram(
   self : QuicSessionPump[T],
   id : DatagramSendId,
@@ -559,14 +545,6 @@ pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(
 }
 
 ///|
-/// Application-facing native QUIC session facade.
-///
-/// It owns a `QuicSessionPump` and exposes the same application API as the
-/// browser facade (`operations`, notices, opened streams, clock/deadline, and
-/// failure/backpressure state). Plumbing entry points (`receive`,
-/// `complete_send`, `complete_datagram`, `committed`) stay on
-/// `QuicSessionPump`; applications drive the event loop with typed `Event`
-/// values and `handle_transport_event`.
 struct QuicSessionDriver[T] {
   pump : QuicSessionPump[T]
 }
@@ -584,7 +562,7 @@ pub fn[T] QuicSessionDriver::new(
 }
 
 ///|
-/// Return a driver-owned handle for running session operations.
+#warnings("-missing_doc")
 pub fn[T : ConnectionOps] QuicSessionDriver::operations(
   self : QuicSessionDriver[T],
 ) -> @driver.SessionOperations {
@@ -651,7 +629,7 @@ pub fn[T] QuicSessionDriver::failure(
 }
 
 ///|
-/// Whether the driver has entered its terminal failure state.
+#warnings("-missing_doc")
 pub fn[T] QuicSessionDriver::failed(self : QuicSessionDriver[T]) -> Bool {
   self.pump.failed()
 }
@@ -683,7 +661,7 @@ pub fn[T] QuicSessionDriver::input_backpressured(
 }
 
 ///|
-/// Whether the driver or its session has reached a terminal closed state.
+#warnings("-missing_doc")
 pub fn[T] QuicSessionDriver::is_closed(self : QuicSessionDriver[T]) -> Bool {
   self.pump.is_closed()
 }
@@ -703,10 +681,7 @@ pub fn[T : ConnectionOps] QuicSessionDriver::handle_transport_event(
 ///|
 /// Deliver one typed transport event and resolve input-side backpressure by
 /// draining notices and opened streams through the supplied callbacks and
-/// pumping until the driver can accept events again. This is the native counterpart of the
-/// browser facade's event loop helper: applications that do not need the
-/// low-level pump can keep their event loop to "next connection event ->
-/// deliver".
+/// pumping until the driver can accept events again.
 pub fn[T : ConnectionOps] QuicSessionDriver::deliver_transport_event(
   self : QuicSessionDriver[T],
   event : Event,

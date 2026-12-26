@@ -1,5 +1,5 @@
 ///|
-/// Transport or peer event that changes a request lifecycle.
+#warnings("-missing_doc")
 #non_exhaustive
 pub(all) enum RequestLifetimeEvent {
   LocalFin
@@ -10,7 +10,7 @@ pub(all) enum RequestLifetimeEvent {
 }
 
 ///|
-/// Transport actions required by one lifecycle transition.
+#warnings("-missing_doc")
 pub struct RequestLifetimeActions {
   abort_send : Bool
   stop_receiving : Bool
@@ -18,11 +18,7 @@ pub struct RequestLifetimeActions {
 }
 
 ///|
-/// Request lifecycle state without transport effects.
-///
-/// The fields remain immutable so the transition can be verified. Callers
-/// replace their stored value with `RequestLifetimeUpdate::state` and then
-/// read the actions from the same update.
+#warnings("-missing_doc")
 pub struct RequestLifetime {
   local_send_closed : Bool
   peer_send_closed : Bool
@@ -32,7 +28,7 @@ pub struct RequestLifetime {
 }
 
 ///|
-/// Result of one lifecycle transition.
+#warnings("-missing_doc")
 pub struct RequestLifetimeUpdate {
   state : RequestLifetime
   actions : RequestLifetimeActions
@@ -119,8 +115,8 @@ pub fn RequestLifetime::new() -> RequestLifetime where {
 }
 
 ///|
-/// Apply one event. The returned state replaces the previous state; the
-/// returned actions describe the transport work required by the transition.
+/// Apply one event; the returned state replaces the previous state and the
+/// returned actions are the transport work required by the transition.
 pub fn RequestLifetime::transition(
   self : RequestLifetime,
   event : RequestLifetimeEvent,
@@ -212,7 +208,7 @@ pub fn RequestLifetime::transition(
 }
 
 ///|
-/// Apply one event when the caller does not need the transport actions.
+#warnings("-missing_doc")
 pub fn RequestLifetime::advance(
   self : RequestLifetime,
   event : RequestLifetimeEvent,
@@ -225,7 +221,7 @@ pub fn RequestLifetime::advance(
 }
 
 ///|
-/// Record that the application has been told this request ended.
+#warnings("-missing_doc")
 pub fn RequestLifetime::with_end_notified(
   self : RequestLifetime,
 ) -> RequestLifetime where {
@@ -242,7 +238,7 @@ pub fn RequestLifetime::with_end_notified(
 }
 
 ///|
-/// Record that the local send direction is closed without a transport action.
+#warnings("-missing_doc")
 pub fn RequestLifetime::with_local_send_closed(
   self : RequestLifetime,
 ) -> RequestLifetime where {

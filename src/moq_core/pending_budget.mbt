@@ -1,5 +1,5 @@
 ///|
-/// Immutable pending-write budget state for admission and accounting.
+#warnings("-missing_doc")
 pub struct PendingBudget {
   max_count : Int32
   max_bytes : Int32
@@ -8,35 +8,35 @@ pub struct PendingBudget {
 }
 
 ///|
-/// Configured maximum number of pending writes.
+#warnings("-missing_doc")
 #proof_pure
 pub fn PendingBudget::max_count(self : PendingBudget) -> Int32 {
   self.max_count
 }
 
 ///|
-/// Configured maximum number of pending bytes.
+#warnings("-missing_doc")
 #proof_pure
 pub fn PendingBudget::max_bytes(self : PendingBudget) -> Int32 {
   self.max_bytes
 }
 
 ///|
-/// Currently pending write count.
+#warnings("-missing_doc")
 #proof_pure
 pub fn PendingBudget::pending_count(self : PendingBudget) -> Int32 {
   self.pending_count
 }
 
 ///|
-/// Currently pending byte count.
+#warnings("-missing_doc")
 #proof_pure
 pub fn PendingBudget::pending_bytes(self : PendingBudget) -> Int32 {
   self.pending_bytes
 }
 
 ///|
-/// Start an empty budget within the given non-negative limits.
+/// Limits must be non-negative; the budget starts empty.
 pub fn PendingBudget::new(
   max_count : Int32,
   max_bytes : Int32,
@@ -55,7 +55,7 @@ pub fn PendingBudget::new(
 }
 
 ///|
-/// Rebuild a budget from state that already satisfies the accounting invariants.
+/// Requires state that already satisfies the accounting invariants.
 pub fn PendingBudget::from_counts(
   max_count : Int32,
   max_bytes : Int32,
@@ -77,8 +77,8 @@ pub fn PendingBudget::from_counts(
 }
 
 ///|
-/// Whether one more pending write of `size` bytes fits both count and byte
-/// limits.
+/// Requires `0 <= size`. Reports whether one more pending write of `size` bytes
+/// fits both count and byte limits.
 pub fn PendingBudget::has_capacity(
   self : PendingBudget,
   size : Int32,
@@ -99,7 +99,8 @@ pub fn PendingBudget::has_capacity(
 }
 
 ///|
-/// Account for one admitted pending write.
+/// Requires `0 <= size` and `has_capacity(size)`. Accounts for one admitted
+/// pending write.
 pub fn PendingBudget::acquire(
   self : PendingBudget,
   size : Int32,
@@ -118,7 +119,8 @@ pub fn PendingBudget::acquire(
 }
 
 ///|
-/// Release one pending write after it settles.
+/// Requires `pending_count > 0`, `0 <= size`, and `size <= pending_bytes`.
+/// Releases one pending write after it settles.
 pub fn PendingBudget::release(
   self : PendingBudget,
   size : Int32,

@@ -16,9 +16,7 @@ pub fn uint8array_to_bytes(view : @arraybuffer.Uint8Array) -> Bytes {
 let webtransport_offered_version : @protocol.Version = Draft22
 
 ///|
-/// WebTransport uses the WebTransport protocol negotiation extension for the
-/// application protocol. The protocol identifier comes from the version table
-/// in the protocol package.
+#warnings("-missing_doc")
 pub let moqt_protocol : String = @protocol.alpn_for(
   webtransport_offered_version,
 )

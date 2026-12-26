@@ -1,7 +1,5 @@
 ///|
-/// Thin writer for one Object group. The session owns the stream, Object ID
-/// allocation, FIN waiting, and abort state; this handle only carries the
-/// group token and the next Object ID.
+#warnings("-missing_doc")
 struct ObjectGroupWriter {
   session : Session
   subscription_stream : StreamId

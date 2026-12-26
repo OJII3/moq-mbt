@@ -55,7 +55,7 @@ operations, notice, and stream methods. Low-level transport handles (stream writ
 `WebTransportConnection` obtained directly from `WebTransportConnection::connect`,
 not through the facades. See
 [`docs/js-adapter.md`](../../docs/js-adapter.md) for the JavaScript boundary
-notes (byte aliasing and FFI policy).
+notes (byte aliasing).
 
 ## Errors
 
@@ -151,9 +151,7 @@ session rejections (`Session`) from terminal driver failures (`Driver`).
 `SessionObjectGroupWriter` and `SessionObjectWriter` handles with the same
 automatic action routing. Callers using a raw Sans-I/O `Session` without the
 driver must call `session.take_notices()` themselves and dispatch returned
-actions. The adapter implements
-`SessionTransport` from the shared `driver` package; action queueing,
-per-stream ordering, and retry live there. By default
+actions. By default
 `SessionDriverConfig::pending_overflow` is `Backpressure`: output that does not
 fit the bounded notice or pending-action queues stays queued in the session or
 driver, and `SessionDriver::receive` reports `Backpressure` only when session

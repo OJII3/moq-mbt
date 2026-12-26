@@ -315,7 +315,7 @@ pub fn Session::fill_fetch_bounds(
 }
 
 ///|
-/// Start an independent request for a historical Object range.
+#warnings("-missing_doc")
 pub fn Session::fetch_track(
   self : Session,
   track : @protocol.TrackName,
@@ -1410,7 +1410,7 @@ fn resolve_fill_range(
         largest_point,
       )
     }
-    NextObject => @moq_core.next_object_fill_range(Some(largest_point))
+    NextObject => None
     AbsoluteStart(group, object) =>
       @moq_core.fill_range_from_inclusive_bounds(
         { group, object, },

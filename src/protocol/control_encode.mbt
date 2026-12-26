@@ -22,7 +22,7 @@ fn finish_control_frame(
 }
 
 ///|
-/// Encode a SUBSCRIBE request (type 0x3).
+#warnings("-missing_doc")
 pub fn encode_subscribe(
   message : SubscribeMessage,
 ) -> Result[Bytes, CodecError] {
@@ -67,7 +67,7 @@ pub fn encode_track_status(
 }
 
 ///|
-/// Encode a PUBLISH request (type 0x1d).
+#warnings("-missing_doc")
 pub fn encode_publish(message : PublishMessage) -> Result[Bytes, CodecError] {
   match validate_parameters_scope(message.parameters, Publish) {
     Ok(_) => ()
@@ -92,7 +92,7 @@ pub fn encode_publish(message : PublishMessage) -> Result[Bytes, CodecError] {
 }
 
 ///|
-/// Encode SUBSCRIBE_OK (type 0x4), the first response to SUBSCRIBE.
+#warnings("-missing_doc")
 pub fn encode_subscribe_ok(
   message : SubscribeOkMessage,
 ) -> Result[Bytes, CodecError] {
@@ -114,8 +114,7 @@ pub fn encode_subscribe_ok(
 }
 
 ///|
-/// Encode REQUEST_OK (type 0x7) as the response to a publisher-initiated
-/// PUBLISH.
+/// Uses the `Publish` response context.
 pub fn encode_request_ok(
   message : RequestOkMessage,
 ) -> Result[Bytes, CodecError] {
@@ -123,8 +122,8 @@ pub fn encode_request_ok(
 }
 
 ///|
-/// Encode REQUEST_OK for the request type it answers. REQUEST_UPDATE_OK uses
-/// this same wire message and permits only EXPIRES and LARGEST_OBJECT.
+/// REQUEST_UPDATE_OK uses this same wire message and permits only EXPIRES and
+/// LARGEST_OBJECT.
 pub fn encode_request_ok_for(
   message : RequestOkMessage,
   context : RequestOkContext,
@@ -143,8 +142,8 @@ pub fn encode_request_ok_for(
 }
 
 ///|
-/// Encode a REQUEST_UPDATE. Its Request ID is newly consumed by this update;
-/// the request being updated is identified by the bidirectional stream.
+/// Its Request ID is newly consumed by this update; the request being updated
+/// is identified by the bidirectional stream.
 pub fn encode_request_update(
   message : RequestUpdateMessage,
 ) -> Result[Bytes, CodecError] {
@@ -152,8 +151,8 @@ pub fn encode_request_update(
 }
 
 ///|
-/// Encode a REQUEST_UPDATE using the request type's permitted parameter scope.
-/// Fails on the control stream.
+/// Uses the request type's permitted parameter scope; fails on the control
+/// stream.
 pub fn encode_request_update_for(
   message : RequestUpdateMessage,
   context : ControlStreamContext,
@@ -180,8 +179,7 @@ pub fn encode_request_update_for(
 }
 
 ///|
-/// Encode a FETCH request (type 0x16).
-/// The range travels in a LOCATION_FILTER parameter.
+#warnings("-missing_doc")
 pub fn encode_fetch(message : FetchMessage) -> Result[Bytes, CodecError] {
   match validate_parameters_scope(message.parameters, Fetch) {
     Ok(_) => ()
@@ -201,7 +199,7 @@ pub fn encode_fetch(message : FetchMessage) -> Result[Bytes, CodecError] {
 }
 
 ///|
-/// Encode FETCH_OK, the first successful response to a FETCH request.
+#warnings("-missing_doc")
 pub fn encode_fetch_ok(message : FetchOkMessage) -> Result[Bytes, CodecError] {
   if message.end_of_track > 1 {
     return Err(InvalidEndOfTrack)
@@ -226,7 +224,7 @@ pub fn encode_fetch_ok(message : FetchOkMessage) -> Result[Bytes, CodecError] {
 }
 
 ///|
-/// Encode a GOAWAY sent on the control stream or a request stream.
+#warnings("-missing_doc")
 pub fn encode_goaway(message : GoAwayMessage) -> Result[Bytes, CodecError] {
   if message.uri.length() > 8192 {
     return Err(InvalidGoAwayUri)
@@ -239,7 +237,7 @@ pub fn encode_goaway(message : GoAwayMessage) -> Result[Bytes, CodecError] {
 }
 
 ///|
-/// Encode a PUBLISH_NAMESPACE request.
+#warnings("-missing_doc")
 pub fn encode_publish_namespace(
   message : NamespaceRequestMessage,
 ) -> Result[Bytes, CodecError] {
@@ -247,7 +245,7 @@ pub fn encode_publish_namespace(
 }
 
 ///|
-/// Encode a SUBSCRIBE_NAMESPACE request.
+#warnings("-missing_doc")
 pub fn encode_subscribe_namespace(
   message : NamespaceRequestMessage,
 ) -> Result[Bytes, CodecError] {
@@ -255,7 +253,7 @@ pub fn encode_subscribe_namespace(
 }
 
 ///|
-/// Encode a SUBSCRIBE_TRACKS request.
+#warnings("-missing_doc")
 pub fn encode_subscribe_tracks(
   message : NamespaceRequestMessage,
 ) -> Result[Bytes, CodecError] {
@@ -299,7 +297,7 @@ fn encode_namespace_request(
 }
 
 ///|
-/// Encode a NAMESPACE notification for the message's namespace suffix.
+#warnings("-missing_doc")
 pub fn encode_namespace(
   message : NamespaceSuffixMessage,
 ) -> Result[Bytes, CodecError] {
@@ -307,7 +305,7 @@ pub fn encode_namespace(
 }
 
 ///|
-/// Encode a NAMESPACE_DONE notification for the message's namespace suffix.
+#warnings("-missing_doc")
 pub fn encode_namespace_done(
   message : NamespaceSuffixMessage,
 ) -> Result[Bytes, CodecError] {
@@ -328,7 +326,7 @@ fn encode_namespace_suffix(
 }
 
 ///|
-/// Encode PUBLISH_SKIPPED (type 0xf).
+#warnings("-missing_doc")
 pub fn encode_publish_skipped(
   message : PublishSkippedMessage,
 ) -> Result[Bytes, CodecError] {
@@ -343,7 +341,7 @@ pub fn encode_publish_skipped(
 }
 
 ///|
-/// Encode PUBLISH_STATE_NOTIFY (type 0x22).
+#warnings("-missing_doc")
 pub fn encode_publish_state_notify(
   message : PublishStateNotifyMessage,
 ) -> Result[Bytes, CodecError] {
@@ -380,7 +378,7 @@ pub fn encode_request_error(
 }
 
 ///|
-/// Encode PUBLISH_DONE (type 0xb).
+#warnings("-missing_doc")
 pub fn encode_publish_done(
   message : PublishDoneMessage,
 ) -> Result[Bytes, CodecError] {

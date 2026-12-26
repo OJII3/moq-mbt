@@ -497,7 +497,9 @@ async fn run_leak_publish(config : @js.Any) -> @js.Any {
         start_requested = true
       }
       Some(
-        Subscribe(PeerSubscriptionUpdateRequestedNotice(update, parameters, _)),
+        Subscribe(
+          PeerSubscriptionUpdateRequestedNotice(update, _, effective_parameters),
+        ),
       ) => {
         let response = @protocol.RequestOkMessage::{
           parameters: [],
@@ -510,9 +512,7 @@ async fn run_leak_publish(config : @js.Any) -> @js.Any {
               "subscription update failed: \{operation_error_message(error)}",
             )
         }
-        if @protocol.forward_requested(parameters) {
-          forward_enabled = true
-        }
+        forward_enabled = @protocol.forward_requested(effective_parameters)
       }
       Some(Publish(LocalPublishRejectedNotice(id, error))) if id == publish_id =>
         return ffi_leak_error("PUBLISH rejected \{error.code}")

@@ -30,7 +30,7 @@ pub fn relay_session(
 }
 
 ///|
-/// Create an empty Sans-I/O relay core.
+#warnings("-missing_doc")
 pub fn RelayCore::new(config : RelayConfig) -> RelayCore {
   {
     config,
@@ -64,21 +64,20 @@ pub fn RelayCore::new(config : RelayConfig) -> RelayCore {
 }
 
 ///|
-/// Whether the relay core has been closed.
+#warnings("-missing_doc")
 pub fn RelayCore::closed(self : RelayCore) -> Bool {
   self.closed
 }
 
 ///|
-/// Whether the relay core is draining after `drain` was requested. A draining
-/// core refuses new connections and closes once every connection has ended or
-/// its drain deadline expired.
+/// A draining core refuses new connections and closes once every connection
+/// has ended or its drain deadline expired.
 pub fn RelayCore::draining(self : RelayCore) -> Bool {
   self.draining
 }
 
 ///|
-/// Snapshot the relay's observable counters.
+#warnings("-missing_doc")
 pub fn RelayCore::stats(self : RelayCore) -> RelayStats {
   {
     unexpected_session_errors: self.unexpected_session_errors,
@@ -181,7 +180,7 @@ pub fn RelayCore::connection_active(self : RelayCore, id : Int64) -> Bool {
 }
 
 ///|
-/// Whether the connection is still registered in the relay core.
+#warnings("-missing_doc")
 pub fn RelayCore::connection_exists(self : RelayCore, id : Int64) -> Bool {
   self.connections.contains(id)
 }

@@ -39,8 +39,8 @@ fn merge_subscription_parameters(
 }
 
 ///|
-/// FILL_PARAMETERS applies only to the message that carries it, so it is not
-/// retained as subscription state.
+/// FILL_PARAMETERS (Draft 22) applies only to the message that carries it, so it
+/// is not retained as subscription state.
 fn without_fill_parameters(
   parameters : Array[@protocol.MessageParameter],
 ) -> Array[@protocol.MessageParameter] {
@@ -203,7 +203,7 @@ fn Session::receive_peer_subscription_update(
 
 ///|
 /// Only one outgoing update can be pending because its response carries no
-/// Request ID.
+/// Request ID (Draft 22).
 pub fn Session::update_subscription(
   self : Session,
   request_id : RequestId,
@@ -261,7 +261,7 @@ pub fn Session::update_subscription(
 }
 
 ///|
-/// Accept the next peer update waiting on a published subscription.
+#warnings("-missing_doc")
 pub fn Session::accept_subscription_update(
   self : Session,
   update : InboundRequestUpdate,

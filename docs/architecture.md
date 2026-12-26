@@ -6,13 +6,11 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 
 ## バージョンと実装情報
 
-Draft 22 のバージョン表、ALPN、実装名の単一情報源は `protocol` の `version.mbt` に置く。`implementation_version` は `moon.mod` の `version` と手動同期し、`scripts/check-version-sync.sh` が一致と実装名のハードコード不在を検証する。`alpn_for` / `alpn_bytes_for` は `moqt-22` を返し、`implementation_name(product)` / `implementation_name_bytes(product)` が `product/version` を組み立てる。relay は `moq-mbt-relay`、native probe は `moq-mbt` を product 名として使う。
+Draft 22 のバージョン表、ALPN、実装名の単一情報源は `protocol` の `version.mbt` に置く。`implementation_version` は `moon.mod` の `version` と手動同期し、`scripts/check-version-sync.sh` が一致と実装名のハードコード不在を検証する。relay は `moq-mbt-relay`、native probe は `moq-mbt` を product 名として使う。
 
-ネイティブの `Connection` は offering した `Version` と交渉結果を保持する。`Connection::connect` / `Server::listen` は `version~`（既定 `Draft22`）を受け取り、`Server::accept` は listener の offering を引き継ぐ。未対応の ALPN を交渉した接続はセッションを作らず閉じる。`RelayEngine::add_connection` は handshake 中の接続を listener の offering でセッション化し、`Connected` 到着時に交渉 ALPN と照合する。`relay_session(config~, version~)` は明示された `Version` を `Session::new` に渡し、セッション中は固定する。
+ネイティブの `Connection` は offering した `Version` と交渉結果を保持する。`Connection::connect` / `Server::listen` は `version~`（既定 `Draft22`）を受け取り、`Server::accept` は listener の offering を引き継ぐ。未対応の ALPN を交渉した接続はセッションを作らず閉じる。relay は handshake 中の接続を listener の offering でセッション化し、`Connected` 到着時に交渉 ALPN と照合する。
 
-WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時にしか見えないため、`WebTransportConnection` は交渉済み `Version` を `ready` 解決時に記録し、`WebTransportSessionDriver::from_setup` は交渉済みならそれを、解決前なら offering した `Version` を使う。`ready` は offering 以外の subprotocol を `ProtocolError` として拒否する。`setup_for_webtransport` は `protocol` ではなく `js_adapter` が提供し、WebTransport の URL が供給する Native 専用の PATH / AUTHORITY オプションを除いた SETUP を作る。
-
-`msquic.c` と JavaScript FFI は primitive な操作・callback・status 返却だけを行い、プロトコル判断、設定値、エラーメッセージは MoonBit 側に置く。
+WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時にしか見えないため、`WebTransportConnection` は交渉済み `Version` を `ready` 解決時に記録し、`WebTransportSessionDriver::from_setup` は交渉済みならそれを、解決前なら offering した `Version` を使う。`ready` は offering 以外の subprotocol を `ProtocolError` として拒否する。`setup_for_webtransport` は WebTransport の URL が供給する Native 専用の PATH / AUTHORITY オプションを除いた SETUP を作るため `js_adapter` が提供する。
 
 ## パッケージ構成
 
@@ -20,7 +18,7 @@ WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時に
 
 ## ロール境界
 
-`Session` はクライアント専用ではなく、SETUP 後のプロトコル状態機械とリクエスト・購読・Object の状態を所有するロール非依存の公開 API とする。`Session::new(role, ...)` は `SessionRole::{Client, Server}` を明示させ、Request ID の採番・検証パリティと SETUP 交換の方向をロールに従わせる。クライアント側 SETUP 交換は `ClientHandshake`、サーバー側は `ServerHandshake` が担当し、SETUP の受信検証は `SetupHandshakeState` に共通化する。`BrowserClient` はクライアント専用 facade として残る。リレーサーバーの調停・転送・キャッシュは `relay_core` が同じ `Session` と `SessionDriver` の上に構築する。
+`Session` はクライアント専用ではなく、SETUP 後のプロトコル状態機械とリクエスト・購読・Object の状態を所有するロール非依存の公開 API とする。`Session::new(role, ...)` は `SessionRole::{Client, Server}` を明示させ、Request ID の採番・検証パリティと SETUP 交換の方向をロールに従わせる。クライアント側 SETUP 交換は `ClientHandshake`、サーバー側は `ServerHandshake` が担当する。`BrowserClient` はクライアント専用 facade として残る。リレーサーバーの調停・転送・キャッシュは `relay_core` が同じ `Session` と `SessionDriver` の上に構築する。
 
 ## リレーサーバー
 
@@ -55,17 +53,15 @@ track と namespace のハブおよび上限付きキャッシュを `Session` �
 | `publish_done_retry_ms` / `publish_done_retry_max_ms` | 10 ms / 1000 ms | `PUBLISH_DONE` が `ObjectStreamsStillOpen` で拒否された際の指数バックオフ。`publish_done_retry_ms` の 0 は 1 ms として扱う |
 | `session_config` / `driver_config` / `transport_config` | 各 `default()` | 各接続へ渡す設定 |
 
-`RelayCore::drain()` は新規接続を拒否し、handshake 済み接続へ `GOAWAY` を送って期限で cleanup する。未開始で GOAWAY を送れない接続と drain 開始後に `Connected` になった接続は即時 cleanup する。`RelayServer::drain()` はアダプター側のドレイン開始、`RelayServer::close()` は即時終了である。driver が失敗した接続は残りの notice を破棄してから cleanup する。
-
 ## セッションとトランスポートの境界
 
 セッションはネットワーク I/O やスレッドを持たない Sans-I/O の状態機械とする。受信バイト列や datagram、ストリームイベント、明示的な時刻更新を入力として受け取り、トランスポート操作の `SessionAction` を返す。`SessionNotice` は別のキューに入り、生の `Session` の呼び出し元は送信アクションの実行後に `take_notices()` で回収する。`SessionDriver` は各境界でセッションの notice を自動的に回収し、単一の単調時計を所有する。`SessionDriver::operations()` が返す handle は各操作で notice を driver の queue へ回収し、時計を進め、返された `SessionAction` を上限付き保留 queue と pump に流す。エラーは `SessionOperationError` で session の拒否 (`Session`) と driver の終端失敗 (`Driver`) を区別する。
 
 セッションと driver の境界では、Request ID、Stream ID、Track Alias、Object stream token、Object Datagram token を別の newtype（`RequestId`、`StreamId`、`TrackAlias`、`ObjectStreamToken`、`DatagramToken`）で表す。ワイヤ上の Request ID、終了コード、締切時刻（ミリ秒）、Object/Group ID などは `UInt64` として扱い、raw な stream 参照や datagram send ID はバックエンド境界でのみ変換する。
 
-Native 側は `QuicSessionTransport` が `ConnectionOps` trait 越しに `SessionTransport` の primitive 操作を実装する。`QuicSessionPump` は配管 API、`QuicSessionDriver` はアプリ向け facade を公開し、`QuicSessionDriver` は `QuicSessionPump` を所有する。`QuicSessionDriver::new` と `QuicSessionPump::new` は `driver_config` と `clock` を受け取り、単一の単調時計（既定は `@transport.monotonic_now_ms()`）を driver 経由で session と共有する。Browser 側の `WebTransportSessionDriver` と `BrowserClient` も同じ `SessionDriver` と `SessionTransport` 契約を使う。`NativeClient` は `NativeConnectionOps` 越しに接続を扱う最小のブロッキング facade で、`NativeClient::open` は接続、交渉 ALPN からの `Version` 選択、セッション作成、driver 作成、handshake 待機を一括で行う。
+Native 側は `QuicSessionTransport` が `ConnectionOps` trait 越しに `SessionTransport` の primitive 操作を実装する。`QuicSessionDriver` は `QuicSessionPump` を所有し、アプリ向け facade を提供する。driver は `driver_config` と `clock` を受け取り、単一の単調時計（既定は `@transport.monotonic_now_ms()`）を session と共有する。Browser 側の `WebTransportSessionDriver` と `BrowserClient` も同じ `SessionDriver` と `SessionTransport` 契約を使う。`NativeClient` は `NativeConnectionOps` 越しに接続を扱う最小のブロッキング facade で、接続、交渉 ALPN からの `Version` 選択、セッション作成、driver 作成、handshake 待機を一括で行う。
 
-ネイティブ transport の上限は `TransportConfig` で設定し、peer の QUIC 上限（`max_peer_bidi_streams` / `max_peer_unidi_streams`）、ローカル stream 表容量（`max_local_streams`）、アダプターの active stream 上限（`max_active_incoming_streams` / `max_active_outgoing_streams`）を分離する。incoming と outgoing の active 上限を独立にしているのは、ローカルが開く stream が peer から受理する stream の枠を消費せず、片方向の上限到達がもう片方向の open や受理を妨げないようにするためである。ローカル表容量や outgoing active 上限に達したローカル open は `Retry` になり、接続を閉じない。peer が開いた stream がローカル表または incoming active 上限に達した場合は、その stream だけを閉じて `Event::StreamDropped(StreamId, ActiveStreamLimit)` を返す。受信イベント数・受信バイト数に達した場合は、該当 stream の受信 callback を停止し、アプリケーションが event を取り出して `resume_queued_events` / `resume_queued_bytes` 以下になるまで再開しない。停止したまま継続できない stream は `SessionEvent::StreamDropped` でそのストリームだけを通知し、session は受信状態と Object drain を解放して `SessionNotice::StreamDropped` で理由をアプリケーションへ返す。`TransportFailed` は接続全体の I/O が継続できない場合に限り、control stream の停止だけはプロトコルを継続できないため session の終了にする。内部 queue のメモリ確保に失敗した場合だけ `Event::AllocationFailed` を返し、MoonBit が `TransportConfig::internal_shutdown_code` で接続を終了する。
+ネイティブ transport の上限は `TransportConfig` で設定し、peer の QUIC 上限（`max_peer_bidi_streams` / `max_peer_unidi_streams`）、ローカル stream 表容量（`max_local_streams`）、アダプターの active stream 上限（`max_active_incoming_streams` / `max_active_outgoing_streams`）を分離する。incoming と outgoing の active 上限を独立にしているのは、ローカルが開く stream が peer から受理する stream の枠を消費せず、片方向の上限到達がもう片方向の open や受理を妨げないようにするためである。ローカル表容量や outgoing active 上限に達したローカル open は `Retry` になり、接続を閉じない。peer が開いた stream がローカル表または incoming active 上限に達した場合は、その stream だけを閉じて `SessionNotice::StreamDropped` で理由をアプリケーションへ返す。受信イベント数・受信バイト数のキュー上限に達した場合は、該当 stream の受信 callback を停止し、キューが `resume_queued_events` / `resume_queued_bytes` 以下になるまで再開しない。`TransportFailed` は接続全体の I/O が継続できない場合に限る。
 
 `TransportConfig` の既定値は受信キュー 1 MiB / 256 件、再開しきい値 512 KiB / 128 件、ローカル表 64、active incoming / outgoing 64、peer bidi / unidi 64、handshake 10 s、idle 30 s、datagram send 64、`execution_profile = LowLatency`、`send_buffering = false`、`datagram_receive = true`、`internal_shutdown_code = 1`、`close_timeout_ms = 1000` とする。各既定値の根拠は `TransportConfig` のフィールドコメントに記す。`Connection::connect` と `Server::listen` は `config` 引数でこれを受け取り、`Server::accept` で作る接続も同じ設定を引き継ぐ。`Connection::close` は同期的に shutdown を待ち、通常 shutdown と強制 shutdown を各 `close_timeout_ms` で上限づける（最大 2×）。期限超過時は強制 close し、それでも `SHUTDOWN_COMPLETE` が来なければ接続を放棄する。`Connection::begin_close()` / `Connection::poll_close(now_ms, timeout_ms)` は二段階の非ブロッキング shutdown を行い、`SHUTDOWN_COMPLETE` 前に stream handle を解放しない。`QuicSessionPump` にも同じ非ブロッキング close 操作がある。
 
@@ -111,7 +107,7 @@ Object の送信は Stream の開設後に受け付ける。大きな Object は
 | `max_active_namespaces` | 1024 | 1 つの namespace subscription が追跡する active namespace の上限。受信 `NAMESPACE` の超過は `PROTOCOL_VIOLATION` で session を終了し、ローカル publish は `BufferLimitExceeded` を返す。0 は無制限 |
 | `max_session_buffered_bytes` | 64 MiB | 全受信バッファと保持メタデータの集約予算。closed route tombstone、discarded marker、保持中の request record（active を含む全保持レコード）、解決済み peer update ID、受信 chunk の保持記憶を計上する。request record は 64 バイト単位で数える。超過する追加は `BufferLimitExceeded`。0 は容量 0 |
 
-バイト上限はバッファ容量であり、`0` はそのバッファに 1 byte も保持できないことを意味する。`max_closed_request_stream_routes`、`max_completed_requests`、`max_peer_update_ids`、`max_pending_peer_updates`、`max_active_namespaces` の `0` は上限なしを意味する。`max_session_buffered_bytes` の `0` は容量 0 である。`max_session_buffered_bytes` は個別のバッファ上限とは別の集約予算で、受信バッファと保持メタデータの合計がこれを超える追加を拒否する。どちらの場合も `Session::new(role, ..., config=config)` で明示し、native の `QuicSessionDriver` / `QuicSessionPump` は session を渡す形で、browser の `WebTransportSessionDriver::from_setup` と `BrowserClient::connect` は `config` 引数で同じ設定を受け取る。`Session::new` の `config` が省略された場合と handshake の `buffer_limit` が省略された場合は、どちらも control stream の既定上限 1 MiB を使う。
+バイト上限はバッファ容量であり、`0` はそのバッファに 1 byte も保持できないことを意味する。`max_closed_request_stream_routes`、`max_completed_requests`、`max_peer_update_ids`、`max_pending_peer_updates`、`max_active_namespaces` の `0` は上限なしを意味する。
 
 Delivery Timeout の意味論は `Session` が所有する。`Session` は期限付きアクションの締切を計算し、期限切れ時に適用する送信停止コード、`AbortSend`、notice、保留中の datagram send の解放を決める。`Session` は最後に受け取った `Clock` イベントの時刻を期限付き操作の現在時刻として使う。`SessionDriver` は単一の単調時計を所有し、イベント配送・アクション投入・pump・`tick` の境界で共有時刻を `Clock` としてセッションへ供給する。driver は transport への投入直前にも時計を確認し、待機中の期限付きアクションが期限を過ぎていれば、protocol の停止コードや停止通知を捏造せず、中立な `ActionDeadlineExpired(TimedActionId)`（`StreamSend` / `DatagramSend`）イベントで session へ通知し、その待機アクションと同一 stream の待機アクションを破棄する。したがって driver を使うアダプターは `Clock` イベントを手動で注入しない。生の Sans-I/O `Session` を直接使う場合は、期限付きの Object 入力や Subgroup の終了の前に `Clock` イベントを渡す。`Clock` 未初期化のまま時刻を必要とする操作やイベントを `Session` に渡した場合、`Session` はイベントを原子的に拒否して `Err(ClockNotInitialized)` を返し、受け取ったフレームは保持したまま後続の `Clock` で自動的に再処理する。`SessionDriver` は `ClockNotInitialized` を終端失敗にせず、`Clock` を設定した後の `tick` / `pump` で処理を再開する。`SessionDriver::new` は clock 未設定を出発点とし、`set_clock` または `set_now_ms` で時刻を設定する。native / browser の facade は既定で単調時計を設定する。adapter は Stream 確定と FIN 後の abort の能力を session に登録する。Browser の Web Streams は close 処理中の abort を保証できないため、非ゼロの Subgroup Delivery Timeout は明示的に拒否する。
 
@@ -120,8 +116,6 @@ Object Datagram の送信は `DatagramToken` で追跡する。`send_object_data
 ## 再接続時の購読復元
 
 `Session` はアプリケーションが作成した SUBSCRIBE を desired subscription として保持する。接続が切れたら `desired_subscriptions()` で状態を取り出し、再接続用の `Session::new(..., desired_subscriptions=desired, config=config)` に渡す。新しい session は SETUP 完了後に購読を再発行し、新しい request ID を割り当てる。個別の desired を終了するには `cancel_request` を使い、切断中に track の desired を外すには `forget_desired_subscriptions` を使う。ネットワーク接続の再試行や待ち時間はアダプターまたはアプリケーションが決める。
-
-request stream で受信メッセージの `Decode` エラーが発生した場合は route によらず session を `PROTOCOL_VIOLATION`（close code 3）で閉じる。`UnexpectedMessage` は route ごとの判断に従う。
 
 `SessionError::message()` と `Show` はユーザー表示用の説明を返す。`SessionError::protocol_close_code()` はピアのプロトコル違反由来のエラーだけに接続終了コードを返す。`Handshake`、`Decode`、`Track` のプロトコル違反（`AliasMismatch` / `IncompleteObjectStream` / `UnexpectedMessage`）、`InvalidRequestId` / `DuplicateRequestId`、`BufferLimitExceeded`、`AliasInUse` は `Some`、ローカル API の誤用・request state の拒否・`Encoding` 失敗・stream 単位の失敗は `None` とする。`HandshakeError::close_code()` は handshake の close code を返す。driver は `protocol_close_code()` が `None` を返すエラーを内部エラー code 1 で閉じる。
 

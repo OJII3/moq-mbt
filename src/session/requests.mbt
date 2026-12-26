@@ -814,9 +814,8 @@ pub fn Session::allocate_track_alias(
 }
 
 ///|
-/// Start a local PUBLISH request. IDs are shared across request families and
-/// increase by two, preserving the session role's parity (even for clients,
-/// odd for servers).
+/// IDs are shared across request families and increase by two, preserving the
+/// session role's parity (even for clients, odd for servers).
 pub fn Session::publish_track(
   self : Session,
   track : @protocol.TrackName,
@@ -879,7 +878,7 @@ pub fn Session::publish_track(
 }
 
 ///|
-/// Start a local SUBSCRIBE request, optionally with initial parameters.
+#warnings("-missing_doc")
 pub fn Session::subscribe_track(
   self : Session,
   track : @protocol.TrackName,
@@ -955,7 +954,6 @@ fn Session::start_subscription_request(
 }
 
 ///|
-/// Finish sending updates on a local SUBSCRIBE request stream.
 /// The response direction remains open for SUBSCRIBE_OK, Objects, and
 /// PUBLISH_DONE. Calling this more than once has no effect.
 pub fn Session::finish_subscription_updates(
@@ -985,13 +983,12 @@ pub fn Session::finish_subscription_updates(
 }
 
 ///|
-/// Cancels a local PUBLISH/SUBSCRIBE, namespace subscription, or peer SUBSCRIBE
-/// by Request ID. Cancelling a local namespace subscription closes its request
-/// direction with FIN and sends STOP_SENDING (Draft 22 §4.2, §6.4.2.3). A FIN
-/// on a SUBSCRIBE_NAMESPACE stream ends discovery as though each active
-/// namespace received NAMESPACE_DONE. Track subscriptions may use FIN only to
-/// finish their update direction (Draft 22 §6.4.2.2). Repeating cancellation
-/// after termination is a no-op.
+/// Cancelling a local namespace subscription closes its request direction with
+/// FIN and sends STOP_SENDING (Draft 22 §4.2, §6.4.2.3). A FIN on a
+/// SUBSCRIBE_NAMESPACE stream ends discovery as though each active namespace
+/// received NAMESPACE_DONE. Track subscriptions may use FIN only to finish
+/// their update direction (Draft 22 §6.4.2.2). Repeating cancellation after
+/// termination is a no-op.
 pub fn Session::cancel_request(
   self : Session,
   request_id : RequestId,

@@ -279,8 +279,8 @@ fn Session::receive_peer_subscribe_tracks_update(
 }
 
 ///|
-/// Start a SUBSCRIBE_TRACKS request. The peer responds with PUBLISH messages
-/// for matching tracks or with PUBLISH_SKIPPED.
+/// The peer responds with PUBLISH messages for matching tracks or with
+/// PUBLISH_SKIPPED.
 pub fn Session::subscribe_tracks(
   self : Session,
   prefix : @protocol.TrackNamespace,
@@ -500,7 +500,7 @@ fn Session::receive_subscribe_tracks_response(
 }
 
 ///|
-/// Sends REQUEST_UPDATE with TRACK_NAMESPACE_PREFIX.
+#warnings("-missing_doc")
 pub fn Session::update_subscribe_tracks(
   self : Session,
   request_id : RequestId,
@@ -540,8 +540,7 @@ pub fn Session::update_subscribe_tracks(
 }
 
 ///|
-/// Sends SUBSCRIBE_TRACKS_OK and keeps the request stream open for PUBLISH and
-/// PUBLISH_SKIPPED.
+/// Keeps the request stream open for PUBLISH and PUBLISH_SKIPPED.
 pub fn Session::accept_subscribe_tracks(
   self : Session,
   request : InboundRequest,
@@ -597,7 +596,7 @@ pub fn Session::accept_subscribe_tracks(
 }
 
 ///|
-/// Sends REQUEST_ERROR and FINs the request stream.
+/// FINs the request stream.
 pub fn Session::reject_subscribe_tracks(
   self : Session,
   request : InboundRequest,
@@ -634,7 +633,7 @@ pub fn Session::reject_subscribe_tracks(
 }
 
 ///|
-/// Sends REQUEST_UPDATE_OK and applies the pending prefix.
+/// Applies the pending prefix.
 pub fn Session::accept_subscribe_tracks_update(
   self : Session,
   update : InboundRequestUpdate,
@@ -691,7 +690,7 @@ pub fn Session::accept_subscribe_tracks_update(
 }
 
 ///|
-/// Sends REQUEST_ERROR and ends the subscription's request stream.
+/// Ends the subscription's request stream.
 pub fn Session::reject_subscribe_tracks_update(
   self : Session,
   update : InboundRequestUpdate,
@@ -725,7 +724,6 @@ pub fn Session::reject_subscribe_tracks_update(
 }
 
 ///|
-/// Tell a subscriber that this publisher will not send a PUBLISH for `track`.
 /// The track must fall under the request's namespace prefix.
 pub fn Session::publish_skipped(
   self : Session,
@@ -775,7 +773,7 @@ pub fn Session::publish_skipped(
 }
 
 ///|
-/// Returns whether `track_properties` pass the request's Track Property Filters.
+#warnings("-missing_doc")
 pub fn Session::subscribe_tracks_allows_track(
   self : Session,
   request_id : RequestId,

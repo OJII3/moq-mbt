@@ -1,10 +1,6 @@
 # Draft 22 相互接続のローカル検証と詳細
 
-固定 relay と CI の範囲、シナリオの概要は [interop notes](interop.md) を参照する。この文書は手動確認、`track_probe` のコマンド、runner interface の詳細をまとめる。
-
-## シナリオ
-
-対応する scenario の identifier は `moon run src/cmd/track_probe -- --list` を正本とする。各 scenario の検証内容は `scripts/check-interop.sh` と probe のテストが持つ。
+固定 relay と CI の範囲は [interop notes](interop.md) を参照する。この文書は手動確認、`track_probe` のコマンド、runner interface の詳細をまとめる。
 
 Playwright Chromium と WebTransport 実装も Nix flake で固定する。workflow は実行時にバージョンをログへ出す。一時 ECDSA P-256 証明書の正しい SHA-256 pin で接続し、誤った pin の拒否を確認する。WebTransport の URL path は `/` とする。
 

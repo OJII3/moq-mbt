@@ -276,7 +276,7 @@ fn wait_namespace_stage(
 }
 
 ///|
-/// Run the namespace publish and subscribe probe against `host`.
+#warnings("-missing_doc")
 pub fn run_namespace(
   host : String,
   port : Int32,

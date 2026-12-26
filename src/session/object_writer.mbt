@@ -6,9 +6,7 @@ priv struct PartialObject {
 }
 
 ///|
-/// Incremental payload writer. Each write returns its own send action and does
-/// not retain payload bytes in the session. Finish validates the declared
-/// length.
+/// Writes do not retain payload bytes in the session.
 struct ObjectWriter {
   session : Session
   stream : StreamId

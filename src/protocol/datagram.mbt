@@ -1,7 +1,6 @@
 ///|
-/// One Object carried by a Draft 22 OBJECT_DATAGRAM. A zero object ID and a
-/// nil publisher priority use their omitted wire forms; Normal status is
-/// implicit when the payload is non-empty.
+/// A zero object ID and a nil publisher priority use their omitted wire forms;
+/// Normal status is implicit when the payload is non-empty.
 #derive(Debug, Eq)
 pub(all) struct ObjectDatagram {
   track_alias : UInt64
@@ -15,7 +14,7 @@ pub(all) struct ObjectDatagram {
 }
 
 ///|
-/// A datagram received on the MOQT transport.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum ReceivedDatagram {
@@ -36,7 +35,7 @@ pub extend ObjectDatagram with Debug::{to_repr}
 pub extend ObjectDatagram with Eq::{equal, not_equal}
 
 ///|
-/// Encode one Draft 22 OBJECT_DATAGRAM.
+#warnings("-missing_doc")
 pub fn encode_object_datagram(
   datagram : ObjectDatagram,
 ) -> Result[Bytes, CodecError] {
@@ -114,7 +113,7 @@ pub fn encode_object_datagram(
 }
 
 ///|
-/// Decode one complete Draft 22 OBJECT_DATAGRAM or padding datagram.
+#warnings("-missing_doc")
 pub fn decode_datagram(input : Bytes) -> DecodeResult[ReceivedDatagram] {
   guard read_vi64(input, 0, input.length()) is Some((kind, after_kind)) else {
     return Incomplete
@@ -249,7 +248,7 @@ fn valid_object_properties(input : Bytes) -> Bool {
 }
 
 ///|
-/// Decode one complete Draft 22 OBJECT_DATAGRAM.
+#warnings("-missing_doc")
 pub fn decode_object_datagram(input : Bytes) -> DecodeResult[ObjectDatagram] {
   match decode_datagram(input) {
     Complete(Object(datagram), consumed) => Complete(datagram, consumed)

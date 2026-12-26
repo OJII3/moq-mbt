@@ -1,13 +1,11 @@
 ///|
-/// A small browser-facing handle that owns the WebTransport connection and
-/// the Sans-I/O session driver.
 struct BrowserClient {
   connection : WebTransportConnection
   driver : WebTransportSessionDriver
 }
 
 ///|
-/// Why `BrowserClient::connect` could not create a session.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum BrowserClientError {
@@ -18,7 +16,7 @@ pub(all) enum BrowserClientError {
 }
 
 ///|
-/// Return a user-facing description of the error.
+#warnings("-missing_doc")
 pub fn BrowserClientError::message(self : BrowserClientError) -> String {
   match self {
     Connection(error) => error.message()
@@ -72,7 +70,7 @@ pub fn BrowserClient::connect(
 }
 
 ///|
-/// Start driving the session over WebTransport.
+#warnings("-missing_doc")
 pub fn BrowserClient::start(
   self : BrowserClient,
 ) -> Result[Unit, @driver.SessionDriverFailureReason] {
@@ -80,9 +78,7 @@ pub fn BrowserClient::start(
 }
 
 ///|
-/// Return a driver-owned handle for issuing publish, subscribe, and other MoQ
-/// operations. Operations share the driver clock, drain session notices, and
-/// route emitted actions through the driver's bounded pending queue and pump.
+#warnings("-missing_doc")
 pub fn BrowserClient::operations(
   self : BrowserClient,
 ) -> @driver.SessionOperations {
@@ -107,7 +103,7 @@ pub fn BrowserClient::input_backpressured(self : BrowserClient) -> Bool {
 }
 
 ///|
-/// Whether the session or the driver reached a terminal state.
+#warnings("-missing_doc")
 pub fn BrowserClient::is_closed(self : BrowserClient) -> Bool {
   self.driver.is_closed()
 }
@@ -123,7 +119,7 @@ pub fn BrowserClient::negotiated_version(
 }
 
 ///|
-/// The MoQ version this client offered for the WebTransport subprotocol.
+#warnings("-missing_doc")
 pub fn BrowserClient::offered_version(
   self : BrowserClient,
 ) -> @protocol.Version {
@@ -131,7 +127,7 @@ pub fn BrowserClient::offered_version(
 }
 
 ///|
-/// Whether the local endpoint initiated the close.
+#warnings("-missing_doc")
 pub fn BrowserClient::was_closed_locally(self : BrowserClient) -> Bool {
   self.connection.was_closed_locally()
 }
@@ -160,7 +156,7 @@ pub fn BrowserClient::next_notice(
 }
 
 ///|
-/// Wait for the next transport stream opened by a session action.
+#warnings("-missing_doc")
 pub fn BrowserClient::next_opened_stream(
   self : BrowserClient,
 ) -> @js.Promise[(@session.StreamPurpose, @session.StreamId)?] {
@@ -168,7 +164,7 @@ pub fn BrowserClient::next_opened_stream(
 }
 
 ///|
-/// Wait for the WebTransport connection to close.
+#warnings("-missing_doc")
 pub fn BrowserClient::closed(
   self : BrowserClient,
 ) -> @js.Promise[WebTransportClose] {

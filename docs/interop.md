@@ -6,8 +6,6 @@ interop の relay は Draft 22 対応の aiomoqt を Docker image digest で固�
 
 `scripts/interop-relay.sh` が relay の起動と停止を担う。stream ring は 8 MiB に上げる。これは 2 MiB Object を一つの stream write で送るためであり、MoQ の Object 長の上限ではない。
 
-CI の実 relay checks は Native QUIC の複数 Group/Object publish/subscribe、2 MiB Object の分割送信、同一 track への 3 subscriber fan-out、Browser WebTransport と raw QUIC の Draft 22 SETUP、証明書 pin の拒否、Native/Browser 双方向 publish/subscribe と 2 MiB Object、browser の Object Datagram 受信、Native `REQUEST_UPDATE` と独立 track の継続、Datagram / Subgroup 混在配送、standalone FETCH の group/object offset、late join を確認する。
-
 固定 relay は次を実装する。
 
 - 同じ namespace を広告する publisher が残っている間、namespace を保持する。
@@ -21,7 +19,7 @@ CI の実 relay checks は Native QUIC の複数 Group/Object publish/subscribe�
 
 ## シナリオ
 
-対応する scenario は 37 個で、control-plane 14 個と data-plane 23 個（`data-subgroup-basic`、`fetch`、`fetch-descending`、`fetch-error-recovery`、`join` の 5 個と、16 field の MoQT Test tuple を使う 18 個の `moq-test-*` vector）からなる。identifier の正本は `moon run src/cmd/track_probe -- --list` で確認する。
+対応する scenario の identifier の正本は `moon run src/cmd/track_probe -- --list` で確認する。
 
 runner interface と CLI/TAP の詳細、手動確認手順は [interop-local.md](interop-local.md) を参照する。
 
@@ -59,7 +57,7 @@ nix develop -c bash scripts/check-native-leaks.sh
 nix develop -c bash scripts/check-browser-leaks.sh
 ~~~
 
-interop script は Docker daemon と `docker` CLI を必要とする。relay image は初回に pull する。`MOQ_INTEROP_PORT` で host の UDP port を変更でき、`MOQ_INTEROP_RELAY_IMAGE` で image を差し替えられる。実行中の relay がある場合は終了してから実行する。Native QUIC の証明書検証失敗を確認したあと、自己署名証明書の検証を loopback probe に限って無効にする。
+interop script は Docker daemon と `docker` CLI を必要とする。relay image は初回に pull する。`MOQ_INTEROP_PORT` で host の UDP port を変更でき、`MOQ_INTEROP_RELAY_IMAGE` で image を差し替えられる。実行中の relay がある場合は終了してから実行する。
 
 ## 接続先と参照実装
 

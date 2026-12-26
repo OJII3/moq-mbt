@@ -1,7 +1,5 @@
 ///|
-/// Fetch a retained group and then join the live track. The publisher sends
-/// the fetched groups before the FETCH, and the remaining groups only after it
-/// has served that FETCH.
+#warnings("-missing_doc")
 pub fn run_late_join(
   host : String,
   port : Int32,

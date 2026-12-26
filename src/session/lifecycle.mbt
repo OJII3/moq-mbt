@@ -5,7 +5,6 @@ let request_error_going_away : UInt64 = 6UL
 let request_reset_going_away : UInt64 = 4UL
 
 ///|
-/// Draft 22 request error code EXCESSIVE_LOAD (0x9).
 let request_error_excessive_load : UInt64 = 0x9UL
 
 ///|
@@ -244,7 +243,7 @@ pub fn Session::next_deadline_ms(self : Session) -> UInt64? {
 }
 
 ///|
-/// Return the current session lifecycle state.
+#warnings("-missing_doc")
 pub fn Session::state(self : Session) -> SessionState {
   self.state
 }

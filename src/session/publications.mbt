@@ -35,7 +35,7 @@ pub fn Session::accept_publication(
 }
 
 ///|
-/// Sends REQUEST_ERROR with `error` and FINs the request stream.
+/// FINs the request stream.
 pub fn Session::reject_publication(
   self : Session,
   request : InboundRequest,

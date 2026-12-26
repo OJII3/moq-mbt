@@ -1,6 +1,4 @@
 ///|
-/// Read a little-endian 32-bit integer written by the native stub into an out
-/// buffer. The native side uses this only to return numeric status details.
 fn read_i32_le(bytes : Bytes, offset : Int32) -> Int32 {
   let b0 = bytes[offset].to_int()
   let b1 = bytes[offset + 1].to_int()
@@ -67,8 +65,34 @@ fn should_drain_close_events(
 let native_event_code_event_queue_failed : Int32 = 6
 
 ///|
+/// Stream event code for `QUIC_STREAM_EVENT_RECEIVE` in `msquic.c`.
+let native_event_code_stream_receive : Int32 = 2
+
+///|
+/// Stream event code for `QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN` in `msquic.c`.
+let native_event_code_stream_peer_send_shutdown : Int32 = 3
+
+///|
+/// Stream event code for `QUIC_STREAM_EVENT_PEER_SEND_ABORTED` in `msquic.c`.
+let native_event_code_stream_peer_send_aborted : Int32 = 7
+
+///|
+/// Stream event code for `QUIC_STREAM_EVENT_SEND_COMPLETE` in `msquic.c`.
+let native_event_code_stream_send_complete : Int32 = 8
+
+///|
+/// Stream event code for `QUIC_STREAM_EVENT_PEER_RECEIVE_ABORTED` in
+/// `msquic.c`.
+let native_event_code_stream_peer_receive_aborted : Int32 = 9
+
+///|
 /// Stream event code for `QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE` in `msquic.c`.
 let native_event_code_stream_shutdown_complete : Int32 = 10
+
+///|
+/// Stream event code for `QUIC_STREAM_EVENT_SEND_SHUTDOWN_COMPLETE` in
+/// `msquic.c`.
+let native_event_code_stream_send_shutdown_complete : Int32 = 15
 
 ///|
 /// Connection event code for `QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED` in
@@ -179,7 +203,6 @@ fn Connection::record_datagram_send_state(
 }
 
 ///|
-/// Native QUIC connection, created by `Connection::connect` or `Server::accept`.
 /// Call `close` when finished; methods run on the calling thread.
 struct Connection {
   mut raw : RawConnection?
@@ -287,26 +310,19 @@ fn Connection::handle(self : Connection) -> RawConnection raise TransportError {
 }
 
 ///|
-/// Bit mask of native event codes that belong to one stream and must be
-/// discarded from the event queue when that stream is closed or dropped.
-/// Event codes match the `native_pop` / `native_pop_wait` mapping in
-/// `next_event`: data, finish, reset, send complete, send stopped, stream
-/// closed, and committed data. The native stub applies this mask to its queue;
-/// the classification stays here in MoonBit.
 fn stream_event_purge_mask() -> Int32 {
-  let mask : Int32 = (1 << 2) |
-    (1 << 3) |
-    (1 << 7) |
-    (1 << 8) |
-    (1 << 9) |
-    (1 << 10) |
-    (1 << 15)
+  let mask : Int32 = (1 << native_event_code_stream_receive) |
+    (1 << native_event_code_stream_peer_send_shutdown) |
+    (1 << native_event_code_stream_peer_send_aborted) |
+    (1 << native_event_code_stream_send_complete) |
+    (1 << native_event_code_stream_peer_receive_aborted) |
+    (1 << native_event_code_stream_shutdown_complete) |
+    (1 << native_event_code_stream_send_shutdown_complete)
   mask
 }
 
 ///|
-/// Whether the local stream table and outgoing active-stream limit have room
-/// for another locally opened stream.
+#warnings("-missing_doc")
 pub fn Connection::has_stream_capacity(
   self : Connection,
 ) -> Bool raise TransportError {
@@ -316,8 +332,7 @@ pub fn Connection::has_stream_capacity(
 }
 
 ///|
-/// Current peer datagram-send capability and the maximum size of one datagram
-/// in bytes.
+/// Maximum size of one datagram in bytes.
 pub fn Connection::datagram_send_capability(
   self : Connection,
 ) -> DatagramSendCapability raise TransportError {
@@ -327,7 +342,6 @@ pub fn Connection::datagram_send_capability(
 }
 
 ///|
-/// The QUIC Initial Destination Connection ID chosen for this connection.
 /// Returns `None` when the transport has no value yet or MsQuic does not expose it.
 pub fn Connection::initial_destination_connection_id(
   self : Connection,
@@ -354,8 +368,7 @@ pub fn Connection::offered_version(self : Connection) -> @protocol.Version {
 /// The MoQ version selected by the TLS handshake, derived from the negotiated
 /// ALPN. Returns `None` before the handshake completes or when the transport
 /// does not expose the ALPN. An ALPN that names no supported version also
-/// returns `None`; callers that need to distinguish it can inspect
-/// `negotiated_alpn` directly.
+/// returns `None`.
 pub fn Connection::negotiated_version(
   self : Connection,
 ) -> @protocol.Version? raise TransportError {
@@ -497,7 +510,7 @@ pub fn Connection::send_datagram(
 }
 
 ///|
-/// Abort the local send side of a stream.
+#warnings("-missing_doc")
 pub fn Connection::abort_send(
   self : Connection,
   stream : Int64,
@@ -514,7 +527,7 @@ pub fn Connection::abort_send(
 }
 
 ///|
-/// Stop receiving data on a stream.
+#warnings("-missing_doc")
 pub fn Connection::stop_receiving(
   self : Connection,
   stream : Int64,
@@ -721,19 +734,15 @@ fn Connection::drain_close_events(
 
 ///|
 /// Advance a non-blocking close by one step and report whether the connection
-/// is fully released. Queued native events are popped without blocking so
-/// stream bookkeeping stays consistent while shutdown completes. `now_ms` is
-/// the caller's monotonic time; when `timeout_ms` elapses since the first
-/// poll, the connection requests an immediate silent shutdown and keeps
-/// waiting up to one more `timeout_ms` for `SHUTDOWN_COMPLETE`, so a stalled
-/// shutdown can take up to twice `timeout_ms`. The handle and stream handles
-/// are only released after that callback; if it never arrives, the MsQuic
-/// handle is closed and the native context is intentionally leaked rather
-/// than freed while callbacks may still reference it. Passing `timeout_ms = 0`
-/// requests the forced shutdown on the first poll and abandons on the next
-/// poll if shutdown has not completed. Releasing or abandoning the connection
-/// discards any `peek_event` result so a closed connection never returns a
-/// stale event.
+/// is fully released. `now_ms` is the caller's monotonic time. When
+/// `timeout_ms` elapses since the first poll, the connection requests an
+/// immediate silent shutdown and keeps waiting up to one more `timeout_ms` for
+/// `SHUTDOWN_COMPLETE`, so a stalled shutdown can take up to twice
+/// `timeout_ms`. If that callback never arrives, the MsQuic handle is closed
+/// and the native context is leaked rather than freed while callbacks may
+/// still reference it. Passing `timeout_ms = 0` requests forced shutdown on
+/// the first poll and abandons on the next poll if shutdown has not completed.
+/// Releasing or abandoning discards any `peek_event` result.
 pub fn Connection::poll_close(
   self : Connection,
   now_ms : UInt64,
@@ -780,8 +789,9 @@ pub fn Connection::poll_close(
       false
     }
     Release => {
-      // SHUTDOWN_COMPLETE is the last callback for the connection, so the
-      // handle and every stream handle can now be closed safely.
+      // MsQuic delivers QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE as the last
+      // connection callback, so the handle and stream handles can be freed:
+      // https://microsoft.github.io/msquic/msquicdocs/docs/api/QUIC_CONNECTION_EVENT.html
       for _, stream in self.streams {
         native_stream_close(raw, stream, stream_event_purge_mask())
       }

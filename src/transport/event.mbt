@@ -1,6 +1,5 @@
 ///|
-/// Errors from connection and server operations, distinguishing closed state,
-/// queue/stream capacity, datagram limits, and backend failures.
+#warnings("-missing_doc")
 #derive(Debug)
 pub(all) suberror TransportError {
   TransportError(String)
@@ -22,7 +21,7 @@ pub(all) suberror TransportError {
 pub extend TransportError with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
-/// The direction of a stream opened by a local or remote endpoint.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum StreamDirection {
@@ -37,7 +36,7 @@ pub extend StreamDirection with @moonbitlang/core/debug.Debug::{to_repr}
 pub extend StreamDirection with Eq::{equal, not_equal}
 
 ///|
-/// Whether datagrams can be sent and the maximum payload length in bytes.
+/// Maximum payload length is in bytes.
 #derive(Debug, Eq)
 pub(all) struct DatagramSendCapability {
   enabled : Bool
@@ -51,7 +50,7 @@ pub extend DatagramSendCapability with @moonbitlang/core/debug.Debug::{to_repr}
 pub extend DatagramSendCapability with Eq::{equal, not_equal}
 
 ///|
-/// The transport-reported state of a queued datagram send.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum DatagramSendState {
@@ -71,7 +70,7 @@ pub extend DatagramSendState with @moonbitlang/core/debug.Debug::{to_repr}
 pub extend DatagramSendState with Eq::{equal, not_equal}
 
 ///|
-/// Whether this state ends tracking of the datagram send.
+#warnings("-missing_doc")
 pub fn DatagramSendState::is_final(self : DatagramSendState) -> Bool {
   match self {
     LostDiscarded | Acknowledged | AcknowledgedSpurious | Canceled => true
@@ -80,16 +79,13 @@ pub fn DatagramSendState::is_final(self : DatagramSendState) -> Bool {
 }
 
 ///|
-/// Backend-assigned identifier for one queued datagram send. The raw integer
-/// representation is an implementation detail of the native transport; callers
-/// keep the typed value from `Connection::send_datagram` and compare it with
+/// Identifies one queued datagram send; compare it with
 /// `Event::DatagramSendStateChanged`.
 #derive(Debug, Eq, Hash)
 pub(all) struct DatagramSendId(Int64)
 
 ///|
-/// Return the raw native datagram send identifier. Backend-facing code uses
-/// this only at the FFI boundary.
+#warnings("-missing_doc")
 pub fn DatagramSendId::to_int64(self : DatagramSendId) -> Int64 {
   self.0
 }

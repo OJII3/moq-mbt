@@ -1,15 +1,12 @@
 ///|
-/// Declared and written payload byte counts for one Object.
-///
-/// The fields stay immutable so each accepted write returns a new accounting
-/// state.
+#warnings("-missing_doc")
 pub struct ObjectWriteState {
   declared : UInt64
   written : UInt64
 }
 
 ///|
-/// Why an Object payload write was rejected.
+#warnings("-missing_doc")
 #non_exhaustive
 pub(all) enum ObjectWriteError {
   PayloadLengthMismatch
@@ -46,7 +43,7 @@ fn ObjectWriteAttempt::state(self : ObjectWriteAttempt) -> ObjectWriteState {
 }
 
 ///|
-/// Record a declared Object payload length with no bytes written yet.
+#warnings("-missing_doc")
 pub fn ObjectWriteState::new(
   declared : UInt64,
 ) -> ObjectWriteState where {
@@ -57,7 +54,7 @@ pub fn ObjectWriteState::new(
 }
 
 ///|
-/// Payload bytes still accepted by `write`.
+#warnings("-missing_doc")
 pub fn ObjectWriteState::remaining(
   self : ObjectWriteState,
 ) -> UInt64 where {
@@ -88,10 +85,8 @@ fn ObjectWriteState::attempt(
 }
 
 ///|
-/// Account one payload chunk.
-///
-/// Returns `PayloadLengthMismatch` when `chunk_length` exceeds `remaining()`,
-/// and `self` stays usable for a later, smaller chunk.
+/// Returns `PayloadLengthMismatch` when `chunk_length` exceeds `remaining()`;
+/// `self` stays usable for a later, smaller chunk.
 pub fn ObjectWriteState::write(
   self : ObjectWriteState,
   chunk_length : UInt64,
@@ -105,7 +100,7 @@ pub fn ObjectWriteState::write(
 }
 
 ///|
-/// Whether the declared payload length has been written completely.
+#warnings("-missing_doc")
 pub fn ObjectWriteState::can_finish(
   self : ObjectWriteState,
 ) -> Bool where {

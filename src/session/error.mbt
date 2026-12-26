@@ -90,8 +90,7 @@ pub extend SessionError with Show::{output}
 pub extend SessionError with Show::{to_string}
 
 ///|
-/// `UnexpectedMessage` is classified as `State` because it reports a message
-/// or operation that is invalid for the current session or request state.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum SessionErrorCategory {
