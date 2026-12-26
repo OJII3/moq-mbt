@@ -986,9 +986,12 @@ pub fn Session::finish_subscription_updates(
 
 ///|
 /// Cancels a local PUBLISH/SUBSCRIBE, namespace subscription, or peer SUBSCRIBE
-/// by Request ID. Namespace subscriptions use request-side FIN as cancellation;
-/// track subscriptions may use FIN only to finish their update direction.
-/// Repeating cancellation after termination is a no-op.
+/// by Request ID. Cancelling a local namespace subscription closes its request
+/// direction with FIN and sends STOP_SENDING (Draft 22 §4.2, §6.4.2.3). A FIN
+/// on a SUBSCRIBE_NAMESPACE stream ends discovery as though each active
+/// namespace received NAMESPACE_DONE. Track subscriptions may use FIN only to
+/// finish their update direction (Draft 22 §6.4.2.2). Repeating cancellation
+/// after termination is a no-op.
 pub fn Session::cancel_request(
   self : Session,
   request_id : RequestId,
@@ -1401,7 +1404,7 @@ fn Session::cancel_incoming_object_streams(
     .iter()
     .filter_map(fn(entry) {
       let (stream, state) = entry
-      if state.request_id == Some(request_id) {
+      if state.route is Some(route) && route.request_id == request_id {
         Some(stream)
       } else {
         None

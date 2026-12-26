@@ -839,7 +839,7 @@ fn WebTransportStreamManager::write_stream(
       }),
     )
   }
-  if !self.send_budget.has_capacity(bytes.length()) {
+  guard self.send_budget.try_acquire(bytes.length()) is Some(reservation) else {
     return @js.Promise::resolve(
       Err({
         name: "QuotaExceededError",
@@ -850,6 +850,7 @@ fn WebTransportStreamManager::write_stream(
     )
   }
   guard self.streams.get(stream) is Some(state) else {
+    reservation.release()
     return @js.Promise::resolve(
       Err({
         name: "InvalidStateError",
@@ -860,6 +861,7 @@ fn WebTransportStreamManager::write_stream(
     )
   }
   guard state.writer is Some(writer) else {
+    reservation.release()
     return @js.Promise::resolve(
       Err({
         name: "InvalidStateError",
@@ -870,6 +872,7 @@ fn WebTransportStreamManager::write_stream(
     )
   }
   if state.write_closed.val {
+    reservation.release()
     return @js.Promise::resolve(
       Err({
         name: "InvalidStateError",
@@ -882,11 +885,10 @@ fn WebTransportStreamManager::write_stream(
   if fin {
     state.write_closed.val = true
   }
-  self.send_budget.acquire(bytes.length())
   let complete = fn(
     result : Result[Unit, WebTransportFailure],
   ) -> @js.Promise[Result[Unit, WebTransportFailure]] {
-    self.send_budget.release(bytes.length())
+    reservation.release()
     @js.Promise::resolve(result)
   }
   let fail_write = fn(

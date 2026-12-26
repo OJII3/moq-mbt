@@ -501,6 +501,30 @@ test "relay engine polls closing connections without blocking" {
 }
 
 ///|
+test "relay engine treats repeated begin_close as one shutdown" {
+  let listener = FakeRelayListener::new()
+  let connection = FakeRelayConnection::new()
+  listener.push(connection)
+  let engine = fake_relay_engine(listener~, fn() { 0UL })
+  engine.cycle()
+  let entry = engine.connections.get(1L).unwrap()
+  entry.driver.begin_close()
+  entry.driver.begin_close()
+  assert_true(connection.closing)
+  assert_eq(connection.close_calls, 1)
+  engine.core.transport_closed(1L)
+  engine.cycle()
+  assert_eq(engine.connections.length(), 0)
+  assert_eq(engine.closing_connections.length(), 1)
+  assert_eq(connection.close_calls, 1)
+  assert_eq(connection.close_polls.length(), 1)
+  connection.close_ready = true
+  engine.cycle()
+  assert_true(engine.closing_connections.is_empty())
+  assert_eq(connection.close_calls, 1)
+}
+
+///|
 test "relay engine does not block on connections rejected by max_connections" {
   let config = { ..RelayConfig::default(), max_connections: 1UL, }
   let listener = FakeRelayListener::new()

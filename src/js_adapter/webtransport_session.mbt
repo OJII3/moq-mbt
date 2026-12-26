@@ -28,6 +28,22 @@ fn write_failure_outcome(
 }
 
 ///|
+priv enum StreamEventOutcome {
+  KeepReading
+  StopReadingForConnectionClose
+  StopReadingAndFailUnavailable
+}
+
+///|
+fn stream_event_outcome(event : WebTransportStreamEvent) -> StreamEventOutcome {
+  match event {
+    StreamAcceptFailed(_) => StopReadingAndFailUnavailable
+    ConnectionClosed(_) => StopReadingForConnectionClose
+    _ => KeepReading
+  }
+}
+
+///|
 impl @driver.SessionTransport for WebTransportTransport with fn open_stream(
   self,
   direction,
@@ -634,7 +650,6 @@ fn WebTransportSessionDriver::ensure_stream_reading(
     .then(fn(event) {
       self.stream_reading = false
       if self.active && !self.receiving_stopped {
-        let mut stop_reading = false
         match event {
           LocalStreamOpened(_, _) => ()
           StreamStarted(stream, direction) =>
@@ -676,14 +691,16 @@ fn WebTransportSessionDriver::ensure_stream_reading(
                 },
               ),
             )
-          StreamAcceptFailed(_) => {
-            stop_reading = true
-            self.fail_unavailable()
-          }
-          ConnectionClosed(_) => stop_reading = true
+          StreamAcceptFailed(_) => ()
+          ConnectionClosed(_) => ()
         }
-        if stop_reading {
-          self.stop_receiving()
+        match stream_event_outcome(event) {
+          KeepReading => ()
+          StopReadingForConnectionClose => self.stop_receiving()
+          StopReadingAndFailUnavailable => {
+            self.fail_unavailable()
+            self.stop_receiving()
+          }
         }
       }
       self.update_receive_pause()

@@ -366,6 +366,26 @@ pub fn[T] SessionDriver::failure(
 }
 
 ///|
+fn deferred_dispatch_refusal(
+  batch_count : Int64,
+  batch_bytes : Int64,
+  max_actions : Int64,
+  max_bytes : Int64,
+) -> DriverDispatchResult? {
+  if max_actions < 0L ||
+    max_bytes < 0L ||
+    !@moq_core.pending_batch_fits_limits(
+      batch_count, batch_bytes, max_actions, max_bytes,
+    ) {
+    Some(TooLarge)
+  } else if batch_count > 0L || batch_bytes > 0L {
+    Some(QueueFull)
+  } else {
+    None
+  }
+}
+
+///|
 /// Atomically accept and enqueue a complete action batch, then pump it through
 /// the transport. `Accepted` means the batch was admitted, not that any bytes
 /// reached the peer. When a transport asks for `Retry`, retain the entire batch
@@ -386,7 +406,7 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
     self.notify_update()
     return DriverFailed
   }
-  let clock_actions = self.advance_session_clock()
+  let clock_expiry = self.advance_session_clock() is ExpiryActions
   if self.failed {
     self.notify_update()
     return DriverFailed
@@ -400,23 +420,18 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
     let (batch_count, batch_bytes) = batch_pending_metadata(actions)
     let max_actions = self.config.max_pending_actions.to_int64()
     let max_bytes = self.config.max_pending_bytes
-    if max_actions < 0L ||
-      max_bytes < 0L ||
-      !@moq_core.pending_batch_fits_limits(
+    match
+      deferred_dispatch_refusal(
         batch_count, batch_bytes, max_actions, max_bytes,
       ) {
-      if clock_actions {
-        self.pump()
+      Some(result) => {
+        if clock_expiry {
+          self.pump()
+        }
+        self.notify_update()
+        return result
       }
-      self.notify_update()
-      return TooLarge
-    }
-    if batch_count > 0L || batch_bytes > 0L {
-      if clock_actions {
-        self.pump()
-      }
-      self.notify_update()
-      return QueueFull
+      None => ()
     }
   }
   match self.admit_and_append_actions(actions) {
@@ -425,7 +440,7 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
       Accepted
     }
     result => {
-      if clock_actions {
+      if clock_expiry {
         self.pump()
       }
       self.notify_update()
@@ -714,6 +729,14 @@ pub fn[T] SessionDriver::next_deadline_ms(self : SessionDriver[T]) -> UInt64? {
 }
 
 ///|
+fn admits_single_notice_over_byte_budget(
+  count : Int64,
+  max_count : Int64,
+) -> Bool {
+  count == 0L && max_count >= 1L
+}
+
+///|
 fn[T] SessionDriver::notice_fits_limits(
   self : SessionDriver[T],
   bytes : Int64,
@@ -725,7 +748,7 @@ fn[T] SessionDriver::notice_fits_limits(
   if max_count < 0L || max_bytes < 0L {
     return false
   }
-  if count == 0L && max_count >= 1L {
+  if admits_single_notice_over_byte_budget(count, max_count) {
     return true
   }
   @moq_core.pending_totals_fit_limits(
@@ -879,6 +902,27 @@ fn[T : SessionTransport] SessionDriver::attempt_pending(
 }
 
 ///|
+fn[T] SessionDriver::pending_aborted_streams(
+  self : SessionDriver[T],
+) -> Map[@session.StreamId, Bool]? {
+  if self.pending_abort_count == 0 {
+    return None
+  }
+  let mut aborted : Map[@session.StreamId, Bool]? = None
+  for item in self.pending {
+    if item.action is AbortSend(stream, _) {
+      aborted = aborted_stream_mark(aborted, stream)
+    }
+  }
+  aborted
+}
+
+///|
+fn[T] SessionDriver::events_ready_to_deliver(self : SessionDriver[T]) -> Bool {
+  !self.events.is_empty() && !self.input_backpressured()
+}
+
+///|
 fn[T : SessionTransport] SessionDriver::attempt_pending_once(
   self : SessionDriver[T],
 ) -> Unit {
@@ -887,20 +931,13 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
   }
   self.pending_scratch.clear()
   let timed_before = self.pending_timed_count
-  let mut aborted_streams : Map[@session.StreamId, Bool]? = None
-  if self.pending_abort_count > 0 {
-    for item in self.pending {
-      if item.action is AbortSend(stream, _) {
-        aborted_streams = aborted_stream_mark(aborted_streams, stream)
-      }
-    }
-  }
+  let mut aborted_streams = self.pending_aborted_streams()
   match aborted_streams {
     Some(streams) => self.drop_deferred_sends_for_streams(streams)
     None => ()
   }
   while !self.pending.is_empty() && !self.failed {
-    if !self.events.is_empty() && !self.input_backpressured() {
+    if self.events_ready_to_deliver() {
       self.repump = true
       break
     }
@@ -952,8 +989,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
           self.pending_forget(item)
           aborted_streams = aborted_stream_mark(aborted_streams, stream)
           self.drop_deferred_sends_for_stream(stream)
-          self.events.push_back(ActionDeadlineExpired(StreamSend(stream)))
-          self.repump = true
+          self.note_action_deadline_expired(StreamSend(stream))
         } else if self.blocked_streams.contains(stream) ||
           self.chunk_blocked_streams.contains(stream) ||
           self.at_send_limit() ||
@@ -1034,8 +1070,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
         if action is SendObjectDatagram(_, _, deadline) &&
           @moq_core.deadline_reached(self.current_time(), deadline) {
           self.pending_forget(item)
-          self.events.push_back(ActionDeadlineExpired(DatagramSend(token)))
-          self.repump = true
+          self.note_action_deadline_expired(DatagramSend(token))
         } else if self.blocked_datagrams || self.at_datagram_limit() {
           self.pending_scratch.push_back(item)
         } else {
@@ -1127,6 +1162,25 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
 }
 
 ///|
+fn[T] SessionDriver::deferred_actions_exceed_staging_limits(
+  self : SessionDriver[T],
+  staged_count : Int64,
+  staged_bytes : Int64,
+) -> Bool {
+  let max_actions = if self.config.max_deferred_actions < 0 {
+    0L
+  } else {
+    self.config.max_deferred_actions.to_int64()
+  }
+  let max_bytes = if self.config.max_deferred_bytes < 0L {
+    0L
+  } else {
+    self.config.max_deferred_bytes
+  }
+  staged_count > max_actions || staged_bytes > max_bytes
+}
+
+///|
 fn[T : SessionTransport] SessionDriver::route_session_actions(
   self : SessionDriver[T],
   actions : Array[@session.SessionAction],
@@ -1148,17 +1202,7 @@ fn[T : SessionTransport] SessionDriver::route_session_actions(
   ignore(self.flush_deferred_actions())
   if !self.failed {
     let (staged_count, staged_bytes) = self.deferred_accounted()
-    let max_actions = if self.config.max_deferred_actions < 0 {
-      0L
-    } else {
-      self.config.max_deferred_actions.to_int64()
-    }
-    let max_bytes = if self.config.max_deferred_bytes < 0L {
-      0L
-    } else {
-      self.config.max_deferred_bytes
-    }
-    if staged_count > max_actions || staged_bytes > max_bytes {
+    if self.deferred_actions_exceed_staging_limits(staged_count, staged_bytes) {
       self.fail_pending_overflow()
     }
   }

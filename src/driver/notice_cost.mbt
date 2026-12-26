@@ -1,5 +1,7 @@
 ///|
-fn notice_protocol_bytes(size : Result[Int32, @protocol.CodecError]) -> Int64 {
+fn notice_encoded_bytes_or_zero(
+  size : Result[Int32, @protocol.CodecError],
+) -> Int64 {
   match size {
     Ok(value) => value.to_int64()
     Err(_) => 0L
@@ -8,31 +10,31 @@ fn notice_protocol_bytes(size : Result[Int32, @protocol.CodecError]) -> Int64 {
 
 ///|
 fn notice_track_name_bytes(track : @protocol.TrackName) -> Int64 {
-  notice_protocol_bytes(track.encoded_size())
+  notice_encoded_bytes_or_zero(track.encoded_size())
 }
 
 ///|
 fn notice_track_namespace_bytes(
   track_namespace : @protocol.TrackNamespace,
 ) -> Int64 {
-  notice_protocol_bytes(track_namespace.encoded_size())
+  notice_encoded_bytes_or_zero(track_namespace.encoded_size())
 }
 
 ///|
 fn notice_parameters_bytes(
   parameters : Array[@protocol.MessageParameter],
 ) -> Int64 {
-  notice_protocol_bytes(@protocol.parameters_encoded_size(parameters))
+  notice_encoded_bytes_or_zero(@protocol.parameters_encoded_size(parameters))
 }
 
 ///|
 fn notice_setup_bytes(setup : @protocol.Setup) -> Int64 {
-  notice_protocol_bytes(setup.encoded_size())
+  notice_encoded_bytes_or_zero(setup.encoded_size())
 }
 
 ///|
 fn notice_control_message_bytes(message : @protocol.ControlMessage) -> Int64 {
-  notice_protocol_bytes(message.encoded_size())
+  notice_encoded_bytes_or_zero(message.encoded_size())
 }
 
 ///|
@@ -42,7 +44,7 @@ fn notice_goaway_bytes(uri : Bytes, timeout_ms : UInt64) -> Int64 {
 
 ///|
 fn notice_request_error_bytes(error : @protocol.RequestErrorMessage) -> Int64 {
-  notice_protocol_bytes(error.encoded_size())
+  notice_encoded_bytes_or_zero(error.encoded_size())
 }
 
 ///|
@@ -50,17 +52,17 @@ fn notice_request_ok_bytes(
   response : @protocol.RequestOkMessage,
   context : @protocol.RequestOkContext,
 ) -> Int64 {
-  notice_protocol_bytes(response.encoded_size(context))
+  notice_encoded_bytes_or_zero(response.encoded_size(context))
 }
 
 ///|
 fn notice_fetch_ok_bytes(response : @protocol.FetchOkMessage) -> Int64 {
-  notice_protocol_bytes(response.encoded_size())
+  notice_encoded_bytes_or_zero(response.encoded_size())
 }
 
 ///|
 fn notice_publish_done_bytes(message : @protocol.PublishDoneMessage) -> Int64 {
-  notice_protocol_bytes(message.encoded_size())
+  notice_encoded_bytes_or_zero(message.encoded_size())
 }
 
 ///|

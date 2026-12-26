@@ -286,7 +286,7 @@ priv struct InboundFetchDataStream {
   request_id : RequestId
   buffer : ByteQueue
   mut pending_frame_length : Int32?
-  mut pending_header_length : Int32?
+  mut pending_header_validation_length : Int32?
   decoder : @protocol.FetchDataDecoder?
 }
 
@@ -713,7 +713,7 @@ fn Session::start_inbound_fetch_data(
     request_id,
     buffer: ByteQueue::new(),
     pending_frame_length: None,
-    pending_header_length: None,
+    pending_header_validation_length: None,
     decoder: Some(decoder),
   }
   Ok([])
@@ -917,29 +917,31 @@ fn Session::process_inbound_fetch_data(
       return Ok(actions)
     }
     let decoder = data.decoder.unwrap()
-    let (frame_length, frame_header_length) : (Int32, Int32) = match
+    let (frame_length, frame_header_validation_length) : (Int32, Int32) = match
       data.pending_frame_length {
       Some(length) => {
         if data.buffer.length() < length {
           return Ok(actions)
         }
-        (length, data.pending_header_length.unwrap_or(length))
+        (length, data.pending_header_validation_length.unwrap_or(length))
       }
       None =>
         match scan_fetch_data_frame(data.buffer) {
           FrameScanReady(scan) =>
             if data.buffer.length() >= scan.total_length {
-              (scan.total_length, scan.header_length)
+              (scan.total_length, scan.header_validation_length)
             } else {
               match
                 decoder.decode_next_view(
-                  data.buffer.peek_prefix_view(scan.header_length),
+                  data.buffer.peek_prefix_view(scan.header_validation_length),
                 ) {
                 Invalid(error) => return Err(Decode(error))
                 Complete(_, _) => return Err(Decode(MalformedControlMessage))
                 Incomplete => {
                   data.pending_frame_length = Some(scan.total_length)
-                  data.pending_header_length = Some(scan.header_length)
+                  data.pending_header_validation_length = Some(
+                    scan.header_validation_length,
+                  )
                   return Ok(actions)
                 }
               }
@@ -962,11 +964,13 @@ fn Session::process_inbound_fetch_data(
     let decoded = match data.buffer.peek_contiguous_view(0, frame_length) {
       Some(view) => decoder.decode_next_view(view)
       None =>
-        if frame_header_length < frame_length {
-          let header_view = data.buffer.peek_prefix_view(frame_header_length)
+        if frame_header_validation_length < frame_length {
+          let header_view = data.buffer.peek_prefix_view(
+            frame_header_validation_length,
+          )
           let payload = data.buffer.peek_range(
-            frame_header_length,
-            frame_length - frame_header_length,
+            frame_header_validation_length,
+            frame_length - frame_header_validation_length,
           )
           decoder.decode_next_with_payload(header_view, payload)
         } else {
@@ -979,7 +983,7 @@ fn Session::process_inbound_fetch_data(
       Complete(frame, consumed) => {
         data.buffer.consume(consumed)
         data.pending_frame_length = None
-        data.pending_header_length = None
+        data.pending_header_validation_length = None
         match frame {
           FetchDataObject(object) => {
             if !fetch_object_in_range(fetch, object) {

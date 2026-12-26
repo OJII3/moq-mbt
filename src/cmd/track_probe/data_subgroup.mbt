@@ -74,6 +74,14 @@ fn DataSubgroupObservation::new() -> DataSubgroupObservation {
 }
 
 ///|
+/// Draft 22 §9.9: PUBLISH_DONE can arrive before late-arriving objects.
+fn DataSubgroupObservation::delivery_complete(
+  self : DataSubgroupObservation,
+) -> Bool {
+  self.done is Some(_) && self.count == 15
+}
+
+///|
 fn DataSubgroupObservation::observe_notices(
   self : DataSubgroupObservation,
   notices : Array[@session.SessionNotice],
@@ -304,8 +312,7 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
     fail("timed out waiting for SUBSCRIBE_OK")
   }
   guard published else { fail("timed out waiting for the upstream SUBSCRIBE") }
-  while @env.now() < delivery_deadline &&
-        (observation.done is None || observation.count < 15) {
+  while @env.now() < delivery_deadline && !observation.delivery_complete() {
     observation.observe_notices(lifecycle_poll(subscriber, 10), subscription)
   }
   match observation.done {

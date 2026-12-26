@@ -430,8 +430,8 @@ pub fn[C : NativeConnectionOps] NativeClient::next_notice(
       }
     }
     match self.pump_once(wait) {
-      Ok(true) => ()
-      Ok(false) =>
+      Ok(Progressed) => ()
+      Ok(TimedOut | StillInputBackpressured) =>
         if timeout_ms >= 0 {
           return Ok(None)
         } else {
@@ -488,8 +488,8 @@ pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(
       }
     }
     match self.pump_once(wait) {
-      Ok(true) => ()
-      Ok(false) =>
+      Ok(Progressed) => ()
+      Ok(TimedOut | StillInputBackpressured) =>
         if timeout_ms >= 0 {
           return Ok(None)
         } else {
@@ -515,10 +515,17 @@ fn[C : ConnectionOps] NativeClient::drain_driver(
 }
 
 ///|
+priv enum PumpOnceOutcome {
+  Progressed
+  TimedOut
+  StillInputBackpressured
+}
+
+///|
 fn[C : NativeConnectionOps] NativeClient::pump_once(
   self : NativeClient[C],
   timeout_ms : Int32,
-) -> Result[Bool, NativeClientError] {
+) -> Result[PumpOnceOutcome, NativeClientError] {
   if self.driver.input_backpressured() {
     self.driver.pump()
     self.drain_driver()
@@ -526,30 +533,30 @@ fn[C : NativeConnectionOps] NativeClient::pump_once(
       return Err(DriverFailed(self.driver.failure().unwrap()))
     }
     if !self.notices.is_empty() || !self.opened.is_empty() {
-      return Ok(true)
+      return Ok(Progressed)
     }
     if self.driver.input_backpressured() {
-      return Ok(false)
+      return Ok(StillInputBackpressured)
     }
   }
   let event = self.connection.next_event(timeout_ms) catch {
     error => return Err(Connection(error))
   }
   match event {
-    Timeout => Ok(false)
+    Timeout => Ok(TimedOut)
     Closed(code) => {
       self.close_code = Some(code)
       let result = self.deliver_event(event)
       match result {
         Err(error) => Err(error)
-        Ok(_) => Ok(true)
+        Ok(_) => Ok(Progressed)
       }
     }
     _ => {
       let result = self.deliver_event(event)
       match result {
         Err(error) => Err(error)
-        Ok(_) => Ok(true)
+        Ok(_) => Ok(Progressed)
       }
     }
   }

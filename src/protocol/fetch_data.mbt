@@ -84,6 +84,39 @@ pub(all) enum FetchDataFrame {
 }
 
 ///|
+/// FETCH frame flag bit carrying an explicit group delta.
+pub let fetch_group_delta_flag : UInt64 = 0x08UL
+
+///|
+/// FETCH frame flag bit carrying an explicit object delta.
+pub let fetch_object_delta_flag : UInt64 = 0x04UL
+
+///|
+fn fetch_range_end_flags(kind : FetchRangeKind) -> UInt64 {
+  let kind_bits = match kind {
+    EndOfNonExistentRange => 0x80UL
+    EndOfUnknownRange => 0x100UL
+    EndOfTimedOutRange => 0x200UL
+  }
+  kind_bits | fetch_group_delta_flag | fetch_object_delta_flag
+}
+
+///|
+/// Return the range-end kind encoded in FETCH frame flags, or `None` when the
+/// flags do not carry a range-end marker.
+pub fn fetch_range_end_kind(flags : UInt64) -> FetchRangeKind? {
+  if flags == fetch_range_end_flags(EndOfNonExistentRange) {
+    Some(EndOfNonExistentRange)
+  } else if flags == fetch_range_end_flags(EndOfUnknownRange) {
+    Some(EndOfUnknownRange)
+  } else if flags == fetch_range_end_flags(EndOfTimedOutRange) {
+    Some(EndOfTimedOutRange)
+  } else {
+    None
+  }
+}
+
+///|
 /// Stateful parser for the sequence following a FETCH_HEADER. Each call
 /// consumes at most one complete frame; incomplete input leaves all state
 /// unchanged so the same bytes can be retried after more data arrives.
@@ -147,20 +180,12 @@ fn FetchDataDecoder::decode_next_inner(
   guard read_vi64_view(input, 0, input.length()) is Some((flags, after_flags)) else {
     return Incomplete
   }
-  let range_kind = if flags == 0x8cUL {
-    Some(EndOfNonExistentRange)
-  } else if flags == 0x10cUL {
-    Some(EndOfUnknownRange)
-  } else if flags == 0x20cUL {
-    Some(EndOfTimedOutRange)
-  } else {
-    None
-  }
+  let range_kind = fetch_range_end_kind(flags)
   if flags > 0x7fUL && range_kind is None {
     return Invalid(InvalidFetchObject)
   }
-  let has_group_delta = (flags & 0x08UL) != 0UL
-  let has_object_delta = (flags & 0x04UL) != 0UL
+  let has_group_delta = (flags & fetch_group_delta_flag) != 0UL
+  let has_object_delta = (flags & fetch_object_delta_flag) != 0UL
   let subgroup_mode = flags & 0x03UL
   let is_range_end = range_kind is Some(_)
   if is_range_end && (!has_group_delta || !has_object_delta) {
@@ -456,18 +481,12 @@ pub fn FetchDataEncoder::encode(
   }
   let group_changed = self.previous_group_id is None ||
     group_id != self.previous_group_id.unwrap()
-  if group_changed || is_range_end {
-    flags = flags | 0x08UL
+  if group_changed {
+    flags = flags | fetch_group_delta_flag
   }
   match frame {
     FetchDataRangeEnd(range) => {
-      flags = if range.kind == EndOfNonExistentRange {
-        0x8cUL
-      } else if range.kind == EndOfUnknownRange {
-        0x10cUL
-      } else {
-        0x20cUL
-      }
+      flags = fetch_range_end_flags(range.kind)
       let capacity = vi64_width(flags) +
         vi64_width(group_delta) +
         vi64_width(object_id)
@@ -498,11 +517,11 @@ pub fn FetchDataEncoder::encode(
       }
       let object_delta = match self.previous_object_id {
         None => {
-          flags = flags | 0x04UL
+          flags = flags | fetch_object_delta_flag
           object.object_id
         }
         Some(_) if group_changed => {
-          flags = flags | 0x04UL
+          flags = flags | fetch_object_delta_flag
           object.object_id
         }
         Some(previous) => {
@@ -516,7 +535,7 @@ pub fn FetchDataEncoder::encode(
         return Err(InvalidFetchObject)
       }
       if group_changed || self.previous_group_id is None {
-        flags = flags | 0x08UL
+        flags = flags | fetch_group_delta_flag
       }
       let include_priority = self.previous_priority is None ||
         Some(object.publisher_priority) != self.previous_priority
@@ -527,13 +546,13 @@ pub fn FetchDataEncoder::encode(
       if has_properties {
         flags = flags | 0x20UL
       }
-      if (flags & 0x04UL) == 0UL && object_delta != 1UL {
-        flags = flags | 0x04UL
+      if (flags & fetch_object_delta_flag) == 0UL && object_delta != 1UL {
+        flags = flags | fetch_object_delta_flag
       }
       let include_group_delta = group_changed || self.previous_group_id is None
       let include_explicit_subgroup = subgroup_mode == 3UL &&
         !object.datagram_forwarding
-      let include_object_delta = (flags & 0x04UL) != 0UL
+      let include_object_delta = (flags & fetch_object_delta_flag) != 0UL
       let mut capacity = vi64_width(flags)
       if include_group_delta {
         capacity += vi64_width(group_delta)

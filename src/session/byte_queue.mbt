@@ -403,7 +403,7 @@ fn buffer_has_timed_goaway(buffer : ByteQueue) -> Bool {
 
 ///|
 priv struct FrameScan {
-  header_length : Int32
+  header_validation_length : Int32
   total_length : Int32
 }
 
@@ -461,14 +461,17 @@ fn scan_subgroup_frame_view(
     guard read_vi64_from_view(view, payload_start) is Some((_, total)) else {
       return FrameScanIncomplete(validation_prefix)
     }
-    FrameScanReady({ header_length: total, total_length: total, })
+    FrameScanReady({ header_validation_length: total, total_length: total, })
   } else {
     let total = if payload_length > 2147483647UL - payload_start.to_uint64() {
       2147483647
     } else {
       payload_start + payload_length.to_int()
     }
-    FrameScanReady({ header_length: payload_start, total_length: total, })
+    FrameScanReady({
+      header_validation_length: payload_start,
+      total_length: total,
+    })
   }
 }
 
@@ -502,14 +505,17 @@ fn scan_subgroup_frame_chunks(
       return FrameScanIncomplete(validation_prefix)
     }
     let total = payload_start + status_width
-    FrameScanReady({ header_length: total, total_length: total, })
+    FrameScanReady({ header_validation_length: total, total_length: total, })
   } else {
     let total = if payload_length > 2147483647UL - payload_start.to_uint64() {
       2147483647
     } else {
       payload_start + payload_length.to_int()
     }
-    FrameScanReady({ header_length: payload_start, total_length: total, })
+    FrameScanReady({
+      header_validation_length: payload_start,
+      total_length: total,
+    })
   }
 }
 
@@ -529,13 +535,19 @@ fn scan_fetch_data_frame_view(view : BytesView) -> FrameScanResult {
   guard read_vi64_from_view(view, 0) is Some((flags, after_flags)) else {
     return FrameScanIncomplete(0)
   }
-  let is_range_end = flags == 0x8cUL || flags == 0x10cUL || flags == 0x20cUL
+  let is_range_end = @protocol.fetch_range_end_kind(flags) is Some(_)
   if (flags > 0x7fUL && !is_range_end) ||
-    (is_range_end && ((flags & 0x08UL) == 0UL || (flags & 0x04UL) == 0UL)) {
+    (
+      is_range_end &&
+      (
+        (flags & @protocol.fetch_group_delta_flag) == 0UL ||
+        (flags & @protocol.fetch_object_delta_flag) == 0UL
+      )
+    ) {
     return FrameScanIncomplete(after_flags)
   }
-  let has_group_delta = (flags & 0x08UL) != 0UL
-  let has_object_delta = (flags & 0x04UL) != 0UL
+  let has_group_delta = (flags & @protocol.fetch_group_delta_flag) != 0UL
+  let has_object_delta = (flags & @protocol.fetch_object_delta_flag) != 0UL
   let subgroup_mode = flags & 0x03UL
   let mut offset = after_flags
   if has_group_delta {
@@ -574,7 +586,10 @@ fn scan_fetch_data_frame_view(view : BytesView) -> FrameScanResult {
     offset = properties_start + properties_length.to_int()
   }
   if is_range_end {
-    return FrameScanReady({ header_length: offset, total_length: offset, })
+    return FrameScanReady({
+      header_validation_length: offset,
+      total_length: offset,
+    })
   }
   guard read_vi64_from_view(view, offset)
     is Some((payload_length, payload_start)) else {
@@ -585,7 +600,10 @@ fn scan_fetch_data_frame_view(view : BytesView) -> FrameScanResult {
   } else {
     payload_start + payload_length.to_int()
   }
-  FrameScanReady({ header_length: payload_start, total_length: total, })
+  FrameScanReady({
+    header_validation_length: payload_start,
+    total_length: total,
+  })
 }
 
 ///|
@@ -593,13 +611,19 @@ fn scan_fetch_data_frame_chunks(buffer : ByteQueue) -> FrameScanResult {
   guard buffer.peek_vi64(0) is Some((flags, after_flags)) else {
     return FrameScanIncomplete(0)
   }
-  let is_range_end = flags == 0x8cUL || flags == 0x10cUL || flags == 0x20cUL
+  let is_range_end = @protocol.fetch_range_end_kind(flags) is Some(_)
   if (flags > 0x7fUL && !is_range_end) ||
-    (is_range_end && ((flags & 0x08UL) == 0UL || (flags & 0x04UL) == 0UL)) {
+    (
+      is_range_end &&
+      (
+        (flags & @protocol.fetch_group_delta_flag) == 0UL ||
+        (flags & @protocol.fetch_object_delta_flag) == 0UL
+      )
+    ) {
     return FrameScanIncomplete(after_flags)
   }
-  let has_group_delta = (flags & 0x08UL) != 0UL
-  let has_object_delta = (flags & 0x04UL) != 0UL
+  let has_group_delta = (flags & @protocol.fetch_group_delta_flag) != 0UL
+  let has_object_delta = (flags & @protocol.fetch_object_delta_flag) != 0UL
   let subgroup_mode = flags & 0x03UL
   let mut offset = after_flags
   if has_group_delta {
@@ -638,7 +662,10 @@ fn scan_fetch_data_frame_chunks(buffer : ByteQueue) -> FrameScanResult {
     offset = properties_start + properties_length.to_int()
   }
   if is_range_end {
-    return FrameScanReady({ header_length: offset, total_length: offset, })
+    return FrameScanReady({
+      header_validation_length: offset,
+      total_length: offset,
+    })
   }
   guard buffer.peek_vi64(offset) is Some((payload_length, width)) else {
     return FrameScanIncomplete(offset)
@@ -649,7 +676,10 @@ fn scan_fetch_data_frame_chunks(buffer : ByteQueue) -> FrameScanResult {
   } else {
     payload_start + payload_length.to_int()
   }
-  FrameScanReady({ header_length: payload_start, total_length: total, })
+  FrameScanReady({
+    header_validation_length: payload_start,
+    total_length: total,
+  })
 }
 
 ///|

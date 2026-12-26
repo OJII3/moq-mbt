@@ -83,6 +83,15 @@ fn[T] SessionDriver::deferred_min_deadline(self : SessionDriver[T]) -> UInt64? {
 }
 
 ///|
+fn[T] SessionDriver::note_action_deadline_expired(
+  self : SessionDriver[T],
+  action : @session.TimedActionId,
+) -> Unit {
+  self.events.push_back(ActionDeadlineExpired(action))
+  self.repump = true
+}
+
+///|
 fn[T] SessionDriver::expire_deferred_actions(self : SessionDriver[T]) -> Unit {
   if self.deferred_actions.is_empty() {
     return
@@ -99,7 +108,7 @@ fn[T] SessionDriver::expire_deferred_actions(self : SessionDriver[T]) -> Unit {
         if !expired_streams.contains(stream) {
           expired_streams[stream] = true
           expired = true
-          self.events.push_back(ActionDeadlineExpired(StreamSend(stream)))
+          self.note_action_deadline_expired(StreamSend(stream))
         }
       SendObjectDatagram(token, _, deadline) if @moq_core.deadline_reached(
           now, deadline,
@@ -107,7 +116,7 @@ fn[T] SessionDriver::expire_deferred_actions(self : SessionDriver[T]) -> Unit {
         if !expired_tokens.contains(token) {
           expired_tokens[token] = true
           expired = true
-          self.events.push_back(ActionDeadlineExpired(DatagramSend(token)))
+          self.note_action_deadline_expired(DatagramSend(token))
         }
       _ => ()
     }
@@ -134,6 +143,15 @@ fn[T] SessionDriver::expire_deferred_actions(self : SessionDriver[T]) -> Unit {
   self.deferred_actions = self.deferred_scratch
   self.deferred_scratch = previous
   self.repump = true
+}
+
+///|
+fn admits_single_action_over_byte_budget(
+  pending_empty : Bool,
+  count : Int64,
+  max_actions : Int64,
+) -> Bool {
+  pending_empty && count > 0L && count <= max_actions
 }
 
 ///|
@@ -175,11 +193,12 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
       max_actions,
       max_bytes,
     )
-    let soft_single = is_data &&
-      self.pending.is_empty() &&
-      count > 0L &&
-      count <= max_actions
-    if soft_single || (fits_batch && fits_total) {
+    let single_over_byte_budget = admits_single_action_over_byte_budget(
+      self.pending.is_empty(),
+      count,
+      max_actions,
+    )
+    if single_over_byte_budget || (fits_batch && fits_total) {
       self.pending.push_back({
         action,
         offset: 0,

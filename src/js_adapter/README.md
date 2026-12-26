@@ -92,9 +92,8 @@ does not expose QUIC acknowledgement for this operation. Call
 `abort_stream_write(reference, error_code)` to reset the send side.
 
 The adapter bounds active incoming streams and active outgoing streams
-independently (64 each) and pending local stream opens (64). Separating the
-limits keeps local subscriptions from consuming the capacity reserved for peer
-publishers. Queued writes are bounded by 256 operations and 1 MiB; queued
+independently (64 each) and pending local stream opens (64). Queued writes are
+bounded by 256 operations and 1 MiB; queued
 stream events by 256 events and 1 MiB of data. Exceeding an event or active
 stream limit stops only the affected stream and emits `StreamOverflow` with
 `EventQueueCount`, `EventQueueBytes`, or `ActiveStreamLimit`. The session turns

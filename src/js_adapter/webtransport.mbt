@@ -94,9 +94,14 @@ struct WebTransportConnection {
 }
 
 ///|
-/// Create a WebTransport session from an HTTPS URL or an MOQT URI. For an
-/// MOQT URI, its path and query are preserved while replacing `moqt:` with
-/// `https:`. An empty hash list uses the browser's default Web PKI validation;
+/// Create a WebTransport session from an `https:` URL or a `moqt:` URI. Only
+/// `https:` and `moqt:` are accepted; `http:` and other schemes are rejected.
+/// For an MOQT URI, its authority, path, and query are preserved while
+/// replacing `moqt:` with `https:`, as required by
+/// [MoQ Transport draft 22 §6.2.1](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-6.2.1);
+/// the browser WebTransport constructor accepts only `https:` URLs
+/// ([W3C WebTransport §6.2](https://www.w3.org/TR/webtransport/#webtransport-constructor)).
+/// An empty hash list uses the browser's default Web PKI validation;
 /// supplying SHA-256 hashes pins the server certificate.
 #warnings("-result_error_return")
 pub fn WebTransportConnection::connect(

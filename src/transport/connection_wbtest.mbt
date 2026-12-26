@@ -59,9 +59,9 @@ test "failed native event queue stops close draining instead of spinning" {
   assert_false(should_drain_close_events(false, true))
   assert_false(should_drain_close_events(true, false))
   assert_false(should_drain_close_events(true, true))
-  assert_true(is_failed_event(6))
-  assert_false(is_failed_event(0))
-  assert_false(is_failed_event(4))
+  assert_true(is_event_queue_failed_code(6))
+  assert_false(is_event_queue_failed_code(0))
+  assert_false(is_event_queue_failed_code(4))
 }
 
 ///|
@@ -104,6 +104,26 @@ test "stream event decoding separates table, active, and peer limits" {
     "started-bidi",
   )
   assert_eq(
+    stream_action_name(
+      decide_stream_event(11, 4L, None, 0, 0, {
+        ..config,
+        max_peer_bidi_streams: 0,
+        max_peer_unidi_streams: 0,
+      }),
+    ),
+    "started-bidi",
+  )
+  assert_eq(
+    stream_action_name(
+      decide_stream_event(11, 2L, None, 0, 0, {
+        ..config,
+        max_peer_bidi_streams: 0,
+        max_peer_unidi_streams: 0,
+      }),
+    ),
+    "started-uni",
+  )
+  assert_eq(
     stream_action_name(decide_stream_event(10, 4L, Some(Local), 0, 0, config)),
     "closed-local",
   )
@@ -119,6 +139,9 @@ test "stream event decoding separates table, active, and peer limits" {
     stream_action_name(decide_stream_event(2, 4L, None, 0, 0, config)),
     "none",
   )
+  assert_true(is_stream_lifecycle_event_code(10))
+  assert_true(is_stream_lifecycle_event_code(11))
+  assert_false(is_stream_lifecycle_event_code(2))
 }
 
 ///|

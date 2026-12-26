@@ -60,6 +60,7 @@ test "peer control GOAWAY still accepts a peer SUBSCRIBE" {
   harness.core.cycle(0UL)
   let conn = harness.core.connections.get(harness.id).unwrap()
   assert_true(conn.draining)
+  assert_false(p5_transport_has_goaway(harness.transport.take_calls(), 10))
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
   assert_eq(harness.core.tracks[track_key(track)].links.length(), 1)

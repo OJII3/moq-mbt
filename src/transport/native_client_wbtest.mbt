@@ -212,6 +212,33 @@ test "native client keeps reading transport events while output is backpressured
 }
 
 ///|
+test "native client preserves notices received before SETUP in order" {
+  let connection = FakeConnection::new()
+  connection.events.push(Connected)
+  connection.events.push(StreamDropped(StreamId(5L), ActiveStreamLimit))
+  connection.events.push(StreamDropped(StreamId(7L), EventQueueCount))
+  connection.events.push(StreamStarted(StreamId(11), Unidirectional))
+  connection.events.push(
+    Data(StreamId(11), @protocol.encode_setup({ options: [], }).unwrap()),
+  )
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  assert_eq(client.take_notices(), [
+    Stream(StreamDroppedNotice(StreamId(5L), ActiveStreamLimit)),
+    Stream(StreamDroppedNotice(StreamId(7L), EventQueueCount)),
+  ])
+  client.close()
+}
+
+///|
 test "native client drains notices before resuming event reads" {
   let connection = FakeConnection::new()
   native_peer_setup_events(connection)
@@ -239,11 +266,30 @@ test "native client drains notices before resuming event reads" {
   assert_true(client.input_backpressured())
   connection.events.push(StreamStarted(StreamId(50), Unidirectional))
   connection.events.push(Data(StreamId(50), b""))
-  assert_true(client.pump_once(10) is Ok(true))
+  assert_true(client.pump_once(10) is Ok(Progressed))
   assert_false(client.input_backpressured())
   assert_eq(connection.events.length(), 2)
-  assert_true(client.pump_once(10) is Ok(true))
+  assert_true(client.pump_once(10) is Ok(Progressed))
   assert_eq(connection.events.length(), 1)
+  client.close()
+}
+
+///|
+test "native client pump_once reports timeout without an event" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  ignore(client.take_notices())
+  assert_true(client.pump_once(0) is Ok(TimedOut))
   client.close()
 }
 

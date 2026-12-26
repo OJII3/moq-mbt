@@ -56,7 +56,7 @@ fn Session::has_incoming_object_stream_for(
   request_id : RequestId,
 ) -> Bool {
   for (_, incoming) in self.object_streams.incoming_object_streams {
-    if incoming.request_id == Some(request_id) {
+    if incoming.route is Some(route) && route.request_id == request_id {
       return true
     }
   }

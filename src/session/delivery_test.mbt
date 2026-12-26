@@ -51,6 +51,25 @@ fn delivery_publisher_without_clock() -> @session.Session raise {
 }
 
 ///|
+let object_timeout_property_kind : UInt64 = 0x02
+
+///|
+let subgroup_timeout_property_kind : UInt64 = 0x06
+
+///|
+fn track_timeout_properties(
+  object_timeout : UInt64,
+  subgroup_timeout : UInt64,
+) -> Bytes {
+  @protocol.encode_vi64(object_timeout_property_kind) +
+  @protocol.encode_vi64(object_timeout) +
+  @protocol.encode_vi64(
+    subgroup_timeout_property_kind - object_timeout_property_kind,
+  ) +
+  @protocol.encode_vi64(subgroup_timeout)
+}
+
+///|
 test "raw session requires fresh Clock events for timed operations" {
   let publisher = delivery_publisher_without_clock()
   let (group, token) = writer_group_open(publisher, 0UL)
@@ -328,7 +347,11 @@ fn delivery_properties_publisher(
 
 ///|
 test "publisher Track Properties are sent and cap subscriber delivery timeouts" {
-  let publisher = delivery_properties_publisher(b"\x02\x05\x04\x07", 10UL, 20UL)
+  let publisher = delivery_properties_publisher(
+    track_timeout_properties(5UL, 7UL),
+    10UL,
+    20UL,
+  )
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50L))).unwrap())
   ignore(publisher.take_notices())
@@ -348,7 +371,11 @@ test "publisher Track Properties are sent and cap subscriber delivery timeouts" 
 
 ///|
 test "zero timeout on either endpoint preserves the other endpoint timeout" {
-  let publisher = delivery_properties_publisher(b"\x02\x05\x04\x00", 0UL, 20UL)
+  let publisher = delivery_properties_publisher(
+    track_timeout_properties(5UL, 0UL),
+    0UL,
+    20UL,
+  )
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50L))).unwrap())
   ignore(publisher.take_notices())
@@ -368,7 +395,11 @@ test "zero timeout on either endpoint preserves the other endpoint timeout" {
 
 ///|
 test "accepted REQUEST_UPDATE recomputes subscriber timeout under publisher cap" {
-  let publisher = delivery_properties_publisher(b"\x02\x08\x04\x1e", 10UL, 20UL)
+  let publisher = delivery_properties_publisher(
+    track_timeout_properties(8UL, 30UL),
+    10UL,
+    20UL,
+  )
   let update = @protocol.encode_request_update({
     request_id: 3UL,
     parameters: [
@@ -406,7 +437,11 @@ test "accepted REQUEST_UPDATE recomputes subscriber timeout under publisher cap"
 
 ///|
 test "subscriber timeout wins when smaller and both zero leave writes unbounded" {
-  let publisher = delivery_properties_publisher(b"\x02\x1e\x04\x28", 10UL, 20UL)
+  let publisher = delivery_properties_publisher(
+    track_timeout_properties(30UL, 40UL),
+    10UL,
+    20UL,
+  )
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50L))).unwrap())
   ignore(publisher.take_notices())
@@ -414,7 +449,11 @@ test "subscriber timeout wins when smaller and both zero leave writes unbounded"
     group.send(b"payload").unwrap()[0]
     is SendObjectChunk(StreamId(50L), _, 110UL),
   )
-  let publisher = delivery_properties_publisher(b"\x02\x00\x04\x00", 0UL, 0UL)
+  let publisher = delivery_properties_publisher(
+    track_timeout_properties(0UL, 0UL),
+    0UL,
+    0UL,
+  )
   let (group, token) = writer_group_open(publisher, 0UL)
   ignore(publisher.receive(StreamOpened(Object(token), StreamId(50L))).unwrap())
   ignore(publisher.take_notices())

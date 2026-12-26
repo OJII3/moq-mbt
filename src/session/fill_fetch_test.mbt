@@ -1781,3 +1781,33 @@ test "fill_fetch_bounds reports peer update fills but not local fills" {
   assert_eq(subscriber.fill_fetch_bounds(subscription_id), None)
   assert_eq(subscriber.fill_fetch_bounds(RequestId(99UL)), None)
 }
+
+///|
+test "FILL_PARAMETERS LOCATION_FILTER takes precedence over subscription LOCATION_FILTER" {
+  let publisher = publisher_announced()
+  ignore(
+    publisher.set_largest_published_location(RequestId(0UL), 5UL, 3UL).unwrap(),
+  )
+  let subscription_filter = @protocol.MessageParameter::{
+    kind: @protocol.location_filter_parameter_kind,
+    value: LocationFilter(AbsoluteStart(0UL, 0UL)),
+  }
+  let fill_filter = @protocol.MessageParameter::{
+    kind: @protocol.location_filter_parameter_kind,
+    value: LocationFilter(AbsoluteStart(4UL, 2UL)),
+  }
+  let fill = @protocol.MessageParameter::{
+    kind: @protocol.fill_parameters_parameter_kind,
+    value: FillParameters([fill_filter]),
+  }
+  let actions = accept_peer_filter_subscription(publisher, 3UL, 42, [
+    subscription_filter, fill,
+  ])
+  assert_true(
+    actions.contains(OpenStream(Unidirectional, FetchData(RequestId(3UL)))),
+  )
+  assert_eq(
+    publisher.fill_fetch_bounds(RequestId(3UL)),
+    Some(({ group: 4UL, object: 2UL, }, { group: 5UL, object: 4UL, })),
+  )
+}

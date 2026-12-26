@@ -298,27 +298,19 @@ fn WebTransportDatagramManager::send_datagram(
       Err(DatagramTooLarge(bytes.length(), max_length)),
     )
   }
-  if !self.send_budget.has_capacity(bytes.length()) {
+  guard self.send_budget.try_acquire(bytes.length()) is Some(reservation) else {
     return @js.Promise::resolve(Err(DatagramQueueFull))
-  }
-  self.send_budget.acquire(bytes.length())
-  let released = Ref(false)
-  let release_budget = fn() -> Unit {
-    if !released.val {
-      released.val = true
-      self.send_budget.release(bytes.length())
-    }
   }
   let complete = fn(
     result : Result[Unit, WebTransportDatagramError],
   ) -> @js.Promise[Result[Unit, WebTransportDatagramError]] {
-    release_budget()
+    reservation.release()
     @js.Promise::resolve(result)
   }
   let fail_send = fn(
     error : @js.Any,
   ) -> @js.Promise[Result[Unit, WebTransportDatagramError]] {
-    release_budget()
+    reservation.release()
     @js.Promise::resolve(Err(DatagramWriteFailed(webtransport_failure(error))))
   }
   let start_write = fn() -> @js.Promise[Result[Unit, WebTransportDatagramError]] {

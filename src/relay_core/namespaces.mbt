@@ -37,6 +37,8 @@ fn RelayCore::handle_control_notice(
 }
 
 ///|
+/// Draft 22 §9.2: after a control GOAWAY the endpoint SHOULD NOT initiate
+/// new requests, while existing subscription state is unaffected.
 fn RelayCore::handle_peer_goaway(
   self : RelayCore,
   conn : RelayConnection,
@@ -46,6 +48,8 @@ fn RelayCore::handle_peer_goaway(
 }
 
 ///|
+/// Draft 22 §9.2: a GOAWAY on a request stream migrates only that request;
+/// the receiver closes the old stream with FIN, reset, or PUBLISH_DONE.
 fn RelayCore::handle_request_goaway(
   self : RelayCore,
   conn : RelayConnection,

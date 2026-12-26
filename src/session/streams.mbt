@@ -371,7 +371,7 @@ fn Session::stream_finished(
   }
   match self.object_streams.incoming_object_streams.get(stream) {
     Some(state) => {
-      if state.header is None {
+      if state.route is None {
         self.object_streams.incoming_object_streams.remove(stream)
         self.inbound_stream_kinds.remove(stream)
         return Err(Track(IncompleteObjectStream))
@@ -379,16 +379,10 @@ fn Session::stream_finished(
       if !state.buffer.is_empty() {
         return Err(Track(IncompleteObjectStream))
       }
-      let request_id = match state.request_id {
-        Some(value) => value
-        None => {
-          self.object_streams.incoming_object_streams.remove(stream)
-          self.inbound_stream_kinds.remove(stream)
-          return Err(Track(IncompleteObjectStream))
-        }
-      }
-      let group_id = state.header.unwrap().group_id
-      let group_finished = state.header.unwrap().end_of_group
+      let route = state.route.unwrap()
+      let request_id = route.request_id
+      let group_id = route.header.group_id
+      let group_finished = route.header.end_of_group
       self.note_request_object_stream_closed(request_id)
       self.object_streams.incoming_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)
@@ -445,8 +439,8 @@ fn Session::stream_reset(
   }
   match self.object_streams.incoming_object_streams.get(stream) {
     Some(state) => {
-      let request_id = match state.request_id {
-        Some(value) => value
+      let request_id = match state.route {
+        Some(route) => route.request_id
         None => {
           self.object_streams.incoming_object_streams.remove(stream)
           self.inbound_stream_kinds.remove(stream)
@@ -512,11 +506,15 @@ fn Session::stream_dropped(
   match self.object_streams.incoming_object_streams.get(stream) {
     Some(state) => {
       self.emit_notice(notice)
-      if state.request_id is Some(request_id) {
-        self.note_request_object_stream_closed(request_id)
-        if self.take_ready_publish_done(request_id) is Some(done) {
-          self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+      match state.route {
+        Some(route) => {
+          let request_id = route.request_id
+          self.note_request_object_stream_closed(request_id)
+          if self.take_ready_publish_done(request_id) is Some(done) {
+            self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+          }
         }
+        None => ()
       }
       self.object_streams.incoming_object_streams.remove(stream)
       self.inbound_stream_kinds.remove(stream)

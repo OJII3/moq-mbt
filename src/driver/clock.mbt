@@ -54,15 +54,21 @@ fn[T] SessionDriver::current_time(self : SessionDriver[T]) -> UInt64 {
 }
 
 ///|
+priv enum ClockAdvanceOutcome {
+  NoExpiry
+  ExpiryActions
+}
+
+///|
 fn[T : SessionTransport] SessionDriver::advance_session_clock(
   self : SessionDriver[T],
-) -> Bool {
+) -> ClockAdvanceOutcome {
   if self.failed || self.session.is_closed() || !self.clock.configured {
-    return false
+    return NoExpiry
   }
   let now_ms = self.clock.sample()
   match self.last_clock_ms {
-    Some(last) if now_ms <= last => return false
+    Some(last) if now_ms <= last => return NoExpiry
     _ => ()
   }
   self.last_clock_ms = Some(now_ms)
@@ -70,21 +76,25 @@ fn[T : SessionTransport] SessionDriver::advance_session_clock(
   match self.session.receive(Clock(now_ms)) {
     Ok(actions) => {
       self.drain_session_notices()
-      let had_actions = !actions.is_empty()
+      let produced_actions = !actions.is_empty()
       if !self.failed {
         self.route_session_actions(actions)
       }
       if self.session.next_deadline_ms() != previous_deadline {
         self.mark_update()
       }
-      had_actions
+      if produced_actions {
+        ExpiryActions
+      } else {
+        NoExpiry
+      }
     }
     Err(error) => {
       self.drain_session_notices()
       if !self.failed {
         self.fail_session(error)
       }
-      true
+      ExpiryActions
     }
   }
 }

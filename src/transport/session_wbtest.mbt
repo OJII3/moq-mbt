@@ -136,6 +136,24 @@ impl ConnectionOps for FakeConnection with fn poll_close_connection(
 }
 
 ///|
+fn transport_ready_session() -> @session.Session {
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
+  ignore(
+    session.receive(
+      DatagramSendCapabilityChanged(enabled=true, max_length=65535),
+    ),
+  )
+  ignore(session.start().unwrap())
+  ignore(session.receive(StreamOpened(Control, StreamId(10))))
+  ignore(session.receive(InboundStreamStarted(StreamId(11), Unidirectional)))
+  ignore(session.receive(StreamData(StreamId(11), b"\xaf\x00\x00\x00")))
+  ignore(session.receive(SendCompleted(StreamId(10), Sent)))
+  ignore(session.take_notices())
+  session
+}
+
+///|
 test "transport errors map to typed session failures" {
   assert_eq(transport_failure_from_error(DatagramSendFailed(-7)), Backend(-7L))
   assert_eq(transport_failure_from_error(ConnectionClosed), Closed)
@@ -282,6 +300,29 @@ test "stream opens report retry on capacity exhaustion" {
     Accepted,
   )
   assert_eq(outcomes, [Opened(StreamId(1L))])
+}
+
+///|
+test "synchronous stream open releases the driver open slot" {
+  let session = transport_ready_session()
+  let (_, first) = session
+    .subscribe_track({ namespace_fields: [b"demo"], name: b"first", })
+    .unwrap()
+  let (_, second) = session
+    .subscribe_track({ namespace_fields: [b"demo"], name: b"second", })
+    .unwrap()
+  let fake = FakeConnection::new()
+  let transport = QuicSessionTransport::new(fake)
+  let driver = @driver.SessionDriver::new(transport, session, {
+    ..@driver.SessionDriverConfig::default(),
+    max_in_flight_opens: 1,
+  })
+  assert_eq(driver.dispatch(first + second), Accepted)
+  assert_eq(fake.next_open, 9L)
+  let opened = driver.take_opened_streams()
+  assert_eq(opened.length(), 2)
+  assert_eq(opened[0].1, StreamId(1L))
+  assert_eq(opened[1].1, StreamId(5L))
 }
 
 ///|

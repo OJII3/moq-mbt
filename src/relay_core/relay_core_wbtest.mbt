@@ -270,6 +270,17 @@ test "scripted relay accepts PUBLISH and SUBSCRIBE without network I/O" {
 }
 
 ///|
+test "drain_driver_outputs drains chained driver output to stability" {
+  let harness = RelayHarness::new()
+  harness.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  harness.peer_publish(40, 0UL, track)
+  harness.core.drain_driver_outputs()
+  assert_true(harness.core.tracks.contains(track_key(track)))
+  assert_true(harness.driver.take_notices().is_empty())
+}
+
+///|
 test "scripted relay expires rendezvous subscription at injected deadline" {
   let harness = RelayHarness::new()
   harness.connect()

@@ -62,13 +62,51 @@ fn should_drain_close_events(
 }
 
 ///|
-/// Event code 6 is the permanent native event-queue allocation failure.
-fn is_failed_event(code : Int32) -> Bool {
-  code == 6
+/// Native event-queue failure result returned by `msquic.c`
+/// `moq_connection_pop_wait`.
+let native_event_code_event_queue_failed : Int32 = 6
+
+///|
+/// Stream event code for `QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE` in `msquic.c`.
+let native_event_code_stream_shutdown_complete : Int32 = 10
+
+///|
+/// Connection event code for `QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED` in
+/// `msquic.c`.
+let native_event_code_peer_stream_started : Int32 = 11
+
+///|
+fn is_event_queue_failed_code(code : Int32) -> Bool {
+  code == native_event_code_event_queue_failed
 }
 
 ///|
-/// Event code 10 is `SHUTDOWN_COMPLETE`; event code 11 is a peer-opened stream.
+fn is_stream_lifecycle_event_code(event_type : Int32) -> Bool {
+  event_type == native_event_code_stream_shutdown_complete ||
+  event_type == native_event_code_peer_stream_started
+}
+
+///|
+fn stream_direction_from_id(id : Int64) -> StreamDirection {
+  // QUIC stream ID bit 1 marks a unidirectional stream (RFC 9000 §2.1).
+  if (id & 0x2L) != 0L {
+    Unidirectional
+  } else {
+    Bidirectional
+  }
+}
+
+///|
+fn peer_stream_within_limits(
+  table_len : Int32,
+  active_incoming : Int32,
+  config : TransportConfig,
+) -> Bool {
+  table_len < config.max_local_streams &&
+  active_incoming < config.max_active_incoming_streams
+}
+
+///|
 fn decide_stream_event(
   event_type : Int32,
   id : Int64,
@@ -77,23 +115,17 @@ fn decide_stream_event(
   active_incoming : Int32,
   config : TransportConfig,
 ) -> StreamEventAction? {
-  match event_type {
-    10 => Some(Closed(origin))
-    11 => {
-      // QUIC stream ID bit 1 distinguishes unidirectional streams.
-      let direction = if (id & 0x2L) != 0L {
-        Unidirectional
-      } else {
-        Bidirectional
-      }
-      if table_len >= config.max_local_streams ||
-        active_incoming >= config.max_active_incoming_streams {
-        Some(Dropped)
-      } else {
-        Some(Started(direction))
-      }
+  if event_type == native_event_code_stream_shutdown_complete {
+    Some(Closed(origin))
+  } else if event_type == native_event_code_peer_stream_started {
+    let direction = stream_direction_from_id(id)
+    if peer_stream_within_limits(table_len, active_incoming, config) {
+      Some(Started(direction))
+    } else {
+      Some(Dropped)
     }
-    _ => None
+  } else {
+    None
   }
 }
 
@@ -499,12 +531,12 @@ pub fn Connection::stop_receiving(
 }
 
 ///|
-fn Connection::apply_stream_event(
+fn Connection::apply_stream_lifecycle_event(
   self : Connection,
   raw : RawConnection,
   event_type : Int32,
 ) -> Event? {
-  if event_type != 10 && event_type != 11 {
+  if !is_stream_lifecycle_event_code(event_type) {
     return None
   }
   let id = native_event_id(raw)
@@ -597,7 +629,7 @@ pub fn Connection::next_event(
     }
     9 => SendStopped(StreamId(native_event_id(raw)), native_event_code(raw))
     10 | 11 =>
-      match self.apply_stream_event(raw, code) {
+      match self.apply_stream_lifecycle_event(raw, code) {
         Some(event) => event
         None => raise TransportError("stream event decode failed")
       }
@@ -666,6 +698,28 @@ pub fn Connection::begin_close(
 }
 
 ///|
+fn Connection::drain_close_events(
+  self : Connection,
+  raw : RawConnection,
+) -> Unit {
+  while true {
+    let event = native_pop(raw)
+    if event == 0 {
+      break
+    }
+    if is_event_queue_failed_code(event) {
+      self.event_queue_failed = true
+      native_shutdown(raw, self.config.internal_shutdown_code)
+      break
+    }
+    ignore(self.apply_stream_lifecycle_event(raw, event))
+    if native_shutdown_complete(raw) {
+      break
+    }
+  }
+}
+
+///|
 /// Advance a non-blocking close by one step and report whether the connection
 /// is fully released. Queued native events are popped without blocking so
 /// stream bookkeeping stays consistent while shutdown completes. `now_ms` is
@@ -700,21 +754,7 @@ pub fn Connection::poll_close(
       native_shutdown_complete(raw),
       self.event_queue_failed,
     ) {
-    while true {
-      let event = native_pop(raw)
-      if event == 0 {
-        break
-      }
-      if is_failed_event(event) {
-        self.event_queue_failed = true
-        native_shutdown(raw, self.config.internal_shutdown_code)
-        break
-      }
-      ignore(self.apply_stream_event(raw, event))
-      if native_shutdown_complete(raw) {
-        break
-      }
-    }
+    self.drain_close_events(raw)
   }
   let elapsed = match self.close_started_ms {
     Some(started) => if now_ms > started { now_ms - started } else { 0UL }

@@ -758,11 +758,15 @@ fn Session::protocol_error_actions(
         let actions : Array[SessionAction] = []
         if self.object_streams.incoming_object_streams.get(stream)
           is Some(state) {
-          if state.request_id is Some(request_id) {
-            self.note_request_object_stream_closed(request_id)
-            if self.take_ready_publish_done(request_id) is Some(done) {
-              self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+          match state.route {
+            Some(route) => {
+              let request_id = route.request_id
+              self.note_request_object_stream_closed(request_id)
+              if self.take_ready_publish_done(request_id) is Some(done) {
+                self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+              }
             }
+            None => ()
           }
           self.object_streams.incoming_object_streams.remove(stream)
         }
