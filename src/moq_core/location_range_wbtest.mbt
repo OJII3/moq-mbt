@@ -93,7 +93,7 @@ test "Absolute ranges and subscription windows use inclusive bounds" {
 }
 
 ///|
-test "fill ranges convert inclusive ends and NextObject is empty" {
+test "fill ranges convert inclusive ends" {
   let max = 0xffffffffffffffffUL
   let range = fill_range_from_inclusive_bounds(point(1UL, 2UL), point(1UL, max)).unwrap()
   assert_eq(range.start, point(1UL, 2UL))
@@ -102,7 +102,4 @@ test "fill ranges convert inclusive ends and NextObject is empty" {
   assert_true(
     fill_range_from_inclusive_bounds(point(2UL, 0UL), point(1UL, max)) is None,
   )
-  assert_true(next_object_fill_range(None) is None)
-  assert_true(next_object_fill_range(Some(point(1UL, 2UL))) is None)
-  assert_true(next_object_fill_range(Some(point(max, max))) is None)
 }

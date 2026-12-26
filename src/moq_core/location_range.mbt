@@ -330,21 +330,3 @@ pub fn fill_range_from_inclusive_bounds(
     Some({ start, end: end_point, })
   }
 }
-
-///|
-#warnings("-missing_doc")
-pub fn next_object_fill_range(
-  largest : FetchPoint?,
-) -> FetchRangeWindow? where {
-  proof_ensure: result => {
-    match result {
-      None => true
-      Some(_) => false
-    }
-  },
-} {
-  match largest {
-    None => None
-    Some(_) => None
-  }
-}

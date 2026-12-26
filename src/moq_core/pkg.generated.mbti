@@ -75,8 +75,6 @@ pub fn monotonic_clock_next(UInt64, UInt64) -> UInt64
 
 pub fn next_chunk_end(Int32, Int32, Int32) -> Int32
 
-pub fn next_object_fill_range(FetchPoint?) -> FetchRangeWindow?
-
 #deprecated
 pub fn next_object_point(FetchPoint) -> FetchPoint?
 

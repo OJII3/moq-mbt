@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- **Removed `moq_core.next_object_fill_range`**
+  - Affected package: `moq_core`.
+  - Old API: `pub fn next_object_fill_range(FetchPoint?) -> FetchRangeWindow?`.
+  - New API: none.
+  - Migration: callers should replace calls with `None`; the `NextObject`
+    fetch filter still resolves to an empty fill range.
+
 ## draft22-v0.8.0
 
 This release completes the design-review fixes. It contains breaking API
