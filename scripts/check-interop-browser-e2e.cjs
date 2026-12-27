@@ -13,6 +13,7 @@ const groups = Number(process.env.MOQ_INTEROP_BROWSER_GROUPS ?? "2");
 const objectsPerGroup = Number(process.env.MOQ_INTEROP_BROWSER_OBJECTS ?? "2");
 const objectBytes = Number(process.env.MOQ_INTEROP_BROWSER_OBJECT_BYTES ?? "0");
 const datagrams = process.env.MOQ_INTEROP_BROWSER_DATAGRAMS === "1";
+const waitForForward = process.env.MOQ_INTEROP_BROWSER_WAIT_FOR_FORWARD !== "0";
 if (!Number.isInteger(groups) || groups <= 0) {
   throw new Error("MOQ_INTEROP_BROWSER_GROUPS must be a positive integer");
 }
@@ -134,8 +135,8 @@ async function main() {
     const page = await browser.newPage();
     page.on("console", message => console.log(`browser: ${message.text()}`));
     page.on("pageerror", error => console.error(`browser error: ${error.message}`));
-    await page.addInitScript(({ uri, certificateHash, mode, track, groups, objectsPerGroup, objectBytes, datagrams }) => {
-      globalThis.__moqE2EConfig = { uri, certificateHash, mode, track, groups, objectsPerGroup, objectBytes, datagrams };
+    await page.addInitScript(({ uri, certificateHash, mode, track, groups, objectsPerGroup, objectBytes, datagrams, waitForForward }) => {
+      globalThis.__moqE2EConfig = { uri, certificateHash, mode, track, groups, objectsPerGroup, objectBytes, datagrams, waitForForward };
       globalThis.__moqE2EResult = { status: "loading" };
       globalThis.__moqE2EStartPromise = new Promise(resolve => {
         globalThis.__moqE2EStart = resolve;
@@ -152,6 +153,7 @@ async function main() {
       objectsPerGroup,
       objectBytes,
       datagrams,
+      waitForForward,
     });
     await page.goto(`http://127.0.0.1:${originServer.address().port}`);
     await page.addScriptTag({ path: bundlePath });

@@ -58,6 +58,8 @@ struct connection {
     size_t resume_queued_bytes;
     unsigned resume_queued_events;
     uint16_t max_datagram_length;
+    uint8_t negotiated_alpn[256];
+    uint16_t negotiated_alpn_len;
     int datagram_send_enabled;
     int connection_started;
     int failed, closed;
@@ -359,6 +361,16 @@ static QUIC_STATUS QUIC_API conn_cb(HQUIC conn, void *ctx, QUIC_CONNECTION_EVENT
         }
         break;
     case QUIC_CONNECTION_EVENT_CONNECTED: {
+        uint8_t length = e->CONNECTED.NegotiatedAlpnLength;
+        pthread_mutex_lock(&c->mutex);
+        c->negotiated_alpn_len = 0;
+        if (length > 0 && e->CONNECTED.NegotiatedAlpn) {
+            size_t copy = length;
+            if (copy > sizeof(c->negotiated_alpn)) copy = sizeof(c->negotiated_alpn);
+            memcpy(c->negotiated_alpn, e->CONNECTED.NegotiatedAlpn, copy);
+            c->negotiated_alpn_len = (uint16_t)copy;
+        }
+        pthread_mutex_unlock(&c->mutex);
         push(c, 1, 0, 0, NULL, NULL, 0);
         break;
     }
@@ -479,6 +491,18 @@ int32_t moq_connection_orig_dest_cid(connection *c, moonbit_bytes_t out, int32_t
 
 int32_t moq_connection_negotiated_alpn(connection *c, moonbit_bytes_t out, int32_t capacity) {
     if (!c || !c->connection || capacity <= 0) return -1;
+    pthread_mutex_lock(&c->mutex);
+    uint16_t stored = c->negotiated_alpn_len;
+    if (stored > 0) {
+        if ((int32_t)stored > capacity) {
+            pthread_mutex_unlock(&c->mutex);
+            return -1;
+        }
+        memcpy(out, c->negotiated_alpn, stored);
+        pthread_mutex_unlock(&c->mutex);
+        return (int32_t)stored;
+    }
+    pthread_mutex_unlock(&c->mutex);
     uint32_t len = (uint32_t)capacity;
     if (QUIC_FAILED(c->api->GetParam(c->connection, QUIC_PARAM_TLS_NEGOTIATED_ALPN, &len, out)))
         return -1;
@@ -966,6 +990,8 @@ server_state *moq_server_listen(
     int32_t port,
     moonbit_bytes_t alpn,
     int32_t alpn_len,
+    moonbit_bytes_t extra_alpn,
+    int32_t extra_alpn_len,
     int32_t max_queued_bytes,
     int32_t max_queued_events,
     int32_t resume_queued_bytes,
@@ -983,7 +1009,9 @@ server_state *moq_server_listen(
     const char *key = (const char *)key_path;
     const char *bind_host = (const char *)host;
     const char *alpn_bytes = (const char *)alpn;
-    if (!cert || !key || !bind_host || !alpn || alpn_len <= 0) {
+    const char *extra_alpn_bytes = (const char *)extra_alpn;
+    if (!cert || !key || !bind_host || !alpn || alpn_len <= 0 ||
+        extra_alpn_len < 0 || (!extra_alpn && extra_alpn_len > 0)) {
         server_write_status(status_out, MOQ_SERVER_STATUS_INVALID_ARGUMENT, 0);
         return NULL;
     }
@@ -1038,7 +1066,11 @@ server_state *moq_server_listen(
     }
 
     QUIC_REGISTRATION_CONFIG reg = { "moq-mbt", execution_profile(execution_profile_value) };
-    QUIC_BUFFER alpn_buf = { (uint32_t)alpn_len, (uint8_t *)alpn_bytes };
+    QUIC_BUFFER alpn_bufs[2] = {
+        { (uint32_t)alpn_len, (uint8_t *)alpn_bytes },
+        { (uint32_t)extra_alpn_len, (uint8_t *)extra_alpn_bytes },
+    };
+    uint32_t alpn_count = extra_alpn_len > 0 ? 2 : 1;
     QUIC_SETTINGS settings = {
         .IsSet = { .SendBufferingEnabled = 1, .DatagramReceiveEnabled = 1, .PeerBidiStreamCount = 1, .PeerUnidiStreamCount = 1, .HandshakeIdleTimeoutMs = 1, .IdleTimeoutMs = 1 },
         .SendBufferingEnabled = send_buffering ? TRUE : FALSE,
@@ -1069,7 +1101,7 @@ server_state *moq_server_listen(
         return NULL;
     }
     if (QUIC_FAILED(status = s->api->ConfigurationOpen(
-            s->registration, &alpn_buf, 1, &settings, sizeof(settings), NULL,
+            s->registration, alpn_bufs, alpn_count, &settings, sizeof(settings), NULL,
             &s->configuration))) {
         server_write_status(status_out, MOQ_SERVER_STATUS_CONFIGURATION, (int32_t)status);
         server_state_destroy(s);
@@ -1086,7 +1118,7 @@ server_state *moq_server_listen(
         server_state_destroy(s);
         return NULL;
     }
-    if (QUIC_FAILED(status = s->api->ListenerStart(s->listener, &alpn_buf, 1, &addr))) {
+    if (QUIC_FAILED(status = s->api->ListenerStart(s->listener, alpn_bufs, alpn_count, &addr))) {
         server_write_status(status_out, MOQ_SERVER_STATUS_LISTENER_START, (int32_t)status);
         server_state_destroy(s);
         return NULL;

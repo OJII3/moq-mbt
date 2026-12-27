@@ -1,6 +1,6 @@
 # ネイティブリレーサーバー
 
-`src/cmd/moq_relay` は raw QUIC 向けの Draft 22 リレーサーバーであり、`src/relay` パッケージの `RelayServer` を使う。プロトコル状態と配信ロジックは Sans-I/O の `src/relay_core` パッケージ（`RelayCore`）にあり、`src/relay` は QUIC listener、接続、`QuicSessionPump`、時計を供給するネイティブアダプターに留まる。設計全体と driver/transport 契約、`RelayConfig` の既定値と 0 の意味は [architecture notes](architecture.md) を正本とする。`RelayServer::listen` は単調ミリ秒の時刻源を `clock~` で差し替えられる（既定は `@transport.monotonic_now_ms()`）。
+`src/cmd/moq_relay` は Draft 22 リレーサーバーであり、raw QUIC と WebTransport (HTTP/3) のクライアントを同じ UDP port で受け付ける。`src/relay` パッケージの `RelayServer` を使う。プロトコル状態と配信ロジックは Sans-I/O の `src/relay_core` パッケージ（`RelayCore`）にあり、`src/relay` は QUIC listener、接続、`QuicSessionPump`、時計を供給するネイティブアダプターに留まる。設計全体と driver/transport 契約、`RelayConfig` の既定値と 0 の意味は [architecture notes](architecture.md) を正本とする。`RelayServer::listen` は単調ミリ秒の時刻源を `clock~` で差し替えられる（既定は `@transport.monotonic_now_ms()`）。
 
 ## 起動
 
@@ -9,6 +9,7 @@
 ## 動作
 
 - クライアント接続は ALPN `moqt-22`（`protocol.alpn_for(Draft22)`）の raw QUIC で受け付け、サーバー側 `SETUP`（`MAX_FILTER_RANGES=64`、`MOQT_IMPLEMENTATION` は `protocol.implementation_name_bytes("moq-mbt-relay")` が返す `moq-mbt-relay/0.8.0`）を送る。実装名の version は `protocol.implementation_version` を単一情報源とし、`moon.mod` の `version` と同期する。
+- listener は raw QUIC の ALPN に加えて `h3` を提供する。`h3` を交渉した接続は HTTP/3 サーバーとして振る舞い、WebTransport over HTTP/3 draft-02（Chromium 159 の既定）でセッションを確立し、拡張 CONNECT が `moqt-22` subprotocol を選択した後に MoQ セッションを開始する。ストリームのリセットコードに使う WebTransport のアプリケーションエラーコード範囲は Chromium 159 に合わせて 32-bit の `0x52e4a40fa8db..0x52e5ac983162` を使う（draft-02 の古い 8-bit 範囲は使わない）。WebTransport セッションの close は CONNECT ストリームの終了と `CLOSE_WEBTRANSPORT_SESSION` capsule で扱い、relay から閉じるときも capsule と FIN を送る。`http3` の上限は [architecture notes](architecture.md) を参照する。
 - `PUBLISH` を受理して track を登録し、`SUBSCRIBE` / `REQUEST_UPDATE` を受理して Object stream と Datagram を subscriber ごとの Track Alias に書き換えて転送する。複数 publisher が同じ track を公開している間は track を維持する。
 - 停止処理中の link（`SUBSCRIBE_TRACKS` の終了など）は新しい Object stream target や Datagram を開かず、`REQUEST_UPDATE` を `0x0` で拒否して retire し、既存 target の drain が済んでから `PUBLISH_DONE` を完了する。publisher 終了時も既存の停止 `PUBLISH_DONE` code を上書きしない。停止した link が drain 完了または peer による PUBLISH 終了で片付いたときは、その元の `SUBSCRIBE_TRACKS` registration が残り、現在の prefix が track に再び一致していれば PUBLISH を再評価する。
 - 受信した Normal Object を track ごとにメモリへ保持し、standalone `FETCH` と `FILL_PARAMETERS` の fill fetch を提供する。キャッシュに無い範囲を含む standalone `FETCH` は、生存中の publisher がいれば relay から upstream `FETCH` を発行し、返却された Object をキャッシュしつつ転送する。キャッシュ内の欠落区間は Unknown Range の range end marker で示す。publisher がいない、または upstream `FETCH` が応答前に失敗してキャッシュに Object がある場合はキャッシュから返す。どちらも無い場合は `INVALID_RANGE` で拒否する。fill fetch はキャッシュと range end marker のみを使う。relayed upstream FETCH job と `SUBSCRIBE_TRACKS` 起点の outgoing `PUBLISH` は `max_request_wait_ms` の待機締切を持ち、上流の応答・Object・range end・完了や link 作成で更新・解除する。期限切れの FETCH job は上流を取消し、下流未受理なら cache 提供または `TIMEOUT` 拒否、受理済みなら下流を取消して mapping とバッファを解放する。outgoing `PUBLISH` は link が作成されるまで待機締切を持ち、未受理のままでも受理済みで link 未作成でも期限を過ぎると local request を取消して状態を削除し、link 作成後は締切を解除する。`FETCH_UPDATE` を拒否したときも relayed upstream job を解放し上流を取消す。
@@ -38,15 +39,19 @@ Session 操作のエラーは、link や要求が既に終了したことによ�
 
 ## 対象外
 
-- WebTransport サーバー（Browser との相互接続は `scripts/interop-relay.sh` の固定 aiomoqt relay を使う）。
 - クライアントからの `PUBLISH_NAMESPACE` だけを根拠にした upstream `SUBSCRIBE` / `FETCH` の中継。公開は publisher クライアントの `PUBLISH` と relay からの `SUBSCRIBE_TRACKS` 起点 `PUBLISH` で行う。
 - fill fetch のキャッシュ外範囲に対する upstream `FETCH`。fill はキャッシュと range end marker で応答する。
 - 受信した `PUBLISH_STATE_NOTIFY` の下流 subscriber への転送と、relay からの upstream `REQUEST_UPDATE`。
+- WebTransport over HTTP/3 の draft-17 以降（`webtransport-h3` upgrade token と `SETTINGS_WT_ENABLED`）。Chromium 159 が既定で使う draft-02 のみを実装する。
+- WebTransport の Origin allowlist と拒否（[#104](https://github.com/OJII3/moq-mbt/issues/104)）。現状は受信した `Origin` を検証せずに受理する。
 
 ## 検証
 
 ~~~sh
 bash scripts/check-relay.sh
+bash scripts/check-relay-webtransport.sh
 ~~~
 
-Docker を使わずに loopback で `setup_probe`、publish/subscribe、Datagram、2 MiB Object、fan-out、`FETCH`、late-join、namespace 探索と `SUBSCRIBE_TRACKS` シナリオを実行する。`MOQ_RELAY_PORT` で待受 port、`MOQ_RELAY_SCENARIO_TIMEOUT` で各シナリオの期限を変更できる。
+`scripts/check-relay.sh` は Docker を使わずに loopback で `setup_probe`、publish/subscribe、Datagram、2 MiB Object、fan-out、`FETCH`、late-join、namespace 探索と `SUBSCRIBE_TRACKS` シナリオを実行する。`MOQ_RELAY_PORT` で待受 port、`MOQ_RELAY_SCENARIO_TIMEOUT` で各シナリオの期限を変更できる。
+
+`scripts/check-relay-webtransport.sh` は `nix develop` 内で Playwright Chromium を使い、ネイティブリレーに対して raw QUIC の `setup_probe` とブラウザ WebTransport の接続を同時に実行し、ブラウザ subscriber の E2E（2 MiB Object と Object Datagram）とブラウザ publisher の E2E（2 MiB Object）を確認する。ネイティブリレーは upstream `REQUEST_UPDATE` を送らないため、ブラウザ publisher は `MOQ_INTEROP_BROWSER_WAIT_FOR_FORWARD=0` で forwarding 有効化を待たずに公開する。`MOQ_RELAY_BROWSER_TIMEOUT` で各ブラウザシナリオの期限を変更できる。

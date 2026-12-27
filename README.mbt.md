@@ -4,7 +4,7 @@ Media over QUIC (MoQ) Transport implementation in [MoonBit](https://www.moonbitl
 
 - **Native**: raw QUIC via [`libmsquic`](https://github.com/microsoft/msquic)
 - **Browser**: JavaScript / WebAssembly via WebTransport
-- **Relay**: native Draft 22 relay server for raw QUIC clients
+- **Relay**: native Draft 22 relay server for raw QUIC and WebTransport (HTTP/3) clients
 - **Sans-I/O**: protocol codec and session state machine are decoupled from network I/O, timers, and platform runtimes
 - **Interop**: verified against a pinned aiomoqt relay, including Native ↔ relay ↔ Browser paths
 
@@ -49,7 +49,7 @@ moon run --release --target native src/cmd/moq_relay -- \
   cert.pem key.pem --bind=127.0.0.1 --port=4443
 ```
 
-Use the publish/subscribe commands above with `--insecure` (loopback only). See [relay notes](docs/relay.md) for behavior and scope.
+The relay offers both the raw QUIC ALPN (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port, so browser WebTransport clients can connect with an `https://` URL. Use the publish/subscribe commands above with `--insecure` (loopback only). See [relay notes](docs/relay.md) for behavior and scope.
 
 ### Browser sample
 
@@ -117,6 +117,7 @@ bash scripts/check-interfaces.sh       # moon info / JS-only .mbti drift
 bash scripts/check-version-sync.sh     # moon.mod vs protocol implementation_version
 moon bench --target native --release   # protocol / session / driver benchmarks
 bash scripts/check-relay.sh            # native relay server checks (no Docker)
+bash scripts/check-relay-webtransport.sh  # native relay WebTransport checks (Playwright Chromium)
 bash scripts/check-interop.sh          # protocol / relay interop (Docker)
 bash scripts/check-interop-dual.sh     # Native ↔ Browser dual interop
 bash scripts/check-native-leaks.sh     # Valgrind leak check (Linux)

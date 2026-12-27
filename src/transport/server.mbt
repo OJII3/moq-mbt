@@ -112,9 +112,30 @@ fn server_listen_error_message(
 }
 
 ///|
+let webtransport_alpn : Bytes = b"h3"
+
+///|
+fn server_extra_alpn(webtransport : Bool) -> Bytes {
+  if webtransport {
+    webtransport_alpn
+  } else {
+    b""
+  }
+}
+
+///|
+fn webtransport_listen_supported(
+  version : @protocol.Version,
+  alpn : Bytes,
+) -> Bool {
+  version == Draft22 && alpn == @protocol.alpn_bytes_for(Draft22)
+}
+
+///|
 /// Start a QUIC listener offering the ALPN for `version` and the given PEM
 /// certificate and private key files. `port` may be 0 to bind an ephemeral UDP
-/// port.
+/// port. When `webtransport` is true, the listener also offers the `h3` ALPN;
+/// `webtransport` requires Draft 22.
 pub fn Server::listen(
   cert_path : String,
   key_path : String,
@@ -122,6 +143,7 @@ pub fn Server::listen(
   port : Int32,
   config~ : TransportConfig = TransportConfig::default(),
   version~ : @protocol.Version = Draft22,
+  webtransport~ : Bool = false,
 ) -> Server raise TransportError {
   if cert_path.is_empty() || cert_path.contains("\u0000") {
     raise TransportError("invalid certificate path")
@@ -138,10 +160,14 @@ pub fn Server::listen(
     raise TransportError("invalid server port")
   }
   config.validate()
+  let alpn = @protocol.alpn_bytes_for(version)
+  if webtransport && !webtransport_listen_supported(version, alpn) {
+    raise TransportError("WebTransport requires Draft 22")
+  }
   let cert_cstr = @utf8.encode(cert_path) + b"\x00"
   let key_cstr = @utf8.encode(key_path) + b"\x00"
   let host_cstr = @utf8.encode(bind_host) + b"\x00"
-  let alpn = @protocol.alpn_bytes_for(version)
+  let extra_alpn = server_extra_alpn(webtransport)
   let status_buffer = Bytes::make(8, 0)
   let raw = native_server_listen(
     cert_cstr,
@@ -150,6 +176,8 @@ pub fn Server::listen(
     port,
     alpn,
     alpn.length(),
+    extra_alpn,
+    extra_alpn.length(),
     config.max_queued_bytes,
     config.max_queued_events,
     config.resume_queued_bytes,

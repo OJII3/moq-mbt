@@ -201,7 +201,7 @@ type Server
 pub fn Server::accept(Self, Int32) -> Connection? raise TransportError
 pub fn Server::activity(Self) -> UInt64 raise TransportError
 pub fn Server::close(Self) -> Unit
-pub fn Server::listen(String, String, String, Int32, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
+pub fn Server::listen(String, String, String, Int32, config? : TransportConfig, version? : @protocol.Version, webtransport? : Bool) -> Self raise TransportError
 pub fn Server::port(Self) -> Int32 raise TransportError
 pub fn Server::wait(Self, UInt64, Int32) -> UInt64 raise TransportError
 

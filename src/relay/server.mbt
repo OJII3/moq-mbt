@@ -3,33 +3,13 @@ let closing_connection_poll_interval_ms : Int32 = 5
 
 ///|
 priv trait RelayConnectionOps: @transport.ConnectionOps {
+  /// Non-blocking: returns `Timeout` when no event is queued.
   fn next_event(Self) -> @transport.Event raise @transport.TransportError
   fn datagram_send_capability(Self) -> @transport.DatagramSendCapability raise @transport.TransportError
-  /// The ALPN negotiated by TLS, or `None` before the handshake completes.
+  /// The negotiated ALPN, or `None` until the connection is ready for MoQ
+  /// (for `h3`, after the WebTransport session is established).
   fn negotiated_alpn(Self) -> Bytes? raise @transport.TransportError
   fn offered_version(Self) -> @protocol.Version
-}
-
-///|
-impl RelayConnectionOps for @transport.Connection with fn next_event(self) {
-  @transport.Connection::next_event(self, 0)
-}
-
-///|
-impl RelayConnectionOps for @transport.Connection with fn datagram_send_capability(
-  self,
-) {
-  @transport.Connection::datagram_send_capability(self)
-}
-
-///|
-impl RelayConnectionOps for @transport.Connection with fn negotiated_alpn(self) {
-  @transport.Connection::negotiated_alpn(self)
-}
-
-///|
-impl RelayConnectionOps for @transport.Connection with fn offered_version(self) {
-  @transport.Connection::offered_version(self)
 }
 
 ///|
@@ -78,7 +58,7 @@ fn[C] RelayEngine::new(
 ///|
 struct RelayServer {
   listener : @transport.Server
-  engine : RelayEngine[@transport.Connection]
+  engine : RelayEngine[NativeConnection]
 }
 
 ///|
@@ -106,17 +86,29 @@ pub fn RelayServer::listen(
     bind_host,
     port,
     config=config.transport_config,
+    webtransport=true,
   )
   let listener_ops = RelayListener::{
     activity: () => listener.activity(),
-    accept: timeout_ms => listener.accept(timeout_ms),
+    accept: timeout_ms => accept_native_connection(listener, timeout_ms),
     wait: (activity, timeout_ms) => listener.wait(activity, timeout_ms),
     close: () => listener.close(),
   }
-  let engine : RelayEngine[@transport.Connection] = RelayEngine::new(
+  let engine : RelayEngine[NativeConnection] = RelayEngine::new(
     listener_ops, config, clock,
   )
   { listener, engine, }
+}
+
+///|
+fn accept_native_connection(
+  listener : @transport.Server,
+  timeout_ms : Int32,
+) -> NativeConnection? raise @transport.TransportError {
+  match listener.accept(timeout_ms) {
+    Some(connection) => Some(NativeConnection::new(connection))
+    None => None
+  }
 }
 
 ///|
@@ -174,7 +166,7 @@ pub fn RelayServer::draining(self : RelayServer) -> Bool {
 /// stages (normal and forced shutdown); they happen outside the event loop.
 /// Idempotent.
 pub fn RelayServer::close(self : RelayServer) -> Unit {
-  self.engine.close(fn(connection) { connection.close() })
+  self.engine.close(fn(connection) { connection.close_now() })
 }
 
 ///|

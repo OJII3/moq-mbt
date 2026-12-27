@@ -47,6 +47,10 @@ extern "js" fn ffi_wait_to_finish() -> @js.Promise[Unit] =
   #|() => globalThis.__moqE2EFinishPromise
 
 ///|
+extern "js" fn ffi_wait_for_forward() -> Bool =
+  #|() => globalThis.__moqE2EConfig.waitForForward ?? true
+
+///|
 extern "js" fn ffi_set_status(value : String) -> Unit =
   #|(value) => globalThis.__moqE2EResult = { status: value }
 
@@ -452,7 +456,7 @@ async fn run_publisher(
   let mut publish_id = @session.RequestId(0UL)
   let mut publish_stream = None
   let mut start_requested = false
-  let mut forward_enabled = false
+  let mut forward_enabled = !ffi_wait_for_forward()
   let mut publishing = false
   let mut finished = false
   while !finished {

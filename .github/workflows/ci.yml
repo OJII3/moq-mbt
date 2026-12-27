@@ -64,7 +64,7 @@ jobs:
           moon build --target js src/cmd/web_interop_probe
 
       - name: Check portable packages on WebAssembly
-        run: moon check --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture
+        run: moon check --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3
 
       - name: Run MoonBit tests
         run: moon test
@@ -74,8 +74,8 @@ jobs:
 
       - name: Run protocol and session tests on JavaScript and WebAssembly
         run: |
-          moon test --target js src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/js_adapter
-          moon test --target wasm-gc src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture
+          moon test --target js src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/js_adapter
+          moon test --target wasm-gc src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3
 
       - name: Check formatting
         run: moon fmt --check
@@ -114,6 +114,9 @@ jobs:
 
       - name: Run raw QUIC and WebTransport interoperability
         run: nix develop -c bash scripts/check-interop-dual.sh
+
+      - name: Run native relay WebTransport interoperability
+        run: nix develop -c bash scripts/check-relay-webtransport.sh
 
       - name: Check native memory leaks
         run: nix develop -c bash scripts/check-native-leaks.sh

@@ -8,13 +8,13 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 
 Draft 22 のバージョン表、ALPN、実装名の単一情報源は `protocol` の `version.mbt` に置く。`implementation_version` は `moon.mod` の `version` と手動同期し、`scripts/check-version-sync.sh` が一致と実装名のハードコード不在を検証する。relay は `moq-mbt-relay`、native probe は `moq-mbt` を product 名として使う。
 
-ネイティブの `Connection` は offering した `Version` と交渉結果を保持する。`Connection::connect` / `Server::listen` は `version~`（既定 `Draft22`）を受け取り、`Server::accept` は listener の offering を引き継ぐ。未対応の ALPN を交渉した接続はセッションを作らず閉じる。relay は handshake 中の接続を listener の offering でセッション化し、`Connected` 到着時に交渉 ALPN と照合する。
+ネイティブの `Connection` は offering した `Version` と交渉結果を保持する。`Connection::connect` / `Server::listen` は `version~`（既定 `Draft22`）を受け取り、`Server::accept` は listener の offering を引き継ぐ。`Server::listen(webtransport=true)` は raw QUIC の ALPN と `h3` を同じ listener で提供する。未対応の ALPN を交渉した接続はセッションを作らず閉じる。relay は handshake 中の接続を listener の offering でセッション化し、`Connected` 到着時に交渉 ALPN と照合する。
 
-WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時にしか見えないため、`WebTransportConnection` は交渉済み `Version` を `ready` 解決時に記録し、`WebTransportSessionDriver::from_setup` は交渉済みならそれを、解決前なら offering した `Version` を使う。`ready` は offering 以外の subprotocol を `ProtocolError` として拒否する。`setup_for_webtransport` は WebTransport の URL が供給する Native 専用の PATH / AUTHORITY オプションを除いた SETUP を作るため `js_adapter` が提供する。
+WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時にしか見えないため、`WebTransportConnection` は交渉済み `Version` を `ready` 解決時に記録し、`WebTransportSessionDriver::from_setup` は交渉済みならそれを、解決前なら offering した `Version` を使う。`ready` は offering 以外の subprotocol を `ProtocolError` として拒否する。`setup_for_webtransport` は WebTransport の URL が供給する Native 専用の PATH / AUTHORITY オプションを除いた SETUP を作るため `js_adapter` が提供する。ネイティブの WebTransport 接続は TLS ALPN を `h3` のまま維持し、MoQ の version は WebTransport の subprotocol (`moqt-22`) で決める。MoQ `Session` は WebTransport セッション確立後に `SessionRole::Server` で開始する。`http3` の上限は request field section 16 KiB、control frame 16 KiB、CLOSE 理由 1024 bytes、セッション確立前のバッファは 64 streams / 64 KiB per stream / 1 MiB per connection とし、`constants.mbt` の定数で管理する。
 
 ## パッケージ構成
 
-`session` は MsQuic や WebTransport の API に依存しない Sans-I/O の状態機械とし、`transport` と `js_adapter` は共有の `SessionDriver` と `SessionTransport` 契約を使って固有の I/O と facade だけを提供する。`relay_core` は Sans-I/O のリレー状態機械で、`relay` は QUIC listener・接続・時計を供給する薄いアダプターに留める。probe と relay の実行ファイルは `src/cmd` に置く。
+`session` は MsQuic や WebTransport の API に依存しない Sans-I/O の状態機械とし、`transport` と `js_adapter` は共有の `SessionDriver` と `SessionTransport` 契約を使って固有の I/O と facade だけを提供する。`relay_core` は Sans-I/O のリレー状態機械で、`relay` は QUIC listener・接続・時計を供給する薄いアダプターに留める。`http3` は MsQuic の raw QUIC ストリームと datagram の上で動く Sans-I/O の HTTP/3・WebTransport サーバー処理を持つ。probe と relay の実行ファイルは `src/cmd` に置く。
 
 ## ロール境界
 
@@ -22,7 +22,7 @@ WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時に
 
 ## リレーサーバー
 
-`RelayCore` はネットワーク I/O やプラットフォーム時計を持たない Sans-I/O のリレー状態機械で、`transport` には datagram 送信可否を表す値型 `DatagramSendCapability` のためだけに依存する。各接続は `RelayConnectionPort` のコールバックだけを通じて操作し、`RelayCore::cycle(now_ms)` が注入された単調時刻で期限切れ・driver 出力・cleanup を進める。`RelayCore` は自身の単調時計を所有し、`advance_time(now_ms)` で clamp した実効時刻を保存・返却する。`RelayConnectionPort` は `set_time` で core の現在時刻を受け取り、core は時刻を観測しうるコールバックの前に必ず呼ぶ。`RelayServer` は `transport.Server` で raw QUIC 接続を受け付け、`SessionRole::Server` の `Session` と `QuicSessionPump` を生成してポートを `RelayCore` に登録する。単一スレッドのイベントループは `RelayEngine[C]` に抽出し、listener と接続の transport 操作を trait で抽象化する。
+`RelayCore` はネットワーク I/O やプラットフォーム時計を持たない Sans-I/O のリレー状態機械で、`transport` には datagram 送信可否を表す値型 `DatagramSendCapability` のためだけに依存する。各接続は `RelayConnectionPort` のコールバックだけを通じて操作し、`RelayCore::cycle(now_ms)` が注入された単調時刻で期限切れ・driver 出力・cleanup を進める。`RelayCore` は自身の単調時計を所有し、`advance_time(now_ms)` で clamp した実効時刻を保存・返却する。`RelayConnectionPort` は `set_time` で core の現在時刻を受け取り、core は時刻を観測しうるコールバックの前に必ず呼ぶ。`RelayServer` は `transport.Server` で raw QUIC と `h3` 接続を受け付け、接続ラッパーが交渉 ALPN で raw MoQ と HTTP/3/WebTransport を振り分け、`SessionRole::Server` の `Session` と `QuicSessionPump` を生成してポートを `RelayCore` に登録する。単一スレッドのイベントループは `RelayEngine[C]` に抽出し、listener と接続の transport 操作を trait で抽象化する。
 
 track と namespace のハブおよび上限付きキャッシュを `Session` の外側に置くことで、各接続のプロトコル状態とリレー全体の状態を分離する。リレーが生成する観測可能なメッセージの順序は決定的にし、connection ID、track key、namespace key、各 map の key 順に走査する。
 
@@ -143,4 +143,4 @@ Range Filter パラメーター（0x25〜0x29）は、購読と FETCH の publis
 
 `SUBSCRIBE_TRACKS` は namespace prefix と parameter を保持し、peer の受理・拒否・prefix 更新・`PUBLISH_SKIPPED` の送受信を扱う。`TRACK_STATUS` は購読状態を作らず、要求と応答（`LARGEST_OBJECT` と Track Properties）だけを通知する。
 
-E2E 経路は Browser WebTransport ↔ aiomoqt relay ↔ Native raw QUIC である。Native WebTransport は未対応。Origin allowlist と拒否は [#104](https://github.com/OJII3/moq-mbt/issues/104) で扱う。
+E2E 経路は Browser WebTransport ↔ aiomoqt relay ↔ Native raw QUIC と、Browser WebTransport ↔ Native relay ↔ Native raw QUIC の 2 系統がある。
