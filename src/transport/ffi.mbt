@@ -158,7 +158,7 @@ pub fn monotonic_now_ms() -> UInt64 {
 priv type RawServer
 
 ///|
-#borrow(cert_path, key_path, host, alpn, status_out)
+#borrow(cert_path, key_path, host, alpn, extra_alpn, status_out)
 extern "C" fn native_server_listen(
   cert_path : Bytes,
   key_path : Bytes,
@@ -166,6 +166,8 @@ extern "C" fn native_server_listen(
   port : Int32,
   alpn : Bytes,
   alpn_len : Int32,
+  extra_alpn : Bytes,
+  extra_alpn_len : Int32,
   max_queued_bytes : Int32,
   max_queued_events : Int32,
   resume_queued_bytes : Int32,

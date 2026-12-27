@@ -51,6 +51,23 @@ test "server listen validates paths, host, and port before native setup" {
 }
 
 ///|
+test "webtransport listen offers h3 alongside the MoQ ALPN" {
+  assert_eq(server_extra_alpn(true), b"h3")
+  assert_eq(server_extra_alpn(false), b"")
+  assert_true(webtransport_listen_supported(Draft22, b"moqt-22"))
+  assert_false(webtransport_listen_supported(Draft22, b"moqt-21"))
+  assert_false(webtransport_listen_supported(Draft22, b"h3"))
+  let message = try {
+    ignore(Server::listen("", "key.pem", "127.0.0.1", 0, webtransport=true))
+    "accepted invalid inputs"
+  } catch {
+    TransportError(message) => message
+    _ => "unexpected error"
+  }
+  assert_eq(message, "invalid certificate path")
+}
+
+///|
 test "server listen status codes format user-facing messages" {
   assert_eq(
     server_listen_error_message(

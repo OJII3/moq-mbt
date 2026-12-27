@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Features
+
+- **Native relay WebTransport support**
+  - Affected package: `relay`, `http3`, `transport`.
+  - `RelayServer::listen` / `moq_relay` now offer both the raw QUIC ALPN
+    (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port. Connections that
+    negotiate `h3` terminate HTTP/3 and WebTransport over HTTP/3 draft-02 in
+    the new `http3` package and start a Draft 22 MoQ session after the
+    extended CONNECT request selects the `moqt-22` subprotocol.
+  - `transport.Server::listen` gained `webtransport~ : Bool = false`; existing
+    callers keep raw QUIC only.
+  - Verification: `scripts/check-relay-webtransport.sh` runs the Playwright
+    Chromium WebTransport checks against the native relay. The browser E2E
+    script gained `MOQ_INTEROP_BROWSER_WAIT_FOR_FORWARD=0` so a publisher can
+    skip waiting for a relay-sent `REQUEST_UPDATE` (the native relay does not
+    send upstream updates); the default remains waiting.
+
 ### Breaking changes
 
 - **Removed `moq_core.next_object_fill_range`**

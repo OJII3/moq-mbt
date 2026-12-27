@@ -15,7 +15,7 @@ interop の relay は Draft 22 対応の aiomoqt を Docker image digest で固�
 
 このため `publish-namespace-multi-publisher-retention` と `rendezvous-timeout` を含む、対応する 37 個の moq-interop-runner client scenario をすべて CI で実行する。
 
-この repo の native `moq_relay` は raw QUIC 向けに Draft 22 リレー機能（upstream FETCH を含む）を提供する。Browser WebTransport を含む固定 interop は引き続き aiomoqt relay を使い、native relay 単体は `scripts/check-relay.sh` で確認する。対応範囲は [relay notes](relay.md) を参照する。
+この repo の native `moq_relay` は raw QUIC と WebTransport (HTTP/3) 向けに Draft 22 リレー機能（upstream FETCH を含む）を提供する。protocol / session の interop は引き続き固定 aiomoqt relay で確認し、native relay 単体は `scripts/check-relay.sh`（raw QUIC）と `scripts/check-relay-webtransport.sh`（Playwright Chromium の WebTransport）で確認する。対応範囲は [relay notes](relay.md) を参照する。
 
 ## シナリオ
 
@@ -50,6 +50,7 @@ nix develop -c moon check --target wasm-gc --deny-warn src/protocol src/session
 nix develop -c moon test --target wasm-gc src/protocol src/session
 nix develop -c moon test --target js src/protocol src/session src/js_adapter
 nix develop -c bash scripts/check-relay.sh
+nix develop -c bash scripts/check-relay-webtransport.sh
 nix develop -c bash scripts/check-interop.sh
 nix develop -c npm ci
 nix develop -c bash scripts/check-interop-dual.sh
