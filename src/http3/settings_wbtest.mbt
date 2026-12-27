@@ -23,33 +23,28 @@ test "parse client settings" {
   let settings = parse_client_settings(payload).unwrap()
   assert_true(settings.h3_datagram)
   assert_true(settings.enable_webtransport)
-  // Unknown settings are ignored.
   let payload = settings_payload_for_test([(0x4242UL, 123UL), (0x33UL, 1UL)])
   let settings = parse_client_settings(payload).unwrap()
   assert_true(settings.h3_datagram)
   assert_true(!settings.enable_webtransport)
-  // The client may advertise a QPACK capacity; this server still uses zero.
   let payload = settings_payload_for_test([(0x01UL, 4096UL)])
   assert_true(parse_client_settings(payload) is Some(_))
 }
 
 ///|
 test "parse client settings rejects malformed input" {
-  // Duplicate identifiers.
   assert_true(
     parse_client_settings(
       settings_payload_for_test([(0x33UL, 1UL), (0x33UL, 1UL)]),
     )
     is None,
   )
-  // HTTP/2 reserved setting identifiers 0x02..0x05.
   for identifier in [0x02UL, 0x03UL, 0x04UL, 0x05UL] {
     assert_true(
       parse_client_settings(settings_payload_for_test([(identifier, 1UL)]))
       is None,
     )
   }
-  // Boolean settings accept only 0 and 1.
   assert_true(
     parse_client_settings(settings_payload_for_test([(0x33UL, 2UL)])) is None,
   )
@@ -60,7 +55,6 @@ test "parse client settings rejects malformed input" {
   assert_true(
     parse_client_settings(settings_payload_for_test([(0x08UL, 2UL)])) is None,
   )
-  // Truncated identifier or value.
   assert_true(parse_client_settings(b"\x33") is None)
   assert_true(parse_client_settings(b"\x33\x80") is None)
   assert_true(parse_client_settings(b"\x01") is None)

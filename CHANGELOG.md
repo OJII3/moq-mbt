@@ -13,11 +13,6 @@
     extended CONNECT request selects the `moqt-22` subprotocol.
   - `transport.Server::listen` gained `webtransport~ : Bool = false`; existing
     callers keep raw QUIC only.
-  - Verification: `scripts/check-relay-webtransport.sh` runs the Playwright
-    Chromium WebTransport checks against the native relay. The browser E2E
-    script gained `MOQ_INTEROP_BROWSER_WAIT_FOR_FORWARD=0` so a publisher can
-    skip waiting for a relay-sent `REQUEST_UPDATE` (the native relay does not
-    send upstream updates); the default remains waiting.
 
 ### Breaking changes
 

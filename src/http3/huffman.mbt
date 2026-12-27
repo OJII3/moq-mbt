@@ -55,7 +55,6 @@ let huffman_lengths : FixedArray[Int32] = [
 ]
 
 ///|
-/// Binary decoding trie built from the RFC 7541 Huffman table.
 priv struct HuffmanTrie {
   child0 : FixedArray[Int32]
   child1 : FixedArray[Int32]

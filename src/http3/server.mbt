@@ -1,5 +1,5 @@
 ///|
-/// Direction of a QUIC stream reported to the HTTP/3 server.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum StreamDirection {
   Unidirectional
@@ -9,10 +9,7 @@ pub(all) enum StreamDirection {
 ///|
 /// Action for the relay adapter to apply to the raw QUIC connection.
 ///
-/// `Send` sends bytes on a stream with an optional FIN. `ResetStream` sends
-/// RESET_STREAM, `StopSending` sends STOP_SENDING, and `CloseConnection`
-/// closes the connection with the given HTTP/3 error code. Codes are passed
-/// through unchanged.
+/// Codes are passed through unchanged.
 #derive(Debug, Eq)
 pub(all) enum Action {
   Send(stream_id~ : Int64, data~ : Bytes, fin~ : Bool)
@@ -24,11 +21,10 @@ pub(all) enum Action {
 ///|
 /// Event emitted by the HTTP/3 server for the relay adapter.
 ///
-/// `SessionOpened` carries the accepted WebTransport session stream ID and
-/// negotiated protocol. `Stream*` events describe WebTransport data streams
-/// only; HTTP/3 control streams, QPACK streams, and the CONNECT request stream
-/// are never reported as stream events. `Datagram` carries the WebTransport
-/// payload with the HTTP Datagram prefix removed.
+/// `Stream*` events describe WebTransport data streams only; HTTP/3 control
+/// streams, QPACK streams, and the CONNECT request stream are never reported
+/// as stream events. `Datagram` carries the WebTransport payload with the HTTP
+/// Datagram prefix removed.
 #derive(Debug, Eq)
 pub(all) enum Event {
   SessionOpened(
@@ -48,7 +44,6 @@ pub(all) enum Event {
 }
 
 ///|
-/// Session establishment state.
 #derive(Eq)
 priv enum SessionState {
   SessionIdle
@@ -57,7 +52,6 @@ priv enum SessionState {
 }
 
 ///|
-/// Role of a tracked stream.
 priv enum StreamRole {
   UniTypePending
   UniWTPreamble
@@ -72,7 +66,6 @@ priv enum StreamRole {
 }
 
 ///|
-/// Decoded CONNECT request fields.
 priv struct Request {
   http_method : String
   scheme : String
@@ -84,7 +77,6 @@ priv struct Request {
 }
 
 ///|
-/// Per-stream state. A single struct covers all stream roles.
 priv struct StreamEntry {
   id : Int64
   direction : StreamDirection
@@ -145,7 +137,7 @@ pub struct Server {
 }
 
 ///|
-/// Create the server and queue the server control stream.
+/// Create the server.
 ///
 /// `control_stream_id` must be a server-initiated unidirectional QUIC stream
 /// ID chosen by the adapter.
@@ -191,17 +183,30 @@ pub fn Server::take_events(self : Server) -> Array[Event] {
 }
 
 ///|
-/// Report that the peer started a QUIC stream.
+/// Direction of a client-initiated stream ID, or `None` for server-initiated
+/// or negative IDs (RFC 9000 §2.1).
+fn stream_direction_from_id(id : Int64) -> StreamDirection? {
+  if id < 0L || (id & 1L) != 0L {
+    return None
+  }
+  if (id & 2L) == 0L {
+    Some(Bidirectional)
+  } else {
+    Some(Unidirectional)
+  }
+}
+
+///|
+#warnings("-missing_doc")
 pub fn Server::on_stream_started(
   self : Server,
   stream_id : Int64,
   direction : StreamDirection,
 ) -> Unit {
-  if self.connection_closed || stream_id < 0L {
+  if self.connection_closed {
     return
   }
-  if (stream_id & 1L) != 0L {
-    // Server-initiated streams are not peer events.
+  if stream_direction_from_id(stream_id) is None {
     return
   }
   if self.find_stream(stream_id) is Some(_) {
@@ -215,7 +220,7 @@ pub fn Server::on_stream_started(
 }
 
 ///|
-/// Report bytes received on a stream.
+#warnings("-missing_doc")
 pub fn Server::on_stream_data(
   self : Server,
   stream_id : Int64,
@@ -227,13 +232,9 @@ pub fn Server::on_stream_data(
   let entry = match self.find_stream(stream_id) {
     Some(entry) => entry
     None => {
-      if stream_id < 0L || (stream_id & 1L) != 0L {
-        return
-      }
-      let direction = if (stream_id & 2L) == 0L {
-        Bidirectional
-      } else {
-        Unidirectional
+      let direction = match stream_direction_from_id(stream_id) {
+        Some(direction) => direction
+        None => return
       }
       let role = match direction {
         Unidirectional => UniTypePending
@@ -249,7 +250,7 @@ pub fn Server::on_stream_data(
 }
 
 ///|
-/// Report that the peer finished its sending side of a stream.
+#warnings("-missing_doc")
 pub fn Server::on_stream_finished(self : Server, stream_id : Int64) -> Unit {
   if self.connection_closed {
     return
@@ -261,7 +262,7 @@ pub fn Server::on_stream_finished(self : Server, stream_id : Int64) -> Unit {
 }
 
 ///|
-/// Report that the peer reset its sending side of a stream with `code`.
+#warnings("-missing_doc")
 pub fn Server::on_stream_reset(
   self : Server,
   stream_id : Int64,
@@ -277,7 +278,7 @@ pub fn Server::on_stream_reset(
 }
 
 ///|
-/// Report that the peer sent STOP_SENDING on a stream with `code`.
+#warnings("-missing_doc")
 pub fn Server::on_stream_stopped(
   self : Server,
   stream_id : Int64,
@@ -293,7 +294,7 @@ pub fn Server::on_stream_stopped(
 }
 
 ///|
-/// Report that a stream is fully closed and will produce no more events.
+#warnings("-missing_doc")
 pub fn Server::on_stream_closed(self : Server, stream_id : Int64) -> Unit {
   if self.connection_closed {
     return
@@ -312,13 +313,11 @@ pub fn Server::on_stream_closed(self : Server, stream_id : Int64) -> Unit {
   }
   let entry = self.streams[found]
   self.handle_stream_closed(entry)
-  // A data stream closed before the session was accepted stays buffered so its
-  // data and lifecycle can be reported once the session opens.
-  let keep = match entry.role {
+  let keep_buffered_until_session_opens = match entry.role {
     WTData => !entry.started
     _ => false
   }
-  if !keep &&
+  if !keep_buffered_until_session_opens &&
     found < self.streams.length() &&
     self.streams[found].id == stream_id {
     self.release_buffered(entry)
@@ -349,7 +348,7 @@ pub fn Server::on_datagram(self : Server, datagram : Bytes) -> Unit {
 }
 
 ///|
-/// Whether the WebTransport session is currently established.
+#warnings("-missing_doc")
 pub fn Server::session_established(self : Server) -> Bool {
   match self.session_state {
     SessionEstablished => true
@@ -365,14 +364,12 @@ pub fn Server::session_id(self : Server) -> Int64? {
 }
 
 ///|
-/// Whether datagrams are currently usable: the client enabled
-/// SETTINGS_H3_DATAGRAM and the session is established.
+#warnings("-missing_doc")
 pub fn Server::datagrams_enabled(self : Server) -> Bool {
   self.client_h3_datagram && self.session_established()
 }
 
 ///|
-/// Find the tracked stream with `stream_id`.
 fn Server::find_stream(self : Server, stream_id : Int64) -> StreamEntry? {
   for entry in self.streams {
     if entry.id == stream_id {
@@ -383,7 +380,6 @@ fn Server::find_stream(self : Server, stream_id : Int64) -> StreamEntry? {
 }
 
 ///|
-/// Construct an idle stream entry for `id`.
 fn new_stream_entry(
   id : Int64,
   direction : StreamDirection,

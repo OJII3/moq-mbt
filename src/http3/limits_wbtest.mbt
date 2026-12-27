@@ -54,7 +54,6 @@ test "buffered total bytes are bounded" {
   }
   assert_true(server.take_actions().is_empty())
   assert_true(server.take_events().is_empty())
-  // One more byte would exceed the connection-wide buffer.
   let overflow_id = 6L + full_streams.to_int64() * 4L
   server.on_stream_started(overflow_id, Unidirectional)
   server.on_stream_data(overflow_id, webtransport_uni_preamble(0L))
@@ -69,7 +68,6 @@ test "buffered total bytes are bounded" {
     _ => assert_true(false)
   }
   assert_true(server.take_events().is_empty())
-  // Rejecting a buffered stream releases its bytes.
   server.on_stream_data(6L, b"x")
   let actions = server.take_actions()
   assert_eq(actions.length(), 1)
@@ -86,7 +84,6 @@ test "buffered total bytes are bounded" {
   server.on_stream_data(replacement_id, chunk)
   assert_true(server.take_actions().is_empty())
   assert_true(server.take_events().is_empty())
-  // The connection-wide buffer is full again.
   let next_id = replacement_id + 4L
   server.on_stream_started(next_id, Unidirectional)
   server.on_stream_data(next_id, webtransport_uni_preamble(0L))

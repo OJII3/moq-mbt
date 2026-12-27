@@ -1,5 +1,4 @@
 ///|
-/// Skip HTTP Structured Fields OWS (SP / HTAB) starting at `position`.
 fn sf_skip_ows(bytes : Bytes, position : Int32) -> Int32 {
   let mut index = position
   while index < bytes.length() {
@@ -14,9 +13,7 @@ fn sf_skip_ows(bytes : Bytes, position : Int32) -> Int32 {
 }
 
 ///|
-/// Parse a Structured Fields list of Strings with optional parameters, as used
-/// by `wt-available-protocols` (for example the MoQ ALPN). Parameters are
-/// ignored. Returns `None` for malformed input.
+/// Parameters are ignored. Returns `None` for malformed input.
 fn parse_sf_string_list(value : String) -> Array[String]? {
   let bytes = @utf8.encode(value)
   let result : Array[String] = []
@@ -64,41 +61,9 @@ fn parse_sf_string_list(value : String) -> Array[String]? {
     }
     result.push(@utf8.decode_lossy(Bytes::from_array(string_bytes)))
     pos = sf_skip_ows(bytes, pos)
-    // Skip parameters without interpreting them.
-    while pos < length && bytes[pos].to_int() == 0x3b {
-      pos += 1
-      let mut in_string = false
-      let mut escaped = false
-      let mut progressed = false
-      while pos < length {
-        let byte = bytes[pos].to_int()
-        if in_string {
-          if escaped {
-            escaped = false
-            pos += 1
-          } else if byte == 0x5c {
-            escaped = true
-            pos += 1
-          } else if byte == 0x22 {
-            in_string = false
-            pos += 1
-          } else {
-            pos += 1
-          }
-        } else if byte == 0x22 {
-          in_string = true
-          pos += 1
-        } else if byte == 0x3b || byte == 0x2c {
-          break
-        } else {
-          pos += 1
-        }
-        progressed = true
-      }
-      if !progressed {
-        return None
-      }
-      pos = sf_skip_ows(bytes, pos)
+    match skip_sf_parameters(bytes, pos) {
+      Some(next) => pos = next
+      None => return None
     }
     if pos >= length {
       break
@@ -109,4 +74,46 @@ fn parse_sf_string_list(value : String) -> Array[String]? {
     pos += 1
   }
   Some(result)
+}
+
+///|
+fn skip_sf_parameters(bytes : Bytes, position : Int32) -> Int32? {
+  let mut pos = position
+  let length = bytes.length()
+  while pos < length && bytes[pos].to_int() == 0x3b {
+    pos += 1
+    let mut in_string = false
+    let mut escaped = false
+    let mut progressed = false
+    while pos < length {
+      let byte = bytes[pos].to_int()
+      if in_string {
+        if escaped {
+          escaped = false
+          pos += 1
+        } else if byte == 0x5c {
+          escaped = true
+          pos += 1
+        } else if byte == 0x22 {
+          in_string = false
+          pos += 1
+        } else {
+          pos += 1
+        }
+      } else if byte == 0x22 {
+        in_string = true
+        pos += 1
+      } else if byte == 0x3b || byte == 0x2c {
+        break
+      } else {
+        pos += 1
+      }
+      progressed = true
+    }
+    if !progressed {
+      return None
+    }
+    pos = sf_skip_ows(bytes, pos)
+  }
+  Some(pos)
 }

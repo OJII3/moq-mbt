@@ -1,5 +1,4 @@
 ///|
-/// Queue a connection-level close with an HTTP/3 error code.
 fn Server::close_connection(self : Server, code : UInt64) -> Unit {
   if self.connection_closed {
     return
@@ -9,8 +8,6 @@ fn Server::close_connection(self : Server, code : UInt64) -> Unit {
 }
 
 ///|
-/// Reject a request stream with a 4xx response and FIN. No `wt-protocol`
-/// header is sent.
 fn Server::reject_request(
   self : Server,
   entry : StreamEntry,
@@ -30,7 +27,6 @@ fn Server::reject_request(
 }
 
 ///|
-/// Process a decoded request once the client SETTINGS have arrived.
 fn Server::process_request(self : Server, entry : StreamEntry) -> Unit {
   if entry.request_processed || !self.client_settings_received {
     return
@@ -89,7 +85,6 @@ fn Server::process_request(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Process every request whose HEADERS arrived before client SETTINGS.
 fn Server::process_pending_requests(self : Server) -> Unit {
   let pending : Array[Int64] = []
   for entry in self.streams {
@@ -120,7 +115,6 @@ fn Server::process_pending_requests(self : Server) -> Unit {
 }
 
 ///|
-/// Apply parsed client SETTINGS and unblock deferred requests.
 fn Server::apply_client_settings(
   self : Server,
   settings : ClientSettings,
@@ -132,7 +126,6 @@ fn Server::apply_client_settings(
 }
 
 ///|
-/// Release a stream's pre-session buffered bytes and buffered-stream slot.
 fn Server::release_buffered(self : Server, entry : StreamEntry) -> Unit {
   if entry.buffered_counted {
     entry.buffered_counted = false
@@ -151,8 +144,6 @@ fn Server::release_buffered(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Start a WebTransport data stream: emit StreamStarted, any buffered data,
-/// and any pre-session FIN/STOP_SENDING observations.
 fn Server::start_wt_stream(self : Server, entry : StreamEntry) -> Unit {
   if entry.started {
     return
@@ -188,9 +179,8 @@ fn Server::start_wt_stream(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Reject a WebTransport data stream with a reset/STOP_SENDING pair. Client
-/// initiated unidirectional streams cannot be reset by the server, so only
-/// STOP_SENDING is sent for them.
+/// Client-initiated unidirectional streams cannot be reset by the server
+/// (RFC 9000 §19.5), so only STOP_SENDING is sent for them.
 fn Server::reject_wt_stream(
   self : Server,
   entry : StreamEntry,
@@ -212,8 +202,6 @@ fn Server::reject_wt_stream(
 }
 
 ///|
-/// Start streams that were buffered before the session was accepted and reject
-/// streams belonging to other session IDs.
 fn Server::flush_buffered_streams(self : Server) -> Unit {
   let accepted = match self.accepted_session_id {
     Some(id) => id
@@ -273,12 +261,6 @@ pub fn Server::close_webtransport_session(
 }
 
 ///|
-/// Terminate the session at most once.
-///
-/// Emits `SessionClosed`, resets outstanding WebTransport data streams, and
-/// optionally queues FIN on the CONNECT stream. The client's reset codes and
-/// the session error code are not translated into the WebTransport application
-/// error range here.
 fn Server::close_session(
   self : Server,
   error_code : UInt32,
@@ -290,8 +272,6 @@ fn Server::close_session(
 }
 
 ///|
-/// Terminate the session at most once, optionally sending `final_data` on the
-/// CONNECT stream before FIN.
 fn Server::close_session_with_final_data(
   self : Server,
   error_code : UInt32,
@@ -345,7 +325,6 @@ fn Server::close_session_with_final_data(
 }
 
 ///|
-/// Low 32 bits of a QUIC reset code, used for `SessionClosed.error_code`.
 fn low_uint32(value : UInt64) -> UInt32 {
   (value & 0xffffffffUL).to_uint()
 }

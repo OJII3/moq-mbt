@@ -1,5 +1,4 @@
 ///|
-/// Advance a stream according to its role, consuming buffered input.
 fn Server::pump_stream(self : Server, entry : StreamEntry) -> Unit {
   while !self.connection_closed {
     match entry.role {
@@ -29,8 +28,6 @@ fn Server::pump_stream(self : Server, entry : StreamEntry) -> Unit {
               entry.q.clear()
               return
             } else {
-              // Push streams and unknown stream types are drained without
-              // closing them.
               entry.role = Draining
               entry.q.clear()
               return
@@ -136,8 +133,6 @@ fn Server::pump_stream(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Handle a parsed WebTransport stream preamble: start, buffer, or reject the
-/// data stream depending on session state and the session ID.
 fn Server::on_wt_preamble(self : Server, entry : StreamEntry) -> Unit {
   let session_id = entry.wt_session_id
   let valid_shape = session_id >= 0L && (session_id & 3L) == 0L
@@ -172,8 +167,6 @@ fn Server::on_wt_preamble(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Route application bytes of a WebTransport data stream: emit them, buffer
-/// them while the session is pending, or reject the stream.
 fn Server::handle_wt_stream_data(
   self : Server,
   entry : StreamEntry,
@@ -229,7 +222,6 @@ fn Server::handle_wt_stream_data(
 }
 
 ///|
-/// Handle FIN for a WebTransport data stream.
 fn Server::finish_wt_stream(self : Server, entry : StreamEntry) -> Unit {
   if entry.started {
     if !entry.finish_emitted {
@@ -242,7 +234,6 @@ fn Server::finish_wt_stream(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Handle FIN for a request stream (including the CONNECT stream).
 fn Server::finish_request_stream(self : Server, entry : StreamEntry) -> Unit {
   entry.peer_finished = true
   if !entry.got_headers {
@@ -262,13 +253,11 @@ fn Server::finish_request_stream(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Handle peer FIN on any stream.
 fn Server::handle_stream_finished(self : Server, entry : StreamEntry) -> Unit {
   match entry.role {
     Request => self.finish_request_stream(entry)
     WTData => self.finish_wt_stream(entry)
     BidiClassify => {
-      // A request stream that ended without any HTTP/3 frame.
       self.actions.push(
         ResetStream(stream_id=entry.id, code=h3_request_incomplete),
       )
@@ -286,7 +275,6 @@ fn Server::handle_stream_finished(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Handle RESET_STREAM from the peer on a stream.
 fn Server::handle_stream_reset(
   self : Server,
   entry : StreamEntry,
@@ -307,8 +295,6 @@ fn Server::handle_stream_reset(
           self.events.push(StreamReset(stream_id=entry.id, code~))
         }
       } else {
-        // Remember the reset until the session is accepted so the stream can
-        // still be started and reported.
         entry.peer_reset = true
         entry.peer_reset_code = code
       }
@@ -323,7 +309,6 @@ fn Server::handle_stream_reset(
 }
 
 ///|
-/// Handle STOP_SENDING from the peer on a stream.
 fn Server::handle_stream_stopped(
   self : Server,
   entry : StreamEntry,
@@ -355,7 +340,6 @@ fn Server::handle_stream_stopped(
 }
 
 ///|
-/// Handle full stream closure.
 fn Server::handle_stream_closed(self : Server, entry : StreamEntry) -> Unit {
   match entry.role {
     WTData =>
@@ -378,8 +362,6 @@ fn Server::handle_stream_closed(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Parse control-stream frames: SETTINGS must be the first frame and must
-/// appear at most once. Other frames are skipped. Unknown frames are drained.
 fn Server::process_control_frames(self : Server, entry : StreamEntry) -> Unit {
   while !self.connection_closed {
     if entry.frame_active {
@@ -452,9 +434,6 @@ fn Server::process_control_frames(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Parse HTTP/3 frames on a request stream. HEADERS carry the QPACK field
-/// section; DATA on the accepted CONNECT stream carries capsules. Other frames
-/// are skipped.
 fn Server::process_request_frames(self : Server, entry : StreamEntry) -> Unit {
   while !self.connection_closed {
     if entry.cap_closed && entry.is_connect_session && entry.q.length() > 0 {
@@ -552,7 +531,6 @@ fn Server::process_request_frames(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Abort the CONNECT stream after a malformed capsule and close the session.
 fn Server::abort_connect_stream(self : Server, entry : StreamEntry) -> Unit {
   self.actions.push(ResetStream(stream_id=entry.id, code=h3_message_error))
   if self.session_state == SessionEstablished {
@@ -565,8 +543,6 @@ fn Server::abort_connect_stream(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Feed DATA-frame payload bytes of the CONNECT stream into the capsule
-/// parser. Capsules may span DATA frames. Unknown capsules are drained.
 fn Server::feed_capsules(
   self : Server,
   entry : StreamEntry,

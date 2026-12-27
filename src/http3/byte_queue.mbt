@@ -1,6 +1,4 @@
 ///|
-/// FIFO of received byte chunks. The queue never allocates based on a length
-/// field read from the peer; it only retains chunks handed to it.
 priv struct ByteQueue {
   mut chunks : Array[Bytes]
   mut head : Int32

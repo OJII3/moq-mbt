@@ -1,6 +1,4 @@
 ///|
-/// Decode CONNECT request fields. Returns `None` when `wt-available-protocols`
-/// is malformed.
 fn decode_request(fields : Array[(String, String)]) -> Request? {
   let mut http_method = ""
   let mut scheme = ""
@@ -39,7 +37,6 @@ fn decode_request(fields : Array[(String, String)]) -> Request? {
 }
 
 ///|
-/// Whether the request's `wt-available-protocols` list contains `protocol`.
 fn request_offers_protocol(req : Request, protocol : String) -> Bool {
   for offered in req.available_protocols {
     if offered == protocol {
@@ -50,8 +47,7 @@ fn request_offers_protocol(req : Request, protocol : String) -> Bool {
 }
 
 ///|
-/// Build response header fields. `protocol` is the selected WebTransport
-/// subprotocol, quoted as a Structured Fields String.
+/// `protocol` is the selected subprotocol, quoted as a Structured Fields String.
 fn response_header_fields(
   status : String,
   protocol : String?,
@@ -68,7 +64,6 @@ fn response_header_fields(
 }
 
 ///|
-/// Build an HTTP/3 HEADERS frame for the given response fields.
 fn response_headers_frame(status : String, protocol : String?) -> Bytes {
   let section = encode_qpack_field_section(
     response_header_fields(status, protocol),

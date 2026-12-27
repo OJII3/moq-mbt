@@ -54,7 +54,6 @@ test "bidirectional data stream is not parsed as http3 frames" {
   server.on_stream_started(8L, Bidirectional)
   server.on_stream_data(8L, b"\x40")
   assert_true(server.take_events().is_empty())
-  // The bytes after the preamble look like a DATA frame but are canvas bytes.
   server.on_stream_data(8L, b"\x41\x00\x01\x02")
   let events = server.take_events()
   assert_eq(events.length(), 2)
@@ -207,7 +206,6 @@ test "invalid session id shape closes the connection" {
     _ => assert_true(false)
   }
   assert_true(server.take_events().is_empty())
-  // Further peer input is ignored after the connection error.
   server.on_stream_started(12L, Bidirectional)
   server.on_stream_data(12L, webtransport_bidi_preamble(2L))
   assert_true(server.take_actions().is_empty())
@@ -407,11 +405,9 @@ test "server initiated session close sends capsule and resets streams" {
     _ => assert_true(false)
   }
   assert_true(!server.session_established())
-  // A second close is a no-op.
   server.close_webtransport_session(1U, "again")
   assert_true(server.take_actions().is_empty())
   assert_true(server.take_events().is_empty())
-  // Closing before the session is established is a no-op.
   let idle = idle_server()
   idle.close_webtransport_session(1U, "idle")
   assert_true(idle.take_actions().is_empty())
@@ -436,7 +432,6 @@ test "data frame after close capsule resets the connect stream" {
     _ => assert_true(false)
   }
   assert_true(server.take_events().is_empty())
-  // The stream is draining, so later data produces no further actions.
   server.on_stream_data(0L, http3_data_frame(b"y"))
   assert_true(server.take_actions().is_empty())
 }

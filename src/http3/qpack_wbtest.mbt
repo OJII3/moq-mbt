@@ -18,16 +18,18 @@ test "huffman decode rfc 7541 examples" {
   assert_eq(huffman_decode(b"\xa8\xeb\x10\x64\x9c\xbf"), Some(b"no-cache"))
   assert_eq(huffman_decode(b"\xae\xc3\x77\x1a\x4b"), Some(b"private"))
   assert_eq(huffman_decode(b""), Some(b""))
-  // EOS and invalid padding.
   assert_eq(huffman_decode(b"\xff"), None)
   assert_eq(huffman_decode(b"\xff\xff\xff\xff"), None)
   assert_eq(huffman_decode(b"\x00"), None)
 }
 
 ///|
+test "huffman decode rejects padding longer than seven bits" {
+  assert_eq(huffman_decode(b"\x07\xff"), None)
+}
+
+///|
 test "huffman decode all ascii symbols" {
-  // Every octet encodes through the trie back to itself; the encoder is not
-  // part of the package, so use the table lengths to build the bit stream.
   let input : Array[Byte] = []
   let mut accumulator = 0UL
   let mut bits = 0
@@ -66,7 +68,6 @@ test "qpack prefix integer boundaries" {
   assert_eq(qpack_decode_prefix_int(b"\xff\x01", 0, 8), Some((256UL, 2)))
   assert_eq(qpack_decode_prefix_int(b"\x07\x00", 0, 3), Some((7UL, 2)))
   assert_eq(qpack_decode_prefix_int(b"\x07\x05", 0, 3), Some((12UL, 2)))
-  // Truncated continuation.
   assert_eq(qpack_decode_prefix_int(b"\x07", 0, 3), None)
   assert_eq(qpack_decode_prefix_int(b"\xff", 0, 8), None)
   assert_eq(qpack_decode_prefix_int(b"\xff\x80", 0, 8), None)
@@ -93,7 +94,6 @@ test "qpack prefix integer encode roundtrip" {
 
 ///|
 test "qpack decode static indexed field lines" {
-  // :method GET (17) and :path / (1), both static indexed.
   let fields = decode_qpack_field_section(b"\x00\x00\xd1\xc1")
   assert_eq(fields, Some([(":method", "GET"), (":path", "/")]))
 }
@@ -102,7 +102,6 @@ test "qpack decode static indexed field lines" {
 test "qpack decode literal with static name reference" {
   let fields = decode_qpack_field_section(b"\x00\x00\x50\x0bexample.com")
   assert_eq(fields, Some([(":authority", "example.com")]))
-  // origin is static index 90, requiring a continuation byte.
   let fields = decode_qpack_field_section(
     b"\x00\x00\x5f\x4b\x13https://example.com",
   )
@@ -113,7 +112,6 @@ test "qpack decode literal with static name reference" {
 test "qpack decode literal with literal name" {
   let fields = decode_qpack_field_section(b"\x00\x00\x26x-test\x03yes")
   assert_eq(fields, Some([("x-test", "yes")]))
-  // Long literal name (prefix integer continuation).
   let fields = decode_qpack_field_section(
     b"\x00\x00\x27\x17sec-webtransport-http3-draft02\x011",
   )
@@ -134,16 +132,11 @@ test "qpack decode huffman-coded name and value" {
 
 ///|
 test "qpack rejects dynamic table references" {
-  // Required Insert Count 1.
   assert_eq(decode_qpack_field_section(b"\x01\x00\xd1"), None)
-  // Non-zero Delta Base and sign bit.
   assert_eq(decode_qpack_field_section(b"\x00\x01\xd1"), None)
   assert_eq(decode_qpack_field_section(b"\x00\x80\xd1"), None)
-  // Indexed field line with a dynamic index.
   assert_eq(decode_qpack_field_section(b"\x00\x00\x80"), None)
-  // Literal with a dynamic name reference.
   assert_eq(decode_qpack_field_section(b"\x00\x00\x40\x00"), None)
-  // Post-base indexed and post-base literal name reference.
   assert_eq(decode_qpack_field_section(b"\x00\x00\x10\x00"), None)
   assert_eq(decode_qpack_field_section(b"\x00\x00\x00\x00"), None)
 }
@@ -156,7 +149,6 @@ test "qpack response field section roundtrips" {
     ("wt-protocol", "\"moqt-22\""),
   ]
   let encoded = encode_qpack_field_section(fields)
-  // Empty dynamic table prefix.
   assert_eq(encoded[0].to_int(), 0)
   assert_eq(encoded[1].to_int(), 0)
   assert_eq(decode_qpack_field_section(encoded), Some(fields))
@@ -164,12 +156,8 @@ test "qpack response field section roundtrips" {
 
 ///|
 test "qpack malformed field sections fail" {
-  // Truncated prefix.
   assert_eq(decode_qpack_field_section(b"\x00"), None)
-  // Static index out of range.
   assert_eq(decode_qpack_field_section(b"\x00\x00\xff\x24"), None)
-  // Truncated string value.
   assert_eq(decode_qpack_field_section(b"\x00\x00\x50\x05ab"), None)
-  // Truncated literal name.
   assert_eq(decode_qpack_field_section(b"\x00\x00\x2f\x05ab"), None)
 }

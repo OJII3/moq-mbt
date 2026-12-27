@@ -105,12 +105,11 @@ let qpack_static_table : FixedArray[(String, String)] = FixedArray::from_array([
 ])
 
 ///|
-/// Number of entries in the QPACK static table.
 let qpack_static_table_length : Int32 = 99
 
 ///|
-/// Decode a QPACK prefixed integer. `prefix_bits` is the number of low bits of
-/// the first byte available for the value.
+/// `prefix_bits` is the number of low bits of the first byte available for the
+/// value.
 fn qpack_decode_prefix_int(
   input : Bytes,
   offset : Int32,
@@ -144,20 +143,18 @@ fn qpack_decode_prefix_int(
 }
 
 ///|
-/// Append a QPACK prefixed integer with high flag bits `high_bits` ORed into
-/// the first byte.
 fn qpack_encode_prefix_int_into(
   output : Array[Byte],
   value : UInt64,
   prefix_bits : Int32,
-  high_bits : Int32,
+  first_byte_flags : Int32,
 ) -> Unit {
   let mask = (1 << prefix_bits) - 1
   if value < mask.to_uint64() {
-    output.push((high_bits | value.to_int()).to_byte())
+    output.push((first_byte_flags | value.to_int()).to_byte())
     return
   }
-  output.push((high_bits | mask).to_byte())
+  output.push((first_byte_flags | mask).to_byte())
   let mut remaining = value - mask.to_uint64()
   while remaining >= 128UL {
     output.push(((remaining & 0x7fUL) | 0x80UL).to_byte())
@@ -167,14 +164,12 @@ fn qpack_encode_prefix_int_into(
 }
 
 ///|
-/// Strictly decode bytes as UTF-8 for a header field name or value.
 fn utf8_decode_strict(bytes : Bytes) -> String? {
   let text = @utf8.decode(bytes) catch { _ => return None }
   Some(text)
 }
 
 ///|
-/// Look up a QPACK static table entry by index.
 fn qpack_static_entry(index : UInt64) -> (String, String)? {
   if index < qpack_static_table_length.to_uint64() {
     Some(qpack_static_table[index.to_int()])
@@ -184,7 +179,6 @@ fn qpack_static_entry(index : UInt64) -> (String, String)? {
 }
 
 ///|
-/// Decode a QPACK string literal (Huffman bit plus 7-bit length prefix).
 fn qpack_decode_string(input : Bytes, offset : Int32) -> (Bytes, Int32)? {
   if offset < 0 || offset >= input.length() {
     return None
@@ -210,11 +204,6 @@ fn qpack_decode_string(input : Bytes, offset : Int32) -> (Bytes, Int32)? {
 }
 
 ///|
-/// Decode a QPACK field section into header name/value pairs.
-///
-/// The server advertises a zero-capacity dynamic table, so any dynamic table
-/// reference (non-zero Required Insert Count, a dynamic base, or a dynamic
-/// index) is rejected with `None`.
 fn decode_qpack_field_section(input : Bytes) -> Array[(String, String)]? {
   let mut pos = 0
   let ric = match qpack_decode_prefix_int(input, pos, 8) {
@@ -323,8 +312,6 @@ fn decode_qpack_field_section(input : Bytes) -> Array[(String, String)]? {
       }
       fields.push((name, value))
     } else {
-      // Indexed Field Line With Post-Base Index or a literal with a post-base
-      // name reference: both require the dynamic table.
       return None
     }
   }
@@ -332,10 +319,6 @@ fn decode_qpack_field_section(input : Bytes) -> Array[(String, String)]? {
 }
 
 ///|
-/// Encode a field section with an empty dynamic table.
-///
-/// The prefix is Required Insert Count 0 and Delta Base 0; every field is a
-/// literal field line with a literal name and no Huffman coding.
 fn encode_qpack_field_section(fields : Array[(String, String)]) -> Bytes {
   let output : Array[Byte] = []
   output.push((0 : Byte))

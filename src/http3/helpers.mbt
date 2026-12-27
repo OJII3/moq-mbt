@@ -1,5 +1,4 @@
 ///|
-/// Append every byte of `bytes` to `output`.
 fn append_bytes_into(output : Array[Byte], bytes : Bytes) -> Unit {
   for index in 0..<bytes.length() {
     output.push(bytes[index])
@@ -7,14 +6,12 @@ fn append_bytes_into(output : Array[Byte], bytes : Bytes) -> Unit {
 }
 
 ///|
-/// Append a QUIC variable-length integer to `output`.
 fn append_varint_into(output : Array[Byte], value : UInt64) -> Unit {
   let encoded = encode_quic_varint(value)
   append_bytes_into(output, encoded)
 }
 
 ///|
-/// Build an HTTP/3 frame with `frame_type` and `payload`.
 fn http3_frame_bytes(frame_type : UInt64, payload : Bytes) -> Bytes {
   let output : Array[Byte] = []
   append_varint_into(output, frame_type)
@@ -24,17 +21,14 @@ fn http3_frame_bytes(frame_type : UInt64, payload : Bytes) -> Bytes {
 }
 
 ///|
-/// Build a DATA frame (type 0x00) carrying `payload`.
-///
-/// The adapter uses this to wrap a CLOSE_WEBTRANSPORT_SESSION capsule when
-/// closing a session.
+#warnings("-missing_doc")
 pub fn http3_data_frame(payload : Bytes) -> Bytes {
   http3_frame_bytes(h3_frame_data, payload)
 }
 
 ///|
-/// Preamble of a WebTransport unidirectional data stream:
-/// stream type 0x54 followed by `session_id`.
+/// WebTransport unidirectional data stream preamble: stream type 0x54 followed
+/// by `session_id` (draft-02 §4.1). Aborts when `session_id` is negative.
 pub fn webtransport_uni_preamble(session_id : Int64) -> Bytes {
   if session_id < 0L {
     abort("WebTransport session ID must be non-negative")
@@ -46,8 +40,8 @@ pub fn webtransport_uni_preamble(session_id : Int64) -> Bytes {
 }
 
 ///|
-/// Preamble of a WebTransport bidirectional data stream:
-/// signal 0x41 followed by `session_id`.
+/// WebTransport bidirectional data stream preamble: signal 0x41 followed by
+/// `session_id` (draft-02 §4.1). Aborts when `session_id` is negative.
 pub fn webtransport_bidi_preamble(session_id : Int64) -> Bytes {
   if session_id < 0L {
     abort("WebTransport session ID must be non-negative")
@@ -60,7 +54,7 @@ pub fn webtransport_bidi_preamble(session_id : Int64) -> Bytes {
 
 ///|
 /// HTTP Datagram payload prefix for a CONNECT stream: the Quarter Stream ID
-/// varint (`stream_id / 4`). The WebTransport payload follows directly.
+/// varint (`stream_id / 4`, RFC 9297). Aborts when `stream_id` is negative.
 pub fn http_datagram_prefix(stream_id : Int64) -> Bytes {
   if stream_id < 0L {
     abort("stream ID must be non-negative")
@@ -69,9 +63,9 @@ pub fn http_datagram_prefix(stream_id : Int64) -> Bytes {
 }
 
 ///|
-/// Build a CLOSE_WEBTRANSPORT_SESSION capsule (type 0x2843) with a 4-byte
-/// big-endian error code and UTF-8 reason. A longer reason is truncated to
-/// `max_close_reason_bytes` on a UTF-8 character boundary.
+/// Build a CLOSE_WEBTRANSPORT_SESSION capsule (type 0x2843, draft-02) with a
+/// 4-byte big-endian error code and UTF-8 reason. A longer reason is truncated
+/// to `max_close_reason_bytes` on a UTF-8 character boundary.
 ///
 /// This returns raw capsule bytes, not a DATA frame. Wrap it with
 /// `http3_data_frame` (or use `close_webtransport_data_frame`) before
@@ -104,8 +98,7 @@ pub fn close_webtransport_capsule(
 }
 
 ///|
-/// Build a DATA frame containing a CLOSE_WEBTRANSPORT_SESSION capsule. Send it
-/// on the CONNECT stream followed by FIN.
+#warnings("-missing_doc")
 pub fn close_webtransport_data_frame(
   error_code : UInt32,
   reason : String,

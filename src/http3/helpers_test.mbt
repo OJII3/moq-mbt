@@ -64,8 +64,8 @@ test "close webtransport capsule truncates on a utf8 boundary" {
   assert_eq(payload.length(), 1027)
   let reason_bytes = payload[4:].to_owned()
   assert_eq(reason_bytes.length(), 1023)
-  // Raises if the truncation split a multi-byte character.
-  let _ = @utf8.decode(reason_bytes)
+  let decoded = @utf8.decode(reason_bytes)
+  assert_eq(decoded, "あ".repeat(341))
 }
 
 ///|
@@ -79,10 +79,8 @@ test "webtransport error code mapping" {
     let mapped = @http3.webtransport_error_to_http3(code)
     assert_eq(@http3.http3_error_to_webtransport(mapped), Some(code))
   }
-  // Out of range.
   assert_eq(@http3.http3_error_to_webtransport(0x52e4a40fa8daUL), None)
   assert_eq(@http3.http3_error_to_webtransport(0x52e5ac983163UL), None)
-  // HTTP/3 GREASE codepoints are not valid WebTransport application codes.
   assert_eq(@http3.http3_error_to_webtransport(0x52e4a40fa8f9UL), None)
   assert_eq(@http3.http3_error_to_webtransport(0x52e5ac983152UL), None)
   assert_eq(@http3.http3_error_to_webtransport(0x52e4a40fa918UL), None)

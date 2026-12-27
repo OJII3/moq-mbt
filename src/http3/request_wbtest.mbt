@@ -62,6 +62,27 @@ test "connect request with wrong available protocol is rejected" {
 }
 
 ///|
+test "malformed wt-available-protocols is rejected" {
+  let server = idle_server()
+  server.on_stream_started(2L, Unidirectional)
+  server.on_stream_data(2L, client_control_bytes(datagram_settings()))
+  server.on_stream_started(0L, Bidirectional)
+  let fields : Array[(String, String)] = []
+  for field in connect_request_fields() {
+    let (name, value) = field
+    if name == "wt-available-protocols" {
+      fields.push((name, "moqt-22"))
+    } else {
+      fields.push((name, value))
+    }
+  }
+  server.on_stream_data(0L, request_frame_from_fields(fields))
+  expect_rejected(server.take_actions(), 0L, "400")
+  assert_true(server.take_events().is_empty())
+  assert_true(!server.session_established())
+}
+
+///|
 test "connect request without available protocol is rejected" {
   let server = idle_server()
   server.on_stream_started(2L, Unidirectional)
@@ -170,7 +191,6 @@ test "qpack decompression failure closes connection" {
   server.on_stream_started(2L, Unidirectional)
   server.on_stream_data(2L, client_control_bytes(datagram_settings()))
   server.on_stream_started(0L, Bidirectional)
-  // Required Insert Count 1 uses the dynamic table, which is disabled.
   let section = b"\x01\x00\xd1"
   server.on_stream_data(0L, http3_frame_bytes(h3_frame_headers, section))
   let actions = server.take_actions()

@@ -1,10 +1,4 @@
 ///|
-/// How an accepted native connection is being adapted.
-///
-/// `PendingMode` lasts from accept until the TLS handshake reveals the
-/// negotiated ALPN. `RawMode` passes MoQ QUIC events through unchanged.
-/// `H3Mode` drives the HTTP/3 WebTransport server core and only exposes the
-/// accepted WebTransport session to MoQ.
 priv enum NativeConnectionMode {
   PendingMode
   RawMode
@@ -12,8 +6,6 @@ priv enum NativeConnectionMode {
 }
 
 ///|
-/// The mapping from a WebTransport application error code to the wire
-/// code used on a WebTransport data stream's RESET_STREAM / STOP_SENDING.
 fn h3_error_code_from_moq_code(code : Int64) -> Int64 {
   let value = code.reinterpret_as_uint64()
   let application : UInt32 = if value <= 0xffffffffUL {
@@ -25,15 +17,11 @@ fn h3_error_code_from_moq_code(code : Int64) -> Int64 {
 }
 
 ///|
-/// Low 32 bits of a MoQ connection error code for
-/// CLOSE_WEBTRANSPORT_SESSION and `SessionClosed`.
 fn low32_code(code : Int64) -> UInt32 {
   (code.reinterpret_as_uint64() & 0xffffffffUL).to_uint()
 }
 
 ///|
-/// Reverse-map a wire code on a WebTransport data stream to a MoQ application
-/// code. Codes outside the WebTransport range become 0.
 fn moq_code_from_h3_wire_code(code : UInt64) -> Int64 {
   match @http3.http3_error_to_webtransport(code) {
     Some(application) => application.to_uint64().reinterpret_as_int64()
@@ -68,14 +56,12 @@ fn disabled_datagram_capability() -> @transport.DatagramSendCapability {
 }
 
 ///|
-/// Adapt an accepted `@transport.Connection` to both MoQ-over-QUIC and
-/// MoQ-over-WebTransport (HTTP/3).
-///
-/// The MoQ engine only sees a connection after its `Connected` event. For an
-/// `h3` connection that event is withheld until the HTTP/3 server accepts the
-/// WebTransport CONNECT request and queues the 2xx response. Until then the
-/// wrapper reports no negotiated ALPN, so the engine falls back to the offered
-/// MoQ version and does not treat `h3` as an unsupported ALPN.
+priv enum LocalWtStreamState {
+  Pending(Bytes)
+  Sent
+}
+
+///|
 priv struct NativeConnection {
   raw : @transport.Connection
   mut mode : NativeConnectionMode
@@ -86,10 +72,7 @@ priv struct NativeConnection {
   mut terminal : Bool
   events : @deque.Deque[@transport.Event]
   pending_actions : @deque.Deque[@http3.Action]
-  /// Locally opened WebTransport streams. The value is the pending stream
-  /// preamble, replaced by empty bytes once the preamble was sent.
-  local_wt_streams : Map[Int64, Bytes]
-  /// Peer WebTransport data streams reported by the HTTP/3 core.
+  local_wt_streams : Map[Int64, LocalWtStreamState]
   peer_wt_streams : Map[Int64, @transport.StreamDirection]
   mut last_raw_datagram_capability : @transport.DatagramSendCapability?
 }
@@ -121,7 +104,6 @@ fn NativeConnection::queue_event(
 }
 
 ///|
-/// Queue a terminal event at most once and stop forwarding afterwards.
 fn NativeConnection::emit_terminal(
   self : NativeConnection,
   event : @transport.Event,
@@ -143,7 +125,6 @@ fn NativeConnection::close_raw_with_terminal(
 }
 
 ///|
-/// The accepted WebTransport session ID from the HTTP/3 core, if any.
 fn NativeConnection::h3_session_id(self : NativeConnection) -> Int64? {
   if self.terminal {
     return None
@@ -195,9 +176,6 @@ fn NativeConnection::raw_datagram_capability(
 }
 
 ///|
-/// HTTP/3 datagrams for this connection are only usable when the WebTransport
-/// session is established, the client enabled HTTP/3 datagrams, and the raw
-/// QUIC connection still allows datagrams long enough for the session prefix.
 fn NativeConnection::adjusted_datagram_capability(
   self : NativeConnection,
   capability : @transport.DatagramSendCapability,
@@ -281,8 +259,6 @@ fn NativeConnection::handle_connected(self : NativeConnection) -> Unit {
 }
 
 ///|
-/// Enter HTTP/3 mode: open the server control stream, create the HTTP/3
-/// server, and immediately send the control stream type and SETTINGS.
 fn NativeConnection::start_h3(self : NativeConnection) -> Unit {
   self.mode = H3Mode
   let control_stream = @transport.ConnectionOps::open_uni_stream(self.raw) catch {
@@ -296,7 +272,6 @@ fn NativeConnection::start_h3(self : NativeConnection) -> Unit {
 }
 
 ///|
-/// Apply all actions queued by the HTTP/3 core to the raw QUIC connection.
 fn NativeConnection::flush_h3_actions(self : NativeConnection) -> Unit {
   if self.terminal {
     return
@@ -321,7 +296,6 @@ fn NativeConnection::flush_h3_actions(self : NativeConnection) -> Unit {
 }
 
 ///|
-/// Result of applying one HTTP/3 action to the raw connection.
 priv enum H3ActionApplyResult {
   Applied
   Retry
@@ -335,7 +309,6 @@ fn h3_stream_cleanup_error(message : String) -> Bool {
 }
 
 ///|
-/// Classify a raw transport error raised while applying an HTTP/3 action.
 priv enum H3ActionErrorKind {
   RetryH3Action
   IgnoreH3Action
@@ -662,8 +635,6 @@ fn NativeConnection::process_raw_event(
 }
 
 ///|
-/// Pull raw events until one produces a MoQ-facing event. Never blocks: a raw
-/// `Timeout` returns `Timeout` when nothing is queued.
 fn NativeConnection::next_connection_event(
   self : NativeConnection,
 ) -> @transport.Event raise @transport.TransportError {
@@ -704,16 +675,12 @@ fn NativeConnection::next_connection_event(
 }
 
 ///|
-/// Close the raw connection and wait for shutdown to complete. Used by
-/// `RelayServer::close` outside the event loop.
 fn NativeConnection::close_now(self : NativeConnection) -> Unit {
   self.close_webtransport_session_before_raw(0L)
   @transport.Connection::close(self.raw)
 }
 
 ///|
-/// Send CLOSE_WEBTRANSPORT_SESSION and FIN on an established session before
-/// shutting down the raw connection.
 fn NativeConnection::close_webtransport_session_before_raw(
   self : NativeConnection,
   code : Int64,
@@ -763,8 +730,8 @@ impl @transport.ConnectionOps for NativeConnection with fn open_uni_stream(self)
     H3Mode => {
       let session_id = self.require_h3_session_id()
       let stream = @transport.ConnectionOps::open_uni_stream(self.raw)
-      self.local_wt_streams[stream] = @http3.webtransport_uni_preamble(
-        session_id,
+      self.local_wt_streams[stream] = Pending(
+        @http3.webtransport_uni_preamble(session_id),
       )
       stream
     }
@@ -780,8 +747,8 @@ impl @transport.ConnectionOps for NativeConnection with fn open_bidi_stream(
     H3Mode => {
       let session_id = self.require_h3_session_id()
       let stream = @transport.ConnectionOps::open_bidi_stream(self.raw)
-      self.local_wt_streams[stream] = @http3.webtransport_bidi_preamble(
-        session_id,
+      self.local_wt_streams[stream] = Pending(
+        @http3.webtransport_bidi_preamble(session_id),
       )
       stream
     }
@@ -800,10 +767,10 @@ impl @transport.ConnectionOps for NativeConnection with fn send_bytes(
     H3Mode => {
       ignore(self.require_h3_session_id())
       match self.local_wt_streams.get(stream) {
-        Some(preamble) if preamble.length() > 0 => {
+        Some(Pending(preamble)) => {
           let payload = preamble + bytes
           @transport.ConnectionOps::send_bytes(self.raw, stream, payload, fin)
-          self.local_wt_streams[stream] = b""
+          self.local_wt_streams[stream] = Sent
         }
         _ => @transport.ConnectionOps::send_bytes(self.raw, stream, bytes, fin)
       }

@@ -134,7 +134,8 @@ fn webtransport_listen_supported(
 ///|
 /// Start a QUIC listener offering the ALPN for `version` and the given PEM
 /// certificate and private key files. `port` may be 0 to bind an ephemeral UDP
-/// port. When `webtransport` is true, the listener also offers the `h3` ALPN.
+/// port. When `webtransport` is true, the listener also offers the `h3` ALPN;
+/// `webtransport` requires Draft 22.
 pub fn Server::listen(
   cert_path : String,
   key_path : String,

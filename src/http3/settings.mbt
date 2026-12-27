@@ -1,15 +1,16 @@
 ///|
-/// Parsed client SETTINGS (only fields the server core uses).
 priv struct ClientSettings {
   mut h3_datagram : Bool
   mut enable_webtransport : Bool
 }
 
 ///|
-/// Parse a SETTINGS frame payload.
-///
-/// Duplicate identifiers, HTTP/2 setting identifiers (0x02..0x05), truncated
-/// entries, and non-boolean values for boolean settings are rejected.
+/// HTTP/2 setting identifiers reserved by RFC 9114 §7.2.4.1.
+fn is_reserved_http2_setting(id : UInt64) -> Bool {
+  id >= 0x02UL && id <= 0x05UL
+}
+
+///|
 fn parse_client_settings(payload : Bytes) -> ClientSettings? {
   let settings = ClientSettings::{
     h3_datagram: false,
@@ -32,7 +33,7 @@ fn parse_client_settings(payload : Bytes) -> ClientSettings? {
       }
       None => return None
     }
-    if id >= 0x02UL && id <= 0x05UL {
+    if is_reserved_http2_setting(id) {
       return None
     }
     if seen.contains(id) {
@@ -59,10 +60,9 @@ fn parse_client_settings(payload : Bytes) -> ClientSettings? {
 }
 
 ///|
-/// SETTINGS payload advertised by the server. The dynamic QPACK table and
-/// blocked streams are disabled; extended CONNECT, HTTP Datagrams, and
-/// WebTransport draft-02 are enabled. Draft-07/draft-17 WebTransport settings
-/// are intentionally not sent.
+/// The dynamic QPACK table and blocked streams are disabled; extended CONNECT,
+/// HTTP Datagrams, and WebTransport draft-02 are enabled. Draft-07/draft-17
+/// WebTransport settings are intentionally not sent.
 fn server_settings_payload() -> Bytes {
   let output : Array[Byte] = []
   let entries : Array[(UInt64, UInt64)] = [
@@ -81,8 +81,6 @@ fn server_settings_payload() -> Bytes {
 }
 
 ///|
-/// Server control stream bytes: stream type 0x00 followed by the SETTINGS
-/// frame.
 fn server_control_stream_bytes() -> Bytes {
   let output : Array[Byte] = []
   append_varint_into(output, h3_stream_control)

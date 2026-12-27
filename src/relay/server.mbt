@@ -3,9 +3,11 @@ let closing_connection_poll_interval_ms : Int32 = 5
 
 ///|
 priv trait RelayConnectionOps: @transport.ConnectionOps {
+  /// Non-blocking: returns `Timeout` when no event is queued.
   fn next_event(Self) -> @transport.Event raise @transport.TransportError
   fn datagram_send_capability(Self) -> @transport.DatagramSendCapability raise @transport.TransportError
-  /// The ALPN negotiated by TLS, or `None` before the handshake completes.
+  /// The negotiated ALPN, or `None` until the connection is ready for MoQ
+  /// (for `h3`, after the WebTransport session is established).
   fn negotiated_alpn(Self) -> Bytes? raise @transport.TransportError
   fn offered_version(Self) -> @protocol.Version
 }

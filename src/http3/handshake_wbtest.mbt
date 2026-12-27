@@ -138,7 +138,6 @@ test "duplicate control stream closes connection" {
     CloseConnection(code~) => assert_eq(code, 0x0103UL)
     _ => assert_true(false)
   }
-  // Further peer input is ignored after the connection error.
   server.on_stream_started(10L, Unidirectional)
   server.on_stream_data(10L, client_control_bytes(datagram_settings()))
   assert_true(server.take_actions().is_empty())
