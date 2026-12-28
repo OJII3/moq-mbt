@@ -28,7 +28,7 @@ moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint="$FP"
 
 ## 動作
 
-- クライアント接続は ALPN `moqt-22`（`protocol.alpn_for(Draft22)`）の raw QUIC で受け付け、サーバー側 `SETUP`（`MAX_FILTER_RANGES=64`、`MOQT_IMPLEMENTATION` は `protocol.implementation_name_bytes("moq-mbt-relay")` が返す `moq-mbt-relay/0.8.0`）を送る。実装名の version は `protocol.implementation_version` を単一情報源とし、`moon.mod` の `version` と同期する。
+- クライアント接続は ALPN `moqt-22`（`protocol.alpn_for(Draft22)`）の raw QUIC で受け付け、サーバー側 `SETUP`（`MAX_FILTER_RANGES=64`、`MOQT_IMPLEMENTATION` は `protocol.implementation_name_bytes("moq-mbt-relay")` が返す `moq-mbt-relay/0.9.0`）を送る。実装名の version は `protocol.implementation_version` を単一情報源とし、`moon.mod` の `version` と同期する。
 - listener は raw QUIC の ALPN に加えて `h3` を提供する。`h3` を交渉した接続は HTTP/3 サーバーとして振る舞い、WebTransport over HTTP/3 draft-02（Chromium 159 の既定）でセッションを確立し、拡張 CONNECT が `moqt-22` subprotocol を選択した後に MoQ セッションを開始する。ストリームのリセットコードに使う WebTransport のアプリケーションエラーコード範囲は Chromium 159 に合わせて 32-bit の `0x52e4a40fa8db..0x52e5ac983162` を使う（draft-02 の古い 8-bit 範囲は使わない）。WebTransport セッションの close は CONNECT ストリームの終了と `CLOSE_WEBTRANSPORT_SESSION` capsule で扱い、relay から閉じるときも capsule と FIN を送る。`http3` の上限は [architecture notes](architecture.md) を参照する。
 - `PUBLISH` を受理して track を登録し、`SUBSCRIBE` / `REQUEST_UPDATE` を受理して Object stream と Datagram を subscriber ごとの Track Alias に書き換えて転送する。複数 publisher が同じ track を公開している間は track を維持する。
 - 停止処理中の link（`SUBSCRIBE_TRACKS` の終了など）は新しい Object stream target や Datagram を開かず、`REQUEST_UPDATE` を `0x0` で拒否して retire し、既存 target の drain が済んでから `PUBLISH_DONE` を完了する。publisher 終了時も既存の停止 `PUBLISH_DONE` code を上書きしない。停止した link が drain 完了または peer による PUBLISH 終了で片付いたときは、その元の `SUBSCRIBE_TRACKS` registration が残り、現在の prefix が track に再び一致していれば PUBLISH を再評価する。
