@@ -12,6 +12,7 @@ priv struct PublisherProbeState {
   mut publish_accepted : Bool
   mut publish_after : UInt64
   mut peer_ready : Bool
+  mut forward_enabled : Bool
   wait_for_fetch : Bool
   fetch_after_groups : Int32
   mut fetch_served : Bool
@@ -307,6 +308,7 @@ fn handle_publisher_notices(
           "PUBLISH update requested (request \{request_id}, update \{update_id}, stream \{stream})",
         )
         let forwarding = update_enables_forwarding(notice)
+        state.forward_enabled = forwarding
         state.peer_ready = forwarding
         eprintln(
           if forwarding {
@@ -375,6 +377,42 @@ fn handle_publisher_notices(
 }
 
 ///|
+/// Apply transport events already queued while the probe waited for its start
+/// signal, so pending subscription updates decide the forwarding state before
+/// the publisher sends anything.
+fn drain_publisher_events(
+  client : @transport.Connection,
+  driver : @transport.QuicSessionDriver[@transport.Connection],
+  operations : @driver.SessionOperations,
+  state : PublisherProbeState,
+) -> Unit raise {
+  while true {
+    let event = client.next_event(0)
+    match event {
+      Timeout => break
+      DatagramSendStateChanged(id, send_state) => {
+        println("Datagram send \{id.to_int64()} state: \{send_state.to_repr()}")
+        if send_state.is_final() && state.datagrams {
+          state.datagram_send_final_count = state.datagram_send_final_count +
+            1UL
+        }
+      }
+      AllocationFailed => fail("transport allocation failed")
+      _ => ()
+    }
+    let (notices, _) = drive_probe_transport_event(driver, event)
+    handle_publisher_notices(operations, notices, driver, state)
+    match event {
+      SendComplete(_, canceled) =>
+        if canceled {
+          fail("publisher send was canceled")
+        }
+      _ => ()
+    }
+  }
+}
+
+///|
 fn run_publisher(
   host : String,
   port : Int32,
@@ -425,6 +463,7 @@ fn run_publisher(
     publish_accepted: false,
     publish_after: 0UL,
     peer_ready: !wait_for_start,
+    forward_enabled: true,
     wait_for_fetch,
     fetch_after_groups,
     fetch_served: false,
@@ -490,8 +529,9 @@ fn run_publisher(
       waiting_for_start = true
       eprintln("PUBLISH accepted; waiting for subscriber readiness")
       ignore(ffi_wait_for_start())
-      state.peer_ready = true
       eprintln("Publisher released by subscriber readiness")
+      drain_publisher_events(client, driver, operations, state)
+      state.peer_ready = state.forward_enabled
       continue
     }
     if state.publish_accepted &&

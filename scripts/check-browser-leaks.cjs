@@ -214,9 +214,14 @@ async function runBrowserSubscribeScenario(page, scenarioMode, options) {
     await page.evaluate(() => globalThis.__moqCurrentStart?.());
     await withTimeout(subscribedPromise, 20000, "timed out waiting for browser SUBSCRIBE_OK");
     nativePublisher.start();
-    const result = await withTimeout(scenarioPromise, 45000, "timed out waiting for browser subscribe scenario");
+    let result;
+    try {
+      result = await withTimeout(scenarioPromise, 45000, "timed out waiting for browser subscribe scenario");
+    } catch (error) {
+      throw new Error(`${error.message}\nNative publisher output:\n${nativePublisher.output()}`);
+    }
     if (!result.ok) {
-      throw new Error(`browser ${scenarioMode} failed: ${result.error}`);
+      throw new Error(`browser ${scenarioMode} failed: ${result.error}\nNative publisher output:\n${nativePublisher.output()}`);
     }
     return result.streamStats;
   } finally {
