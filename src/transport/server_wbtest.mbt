@@ -6,7 +6,9 @@ fn expect_listen_error(
   port : Int32,
 ) -> String {
   try {
-    ignore(Server::listen(cert_path, key_path, bind_host, port))
+    ignore(
+      Server::listen_tls(ServerTls::files(cert_path, key_path), bind_host, port),
+    )
     "accepted invalid inputs"
   } catch {
     TransportError(message) => message
@@ -58,7 +60,14 @@ test "webtransport listen offers h3 alongside the MoQ ALPN" {
   assert_false(webtransport_listen_supported(Draft22, b"moqt-21"))
   assert_false(webtransport_listen_supported(Draft22, b"h3"))
   let message = try {
-    ignore(Server::listen("", "key.pem", "127.0.0.1", 0, webtransport=true))
+    ignore(
+      Server::listen_tls(
+        ServerTls::files("", "key.pem"),
+        "127.0.0.1",
+        0,
+        webtransport=true,
+      ),
+    )
     "accepted invalid inputs"
   } catch {
     TransportError(message) => message
@@ -123,6 +132,7 @@ test "closed server rejects lifecycle operations" {
     raw: None,
     config: TransportConfig::default(),
     version: Draft22,
+    certificate_fingerprint: Bytes::make(32, 0),
   }
   server.close()
   server.close()
@@ -158,4 +168,37 @@ test "closed server rejects lifecycle operations" {
     _ => false
   }
   assert_true(port_closed)
+}
+
+///|
+fn server_test_concat_bytes(parts : Array[Bytes]) -> Bytes {
+  let out : Array[Byte] = []
+  for part in parts {
+    for byte in part {
+      out.push(byte)
+    }
+  }
+  Bytes::from_array(out)
+}
+
+///|
+test "server certificate fingerprint rejects a non-standard first certificate block" {
+  let data = server_test_concat_bytes([
+    @pem.encode("TRUSTED CERTIFICATE", b"trusted"),
+    @pem.encode("CERTIFICATE", b"leaf"),
+  ])
+  let message = try {
+    ignore(certificate_fingerprint_from_pem("cert.pem", data))
+    ""
+  } catch {
+    TransportError(message) => message
+    _ => "unexpected error"
+  }
+  assert_true(message.contains("unsupported certificate PEM block"))
+  assert_true(message.contains("TRUSTED CERTIFICATE"))
+  let normal = @pem.encode("CERTIFICATE", b"leaf")
+  let fingerprint = certificate_fingerprint_from_pem("cert.pem", normal) catch {
+    _ => Bytes::make(0, 0)
+  }
+  assert_eq(fingerprint, @sha256.sum256(b"leaf"))
 }

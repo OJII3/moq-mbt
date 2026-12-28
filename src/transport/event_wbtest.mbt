@@ -71,6 +71,7 @@ test "stream send completion releases only its matching queued buffer" {
     pending_send_bytes: 15,
     pending_datagram_bytes: 0,
     pending_datagrams: 0,
+    fingerprint_pins: [],
   }
   connection.record_send_complete(11L)
   assert_eq(connection.pending_send_bytes, 9)
@@ -116,6 +117,7 @@ test "interim datagram states retain buffers and final states release them" {
     pending_send_bytes: 0,
     pending_datagram_bytes: 9,
     pending_datagrams: 2,
+    fingerprint_pins: [],
   }
   connection.datagram_send_sizes[1L] = 5
   connection.datagram_send_sizes[2L] = 4

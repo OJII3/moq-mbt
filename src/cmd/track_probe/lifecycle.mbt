@@ -428,10 +428,10 @@ pub fn run_lifecycle(
   host : String,
   port : Int32,
   path : String,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> Unit raise {
   let (publisher_client, publisher_driver) = setup_client(
-    host, port, path, insecure,
+    host, port, path, trust,
   )
   defer publisher_client.close()
   let publisher_operations = publisher_driver.operations()
@@ -456,7 +456,7 @@ pub fn run_lifecycle(
   wait_lifecycle_publishes(publisher, publish_a, publish_b)
   println("PUBLISH tracks A and B accepted")
   let (subscriber_client, subscriber_driver) = setup_client(
-    host, port, path, insecure,
+    host, port, path, trust,
   )
   defer subscriber_client.close()
   let subscriber_operations = subscriber_driver.operations()

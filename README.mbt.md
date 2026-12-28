@@ -26,6 +26,12 @@ moon run src/cmd/track_probe -- publish 127.0.0.1 4443 /interop my-namespace tra
 moon run src/cmd/track_probe -- subscribe 127.0.0.1 4443 /interop my-namespace track0 2 5 --insecure
 ```
 
+Native clients verify the server against system roots by default. `setup_probe`, `track_probe` (normal subcommands and interop client), and `src/examples/native` accept `--tls-root=PATH` (repeatable PEM root files), `--tls-fingerprint=HEX` (repeatable lowercase or uppercase SHA-256 leaf pins), and `--tls-system-roots=true|false`, which is only valid together with at least one `--tls-root`. `--tls-disable-verify` (and `--insecure` on the normal probe subcommands, `setup_probe`, and `src/examples/native`) selects `Trust::Insecure` and must not be combined with any trust option; pins must not be combined with roots. The interop client accepts `--tls-disable-verify` but not `--insecure`. Invalid trust options exit with status 2 and a formatted error message. Custom roots (`--tls-root`) are supported on Linux with the MsQuic OpenSSL backend only; other platforms fail closed. A self-signed relay's leaf fingerprint is available from the relay's HTTP endpoint (see below), for example:
+
+```sh
+moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint=HEX
+```
+
 `track_probe` also implements the Draft 22 `moq-interop-runner` test-client interface, covering 37 test points with TAP 14 output:
 
 ```sh
@@ -34,22 +40,34 @@ RELAY_URL=moqt://127.0.0.1:4443/interop TLS_DISABLE_VERIFY=1 \
   moon run src/cmd/track_probe -- --test setup-only
 ```
 
+The interop client also reads `TLS_ROOT` and `TLS_FINGERPRINT` (comma-separated lists), `TLS_SYSTEM_ROOTS=true|false` (only with `TLS_ROOT`), and the existing `TLS_DISABLE_VERIFY`. `TLS_ROOT` and `TLS_FINGERPRINT` can be combined with the corresponding CLI flags; conflicting trust settings fail with a formatted error and exit status 2 instead of silently ignoring one.
+
 See [interop notes](docs/interop.md) for the relay setup, Docker image, and CI checks, and [local interop notes](docs/interop-local.md) for the runner interface, probe commands, and manual verification.
 
 ### Native relay server
 
-Generate a short-lived self-signed EC certificate for loopback use, then start the relay:
+Start the relay with a generated Dev certificate, or with existing PEM files. Exactly one TLS source is required: startup fails when none is given.
 
 ```sh
-openssl ecparam -name prime256v1 -genkey -noout -out key.pem
-openssl req -x509 -new -key key.pem -sha256 -days 1 \
-  -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
-  -out cert.pem
+# Generate an ECDSA P-256 self-signed certificate for the given DNS/IP hosts
+moon run --release --target native src/cmd/moq_relay -- \
+  --listen-tls-generate=localhost,127.0.0.1 \
+  --bind=127.0.0.1 --port=4443 --web-http-listen=127.0.0.1:8080
+
+# Or serve PEM files
 moon run --release --target native src/cmd/moq_relay -- \
   cert.pem key.pem --bind=127.0.0.1 --port=4443
+# equivalent: --listen-tls-cert=cert.pem --listen-tls-key=key.pem
 ```
 
-The relay offers both the raw QUIC ALPN (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port, so browser WebTransport clients can connect with an `https://` URL. Use the publish/subscribe commands above with `--insecure` (loopback only). See [relay notes](docs/relay.md) for behavior and scope.
+`--listen-tls-generate` creates a fresh ECDSA P-256 self-signed certificate with SAN entries for the listed hosts, valid from one day before startup for 14 days, matching WebTransport's certificate-hash rules. With `--web-http-listen=HOST:PORT`, a plain HTTP/1.1 listener serves the served leaf certificate's lowercase SHA-256 hex at `GET /certificate.sha256` (64 bytes, no trailing newline). Pass that value to `--tls-fingerprint=` / `TLS_FINGERPRINT`, or to the browser WebTransport `serverCertificateHashes` option:
+
+```sh
+FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
+moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint="$FP"
+```
+
+The relay offers both the raw QUIC ALPN (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port, so browser WebTransport clients can connect with an `https://` URL. Use the publish/subscribe commands above with `--insecure` (loopback only) when TLS verification is not configured. See [relay notes](docs/relay.md) for behavior and scope.
 
 ### Browser sample
 
@@ -71,7 +89,7 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 
 ### Native session driver
 
-Applications can use the blocking `NativeClient` facade (`NativeClient::open` and `client.operations()`), as in the [native example](src/examples/native/main.mbt). For direct control, create a `@transport.Connection` with `@transport.Connection::connect` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@transport.QuicSessionDriver::new(...)`. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
+Applications can use the blocking `NativeClient` facade (`NativeClient::open` and `client.operations()`), as in the [native example](src/examples/native/main.mbt). For direct control, create a `@transport.Connection` with `@transport.Connection::connect_with_trust(host, port, trust=...)` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@transport.QuicSessionDriver::new(...)`. `Server::listen_tls(ServerTls::files(cert, key) | ServerTls::generate(hosts), ...)` selects the listener certificate source. The older `Connection::connect(..., insecure~)` and `Server::listen(cert, key, ...)` remain as deprecated compatibility wrappers. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
 
 ### Native publish/subscribe example
 
@@ -104,6 +122,7 @@ let client_result = @js_adapter.BrowserClient::connect(
 - `SessionDriverConfig::pending_overflow` defaults to `Backpressure`; `FailSession` turns queue overflow into a terminal `PendingOverflow` failure. Actions that do not fit the pending queue are staged in order up to `max_deferred_actions` (4096) and `max_deferred_bytes` (64 MiB); zero or a negative value disables staging, and a staging overflow terminates the driver with `PendingOverflow`. `SessionDriver::receive` returns `DriverReceiveResult::{Accepted, Backpressure, Closed, DriverFailed}`.
 - `TransportConfig` owns native queue, stream, timeout, execution-profile, and close settings (including `close_timeout_ms`). `Event` carries typed `@session.StreamId` and `DatagramSendId` values.
 - `RelayConfig` owns relay cache, buffer, link-queue, per-connection peer-FETCH response (`max_fetch_response_bytes`), filter, GOAWAY, `PUBLISH_DONE` retry, and component (`session_config`, `driver_config`, `transport_config`) settings.
+- `Trust` selects client certificate verification: `System`, `Roots(TrustRoots { paths, system })`, `Fingerprints(TrustFingerprints { sha256 })`, or `Insecure`. `Roots` with `system=true` loads the configured PEM root files through MsQuic's OpenSSL `CaCertificateFile` in addition to OpenSSL's default verify paths (`SSL_CERT_FILE` / system bundle). `Roots` with `system=false` excludes those default paths during the MsQuic credential load by temporarily setting `SSL_CERT_FILE=/dev/null` and `SSL_CERT_DIR=/nonexistent`, restoring the previous values afterward; client and server MsQuic credential loads are serialized by a native mutex. Because this temporarily changes process-wide environment variables, do not combine it with other threads or libraries in the same process that concurrently load OpenSSL's default trust store; MsQuic credential load errors fail the connection, and `system=true` delegates to OpenSSL's default paths without validating whether those paths exist or load. Custom roots are supported on Linux with the MsQuic OpenSSL backend only and fail closed on other platforms. Fingerprint pins are checked in MoonBit against the peer leaf DER received through MsQuic's portable-certificate event; empty DER rejects the handshake. `ServerTls` selects listener credentials (`Files` or `Generate`). `Files` reads the certificate once, serves a private temporary copy of those same bytes, and hashes the same bytes for `/certificate.sha256`; `Generate` writes an ECDSA P-256 self-signed certificate (CA:FALSE, KeyUsage digitalSignature) to private temporary PEM files. Temporary files are removed as soon as MsQuic loads them. TLS material is read once at startup; hot reload is not supported. The portable-certificate event relies on the MsQuic OpenSSL backend; Schannel's credential and certificate ABI is not targeted.
 
 ## Testing
 
@@ -117,6 +136,7 @@ bash scripts/check-interfaces.sh       # moon info / JS-only .mbti drift
 bash scripts/check-version-sync.sh     # moon.mod vs protocol implementation_version
 moon bench --target native --release   # protocol / session / driver benchmarks
 bash scripts/check-relay.sh            # native relay server checks (no Docker)
+bash scripts/check-relay-tls.sh        # generated certificate, trust modes, and HTTP fingerprint endpoint
 bash scripts/check-relay-webtransport.sh  # native relay WebTransport checks (Playwright Chromium)
 bash scripts/check-interop.sh          # protocol / relay interop (Docker)
 bash scripts/check-interop-dual.sh     # Native ↔ Browser dual interop

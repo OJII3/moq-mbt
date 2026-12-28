@@ -385,7 +385,7 @@ fn run_publisher(
   objects_per_group : Int32,
   object_bytes : Int32,
   datagrams : Bool,
-  insecure : Bool,
+  trust : @transport.Trust,
   hold_open : Bool,
   wait_for_start : Bool,
   wait_for_fetch : Bool,
@@ -395,7 +395,7 @@ fn run_publisher(
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, driver) = setup_client(host, port, path, insecure)
+  let (client, driver) = setup_client(host, port, path, trust)
   defer client.close()
   let operations = driver.operations()
   let (request_id, notices, opened) = drive_session_result(

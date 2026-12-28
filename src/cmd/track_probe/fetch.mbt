@@ -12,7 +12,7 @@ pub fn run_fetch(
   end_group : UInt64,
   end_object : UInt64,
   objects_per_group : Int32,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> Unit raise {
   guard objects_per_group > 0 else {
     fail("OBJECTS_PER_GROUP must be positive")
@@ -31,7 +31,7 @@ pub fn run_fetch(
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, driver) = setup_client(host, port, path, insecure)
+  let (client, driver) = setup_client(host, port, path, trust)
   defer client.close()
   let operations = driver.operations()
   let peer = LifecyclePeer::{ client, operations, driver, closed_streams: {}, }

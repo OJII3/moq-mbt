@@ -6,15 +6,98 @@
 
 - **Native relay WebTransport support**
   - Affected package: `relay`, `http3`, `transport`.
-  - `RelayServer::listen` / `moq_relay` now offer both the raw QUIC ALPN
+  - `RelayServer::listen_tls` (and the deprecated `RelayServer::listen` wrapper) / `moq_relay` now offer both the raw QUIC ALPN
     (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port. Connections that
     negotiate `h3` terminate HTTP/3 and WebTransport over HTTP/3 draft-02 in
     the new `http3` package and start a Draft 22 MoQ session after the
     extended CONNECT request selects the `moqt-22` subprotocol.
-  - `transport.Server::listen` gained `webtransport~ : Bool = false`; existing
+  - `transport.Server::listen_tls` gained `webtransport~ : Bool = false` (the deprecated `Server::listen` wrapper forwards it); existing
     callers keep raw QUIC only.
 
+- **Native TLS trust, certificate sources, and fingerprint endpoint**
+  - Affected packages: `transport`, `relay`, `cmd/moq_relay`, `cmd/track_probe`,
+    `cmd/setup_probe`, `examples/native`.
+  - `transport.Trust` selects client verification: `System`,
+    `Roots(TrustRoots { paths, system })`, `Fingerprints(TrustFingerprints {
+    sha256 })`, or `Insecure`. `Connection::connect_with_trust` takes
+    `trust~ : Trust = System`; `NativeClient::open` gained a matching `trust~`
+    argument. Empty root lists/fingerprint lists, non-32-byte pins, conflicting
+    `--insecure` plus trust material, and pins combined with roots are
+    rejected. CLI option validation errors exit with status 2 and a formatted
+    message.
+  - `Trust::Roots` with `system = false` excludes OpenSSL's default verify
+    paths during MsQuic credential loading by temporarily setting
+    `SSL_CERT_FILE=/dev/null` and `SSL_CERT_DIR=/nonexistent`, restoring prior
+    values afterward. Client and server credential loads are serialized by a
+    native mutex. Do not use `system = false` in a process where other threads
+    or libraries concurrently load OpenSSL's default trust store. Environment
+    save/set/restore failures fail the connection. `system = true` keeps the
+    defaults and adds the configured PEM files through MsQuic's OpenSSL
+    `CaCertificateFile`; it delegates to OpenSSL's default paths without
+    validating whether they exist or load. Custom roots are supported only on
+    Linux with the MsQuic OpenSSL backend; other platforms fail closed with an
+    unsupported error. Fingerprint pins are checked in
+    MoonBit from the portable leaf DER event and reported back through
+    `QUIC_PARAM_CONN_PEER_CERTIFICATE_VALID`; an empty DER event fails the
+    handshake.
+  - `transport.ServerTls` selects listener credentials: `Files` or
+    `Generate`. `Server::listen_tls` and `RelayServer::listen_tls` accept it.
+    `Files` reads the certificate once, serves a private temporary copy of the
+    same bytes, and computes `/certificate.sha256` from those bytes. `Generate`
+    creates an ECDSA P-256 self-signed certificate with SAN DNS/IP entries, a
+    fixed `moq-mbt` CN, BasicConstraints CA:FALSE, KeyUsage digitalSignature,
+    valid from one day before startup for 14 days (GeneralizedTime from 2050),
+    using a random non-zero 16-byte serial; temporary PEM files are removed
+    after MsQuic loads them. The served leaf SHA-256 is available from
+    `Server::certificate_sha256` / `RelayServer::certificate_sha256`.
+  - `moq_relay` now accepts `--listen-tls-cert=PATH`,
+    `--listen-tls-key=PATH`, and `--listen-tls-generate=HOST[,HOST...]`
+    (positional `CERT KEY` remains a compatible alias), requires exactly one
+    TLS source, and accepts `--web-http-listen=HOST:PORT`. Invalid TLS sources
+    and hosts are rejected during CLI parsing with exit status 2. The plain
+    HTTP/1.1 listener serves the leaf DER SHA-256 as lowercase hex at
+    `GET /certificate.sha256` for both `Files` and `Generate`.
+  - `track_probe`, `setup_probe`, and `examples/native` accept
+    `--tls-root=PATH` (repeatable), `--tls-fingerprint=HEX` (repeatable),
+    and `--tls-system-roots=true|false` (only together with `--tls-root`).
+    For the normal `track_probe` subcommands, `setup_probe`, and
+    `examples/native`, `--insecure` remains an alias for
+    `--tls-disable-verify`; the interop client accepts `--tls-disable-verify`
+    and `TLS_DISABLE_VERIFY` but not `--insecure`. The interop client also
+    reads `TLS_ROOT`, `TLS_FINGERPRINT`, and `TLS_SYSTEM_ROOTS`.
+  - Hot reload of TLS files is not supported by the MsQuic backend. The
+    portable-certificate event layout relies on the MsQuic OpenSSL backend;
+    Schannel's credential and certificate ABI is not targeted. Custom roots
+    additionally require Linux and fail closed elsewhere.
+
+### Deprecations
+
+- **Old native connection and listener APIs**
+  - Affected packages: `transport`, `relay`.
+  - Old APIs: `Connection::connect(host, port, insecure~=...)`,
+    `Server::listen(cert, key, bind_host, port, ...)`, and
+    `RelayServer::listen(cert, key, bind_host, port, ...)`.
+  - New APIs: `Connection::connect_with_trust(host, port, trust~=...)`,
+    `Server::listen_tls(ServerTls::files(cert, key) | ServerTls::generate(hosts),
+    ...)`, and `RelayServer::listen_tls(tls, ...)`.
+  - Migration: pass `trust=Trust::Insecure` instead of `insecure=true`, or
+    `trust=Trust::System` for the default; wrap certificate paths in
+    `ServerTls::files(cert, key)` (or `@transport.ServerTls::files` from
+    `relay`). The deprecated wrappers remain for at least one minor release
+    and will be removed in a later release.
+
 ### Breaking changes
+
+- **`track_probe` trust parameter on exported runner helpers**
+  - Affected package: `cmd/track_probe`.
+  - Old API: `run_fetch`, `run_late_join`, `run_lifecycle`, and `run_namespace`
+    took `insecure : Bool` as their last argument.
+  - New API: the same helpers take `@transport.Trust` as their last argument.
+  - Migration: pass `@transport.Trust::System` for the previous `false` value
+    and `@transport.Trust::Insecure` for the previous `true` value. The
+    executable's `--insecure` flag remains a compatible CLI alias; these
+    helpers are package implementation surface for the probe executable rather
+    than a stable library API.
 
 - **Removed `moq_core.next_object_fill_range`**
   - Affected package: `moq_core`.

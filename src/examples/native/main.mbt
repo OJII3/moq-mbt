@@ -1,6 +1,9 @@
 ///|
+extern "C" fn exit(status : Int32) -> Unit = "exit"
+
+///|
 fn usage() -> String {
-  "usage: moq_native_example publish|subscribe HOST PORT PATH NAMESPACE TRACK [--insecure]"
+  "usage: moq_native_example publish|subscribe HOST PORT PATH NAMESPACE TRACK [--insecure|--tls-disable-verify] [--tls-root=PATH]... [--tls-fingerprint=HEX]... [--tls-system-roots=true|false (requires --tls-root)]"
 }
 
 ///|
@@ -25,7 +28,7 @@ fn open_client(
   host : String,
   port : Int32,
   path : String,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> @transport.NativeClient[@transport.Connection] raise {
   let authority = if host.contains(":") {
     "[\{host}]:\{port}"
@@ -37,7 +40,7 @@ fn open_client(
       host,
       port,
       client_setup(path, authority),
-      insecure~,
+      trust~,
     ) {
     Ok(client) => client
     Err(error) => fail(error.message())
@@ -51,13 +54,13 @@ fn subscribe(
   path : String,
   namespace_field : String,
   track_name : String,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> Unit raise {
   let track = @protocol.TrackName::{
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let client = open_client(host, port, path, insecure)
+  let client = open_client(host, port, path, trust)
   defer client.close()
   let operations = client.operations()
   let request_id = match
@@ -106,13 +109,13 @@ fn publish(
   path : String,
   namespace_field : String,
   track_name : String,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> Unit raise {
   let track = @protocol.TrackName::{
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let client = open_client(host, port, path, insecure)
+  let client = open_client(host, port, path, trust)
   defer client.close()
   let operations = client.operations()
   let request_id = match operations.publish_track(track, TrackAlias(1UL)) {
@@ -228,26 +231,122 @@ fn publish(
 }
 
 ///|
+fn parse_trust_bool(text : String) -> Bool raise @transport.TransportError {
+  let lower = text.to_lower()
+  if lower == "1" || lower == "true" || lower == "yes" || lower == "on" {
+    true
+  } else if lower == "0" || lower == "false" || lower == "no" || lower == "off" {
+    false
+  } else {
+    raise TransportError(
+      "invalid --tls-system-roots value: \{text} (expected true or false)",
+    )
+  }
+}
+
+///|
+fn resolve_trust(
+  insecure : Bool,
+  roots : Array[String],
+  fingerprints : Array[String],
+  system_roots : Bool?,
+) -> @transport.Trust raise @transport.TransportError {
+  if system_roots is Some(_) && roots.is_empty() {
+    raise TransportError("--tls-system-roots requires at least one --tls-root")
+  }
+  if insecure {
+    if !roots.is_empty() || !fingerprints.is_empty() || system_roots is Some(_) {
+      raise TransportError(
+        "--insecure/--tls-disable-verify cannot be combined with --tls-root, --tls-fingerprint, or --tls-system-roots",
+      )
+    }
+    return Insecure
+  }
+  if !fingerprints.is_empty() {
+    if !roots.is_empty() {
+      raise TransportError(
+        "--tls-fingerprint cannot be combined with --tls-root",
+      )
+    }
+    return @transport.Trust::fingerprints_from_hex(fingerprints)
+  }
+  if roots.is_empty() {
+    return System
+  }
+  let trust = @transport.Trust::roots(roots, system=system_roots == Some(true))
+  trust.validate()
+  trust
+}
+
+///|
 fn main {
   let args = @env.args()
-  if args.length() != 7 && args.length() != 8 {
+  if args.length() < 7 {
     eprintln(usage())
+    exit(2)
     return
   }
-  let insecure = args.length() == 8 && args[7] == "--insecure"
-  if args.length() == 8 && !insecure {
-    eprintln(usage())
-    return
-  }
-  let port = @string.parse_int(args[3])
-  try {
-    match args[1] {
-      "publish" => publish(args[2], port, args[4], args[5], args[6], insecure)
-      "subscribe" =>
-        subscribe(args[2], port, args[4], args[5], args[6], insecure)
-      _ => eprintln(usage())
+  let port = @string.parse_int(args[3]) catch {
+    _ => {
+      eprintln("invalid PORT: \{args[3]}")
+      exit(2)
+      return
     }
+  }
+  let trust = try {
+    let mut insecure = false
+    let roots : Array[String] = []
+    let fingerprints : Array[String] = []
+    let mut system_roots : Bool? = None
+    for index in 7..<args.length() {
+      let arg = args[index]
+      if arg == "--insecure" || arg == "--tls-disable-verify" {
+        insecure = true
+      } else if arg.has_prefix("--tls-root=") {
+        roots.push(arg[11:].to_owned())
+      } else if arg.has_prefix("--tls-fingerprint=") {
+        fingerprints.push(arg[18:].to_owned())
+      } else if arg.has_prefix("--tls-system-roots=") {
+        system_roots = Some(parse_trust_bool(arg[19:].to_owned()))
+      } else {
+        raise @transport.TransportError("unknown option: \{arg}")
+      }
+    }
+    resolve_trust(insecure, roots, fingerprints, system_roots)
   } catch {
-    error => eprintln(error.to_string())
+    error => {
+      match error {
+        TransportError(message) => eprintln(message)
+        _ => eprintln(error.to_repr())
+      }
+      exit(2)
+      return
+    }
+  }
+  match args[1] {
+    "publish" =>
+      publish(args[2], port, args[4], args[5], args[6], trust) catch {
+        error => {
+          match error {
+            @transport.TransportError(message) => eprintln(message)
+            _ => eprintln(error.to_string())
+          }
+          exit(1)
+        }
+      }
+    "subscribe" =>
+      subscribe(args[2], port, args[4], args[5], args[6], trust) catch {
+        error => {
+          match error {
+            @transport.TransportError(message) => eprintln(message)
+            _ => eprintln(error.to_string())
+          }
+          exit(1)
+        }
+      }
+    _ => {
+      eprintln(usage())
+      exit(2)
+    }
   }
 }

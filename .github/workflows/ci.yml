@@ -72,6 +72,9 @@ jobs:
       - name: Run native relay server checks
         run: bash scripts/check-relay.sh
 
+      - name: Run native relay TLS checks
+        run: bash scripts/check-relay-tls.sh
+
       - name: Run protocol and session tests on JavaScript and WebAssembly
         run: |
           moon test --target js src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/js_adapter

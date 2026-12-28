@@ -3,7 +3,7 @@ extern "C" fn exit(status : Int32) -> Unit = "exit"
 
 ///|
 fn probe_usage() -> String {
-  "usage: track_probe publish HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [--insecure] [--object-bytes=BYTES] [--hold-open] [--wait-for-start] [--wait-for-fetch] [--fetch-after-groups=N]\n       track_probe subscribe HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [--insecure] [--object-bytes=BYTES]\n       track_probe lifecycle HOST PORT PATH [--insecure]\n       track_probe namespace HOST PORT PATH [--insecure]\n       track_probe datagram-smoke HOST PORT PATH [--insecure]\n       track_probe fetch HOST PORT PATH NAMESPACE TRACK START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP [--insecure]\n       track_probe late-join HOST PORT PATH NAMESPACE TRACK [--insecure]"
+  "usage: track_probe publish HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [TLS] [--object-bytes=BYTES] [--hold-open] [--wait-for-start] [--wait-for-fetch] [--fetch-after-groups=N]\n       track_probe subscribe HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [TLS] [--object-bytes=BYTES]\n       track_probe lifecycle HOST PORT PATH [TLS]\n       track_probe namespace HOST PORT PATH [TLS]\n       track_probe datagram-smoke HOST PORT PATH [TLS]\n       track_probe fetch HOST PORT PATH NAMESPACE TRACK START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP [TLS]\n       track_probe late-join HOST PORT PATH NAMESPACE TRACK [TLS]\n       [TLS]: [--insecure|--tls-disable-verify] | [--tls-root=PATH]... [--tls-system-roots=true|false (requires --tls-root)] | [--tls-fingerprint=HEX]..."
 }
 
 ///|
@@ -18,7 +18,8 @@ fn main {
     exit(2)
     return
   }
-  let mut insecure = false
+  let trust_options = TrustOptions::new()
+  let mut tls_arg_count = 0
   let mut datagrams = false
   let mut hold_open = false
   let mut wait_for_start = false
@@ -26,23 +27,41 @@ fn main {
   let mut object_bytes_text : String? = None
   let mut fetch_after_groups_text : String? = None
   for arg in args {
-    match arg {
-      "--insecure" => insecure = true
-      "--datagrams" => datagrams = true
-      "--hold-open" => hold_open = true
-      "--wait-for-start" => wait_for_start = true
-      "--wait-for-fetch" => wait_for_fetch = true
-      _ if arg.has_prefix("--object-bytes=") =>
+    if arg == "--insecure" || arg == "--tls-disable-verify" {
+      trust_options.set_insecure()
+      tls_arg_count += 1
+    } else {
+      let is_trust_option = trust_options.parse_arg(arg) catch {
+        error => {
+          match error {
+            TransportError(message) => eprintln(message)
+            _ => eprintln(error.to_repr())
+          }
+          exit(2)
+          return
+        }
+      }
+      if is_trust_option {
+        tls_arg_count += 1
+      } else if arg == "--datagrams" {
+        datagrams = true
+      } else if arg == "--hold-open" {
+        hold_open = true
+      } else if arg == "--wait-for-start" {
+        wait_for_start = true
+      } else if arg == "--wait-for-fetch" {
+        wait_for_fetch = true
+      } else if arg.has_prefix("--object-bytes=") {
         object_bytes_text = Some(arg[15:].to_owned())
-      _ if arg.has_prefix("--fetch-after-groups=") =>
+      } else if arg.has_prefix("--fetch-after-groups=") {
         fetch_after_groups_text = Some(arg[21:].to_owned())
-      _ => ()
+      }
     }
   }
   let expected_args = match args[1] {
     "publish" =>
       9 +
-      (if insecure { 1 } else { 0 }) +
+      tls_arg_count +
       (if datagrams { 1 } else { 0 }) +
       (if hold_open { 1 } else { 0 }) +
       (if wait_for_start { 1 } else { 0 }) +
@@ -51,20 +70,30 @@ fn main {
       (if fetch_after_groups_text is Some(_) { 1 } else { 0 })
     "subscribe" =>
       9 +
-      (if insecure { 1 } else { 0 }) +
+      tls_arg_count +
       (if datagrams { 1 } else { 0 }) +
       (if object_bytes_text is Some(_) { 1 } else { 0 })
-    "lifecycle" => if insecure { 6 } else { 5 }
-    "namespace" => if insecure { 6 } else { 5 }
-    "datagram-smoke" => if insecure { 6 } else { 5 }
-    "fetch" => if insecure { 13 } else { 12 }
-    "late-join" => if insecure { 8 } else { 7 }
+    "lifecycle" => 5 + tls_arg_count
+    "namespace" => 5 + tls_arg_count
+    "datagram-smoke" => 5 + tls_arg_count
+    "fetch" => 12 + tls_arg_count
+    "late-join" => 7 + tls_arg_count
     _ => 0
   }
   guard args.length() == expected_args else {
     eprintln(probe_usage())
     exit(2)
     return
+  }
+  let trust = trust_options.resolve() catch {
+    error => {
+      match error {
+        TransportError(message) => eprintln(message)
+        _ => eprintln(error.to_repr())
+      }
+      exit(2)
+      return
+    }
   }
   try {
     let port = @string.parse_int(args[3])
@@ -86,11 +115,11 @@ fn main {
       fail("--fetch-after-groups must not be negative")
     }
     match args[1] {
-      "lifecycle" => run_lifecycle(args[2], port, args[4], insecure)
-      "namespace" => run_namespace(args[2], port, args[4], insecure)
-      "datagram-smoke" => run_datagram_smoke(args[2], port, args[4], insecure)
+      "lifecycle" => run_lifecycle(args[2], port, args[4], trust)
+      "namespace" => run_namespace(args[2], port, args[4], trust)
+      "datagram-smoke" => run_datagram_smoke(args[2], port, args[4], trust)
       "late-join" =>
-        run_late_join(args[2], port, args[4], args[5], args[6], insecure)
+        run_late_join(args[2], port, args[4], args[5], args[6], trust)
       "fetch" =>
         run_fetch(
           args[2],
@@ -103,7 +132,7 @@ fn main {
           @string.parse_int(args[9]).to_uint64(),
           @string.parse_int(args[10]).to_uint64(),
           @string.parse_int(args[11]),
-          insecure,
+          trust,
         )
       "publish" => {
         let group_count = @string.parse_int(args[7])
@@ -121,7 +150,7 @@ fn main {
           objects_per_group,
           object_bytes,
           datagrams,
-          insecure,
+          trust,
           hold_open,
           wait_for_start,
           wait_for_fetch,
@@ -144,7 +173,7 @@ fn main {
           objects_per_group,
           object_bytes,
           datagrams,
-          insecure,
+          trust,
         )
       }
       _ => {

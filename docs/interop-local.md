@@ -10,7 +10,7 @@ Playwright Chromium と WebTransport 実装も Nix flake で固定する。workf
 
 `track_probe` は [moq-interop-runner](https://github.com/englishm/moq-interop-runner) の test client interface を兼ねる。`--list` で対応する identifier を出力し、各 test case の結果を TAP version 14 と YAML diagnostics で書き出す。TAP header は `protocol.implementation_name("moq-mbt")` による実装名と version（`protocol.implementation_version`。`moon.mod` の `version` と同期し、CI の `scripts/check-version-sync.sh` が検証する）、Relay URL、提示する ALPN `moqt-22`（`protocol.alpn_for(Draft22)`）を示す。diagnostics には `duration_ms`、`implementation_version`、prose specification を持つ test の `test_spec_revision`、session role ごとの negotiated version、transport、交渉された `alpn`、QUIC Initial Destination Connection ID、失敗理由を含める。`test_spec_revision` は `subscribe-namespace-lifecycle` と `publish-namespace-multi-publisher-retention` が 1、`data-subgroup-basic` が 2 で、それ以外の old `TEST-CASES.md` の test では省略する。Initial Destination Connection ID は MsQuic の `QUIC_PARAM_CONN_ORIG_DEST_CID`、negotiated ALPN は `QUIC_PARAM_TLS_NEGOTIATED_ALPN` から取得し、取得できない場合は field を省略する。
 
-CLI は `--relay`、`--test`、`--tls-disable-verify`、`-v`/`--verbose` と、環境変数 `RELAY_URL`、`TESTCASE`、`TLS_DISABLE_VERIFY`、`VERBOSE` を受け付ける。`TLS_DISABLE_VERIFY` と `VERBOSE` は `1`、`true`、`yes` を大文字小文字を区別せず受け付ける。verbose の進捗は stderr にだけ書き、stdout の TAP を汚さない。空の `TESTCASE` と `RELAY_URL` は未設定として扱うため、runner が `TESTCASE=` を渡す full-suite run でも全 test を実行する。relay URL の欠落や不正、scheme の不一致は exit code 1、未対応 test の指定は TAP の `SKIP` を出して exit code 127 で終わる。
+CLI は `--relay`、`--test`、`--tls-root=PATH`（反復）、`--tls-fingerprint=HEX`（反復、SHA-256 の大文字小文字不問）、`--tls-system-roots=true|false`、`--tls-disable-verify`、`-v`/`--verbose` と、環境変数 `RELAY_URL`、`TESTCASE`、`TLS_ROOT`、`TLS_FINGERPRINT`、`TLS_SYSTEM_ROOTS`、`TLS_DISABLE_VERIFY`、`VERBOSE` を受け付ける。`TLS_ROOT` と `TLS_FINGERPRINT` はカンマ区切りの一覧で、CLI の反復指定に追記される。`TLS_SYSTEM_ROOTS` と `--tls-system-roots` は `1`/`0`、`true`/`false`、`yes`/`no`、`on`/`off` を大文字小文字を区別せず受け付け、`--tls-system-roots` は `=` が必須。`TLS_DISABLE_VERIFY` と `VERBOSE` は `1`、`true`、`yes` を大文字小文字を区別せず受け付ける。信頼設定の既定はシステムルートで、`--tls-root` を 1 つ以上指定するとシステムルートは含めず、`--tls-system-roots=true` で併用する。`--tls-system-roots` は `--tls-root` と併用するときだけ有効で、true でも false でも単独指定は明確なエラーになる。`--tls-fingerprint` は CA 検証とホスト名検証をバイパスするので root 系とは併用不可。`--tls-disable-verify` は他の信頼設定と併用不可。`--tls-root=` の空パス、32 bytes でない fingerprint、不明なオプションも CLI 検証で拒否する。競合や検証エラーはすべて整形済みメッセージと exit code 2 で終わる。interop client は `--insecure` を受け付けず、`--tls-disable-verify` を使う。`TLS_ROOT` と `TLS_SYSTEM_ROOTS` の組み合わせも同じ規則で検証される。カスタムルート（`Roots`）は Linux の MsQuic OpenSSL backend でのみ対応し、非 Linux では fail closed のエラーになる。`system=false` は credential load 中だけプロセス全体の `SSL_CERT_FILE` / `SSL_CERT_DIR` を一時変更するため、同一プロセスで他ライブラリ・他スレッドが並行して OpenSSL のデフォルト trust store を読み込む用途とは併用しないこと。`system=true` は OpenSSL のデフォルトパスに委譲し、そのロード成否自体は検証しない。通常の probe サブコマンド（`publish` / `subscribe` / `lifecycle` / `namespace` / `datagram-smoke` / `fetch` / `late-join`）も同じ `--tls-root` / `--tls-fingerprint` / `--tls-system-roots` を受け付け、`--insecure` は `--tls-disable-verify` の互換として残る。verbose の進捗は stderr にだけ書き、stdout の TAP を汚さない。空の `TESTCASE` と `RELAY_URL` は未設定として扱うため、runner が `TESTCASE=` を渡す full-suite run でも全 test を実行する。relay URL の欠落や不正、scheme の不一致は exit code 1、未対応 test の指定は TAP の `SKIP` を出して exit code 127 で終わる。
 
 ## 手動での relay / publish / subscribe
 
@@ -31,6 +31,18 @@ nix develop -c moon run --release --target native src/cmd/track_probe -- \
 ~~~
 
 `check-interop.sh` は一時証明書を生成し、relay を `MOQ_INTEROP_PORT`（既定値 `4443`）の UDP port に loopback で公開する。自己署名証明書が既定の Native 証明書検証で拒否されることを確認した後、loopback probe に限って `--insecure` を使う。終了時に publisher、relay container、一時ファイルを削除する。publisher は Forward State が 1 になるまで Object stream を開かないため、subscriber を先に起動するか、`--wait-for-start` で開始を待つ。
+
+loopback の自己署名 relay を検証するときは、relay の HTTP エンドポイントから fingerprint を取得して pin できる。`--web-http-listen` は `src/cmd/moq_relay` のオプションで、平文 `GET /certificate.sha256` が 64 文字の小文字 hex を返す（[relay notes](relay.md)）。同じ値は PEM 証明書ファイルの DER から `openssl x509 -in cert.pem -outform DER | sha256sum` でも得られる。例えば `--insecure` の代わりに次を渡す。
+
+~~~sh
+FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
+moon run src/cmd/track_probe -- subscribe 127.0.0.1 4443 /interop my-namespace track0 2 5 \
+  --tls-fingerprint="$FP"
+TLS_FINGERPRINT="$FP" RELAY_URL=moqt://127.0.0.1:4443/interop \
+  moon run src/cmd/track_probe -- --test setup-only
+~~~
+
+`TLS_ROOT=cert.pem` で root ファイルを直接指定しても検証できる。`--tls-root` と `--tls-fingerprint` を同時に指定した場合や `--tls-disable-verify` と併用した場合は起動時に拒否される。
 
 ## track_probe のコマンド
 

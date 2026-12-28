@@ -100,6 +100,11 @@ let native_event_code_stream_send_shutdown_complete : Int32 = 15
 let native_event_code_peer_stream_started : Int32 = 11
 
 ///|
+/// Connection event code for `QUIC_CONNECTION_EVENT_PEER_CERTIFICATE_RECEIVED`
+/// in `msquic.c`. The event data is the leaf certificate DER.
+let native_event_code_peer_certificate_received : Int32 = 16
+
+///|
 fn is_event_queue_failed_code(code : Int32) -> Bool {
   code == native_event_code_event_queue_failed
 }
@@ -225,17 +230,23 @@ struct Connection {
   mut pending_send_bytes : Int32
   mut pending_datagram_bytes : Int32
   mut pending_datagrams : Int32
+  /// Leaf SHA-256 pins for a fingerprint-pinned client connection; empty for
+  /// all other trust modes and for accepted server connections.
+  fingerprint_pins : Array[Bytes]
 }
 
 ///|
 /// Start a QUIC connection offering the ALPN for `version`. Wait for
 /// `Connected` before sending; the negotiated ALPN is available afterwards
 /// through `negotiated_alpn` / `negotiated_version`.
-/// Certificate validation is enabled unless `insecure=true` is explicitly supplied.
-pub fn Connection::connect(
+///
+/// `trust` selects the server-certificate verification policy. Validation
+/// errors, including an unreadable trust file or a certificate that matches
+/// no pin, are reported as `TransportError` before `Connected`.
+pub fn Connection::connect_with_trust(
   host : String,
   port : Int32,
-  insecure~ : Bool = false,
+  trust~ : Trust = System,
   config~ : TransportConfig = TransportConfig::default(),
   version~ : @protocol.Version = Draft22,
 ) -> Connection raise TransportError {
@@ -247,6 +258,7 @@ pub fn Connection::connect(
     raise TransportError("invalid host or port")
   }
   config.validate()
+  let credential = prepare_client_credential(trust)
   let host_cstr = @utf8.encode(host) + b"\x00"
   let alpn = @protocol.alpn_bytes_for(version)
   let raw = native_connect(
@@ -254,7 +266,10 @@ pub fn Connection::connect(
     port,
     alpn,
     alpn.length(),
-    insecure,
+    credential.mode,
+    credential.ca_path,
+    credential.ca_path.length(),
+    credential.exclude_system_roots,
     config.max_queued_bytes,
     config.max_queued_events,
     config.resume_queued_bytes,
@@ -267,10 +282,14 @@ pub fn Connection::connect(
     config.send_buffering,
     config.datagram_receive,
   )
+  match credential.temp_path {
+    Some(path) => remove_temp_file(path)
+    None => ()
+  }
   if !native_connection_valid(raw) {
     raise TransportError("MsQuic connection initialization failed")
   }
-  Connection::from_raw(raw, config, version)
+  Connection::from_raw(raw, config, version, pins=credential.pins)
 }
 
 ///|
@@ -278,6 +297,7 @@ fn Connection::from_raw(
   raw : RawConnection,
   config : TransportConfig,
   version : @protocol.Version,
+  pins~ : Array[Bytes] = [],
 ) -> Connection {
   {
     raw: Some(raw),
@@ -300,6 +320,7 @@ fn Connection::from_raw(
     pending_send_bytes: 0,
     pending_datagram_bytes: 0,
     pending_datagrams: 0,
+    fingerprint_pins: pins,
   }
 }
 
@@ -358,7 +379,7 @@ pub fn Connection::initial_destination_connection_id(
 
 ///|
 /// The MoQ version this connection offered in its TLS configuration. A client
-/// offers the version passed to `Connection::connect`; an accepted server
+/// offers the version passed to `Connection::connect_with_trust`; an accepted server
 /// connection inherits the version offered by its listener.
 pub fn Connection::offered_version(self : Connection) -> @protocol.Version {
   self.version
@@ -596,6 +617,22 @@ fn Connection::apply_stream_lifecycle_event(
 }
 
 ///|
+/// Remaining wait budget for one `Connection::next_event` call. The budget is
+/// capped to the positive `Int32` range MsQuic accepts.
+fn remaining_event_wait_ms(deadline_ms : UInt64, now_ms : UInt64) -> Int32 {
+  if now_ms >= deadline_ms {
+    0
+  } else {
+    let remaining = deadline_ms - now_ms
+    if remaining > 2147483647UL {
+      2147483647
+    } else {
+      remaining.to_int()
+    }
+  }
+}
+
+///|
 /// Wait at most `timeout_ms` for an event. Stream data may arrive in arbitrary chunks.
 /// Receive callbacks pause at the configured event/byte limits and resume after
 /// the application drains events; only an internal allocation failure ends the
@@ -621,46 +658,75 @@ pub fn Connection::next_event(
     None => ()
   }
   let raw = self.handle()
-  let code = native_pop_wait(raw, timeout_ms)
-  match code {
-    0 => Timeout
-    1 => Connected
-    2 => Data(StreamId(native_event_id(raw)), native_event_data(raw))
-    3 => StreamFinished(StreamId(native_event_id(raw)))
-    4 => Closed(native_event_code(raw))
-    5 => TransportClosed(native_event_code(raw).to_int())
-    6 => {
-      self.event_queue_failed = true
-      native_shutdown(raw, self.config.internal_shutdown_code)
-      AllocationFailed
-    }
-    7 => StreamReset(StreamId(native_event_id(raw)), native_event_code(raw))
-    8 => {
-      let id = native_event_id(raw)
-      self.record_send_complete(id)
-      SendComplete(StreamId(id), native_event_code(raw) != 0L)
-    }
-    9 => SendStopped(StreamId(native_event_id(raw)), native_event_code(raw))
-    10 | 11 =>
-      match self.apply_stream_lifecycle_event(raw, code) {
-        Some(event) => event
-        None => raise TransportError("stream event decode failed")
+  let deadline_ms = monotonic_now_ms() + timeout_ms.to_uint64()
+  while true {
+    let wait_ms = remaining_event_wait_ms(deadline_ms, monotonic_now_ms())
+    let code = native_pop_wait(raw, wait_ms)
+    let event : Event = match code {
+      0 => Timeout
+      1 => Connected
+      2 => Data(StreamId(native_event_id(raw)), native_event_data(raw))
+      3 => StreamFinished(StreamId(native_event_id(raw)))
+      4 => Closed(native_event_code(raw))
+      5 => TransportClosed(native_event_code(raw).to_int())
+      6 => {
+        self.event_queue_failed = true
+        native_shutdown(raw, self.config.internal_shutdown_code)
+        AllocationFailed
       }
-    12 => Datagram(native_event_data(raw))
-    13 => {
-      let id = native_event_id(raw)
-      let state = datagram_send_state_from_code(native_event_code(raw).to_int())
-      self.record_datagram_send_state(id, state)
-      DatagramSendStateChanged(DatagramSendId(id), state)
+      7 => StreamReset(StreamId(native_event_id(raw)), native_event_code(raw))
+      8 => {
+        let id = native_event_id(raw)
+        self.record_send_complete(id)
+        SendComplete(StreamId(id), native_event_code(raw) != 0L)
+      }
+      9 => SendStopped(StreamId(native_event_id(raw)), native_event_code(raw))
+      10 | 11 =>
+        match self.apply_stream_lifecycle_event(raw, code) {
+          Some(event) => event
+          None => raise TransportError("stream event decode failed")
+        }
+      12 => Datagram(native_event_data(raw))
+      13 => {
+        let id = native_event_id(raw)
+        let state = datagram_send_state_from_code(
+          native_event_code(raw).to_int(),
+        )
+        self.record_datagram_send_state(id, state)
+        DatagramSendStateChanged(DatagramSendId(id), state)
+      }
+      14 =>
+        DatagramStateChanged({
+          enabled: native_event_id(raw) != 0L,
+          max_length: native_event_code(raw).to_int(),
+        })
+      15 => StreamDataCommitted(StreamId(native_event_id(raw)))
+      16 => {
+        let der = native_event_data(raw)
+        if der.length() == 0 {
+          ignore(native_set_peer_certificate_valid(raw, false))
+          raise TransportError("server provided an empty TLS certificate")
+        }
+        let digest = @sha256.sum256(der)
+        let accepted = fingerprint_pins_match(self.fingerprint_pins, digest)
+        let status = native_set_peer_certificate_valid(raw, accepted)
+        if status != 0 {
+          raise TransportError(
+            "could not report TLS certificate validation result (status \{status})",
+          )
+        }
+        if !accepted {
+          raise TransportError(
+            "server certificate SHA-256 fingerprint \{@hex.encode(digest)} does not match any configured fingerprint",
+          )
+        }
+        continue
+      }
+      _ => raise TransportError("event queue failed")
     }
-    14 =>
-      DatagramStateChanged({
-        enabled: native_event_id(raw) != 0L,
-        max_length: native_event_code(raw).to_int(),
-      })
-    15 => StreamDataCommitted(StreamId(native_event_id(raw)))
-    _ => raise TransportError("event queue failed")
+    return event
   }
+  raise TransportError("event loop ended")
 }
 
 ///|
@@ -725,7 +791,11 @@ fn Connection::drain_close_events(
       native_shutdown(raw, self.config.internal_shutdown_code)
       break
     }
-    ignore(self.apply_stream_lifecycle_event(raw, event))
+    if event == native_event_code_peer_certificate_received {
+      ignore(native_set_peer_certificate_valid(raw, false))
+    } else {
+      ignore(self.apply_stream_lifecycle_event(raw, event))
+    }
     if native_shutdown_complete(raw) {
       break
     }

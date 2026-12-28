@@ -7,13 +7,16 @@ priv type RawConnection
 priv type RawStream
 
 ///|
-#borrow(host, alpn)
+#borrow(host, alpn, ca_path)
 extern "C" fn native_connect(
   host : Bytes,
   port : Int32,
   alpn : Bytes,
   alpn_len : Int32,
-  insecure : Bool,
+  credential_mode : Int32,
+  ca_path : Bytes,
+  ca_path_len : Int32,
+  exclude_system_roots : Bool,
   max_queued_bytes : Int32,
   max_queued_events : Int32,
   resume_queued_bytes : Int32,
@@ -29,6 +32,12 @@ extern "C" fn native_connect(
 
 ///|
 extern "C" fn native_connection_valid(connection : RawConnection) -> Bool = "moq_connection_valid"
+
+///|
+extern "C" fn native_set_peer_certificate_valid(
+  connection : RawConnection,
+  valid : Bool,
+) -> Int32 = "moq_connection_set_peer_certificate_valid"
 
 ///|
 extern "C" fn native_open_uni(connection : RawConnection) -> RawStream = "moq_connection_open_uni"
@@ -206,3 +215,88 @@ extern "C" fn native_server_port(server : RawServer) -> Int32 = "moq_server_port
 
 ///|
 extern "C" fn native_server_close(server : RawServer) -> Unit = "moq_server_close"
+
+///|
+#borrow(path, status_out)
+extern "C" fn native_file_read(
+  path : Bytes,
+  max_bytes : Int32,
+  initial_capacity : Int32,
+  status_out : Bytes,
+) -> Bytes = "moq_file_read"
+
+///|
+#borrow(prefix, data, status_out)
+extern "C" fn native_file_write_temp(
+  prefix : Bytes,
+  data : Bytes,
+  length : Int32,
+  mode : Int32,
+  status_out : Bytes,
+) -> Bytes = "moq_file_write_temp"
+
+///|
+#borrow(path)
+extern "C" fn native_file_remove(path : Bytes) -> Int32 = "moq_file_remove"
+
+///|
+#borrow(out)
+extern "C" fn native_secure_random(out : Bytes, length : Int32) -> Int32 = "moq_secure_random"
+
+///|
+extern "C" fn native_unix_time_seconds() -> UInt64 = "moq_unix_time_seconds"
+
+///|
+extern "C" fn native_tls_custom_roots_supported() -> Bool = "moq_tls_custom_roots_supported"
+
+///|
+#external
+priv type RawTcpListener
+
+///|
+#external
+priv type RawTcpStream
+
+///|
+#borrow(host, status_out)
+extern "C" fn native_tcp_listen(
+  host : Bytes,
+  port : Int32,
+  backlog : Int32,
+  status_out : Bytes,
+) -> RawTcpListener = "moq_tcp_listen"
+
+///|
+extern "C" fn native_tcp_listener_valid(listener : RawTcpListener) -> Bool = "moq_tcp_listener_valid"
+
+///|
+extern "C" fn native_tcp_listener_port(listener : RawTcpListener) -> Int32 = "moq_tcp_listener_port"
+
+///|
+extern "C" fn native_tcp_try_accept(listener : RawTcpListener) -> RawTcpStream = "moq_tcp_try_accept"
+
+///|
+extern "C" fn native_tcp_stream_valid(stream : RawTcpStream) -> Bool = "moq_tcp_stream_valid"
+
+///|
+#borrow(out)
+extern "C" fn native_tcp_read(
+  stream : RawTcpStream,
+  out : Bytes,
+  capacity : Int32,
+) -> Int32 = "moq_tcp_read"
+
+///|
+#borrow(data)
+extern "C" fn native_tcp_write(
+  stream : RawTcpStream,
+  data : Bytes,
+  offset : Int32,
+  length : Int32,
+) -> Int32 = "moq_tcp_write"
+
+///|
+extern "C" fn native_tcp_stream_close(stream : RawTcpStream) -> Unit = "moq_tcp_stream_close"
+
+///|
+extern "C" fn native_tcp_listener_close(listener : RawTcpListener) -> Unit = "moq_tcp_listener_close"

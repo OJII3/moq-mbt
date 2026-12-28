@@ -212,13 +212,13 @@ fn run_subscriber(
   objects_per_group : Int32,
   object_bytes : Int32,
   datagrams : Bool,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> Unit raise {
   let track = @protocol.TrackName::{
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, driver) = setup_client(host, port, path, insecure)
+  let (client, driver) = setup_client(host, port, path, trust)
   defer client.close()
   let operations = driver.operations()
   let (request_id, notices, opened) = drive_session_result(
