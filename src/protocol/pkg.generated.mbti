@@ -13,17 +13,31 @@ pub fn alpn_for(Version) -> String
 
 pub fn control_frame_length(Bytes) -> DecodeResult[Int32]
 
+pub fn control_frame_length_view(BytesView) -> DecodeResult[Int32]
+
 pub fn decode_control(Bytes) -> DecodeResult[ControlMessage]
+
+pub fn decode_control_view(BytesView) -> DecodeResult[ControlMessage]
 
 pub fn decode_control_with_context(Bytes, ControlStreamContext) -> DecodeResult[ControlMessage]
 
+pub fn decode_control_with_context_view(BytesView, ControlStreamContext) -> DecodeResult[ControlMessage]
+
 pub fn decode_datagram(Bytes) -> DecodeResult[ReceivedDatagram]
+
+pub fn decode_datagram_view(BytesView) -> DecodeResult[ReceivedDatagram]
 
 pub fn decode_fetch_header(Bytes) -> DecodeResult[FetchHeader]
 
+pub fn decode_fetch_header_view(BytesView) -> DecodeResult[FetchHeader]
+
 pub fn decode_object_datagram(Bytes) -> DecodeResult[ObjectDatagram]
 
+pub fn decode_object_datagram_view(BytesView) -> DecodeResult[ObjectDatagram]
+
 pub fn decode_setup(Bytes) -> DecodeResult[Setup]
+
+pub fn decode_setup_view(BytesView) -> DecodeResult[Setup]
 
 pub fn decode_subgroup_header(Bytes) -> DecodeResult[SubgroupHeader]
 
@@ -31,59 +45,57 @@ pub fn decode_subgroup_header_view(BytesView) -> DecodeResult[SubgroupHeader]
 
 pub fn decode_vi64(Bytes) -> DecodeResult[UInt64]
 
-pub fn encode_fetch(FetchMessage) -> Result[Bytes, CodecError]
+pub fn encode_control(ControlMessage, ControlStreamContext) -> Result[Bytes, EncodeError]
+
+pub fn encode_fetch(FetchMessage) -> Result[Bytes, EncodeError]
 
 pub fn encode_fetch_header(FetchHeader) -> Bytes
 
-pub fn encode_fetch_ok(FetchOkMessage) -> Result[Bytes, CodecError]
+pub fn encode_fetch_ok(FetchOkMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_goaway(GoAwayMessage) -> Result[Bytes, CodecError]
+pub fn encode_goaway(GoAwayMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_namespace(NamespaceSuffixMessage) -> Result[Bytes, CodecError]
+pub fn encode_namespace(NamespaceSuffixMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_namespace_done(NamespaceSuffixMessage) -> Result[Bytes, CodecError]
+pub fn encode_namespace_done(NamespaceSuffixMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_object_datagram(ObjectDatagram) -> Result[Bytes, CodecError]
+pub fn encode_object_datagram(ObjectDatagram) -> Result[Bytes, EncodeError]
 
-pub fn encode_publish(PublishMessage) -> Result[Bytes, CodecError]
+pub fn encode_publish(PublishMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_publish_done(PublishDoneMessage) -> Result[Bytes, CodecError]
+pub fn encode_publish_done(PublishDoneMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_publish_namespace(NamespaceRequestMessage) -> Result[Bytes, CodecError]
+pub fn encode_publish_namespace(NamespaceRequestMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_publish_skipped(PublishSkippedMessage) -> Result[Bytes, CodecError]
+pub fn encode_publish_skipped(PublishSkippedMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_publish_state_notify(PublishStateNotifyMessage) -> Result[Bytes, CodecError]
+pub fn encode_publish_state_notify(PublishStateNotifyMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_request_error(RequestErrorMessage) -> Result[Bytes, CodecError]
+pub fn encode_request_error(RequestErrorMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_request_ok(RequestOkMessage) -> Result[Bytes, CodecError]
+pub fn encode_request_ok(RequestOkMessage, RequestOkContext) -> Result[Bytes, EncodeError]
 
-pub fn encode_request_ok_for(RequestOkMessage, RequestOkContext) -> Result[Bytes, CodecError]
+pub fn encode_request_update(RequestUpdateMessage, ControlStreamContext) -> Result[Bytes, EncodeError]
 
-pub fn encode_request_update(RequestUpdateMessage) -> Result[Bytes, CodecError]
+pub fn encode_setup(Setup) -> Result[Bytes, EncodeError]
 
-pub fn encode_request_update_for(RequestUpdateMessage, ControlStreamContext) -> Result[Bytes, CodecError]
-
-pub fn encode_setup(Setup) -> Result[Bytes, CodecError]
-
-pub fn encode_subgroup_frame(SubgroupHeader, UInt64?, SubgroupFrame) -> Result[Bytes, CodecError]
+pub fn encode_subgroup_frame(SubgroupHeader, UInt64?, SubgroupFrame) -> Result[Bytes, EncodeError]
 
 pub fn encode_subgroup_header(SubgroupHeader) -> Bytes
 
-pub fn encode_subgroup_object_header(SubgroupHeader, UInt64?, UInt64, Bytes, UInt64) -> Result[Bytes, CodecError]
+pub fn encode_subgroup_object_header(SubgroupHeader, UInt64?, SubgroupObjectHeader) -> Result[Bytes, EncodeError]
 
-pub fn encode_subgroup_stream(SubgroupHeader, Array[SubgroupFrame]) -> Result[Bytes, CodecError]
+pub fn encode_subgroup_stream(SubgroupHeader, Array[SubgroupFrame]) -> Result[Bytes, EncodeError]
 
-pub fn encode_subscribe(SubscribeMessage) -> Result[Bytes, CodecError]
+pub fn encode_subscribe(SubscribeMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_subscribe_namespace(NamespaceRequestMessage) -> Result[Bytes, CodecError]
+pub fn encode_subscribe_namespace(NamespaceRequestMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_subscribe_ok(SubscribeOkMessage) -> Result[Bytes, CodecError]
+pub fn encode_subscribe_ok(SubscribeOkMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_subscribe_tracks(NamespaceRequestMessage) -> Result[Bytes, CodecError]
+pub fn encode_subscribe_tracks(NamespaceRequestMessage) -> Result[Bytes, EncodeError]
 
-pub fn encode_track_status(SubscribeMessage) -> Result[Bytes, CodecError]
+pub fn encode_track_status(SubscribeMessage) -> Result[Bytes, EncodeError]
 
 pub fn encode_vi64(UInt64) -> Bytes
 
@@ -93,13 +105,15 @@ pub let fetch_object_delta_flag : UInt64
 
 pub fn fetch_range_end_kind(UInt64) -> FetchRangeKind?
 
-pub let fill_parameters_parameter_kind : UInt64
-
-pub fn find_track_property_varint(Bytes, UInt64) -> Result[UInt64?, CodecError]
+pub fn find_track_property_varint(Bytes, UInt64) -> Result[UInt64?, DecodeError]
 
 pub fn forward_parameter(Bool) -> MessageParameter
 
 pub fn forward_requested(Array[MessageParameter]) -> Bool
+
+pub let http3_alpn : String
+
+pub fn http3_alpn_bytes() -> Bytes
 
 pub fn implementation_name(String) -> String
 
@@ -109,19 +123,31 @@ pub let implementation_version : String
 
 pub fn include_properties_requested(Array[MessageParameter]) -> Bool
 
-pub fn join_track_namespace(TrackNamespace, TrackNamespace) -> Result[TrackNamespace, CodecError]
+pub fn is_subgroup_stream_type(UInt64) -> Bool
 
-pub let location_filter_parameter_kind : UInt64
+pub fn join_track_namespace(TrackNamespace, TrackNamespace) -> Result[TrackNamespace, EncodeError]
 
-pub fn parameters_encoded_size(Array[MessageParameter]) -> Result[Int32, CodecError]
+pub fn namespace_done_encoded_size(NamespaceSuffixMessage) -> Result[Int32, EncodeError]
 
-pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[@moq_core.FilterSpan]) -> Result[Bool, CodecError]
+pub fn namespace_encoded_size(NamespaceSuffixMessage) -> Result[Int32, EncodeError]
 
-pub fn property_varint_values(Bytes, UInt64) -> Array[UInt64]?
+pub fn parameters_encoded_size(Array[MessageParameter]) -> Result[Int32, EncodeError]
+
+pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[@moq_core.FilterSpan]) -> Result[Bool, DecodeError]
+
+pub fn property_varint_values(Bytes, UInt64) -> Result[Array[UInt64], DecodeError]
+
+pub fn publish_namespace_encoded_size(NamespaceRequestMessage) -> Result[Int32, EncodeError]
 
 pub fn rendezvous_timeout_parameter(UInt64) -> MessageParameter
 
+pub fn scan_fetch_data_frame_view(BytesView) -> DecodeResult[FrameExtent]
+
+pub fn scan_subgroup_frame_view(BytesView, Bool) -> DecodeResult[FrameExtent]
+
 pub fn setup_frame_length(Bytes) -> DecodeResult[Int32]
+
+pub fn setup_frame_length_view(BytesView) -> DecodeResult[Int32]
 
 pub let setup_option_auth_token : UInt64
 
@@ -136,6 +162,30 @@ pub let setup_option_max_request_updates : UInt64
 pub let setup_option_moqt_implementation : UInt64
 
 pub let setup_option_path : UInt64
+
+pub let stream_type_fetch_header : UInt64
+
+pub let stream_type_padding : UInt64
+
+pub let stream_type_setup : UInt64
+
+pub fn subgroup_frame_encoded_size(SubgroupHeader, UInt64?, SubgroupFrame) -> Result[Int32, EncodeError]
+
+pub fn subscribe_namespace_encoded_size(NamespaceRequestMessage) -> Result[Int32, EncodeError]
+
+pub fn subscribe_tracks_encoded_size(NamespaceRequestMessage) -> Result[Int32, EncodeError]
+
+pub let track_property_default_publisher_priority : UInt64
+
+pub let track_property_dynamic_groups : UInt64
+
+pub let track_property_max_cache_duration : UInt64
+
+pub let track_property_object_delivery_timeout : UInt64
+
+pub let track_property_subgroup_delivery_timeout : UInt64
+
+pub fn track_status_encoded_size(SubscribeMessage) -> Result[Int32, EncodeError]
 
 pub fn version_from_alpn(String) -> Version?
 
@@ -210,7 +260,7 @@ pub(all) enum ControlMessage {
   PublishSkipped(PublishSkippedMessage)
   PublishStateNotify(PublishStateNotifyMessage)
 }
-pub fn ControlMessage::encoded_size(Self) -> Result[Int32, CodecError]
+pub fn ControlMessage::encoded_size(Self, ControlStreamContext) -> Result[Int32, EncodeError]
 pub fn ControlMessage::equal(Self, Self) -> Bool
 pub fn ControlMessage::not_equal(Self, Self) -> Bool
 pub fn ControlMessage::to_repr(Self) -> @debug.Repr
@@ -229,14 +279,56 @@ pub fn ControlStreamContext::not_equal(Self, Self) -> Bool
 pub fn ControlStreamContext::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
+pub(all) struct DecodeError {
+  cause : CodecError
+  field : DecodeField
+  offset : Int32
+}
+pub fn DecodeError::cause(Self) -> CodecError
+pub fn DecodeError::classification(Self) -> CodecErrorClass
+pub fn DecodeError::new(CodecError, DecodeField, Int32) -> Self
+pub fn DecodeError::offending_type(Self) -> UInt64?
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum DecodeField {
+  ControlFrameField
+  ControlMessageField
+  ControlPayloadField
+  ParameterField
+  LocationFilterField
+  RangeFilterField
+  TrackNameField
+  TrackNamespaceField
+  ReasonField
+  ObjectPropertiesField
+  SetupField
+  SetupOptionField
+  SubgroupHeaderField
+  SubgroupFrameField
+  FetchHeaderField
+  FetchDataFrameField
+  DatagramField
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum DecodeResult[T] {
   Complete(T, Int32)
-  Incomplete
-  Invalid(CodecError)
+  Incomplete(Int32)
+  Invalid(DecodeError)
 }
 pub fn[T : Eq] DecodeResult::equal(Self[T], Self[T]) -> Bool
 pub fn[T : Eq] DecodeResult::not_equal(Self[T], Self[T]) -> Bool
 pub fn[T : @debug.Debug] DecodeResult::to_repr(Self[T]) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EncodeError {
+  cause : CodecError
+}
+pub fn EncodeError::cause(Self) -> CodecError
+pub fn EncodeError::classification(Self) -> CodecErrorClass
+pub fn EncodeError::new(CodecError) -> Self
+pub fn EncodeError::offending_type(Self) -> UInt64?
 
 pub struct FetchDataDecoder {
   group_order : FetchGroupOrder
@@ -245,14 +337,15 @@ pub struct FetchDataDecoder {
 pub fn FetchDataDecoder::decode_next(Self, Bytes) -> DecodeResult[FetchDataFrame]
 pub fn FetchDataDecoder::decode_next_view(Self, BytesView) -> DecodeResult[FetchDataFrame]
 pub fn FetchDataDecoder::decode_next_with_payload(Self, BytesView, Bytes) -> DecodeResult[FetchDataFrame]
-pub fn FetchDataDecoder::finish(Self, Bytes) -> Result[Unit, CodecError]
+pub fn FetchDataDecoder::finish(Self, Bytes) -> Result[Unit, DecodeError]
 pub fn FetchDataDecoder::new(FetchGroupOrder) -> Self
 
 pub struct FetchDataEncoder {
   group_order : FetchGroupOrder
   // private fields
 }
-pub fn FetchDataEncoder::encode(Self, FetchDataFrame) -> Result[Bytes, CodecError]
+pub fn FetchDataEncoder::encode(Self, FetchDataFrame) -> Result[Bytes, EncodeError]
+pub fn FetchDataEncoder::encoded_size(Self, FetchDataFrame) -> Result[Int32, EncodeError]
 pub fn FetchDataEncoder::new(FetchGroupOrder) -> Self
 
 #non_exhaustive
@@ -279,6 +372,7 @@ pub fn FetchGroupOrder::to_repr(Self) -> @debug.Repr
 pub(all) struct FetchHeader {
   request_id : UInt64
 }
+pub fn FetchHeader::encoded_size(Self) -> Int32
 pub fn FetchHeader::equal(Self, Self) -> Bool
 pub fn FetchHeader::not_equal(Self, Self) -> Bool
 pub fn FetchHeader::to_repr(Self) -> @debug.Repr
@@ -298,6 +392,7 @@ pub(all) struct FetchMessage {
   track : TrackName
   parameters : Array[MessageParameter]
 }
+pub fn FetchMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn FetchMessage::equal(Self, Self) -> Bool
 pub fn FetchMessage::not_equal(Self, Self) -> Bool
 pub fn FetchMessage::to_repr(Self) -> @debug.Repr
@@ -323,7 +418,7 @@ pub(all) struct FetchOkMessage {
   parameters : Array[MessageParameter]
   track_properties : Bytes
 }
-pub fn FetchOkMessage::encoded_size(Self) -> Result[Int32, CodecError]
+pub fn FetchOkMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn FetchOkMessage::equal(Self, Self) -> Bool
 pub fn FetchOkMessage::not_equal(Self, Self) -> Bool
 pub fn FetchOkMessage::to_repr(Self) -> @debug.Repr
@@ -350,10 +445,17 @@ pub fn FetchRangeKind::not_equal(Self, Self) -> Bool
 pub fn FetchRangeKind::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
+pub(all) struct FrameExtent {
+  header_validation_length : Int32
+  total_length : Int32
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct GoAwayMessage {
   uri : Bytes
   timeout_ms : UInt64
 }
+pub fn GoAwayMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn GoAwayMessage::equal(Self, Self) -> Bool
 pub fn GoAwayMessage::not_equal(Self, Self) -> Bool
 pub fn GoAwayMessage::to_repr(Self) -> @debug.Repr
@@ -372,12 +474,32 @@ pub fn LocationFilter::equal(Self, Self) -> Bool
 pub fn LocationFilter::not_equal(Self, Self) -> Bool
 pub fn LocationFilter::to_repr(Self) -> @debug.Repr
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
-pub(all) struct MessageParameter {
-  kind : UInt64
-  value : ParameterValue
+pub(all) enum MessageParameter {
+  ObjectDeliveryTimeout(UInt64)
+  AuthorizationToken(Bytes)
+  RendezvousTimeout(UInt64)
+  SubgroupDeliveryTimeout(UInt64)
+  Expires(UInt64)
+  LargestObject(UInt64, UInt64)
+  FillTimeout(UInt64)
+  Forward(Bool)
+  SubscriberPriority(Byte)
+  LocationFilter(LocationFilter)
+  GroupOrder(FetchGroupOrder)
+  FillParameters(Array[MessageParameter])
+  SubgroupFilter(RangeFilter)
+  ObjectIdFilter(RangeFilter)
+  PriorityFilter(RangeFilter)
+  ObjectPropertyFilter(RangeFilter)
+  TrackPropertyFilter(RangeFilter)
+  NewGroupRequest(UInt64)
+  TrackNamespacePrefix(TrackNamespace)
+  IncludeProperties(Bool)
 }
 pub fn MessageParameter::equal(Self, Self) -> Bool
+pub fn MessageParameter::kind(Self) -> UInt64
 pub fn MessageParameter::not_equal(Self, Self) -> Bool
 pub fn MessageParameter::to_repr(Self) -> @debug.Repr
 
@@ -410,6 +532,7 @@ pub(all) struct ObjectDatagram {
   status : ObjectStatus
   payload : Bytes
 }
+pub fn ObjectDatagram::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn ObjectDatagram::equal(Self, Self) -> Bool
 pub fn ObjectDatagram::not_equal(Self, Self) -> Bool
 pub fn ObjectDatagram::to_repr(Self) -> @debug.Repr
@@ -435,22 +558,6 @@ pub fn OptionValue::equal(Self, Self) -> Bool
 pub fn OptionValue::not_equal(Self, Self) -> Bool
 pub fn OptionValue::to_repr(Self) -> @debug.Repr
 
-#non_exhaustive
-#derive(Eq, @debug.Debug)
-pub(all) enum ParameterValue {
-  VarInt(UInt64)
-  Byte(Byte)
-  Data(Bytes)
-  Location(UInt64, UInt64)
-  LocationFilter(LocationFilter)
-  NamespacePrefix(TrackNamespace)
-  FillParameters(Array[MessageParameter])
-  RangeFilter(RangeFilter)
-}
-pub fn ParameterValue::equal(Self, Self) -> Bool
-pub fn ParameterValue::not_equal(Self, Self) -> Bool
-pub fn ParameterValue::to_repr(Self) -> @debug.Repr
-
 #derive(Eq, @debug.Debug)
 pub(all) struct PropertyRange {
   start : UInt64
@@ -466,7 +573,7 @@ pub(all) struct PublishDoneMessage {
   stream_count : UInt64
   reason : Bytes
 }
-pub fn PublishDoneMessage::encoded_size(Self) -> Result[Int32, CodecError]
+pub fn PublishDoneMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn PublishDoneMessage::equal(Self, Self) -> Bool
 pub fn PublishDoneMessage::not_equal(Self, Self) -> Bool
 pub fn PublishDoneMessage::to_repr(Self) -> @debug.Repr
@@ -479,6 +586,7 @@ pub(all) struct PublishMessage {
   parameters : Array[MessageParameter]
   properties : Bytes
 }
+pub fn PublishMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn PublishMessage::equal(Self, Self) -> Bool
 pub fn PublishMessage::not_equal(Self, Self) -> Bool
 pub fn PublishMessage::to_repr(Self) -> @debug.Repr
@@ -488,6 +596,7 @@ pub(all) struct PublishSkippedMessage {
   track_namespace_suffix : TrackNamespace
   track_name : Bytes
 }
+pub fn PublishSkippedMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn PublishSkippedMessage::equal(Self, Self) -> Bool
 pub fn PublishSkippedMessage::not_equal(Self, Self) -> Bool
 pub fn PublishSkippedMessage::to_repr(Self) -> @debug.Repr
@@ -496,6 +605,7 @@ pub fn PublishSkippedMessage::to_repr(Self) -> @debug.Repr
 pub(all) struct PublishStateNotifyMessage {
   parameters : Array[MessageParameter]
 }
+pub fn PublishStateNotifyMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn PublishStateNotifyMessage::equal(Self, Self) -> Bool
 pub fn PublishStateNotifyMessage::not_equal(Self, Self) -> Bool
 pub fn PublishStateNotifyMessage::to_repr(Self) -> @debug.Repr
@@ -508,6 +618,7 @@ pub(all) struct RangeFilter {
 }
 pub fn RangeFilter::equal(Self, Self) -> Bool
 pub fn RangeFilter::not_equal(Self, Self) -> Bool
+pub fn RangeFilter::removal() -> Self
 pub fn RangeFilter::to_repr(Self) -> @debug.Repr
 
 #non_exhaustive
@@ -527,7 +638,7 @@ pub(all) struct RequestErrorMessage {
   reason : Bytes
   redirect : Bytes
 }
-pub fn RequestErrorMessage::encoded_size(Self) -> Result[Int32, CodecError]
+pub fn RequestErrorMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn RequestErrorMessage::equal(Self, Self) -> Bool
 pub fn RequestErrorMessage::not_equal(Self, Self) -> Bool
 pub fn RequestErrorMessage::to_repr(Self) -> @debug.Repr
@@ -551,7 +662,7 @@ pub(all) struct RequestOkMessage {
   parameters : Array[MessageParameter]
   properties : Bytes
 }
-pub fn RequestOkMessage::encoded_size(Self, RequestOkContext) -> Result[Int32, CodecError]
+pub fn RequestOkMessage::encoded_size(Self, RequestOkContext) -> Result[Int32, EncodeError]
 pub fn RequestOkMessage::equal(Self, Self) -> Bool
 pub fn RequestOkMessage::not_equal(Self, Self) -> Bool
 pub fn RequestOkMessage::to_repr(Self) -> @debug.Repr
@@ -561,6 +672,7 @@ pub(all) struct RequestUpdateMessage {
   request_id : UInt64
   parameters : Array[MessageParameter]
 }
+pub fn RequestUpdateMessage::encoded_size(Self, ControlStreamContext) -> Result[Int32, EncodeError]
 pub fn RequestUpdateMessage::equal(Self, Self) -> Bool
 pub fn RequestUpdateMessage::not_equal(Self, Self) -> Bool
 pub fn RequestUpdateMessage::to_repr(Self) -> @debug.Repr
@@ -569,7 +681,7 @@ pub fn RequestUpdateMessage::to_repr(Self) -> @debug.Repr
 pub(all) struct Setup {
   options : Array[SetupOption]
 }
-pub fn Setup::encoded_size(Self) -> Result[Int32, CodecError]
+pub fn Setup::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn Setup::equal(Self, Self) -> Bool
 pub fn Setup::not_equal(Self, Self) -> Bool
 pub fn Setup::to_repr(Self) -> @debug.Repr
@@ -593,6 +705,16 @@ pub fn SubgroupDecoder::decode_next_with_payload(Self, BytesView, Bytes) -> Deco
 pub fn SubgroupDecoder::new(SubgroupHeader) -> Self
 pub fn SubgroupDecoder::subgroup_id(Self) -> UInt64?
 
+pub struct SubgroupEncoder {
+  header : SubgroupHeader
+  // private fields
+}
+pub fn SubgroupEncoder::encode(Self, SubgroupFrame) -> Result[Bytes, EncodeError]
+pub fn SubgroupEncoder::encode_object_header(Self, SubgroupObjectHeader) -> Result[Bytes, EncodeError]
+pub fn SubgroupEncoder::encoded_size(Self, SubgroupFrame) -> Result[Int32, EncodeError]
+pub fn SubgroupEncoder::new(SubgroupHeader) -> Self
+pub fn SubgroupEncoder::previous_object_id(Self) -> UInt64?
+
 #derive(Eq, @debug.Debug)
 pub(all) struct SubgroupFrame {
   object_id : UInt64
@@ -614,6 +736,7 @@ pub(all) struct SubgroupHeader {
   first_object : Bool
   has_properties : Bool
 }
+pub fn SubgroupHeader::encoded_size(Self) -> Int32
 pub fn SubgroupHeader::equal(Self, Self) -> Bool
 pub fn SubgroupHeader::not_equal(Self, Self) -> Bool
 pub fn SubgroupHeader::to_repr(Self) -> @debug.Repr
@@ -630,11 +753,23 @@ pub fn SubgroupIdMode::not_equal(Self, Self) -> Bool
 pub fn SubgroupIdMode::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
+pub(all) struct SubgroupObjectHeader {
+  object_id : UInt64
+  status : ObjectStatus
+  properties : Bytes
+  payload_length : UInt64
+}
+pub fn SubgroupObjectHeader::equal(Self, Self) -> Bool
+pub fn SubgroupObjectHeader::not_equal(Self, Self) -> Bool
+pub fn SubgroupObjectHeader::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
 pub(all) struct SubscribeMessage {
   request_id : UInt64
   track : TrackName
   parameters : Array[MessageParameter]
 }
+pub fn SubscribeMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn SubscribeMessage::equal(Self, Self) -> Bool
 pub fn SubscribeMessage::not_equal(Self, Self) -> Bool
 pub fn SubscribeMessage::to_repr(Self) -> @debug.Repr
@@ -645,6 +780,7 @@ pub(all) struct SubscribeOkMessage {
   parameters : Array[MessageParameter]
   properties : Bytes
 }
+pub fn SubscribeOkMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn SubscribeOkMessage::equal(Self, Self) -> Bool
 pub fn SubscribeOkMessage::not_equal(Self, Self) -> Bool
 pub fn SubscribeOkMessage::to_repr(Self) -> @debug.Repr
@@ -654,7 +790,7 @@ pub(all) struct TrackName {
   namespace_fields : Array[Bytes]
   name : Bytes
 }
-pub fn TrackName::encoded_size(Self) -> Result[Int32, CodecError]
+pub fn TrackName::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn TrackName::equal(Self, Self) -> Bool
 pub fn TrackName::from_utf8_field(String, String) -> Self
 pub fn TrackName::from_utf8_fields(Array[String], String) -> Self
@@ -666,7 +802,7 @@ pub fn TrackName::to_repr(Self) -> @debug.Repr
 pub(all) struct TrackNamespace {
   fields : Array[Bytes]
 }
-pub fn TrackNamespace::encoded_size(Self) -> Result[Int32, CodecError]
+pub fn TrackNamespace::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn TrackNamespace::equal(Self, Self) -> Bool
 pub fn TrackNamespace::not_equal(Self, Self) -> Bool
 pub fn TrackNamespace::to_repr(Self) -> @debug.Repr

@@ -28,10 +28,31 @@ priv struct RelayListener[C] {
 }
 
 ///|
+/// Configuration for one native relay server: the transport-independent relay
+/// limits and the native QUIC listener/connection limits. `relay` is passed to
+/// `RelayCore`, `relay.session_config`/`relay.driver_config` to each
+/// connection's session and driver, and `transport` to the listener and every
+/// accepted connection.
+#derive(Debug, Eq)
+pub(all) struct RelayServerConfig {
+  relay : @relay_core.RelayConfig
+  transport : @transport.TransportConfig
+}
+
+///|
+#warnings("-missing_doc")
+pub fn RelayServerConfig::default() -> RelayServerConfig {
+  {
+    relay: @relay_core.RelayConfig::default(),
+    transport: @transport.TransportConfig::default(),
+  }
+}
+
+///|
 priv struct RelayEngine[C] {
   listener : RelayListener[C]
   core : @relay_core.RelayCore
-  config : @relay_core.RelayConfig
+  config : RelayServerConfig
   connections : Map[Int64, RelayConnectionEntry[C]]
   mut closing_connections : Array[C]
   mut listener_closed : Bool
@@ -41,12 +62,12 @@ priv struct RelayEngine[C] {
 ///|
 fn[C] RelayEngine::new(
   listener : RelayListener[C],
-  config : RelayConfig,
+  config : RelayServerConfig,
   clock : () -> UInt64,
 ) -> RelayEngine[C] {
   {
     listener,
-    core: @relay_core.RelayCore::new(config),
+    core: @relay_core.RelayCore::new(config.relay),
     config,
     connections: {},
     closing_connections: [],
@@ -69,22 +90,22 @@ pub type RelayConfig = @relay_core.RelayConfig
 /// Start a native Draft 22 MoQ relay listener from a TLS certificate source.
 /// `clock` is the monotonic millisecond source shared by the core and every
 /// connection driver. It defaults to the platform monotonic clock
-/// (`@transport.monotonic_now_ms`). `config.transport_config` configures the
-/// listener and every accepted connection, `config.session_config` configures
-/// each relay session, and `config.driver_config` configures each session
+/// (`@transport.monotonic_now_ms`). `config.transport` configures the listener
+/// and every accepted connection, `config.relay.session_config` configures each
+/// relay session, and `config.relay.driver_config` configures each session
 /// driver.
 pub fn RelayServer::listen_tls(
   tls : @transport.ServerTls,
   bind_host : String,
   port : Int32,
-  config~ : RelayConfig = RelayConfig::default(),
+  config~ : RelayServerConfig = RelayServerConfig::default(),
   clock~ : () -> UInt64 = fn() { @transport.monotonic_now_ms() },
 ) -> RelayServer raise @transport.TransportError {
   let listener = @transport.Server::listen_tls(
     tls,
     bind_host,
     port,
-    config=config.transport_config,
+    config=config.transport,
     webtransport=true,
   )
   let listener_ops = RelayListener::{
@@ -143,11 +164,32 @@ pub fn RelayServer::poll(
 /// Block until the relay core closes and every pending connection shutdown
 /// completes, while driving acceptance, timers, and IO; listener failures are
 /// raised. Per-connection transport failures are converted to
-/// `transport_closed`/cleanup by the cycle instead of escaping.
+/// `transport_closed`/cleanup by the cycle instead of escaping. `on_failures`
+/// receives the relay failures drained after each cycle (the same records as
+/// `take_failures`), so a long-running server can log or export them without
+/// letting the bounded failure queue overflow.
 pub fn RelayServer::run(
   self : RelayServer,
+  on_failures~ : (Array[@relay_core.RelayFailure]) -> Unit = fn(_) { () },
 ) -> Unit raise @transport.TransportError {
-  self.engine.run()
+  self.engine.run(on_failures~)
+}
+
+///|
+/// Current relay counters. The adapter can sample this every cycle without
+/// draining state.
+pub fn RelayServer::stats(self : RelayServer) -> @relay_core.RelayStats {
+  self.engine.core.stats()
+}
+
+///|
+/// Drain recorded unexpected failures in FIFO order. The core bounds the queue
+/// by `RelayConfig::max_failures`; overflow increments
+/// `RelayStats::failure_overflows`.
+pub fn RelayServer::take_failures(
+  self : RelayServer,
+) -> Array[@relay_core.RelayFailure] {
+  self.engine.core.take_failures()
 }
 
 ///|
@@ -168,7 +210,7 @@ pub fn RelayServer::draining(self : RelayServer) -> Bool {
 
 ///|
 /// Close the listener and every active connection immediately. Connection
-/// shutdown waits are bounded by two `transport_config.close_timeout_ms`
+/// shutdown waits are bounded by two `config.transport.close_timeout_ms`
 /// stages (normal and forced shutdown); they happen outside the event loop.
 /// Idempotent.
 pub fn RelayServer::close(self : RelayServer) -> Unit {
@@ -264,14 +306,23 @@ fn[C : RelayConnectionOps] RelayEngine::poll_closing_after_close(
 ///|
 fn[C : RelayConnectionOps] RelayEngine::run(
   self : RelayEngine[C],
+  on_failures~ : (Array[@relay_core.RelayFailure]) -> Unit,
 ) -> Unit raise @transport.TransportError {
   while !self.core.closed() {
     self.poll(-1)
+    let failures = self.core.take_failures()
+    if !failures.is_empty() {
+      on_failures(failures)
+    }
   }
   while !self.closing_connections.is_empty() {
     self.poll_closing_after_close(-1, true)
   }
   self.close_listener()
+  let failures = self.core.take_failures()
+  if !failures.is_empty() {
+    on_failures(failures)
+  }
 }
 
 ///|
@@ -371,7 +422,7 @@ fn[C : RelayConnectionOps] RelayEngine::poll_closing_connections(
   if self.closing_connections.is_empty() {
     return
   }
-  let timeout = self.config.transport_config.close_timeout_ms.to_uint64()
+  let timeout = self.config.transport.close_timeout_ms.to_uint64()
   let remaining : Array[C] = []
   for connection in self.closing_connections {
     if !@transport.ConnectionOps::poll_close_connection(
@@ -421,7 +472,8 @@ fn[C : RelayConnectionOps] RelayEngine::add_connection(
       }
     None => connection.offered_version()
   }
-  let session = match @relay_core.relay_session(config=self.config, version~) {
+  let session = match
+    @relay_core.relay_session(config=self.config.relay, version~) {
     Ok(value) => value
     Err(_) => {
       @transport.ConnectionOps::close_connection(connection, 0)
@@ -432,10 +484,24 @@ fn[C : RelayConnectionOps] RelayEngine::add_connection(
   let driver = @transport.QuicSessionPump::new(
     connection,
     session,
-    driver_config=self.config.driver_config,
+    driver_config=self.config.relay.driver_config,
   )
   driver.set_now_ms(now_ms)
-  let port = @relay_core.RelayConnectionPort::from_driver(driver~)
+  let port = @relay_core.RelayConnectionPort::new(
+    operations=@transport.QuicSessionPump::operations(driver),
+    failed=fn() { @transport.QuicSessionPump::failed(driver) },
+    receive=fn(event) { @transport.QuicSessionPump::receive(driver, event) },
+    set_time=fn(now) { @transport.QuicSessionPump::set_now_ms(driver, now) },
+    tick=fn() { @transport.QuicSessionPump::tick(driver) },
+    next_deadline_ms=fn() {
+      @transport.QuicSessionPump::next_deadline_ms(driver)
+    },
+    take_notices=fn() { @transport.QuicSessionPump::take_notices(driver) },
+    take_opened_streams=fn() {
+      @transport.QuicSessionPump::take_opened_streams(driver)
+    },
+    close=fn() { @transport.QuicSessionPump::begin_close(driver) },
+  )
   match self.core.add_connection(port) {
     Some(id) => self.connections[id] = { connection, driver, version, }
     None => self.closing_connections.push(connection)
@@ -515,8 +581,15 @@ fn[C : RelayConnectionOps] RelayEngine::drain_transport_events(
             self.core.transport_closed(id)
             running = false
           } else {
-            let capability = Some(conn.connection.datagram_send_capability()) catch {
+            let raw : @transport.DatagramSendCapability? = Some(
+              conn.connection.datagram_send_capability(),
+            ) catch {
               _ => None
+            }
+            let capability : @relay_core.RelayDatagramCapability? = match raw {
+              Some(cap) =>
+                Some({ enabled: cap.enabled, max_length: cap.max_length, })
+              None => None
             }
             self.core.connected(id, capability)
             if !self.core.connection_active(id) {

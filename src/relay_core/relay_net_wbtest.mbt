@@ -136,10 +136,10 @@ fn RelayPeer::subscribe_tracks_update(
     self.driver.receive(
       StreamData(
         StreamId(stream),
-        @protocol.encode_request_update({
-          request_id: update_id,
-          parameters: [{ kind: 0x34UL, value: NamespacePrefix(prefix), }],
-        }).unwrap(),
+        @protocol.encode_request_update(
+          { request_id: update_id, parameters: [TrackNamespacePrefix(prefix)], },
+          RequestStream,
+        ).unwrap(),
       ),
     ),
   )
@@ -169,7 +169,7 @@ fn RelayPeer::fetch(
         @protocol.encode_fetch({
           request_id,
           track,
-          parameters: [{ kind: 0x21UL, value: LocationFilter(filter), }],
+          parameters: [LocationFilter(filter)],
         }).unwrap(),
       ),
     ),
@@ -182,7 +182,10 @@ fn peer_accept_local_publish(peer : RelayPeer, stream : Int64) -> Unit {
     peer.driver.receive(
       StreamData(
         StreamId(stream),
-        @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
+        @protocol.encode_request_ok(
+          { parameters: [], properties: b"", },
+          Publish,
+        ).unwrap(),
       ),
     ),
   )
@@ -386,7 +389,7 @@ test "stopping link opens no new targets and completes PUBLISH_DONE after drain"
 
   ignore(sub.driver.receive(StreamReset(StreamId(40), 7UL)))
   core.cycle(0UL)
-  let link = core.tracks[track_key(track)].links[0]
+  let link = only_track_link(core.tracks[track_key(track)])
   assert_true(link.stopping)
   assert_true(link.active)
   assert_false(link.done_sent)
@@ -484,11 +487,11 @@ fn setup_restarted_subscribe_tracks(
 
   sub.subscribe_tracks_update(40, 2UL, { fields: [b"other"], })
   core.cycle(0UL)
-  assert_true(core.tracks[key].links[0].stopping)
+  assert_true(only_track_link(core.tracks[key]).stopping)
   assert_eq(sub_conn.outgoing_publishes.length(), 1)
   sub.subscribe_tracks_update(40, 4UL, prefix)
   core.cycle(0UL)
-  assert_true(core.tracks[key].links[0].stopping)
+  assert_true(only_track_link(core.tracks[key]).stopping)
   assert_eq(core.tracks[key].links.length(), 1)
   assert_eq(sub_conn.outgoing_publishes.length(), 1)
   ignore(sub.transport.take_calls())
@@ -519,7 +522,7 @@ test "prefix update that re-adds a track republishes after the old link drains" 
   peer_accept_local_publish(sub, 22)
   core.cycle(0UL)
   assert_eq(core.tracks[key].links.length(), 1)
-  assert_false(core.tracks[key].links[0].stopping)
+  assert_false(only_track_link(core.tracks[key]).stopping)
 }
 
 ///|
@@ -544,7 +547,7 @@ test "peer-ended stopping PUBLISH republishes when the registration still matche
   peer_accept_local_publish(sub, 22)
   core.cycle(0UL)
   assert_eq(core.tracks[key].links.length(), 1)
-  assert_false(core.tracks[key].links[0].stopping)
+  assert_false(only_track_link(core.tracks[key]).stopping)
 }
 
 ///|
@@ -640,7 +643,7 @@ test "direct subscription stops an active SUBSCRIBE_TRACKS PUBLISH" {
   core.cycle(0UL)
   assert_eq(core.tracks[key].links.length(), 1)
   assert_true(sub_conn.outgoing_publishes.is_empty())
-  let link = core.tracks[key].links[0]
+  let link = only_track_link(core.tracks[key])
   assert_true(link.kind is RegisteredSubscription)
   assert_false(link.stopping)
   let calls = sub.transport.take_calls()
@@ -705,7 +708,7 @@ test "SUBSCRIBE_TRACKS push is suppressed by an active direct subscription" {
   assert_true(sub_conn.outgoing_publishes.is_empty())
   assert_eq(sub_conn.subscribe_tracks.length(), 1)
   assert_eq(core.tracks[key].links.length(), 1)
-  let link = core.tracks[key].links[0]
+  let link = only_track_link(core.tracks[key])
   assert_true(link.kind is RegisteredSubscription)
   assert_false(link.stopping)
   assert_eq(transport_open_count(sub.transport.take_calls()), 0)
@@ -1075,12 +1078,15 @@ test "stopping link rejects REQUEST_UPDATE and retires" {
   )
   ignore(sub.transport.take_calls())
   let old_request_id = sorted_request_id_keys(sub_conn.outgoing_publishes)[0]
-  let old_link = core.tracks[key].links[0]
+  let old_link = only_track_link(core.tracks[key])
   ignore(
     sub.driver.receive(
       StreamData(
         StreamId(20),
-        @protocol.encode_request_update({ request_id: 6UL, parameters: [], }).unwrap(),
+        @protocol.encode_request_update(
+          { request_id: 6UL, parameters: [], },
+          RequestStream,
+        ).unwrap(),
       ),
     ),
   )

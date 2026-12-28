@@ -78,7 +78,7 @@ fn RelayCore::handle_publication(
         properties,
         parameters,
         publishers: [],
-        links: [],
+        links: {},
         cache,
       }
       self.tracks[key] = created
@@ -96,7 +96,7 @@ fn RelayCore::handle_publication(
     request_id: token.request_id(),
   })
   conn.publishers[token.request_id()] = { track_key: key, }
-  for link in hub.links {
+  for (_, link) in hub.links {
     if link.active && !link.done_sent && !link.stopping {
       link.pending_done = None
       self.clear_publish_done_retry(link)
@@ -200,7 +200,7 @@ fn RelayCore::end_track_links(
   reason : Bytes,
 ) -> Unit {
   let links = track.links.copy()
-  for link in links {
+  for (_, link) in links {
     if !link.active || link.done_sent {
       continue
     }

@@ -90,7 +90,7 @@ test "namespace reset preserves request GOAWAY deadline while track reset clears
     session.receive(
       StreamData(
         StreamId(30),
-        @protocol.encode_request_ok_for(
+        @protocol.encode_request_ok(
           { parameters: [], properties: b"", },
           Namespace,
         ).unwrap(),
@@ -102,14 +102,12 @@ test "namespace reset preserves request GOAWAY deadline while track reset clears
   assert_eq(session.receive(StreamData(StreamId(30), goaway)), Ok([]))
   ignore(session.take_notices())
   assert_true(
-    session.request_routing.request_goaway_deadlines.get(StreamId(30))
-    is Some(_),
+    session.router.request_goaway_deadlines.get(StreamId(30)) is Some(_),
   )
   ignore(session.receive(StreamReset(StreamId(30), 7UL)))
   ignore(session.take_notices())
   assert_true(
-    session.request_routing.request_goaway_deadlines.get(StreamId(30))
-    is Some(_),
+    session.router.request_goaway_deadlines.get(StreamId(30)) is Some(_),
   )
 
   let track = @protocol.TrackName::{
@@ -122,12 +120,9 @@ test "namespace reset preserves request GOAWAY deadline while track reset clears
   assert_eq(session.receive(StreamData(StreamId(32), goaway)), Ok([]))
   ignore(session.take_notices())
   assert_true(
-    session.request_routing.request_goaway_deadlines.get(StreamId(32))
-    is Some(_),
+    session.router.request_goaway_deadlines.get(StreamId(32)) is Some(_),
   )
   ignore(session.receive(StreamReset(StreamId(32), 7UL)))
   ignore(session.take_notices())
-  assert_true(
-    session.request_routing.request_goaway_deadlines.get(StreamId(32)) is None,
-  )
+  assert_true(session.router.request_goaway_deadlines.get(StreamId(32)) is None)
 }

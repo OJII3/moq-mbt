@@ -47,8 +47,8 @@ fn deadline_wbtest_publisher() -> Session raise {
           request_id: 1UL,
           track,
           parameters: [
-            { kind: 0x02UL, value: VarInt(10UL), },
-            { kind: 0x06UL, value: VarInt(20UL), },
+            ObjectDeliveryTimeout(10UL),
+            SubgroupDeliveryTimeout(20UL),
           ],
         }).unwrap(),
       ),
@@ -83,15 +83,15 @@ fn deadline_wbtest_open_group(
 ///|
 test "timed outgoing stream count tracks finish and committed close" {
   let session = deadline_wbtest_publisher()
-  assert_eq(session.object_streams.timed_outgoing_streams, 0)
+  assert_eq(session.objects.timed_outgoing_streams, 0)
   let (group, token) = deadline_wbtest_open_group(session, 0UL)
   ignore(session.receive(StreamOpened(Object(token), StreamId(50))))
   ignore(session.take_notices())
   ignore(group.finish().unwrap())
-  assert_eq(session.object_streams.timed_outgoing_streams, 1)
+  assert_eq(session.objects.timed_outgoing_streams, 1)
   assert_eq(session.next_deadline_ms(), Some(120UL))
   ignore(session.receive(StreamDataCommitted(StreamId(50))).unwrap())
-  assert_eq(session.object_streams.timed_outgoing_streams, 0)
+  assert_eq(session.objects.timed_outgoing_streams, 0)
   assert_eq(session.next_deadline_ms(), None)
 }
 
@@ -102,17 +102,17 @@ test "timed outgoing stream count tracks abort and end session" {
   ignore(session.receive(StreamOpened(Object(token), StreamId(50))))
   ignore(session.take_notices())
   ignore(group.finish().unwrap())
-  assert_eq(session.object_streams.timed_outgoing_streams, 1)
+  assert_eq(session.objects.timed_outgoing_streams, 1)
   ignore(group.abort(7UL).unwrap())
-  assert_eq(session.object_streams.timed_outgoing_streams, 0)
+  assert_eq(session.objects.timed_outgoing_streams, 0)
 
   let (group2, token2) = deadline_wbtest_open_group(session, 1UL)
   ignore(session.receive(StreamOpened(Object(token2), StreamId(51))))
   ignore(session.take_notices())
   ignore(group2.finish().unwrap())
-  assert_eq(session.object_streams.timed_outgoing_streams, 1)
+  assert_eq(session.objects.timed_outgoing_streams, 1)
   ignore(session.close(0UL, b""))
-  assert_eq(session.object_streams.timed_outgoing_streams, 0)
+  assert_eq(session.objects.timed_outgoing_streams, 0)
   assert_eq(session.next_deadline_ms(), None)
 }
 
@@ -121,11 +121,11 @@ test "timed outgoing stream count increments when pending stream opens" {
   let session = deadline_wbtest_publisher()
   let (group, token) = deadline_wbtest_open_group(session, 0UL)
   ignore(group.finish().unwrap())
-  assert_eq(session.object_streams.timed_outgoing_streams, 0)
+  assert_eq(session.objects.timed_outgoing_streams, 0)
   assert_eq(session.next_deadline_ms(), Some(120UL))
   ignore(session.receive(StreamOpened(Object(token), StreamId(50))))
   ignore(session.take_notices())
-  assert_eq(session.object_streams.timed_outgoing_streams, 1)
+  assert_eq(session.objects.timed_outgoing_streams, 1)
   assert_eq(session.next_deadline_ms(), Some(120UL))
 }
 
@@ -136,13 +136,13 @@ test "timed outgoing stream count decrements on delivery timeout" {
   ignore(session.receive(StreamOpened(Object(token), StreamId(50))))
   ignore(session.take_notices())
   ignore(group.finish().unwrap())
-  assert_eq(session.object_streams.timed_outgoing_streams, 1)
+  assert_eq(session.objects.timed_outgoing_streams, 1)
   let before_deadline = session.receive(Clock(119UL)).unwrap()
   assert_eq(before_deadline.length(), 0)
-  assert_eq(session.object_streams.timed_outgoing_streams, 1)
+  assert_eq(session.objects.timed_outgoing_streams, 1)
   let expired = session.receive(Clock(120UL)).unwrap()
   assert_true(expired.contains(AbortSend(StreamId(50), 2UL)))
-  assert_eq(session.object_streams.timed_outgoing_streams, 0)
+  assert_eq(session.objects.timed_outgoing_streams, 0)
   assert_eq(session.next_deadline_ms(), None)
 }
 
@@ -151,12 +151,12 @@ test "timed pending stream timeout does not create a timed outgoing stream" {
   let session = deadline_wbtest_publisher()
   let (group, token) = deadline_wbtest_open_group(session, 0UL)
   ignore(group.finish().unwrap())
-  assert_eq(session.object_streams.timed_outgoing_streams, 0)
+  assert_eq(session.objects.timed_outgoing_streams, 0)
   ignore(session.receive(Clock(120UL)).unwrap())
   ignore(session.take_notices())
   assert_eq(
     session.receive(StreamOpened(Object(token), StreamId(50))),
     Ok([AbortSend(StreamId(50), 2UL)]),
   )
-  assert_eq(session.object_streams.timed_outgoing_streams, 0)
+  assert_eq(session.objects.timed_outgoing_streams, 0)
 }

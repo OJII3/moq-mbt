@@ -59,6 +59,7 @@ pub fn RelayCore::new(config : RelayConfig) -> RelayCore {
     dropped_datagrams: 0UL,
     link_overflows: 0UL,
     cache_rejected_objects: 0UL,
+    failure_overflows: 0UL,
     failures: [],
   }
 }
@@ -89,6 +90,8 @@ pub fn RelayCore::stats(self : RelayCore) -> RelayStats {
     cache_rejected_objects: self.cache_rejected_objects,
     cache_bytes: self.cache_bytes,
     buffered_bytes: self.buffered_bytes,
+    retained_bytes: self.retained_bytes(),
+    failure_overflows: self.failure_overflows,
   }
 }
 
@@ -98,6 +101,20 @@ pub fn RelayCore::take_failures(self : RelayCore) -> Array[RelayFailure] {
   let failures = self.failures
   self.failures = []
   failures
+}
+
+///|
+fn RelayCore::retained_bytes(self : RelayCore) -> UInt64 {
+  self.buffered_bytes + self.cache_bytes
+}
+
+///|
+fn RelayCore::push_failure(self : RelayCore, failure : RelayFailure) -> Unit {
+  if self.failures.length().to_uint64() >= self.config.max_failures {
+    self.failure_overflows = self.failure_overflows + 1UL
+    return
+  }
+  self.failures.push(failure)
 }
 
 ///|
@@ -155,6 +172,7 @@ pub fn RelayCore::add_connection(
     outgoing_publishes: {},
     links_by_stream: {},
     links_by_id: {},
+    stopping_links: {},
     targets: {},
     targets_by_stream: {},
     targets_by_token: {},
@@ -196,7 +214,7 @@ pub fn RelayCore::transport_closed(self : RelayCore, id : Int64) -> Unit {
 pub fn RelayCore::connected(
   self : RelayCore,
   id : Int64,
-  capability : @transport.DatagramSendCapability?,
+  capability : RelayDatagramCapability?,
 ) -> Unit {
   match self.connections.get(id) {
     None => ()
@@ -251,6 +269,8 @@ pub fn RelayCore::cycle(self : RelayCore, now_ms : UInt64) -> Unit {
   ignore(self.advance_time(now_ms))
   self.expire_drain_deadlines()
   self.tick_drivers()
+  self.expire_stopping_links()
+  self.expire_fetch_response_waits()
   self.drain_driver_outputs()
   self.flush_pending_outputs()
   self.drain_driver_outputs()
@@ -502,7 +522,7 @@ fn RelayCore::note_driver_failed(
   }
   conn.failure_recorded = true
   self.driver_failures = self.driver_failures + 1UL
-  self.failures.push(DriverFailed(conn.id))
+  self.push_failure(DriverFailed(conn.id))
 }
 
 ///|
@@ -519,6 +539,10 @@ fn relay_session_error_is_expected(error : @session.SessionError) -> Bool {
     | UnexpectedMessage
     | ObjectStreamNotReady
     | AliasInUse => true
+    // `UnexpectedStream` is a local adapter contract violation: the transport
+    // reported a stream the session never opened or accepted. It is not a
+    // protocol race with the peer, so it stays in the unexpected bucket.
+    UnexpectedStream => false
     _ => false
   }
 }
@@ -533,7 +557,7 @@ fn RelayCore::record_session_error(
     self.stale_session_errors = self.stale_session_errors + 1UL
   } else {
     self.unexpected_session_errors = self.unexpected_session_errors + 1UL
-    self.failures.push(UnexpectedSessionError(connection_id, error))
+    self.push_failure(UnexpectedSessionError(connection_id, error))
   }
 }
 
@@ -545,8 +569,7 @@ fn RelayCore::record_dropped_datagram(
   error : @session.SessionError,
 ) -> Unit {
   self.dropped_datagrams = self.dropped_datagrams + 1UL
-  self.unexpected_session_errors = self.unexpected_session_errors + 1UL
-  self.failures.push(
+  self.push_failure(
     DroppedDatagram(publisher_connection_id, subscriber_connection_id, error),
   )
 }
@@ -634,6 +657,7 @@ fn RelayCore::handle_opened_stream(
       match conn.fetch_responses.get(request_id) {
         Some(job) => {
           job.stream_open = true
+          job.stream_open_deadline_ms = None
           self.flush_fetch_response(conn, request_id)
         }
         None => ()
@@ -675,8 +699,13 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
         target.dead = true
         target.retired = true
         self.release_target_buffer(target)
-        target.link.active_targets.remove(target.id)
-        self.clear_publish_done_retry(target.link)
+        match conn.links_by_id.get(target.link_id) {
+          Some(link) => {
+            link.active_targets.remove(target.id)
+            self.clear_publish_done_retry(link)
+          }
+          None => ()
+        }
       }
       None => ()
     }
@@ -684,12 +713,17 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   conn.targets.clear()
   conn.targets_by_stream.clear()
   conn.targets_by_token.clear()
+  conn.stopping_links.clear()
   for stream in sorted_stream_keys(conn.upstream_streams) {
     match conn.upstream_streams.remove_and_get(stream) {
       Some(state) =>
-        for target in state.targets {
-          if !target.retired {
-            self.abort_downstream_target(target)
+        for target_id in state.targets {
+          match self.find_target(target_id) {
+            Some(target) =>
+              if !target.retired {
+                self.abort_downstream_target(target)
+              }
+            None => ()
           }
         }
       None => ()
@@ -699,23 +733,18 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   self.release_downstream_fetches(conn)
   for key in sorted_string_keys(self.tracks) {
     guard self.tracks.get(key) is Some(track) else { continue }
-    let kept_links : Array[SubscriberLink] = []
-    let mut removed_link = false
-    for link in track.links {
+    for link_id in sorted_int64_keys(track.links) {
+      guard track.links.get(link_id) is Some(link) else { continue }
       if link.connection_id == id {
         link.active = false
         link.done_sent = true
         link.pending_done = None
+        link.drain_deadline_ms = None
         link.retry_on_timer = false
         self.clear_publish_done_retry(link)
         link.active_targets.clear()
-        removed_link = true
-      } else {
-        kept_links.push(link)
+        track.links.remove(link_id)
       }
-    }
-    if removed_link {
-      track.links = kept_links
     }
     let kept_publishers : Array[PublisherSource] = []
     let mut removed_publisher = false
@@ -755,6 +784,9 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   conn.fill_stream_refs.clear()
   conn.upstream_fetch_jobs.clear()
   conn.downstream_fetch_jobs.clear()
+  for request_id in sorted_request_id_keys(conn.fetch_responses) {
+    self.drop_fetch_response(conn, request_id)
+  }
   conn.fetch_responses.clear()
   conn.fetch_response_bytes = 0UL
   conn.buffered_bytes = 0UL
@@ -818,6 +850,15 @@ fn RelayCore::subtract_connection_buffered_bytes(
 }
 
 ///|
+fn RelayCore::subtract_buffered_bytes(self : RelayCore, bytes : UInt64) -> Unit {
+  self.buffered_bytes = if bytes >= self.buffered_bytes {
+    0UL
+  } else {
+    self.buffered_bytes - bytes
+  }
+}
+
+///|
 fn RelayCore::retire_target(self : RelayCore, target : OutgoingTarget) -> Unit {
   if target.retired {
     return
@@ -825,9 +866,13 @@ fn RelayCore::retire_target(self : RelayCore, target : OutgoingTarget) -> Unit {
   target.retired = true
   target.dead = true
   self.release_target_buffer(target)
-  target.link.active_targets.remove(target.id)
   match self.connections.get(target.connection_id) {
     Some(conn) => {
+      let link = conn.links_by_id.get(target.link_id)
+      match link {
+        Some(link) => link.active_targets.remove(target.id)
+        None => ()
+      }
       match target.stream {
         Some(stream) =>
           match conn.targets_by_stream.get(stream) {
@@ -857,11 +902,15 @@ fn RelayCore::retire_target(self : RelayCore, target : OutgoingTarget) -> Unit {
           }
         None => ()
       }
+      match link {
+        Some(link) =>
+          if link.pending_done is Some(_) {
+            self.try_complete_link(link)
+          }
+        None => ()
+      }
     }
     None => ()
-  }
-  if target.link.pending_done is Some(_) {
-    self.try_complete_link(target.link)
   }
 }
 
@@ -940,6 +989,18 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
   for (_, conn) in self.connections {
     for (_, state) in conn.outgoing_publishes {
       result = @moq_core.min_deadline(result, state.deadline_ms)
+    }
+    for (_, job) in conn.fetch_responses {
+      if !job.stream_open {
+        result = @moq_core.min_deadline(result, job.stream_open_deadline_ms)
+      }
+    }
+    for link_id in sorted_int64_keys(conn.stopping_links) {
+      match conn.links_by_id.get(link_id) {
+        Some(link) =>
+          result = @moq_core.min_deadline(result, link.drain_deadline_ms)
+        None => ()
+      }
     }
     result = @moq_core.min_deadline(result, conn.drain_deadline_ms)
   }

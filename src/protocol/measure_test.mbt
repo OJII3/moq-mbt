@@ -72,73 +72,39 @@ test "encoded_size matches encoded length for track names and namespaces" {
 ///|
 test "parameters_encoded_size matches encoded length for every parameter kind" {
   let inner : Array[@protocol.MessageParameter] = [
-    { kind: 0x0a, value: VarInt(130), },
-    { kind: 0x20, value: Byte(3), },
-    { kind: 0x21, value: LocationFilter(NextObject), },
-    { kind: 0x22, value: Byte(1), },
-    {
-      kind: 0x25,
-      value: RangeFilter(
-        range_filter(Some(1), None, [{ start: 0, end: Some(5), }]),
-      ),
-    },
-    { kind: 0x26, value: RangeFilter(range_filter(None, None, [])), },
-    {
-      kind: 0x27,
-      value: RangeFilter(
-        range_filter(Some(1), None, [{ start: 1, end: None, }]),
-      ),
-    },
-    {
-      kind: 0x28,
-      value: RangeFilter(
-        range_filter(Some(2), Some(4), [{ start: 0, end: Some(9), }]),
-      ),
-    },
+    FillTimeout(130),
+    SubscriberPriority(3),
+    LocationFilter(NextObject),
+    GroupOrder(Ascending),
+    SubgroupFilter(range_filter(Some(1), None, [{ start: 0, end: Some(5), }])),
+    ObjectIdFilter(range_filter(None, None, [])),
+    PriorityFilter(range_filter(Some(1), None, [{ start: 1, end: None, }])),
+    ObjectPropertyFilter(
+      range_filter(Some(2), Some(4), [{ start: 0, end: Some(9), }]),
+    ),
   ]
   let parameters : Array[@protocol.MessageParameter] = [
-    { kind: 0x02, value: VarInt(1), },
-    { kind: 0x03, value: Data(b"token"), },
-    { kind: 0x06, value: VarInt(130), },
-    { kind: 0x10, value: Byte(1), },
-    { kind: 0x20, value: Byte(9), },
-    { kind: 0x21, value: LocationFilter(AbsoluteRange(1, 2, 3, 4)), },
-    { kind: 0x23, value: FillParameters(inner), },
-    {
-      kind: 0x25,
-      value: RangeFilter(
-        range_filter(Some(1), None, [{ start: 0, end: Some(255), }]),
-      ),
-    },
-    {
-      kind: 0x26,
-      value: RangeFilter(
-        range_filter(Some(1), None, [{ start: 3, end: None, }]),
-      ),
-    },
-    {
-      kind: 0x27,
-      value: RangeFilter(
-        range_filter(Some(2), None, [{ start: 0, end: Some(1), }]),
-      ),
-    },
-    {
-      kind: 0x28,
-      value: RangeFilter(
-        range_filter(Some(3), Some(4), [{ start: 0, end: Some(7), }]),
-      ),
-    },
-    {
-      kind: 0x29,
-      value: RangeFilter(
-        range_filter(Some(4), Some(6), [{ start: 0, end: None, }]),
-      ),
-    },
-    { kind: 0x32, value: VarInt(9), },
-    { kind: 0x34, value: NamespacePrefix(sample_namespace()), },
+    ObjectDeliveryTimeout(1),
+    AuthorizationToken(b"token"),
+    SubgroupDeliveryTimeout(130),
+    Forward(true),
+    SubscriberPriority(9),
+    LocationFilter(AbsoluteRange(1, 2, 3, 4)),
+    FillParameters(inner),
+    SubgroupFilter(range_filter(Some(1), None, [{ start: 0, end: Some(255), }])),
+    ObjectIdFilter(range_filter(Some(1), None, [{ start: 3, end: None, }])),
+    PriorityFilter(range_filter(Some(2), None, [{ start: 0, end: Some(1), }])),
+    ObjectPropertyFilter(
+      range_filter(Some(3), Some(4), [{ start: 0, end: Some(7), }]),
+    ),
+    TrackPropertyFilter(
+      range_filter(Some(4), Some(6), [{ start: 0, end: None, }]),
+    ),
+    NewGroupRequest(9),
+    TrackNamespacePrefix(sample_namespace()),
   ]
   let message = @protocol.RequestUpdateMessage::{ request_id: 130, parameters, }
-  let wire = @protocol.encode_request_update(message).unwrap()
+  let wire = @protocol.encode_request_update(message, RequestStream).unwrap()
   let expected = @protocol.encode_vi64(2).length() +
     2 +
     @protocol.encode_vi64(130).length() +
@@ -173,12 +139,12 @@ test "ControlMessage::encoded_size matches every control encoder" {
   let subscribe = @protocol.SubscribeMessage::{
     request_id: 1,
     track,
-    parameters: [{ kind: 0x02, value: VarInt(1), }],
+    parameters: [ObjectDeliveryTimeout(1)],
   }
   let track_status = @protocol.SubscribeMessage::{
     request_id: 2,
     track,
-    parameters: [{ kind: 0x03, value: Data(b"t"), }],
+    parameters: [AuthorizationToken(b"t")],
   }
   let publish = @protocol.PublishMessage::{
     request_id: 3,
@@ -193,20 +159,17 @@ test "ControlMessage::encoded_size matches every control encoder" {
     properties: b"",
   }
   let request_ok = @protocol.RequestOkMessage::{
-    parameters: [{ kind: 0x08, value: VarInt(5), }],
+    parameters: [Expires(5)],
     properties: b"",
   }
   let request_update = @protocol.RequestUpdateMessage::{
     request_id: 5,
-    parameters: [{ kind: 0x02, value: VarInt(1), }],
+    parameters: [ObjectDeliveryTimeout(1)],
   }
   let fetch = @protocol.FetchMessage::{
     request_id: 6,
     track,
-    parameters: [
-      { kind: 0x03, value: Data(b"f"), },
-      { kind: 0x21, value: LocationFilter(NextObject), },
-    ],
+    parameters: [AuthorizationToken(b"f"), LocationFilter(NextObject)],
   }
   let fetch_ok = @protocol.FetchOkMessage::{
     end_of_track: 0,
@@ -232,17 +195,17 @@ test "ControlMessage::encoded_size matches every control encoder" {
   let publish_namespace = @protocol.NamespaceRequestMessage::{
     request_id: 7,
     track_namespace: ns,
-    parameters: [{ kind: 0x03, value: Data(b"a"), }],
+    parameters: [AuthorizationToken(b"a")],
   }
   let subscribe_namespace = @protocol.NamespaceRequestMessage::{
     request_id: 8,
     track_namespace: ns,
-    parameters: [{ kind: 0x03, value: Data(b"b"), }],
+    parameters: [AuthorizationToken(b"b")],
   }
   let subscribe_tracks = @protocol.NamespaceRequestMessage::{
     request_id: 9,
     track_namespace: ns,
-    parameters: [{ kind: 0x02, value: VarInt(1), }],
+    parameters: [ObjectDeliveryTimeout(1)],
   }
   let namespace_suffix = @protocol.NamespaceSuffixMessage::{
     track_namespace: ns,
@@ -252,19 +215,19 @@ test "ControlMessage::encoded_size matches every control encoder" {
     track_name: b"t",
   }
   let publish_state_notify = @protocol.PublishStateNotifyMessage::{
-    parameters: [{ kind: 0x09, value: Location(1, 2), }],
+    parameters: [LargestObject(1, 2)],
   }
   let cases : Array[
-    (@protocol.ControlMessage, Result[Bytes, @protocol.CodecError]),
+    (@protocol.ControlMessage, Result[Bytes, @protocol.EncodeError]),
   ] = [
     (Subscribe(subscribe), @protocol.encode_subscribe(subscribe)),
     (TrackStatus(track_status), @protocol.encode_track_status(track_status)),
     (Publish(publish), @protocol.encode_publish(publish)),
     (SubscribeOk(subscribe_ok), @protocol.encode_subscribe_ok(subscribe_ok)),
-    (RequestOk(request_ok), @protocol.encode_request_ok(request_ok)),
+    (RequestOk(request_ok), @protocol.encode_request_ok(request_ok, Publish)),
     (
       RequestUpdate(request_update),
-      @protocol.encode_request_update(request_update),
+      @protocol.encode_request_update(request_update, RequestStream),
     ),
     (Fetch(fetch), @protocol.encode_fetch(fetch)),
     (FetchOk(fetch_ok), @protocol.encode_fetch_ok(fetch_ok)),
@@ -299,7 +262,10 @@ test "ControlMessage::encoded_size matches every control encoder" {
   ]
   for entry in cases {
     let (message, encoded) = entry
-    assert_eq(message.encoded_size().unwrap(), encoded.unwrap().length())
+    assert_eq(
+      message.encoded_size(AnyStream).unwrap(),
+      encoded.unwrap().length(),
+    )
   }
 }
 
@@ -317,20 +283,20 @@ test "message encoded_size helpers match their encoders" {
   )
 
   let request_ok = @protocol.RequestOkMessage::{
-    parameters: [{ kind: 0x09, value: Location(1, 2), }],
+    parameters: [LargestObject(1, 2)],
     properties: b"\x02\x2a",
   }
   assert_eq(
     request_ok.encoded_size(TrackStatus).unwrap(),
-    @protocol.encode_request_ok_for(request_ok, TrackStatus).unwrap().length(),
+    @protocol.encode_request_ok(request_ok, TrackStatus).unwrap().length(),
   )
   let publish_ok = @protocol.RequestOkMessage::{
-    parameters: [{ kind: 0x08, value: VarInt(5), }],
+    parameters: [Expires(5)],
     properties: b"",
   }
   assert_eq(
     publish_ok.encoded_size(Publish).unwrap(),
-    @protocol.encode_request_ok(publish_ok).unwrap().length(),
+    @protocol.encode_request_ok(publish_ok, Publish).unwrap().length(),
   )
 
   let fetch_ok = @protocol.FetchOkMessage::{
@@ -361,49 +327,55 @@ test "encoded_size reports the same validation errors as encoders" {
     namespace_fields: Array::make(33, b"x"),
     name: b"t",
   }
-  assert_eq(bad_track.encoded_size(), Err(InvalidTrackName))
-  assert_eq(
+  assert_encode_cause(bad_track.encoded_size(), InvalidTrackName)
+  assert_encode_cause(
     @protocol.encode_subscribe({
       request_id: 1,
       track: bad_track,
       parameters: [],
     }),
-    Err(InvalidTrackName),
+    InvalidTrackName,
   )
 
   let out_of_order : Array[@protocol.MessageParameter] = [
-    { kind: 0x20, value: Byte(1), },
-    { kind: 0x10, value: Byte(1), },
+    SubscriberPriority(1),
+    Forward(true),
   ]
-  assert_eq(
+  assert_encode_cause(
     @protocol.parameters_encoded_size(out_of_order),
-    Err(OptionsOutOfOrder),
+    OptionsOutOfOrder,
   )
-  assert_eq(
-    @protocol.encode_request_update({ request_id: 1, parameters: out_of_order, }),
-    Err(OptionsOutOfOrder),
+  assert_encode_cause(
+    @protocol.encode_request_update(
+      { request_id: 1, parameters: out_of_order, },
+      RequestStream,
+    ),
+    OptionsOutOfOrder,
   )
 
   let duplicate : Array[@protocol.MessageParameter] = [
-    { kind: 0x10, value: Byte(1), },
-    { kind: 0x10, value: Byte(1), },
+    Forward(true),
+    Forward(true),
   ]
-  assert_eq(
+  assert_encode_cause(
     @protocol.parameters_encoded_size(duplicate),
-    Err(DuplicateParameter(0x10)),
+    DuplicateParameter(0x10),
   )
-  assert_eq(
-    @protocol.encode_request_update({ request_id: 1, parameters: duplicate, }),
-    Err(DuplicateParameter(0x10)),
+  assert_encode_cause(
+    @protocol.encode_request_update(
+      { request_id: 1, parameters: duplicate, },
+      RequestStream,
+    ),
+    DuplicateParameter(0x10),
   )
 
-  assert_eq(
+  assert_encode_cause(
     @protocol.Setup::{ options: [{ kind: 1, value: Integer(0), }], }.encoded_size(),
-    Err(InvalidOptionValue(1)),
+    InvalidOptionValue(1),
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_setup({ options: [{ kind: 1, value: Integer(0), }], }),
-    Err(InvalidOptionValue(1)),
+    InvalidOptionValue(1),
   )
 
   let bad_fetch_ok = @protocol.FetchOkMessage::{
@@ -412,8 +384,11 @@ test "encoded_size reports the same validation errors as encoders" {
     parameters: [],
     track_properties: b"",
   }
-  assert_eq(bad_fetch_ok.encoded_size(), Err(InvalidEndOfTrack))
-  assert_eq(@protocol.encode_fetch_ok(bad_fetch_ok), Err(InvalidEndOfTrack))
+  assert_encode_cause(bad_fetch_ok.encoded_size(), InvalidEndOfTrack)
+  assert_encode_cause(
+    @protocol.encode_fetch_ok(bad_fetch_ok),
+    InvalidEndOfTrack,
+  )
 
   let bad_error = @protocol.RequestErrorMessage::{
     code: 1,
@@ -421,9 +396,9 @@ test "encoded_size reports the same validation errors as encoders" {
     reason: b"",
     redirect: b"https://example.test",
   }
-  assert_eq(bad_error.encoded_size(), Err(MalformedControlMessage))
-  assert_eq(
+  assert_encode_cause(bad_error.encoded_size(), MalformedControlMessage)
+  assert_encode_cause(
     @protocol.encode_request_error(bad_error),
-    Err(MalformedControlMessage),
+    MalformedControlMessage,
   )
 }

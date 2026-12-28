@@ -2,6 +2,8 @@
 test "Draft 22 version table maps ALPN and implementation names" {
   assert_eq(@protocol.alpn_for(Draft22), "moqt-22")
   assert_eq(@protocol.alpn_bytes_for(Draft22), b"moqt-22")
+  assert_eq(@protocol.http3_alpn, "h3")
+  assert_eq(@protocol.http3_alpn_bytes(), b"h3")
   assert_true(@protocol.implementation_version.length() > 0)
   assert_eq(
     @protocol.implementation_name("moq-mbt"),

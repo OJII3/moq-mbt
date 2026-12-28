@@ -23,7 +23,10 @@ let draft22_default_publisher_priority : Byte = 128
 
 ///|
 fn default_publisher_priority(track_properties : Bytes) -> Byte {
-  match @protocol.find_track_property_varint(track_properties, 0x0eUL) {
+  match
+    @protocol.find_track_property_varint(
+      track_properties, @protocol.track_property_default_publisher_priority,
+    ) {
     Ok(Some(value)) if value <= 255UL => value.to_byte()
     _ => draft22_default_publisher_priority
   }
@@ -113,17 +116,24 @@ fn resolve_range_filters(
   let object_sets : Array[ResolvedRangeFilterSet] = []
   let track_sets : Array[ResolvedRangeFilterSet] = []
   for parameter in parameters {
-    if !range_filter_parameter(parameter.kind) {
+    if !range_filter_parameter(parameter.kind()) {
       continue
     }
-    guard parameter.value is RangeFilter(filter) else { continue }
+    let filter = match parameter {
+      SubgroupFilter(filter)
+      | ObjectIdFilter(filter)
+      | PriorityFilter(filter)
+      | ObjectPropertyFilter(filter)
+      | TrackPropertyFilter(filter) => filter
+      _ => continue
+    }
     guard filter.set_id is Some(set_id) else { continue }
     let clause = ResolvedRangeFilterClause::{
-      kind: parameter.kind,
+      kind: parameter.kind(),
       property_type: filter.property_type,
       ranges: filter_spans_from_protocol(filter.ranges),
     }
-    if parameter.kind == 0x29UL {
+    if parameter is TrackPropertyFilter(_) {
       append_filter_clause(track_sets, set_id, clause)
     } else {
       append_filter_clause(object_sets, set_id, clause)
@@ -231,7 +241,7 @@ fn subscription_has_range_filter_update(
   parameters : Array[@protocol.MessageParameter],
 ) -> Bool {
   for parameter in parameters {
-    if range_filter_parameter(parameter.kind) {
+    if range_filter_parameter(parameter.kind()) {
       return true
     }
   }
@@ -246,17 +256,21 @@ fn range_filters_invalid(
   let clauses : Array[@moq_core.FilterClauseSpec] = []
   let flat_spans : Array[@moq_core.FilterSpan] = []
   for parameter in parameters {
-    if !range_filter_parameter(parameter.kind) {
+    if !range_filter_parameter(parameter.kind()) {
       continue
     }
-    match parameter.value {
-      RangeFilter(filter) => {
+    match parameter {
+      SubgroupFilter(filter)
+      | ObjectIdFilter(filter)
+      | PriorityFilter(filter)
+      | ObjectPropertyFilter(filter)
+      | TrackPropertyFilter(filter) => {
         let start = flat_spans.length()
         for range in filter.ranges {
           flat_spans.push({ start: range.start, end: range.end, })
         }
         clauses.push({
-          kind: parameter.kind,
+          kind: parameter.kind(),
           is_range_filter: true,
           set_id: match filter.set_id {
             Some(value) => Some(value.to_uint64())
@@ -269,7 +283,7 @@ fn range_filters_invalid(
       }
       _ =>
         clauses.push({
-          kind: parameter.kind,
+          kind: parameter.kind(),
           is_range_filter: false,
           set_id: None,
           property_type: None,

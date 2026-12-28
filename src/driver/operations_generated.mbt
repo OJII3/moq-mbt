@@ -9,7 +9,7 @@ pub fn SessionOperations::abort_object_stream(
   code : UInt64,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.abort_object_stream(stream, code) })
+  self.run_effects(fn() { session.abort_object_stream_effects(stream, code) })
 }
 
 ///|
@@ -20,7 +20,7 @@ pub fn SessionOperations::accept_fetch(
   response : @protocol.FetchOkMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.accept_fetch(request, response) })
+  self.run_effects(fn() { session.accept_fetch_effects(request, response) })
 }
 
 ///|
@@ -30,7 +30,7 @@ pub fn SessionOperations::accept_fetch_update(
   update : @session.InboundRequestUpdate,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.accept_fetch_update(update) })
+  self.run_effects(fn() { session.accept_fetch_update_effects(update) })
 }
 
 ///|
@@ -40,7 +40,9 @@ pub fn SessionOperations::accept_namespace_publication(
   request : @session.InboundRequest,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.accept_namespace_publication(request) })
+  self.run_effects(fn() {
+    session.accept_namespace_publication_effects(request)
+  })
 }
 
 ///|
@@ -51,8 +53,10 @@ pub fn SessionOperations::accept_namespace_subscription(
   application_namespaces : Array[@protocol.TrackNamespace],
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() {
-    session.accept_namespace_subscription(request, application_namespaces)
+  self.run_effects(fn() {
+    session.accept_namespace_subscription_effects(
+      request, application_namespaces,
+    )
   })
 }
 
@@ -64,8 +68,10 @@ pub fn SessionOperations::accept_namespace_subscription_update(
   response_message : @protocol.RequestOkMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() {
-    session.accept_namespace_subscription_update(update, response_message)
+  self.run_effects(fn() {
+    session.accept_namespace_subscription_update_effects(
+      update, response_message,
+    )
   })
 }
 
@@ -77,7 +83,9 @@ pub fn SessionOperations::accept_namespace_update(
   response : @protocol.RequestOkMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.accept_namespace_update(update, response) })
+  self.run_effects(fn() {
+    session.accept_namespace_update_effects(update, response)
+  })
 }
 
 ///|
@@ -88,7 +96,9 @@ pub fn SessionOperations::accept_publication(
   response~ : @protocol.RequestOkMessage = { parameters: [], properties: b"", },
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.accept_publication(request, response~) })
+  self.run_effects(fn() {
+    session.accept_publication_effects(request, response~)
+  })
 }
 
 ///|
@@ -99,7 +109,9 @@ pub fn SessionOperations::accept_subscribe_tracks(
   response~ : @protocol.RequestOkMessage = { parameters: [], properties: b"", },
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.accept_subscribe_tracks(request, response~) })
+  self.run_effects(fn() {
+    session.accept_subscribe_tracks_effects(request, response~)
+  })
 }
 
 ///|
@@ -110,8 +122,8 @@ pub fn SessionOperations::accept_subscribe_tracks_update(
   response : @protocol.RequestOkMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() {
-    session.accept_subscribe_tracks_update(update, response)
+  self.run_effects(fn() {
+    session.accept_subscribe_tracks_update_effects(update, response)
   })
 }
 
@@ -123,7 +135,9 @@ pub fn SessionOperations::accept_subscription(
   publisher~ : @session.RequestId? = None,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.accept_subscription(request, publisher~) })
+  self.run_effects(fn() {
+    session.accept_subscription_effects(request, publisher~)
+  })
 }
 
 ///|
@@ -134,7 +148,9 @@ pub fn SessionOperations::accept_subscription_update(
   response : @protocol.RequestOkMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.accept_subscription_update(update, response) })
+  self.run_effects(fn() {
+    session.accept_subscription_update_effects(update, response)
+  })
 }
 
 ///|
@@ -145,7 +161,9 @@ pub fn SessionOperations::accept_track_status(
   response : @protocol.RequestOkMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.accept_track_status(request, response) })
+  self.run_effects(fn() {
+    session.accept_track_status_effects(request, response)
+  })
 }
 
 ///|
@@ -164,7 +182,7 @@ pub fn SessionOperations::cancel_fetch(
   request_id : @session.RequestId,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.cancel_fetch(request_id) })
+  self.run_effects(fn() { session.cancel_fetch_effects(request_id) })
 }
 
 ///|
@@ -174,7 +192,7 @@ pub fn SessionOperations::cancel_request(
   request_id : @session.RequestId,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.cancel_request(request_id) })
+  self.run_effects(fn() { session.cancel_request_effects(request_id) })
 }
 
 ///|
@@ -188,7 +206,7 @@ pub fn SessionOperations::close(
   match (self.prepare)() {
     Some(error) => Err(error)
     None =>
-      match (self.commit)(session.close(code, reason)) {
+      match (self.commit)(session.close_effects(code, reason)) {
         None => Ok(())
         Some(error) => Err(error)
       }
@@ -213,8 +231,8 @@ pub fn SessionOperations::fetch_track(
   parameters : Array[@protocol.MessageParameter],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() {
-    session.fetch_track(track, start, end, parameters)
+  self.run_with_effects(fn() {
+    session.fetch_track_effects(track, start, end, parameters)
   })
 }
 
@@ -234,7 +252,7 @@ pub fn SessionOperations::finish_fetch(
   request_id : @session.RequestId,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.finish_fetch(request_id) })
+  self.run_effects(fn() { session.finish_fetch_effects(request_id) })
 }
 
 ///|
@@ -244,7 +262,7 @@ pub fn SessionOperations::finish_object_stream(
   stream : @session.StreamId,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.finish_object_stream(stream) })
+  self.run_effects(fn() { session.finish_object_stream_effects(stream) })
 }
 
 ///|
@@ -254,7 +272,9 @@ pub fn SessionOperations::finish_subscription_updates(
   request_id : @session.RequestId,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.finish_subscription_updates(request_id) })
+  self.run_effects(fn() {
+    session.finish_subscription_updates_effects(request_id)
+  })
 }
 
 ///|
@@ -264,10 +284,7 @@ pub fn SessionOperations::forget_desired_subscriptions(
   track : @protocol.TrackName,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() {
-    session.forget_desired_subscriptions(track)
-    Ok([])
-  })
+  self.run_effects(fn() { session.forget_desired_subscriptions_effects(track) })
 }
 
 ///|
@@ -295,8 +312,8 @@ pub fn SessionOperations::open_object_group(
 ) -> Result[SessionObjectGroupWriter, SessionOperationError] {
   let session = self.session
   match
-    self.run_with_actions(fn() {
-      session.open_object_group(
+    self.run_with_effects(fn() {
+      session.open_object_group_effects(
         subscription_stream,
         group_id,
         end_of_group~,
@@ -316,8 +333,8 @@ pub fn SessionOperations::open_object_stream(
   header : @protocol.SubgroupHeader,
 ) -> Result[@session.ObjectStreamToken, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() {
-    session.open_object_stream(subscription_stream, header)
+  self.run_with_effects(fn() {
+    session.open_object_stream_effects(subscription_stream, header)
   })
 }
 
@@ -328,7 +345,7 @@ pub fn SessionOperations::publish_application_namespace(
   ns : @protocol.TrackNamespace,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.publish_application_namespace(ns) })
+  self.run_effects(fn() { session.publish_application_namespace_effects(ns) })
 }
 
 ///|
@@ -340,8 +357,8 @@ pub fn SessionOperations::publish_done(
   reason : Bytes,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() {
-    session.publish_done(subscription_stream, code, reason)
+  self.run_effects(fn() {
+    session.publish_done_effects(subscription_stream, code, reason)
   })
 }
 
@@ -353,8 +370,8 @@ pub fn SessionOperations::publish_namespace(
   parameters : Array[@protocol.MessageParameter],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() {
-    session.publish_namespace(track_namespace, parameters)
+  self.run_with_effects(fn() {
+    session.publish_namespace_effects(track_namespace, parameters)
   })
 }
 
@@ -366,7 +383,7 @@ pub fn SessionOperations::publish_skipped(
   track : @protocol.TrackName,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.publish_skipped(request_id, track) })
+  self.run_effects(fn() { session.publish_skipped_effects(request_id, track) })
 }
 
 ///|
@@ -379,8 +396,8 @@ pub fn SessionOperations::publish_track(
   parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() {
-    session.publish_track(track, track_alias, properties~, parameters~)
+  self.run_with_effects(fn() {
+    session.publish_track_effects(track, track_alias, properties~, parameters~)
   })
 }
 
@@ -406,7 +423,7 @@ pub fn SessionOperations::reject_fetch(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.reject_fetch(request, error) })
+  self.run_effects(fn() { session.reject_fetch_effects(request, error) })
 }
 
 ///|
@@ -417,7 +434,7 @@ pub fn SessionOperations::reject_fetch_update(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.reject_fetch_update(update, error) })
+  self.run_effects(fn() { session.reject_fetch_update_effects(update, error) })
 }
 
 ///|
@@ -428,7 +445,9 @@ pub fn SessionOperations::reject_namespace_publication(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.reject_namespace_publication(request, error) })
+  self.run_effects(fn() {
+    session.reject_namespace_publication_effects(request, error)
+  })
 }
 
 ///|
@@ -439,8 +458,8 @@ pub fn SessionOperations::reject_namespace_subscription(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() {
-    session.reject_namespace_subscription(request, error)
+  self.run_effects(fn() {
+    session.reject_namespace_subscription_effects(request, error)
   })
 }
 
@@ -452,8 +471,8 @@ pub fn SessionOperations::reject_namespace_subscription_update(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() {
-    session.reject_namespace_subscription_update(update, error)
+  self.run_effects(fn() {
+    session.reject_namespace_subscription_update_effects(update, error)
   })
 }
 
@@ -465,7 +484,9 @@ pub fn SessionOperations::reject_namespace_update(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.reject_namespace_update(update, error) })
+  self.run_effects(fn() {
+    session.reject_namespace_update_effects(update, error)
+  })
 }
 
 ///|
@@ -476,7 +497,7 @@ pub fn SessionOperations::reject_publication(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.reject_publication(request, error) })
+  self.run_effects(fn() { session.reject_publication_effects(request, error) })
 }
 
 ///|
@@ -487,7 +508,9 @@ pub fn SessionOperations::reject_subscribe_tracks(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.reject_subscribe_tracks(request, error) })
+  self.run_effects(fn() {
+    session.reject_subscribe_tracks_effects(request, error)
+  })
 }
 
 ///|
@@ -498,8 +521,8 @@ pub fn SessionOperations::reject_subscribe_tracks_update(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() {
-    session.reject_subscribe_tracks_update(update, error)
+  self.run_effects(fn() {
+    session.reject_subscribe_tracks_update_effects(update, error)
   })
 }
 
@@ -511,7 +534,7 @@ pub fn SessionOperations::reject_subscription(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.reject_subscription(request, error) })
+  self.run_effects(fn() { session.reject_subscription_effects(request, error) })
 }
 
 ///|
@@ -522,7 +545,9 @@ pub fn SessionOperations::reject_subscription_update(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.reject_subscription_update(update, error) })
+  self.run_effects(fn() {
+    session.reject_subscription_update_effects(update, error)
+  })
 }
 
 ///|
@@ -533,17 +558,17 @@ pub fn SessionOperations::reject_track_status(
   error : @protocol.RequestErrorMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.reject_track_status(request, error) })
+  self.run_effects(fn() { session.reject_track_status_effects(request, error) })
 }
 
 ///|
-/// Run the session operation through the driver without routing emitted actions.
+/// Run `Session::remove_published_track` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::remove_published_track(
   self : SessionOperations,
   request_id : @session.RequestId,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_query(fn() { session.remove_published_track(request_id) })
+  self.run_effects(fn() { session.remove_published_track_effects(request_id) })
 }
 
 ///|
@@ -554,7 +579,9 @@ pub fn SessionOperations::send_fetch_object(
   object : @protocol.FetchObject,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.send_fetch_object(request_id, object) })
+  self.run_effects(fn() {
+    session.send_fetch_object_effects(request_id, object)
+  })
 }
 
 ///|
@@ -565,7 +592,9 @@ pub fn SessionOperations::send_fetch_range_end(
   range_end : @protocol.FetchRangeEnd,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.send_fetch_range_end(request_id, range_end) })
+  self.run_effects(fn() {
+    session.send_fetch_range_end_effects(request_id, range_end)
+  })
 }
 
 ///|
@@ -575,7 +604,7 @@ pub fn SessionOperations::send_goaway(
   timeout_ms : UInt64,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.send_goaway(timeout_ms) })
+  self.run_effects(fn() { session.send_goaway_effects(timeout_ms) })
 }
 
 ///|
@@ -586,7 +615,7 @@ pub fn SessionOperations::send_object(
   frame : @protocol.SubgroupFrame,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.send_object(stream, frame) })
+  self.run_effects(fn() { session.send_object_effects(stream, frame) })
 }
 
 ///|
@@ -597,8 +626,8 @@ pub fn SessionOperations::send_object_datagram(
   datagram : @protocol.ObjectDatagram,
 ) -> Result[@session.DatagramToken, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() {
-    session.send_object_datagram(subscription_stream, datagram)
+  self.run_with_effects(fn() {
+    session.send_object_datagram_effects(subscription_stream, datagram)
   })
 }
 
@@ -610,13 +639,13 @@ pub fn SessionOperations::send_object_datagram_for_track(
   datagram : @protocol.ObjectDatagram,
 ) -> Result[Array[@session.DatagramToken], SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() {
-    session.send_object_datagram_for_track(track, datagram)
+  self.run_with_effects(fn() {
+    session.send_object_datagram_for_track_effects(track, datagram)
   })
 }
 
 ///|
-/// Run the session operation through the driver without routing emitted actions.
+/// Run `Session::set_largest_published_location` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::set_largest_published_location(
   self : SessionOperations,
   request_id : @session.RequestId,
@@ -624,8 +653,10 @@ pub fn SessionOperations::set_largest_published_location(
   object_id : UInt64,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_query(fn() {
-    session.set_largest_published_location(request_id, group_id, object_id)
+  self.run_effects(fn() {
+    session.set_largest_published_location_effects(
+      request_id, group_id, object_id,
+    )
   })
 }
 
@@ -635,7 +666,7 @@ pub fn SessionOperations::start(
   self : SessionOperations,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.start() })
+  self.run_effects(fn() { session.start_effects() })
 }
 
 ///|
@@ -653,7 +684,7 @@ pub fn SessionOperations::subscribe_namespace(
   prefix : @protocol.TrackNamespace,
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() { session.subscribe_namespace(prefix) })
+  self.run_with_effects(fn() { session.subscribe_namespace_effects(prefix) })
 }
 
 ///|
@@ -664,7 +695,9 @@ pub fn SessionOperations::subscribe_track(
   parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() { session.subscribe_track(track, parameters~) })
+  self.run_with_effects(fn() {
+    session.subscribe_track_effects(track, parameters~)
+  })
 }
 
 ///|
@@ -675,7 +708,9 @@ pub fn SessionOperations::subscribe_tracks(
   parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() { session.subscribe_tracks(prefix, parameters~) })
+  self.run_with_effects(fn() {
+    session.subscribe_tracks_effects(prefix, parameters~)
+  })
 }
 
 ///|
@@ -726,7 +761,9 @@ pub fn SessionOperations::track_status(
   parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() { session.track_status(track, parameters~) })
+  self.run_with_effects(fn() {
+    session.track_status_effects(track, parameters~)
+  })
 }
 
 ///|
@@ -737,7 +774,9 @@ pub fn SessionOperations::update_fetch(
   parameters : Array[@protocol.MessageParameter],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() { session.update_fetch(request_id, parameters) })
+  self.run_with_effects(fn() {
+    session.update_fetch_effects(request_id, parameters)
+  })
 }
 
 ///|
@@ -748,8 +787,8 @@ pub fn SessionOperations::update_namespace_subscription(
   prefix : @protocol.TrackNamespace,
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() {
-    session.update_namespace_subscription(request_id, prefix)
+  self.run_with_effects(fn() {
+    session.update_namespace_subscription_effects(request_id, prefix)
   })
 }
 
@@ -761,8 +800,8 @@ pub fn SessionOperations::update_published_namespace(
   parameters : Array[@protocol.MessageParameter],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() {
-    session.update_published_namespace(request_id, parameters)
+  self.run_with_effects(fn() {
+    session.update_published_namespace_effects(request_id, parameters)
   })
 }
 
@@ -774,8 +813,8 @@ pub fn SessionOperations::update_subscribe_tracks(
   prefix : @protocol.TrackNamespace,
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() {
-    session.update_subscribe_tracks(request_id, prefix)
+  self.run_with_effects(fn() {
+    session.update_subscribe_tracks_effects(request_id, prefix)
   })
 }
 
@@ -787,8 +826,8 @@ pub fn SessionOperations::update_subscription(
   parameters : Array[@protocol.MessageParameter],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_actions(fn() {
-    session.update_subscription(request_id, parameters)
+  self.run_with_effects(fn() {
+    session.update_subscription_effects(request_id, parameters)
   })
 }
 
@@ -799,7 +838,7 @@ pub fn SessionOperations::withdraw_application_namespace(
   ns : @protocol.TrackNamespace,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_actions(fn() { session.withdraw_application_namespace(ns) })
+  self.run_effects(fn() { session.withdraw_application_namespace_effects(ns) })
 }
 
 ///|
@@ -809,7 +848,7 @@ pub fn SessionObjectGroupWriter::abort(
   code : UInt64,
 ) -> Result[Unit, SessionOperationError] {
   let writer = self.writer
-  self.operations.run_actions(fn() { writer.abort(code) })
+  self.operations.run_effects(fn() { writer.abort_effects(code) })
 }
 
 ///|
@@ -822,8 +861,8 @@ pub fn SessionObjectGroupWriter::begin_object(
   let writer = self.writer
   let operations = self.operations
   match
-    operations.run_with_actions(fn() {
-      writer.begin_object(payload_length, properties~)
+    operations.run_with_effects(fn() {
+      writer.begin_object_effects(payload_length, properties~)
     }) {
     Ok(object_writer) => Ok({ writer: object_writer, operations, })
     Err(error) => Err(error)
@@ -836,7 +875,7 @@ pub fn SessionObjectGroupWriter::finish(
   self : SessionObjectGroupWriter,
 ) -> Result[Unit, SessionOperationError] {
   let writer = self.writer
-  self.operations.run_actions(fn() { writer.finish() })
+  self.operations.run_effects(fn() { writer.finish_effects() })
 }
 
 ///|
@@ -845,7 +884,7 @@ pub fn SessionObjectGroupWriter::rotate(
   self : SessionObjectGroupWriter,
 ) -> Result[Unit, SessionOperationError] {
   let writer = self.writer
-  self.operations.run_actions(fn() { writer.rotate() })
+  self.operations.run_effects(fn() { writer.rotate_effects() })
 }
 
 ///|
@@ -855,7 +894,7 @@ pub fn SessionObjectGroupWriter::send(
   payload : Bytes,
 ) -> Result[Unit, SessionOperationError] {
   let writer = self.writer
-  self.operations.run_actions(fn() { writer.send(payload) })
+  self.operations.run_effects(fn() { writer.send_effects(payload) })
 }
 
 ///|
@@ -865,7 +904,7 @@ pub fn SessionObjectGroupWriter::send_frame(
   frame : @protocol.SubgroupFrame,
 ) -> Result[Unit, SessionOperationError] {
   let writer = self.writer
-  self.operations.run_actions(fn() { writer.send_frame(frame) })
+  self.operations.run_effects(fn() { writer.send_frame_effects(frame) })
 }
 
 ///|
@@ -882,7 +921,7 @@ pub fn SessionObjectWriter::finish(
   self : SessionObjectWriter,
 ) -> Result[Unit, SessionOperationError] {
   let writer = self.writer
-  self.operations.run_actions(fn() { writer.finish() })
+  self.operations.run_effects(fn() { writer.finish_effects() })
 }
 
 ///|
@@ -892,5 +931,5 @@ pub fn SessionObjectWriter::write(
   chunk : Bytes,
 ) -> Result[Unit, SessionOperationError] {
   let writer = self.writer
-  self.operations.run_actions(fn() { writer.write(chunk) })
+  self.operations.run_effects(fn() { writer.write_effects(chunk) })
 }

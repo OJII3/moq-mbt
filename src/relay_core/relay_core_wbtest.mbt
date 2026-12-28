@@ -285,9 +285,7 @@ test "scripted relay expires rendezvous subscription at injected deadline" {
   let harness = RelayHarness::new()
   harness.connect()
   let track = @protocol.TrackName::from_utf8_field("demo", "video")
-  harness.peer_subscribe(40, 0UL, track, parameters=[
-    { kind: 0x04UL, value: VarInt(100UL), },
-  ])
+  harness.peer_subscribe(40, 0UL, track, parameters=[RendezvousTimeout(100UL)])
   harness.core.cycle(1000UL)
   assert_eq(harness.core.pending_subscriptions.length(), 1)
   assert_eq(harness.core.next_deadline_ms(), Some(1100UL))
@@ -352,9 +350,7 @@ test "rendezvous deadline expires after queued PUBLISH is delivered" {
   let harness = RelayHarness::new()
   harness.connect()
   let track = @protocol.TrackName::from_utf8_field("demo", "video")
-  harness.peer_subscribe(40, 0UL, track, parameters=[
-    { kind: 0x04UL, value: VarInt(100UL), },
-  ])
+  harness.peer_subscribe(40, 0UL, track, parameters=[RendezvousTimeout(100UL)])
   harness.core.cycle(1000UL)
   assert_eq(harness.core.pending_subscriptions.length(), 1)
   harness.peer_publish(41, 2UL, track)
@@ -412,7 +408,7 @@ test "outgoing target retires when its pending-open buffer exceeds the cap" {
   harness.core.cycle(0UL)
   assert_eq(conn.targets.length(), 0)
   assert_eq(conn.targets_by_token.length(), 0)
-  let link = harness.core.tracks[track_key(track)].links[0]
+  let link = only_track_link(harness.core.tracks[track_key(track)])
   assert_true(link.active_targets.is_empty())
 }
 
@@ -467,7 +463,7 @@ test "zero-byte frames still count against a zero buffer cap" {
   let conn = harness.core.connections.get(harness.id).unwrap()
   assert_eq(conn.targets.length(), 0)
   assert_eq(conn.targets_by_token.length(), 0)
-  let link = harness.core.tracks[track_key(track)].links[0]
+  let link = only_track_link(harness.core.tracks[track_key(track)])
   assert_true(link.active_targets.is_empty())
 }
 
@@ -779,7 +775,7 @@ test "retry deadline saturates instead of wrapping near max time" {
   harness.core.cycle(0UL)
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
-  let link = harness.core.tracks[track_key(track)].links[0]
+  let link = only_track_link(harness.core.tracks[track_key(track)])
   link.pending_done = Some({ code: 2UL, reason: b"", })
   link.active_targets[999L] = true
   let now = 0xfffffffffffffff6UL
@@ -804,9 +800,7 @@ test "scripted relay close is idempotent and releases deadlines" {
   let harness = RelayHarness::new()
   harness.connect()
   let track = @protocol.TrackName::from_utf8_field("demo", "video")
-  harness.peer_subscribe(40, 0UL, track, parameters=[
-    { kind: 0x04UL, value: VarInt(100UL), },
-  ])
+  harness.peer_subscribe(40, 0UL, track, parameters=[RendezvousTimeout(100UL)])
   harness.core.cycle(1000UL)
   assert_eq(harness.core.next_deadline_ms(), Some(1100UL))
   harness.core.close()
@@ -989,9 +983,7 @@ test "FETCH_UPDATE with unsupported parameters releases the relayed upstream job
   let (conn, job) = harness.start_test_upstream_fetch(track, token)
   ignore(harness.transport.take_calls())
   let update = @session.InboundRequestUpdate::new(8UL, 10UL, 50)
-  harness.core.handle_fetch_update(conn, update, [
-    { kind: 0x22UL, value: Byte(2), },
-  ])
+  harness.core.handle_fetch_update(conn, update, [GroupOrder(Descending)])
   assert_eq(harness.core.upstream_fetches.length(), 0)
   assert_true(job.closed)
   assert_eq(conn.downstream_fetch_jobs.length(), 0)
@@ -1038,7 +1030,7 @@ test "retry deadline is not pushed forward by unrelated cycles" {
   harness.core.cycle(0UL)
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
-  let link = harness.core.tracks[track_key(track)].links[0]
+  let link = only_track_link(harness.core.tracks[track_key(track)])
   link.pending_done = Some({ code: 2UL, reason: b"", })
   link.active_targets[999L] = true
   harness.core.schedule_publish_done_retry(harness.id, link)
@@ -1072,7 +1064,7 @@ test "retry timer is scheduled when publish done becomes retryable outside retry
     ),
   )
   harness.core.cycle(0UL)
-  let link = harness.core.tracks[track_key(track)].links[0]
+  let link = only_track_link(harness.core.tracks[track_key(track)])
   link.active_targets.clear()
   link.pending_done = Some({ code: 2UL, reason: b"", })
   ignore(harness.core.advance_time(500UL))
@@ -1092,7 +1084,7 @@ test "permanent publish done error retires the link" {
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
   ignore(harness.transport.take_calls())
-  let link = harness.core.tracks[track_key(track)].links[0]
+  let link = only_track_link(harness.core.tracks[track_key(track)])
   link.pending_done = Some({ code: 2UL, reason: Bytes::make(1025, b'x'), })
   harness.core.try_complete_link(link)
   assert_eq(harness.core.tracks[track_key(track)].links.length(), 0)
@@ -1181,7 +1173,7 @@ test "retained track referenced by a pending subscription is not reclaimed" {
   ignore(harness.driver.receive(StreamData(StreamId(40), done_a)))
   harness.core.cycle(0UL)
   harness.peer_subscribe(50, 2UL, track_a, parameters=[
-    { kind: 0x04UL, value: VarInt(100000UL), },
+    RendezvousTimeout(100000UL),
   ])
   harness.core.cycle(0UL)
   assert_eq(harness.core.pending_subscriptions.length(), 1)

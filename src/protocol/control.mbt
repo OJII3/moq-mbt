@@ -206,8 +206,9 @@ fn validate_parameters_scope(
   context : ParameterScope,
 ) -> Result[Unit, CodecError] {
   for parameter in parameters {
-    if !parameter_allowed(parameter.kind, context) {
-      return Err(InvalidParameterScope(parameter.kind))
+    let kind = parameter.kind()
+    if !parameter_allowed(kind, context) {
+      return Err(InvalidParameterScope(kind))
     }
   }
   Ok(())
@@ -215,100 +216,32 @@ fn validate_parameters_scope(
 
 ///|
 fn parameter_allowed(kind : UInt64, context : ParameterScope) -> Bool {
-  match context {
-    Subscribe =>
-      kind == 0x02 ||
-      kind == 0x03 ||
-      kind == 0x04 ||
-      kind == 0x06 ||
-      kind == 0x10 ||
-      kind == 0x20 ||
-      kind == 0x21 ||
-      kind == 0x22 ||
-      kind == 0x23 ||
-      kind == 0x25 ||
-      kind == 0x26 ||
-      kind == 0x27 ||
-      kind == 0x28 ||
-      kind == 0x32 ||
-      kind == 0x35
-    TrackStatus => kind == 0x03 || kind == 0x35
-    Publish =>
-      kind == 0x02 ||
-      kind == 0x03 ||
-      kind == 0x06 ||
-      kind == 0x08 ||
-      kind == 0x09 ||
-      kind == 0x10 ||
-      kind == 0x20 ||
-      kind == 0x21 ||
-      kind == 0x22
-    SubscribeOk => kind == 0x08 || kind == 0x09
-    RequestUpdate =>
-      kind == 0x02 ||
-      kind == 0x03 ||
-      kind == 0x06 ||
-      kind == 0x10 ||
-      kind == 0x20 ||
-      kind == 0x21 ||
-      kind == 0x23 ||
-      kind == 0x25 ||
-      kind == 0x26 ||
-      kind == 0x27 ||
-      kind == 0x28 ||
-      kind == 0x29 ||
-      kind == 0x32 ||
-      kind == 0x34
-    Fetch =>
-      kind == 0x03 ||
-      kind == 0x0a ||
-      kind == 0x20 ||
-      kind == 0x21 ||
-      kind == 0x22 ||
-      kind == 0x25 ||
-      kind == 0x26 ||
-      kind == 0x27 ||
-      kind == 0x28 ||
-      kind == 0x35
-    FetchUpdate => kind == 0x03 || kind == 0x20
-    FetchOk => false
-    NamespaceRequest => kind == 0x03
-    SubscribeTracks =>
-      kind == 0x02 ||
-      kind == 0x03 ||
-      kind == 0x04 ||
-      kind == 0x06 ||
-      kind == 0x10 ||
-      kind == 0x20 ||
-      kind == 0x21 ||
-      kind == 0x22 ||
-      kind == 0x23 ||
-      kind == 0x25 ||
-      kind == 0x26 ||
-      kind == 0x27 ||
-      kind == 0x28 ||
-      kind == 0x29 ||
-      kind == 0x32 ||
-      kind == 0x35
-    PublishStateNotify => kind == 0x09 || kind == 0x10 || kind == 0x21
-    FillParameters =>
-      kind == 0x0a ||
-      kind == 0x20 ||
-      kind == 0x21 ||
-      kind == 0x22 ||
-      kind == 0x25 ||
-      kind == 0x26 ||
-      kind == 0x27 ||
-      kind == 0x28
+  let bit = match context {
+    Subscribe => scope_subscribe
+    TrackStatus => scope_track_status
+    Publish => scope_publish
+    SubscribeOk => scope_subscribe_ok
+    RequestUpdate => scope_request_update
+    Fetch => scope_fetch
+    FetchUpdate => scope_fetch_update
+    FetchOk => scope_fetch_ok
+    NamespaceRequest => scope_namespace_request
+    SubscribeTracks => scope_subscribe_tracks
+    PublishStateNotify => scope_publish_state_notify
+    FillParameters => scope_fill_parameters
     RequestOk(context) =>
       match context {
-        Publish => kind == 0x08
-        RequestUpdate => kind == 0x08 || kind == 0x09
-        FetchUpdate => false
-        TrackStatus => kind == 0x09
-        Namespace => kind == 0x08
-        SubscribeTracks => kind == 0x08
+        Publish => scope_request_ok_publish
+        RequestUpdate => scope_request_ok_request_update
+        FetchUpdate => scope_request_ok_fetch_update
+        TrackStatus => scope_request_ok_track_status
+        Namespace => scope_request_ok_namespace
+        SubscribeTracks => scope_request_ok_subscribe_tracks
       }
+  }
+  match parameter_meta(kind) {
+    Some(meta) => (meta.scopes & bit) != 0UL
+    None => false
   }
 }
 
@@ -335,11 +268,14 @@ fn validate_request_ok_any_stream(
   message : RequestOkMessage,
 ) -> Result[Unit, CodecError] {
   for parameter in message.parameters {
-    if parameter.kind != 0x08 && parameter.kind != 0x09 {
-      return Err(InvalidParameterScope(parameter.kind))
+    let kind = parameter.kind()
+    let is_expires = parameter is Expires(_)
+    let is_largest_object = parameter is LargestObject(_, _)
+    if !is_expires && !is_largest_object {
+      return Err(InvalidParameterScope(kind))
     }
-    if !message.properties.is_empty() && parameter.kind != 0x09 {
-      return Err(InvalidParameterScope(parameter.kind))
+    if !message.properties.is_empty() && !is_largest_object {
+      return Err(InvalidParameterScope(kind))
     }
   }
   if !valid_object_properties(message.properties) {

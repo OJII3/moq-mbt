@@ -556,6 +556,8 @@ async test "WebTransport connection and session lifecycle" {
   browser_client_accepts_injected_driver_config()
   browser_client_exposes_connection_read_accessors()
   webtransport_session_driver_pauses_and_resumes_receiving()
+  webtransport_session_driver_reports_handshake_timeout()
+  webtransport_session_driver_reports_async_start_failure()
 }
 
 ///|
@@ -653,6 +655,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
       None => fail("transport failure ended without a SessionEnded notice")
     }
   }
+  assert_eq(failed_driver.failure(), Some(Transport(Unavailable)))
   assert_eq(
     failed_driver.operations().start(),
     Err(Driver(Transport(Unavailable))),
@@ -1221,6 +1224,7 @@ async fn browser_client_exposes_connection_read_accessors() -> Unit {
     Err(error) => fail(error.message())
   }
   assert_eq(client.offered_version(), Draft22)
+  assert_eq(client.failure(), None)
   assert_true(client.start() is Ok(_))
   @js.sleep(5)
   assert_eq(client.negotiated_version(), Some(Draft22))
@@ -1314,7 +1318,7 @@ async fn webtransport_session_driver_pauses_and_resumes_receiving() -> Unit {
   }
   ffi_fake_push_created_data(
     @js_adapter.bytes_to_uint8array(
-      @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
+      @protocol.encode_request_ok({ parameters: [], properties: b"", }, Publish).unwrap(),
     ),
   )
   let mut published = false
@@ -1349,10 +1353,10 @@ async fn webtransport_session_driver_pauses_and_resumes_receiving() -> Unit {
   }
   let updates = 100
   for index in 0..<updates {
-    let update = @protocol.encode_request_update({
-      request_id: (3 + 2 * index).to_uint64(),
-      parameters: [],
-    }).unwrap()
+    let update = @protocol.encode_request_update(
+      { request_id: (3 + 2 * index).to_uint64(), parameters: [], },
+      RequestStream,
+    ).unwrap()
     ffi_fake_push_peer_bidi_data(@js_adapter.bytes_to_uint8array(update))
   }
   @js.sleep(10)
@@ -1727,3 +1731,53 @@ extern "js" fn ffi_last_timer_delay() -> Int32 =
   #| () => globalThis.__moqTimerTracker ? globalThis.__moqTimerTracker.lastDelay() : -1
 
 ///|
+
+///|
+async fn webtransport_session_driver_reports_handshake_timeout() -> Unit {
+  ffi_install_fake_webtransport("moqt-22", true, false)
+  let connection = match
+    @js_adapter.WebTransportConnection::connect(
+      "moqt://example.test/handshake-timeout",
+      config={
+        ..@js_adapter.WebTransportConfig::default(),
+        handshake_timeout_ms: 1,
+      },
+    ) {
+    Ok(connection) => connection
+    Err(error) => fail(error.message())
+  }
+  let session = match @session.Session::new(Client, Draft22, { options: [], }) {
+    Ok(session) => session
+    Err(_) => fail("session creation failed")
+  }
+  let driver = @js_adapter.WebTransportSessionDriver::new(connection, session)
+  assert_true(driver.start() is Ok(_))
+  @js.sleep(10)
+  assert_eq(driver.failure(), Some(HandshakeTimeout))
+  assert_true(driver.is_closed())
+  assert_true(connection.was_closed_locally())
+  ignore(connection.closed().wait())
+}
+
+///|
+async fn webtransport_session_driver_reports_async_start_failure() -> Unit {
+  ffi_install_fake_webtransport("moqt-22", false, false)
+  let connection = match
+    @js_adapter.WebTransportConnection::connect(
+      "moqt://example.test/async-start-failure",
+    ) {
+    Ok(connection) => connection
+    Err(error) => fail(error.message())
+  }
+  let session = match @session.Session::new(Client, Draft22, { options: [], }) {
+    Ok(session) => session
+    Err(_) => fail("session creation failed")
+  }
+  ignore(session.start_effects())
+  let driver = @js_adapter.WebTransportSessionDriver::new(connection, session)
+  assert_true(driver.start() is Ok(_))
+  @js.sleep(5)
+  assert_eq(driver.failure(), Some(SessionError(UnexpectedMessage)))
+  assert_true(driver.is_closed())
+  ignore(connection.closed().wait())
+}

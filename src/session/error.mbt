@@ -62,6 +62,10 @@ pub fn SessionError::message(self : SessionError) -> String {
     InvalidFilter => "Range Filter is invalid or exceeds the negotiated limit"
     UnexpectedMessage =>
       "Message or operation is unexpected in the current state"
+    UnexpectedPeerMessage =>
+      "Peer message or stream is unexpected in the current state"
+    DuplicatePeerStream => "Peer opened a stream ID that is already in use"
+    UnexpectedStream => "Transport reported a stream the session did not expect"
     DeliveryTimeoutUnsupported =>
       "Transport does not support committed delivery and abort after FIN"
     ClockNotInitialized =>
@@ -116,7 +120,10 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | ClockNotInitialized
     | DeliveryTimeoutUnsupported
     | ObjectStreamNotReady
-    | UnexpectedMessage => State
+    | UnexpectedMessage
+    | UnexpectedPeerMessage
+    | DuplicatePeerStream
+    | UnexpectedStream => State
     InvalidRequestId
     | DuplicateRequestId
     | DuplicateStream
@@ -136,22 +143,71 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
 }
 
 ///|
-/// Return the MoQT connection-close code to use when an error returned from
-/// `Session::receive` terminates the connection.
+/// The consequence the session applies when an error escapes event handling.
 ///
-/// Only errors caused by a peer protocol violation carry a close code.
-/// Local API misuse, request-state rejections, encoding failures, and
-/// stream-scoped failures return `None`; callers must not turn those into a
-/// protocol close code.
-pub fn SessionError::protocol_close_code(self : SessionError) -> UInt64? {
+/// `Session::receive` resolves `ConnectionClose` and `StreamScoped` errors into
+/// actions and notices, and returns every other disposition as `Err`. Methods
+/// other than `receive` always return the error to their caller and leave the
+/// connection unchanged; their disposition describes what would happen if the
+/// same error were produced by a transport event.
+#derive(Debug, Eq)
+pub(all) enum SessionErrorDisposition {
+  /// Peer protocol violation that terminates the connection with this code.
+  ConnectionClose(UInt64)
+  /// Peer violation confined to the stream that produced it. `receive` aborts
+  /// or stops that stream and closes the connection only when the stream is
+  /// the control stream or has no request route.
+  StreamScoped(UInt64)
+  /// Local API misuse or an unmet caller precondition.
+  LocalMisuse
+  /// A request-state rejection or local limit.
+  RequestRejected
+  /// A local encoding failure.
+  EncodeFailure
+}
+
+///|
+/// Classify what the session does with an error. The match is exhaustive so a
+/// new `SessionError` variant must declare its disposition.
+pub fn SessionError::disposition(
+  self : SessionError,
+) -> SessionErrorDisposition {
   match self {
-    Handshake(error) => Some(error.close_code())
-    Decode(_) => Some(close_protocol_violation)
-    Track(AliasMismatch)
-    | Track(IncompleteObjectStream)
-    | Track(UnexpectedMessage) => Some(close_protocol_violation)
-    InvalidRequestId | DuplicateRequestId => Some(close_invalid_request_id)
-    BufferLimitExceeded | AliasInUse => Some(close_protocol_violation)
-    _ => None
+    Handshake(error) => ConnectionClose(error.close_code())
+    Track(error) =>
+      match error {
+        AliasMismatch | IncompleteObjectStream =>
+          StreamScoped(close_protocol_violation)
+        UnexpectedMessage | ObjectIdNotIncreasing => LocalMisuse
+        ObjectStreamsStillOpen => RequestRejected
+      }
+    Encoding(_) => EncodeFailure
+    Decode(_) => ConnectionClose(close_protocol_violation)
+    HandshakeNotComplete => LocalMisuse
+    InvalidRequestId | DuplicateRequestId =>
+      ConnectionClose(close_invalid_request_id)
+    DuplicateStream => LocalMisuse
+    DuplicatePeerStream => ConnectionClose(close_protocol_violation)
+    UnknownStream
+    | UnknownRequest
+    | SubscriptionNotAccepted
+    | InvalidFetchRange => StreamScoped(close_protocol_violation)
+    SessionDraining => RequestRejected
+    SessionClosed => LocalMisuse
+    TrackNotPublished => RequestRejected
+    AliasInUse => ConnectionClose(close_protocol_violation)
+    RequestUpdatePending => RequestRejected
+    PrefixOverlap => RequestRejected
+    InvalidFilter => RequestRejected
+    UnexpectedMessage => LocalMisuse
+    UnexpectedPeerMessage => StreamScoped(close_protocol_violation)
+    UnexpectedStream => LocalMisuse
+    ObjectStreamNotReady => LocalMisuse
+    DeliveryTimeoutUnsupported => LocalMisuse
+    ClockNotInitialized => LocalMisuse
+    ObjectPayloadLengthMismatch => LocalMisuse
+    BufferLimitExceeded => StreamScoped(close_protocol_violation)
+    DatagramSendUnavailable => LocalMisuse
+    DatagramTooLarge(_, _) => LocalMisuse
   }
 }

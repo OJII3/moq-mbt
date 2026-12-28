@@ -8,25 +8,41 @@ pub(all) struct FetchHeader {
 ///|
 #warnings("-missing_doc")
 pub fn encode_fetch_header(header : FetchHeader) -> Bytes {
-  let writer = ByteWriter::new(
-    capacity=vi64_width(0x05UL) + vi64_width(header.request_id),
-  )
-  writer.write_vi64(0x05UL)
+  let writer = ByteWriter::new(capacity=16)
+  writer.write_vi64(data_fetch_header)
   writer.write_vi64(header.request_id)
   writer.finish()
 }
 
 ///|
+/// Wire size of a FETCH data stream header.
+pub fn FetchHeader::encoded_size(self : FetchHeader) -> Int32 {
+  let writer = ByteWriter::new_counter()
+  writer.write_vi64(data_fetch_header)
+  writer.write_vi64(self.request_id)
+  writer.length()
+}
+
+///|
 #warnings("-missing_doc")
 pub fn decode_fetch_header(input : Bytes) -> DecodeResult[FetchHeader] {
-  guard read_vi64(input, 0, input.length()) is Some((kind, after_kind)) else {
-    return Incomplete
+  decode_fetch_header_view(input)
+}
+
+///|
+/// View-based `decode_fetch_header`.
+pub fn decode_fetch_header_view(input : BytesView) -> DecodeResult[FetchHeader] {
+  guard read_vi64_view(input, 0, input.length()) is Some((kind, after_kind)) else {
+    return Incomplete(vi64_required(input, 0))
   }
-  if kind != 0x05UL {
-    return Invalid(UnexpectedMessageType(kind))
+  if kind != data_fetch_header {
+    return Invalid(
+      DecodeError::new(UnexpectedMessageType(kind), FetchHeaderField, 0),
+    )
   }
-  guard read_vi64(input, after_kind, input.length()) is Some((request_id, end)) else {
-    return Incomplete
+  guard read_vi64_view(input, after_kind, input.length())
+    is Some((request_id, end)) else {
+    return Incomplete(vi64_required(input, after_kind))
   }
   Complete({ request_id, }, end)
 }
@@ -84,20 +100,20 @@ pub(all) enum FetchDataFrame {
 
 ///|
 #warnings("-missing_doc")
-pub let fetch_group_delta_flag : UInt64 = 0x08UL
+pub let fetch_group_delta_flag : UInt64 = fetch_flag_group_delta
 
 ///|
 #warnings("-missing_doc")
-pub let fetch_object_delta_flag : UInt64 = 0x04UL
+pub let fetch_object_delta_flag : UInt64 = fetch_flag_object_delta
 
 ///|
 fn fetch_range_end_flags(kind : FetchRangeKind) -> UInt64 {
   let kind_bits = match kind {
-    EndOfNonExistentRange => 0x80UL
-    EndOfUnknownRange => 0x100UL
-    EndOfTimedOutRange => 0x200UL
+    EndOfNonExistentRange => fetch_range_end_non_existent
+    EndOfUnknownRange => fetch_range_end_unknown
+    EndOfTimedOutRange => fetch_range_end_timed_out
   }
-  kind_bits | fetch_group_delta_flag | fetch_object_delta_flag
+  kind_bits | fetch_flag_group_delta | fetch_flag_object_delta
 }
 
 ///|
@@ -118,6 +134,8 @@ pub fn fetch_range_end_kind(flags : UInt64) -> FetchRangeKind? {
 ///|
 /// Each call consumes at most one complete frame; incomplete input leaves all
 /// state unchanged so the same bytes can be retried after more data arrives.
+/// Decoded frames own their `properties` and `payload` bytes; the input view is
+/// only borrowed for the call.
 pub struct FetchDataDecoder {
   group_order : FetchGroupOrder
   priv mut previous_group_id : UInt64?
@@ -145,7 +163,7 @@ pub fn FetchDataDecoder::decode_next(
   self : FetchDataDecoder,
   input : Bytes,
 ) -> DecodeResult[FetchDataFrame] {
-  self.decode_next_view(input.exact_view())
+  self.decode_next_view(input)
 }
 
 ///|
@@ -174,37 +192,40 @@ fn FetchDataDecoder::decode_next_inner(
   payload_override : Bytes?,
 ) -> DecodeResult[FetchDataFrame] {
   guard read_vi64_view(input, 0, input.length()) is Some((flags, after_flags)) else {
-    return Incomplete
+    return Incomplete(vi64_required(input, 0))
   }
   let range_kind = fetch_range_end_kind(flags)
-  if flags > 0x7fUL && range_kind is None {
-    return Invalid(InvalidFetchObject)
+  if flags > fetch_flag_max_non_range_end && range_kind is None {
+    return Invalid(DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0))
   }
-  let has_group_delta = (flags & fetch_group_delta_flag) != 0UL
-  let has_object_delta = (flags & fetch_object_delta_flag) != 0UL
-  let subgroup_mode = flags & 0x03UL
+  let has_group_delta = (flags & fetch_flag_group_delta) != 0UL
+  let has_object_delta = (flags & fetch_flag_object_delta) != 0UL
+  let subgroup_mode = flags & fetch_flag_subgroup_mode_mask
   let is_range_end = range_kind is Some(_)
   if is_range_end && (!has_group_delta || !has_object_delta) {
-    return Invalid(InvalidFetchObject)
+    return Invalid(DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0))
   }
   if self.previous_group_id is None && (!has_group_delta || !has_object_delta) {
-    return Invalid(InvalidFetchObject)
+    return Invalid(DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0))
   }
   if self.previous_group_id is None &&
     !is_range_end &&
     (
       (
-        (flags & 0x40UL) == 0UL &&
-        (subgroup_mode == 1UL || subgroup_mode == 2UL)
+        (flags & fetch_flag_datagram_forwarding) == 0UL &&
+        (
+          subgroup_mode == fetch_flag_subgroup_mode_prior ||
+          subgroup_mode == fetch_flag_subgroup_mode_prior_plus_one
+        )
       ) ||
-      (flags & 0x10UL) == 0UL
+      (flags & fetch_flag_priority) == 0UL
     ) {
-    return Invalid(InvalidFetchObject)
+    return Invalid(DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0))
   }
   let mut next = after_flags
   let group_value = if has_group_delta {
     guard read_vi64_view(input, next, input.length()) is Some((value, end)) else {
-      return Incomplete
+      return Incomplete(vi64_required(input, next))
     }
     next = end
     Some(value)
@@ -212,10 +233,10 @@ fn FetchDataDecoder::decode_next_inner(
     None
   }
   let explicit_subgroup = if !is_range_end &&
-    (flags & 0x40UL) == 0UL &&
-    subgroup_mode == 3UL {
+    (flags & fetch_flag_datagram_forwarding) == 0UL &&
+    subgroup_mode == fetch_flag_subgroup_mode_explicit {
     guard read_vi64_view(input, next, input.length()) is Some((value, end)) else {
-      return Incomplete
+      return Incomplete(vi64_required(input, next))
     }
     next = end
     Some(value)
@@ -224,16 +245,16 @@ fn FetchDataDecoder::decode_next_inner(
   }
   let object_delta = if has_object_delta {
     guard read_vi64_view(input, next, input.length()) is Some((value, end)) else {
-      return Incomplete
+      return Incomplete(vi64_required(input, next))
     }
     next = end
     Some(value)
   } else {
     None
   }
-  let priority = if !is_range_end && (flags & 0x10UL) != 0UL {
+  let priority = if !is_range_end && (flags & fetch_flag_priority) != 0UL {
     if next >= input.length() {
-      return Incomplete
+      return Incomplete(next + 1)
     }
     let value = input[next]
     next += 1
@@ -241,17 +262,26 @@ fn FetchDataDecoder::decode_next_inner(
   } else {
     None
   }
-  let properties = if !is_range_end && (flags & 0x20UL) != 0UL {
-    match read_bytes_view(input, next, input.length()) {
-      Some((value, end)) => {
-        if !valid_object_properties(value) {
-          return Invalid(InvalidFetchObject)
-        }
-        next = end
-        value
-      }
-      None => return Incomplete
+  let properties = if !is_range_end && (flags & fetch_flag_properties) != 0UL {
+    let (value, end) = match
+      read_bytes_view(input, next, input.length(), FetchDataFrameField) {
+      Ok(value) => value
+      Err(error) => return Invalid(error)
     }
+    let properties_start = end - value.length()
+    match validate_object_properties(value) {
+      Ok(_) => ()
+      Err(error) =>
+        return Invalid(
+          DecodeError::new(
+            InvalidFetchObject,
+            ObjectPropertiesField,
+            properties_start + error.offset,
+          ),
+        )
+    }
+    next = end
+    value
   } else {
     b""
   }
@@ -264,47 +294,73 @@ fn FetchDataDecoder::decode_next_inner(
       (Some(previous), Some(delta)) =>
         match self.group_order {
           Ascending => {
-            if delta >= 0xffffffffffffffffUL - previous {
-              return Invalid(InvalidFetchObject)
+            if delta >= max_vi64_value - previous {
+              return Invalid(
+                DecodeError::new(
+                  InvalidFetchObject,
+                  FetchDataFrameField,
+                  after_flags,
+                ),
+              )
             }
             previous + delta + 1UL
           }
           Descending => {
             if delta >= previous {
-              return Invalid(InvalidFetchObject)
+              return Invalid(
+                DecodeError::new(
+                  InvalidFetchObject,
+                  FetchDataFrameField,
+                  after_flags,
+                ),
+              )
             }
             previous - delta - 1UL
           }
         }
-      _ => return Invalid(InvalidFetchObject)
+      _ =>
+        return Invalid(
+          DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0),
+        )
     }
   }
   let object_id = match (self.previous_object_id, object_delta) {
     (None, Some(value)) => value
     (Some(_), Some(delta)) if has_group_delta => delta
     (Some(previous), Some(delta)) => {
-      if delta > 0xffffffffffffffffUL - previous {
-        return Invalid(InvalidFetchObject)
+      if delta > max_vi64_value - previous {
+        return Invalid(
+          DecodeError::new(InvalidFetchObject, FetchDataFrameField, after_flags),
+        )
       }
       previous + delta
     }
     (Some(previous), None) => {
-      if previous == 0xffffffffffffffffUL {
-        return Invalid(InvalidFetchObject)
+      if previous == max_vi64_value {
+        return Invalid(
+          DecodeError::new(InvalidFetchObject, FetchDataFrameField, after_flags),
+        )
       }
       previous + 1UL
     }
-    _ => return Invalid(InvalidFetchObject)
+    _ =>
+      return Invalid(
+        DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0),
+      )
   }
   if !is_range_end &&
     self.previous_group_id == Some(group_id) &&
     self.previous_object_id is Some(previous) &&
     object_id <= previous {
-    return Invalid(InvalidFetchObject)
+    return Invalid(
+      DecodeError::new(InvalidFetchObject, FetchDataFrameField, after_flags),
+    )
   }
   if is_range_end {
     if payload_override is Some(_) || next != input.length() {
-      return Invalid(InvalidFetchObject)
+      return Invalid(
+        DecodeError::new(InvalidFetchObject, FetchDataFrameField, next),
+      )
     }
     let range = FetchDataRangeEnd({
       group_id,
@@ -315,49 +371,54 @@ fn FetchDataDecoder::decode_next_inner(
     self.previous_object_id = Some(object_id)
     return Complete(range, next)
   }
-  let datagram_forwarding = (flags & 0x40UL) != 0UL
+  let datagram_forwarding = (flags & fetch_flag_datagram_forwarding) != 0UL
   let subgroup_id = if datagram_forwarding {
     None
-  } else {
-    match subgroup_mode {
-      0UL => Some(0UL)
-      1UL => self.previous_subgroup_id
-      2UL =>
-        match self.previous_subgroup_id {
-          Some(previous) if previous < 0xffffffffffffffffUL =>
-            Some(previous + 1UL)
-          _ => None
-        }
-      _ => explicit_subgroup
+  } else if subgroup_mode == 0UL {
+    Some(0UL)
+  } else if subgroup_mode == fetch_flag_subgroup_mode_prior {
+    self.previous_subgroup_id
+  } else if subgroup_mode == fetch_flag_subgroup_mode_prior_plus_one {
+    match self.previous_subgroup_id {
+      Some(previous) if previous < max_vi64_value => Some(previous + 1UL)
+      _ => None
     }
+  } else {
+    explicit_subgroup
   }
   if !datagram_forwarding && subgroup_id is None {
-    return Invalid(InvalidFetchObject)
+    return Invalid(
+      DecodeError::new(InvalidFetchObject, FetchDataFrameField, after_flags),
+    )
   }
-  let publisher_priority = if (flags & 0x10UL) != 0UL {
+  let publisher_priority = if (flags & fetch_flag_priority) != 0UL {
     priority
   } else {
     self.previous_priority
   }
   guard publisher_priority is Some(publisher_priority) else {
-    return Invalid(InvalidFetchObject)
+    return Invalid(
+      DecodeError::new(InvalidFetchObject, FetchDataFrameField, after_flags),
+    )
   }
   guard read_vi64_view(input, next, input.length())
     is Some((payload_length, after_payload_length)) else {
-    return Incomplete
+    return Incomplete(vi64_required(input, next))
   }
   next = after_payload_length
   let payload = match payload_override {
     None => {
       if payload_length > (input.length() - next).to_uint64() {
-        return Incomplete
+        return Incomplete(frame_end_offset(next, payload_length))
       }
       let end = next + payload_length.to_int()
       input[next:end].to_owned()
     }
     Some(value) => {
       if payload_length != value.length().to_uint64() || next != input.length() {
-        return Invalid(InvalidFetchObject)
+        return Invalid(
+          DecodeError::new(InvalidFetchObject, FetchDataFrameField, next),
+        )
       }
       value
     }
@@ -386,7 +447,7 @@ fn FetchDataDecoder::decode_next_inner(
 pub fn FetchDataDecoder::finish(
   self : FetchDataDecoder,
   trailing : Bytes,
-) -> Result[Unit, CodecError] {
+) -> Result[Unit, DecodeError] {
   let check = FetchDataDecoder::{
     group_order: self.group_order,
     previous_group_id: self.previous_group_id,
@@ -397,7 +458,10 @@ pub fn FetchDataDecoder::finish(
   let mut offset = 0
   while offset < trailing.length() {
     match check.decode_next_view(trailing[offset:]) {
-      Incomplete => return Err(InvalidFetchObject)
+      Incomplete(_) =>
+        return Err(
+          DecodeError::new(InvalidFetchObject, FetchDataFrameField, offset),
+        )
       Invalid(error) => return Err(error)
       Complete(_, consumed) => offset += consumed
     }
@@ -432,7 +496,40 @@ pub fn FetchDataEncoder::new(group_order : FetchGroupOrder) -> FetchDataEncoder 
 pub fn FetchDataEncoder::encode(
   self : FetchDataEncoder,
   frame : FetchDataFrame,
-) -> Result[Bytes, CodecError] {
+) -> Result[Bytes, EncodeError] {
+  let writer = ByteWriter::new(capacity=64)
+  match self.write_frame(writer, frame) {
+    Ok(_) => Ok(writer.finish())
+    Err(error) => Err(EncodeError::new(error))
+  }
+}
+
+///|
+/// Size of the next frame without advancing the encoder state.
+pub fn FetchDataEncoder::encoded_size(
+  self : FetchDataEncoder,
+  frame : FetchDataFrame,
+) -> Result[Int32, EncodeError] {
+  let snapshot = FetchDataEncoder::{
+    group_order: self.group_order,
+    previous_group_id: self.previous_group_id,
+    previous_object_id: self.previous_object_id,
+    previous_subgroup_id: self.previous_subgroup_id,
+    previous_priority: self.previous_priority,
+  }
+  let writer = ByteWriter::new_counter()
+  match snapshot.write_frame(writer, frame) {
+    Ok(_) => Ok(writer.length())
+    Err(error) => Err(EncodeError::new(error))
+  }
+}
+
+///|
+fn FetchDataEncoder::write_frame(
+  self : FetchDataEncoder,
+  writer : ByteWriter,
+  frame : FetchDataFrame,
+) -> Result[Unit, CodecError] {
   match frame {
     FetchDataObject(object) =>
       if !valid_object_properties(object.properties) {
@@ -478,21 +575,17 @@ pub fn FetchDataEncoder::encode(
   let group_changed = self.previous_group_id is None ||
     group_id != self.previous_group_id.unwrap()
   if group_changed {
-    flags = flags | fetch_group_delta_flag
+    flags = flags | fetch_flag_group_delta
   }
   match frame {
     FetchDataRangeEnd(range) => {
       flags = fetch_range_end_flags(range.kind)
-      let capacity = vi64_width(flags) +
-        vi64_width(group_delta) +
-        vi64_width(object_id)
-      let writer = ByteWriter::new(capacity~)
       writer.write_vi64(flags)
       writer.write_vi64(group_delta)
       writer.write_vi64(object_id)
       self.previous_group_id = Some(group_id)
       self.previous_object_id = Some(object_id)
-      Ok(writer.finish())
+      Ok(())
     }
     FetchDataObject(object) => {
       let subgroup_mode = if object.datagram_forwarding {
@@ -500,24 +593,25 @@ pub fn FetchDataEncoder::encode(
       } else {
         match (self.previous_subgroup_id, object.subgroup_id) {
           (_, Some(0UL)) => 0UL
-          (Some(previous), Some(current)) if previous == current => 1UL
-          (Some(previous), Some(current)) if previous < 0xffffffffffffffffUL &&
-            current == previous + 1UL => 2UL
-          (_, Some(_)) => 3UL
+          (Some(previous), Some(current)) if previous == current =>
+            fetch_flag_subgroup_mode_prior
+          (Some(previous), Some(current)) if previous < max_vi64_value &&
+            current == previous + 1UL => fetch_flag_subgroup_mode_prior_plus_one
+          (_, Some(_)) => fetch_flag_subgroup_mode_explicit
           _ => return Err(InvalidFetchObject)
         }
       }
       flags = flags | subgroup_mode
       if object.datagram_forwarding {
-        flags = flags | 0x40UL
+        flags = flags | fetch_flag_datagram_forwarding
       }
       let object_delta = match self.previous_object_id {
         None => {
-          flags = flags | fetch_object_delta_flag
+          flags = flags | fetch_flag_object_delta
           object.object_id
         }
         Some(_) if group_changed => {
-          flags = flags | fetch_object_delta_flag
+          flags = flags | fetch_flag_object_delta
           object.object_id
         }
         Some(previous) => {
@@ -531,44 +625,25 @@ pub fn FetchDataEncoder::encode(
         return Err(InvalidFetchObject)
       }
       if group_changed || self.previous_group_id is None {
-        flags = flags | fetch_group_delta_flag
+        flags = flags | fetch_flag_group_delta
       }
       let include_priority = self.previous_priority is None ||
         Some(object.publisher_priority) != self.previous_priority
       if include_priority {
-        flags = flags | 0x10UL
+        flags = flags | fetch_flag_priority
       }
       let has_properties = !object.properties.is_empty()
       if has_properties {
-        flags = flags | 0x20UL
+        flags = flags | fetch_flag_properties
       }
-      if (flags & fetch_object_delta_flag) == 0UL && object_delta != 1UL {
-        flags = flags | fetch_object_delta_flag
+      if (flags & fetch_flag_object_delta) == 0UL && object_delta != 1UL {
+        flags = flags | fetch_flag_object_delta
       }
       let include_group_delta = group_changed || self.previous_group_id is None
-      let include_explicit_subgroup = subgroup_mode == 3UL &&
+      let include_explicit_subgroup = subgroup_mode ==
+        fetch_flag_subgroup_mode_explicit &&
         !object.datagram_forwarding
-      let include_object_delta = (flags & fetch_object_delta_flag) != 0UL
-      let mut capacity = vi64_width(flags)
-      if include_group_delta {
-        capacity += vi64_width(group_delta)
-      }
-      if include_explicit_subgroup {
-        capacity += vi64_width(object.subgroup_id.unwrap())
-      }
-      if include_object_delta {
-        capacity += vi64_width(object_delta)
-      }
-      if include_priority {
-        capacity += 1
-      }
-      if has_properties {
-        capacity += vi64_width(object.properties.length().to_uint64()) +
-          object.properties.length()
-      }
-      capacity += vi64_width(object.payload.length().to_uint64()) +
-        object.payload.length()
-      let writer = ByteWriter::new(capacity~)
+      let include_object_delta = (flags & fetch_flag_object_delta) != 0UL
       writer.write_vi64(flags)
       if include_group_delta {
         writer.write_vi64(group_delta)
@@ -594,7 +669,7 @@ pub fn FetchDataEncoder::encode(
         self.previous_subgroup_id = object.subgroup_id
       }
       self.previous_priority = Some(object.publisher_priority)
-      Ok(writer.finish())
+      Ok(())
     }
   }
 }

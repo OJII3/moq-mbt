@@ -67,22 +67,18 @@ test "completed request records evict past bound while active requests remain" {
     ignore(session.cancel_request(request_id))
     ignore(session.take_notices())
   }
-  assert_true(
-    session.track_status.track_status_requests.get(active_id) is Some(_),
-  )
+  assert_true(session.requests.track_status_request(active_id) is Some(_))
   for index in 0..<3 {
     assert_true(
-      session.track_status.track_status_requests.get(completed_ids[index])
-      is None,
+      session.requests.track_status_request(completed_ids[index]) is None,
     )
   }
   for index in 3..<5 {
     assert_true(
-      session.track_status.track_status_requests.get(completed_ids[index])
-      is Some(_),
+      session.requests.track_status_request(completed_ids[index]) is Some(_),
     )
   }
-  assert_eq(session.track_status.track_status_requests.length(), 3)
+  assert_eq(session.requests.track_status.track_status_requests.length(), 3)
   assert_eq(session.completed_requests.length(), 2)
 
   let evicted_stream = completed_streams[0]
@@ -92,9 +88,7 @@ test "completed request records evict past bound while active requests remain" {
   assert_eq(session.receive(SendCompleted(evicted_stream, Sent)), Ok([]))
   assert_eq(session.cancel_request(completed_ids[0]), Err(UnknownRequest))
   assert_eq(session.take_notices(), [])
-  assert_true(
-    session.track_status.track_status_requests.get(active_id) is Some(_),
-  )
+  assert_true(session.requests.track_status_request(active_id) is Some(_))
 }
 
 ///|
@@ -117,13 +111,13 @@ test "zero completed request bound retains records until close" {
     ignore(session.cancel_request(request_id))
     ignore(session.take_notices())
   }
-  assert_eq(session.track_status.track_status_requests.length(), 3)
+  assert_eq(session.requests.track_status.track_status_requests.length(), 3)
   assert_eq(session.completed_requests.length(), 0)
   for id in ids {
-    assert_true(session.track_status.track_status_requests.get(id) is Some(_))
+    assert_true(session.requests.track_status_request(id) is Some(_))
   }
   ignore(session.receive(PeerClosed(0UL)))
-  assert_true(session.track_status.track_status_requests.is_empty())
+  assert_true(session.requests.track_status.track_status_requests.is_empty())
   assert_eq(session.completed_requests.length(), 0)
 }
 
@@ -141,11 +135,8 @@ test "retention skips collection when total records fit the bound" {
   ignore(session.take_notices())
   ignore(session.cancel_request(request_id))
   ignore(session.take_notices())
-  assert_true(
-    session.track_status.track_status_requests.get(request_id) is Some(_),
-  )
+  assert_true(session.requests.track_status_request(request_id) is Some(_))
   assert_eq(session.completed_requests.length(), 0)
-  assert_false(session.retention_dirty)
 }
 
 ///|
@@ -188,11 +179,13 @@ test "completed records across families stay bounded and clean companions" {
   ignore(session.cancel_request(publish_id))
   ignore(session.take_notices())
 
-  assert_true(session.fetch.fetches.get(fetch_id) is None)
-  assert_true(session.namespaces.namespace_subscriptions.is_empty())
-  assert_true(session.subscription_tracks.subscribe_tracks_requests.is_empty())
-  assert_eq(session.track_requests.requests.length(), 1)
-  assert_true(session.track_requests.requests.get(publish_id) is Some(_))
+  assert_true(session.requests.fetch_record(fetch_id) is None)
+  assert_true(session.requests.namespaces.namespace_subscriptions.is_empty())
+  assert_true(
+    session.requests.subscription_tracks.subscribe_tracks_requests.is_empty(),
+  )
+  assert_eq(session.requests.track_requests.requests.length(), 1)
+  assert_true(session.requests.track_request(publish_id) is Some(_))
   assert_eq(session.completed_requests.length(), 1)
   match session.completed_requests[0] {
     TrackRequestRecord(id) => assert_eq(id, publish_id)
@@ -223,8 +216,8 @@ test "evicted fetch still discards late fill headers safely" {
   ignore(session.take_notices())
   ignore(session.cancel_fetch(second_id))
   ignore(session.take_notices())
-  assert_true(session.fetch.fetches.get(first_id) is None)
-  assert_true(session.fetch.fetches.get(second_id) is Some(_))
+  assert_true(session.requests.fetch_record(first_id) is None)
+  assert_true(session.requests.fetch_record(second_id) is Some(_))
 
   ignore(session.receive(InboundStreamStarted(StreamId(30), Unidirectional)))
   assert_eq(
@@ -250,27 +243,22 @@ test "cancelling streamless fill fetches triggers retention collection" {
     name: b"archive",
   }
   let fill : Array[@protocol.MessageParameter] = [
-    {
-      kind: 0x23UL,
-      value: FillParameters([
-        { kind: 0x21UL, value: LocationFilter(AbsoluteStart(0UL, 0UL)), },
-      ]),
-    },
+    FillParameters([LocationFilter(AbsoluteStart(0UL, 0UL))]),
   ]
   let (first_id, _) = session.subscribe_track(track, parameters=fill).unwrap()
   let (second_id, _) = session.subscribe_track(track, parameters=fill).unwrap()
   ignore(session.take_notices())
-  assert_true(session.fetch.fetches.get(first_id) is Some(_))
-  assert_true(session.fetch.fetches.get(second_id) is Some(_))
+  assert_true(session.requests.fetch_record(first_id) is Some(_))
+  assert_true(session.requests.fetch_record(second_id) is Some(_))
 
   ignore(session.cancel_fetch(first_id))
-  assert_true(session.fetch.fetches.get(first_id) is Some(_))
+  assert_true(session.requests.fetch_record(first_id) is Some(_))
   assert_eq(session.completed_requests.length(), 1)
 
   ignore(session.cancel_fetch(second_id))
-  assert_true(session.fetch.fetches.get(first_id) is None)
-  assert_true(session.fetch.fetches.get(second_id) is Some(_))
-  assert_eq(session.fetch.evicted_fetches.length(), 1)
+  assert_true(session.requests.fetch_record(first_id) is None)
+  assert_true(session.requests.fetch_record(second_id) is Some(_))
+  assert_eq(session.requests.fetch.evicted_fetches.length(), 1)
   assert_eq(session.completed_requests.length(), 1)
   assert_eq(session.state(), Active)
 }
@@ -291,10 +279,10 @@ test "evicting publisher record removes published subscription and largest locat
       session.receive(StreamOpened(Request(request_id), stream_id)).unwrap(),
     )
     ignore(session.take_notices())
-    let publish_ok = @protocol.encode_request_ok({
-      parameters: [],
-      properties: b"",
-    }).unwrap()
+    let publish_ok = @protocol.encode_request_ok(
+      { parameters: [], properties: b"", },
+      Publish,
+    ).unwrap()
     ignore(session.receive(StreamData(stream_id, publish_ok)).unwrap())
     ignore(session.take_notices())
     ignore(session.publish_done(stream_id, 0UL, b"").unwrap())
@@ -304,18 +292,17 @@ test "evicting publisher record removes published subscription and largest locat
     request_id
   }
   let first_id = finish_publish(20L)
-  session.track_requests.largest_published_locations[first_id] = (3UL, 4UL)
+  session.requests.track_requests.largest_published_locations[first_id] = (
+    3UL, 4UL,
+  )
   let second_id = finish_publish(22L)
-  assert_true(session.track_requests.requests.get(first_id) is None)
+  assert_true(session.requests.track_request(first_id) is None)
+  assert_true(session.requests.largest_published_location(first_id) is None)
+  assert_true(session.requests.published_subscription(StreamId(20)) is None)
+  assert_true(session.requests.track_request(second_id) is Some(_))
   assert_true(
-    session.track_requests.largest_published_locations.get(first_id) is None,
-  )
-  assert_true(
-    session.track_requests.published_subscriptions.get(StreamId(20)) is None,
-  )
-  assert_true(session.track_requests.requests.get(second_id) is Some(_))
-  assert_true(
-    session.track_requests.published_subscriptions.length().to_uint64() <= 1UL,
+    session.requests.track_requests.published_subscriptions.length().to_uint64() <=
+    1UL,
   )
 }
 
@@ -350,9 +337,7 @@ test "evicted inbound peer request ignores late stream data safely" {
   ignore(session.take_notices())
   ignore(session.cancel_request(other_id))
   ignore(session.take_notices())
-  assert_true(
-    session.track_status.inbound_track_status.get(StreamId(40)) is None,
-  )
+  assert_true(session.requests.inbound_track_status(StreamId(40)) is None)
   assert_eq(session.receive(StreamData(StreamId(40), b"late")), Ok([]))
   assert_eq(session.receive(InboundStreamFinished(StreamId(40))), Ok([]))
   assert_eq(session.state(), Active)
@@ -370,8 +355,8 @@ test "cancelled request before StreamOpened is retained until the delayed stream
   assert_eq(session.cancel_request(subscribe_id), Ok([]))
   assert_eq(session.cancel_request(publish_id), Ok([]))
   ignore(session.take_notices())
-  assert_true(session.track_requests.requests.get(subscribe_id) is Some(_))
-  assert_true(session.track_requests.requests.get(publish_id) is Some(_))
+  assert_true(session.requests.track_request(subscribe_id) is Some(_))
+  assert_true(session.requests.track_request(publish_id) is Some(_))
   assert_eq(session.completed_requests.length(), 0)
 
   assert_eq(
@@ -380,7 +365,7 @@ test "cancelled request before StreamOpened is retained until the delayed stream
   )
   ignore(session.take_notices())
   assert_eq(session.state(), Active)
-  assert_true(session.track_requests.requests.get(subscribe_id) is Some(_))
+  assert_true(session.requests.track_request(subscribe_id) is Some(_))
 
   assert_eq(
     session.receive(StreamOpened(Request(publish_id), StreamId(22))),
@@ -388,8 +373,8 @@ test "cancelled request before StreamOpened is retained until the delayed stream
   )
   ignore(session.take_notices())
   assert_eq(session.state(), Active)
-  assert_true(session.track_requests.requests.get(subscribe_id) is None)
-  assert_true(session.track_requests.requests.get(publish_id) is Some(_))
+  assert_true(session.requests.track_request(subscribe_id) is None)
+  assert_true(session.requests.track_request(publish_id) is Some(_))
 
   let (status_id, _) = session.track_status(track).unwrap()
   ignore(
@@ -398,10 +383,8 @@ test "cancelled request before StreamOpened is retained until the delayed stream
   ignore(session.take_notices())
   ignore(session.cancel_request(status_id))
   ignore(session.take_notices())
-  assert_true(session.track_requests.requests.get(publish_id) is None)
-  assert_true(
-    session.track_status.track_status_requests.get(status_id) is Some(_),
-  )
+  assert_true(session.requests.track_request(publish_id) is None)
+  assert_true(session.requests.track_status_request(status_id) is Some(_))
   assert_eq(session.state(), Active)
 }
 
@@ -425,15 +408,19 @@ test "evicted cancelled subscriptions release aliases and stop late object strea
     ignore(session.receive(StreamData(stream, subscribe_ok)).unwrap())
     ignore(session.take_notices())
     assert_true(
-      session.track_requests.aliases.get(TrackAlias((index + 1).to_uint64()))
+      session.requests.track_alias_request(TrackAlias((index + 1).to_uint64()))
       is Some(_),
     )
     ignore(session.cancel_request(request_id))
     ignore(session.take_notices())
   }
-  assert_true(session.track_requests.aliases.length().to_uint64() <= 1UL)
-  assert_true(session.track_requests.requests.length().to_uint64() <= 1UL)
-  assert_true(session.track_requests.aliases.get(TrackAlias(1UL)) is None)
+  assert_true(
+    session.requests.track_requests.aliases.length().to_uint64() <= 1UL,
+  )
+  assert_true(
+    session.requests.track_requests.requests.length().to_uint64() <= 1UL,
+  )
+  assert_true(session.requests.track_alias_request(TrackAlias(1UL)) is None)
 
   ignore(session.receive(InboundStreamStarted(StreamId(60), Unidirectional)))
   let header = @protocol.encode_subgroup_header({
@@ -476,11 +463,11 @@ test "fetch data streams accept only explicit evicted tombstones, not ID parity"
   )
   assert_eq(
     session.start_outbound_fetch_data(StreamId(72), RequestId(0UL)),
-    Err(UnknownRequest),
+    Err(UnexpectedStream),
   )
   assert_eq(
     session.start_outbound_fetch_data(StreamId(73), RequestId(1UL)),
-    Err(UnknownRequest),
+    Err(UnexpectedStream),
   )
 
   let (first_id, _) = session.fetch_track(track, start, end, []).unwrap()
@@ -497,11 +484,13 @@ test "fetch data streams accept only explicit evicted tombstones, not ID parity"
   ignore(session.take_notices())
   ignore(session.cancel_fetch(second_id))
   ignore(session.take_notices())
-  assert_true(session.fetch.fetches.get(first_id) is None)
-  assert_eq(session.fetch.evicted_fetches.length(), 1)
+  assert_true(session.requests.fetch_record(first_id) is None)
+  assert_eq(session.requests.fetch.evicted_fetches.length(), 1)
 
   assert_eq(session.start_inbound_fetch_data(StreamId(74), first_id), Ok([]))
-  assert_true(session.inbound_stream_kinds.get(StreamId(74)) is Some(Discarded))
+  assert_true(
+    session.router.inbound_stream_kinds.get(StreamId(74)) is Some(Discarded),
+  )
   assert_eq(
     session.start_outbound_fetch_data(StreamId(75), first_id),
     Ok([StopReceiving(StreamId(75), 1UL)]),
@@ -514,14 +503,14 @@ test "fetch data streams accept only explicit evicted tombstones, not ID parity"
   ignore(session.take_notices())
   ignore(session.cancel_fetch(third_id))
   ignore(session.take_notices())
-  assert_eq(session.fetch.evicted_fetches.length(), 1)
+  assert_eq(session.requests.fetch.evicted_fetches.length(), 1)
   assert_eq(
     session.start_inbound_fetch_data(StreamId(76), first_id),
     Err(UnknownRequest),
   )
   assert_eq(
     session.start_outbound_fetch_data(StreamId(77), first_id),
-    Err(UnknownRequest),
+    Err(UnexpectedStream),
   )
   assert_eq(session.start_inbound_fetch_data(StreamId(78), second_id), Ok([]))
   assert_eq(session.state(), Active)

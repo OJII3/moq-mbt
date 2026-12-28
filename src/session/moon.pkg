@@ -2,9 +2,10 @@ import {
   "OJII3/moq-mbt/moq_core",
   "OJII3/moq-mbt/lifecycle",
   "OJII3/moq-mbt/protocol",
+  "OJII3/moq-mbt/vi64",
   "moonbitlang/core/debug",
 }
 
 import {
   "moonbitlang/core/bench",
-} for "test"
+} for "wbtest"

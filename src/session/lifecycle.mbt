@@ -18,7 +18,7 @@ let close_goaway_timeout : UInt64 = 0x10UL
 
 ///|
 fn Session::ensure_open(self : Session) -> Result[Unit, SessionError] {
-  if self.state == Closed {
+  if self.lifecycle.is_closed() {
     Err(SessionClosed)
   } else {
     Ok(())
@@ -33,9 +33,9 @@ fn Session::ensure_new_request_allowed(
   // GOAWAY. Sending a GOAWAY does not prevent the sender from initiating new
   // requests, though the sender SHOULD avoid doing so unless required by
   // migration.
-  if self.state == Closed {
+  if self.lifecycle.is_closed() {
     Err(SessionClosed)
-  } else if self.control.peer_goaway_boundary is Some(_) {
+  } else if self.control.peer_goaway_received() {
     Err(SessionDraining)
   } else {
     Ok(())
@@ -54,25 +54,19 @@ fn Session::finish_actions(
           .get(stream)
           .unwrap_or(0UL) +
           1UL
-      SendFin(stream, _) => {
+      SendFin(stream, _) =>
         self.pending_sends[stream] = self.pending_sends
           .get(stream)
           .unwrap_or(0UL) +
           1UL
-        self.retention_dirty = true
-      }
       SendDatagram(token, _) | SendObjectDatagram(token, _, _) =>
         self.pending_datagram_sends[token] = true
-      AbortSend(stream, _) => {
-        self.pending_sends.remove(stream)
-        self.retention_dirty = true
-      }
-      StopReceiving(_, _) => self.retention_dirty = true
+      AbortSend(stream, _) => self.pending_sends.remove(stream)
       _ => ()
     }
   }
   self.evict_completed_requests()
-  if self.state != Draining || self.has_drain_work() {
+  if !self.lifecycle.is_draining() || self.has_drain_work() {
     return actions
   }
   let extra = self.end_session(Local(0UL, b""), Some(0UL), b"")
@@ -99,11 +93,8 @@ fn Session::has_active_requests(self : Session) -> Bool {
   if self.has_active_request_family_work() {
     return true
   }
-  !self.object_streams.incoming_object_streams.is_empty() ||
-  !self.fetch.outgoing_fetch_streams.is_empty() ||
-  !self.object_streams.ignored_object_streams.is_empty() ||
-  !self.object_streams.pending_object_streams.is_empty() ||
-  !self.object_streams.outgoing_object_streams.is_empty()
+  self.objects.has_active_work() ||
+  !self.requests.fetch.outgoing_fetch_streams.is_empty()
 }
 
 ///|
@@ -120,26 +111,11 @@ fn Session::end_session(
   close_code : UInt64?,
   reason : Bytes,
 ) -> Array[SessionAction] {
-  if self.state == Closed {
+  if self.lifecycle.is_closed() {
     return []
   }
-  self.state = Closed
-  self.control.clear()
-  self.handshake.clear_buffer()
-  self.pending_sends.clear()
-  self.pending_datagram_sends.clear()
-  self.request_routing.clear()
-  self.inbound_stream_kinds.clear()
-  self.inbound_unclassified_buffers.clear()
-  self.clock_blocked_streams.clear()
-  self.track_requests.clear()
-  self.fetch.clear()
-  self.namespaces.clear()
-  self.track_status.clear()
-  self.subscription_tracks.clear()
-  self.object_streams.clear()
-  self.completed_requests.clear()
-  self.retention_dirty = false
+  self.lifecycle = ClosedPhase
+  self.reset_connection_state()
   let actions : Array[SessionAction] = []
   if close_code is Some(code) {
     actions.push(CloseConnection(code, reason))
@@ -149,43 +125,56 @@ fn Session::end_session(
 }
 
 ///|
+/// Release every connection-scoped field. `end_session` is the only caller so
+/// a new field cannot be forgotten when the connection terminates; fields that
+/// outlive a connection (`desired_subscriptions`, `config`, `notices`) are
+/// intentionally not touched.
+fn Session::reset_connection_state(self : Session) -> Unit {
+  self.control.clear()
+  self.handshake.clear_buffer()
+  self.pending_sends.clear()
+  self.pending_datagram_sends.clear()
+  self.router.clear()
+  self.clock_blocked_streams.clear()
+  self.release_all_request_response_buffers()
+  self.requests.clear()
+  self.objects.clear()
+  self.completed_requests.clear()
+  self.buffer_counter.reset()
+  self.capabilities.reset()
+  self.clock.reset()
+  self.peer_max_filter_ranges = 0UL
+}
+
+///|
 fn Session::update_time(self : Session, now_ms : UInt64) -> Unit {
-  self.now_ms = @moq_core.monotonic_clock_next(self.now_ms, now_ms)
-  self.clock_initialized = true
+  self.clock.now_ms = @moq_core.monotonic_clock_next(self.clock.now_ms, now_ms)
+  self.clock.initialized = true
 }
 
 ///|
 fn Session::current_time(self : Session) -> UInt64 {
-  self.now_ms
+  self.clock.now_ms
 }
 
 ///|
 fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
   self.update_time(now_ms)
   let actions : Array[SessionAction] = self.expire_object_streams()
-  if !self.request_routing.request_goaway_deadlines.is_empty() {
-    let expired_requests : Array[StreamId] = []
-    for (stream, deadline) in self.request_routing.request_goaway_deadlines {
-      if self.now_ms >= deadline {
-        expired_requests.push(stream)
-      }
-    }
-    for stream in expired_requests {
-      self.request_routing.request_goaway_deadlines.remove(stream)
-      for
-        action in self.end_request_stream(
-          stream,
-          Cancel(request_reset_going_away),
-        ) {
-        actions.push(action)
-      }
+  for stream in self.router.take_expired_request_goaways(self.clock.now_ms) {
+    for
+      action in self.end_request_stream(
+        stream,
+        Cancel(request_reset_going_away),
+      ) {
+      actions.push(action)
     }
   }
   // Draft 22 §9.2/§9.3: a control GOAWAY timeout closes the session with
   // GOAWAY_TIMEOUT only while open requests remain. Outstanding sends alone
   // are allowed to drain to a normal NO_ERROR close via finish_actions.
-  match self.control.control_goaway_deadline {
-    Some(deadline) if self.now_ms >= deadline =>
+  match self.control.goaway_deadline() {
+    Some(deadline) if self.clock.now_ms >= deadline =>
       if self.has_active_requests() {
         return actions +
           self.end_session(
@@ -194,7 +183,7 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
             b"",
           )
       } else {
-        self.control.control_goaway_deadline = None
+        self.control.clear_goaway_deadline()
       }
     _ => ()
   }
@@ -206,76 +195,61 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
 /// when the session is closed or has no pending deadlines. Past deadlines are
 /// returned unchanged so callers can process them immediately.
 pub fn Session::next_deadline_ms(self : Session) -> UInt64? {
-  if self.state == Closed {
+  if self.lifecycle.is_closed() {
     return None
   }
-  let mut earliest = self.control.control_goaway_deadline
-  if !self.request_routing.request_goaway_deadlines.is_empty() {
-    for (_, deadline) in self.request_routing.request_goaway_deadlines {
-      earliest = @moq_core.min_deadline(earliest, Some(deadline))
-    }
-  }
-  if self.object_streams.timed_outgoing_streams > 0 {
-    for (_, outgoing) in self.object_streams.outgoing_object_streams {
-      match outgoing.delivery_deadline_ms {
-        Some(deadline) =>
-          earliest = @moq_core.min_deadline(earliest, Some(deadline))
-        None => ()
-      }
-    }
-  }
-  if !self.object_streams.pending_object_streams.is_empty() {
-    for (_, pending) in self.object_streams.pending_object_streams {
-      if pending.cancelled_error_code is None {
-        match pending.finish_time_ms {
-          Some(time) =>
-            match self.subgroup_deadline(pending.subscription_stream, time) {
-              Some(deadline) =>
-                earliest = @moq_core.min_deadline(earliest, Some(deadline))
-              None => ()
-            }
-          None => ()
-        }
-      }
-    }
-  }
+  let mut earliest = self.control.goaway_deadline()
+  earliest = self.router.earliest_request_goaway_deadline(earliest)
+  earliest = self.objects.earliest_outgoing_deadline(earliest)
+  earliest = self.objects.earliest_pending_deadline(earliest, fn(
+    subscription_stream,
+    time,
+  ) {
+    self.subgroup_deadline(subscription_stream, time)
+  })
   earliest
 }
 
 ///|
 #warnings("-missing_doc")
 pub fn Session::state(self : Session) -> SessionState {
-  self.state
+  match self.lifecycle {
+    DrainingPhase => Draining
+    ClosedPhase => Closed
+    Handshaking | Ready => Active
+  }
 }
 
 ///|
 /// Whether the session reached its terminal `Closed` state.
 ///
-/// The transition to `Closed` emits exactly one `SessionEndedNotice`, queued
-/// for `take_notices`. Adapters and drivers can poll `is_closed()` to observe
-/// termination without depending on notice draining. Once closed, `receive`
-/// returns `Ok([])` without emitting actions or notices, and `close` returns
-/// no actions.
+/// The transition to `Closed` emits exactly one `SessionEndedNotice`, returned
+/// by the effects of the call that closed the session (or left in the
+/// compatibility queue for action-only methods). Adapters and drivers can poll
+/// `is_closed()` to observe termination without depending on notice delivery.
+/// Once closed, `receive` returns `Ok([])` without emitting actions or notices,
+/// and `close` returns no actions.
 pub fn Session::is_closed(self : Session) -> Bool {
-  self.state == Closed
+  self.lifecycle.is_closed()
 }
 
 ///|
 /// Send a control GOAWAY with an empty New Session URI.
-pub fn Session::send_goaway(
+/// @effects-api
+fn Session::send_goaway(
   self : Session,
   timeout_ms : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.state == Closed {
+  if self.lifecycle.is_closed() {
     return Err(SessionClosed)
   }
-  if !self.ready {
+  if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
-  if self.control.control_goaway_sent {
+  if self.control.goaway_sent() {
     return Err(UnexpectedMessage)
   }
-  guard self.control.outbound_control_stream is Some(stream) else {
+  guard self.control.outbound_stream() is Some(stream) else {
     return Err(HandshakeNotComplete)
   }
   let bytes = match @protocol.encode_goaway({ uri: b"", timeout_ms, }) {
@@ -286,9 +260,8 @@ pub fn Session::send_goaway(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  self.control.control_goaway_sent = true
-  self.state = Draining
-  self.control.control_goaway_deadline = deadline
+  self.lifecycle = DrainingPhase
+  self.control.mark_goaway_sent(deadline)
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
@@ -299,7 +272,7 @@ fn Session::deadline_after_timeout(
 ) -> Result[UInt64?, SessionError] {
   if timeout_ms == 0UL {
     Ok(None)
-  } else if !self.clock_initialized {
+  } else if !self.clock.initialized {
     Err(ClockNotInitialized)
   } else {
     Ok(Some(@moq_core.deadline_after(self.current_time(), timeout_ms)))
@@ -311,18 +284,17 @@ fn Session::receive_control_goaway(
   self : Session,
   message : @protocol.GoAwayMessage,
 ) -> Array[SessionAction] {
-  if self.control.control_goaway_received {
+  if self.control.goaway_received() {
     return self.end_session(
       Local(close_protocol_violation, b""),
       Some(close_protocol_violation),
       b"",
     )
   }
-  self.control.control_goaway_received = true
   // Draft 22 removes the Request ID boundary: a received control GOAWAY stops
   // new requests while in-flight requests continue to their normal responses.
-  self.control.peer_goaway_boundary = Some(0UL)
-  self.state = Draining
+  self.control.mark_goaway_received()
+  self.lifecycle = DrainingPhase
   self.emit_notice(
     Control(ControlGoAwayReceivedNotice(message.uri, message.timeout_ms)),
   )
@@ -335,7 +307,7 @@ fn Session::receive_request_goaway(
   stream : StreamId,
   message : @protocol.GoAwayMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.request_routing.request_goaway_streams.get(stream) is Some(_) {
+  if self.router.has_request_goaway(stream) {
     return Ok(
       self.end_session(
         Local(close_protocol_violation, b""),
@@ -348,11 +320,7 @@ fn Session::receive_request_goaway(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  self.request_routing.request_goaway_streams[stream] = true
-  match deadline {
-    Some(value) => self.request_routing.request_goaway_deadlines[stream] = value
-    None => ()
-  }
+  self.router.mark_request_goaway(stream, deadline)
   let request_id = self.request_stream_id(stream)
   self.emit_notice(
     Lifecycle(

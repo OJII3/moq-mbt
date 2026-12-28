@@ -261,7 +261,7 @@ test "relay cache respects the aggregate cache byte budget" {
   assert_eq(hub.cache.tail, Some((0UL, 1UL)))
   let response = track_status_response(hub, [])
   match response.parameters {
-    [{ kind: 0x09UL, value: Location(group_id, object_id), }] => {
+    [LargestObject(group_id, object_id)] => {
       assert_eq(group_id, 0UL)
       assert_eq(object_id, 1UL)
     }
@@ -600,5 +600,4 @@ test "relay config carries component configs and filter range option" {
   assert_eq(setup.options[0].value, Integer(128UL))
   assert_eq(config.session_config, @session.SessionConfig::default())
   assert_eq(config.driver_config, @driver.SessionDriverConfig::default())
-  assert_eq(config.transport_config, @transport.TransportConfig::default())
 }

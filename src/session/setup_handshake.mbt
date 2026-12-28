@@ -23,7 +23,10 @@ pub fn HandshakeError::close_code(self : HandshakeError) -> UInt64 {
     MalformedPath => 0x9
     MalformedAuthority => 0x1a
     AlreadyCompleted => 0x1
-    _ => 0x3
+    InvalidSetup(_)
+    | DuplicateControlStream
+    | ControlStreamClosed
+    | BufferLimitExceeded => 0x3
   }
 }
 
@@ -55,7 +58,7 @@ fn SetupHandshakeState::new(
   version : Version,
   setup : @protocol.Setup,
   buffer_limit : UInt64,
-) -> Result[SetupHandshakeState, @protocol.CodecError] {
+) -> Result[SetupHandshakeState, @protocol.EncodeError] {
   match @protocol.encode_setup(setup) {
     Err(error) => Err(error)
     Ok(outbound) =>
@@ -126,7 +129,7 @@ fn SetupHandshakeState::receive(
   }
   let header = self.header_prefix(bytes)
   match @protocol.setup_frame_length(header) {
-    Incomplete => {
+    Incomplete(_) => {
       if buffer_limit_exceeded(
           self.buffer.length(),
           bytes.length(),
@@ -139,7 +142,7 @@ fn SetupHandshakeState::receive(
       }
       Ok(Pending)
     }
-    Invalid(error) => Err(InvalidSetup(error))
+    Invalid(error) => Err(InvalidSetup(error.cause()))
     Complete(frame_length, _) => {
       let already = self.buffer.length()
       let needed = if frame_length > already {
@@ -163,8 +166,8 @@ fn SetupHandshakeState::receive(
       }
       let input = self.buffer.to_bytes()
       match @protocol.decode_setup(input) {
-        Incomplete => Ok(Pending)
-        Invalid(error) => Err(InvalidSetup(error))
+        Incomplete(_) => Ok(Pending)
+        Invalid(error) => Err(InvalidSetup(error.cause()))
         Complete(setup, consumed) => {
           match validate(setup) {
             Some(error) => return Err(error)

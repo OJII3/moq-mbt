@@ -74,7 +74,10 @@ fn subscribe(
   let deadline = @env.now() + 30000UL
   while @env.now() < deadline {
     let notice = match client.next_notice(timeout_ms=100) {
-      Ok(notice) => notice
+      Ok(Value(notice)) => Some(notice)
+      Ok(Timeout) => None
+      Ok(Ended) => fail("session ended")
+      Ok(@transport.NativeClientWait::..) => fail("unexpected wait result")
       Err(error) => fail(error.message())
     }
     match notice {
@@ -127,7 +130,10 @@ fn publish(
   let deadline = @env.now() + 10000UL
   while @env.now() < deadline && !(accepted && publish_stream is Some(_)) {
     let notice = match client.next_notice(timeout_ms=100) {
-      Ok(notice) => notice
+      Ok(Value(notice)) => Some(notice)
+      Ok(Timeout) => None
+      Ok(Ended) => fail("session ended")
+      Ok(@transport.NativeClientWait::..) => fail("unexpected wait result")
       Err(error) => fail(error.message())
     }
     for (purpose, stream) in client.take_opened_streams() {
@@ -162,7 +168,10 @@ fn publish(
   let deadline = @env.now() + 10000UL
   while @env.now() < deadline && object_stream is None {
     let notice = match client.next_notice(timeout_ms=100) {
-      Ok(notice) => notice
+      Ok(Value(notice)) => Some(notice)
+      Ok(Timeout) => None
+      Ok(Ended) => fail("session ended")
+      Ok(@transport.NativeClientWait::..) => fail("unexpected wait result")
       Err(error) => fail(error.message())
     }
     for (purpose, opened_stream) in client.take_opened_streams() {
@@ -192,7 +201,10 @@ fn publish(
   let deadline = @env.now() + 10000UL
   while @env.now() < deadline && !stream_finished {
     let notice = match client.next_notice(timeout_ms=100) {
-      Ok(notice) => notice
+      Ok(Value(notice)) => Some(notice)
+      Ok(Timeout) => None
+      Ok(Ended) => fail("session ended")
+      Ok(@transport.NativeClientWait::..) => fail("unexpected wait result")
       Err(error) => fail(error.message())
     }
     match notice {
@@ -214,7 +226,10 @@ fn publish(
   let deadline = @env.now() + 10000UL
   while @env.now() < deadline && !done {
     let notice = match client.next_notice(timeout_ms=100) {
-      Ok(notice) => notice
+      Ok(Value(notice)) => Some(notice)
+      Ok(Timeout) => None
+      Ok(Ended) => fail("session ended")
+      Ok(@transport.NativeClientWait::..) => fail("unexpected wait result")
       Err(error) => fail(error.message())
     }
     match notice {

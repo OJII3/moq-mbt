@@ -9,10 +9,17 @@ fn resolve_delivery_timeout(
 ) -> UInt64 {
   let publisher_timeout = track_property_timeout_or_zero(properties, kind)
   for parameter in parameters {
-    if parameter.kind == kind {
-      if parameter.value is VarInt(value) {
+    let value = match parameter {
+      ObjectDeliveryTimeout(value) if kind ==
+        @protocol.track_property_object_delivery_timeout => Some(value)
+      SubgroupDeliveryTimeout(value) if kind ==
+        @protocol.track_property_subgroup_delivery_timeout => Some(value)
+      _ => None
+    }
+    match value {
+      Some(value) =>
         return @moq_core.min_nonzero_timeout(publisher_timeout, value)
-      }
+      None => ()
     }
   }
   publisher_timeout
@@ -24,15 +31,14 @@ fn Session::delivery_timeout(
   subscription_stream : StreamId,
   kind : UInt64,
 ) -> UInt64 {
-  match self.track_requests.published_subscriptions.get(subscription_stream) {
+  match self.requests.published_subscription(subscription_stream) {
     Some(subscription) =>
-      if kind == 0x02UL {
+      if kind == @protocol.track_property_object_delivery_timeout {
         subscription.object_timeout
-      } else if kind == 0x06UL {
+      } else if kind == @protocol.track_property_subgroup_delivery_timeout {
         subscription.subgroup_timeout
       } else {
-        match
-          self.track_requests.requests.get(subscription.publisher_request_id) {
+        match self.requests.track_request(subscription.publisher_request_id) {
           Some(request) =>
             resolve_delivery_timeout(
               request.properties,
@@ -52,7 +58,9 @@ fn Session::subgroup_deadline(
   subscription_stream : StreamId,
   finished_ms : UInt64,
 ) -> UInt64? {
-  let duration = self.delivery_timeout(subscription_stream, 0x06UL)
+  let duration = self.delivery_timeout(
+    subscription_stream, @protocol.track_property_subgroup_delivery_timeout,
+  )
   @moq_core.deadline_after_optional(finished_ms, duration)
 }
 
@@ -96,45 +104,21 @@ fn object_datagram_action_with_timeout(
 
 ///|
 fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
-  let mut expired : Array[StreamId]? = None
-  if self.object_streams.timed_outgoing_streams > 0 {
-    let streams : Array[StreamId] = []
-    for (stream, outgoing) in self.object_streams.outgoing_object_streams {
-      if outgoing.delivery_deadline_ms is Some(deadline) &&
-        @moq_core.deadline_reached(self.now_ms, deadline) {
-        streams.push(stream)
-      }
-    }
-    if !streams.is_empty() {
-      expired = Some(streams)
-    }
-  }
-  if !self.object_streams.pending_object_streams.is_empty() {
-    for (_, pending) in self.object_streams.pending_object_streams {
-      if pending.cancelled_error_code is None {
-        match pending.finish_time_ms {
-          Some(time) =>
-            if self.subgroup_deadline(pending.subscription_stream, time)
-              is Some(deadline) &&
-              @moq_core.deadline_reached(self.now_ms, deadline) {
-              pending.cancelled_error_code = Some(delivery_timeout_error_code)
-            }
-          None => ()
-        }
-      }
-    }
-  }
+  let expired = self.objects.expire_outgoing_streams(self.clock.now_ms)
+  self.objects.expire_pending_finishes(
+    self.clock.now_ms,
+    fn(subscription_stream, time) {
+      self.subgroup_deadline(subscription_stream, time)
+    },
+    delivery_timeout_error_code,
+  )
   let actions : Array[SessionAction] = []
-  match expired {
-    Some(streams) =>
-      for stream in streams {
-        match
-          self.abort_outgoing_object_stream(stream, delivery_timeout_error_code) {
-          Ok(extra) => actions.append(extra)
-          Err(_) => ()
-        }
-      }
-    None => ()
+  for stream in expired {
+    match
+      self.abort_outgoing_object_stream(stream, delivery_timeout_error_code) {
+      Ok(extra) => actions.append(extra)
+      Err(_) => ()
+    }
   }
   actions
 }
@@ -144,7 +128,7 @@ fn Session::object_stream_committed(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
-  match self.object_streams.outgoing_object_streams.get(stream) {
+  match self.objects.outgoing(stream) {
     Some(outgoing) if outgoing.finishing => {
       let subscription_stream = outgoing.subscription_stream
       self.close_outgoing_object_stream(stream)
@@ -164,8 +148,8 @@ pub fn Session::set_stream_delivery_capability(
   committed~ : Bool,
   abort_after_fin~ : Bool,
 ) -> Unit {
-  self.stream_committed_supported = committed
-  self.abort_after_fin_supported = abort_after_fin
+  self.capabilities.stream_committed_supported = committed
+  self.capabilities.abort_after_fin_supported = abort_after_fin
 }
 
 ///|
@@ -174,7 +158,7 @@ fn Session::ensure_delivery_clock_timeouts(
   object_timeout : UInt64,
   subgroup_timeout : UInt64,
 ) -> Result[Unit, SessionError] {
-  if !self.clock_initialized &&
+  if !self.clock.initialized &&
     (object_timeout != 0UL || subgroup_timeout != 0UL) {
     Err(ClockNotInitialized)
   } else {
@@ -187,11 +171,15 @@ fn Session::ensure_delivery_clock(
   self : Session,
   subscription_stream : StreamId,
 ) -> Result[Unit, SessionError] {
-  if self.clock_initialized {
+  if self.clock.initialized {
     return Ok(())
   }
-  let object_timeout = self.delivery_timeout(subscription_stream, 0x02UL)
-  let subgroup_timeout = self.delivery_timeout(subscription_stream, 0x06UL)
+  let object_timeout = self.delivery_timeout(
+    subscription_stream, @protocol.track_property_object_delivery_timeout,
+  )
+  let subgroup_timeout = self.delivery_timeout(
+    subscription_stream, @protocol.track_property_subgroup_delivery_timeout,
+  )
   self.ensure_delivery_clock_timeouts(object_timeout, subgroup_timeout)
 }
 
@@ -200,24 +188,31 @@ fn Session::active_published_subscription(
   self : Session,
   subscription_stream : StreamId,
 ) -> PublishedSubscription? {
-  let active = match
-    self.request_routing.request_stream_routes.get(subscription_stream) {
-    Some(InboundSubscription(_)) =>
-      match self.track_requests.inbound_subscriptions.get(subscription_stream) {
-        Some(inbound) => inbound.state.is_accepted()
-        None => false
+  let active = match self.router.owner(subscription_stream) {
+    Some(owner) =>
+      match owner.family() {
+        InboundSubscriptionFamily =>
+          match self.requests.inbound_subscription(subscription_stream) {
+            Some(inbound) => inbound.core.state.is_accepted()
+            None => false
+          }
+        TrackRequestFamily =>
+          if owner.is_peer_publication() {
+            false
+          } else {
+            match self.requests.track_request(owner.request_id()) {
+              Some(request) => request.kind == Publishing && request.is_active()
+              None => false
+            }
+          }
+        _ => false
       }
-    Some(TrackResponse(request_id)) =>
-      match self.track_requests.requests.get(request_id) {
-        Some(request) => request.kind == Publishing && request.is_active()
-        None => false
-      }
-    _ => false
+    None => false
   }
   if !active {
     return None
   }
-  match self.track_requests.published_subscriptions.get(subscription_stream) {
+  match self.requests.published_subscription(subscription_stream) {
     Some(subscription) =>
       if subscription.forward {
         Some(subscription)

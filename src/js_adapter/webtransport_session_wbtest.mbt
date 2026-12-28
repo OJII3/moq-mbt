@@ -1,6 +1,14 @@
 ///|
 extern "js" fn test_fake_transport_raw() -> @js.Any =
-  #| () => ({ close() {} })
+  #| () => ({ lastClose: null, close(info) { this.lastClose = info; } })
+
+///|
+extern "js" fn test_fake_close_code(raw : @js.Any) -> Int64 =
+  #| (raw) => BigInt(raw.lastClose.closeCode)
+
+///|
+extern "js" fn test_fake_close_reason(raw : @js.Any) -> String =
+  #| (raw) => String(raw.lastClose.reason)
 
 ///|
 extern "js" fn test_datagram_stream_raw() -> @js.Any =
@@ -44,12 +52,14 @@ fn test_connection_with_closed(
   )
   {
     raw: test_fake_transport_raw(),
+    config: WebTransportConfig::default(),
     ready,
     closed,
     locally_closed,
     negotiated_version: Ref(Some(Draft22)),
     stream_manager: {
       raw: @js.undefined(),
+      config: WebTransportConfig::default(),
       locally_closed,
       streams: Map([]),
       active_incoming: 0,
@@ -59,7 +69,8 @@ fn test_connection_with_closed(
       next_stream_ref: Ref(1L),
       pending_stream_opens: Ref(0),
       send_budget: SendQueueBudget::new(
-        max_pending_stream_sends, max_pending_stream_send_bytes,
+        WebTransportConfig::default().max_pending_stream_sends,
+        WebTransportConfig::default().max_pending_stream_send_bytes,
       ),
       pending_event_bytes: Ref(0),
       connection_ended: Ref(false),
@@ -72,13 +83,15 @@ fn test_connection_with_closed(
       last_overflow: None,
     },
     datagram_manager: {
+      config: WebTransportConfig::default(),
       reader: None,
       writer: None,
       datagrams: @js.undefined(),
       queue: @deque.from_array([]),
       waiters: @deque.from_array([]),
       send_budget: SendQueueBudget::new(
-        max_pending_datagram_sends, max_pending_datagram_send_bytes,
+        WebTransportConfig::default().max_pending_datagram_sends,
+        WebTransportConfig::default().max_pending_datagram_send_bytes,
       ),
       pending_receive_bytes: Ref(0),
       receive_queue_full: Ref(false),
@@ -87,6 +100,19 @@ fn test_connection_with_closed(
       read_paused: Ref(false),
       read_resume_waiters: @deque.from_array([]),
     },
+  }
+}
+
+///|
+fn test_connection_with_datagrams() -> WebTransportConnection {
+  let closed : @js.Promise[WebTransportClose] = @js.Promise::resolve(LocalClose)
+  let base = test_connection_with_closed(closed)
+  {
+    ..base,
+    datagram_manager: WebTransportDatagramManager::new(
+      test_datagram_stream_raw(),
+      WebTransportConfig::default(),
+    ),
   }
 }
 
@@ -116,7 +142,10 @@ async test "web transport stream reader stops on connection close without maskin
 ///|
 async test "web transport paused datagram reader keeps the receive queue bounded" {
   let raw = test_datagram_stream_raw()
-  let manager = WebTransportDatagramManager::new(raw)
+  let manager = WebTransportDatagramManager::new(
+    raw,
+    WebTransportConfig::default(),
+  )
   manager.pause_reading()
   manager.start_reading()
   test_push_datagrams(raw, 300, 1)
@@ -125,9 +154,12 @@ async test "web transport paused datagram reader keeps the receive queue bounded
   assert_true(manager.read_paused.val)
   manager.resume_reading()
   @js.sleep(1)
-  assert_eq(manager.queue.length(), max_pending_datagram_receives)
+  assert_eq(
+    manager.queue.length(),
+    WebTransportConfig::default().max_pending_datagram_receives,
+  )
   assert_true(manager.receive_queue_full.val)
-  for _ in 0..<max_pending_datagram_receives {
+  for _ in 0..<WebTransportConfig::default().max_pending_datagram_receives {
     assert_true(manager.next_datagram().wait() is DatagramReceived(_))
   }
   assert_true(manager.next_datagram().wait() is DatagramReceiveQueueFull)
@@ -136,7 +168,10 @@ async test "web transport paused datagram reader keeps the receive queue bounded
 ///|
 async test "web transport datagram receive queue enforces its byte bound" {
   let raw = test_datagram_stream_raw()
-  let manager = WebTransportDatagramManager::new(raw)
+  let manager = WebTransportDatagramManager::new(
+    raw,
+    WebTransportConfig::default(),
+  )
   manager.start_reading()
   test_push_datagrams(raw, 2, 600 * 1024)
   @js.sleep(1)
@@ -348,13 +383,12 @@ async test "web transport session driver drains notices FIFO before none" {
     session,
     @driver.SessionDriverConfig::default(),
   )
-  assert_eq(
-    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
-    Ok([]),
+  driver.active = true
+  ignore(
+    driver.receive_event(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
   )
-  assert_eq(
-    session.receive(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
-    Ok([]),
+  ignore(
+    driver.receive_event(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
   )
   match driver.next_notice().wait() {
     Some(
@@ -370,6 +404,7 @@ async test "web transport session driver drains notices FIFO before none" {
     Some(_) => fail("unexpected second notice")
     None => fail("missing second notice")
   }
+  driver.finish()
   assert_true(driver.next_notice().wait() is None)
 }
 
@@ -382,13 +417,12 @@ async test "web transport session driver fails on bounded notice overflow" {
     max_pending_notices: 1,
     pending_overflow: FailSession,
   })
-  assert_eq(
-    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
-    Ok([]),
+  driver.active = true
+  ignore(
+    driver.receive_event(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
   )
-  assert_eq(
-    session.receive(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
-    Ok([]),
+  ignore(
+    driver.receive_event(DatagramSendFailed(DatagramToken(2UL), Unavailable)),
   )
   match driver.next_notice().wait() {
     Some(
@@ -413,7 +447,7 @@ async test "web transport session driver fails on bounded notice overflow" {
 ///|
 test "web transport open stream returns retry when local stream capacity is full" {
   let connection = test_connection_with_send_budget()
-  connection.stream_manager.pending_stream_opens.val = max_pending_stream_opens
+  connection.stream_manager.pending_stream_opens.val = WebTransportConfig::default().max_pending_stream_opens
   let transport = WebTransportTransport::{ connection, }
   let outcomes : Array[@driver.TransportOpenOutcome] = []
   assert_eq(
@@ -431,16 +465,17 @@ test "web transport open stream returns retry when local stream capacity is full
 fn test_ready_session_for_timer() -> @session.Session {
   let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
   ignore(
-    session.receive(
+    session.receive_effects(
       DatagramSendCapabilityChanged(enabled=true, max_length=65535),
     ),
   )
-  ignore(session.start())
-  ignore(session.receive(StreamOpened(Control, StreamId(10))))
-  ignore(session.receive(InboundStreamStarted(StreamId(11), Unidirectional)))
-  ignore(session.receive(StreamData(StreamId(11), b"\xaf\x00\x00\x00")))
-  ignore(session.receive(SendCompleted(StreamId(10), Sent)))
-  ignore(session.take_notices())
+  ignore(session.start_effects())
+  ignore(session.receive_effects(StreamOpened(Control, StreamId(10))))
+  ignore(
+    session.receive_effects(InboundStreamStarted(StreamId(11), Unidirectional)),
+  )
+  ignore(session.receive_effects(StreamData(StreamId(11), b"\xaf\x00\x00\x00")))
+  ignore(session.receive_effects(SendCompleted(StreamId(10), Sent)))
   session
 }
 
@@ -484,7 +519,10 @@ test "web transport timer falls back after expired GOAWAY with only pending send
   now.val = 110UL
   driver.driver.tick()
   assert_eq(driver.driver.next_deadline_ms(), None)
-  assert_eq(driver.next_clock_delay_ms(), liveness_clock_poll_interval_ms)
+  assert_eq(
+    driver.next_clock_delay_ms(),
+    WebTransportConfig::default().liveness_clock_poll_interval_ms,
+  )
   assert_eq(driver.driver.operations().state(), Draining)
 }
 
@@ -538,4 +576,187 @@ test "web transport stream event outcomes separate accept failure from connectio
     is StopReadingForConnectionClose,
   )
   assert_true(stream_event_outcome(StreamFinished(1L)) is KeepReading)
+}
+
+///|
+test "web transport close arguments preserve the code and truncate only the reason" {
+  let (code, reason) = webtransport_close_arguments(7UL, b"done")
+  assert_eq(code, 7L)
+  assert_eq(reason, "done")
+  let long = Bytes::make(2000, b'a')
+  let (truncated_code, truncated_reason) = webtransport_close_arguments(
+    0x1_0000_0000UL, long,
+  )
+  assert_eq(truncated_code, 1L)
+  let encoded = @utf8.encode(truncated_reason)
+  assert_eq(encoded.length(), 1024)
+  assert_true(encoded.length() <= webtransport_max_close_reason_bytes)
+  let mut multibyte = b""
+  for _ in 0..<500 {
+    multibyte = multibyte + @utf8.encode("あ")
+  }
+  let (multibyte_code, multibyte_reason) = webtransport_close_arguments(
+    3UL, multibyte,
+  )
+  assert_eq(multibyte_code, 3L)
+  assert_eq(@utf8.encode(multibyte_reason).length(), 1023)
+}
+
+///|
+test "web transport datagram write failures map to explicit transport outcomes" {
+  assert_eq(
+    datagram_write_failure_outcome(DatagramUnavailable),
+    WriteFailed(Unavailable),
+  )
+  assert_eq(
+    datagram_write_failure_outcome(DatagramTooLarge(9, 7)),
+    WriteFailed(Internal),
+  )
+  assert_eq(
+    datagram_write_failure_outcome(DatagramQueueFull),
+    WriteFailed(Unavailable),
+  )
+  assert_eq(
+    datagram_write_failure_outcome(DatagramConnectionClosed),
+    WriteFailed(Closed),
+  )
+  let session_failure = WebTransportFailure::{
+    name: "InvalidStateError",
+    message: "connection is closed",
+    source: Some("session"),
+    stream_error_code: None,
+  }
+  assert_eq(
+    datagram_write_failure_outcome(DatagramWriteFailed(session_failure)),
+    WriteFailed(Closed),
+  )
+  let local_failure = WebTransportFailure::{
+    name: "NetworkError",
+    message: "write failed",
+    source: None,
+    stream_error_code: None,
+  }
+  assert_eq(
+    datagram_write_failure_outcome(DatagramWriteFailed(local_failure)),
+    WriteFailed(Unavailable),
+  )
+}
+
+///|
+test "web transport datagram send preflight reports capacity and failure classes" {
+  let config = WebTransportConfig::default()
+  let manager = WebTransportDatagramManager::new(
+    test_datagram_stream_raw(),
+    config,
+  )
+  assert_true(manager.has_send_capacity(1))
+  match manager.preflight_send(1025) {
+    Some(DatagramTooLarge(actual, maximum)) => {
+      assert_eq(actual, 1025)
+      assert_eq(maximum, 1024)
+    }
+    _ => fail("an oversized datagram was not reported as too large")
+  }
+  let reservation = manager.send_budget
+    .try_acquire(config.max_pending_datagram_send_bytes)
+    .unwrap()
+  match manager.preflight_send(1) {
+    Some(DatagramQueueFull) => ()
+    _ => fail("a full datagram send budget was not reported as queue full")
+  }
+  reservation.release()
+  assert_true(manager.has_send_capacity(1))
+  manager.ended.val = true
+  match manager.preflight_send(1) {
+    Some(DatagramConnectionClosed) => ()
+    _ => fail("a closed datagram connection was not reported")
+  }
+  manager.ended.val = false
+  manager.writer = None
+  match manager.preflight_send(1) {
+    Some(DatagramUnavailable) => ()
+    _ => fail("an unavailable datagram writer was not reported")
+  }
+}
+
+///|
+async test "web transport datagram transport maps budget to retry and other failures to fatal" {
+  let connection = test_connection_with_datagrams()
+  let transport = WebTransportTransport::{ connection, }
+  let outcomes : Array[@driver.TransportWriteOutcome] = []
+  let reservation = connection.datagram_manager.send_budget
+    .try_acquire(connection.config.max_pending_datagram_send_bytes)
+    .unwrap()
+  assert_eq(
+    @driver.SessionTransport::send_datagram(transport, b"x", fn(outcome) {
+      outcomes.push(outcome)
+    }),
+    Retry,
+  )
+  assert_true(outcomes.is_empty())
+  reservation.release()
+  assert_eq(
+    @driver.SessionTransport::send_datagram(transport, b"x", fn(outcome) {
+      outcomes.push(outcome)
+    }),
+    Accepted,
+  )
+  @js.sleep(1)
+  assert_eq(outcomes, [Written])
+  assert_eq(
+    @driver.SessionTransport::send_datagram(
+      transport,
+      Bytes::make(1025, b'a'),
+      fn(outcome) { outcomes.push(outcome) },
+    ),
+    Fatal(Internal),
+  )
+  let unavailable = test_connection_with_send_budget()
+  let unavailable_transport = WebTransportTransport::{
+    connection: unavailable,
+  }
+  assert_eq(
+    @driver.SessionTransport::send_datagram(unavailable_transport, b"x", fn(
+      outcome,
+    ) {
+      outcomes.push(outcome)
+    }),
+    Fatal(Unavailable),
+  )
+}
+
+///|
+test "web transport config defaults match the documented limits" {
+  let config = WebTransportConfig::default()
+  assert_eq(config.max_stream_events, 256)
+  assert_eq(config.max_stream_event_bytes, 1024 * 1024)
+  assert_eq(config.max_pending_stream_opens, 64)
+  assert_eq(config.max_active_incoming_streams, 64)
+  assert_eq(config.max_active_outgoing_streams, 64)
+  assert_eq(config.max_pending_stream_sends, 256)
+  assert_eq(config.max_pending_stream_send_bytes, 1024 * 1024)
+  assert_eq(config.max_pending_datagram_sends, 64)
+  assert_eq(config.max_pending_datagram_send_bytes, 1024 * 1024)
+  assert_eq(config.max_pending_datagram_receives, 256)
+  assert_eq(config.max_pending_datagram_receive_bytes, 1024 * 1024)
+  assert_eq(config.handshake_timeout_ms, 10000)
+  assert_eq(config.liveness_clock_poll_interval_ms, 1000)
+}
+
+///|
+test "web transport transport close preserves the code and truncates the reason" {
+  let connection = test_connection_with_send_budget()
+  let transport = WebTransportTransport::{ connection, }
+  @driver.SessionTransport::close_connection(
+    transport,
+    0x1_0000_0000UL,
+    Bytes::make(2000, b'a'),
+  )
+  assert_eq(test_fake_close_code(connection.raw), 1L)
+  assert_eq(test_fake_close_reason(connection.raw).length(), 1024)
+  let second = test_connection_with_send_budget()
+  let second_transport = WebTransportTransport::{ connection: second, }
+  @driver.SessionTransport::close_connection(second_transport, 42UL, b"bye")
+  assert_eq(test_fake_close_code(second.raw), 42L)
+  assert_eq(test_fake_close_reason(second.raw), "bye")
 }

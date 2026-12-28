@@ -1,40 +1,9 @@
 ///|
-priv enum CompletedRequestKey {
-  TrackRequestRecord(RequestId)
-  InboundSubscriptionRecord(StreamId)
-  PublishedSubscriptionRecord(StreamId)
-  FetchRecord(RequestId)
-  NamespaceRequestRecord(RequestId)
-  NamespaceSubscriptionRecord(RequestId)
-  InboundNamespaceSubscriptionRecord(StreamId)
-  SubscribeTracksRequestRecord(RequestId)
-  InboundSubscribeTracksRecord(StreamId)
-  TrackStatusRequestRecord(RequestId)
-  InboundTrackStatusRecord(StreamId)
-}
-
-///|
-fn opened_request_stream_fully_closed(
-  stream : StreamId?,
-  lifetime : @lifecycle.RequestLifetime,
-) -> Bool {
-  match stream {
-    None => false
-    Some(_) => lifetime.local_send_closed && lifetime.peer_send_closed
-  }
-}
-
-///|
 fn Session::has_pending_object_stream_for(
   self : Session,
   subscription_stream : StreamId,
 ) -> Bool {
-  for (_, pending) in self.object_streams.pending_object_streams {
-    if pending.subscription_stream == subscription_stream {
-      return true
-    }
-  }
-  false
+  self.objects.has_pending_for(subscription_stream)
 }
 
 ///|
@@ -42,12 +11,7 @@ fn Session::has_outgoing_object_stream_for(
   self : Session,
   subscription_stream : StreamId,
 ) -> Bool {
-  for (_, outgoing) in self.object_streams.outgoing_object_streams {
-    if outgoing.subscription_stream == subscription_stream {
-      return true
-    }
-  }
-  false
+  self.objects.has_outgoing_for(subscription_stream)
 }
 
 ///|
@@ -55,17 +19,12 @@ fn Session::has_incoming_object_stream_for(
   self : Session,
   request_id : RequestId,
 ) -> Bool {
-  for (_, incoming) in self.object_streams.incoming_object_streams {
-    if incoming.route is Some(route) && route.request_id == request_id {
-      return true
-    }
-  }
-  false
+  self.objects.has_incoming_for(request_id)
 }
 
 ///|
 fn Session::has_fill_fetch_for(self : Session, owner : RequestId) -> Bool {
-  for (_, fetch) in self.fetch.fetches {
+  for (_, fetch) in self.requests.fetch.fetches {
     if fetch.fill && fetch.fill_owner == Some(owner) {
       return true
     }
@@ -78,13 +37,14 @@ fn Session::has_published_subscription_for_request(
   self : Session,
   request_id : RequestId,
 ) -> Bool {
-  for (stream, subscription) in self.track_requests.published_subscriptions {
+  for
+    (stream, subscription) in self.requests.track_requests.published_subscriptions {
     if subscription.request_id == request_id {
       return true
     }
-    match self.request_routing.request_stream_routes.get(stream) {
-      Some(InboundSubscription(_)) =>
-        match self.track_requests.inbound_subscriptions.get(stream) {
+    match self.router.owner(stream) {
+      Some(owner) if owner.family() == InboundSubscriptionFamily =>
+        match self.requests.inbound_subscription(stream) {
           Some(inbound) if inbound.publisher_request_id == Some(request_id) =>
             return true
           _ => ()
@@ -96,259 +56,194 @@ fn Session::has_published_subscription_for_request(
 }
 
 ///|
-fn Session::client_request_evictable(
+fn Session::has_fetch_stream_for(
   self : Session,
   request_id : RequestId,
-  request : ClientRequest,
 ) -> Bool {
-  if !request.state.is_terminal() ||
-    request.has_active_work() ||
-    request.pending_local_update is Some(_) ||
-    !opened_request_stream_fully_closed(request.stream, request.lifetime) {
-    return false
-  }
-  if self.has_incoming_object_stream_for(request_id) {
-    return false
-  }
-  match request.stream {
-    Some(stream) =>
-      if self.has_pending_object_stream_for(stream) ||
-        self.has_outgoing_object_stream_for(stream) {
-        return false
-      }
-    None => ()
-  }
-  if self.has_fill_fetch_for(request_id) {
-    return false
-  }
-  if request.kind == Publishing {
-    if self.has_published_subscription_for_request(request_id) {
-      return false
-    }
-    for (_, inbound) in self.track_requests.inbound_subscriptions {
-      if inbound.publisher_request_id == Some(request_id) ||
-        (
-          inbound.publisher_request_id is None &&
-          inbound.track == request.track &&
-          !inbound.state.is_terminal()
-        ) {
-        return false
-      }
+  for (_, inbound) in self.requests.fetch.inbound_fetch_streams {
+    if inbound.request_id == request_id {
+      return true
     }
   }
-  true
+  for (_, outgoing) in self.requests.fetch.outgoing_fetch_streams {
+    if outgoing.request_id == request_id {
+      return true
+    }
+  }
+  false
 }
 
 ///|
-fn Session::inbound_subscription_evictable(
-  self : Session,
-  stream : StreamId,
-  inbound : InboundSubscription,
-) -> Bool {
-  if !inbound.state.is_terminal() ||
-    !inbound.lifetime.local_send_closed ||
-    !inbound.lifetime.peer_send_closed {
-    return false
+/// Whether a fetch record is a streamless fill fetch (a fill fetch attached to
+/// a subscription stream that never owns its own request stream).
+fn Session::fetch_is_streamless(self : Session, request_id : RequestId) -> Bool {
+  match self.requests.fetch_record(request_id) {
+    Some(fetch) => fetch.fill && fetch.core.stream is None
+    None => false
   }
-  if self.track_requests.published_subscriptions.get(stream) is Some(_) {
-    return false
-  }
-  if self.has_fill_fetch_for(inbound.request_id) ||
-    self.has_pending_object_stream_for(stream) ||
-    self.has_outgoing_object_stream_for(stream) {
-    return false
-  }
-  true
 }
 
 ///|
-fn Session::published_subscription_evictable(
-  self : Session,
-  stream : StreamId,
-  subscription : PublishedSubscription,
-) -> Bool {
-  if !subscription.pending_updates.is_empty() ||
-    subscription.pending_failure is Some(_) ||
-    subscription.open_stream_count != 0UL ||
-    self.has_pending_object_stream_for(stream) ||
-    self.has_outgoing_object_stream_for(stream) ||
-    self.has_fill_fetch_for(subscription.request_id) {
-    return false
-  }
-  match self.track_requests.inbound_subscriptions.get(stream) {
-    Some(inbound) =>
-      inbound.state.is_terminal() &&
-      inbound.lifetime.local_send_closed &&
-      inbound.lifetime.peer_send_closed
-    None =>
-      match self.track_requests.requests.get(subscription.request_id) {
-        Some(request) =>
-          request.state.is_terminal() &&
-          request.lifetime.local_send_closed &&
-          request.lifetime.peer_send_closed
+/// Family-specific part of the retention predicate. The shared base
+/// (`RequestCore::evictable_base`) is checked by `request_evictable` first;
+/// this function only adds cross-family reference checks and per-family
+/// pending-work checks.
+fn Session::request_extra_evictable(self : Session, key : RequestKey) -> Bool {
+  match key {
+    TrackRequestRecord(request_id) =>
+      match self.requests.track_request(request_id) {
+        Some(request) => {
+          if request.has_active_work() ||
+            self.has_incoming_object_stream_for(request_id) ||
+            self.has_fill_fetch_for(request_id) {
+            return false
+          }
+          match request.core.stream {
+            Some(stream) =>
+              if self.has_pending_object_stream_for(stream) ||
+                self.has_outgoing_object_stream_for(stream) {
+                return false
+              }
+            None => ()
+          }
+          if request.kind == Publishing {
+            if self.has_published_subscription_for_request(request_id) {
+              return false
+            }
+            for
+              (_, inbound) in self.requests.track_requests.inbound_subscriptions {
+              if inbound.publisher_request_id == Some(request_id) ||
+                (
+                  inbound.publisher_request_id is None &&
+                  inbound.track == request.track &&
+                  !inbound.core.state.is_terminal()
+                ) {
+                return false
+              }
+            }
+          }
+          true
+        }
         None => true
       }
+    InboundSubscriptionRecord(stream) =>
+      match self.requests.inbound_subscription(stream) {
+        Some(inbound) =>
+          self.requests.published_subscription(stream) is None &&
+          !self.has_fill_fetch_for(inbound.request_id) &&
+          !self.has_pending_object_stream_for(stream) &&
+          !self.has_outgoing_object_stream_for(stream)
+        None => true
+      }
+    PublishedSubscriptionRecord(stream) =>
+      match self.requests.published_subscription(stream) {
+        Some(subscription) => {
+          if !subscription.pending_updates.is_empty() ||
+            subscription.pending_failure is Some(_) ||
+            subscription.open_stream_count != 0UL ||
+            self.has_pending_object_stream_for(stream) ||
+            self.has_outgoing_object_stream_for(stream) ||
+            self.has_fill_fetch_for(subscription.request_id) {
+            return false
+          }
+          match self.requests.inbound_subscription(stream) {
+            Some(inbound) =>
+              inbound.core.state.is_terminal() &&
+              inbound.core.lifetime.local_send_closed &&
+              inbound.core.lifetime.peer_send_closed
+            None =>
+              match self.requests.track_request(subscription.request_id) {
+                Some(request) =>
+                  request.core.state.is_terminal() &&
+                  request.core.lifetime.local_send_closed &&
+                  request.core.lifetime.peer_send_closed
+                None => true
+              }
+          }
+        }
+        None => true
+      }
+    FetchRecord(request_id) =>
+      match self.requests.fetch_record(request_id) {
+        Some(fetch) =>
+          fetch.pending_update_id is None &&
+          fetch.data_stream is None &&
+          self.requests.inbound_fetch_request_stream(request_id) is None &&
+          !self.has_fetch_stream_for(request_id)
+        None => true
+      }
+    NamespaceRequestRecord(request_id) =>
+      match self.requests.namespace_request(request_id) {
+        Some(request) =>
+          request.pending_updates.is_empty() &&
+          request.pending_local_update_id is None
+        None => true
+      }
+    NamespaceSubscriptionRecord(request_id) =>
+      match self.requests.namespace_subscription(request_id) {
+        Some(request) =>
+          request.pending_update is None && request.active_namespaces.is_empty()
+        None => true
+      }
+    InboundNamespaceSubscriptionRecord(stream) =>
+      match self.requests.inbound_namespace_subscription(stream) {
+        Some(inbound) =>
+          inbound.pending_updates.is_empty() &&
+          inbound.active_namespaces.is_empty()
+        None => true
+      }
+    SubscribeTracksRequestRecord(request_id) =>
+      match self.requests.subscribe_tracks_request(request_id) {
+        Some(request) => request.pending_update is None
+        None => true
+      }
+    InboundSubscribeTracksRecord(stream) =>
+      match self.requests.inbound_subscribe_tracks(stream) {
+        Some(inbound) => inbound.pending_updates.is_empty()
+        None => true
+      }
+    TrackStatusRequestRecord(_) => true
+    InboundTrackStatusRecord(_) => true
   }
 }
 
 ///|
-fn fill_fetch_is_streamless(fetch : ClientFetch) -> Bool {
-  fetch.fill && fetch.stream is None
-}
-
-///|
-fn Session::fetch_evictable(self : Session, fetch : ClientFetch) -> Bool {
-  let stream_closed = fill_fetch_is_streamless(fetch) ||
-    opened_request_stream_fully_closed(fetch.stream, fetch.lifetime)
-  if !fetch.state.is_terminal() ||
-    fetch.pending_update_id is Some(_) ||
-    fetch.data_stream is Some(_) ||
-    !stream_closed {
-    return false
+/// The single retention predicate for every request family. A missing record is
+/// treated as already evicted. The shared base comes from the family metadata
+/// and `RequestCore`; only the family-specific reference checks live in
+/// `request_extra_evictable`.
+fn Session::request_evictable(self : Session, key : RequestKey) -> Bool {
+  let core = match self.request_core(key) {
+    Some(core) => core
+    None => return true
   }
-  if self.fetch.inbound_fetch_request_ids.get(fetch.request_id) is Some(_) {
-    return false
+  let base = match key.family().meta().evict_base {
+    OwnCore => core.evictable_base(false)
+    OwnCoreOrStreamless =>
+      core.evictable_base(
+        match key {
+          FetchRecord(request_id) => self.fetch_is_streamless(request_id)
+          _ => false
+        },
+      )
+    Paired => true
   }
-  for (_, inbound) in self.fetch.inbound_fetch_streams {
-    if inbound.request_id == fetch.request_id {
-      return false
-    }
-  }
-  for (_, outgoing) in self.fetch.outgoing_fetch_streams {
-    if outgoing.request_id == fetch.request_id {
-      return false
-    }
-  }
-  true
-}
-
-///|
-fn namespace_request_evictable(request : NamespaceRequest) -> Bool {
-  request.state.is_terminal() &&
-  request.pending_updates.is_empty() &&
-  request.pending_local_update_id is None &&
-  opened_request_stream_fully_closed(request.stream, request.lifetime)
-}
-
-///|
-fn namespace_subscription_evictable(request : NamespaceSubscription) -> Bool {
-  request.state.is_terminal() &&
-  request.pending_update is None &&
-  request.active_namespaces.is_empty() &&
-  opened_request_stream_fully_closed(request.stream, request.lifetime)
-}
-
-///|
-fn inbound_namespace_subscription_evictable(
-  inbound : InboundNamespaceSubscription,
-) -> Bool {
-  inbound.state.is_terminal() &&
-  inbound.lifetime.local_send_closed &&
-  inbound.lifetime.peer_send_closed &&
-  inbound.pending_updates.is_empty() &&
-  inbound.active_namespaces.is_empty()
-}
-
-///|
-fn subscribe_tracks_request_evictable(request : SubscribeTracksRequest) -> Bool {
-  request.state.is_terminal() &&
-  request.pending_update is None &&
-  opened_request_stream_fully_closed(request.stream, request.lifetime)
-}
-
-///|
-fn inbound_subscribe_tracks_evictable(inbound : InboundSubscribeTracks) -> Bool {
-  inbound.state.is_terminal() &&
-  inbound.lifetime.local_send_closed &&
-  inbound.lifetime.peer_send_closed &&
-  inbound.pending_updates.is_empty()
-}
-
-///|
-fn track_status_request_evictable(request : TrackStatusRequest) -> Bool {
-  request.state.is_terminal() &&
-  opened_request_stream_fully_closed(request.stream, request.lifetime)
-}
-
-///|
-fn inbound_track_status_evictable(inbound : InboundTrackStatus) -> Bool {
-  inbound.state.is_terminal() &&
-  inbound.lifetime.local_send_closed &&
-  inbound.lifetime.peer_send_closed
+  base && self.request_extra_evictable(key)
 }
 
 ///|
 fn Session::collect_completed_requests(self : Session) -> Bool {
   let before = self.completed_requests.length()
-  for (request_id, request) in self.track_requests.requests {
-    if !request.completed_queued &&
-      self.client_request_evictable(request_id, request) {
-      request.completed_queued = true
-      self.completed_requests.push(TrackRequestRecord(request_id))
-    }
-  }
-  for (stream, inbound) in self.track_requests.inbound_subscriptions {
-    if !inbound.completed_queued &&
-      self.inbound_subscription_evictable(stream, inbound) {
-      inbound.completed_queued = true
-      self.completed_requests.push(InboundSubscriptionRecord(stream))
-    }
-  }
-  for (stream, subscription) in self.track_requests.published_subscriptions {
-    if !subscription.completed_queued &&
-      self.published_subscription_evictable(stream, subscription) {
-      subscription.completed_queued = true
-      self.completed_requests.push(PublishedSubscriptionRecord(stream))
-    }
-  }
-  for (request_id, fetch) in self.fetch.fetches {
-    if !fetch.completed_queued && self.fetch_evictable(fetch) {
-      fetch.completed_queued = true
-      self.completed_requests.push(FetchRecord(request_id))
-    }
-  }
-  for (request_id, request) in self.namespaces.namespace_requests {
-    if !request.completed_queued && namespace_request_evictable(request) {
-      request.completed_queued = true
-      self.completed_requests.push(NamespaceRequestRecord(request_id))
-    }
-  }
-  for (request_id, request) in self.namespaces.namespace_subscriptions {
-    if !request.completed_queued && namespace_subscription_evictable(request) {
-      request.completed_queued = true
-      self.completed_requests.push(NamespaceSubscriptionRecord(request_id))
-    }
-  }
-  for (stream, inbound) in self.namespaces.inbound_namespace_subscriptions {
-    if !inbound.completed_queued &&
-      inbound_namespace_subscription_evictable(inbound) {
-      inbound.completed_queued = true
-      self.completed_requests.push(InboundNamespaceSubscriptionRecord(stream))
-    }
-  }
-  for
-    (request_id, request) in self.subscription_tracks.subscribe_tracks_requests {
-    if !request.completed_queued && subscribe_tracks_request_evictable(request) {
-      request.completed_queued = true
-      self.completed_requests.push(SubscribeTracksRequestRecord(request_id))
-    }
-  }
-  for (stream, inbound) in self.subscription_tracks.inbound_subscribe_tracks {
-    if !inbound.completed_queued && inbound_subscribe_tracks_evictable(inbound) {
-      inbound.completed_queued = true
-      self.completed_requests.push(InboundSubscribeTracksRecord(stream))
-    }
-  }
-  for (request_id, request) in self.track_status.track_status_requests {
-    if !request.completed_queued && track_status_request_evictable(request) {
-      request.completed_queued = true
-      self.completed_requests.push(TrackStatusRequestRecord(request_id))
-    }
-  }
-  for (stream, inbound) in self.track_status.inbound_track_status {
-    if !inbound.completed_queued && inbound_track_status_evictable(inbound) {
-      inbound.completed_queued = true
-      self.completed_requests.push(InboundTrackStatusRecord(stream))
+  for family in RequestFamily::all() {
+    for key in self.request_keys_in_family(family) {
+      match self.request_core(key) {
+        Some(core) =>
+          if !core.completed_queued && self.request_evictable(key) {
+            core.completed_queued = true
+            self.completed_requests.push(key)
+          }
+        None => ()
+      }
     }
   }
   self.completed_requests.length() > before
@@ -360,232 +255,48 @@ fn Session::clear_request_stream_companions(
   stream : StreamId,
 ) -> Unit {
   self.release_peer_update_ids_for_stream(stream)
-  self.request_routing.inbound_buffers.remove(stream)
-  self.request_routing.request_goaway_streams.remove(stream)
-  self.request_routing.request_goaway_deadlines.remove(stream)
-  let peer_ids = self.request_routing.peer_request_ids
-    .iter()
-    .filter_map(fn(entry) {
-      let (request_id, mapped_stream) = entry
-      if mapped_stream == stream {
-        Some(request_id)
+  self.release_inbound_buffer(stream)
+  self.router.clear_request_goaway(stream)
+  self.router.release_peer_request_ids_for_stream(stream)
+}
+
+///|
+fn Session::evict_completed_request(self : Session, key : RequestKey) -> Bool {
+  match self.request_core(key) {
+    None => true
+    Some(_) =>
+      if !self.request_evictable(key) {
+        false
       } else {
-        None
-      }
-    })
-    .to_array()
-  for request_id in peer_ids {
-    self.request_routing.peer_request_ids.remove(request_id)
-  }
-}
-
-///|
-fn Session::evict_completed_request(
-  self : Session,
-  key : CompletedRequestKey,
-) -> Bool {
-  match key {
-    TrackRequestRecord(request_id) =>
-      match self.track_requests.requests.get(request_id) {
-        None => true
-        Some(request) =>
-          if !self.client_request_evictable(request_id, request) {
-            false
-          } else {
-            self.track_requests.requests.remove(request_id)
-            self.track_requests.largest_published_locations.remove(request_id)
-            match request.track_alias {
-              Some(track_alias) if self.track_requests.aliases.get(track_alias) ==
-                Some(request_id) =>
-                self.track_requests.aliases.remove(track_alias)
-              _ => ()
-            }
-            match request.stream {
-              Some(stream) => self.clear_request_stream_companions(stream)
-              None => ()
-            }
-            true
-          }
-      }
-    InboundSubscriptionRecord(stream) =>
-      match self.track_requests.inbound_subscriptions.get(stream) {
-        None => true
-        Some(inbound) =>
-          if !self.inbound_subscription_evictable(stream, inbound) {
-            false
-          } else {
-            self.track_requests.inbound_subscriptions.remove(stream)
-            self.clear_request_stream_companions(stream)
-            true
-          }
-      }
-    PublishedSubscriptionRecord(stream) =>
-      match self.track_requests.published_subscriptions.get(stream) {
-        None => true
-        Some(subscription) =>
-          if !self.published_subscription_evictable(stream, subscription) {
-            false
-          } else {
-            self.remove_pending_joining_location(
-              subscription.publisher_request_id,
-              stream,
-            )
-            self.track_requests.published_subscriptions.remove(stream)
-            true
-          }
-      }
-    FetchRecord(request_id) =>
-      match self.fetch.fetches.get(request_id) {
-        None => true
-        Some(fetch) =>
-          if !self.fetch_evictable(fetch) {
-            false
-          } else {
-            self.fetch.fetches.remove(request_id)
-            self.fetch.evicted_fetches.push({
-              request_id,
-              locally_initiated: fetch.locally_initiated,
-              error_code: fetch.lifetime.cancel_error_code.unwrap_or(1UL),
-            })
-            let limit = self.config.max_completed_requests
-            while self.fetch.evicted_fetches.length().to_uint64() > limit {
-              ignore(self.fetch.evicted_fetches.remove(0))
-            }
-            match fetch.stream {
-              Some(stream) => self.clear_request_stream_companions(stream)
-              None => ()
-            }
-            true
-          }
-      }
-    NamespaceRequestRecord(request_id) =>
-      match self.namespaces.namespace_requests.get(request_id) {
-        None => true
-        Some(request) =>
-          if !namespace_request_evictable(request) {
-            false
-          } else {
-            self.namespaces.namespace_requests.remove(request_id)
-            match request.stream {
-              Some(stream) => self.clear_request_stream_companions(stream)
-              None => ()
-            }
-            true
-          }
-      }
-    NamespaceSubscriptionRecord(request_id) =>
-      match self.namespaces.namespace_subscriptions.get(request_id) {
-        None => true
-        Some(request) =>
-          if !namespace_subscription_evictable(request) {
-            false
-          } else {
-            self.namespaces.namespace_subscriptions.remove(request_id)
-            match request.stream {
-              Some(stream) => self.clear_request_stream_companions(stream)
-              None => ()
-            }
-            true
-          }
-      }
-    InboundNamespaceSubscriptionRecord(stream) =>
-      match self.namespaces.inbound_namespace_subscriptions.get(stream) {
-        None => true
-        Some(inbound) =>
-          if !inbound_namespace_subscription_evictable(inbound) {
-            false
-          } else {
-            self.namespaces.inbound_namespace_subscriptions.remove(stream)
-            self.clear_request_stream_companions(stream)
-            true
-          }
-      }
-    SubscribeTracksRequestRecord(request_id) =>
-      match self.subscription_tracks.subscribe_tracks_requests.get(request_id) {
-        None => true
-        Some(request) =>
-          if !subscribe_tracks_request_evictable(request) {
-            false
-          } else {
-            self.subscription_tracks.subscribe_tracks_requests.remove(
-              request_id,
-            )
-            match request.stream {
-              Some(stream) => self.clear_request_stream_companions(stream)
-              None => ()
-            }
-            true
-          }
-      }
-    InboundSubscribeTracksRecord(stream) =>
-      match self.subscription_tracks.inbound_subscribe_tracks.get(stream) {
-        None => true
-        Some(inbound) =>
-          if !inbound_subscribe_tracks_evictable(inbound) {
-            false
-          } else {
-            self.subscription_tracks.inbound_subscribe_tracks.remove(stream)
-            self.clear_request_stream_companions(stream)
-            true
-          }
-      }
-    TrackStatusRequestRecord(request_id) =>
-      match self.track_status.track_status_requests.get(request_id) {
-        None => true
-        Some(request) =>
-          if !track_status_request_evictable(request) {
-            false
-          } else {
-            self.track_status.track_status_requests.remove(request_id)
-            match request.stream {
-              Some(stream) => self.clear_request_stream_companions(stream)
-              None => ()
-            }
-            true
-          }
-      }
-    InboundTrackStatusRecord(stream) =>
-      match self.track_status.inbound_track_status.get(stream) {
-        None => true
-        Some(inbound) =>
-          if !inbound_track_status_evictable(inbound) {
-            false
-          } else {
-            self.track_status.inbound_track_status.remove(stream)
-            self.clear_request_stream_companions(stream)
-            true
-          }
+        self.remove_request_record(key)
+        true
       }
   }
 }
 
 ///|
-
-///|
-fn Session::retained_request_record_count(self : Session) -> UInt64 {
-  self.track_requests.requests.length().to_uint64() +
-  self.track_requests.inbound_subscriptions.length().to_uint64() +
-  self.track_requests.published_subscriptions.length().to_uint64() +
-  self.fetch.fetches.length().to_uint64() +
-  self.namespaces.namespace_requests.length().to_uint64() +
-  self.namespaces.namespace_subscriptions.length().to_uint64() +
-  self.namespaces.inbound_namespace_subscriptions.length().to_uint64() +
-  self.subscription_tracks.subscribe_tracks_requests.length().to_uint64() +
-  self.subscription_tracks.inbound_subscribe_tracks.length().to_uint64() +
-  self.track_status.track_status_requests.length().to_uint64() +
-  self.track_status.inbound_track_status.length().to_uint64()
-}
-
-///|
+/// Enforce `max_completed_requests`. This runs after every action batch and
+/// only walks the retained records when the O(1) record count exceeds the
+/// limit, so the common path costs one sum over the family map lengths.
+///
+/// Retention contract (see also `completed_retention_wbtest.mbt`):
+/// - A completed request record becomes evictable from protocol state alone:
+///   its `RequestPhase` is terminal, its request stream is closed in both
+///   send directions (`local_send_closed && peer_send_closed`), and no other
+///   family or object/fetch stream still references it.
+/// - Transport completion is deliberately not part of the predicate. Pending
+///   sends are tracked separately in `pending_sends` and gate session drain
+///   (`has_drain_work`), not record retention. Evicting a record never
+///   releases or forgets a pending send.
+/// - After eviction, late transport events for the stream (`SendCompleted`,
+///   `StreamReset`, `StreamDropped`, `StreamDataCommitted`) are resolved via
+///   the request-stream route tombstone and sink to no-ops; see
+///   `late_transport_event_after_eviction_wbtest`.
 fn Session::evict_completed_requests(self : Session) -> Unit {
   let limit = self.config.max_completed_requests
   if limit == 0UL {
     return
   }
-  if !self.retention_dirty {
-    return
-  }
-  self.retention_dirty = false
   if self.retained_request_record_count() <= limit {
     return
   }
@@ -615,7 +326,6 @@ fn Session::evict_completed_requests(self : Session) -> Unit {
       break
     }
   }
-  self.retention_dirty = false
 }
 
 ///|
@@ -623,10 +333,5 @@ fn Session::find_evicted_fetch(
   self : Session,
   request_id : RequestId,
 ) -> EvictedFetchTombstone? {
-  for tombstone in self.fetch.evicted_fetches {
-    if tombstone.request_id == request_id {
-      return Some(tombstone)
-    }
-  }
-  None
+  self.requests.find_evicted_fetch(request_id)
 }

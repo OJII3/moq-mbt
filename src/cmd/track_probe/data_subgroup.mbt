@@ -276,7 +276,7 @@ fn interop_data_subgroup_basic(context : InteropContext) -> Unit raise {
   defer subscriber.client.close()
   let (subscription, notices, _) = drive_session_result_with_context(
     subscriber.operations.subscribe_track(track, parameters=[
-      { kind: 0x22UL, value: Byte(1), },
+      GroupOrder(Ascending),
     ]),
     subscriber.driver,
     "could not subscribe",

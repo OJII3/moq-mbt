@@ -3,13 +3,21 @@
 /// forwarded unchanged on an upstream FETCH. LOCATION_FILTER (0x21) is
 /// rebuilt by `Session::fetch_track` from the request bounds, and
 /// FILL_PARAMETERS / FORWARD / RENDEZVOUS_TIMEOUT are never valid on FETCH.
-fn upstream_fetch_parameter_allowed(kind : UInt64) -> Bool {
-  kind == 0x03UL ||
-  kind == 0x0aUL ||
-  kind == 0x20UL ||
-  kind == 0x22UL ||
-  (kind >= 0x25UL && kind <= 0x28UL) ||
-  kind == 0x35UL
+fn upstream_fetch_parameter_allowed(
+  parameter : @protocol.MessageParameter,
+) -> Bool {
+  match parameter {
+    AuthorizationToken(_)
+    | FillTimeout(_)
+    | SubscriberPriority(_)
+    | GroupOrder(_)
+    | SubgroupFilter(_)
+    | ObjectIdFilter(_)
+    | PriorityFilter(_)
+    | ObjectPropertyFilter(_)
+    | IncludeProperties(_) => true
+    _ => false
+  }
 }
 
 ///|
@@ -18,7 +26,7 @@ fn upstream_fetch_parameters(
 ) -> Array[@protocol.MessageParameter] {
   let result : Array[@protocol.MessageParameter] = []
   for parameter in parameters {
-    if upstream_fetch_parameter_allowed(parameter.kind) {
+    if upstream_fetch_parameter_allowed(parameter) {
       result.push(parameter)
     }
   }

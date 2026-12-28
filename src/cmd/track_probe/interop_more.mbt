@@ -12,7 +12,7 @@ fn interop_subscription_parameters(
   if forward_zero {
     parameters.push(@protocol.forward_parameter(false))
   }
-  parameters.push({ kind: 0x22UL, value: Byte(1), })
+  parameters.push(GroupOrder(Ascending))
   parameters
 }
 

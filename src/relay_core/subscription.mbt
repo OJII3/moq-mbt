@@ -212,8 +212,9 @@ fn RelayCore::accept_subscription_for(
     active_targets: {},
     fill_pending: 0,
     pending_done: None,
+    drain_deadline_ms: None,
   }
-  hub.links.push(link)
+  hub.links[link.id] = link
   conn.links_by_stream[link.subscription_stream] = link
   conn.links_by_id[link.id] = link
   let outgoing_request_ids : Array[@session.RequestId] = []
@@ -282,8 +283,7 @@ fn RelayCore::handle_subscription_update(
   }
   let response_parameters : Array[@protocol.MessageParameter] = match
     hub.cache.tail {
-    Some((group_id, object_id)) =>
-      [{ kind: 0x09UL, value: Location(group_id, object_id), }]
+    Some((group_id, object_id)) => [LargestObject(group_id, object_id)]
     None => []
   }
   let response = @protocol.RequestOkMessage::{
@@ -414,6 +414,8 @@ fn RelayCore::retire_subscription_link(
   link.active = false
   link.done_sent = true
   link.pending_done = None
+  link.drain_deadline_ms = None
+  conn.stopping_links.remove(link.id)
   self.clear_publish_done_retry(link)
   self.drop_link_targets(conn, link)
   self.remove_link_from_track_and_conn(conn, link)
@@ -448,6 +450,59 @@ fn RelayCore::retire_subscription_link(
     link.track_key,
     restart_subscribe_tracks,
   )
+}
+
+///|
+/// Start stopping a link that has an outgoing `PUBLISH_DONE` to send. The link
+/// stops accepting new targets immediately and gets `max_request_wait_ms` to
+/// drain its active targets and fill responses before it is retired forcibly.
+fn RelayCore::begin_link_stop(
+  self : RelayCore,
+  conn : RelayConnection,
+  link : SubscriberLink,
+) -> Unit {
+  if !link.active || link.done_sent {
+    return
+  }
+  if !link.stopping {
+    link.stopping = true
+    link.drain_deadline_ms = self.request_wait_deadline()
+    conn.stopping_links[link.id] = true
+  }
+  if link.pending_done is None {
+    link.pending_done = Some({ code: 2UL, reason: b"", })
+  }
+  self.try_complete_link(link)
+}
+
+///|
+fn RelayCore::expire_stopping_links(self : RelayCore) -> Unit {
+  let now = self.now_ms
+  for id in self.connection_ids() {
+    guard self.connections.get(id) is Some(conn) else { continue }
+    if conn.closing || conn.failed() {
+      continue
+    }
+    let expired : Array[Int64] = []
+    for link_id in sorted_int64_keys(conn.stopping_links) {
+      match conn.links_by_id.get(link_id) {
+        Some(link) =>
+          match link.drain_deadline_ms {
+            Some(deadline) => if deadline <= now { expired.push(link_id) }
+            None => ()
+          }
+        None => conn.stopping_links.remove(link_id)
+      }
+    }
+    for link_id in expired {
+      guard conn.links_by_id.get(link_id) is Some(link) else { continue }
+      if link.active && !link.done_sent {
+        self.retire_subscription_link(conn, link)
+      } else {
+        conn.stopping_links.remove(link_id)
+      }
+    }
+  }
 }
 
 ///|
@@ -486,15 +541,7 @@ fn RelayCore::remove_link_from_track_and_conn(
   link : SubscriberLink,
 ) -> Unit {
   match self.tracks.get(link.track_key) {
-    Some(track) => {
-      let kept : Array[SubscriberLink] = []
-      for entry in track.links {
-        if entry.id != link.id {
-          kept.push(entry)
-        }
-      }
-      track.links = kept
-    }
+    Some(track) => track.links.remove(link.id)
     None => ()
   }
   remove_link_maps(conn, link)

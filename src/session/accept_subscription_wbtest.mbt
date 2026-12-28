@@ -59,12 +59,12 @@ test "accept_subscription leaves state unchanged when SUBSCRIBE_OK encoding fail
   let request = InboundRequest::new(2UL, stream)
   assert_eq(
     server.accept_subscription(request, publisher=Some(bad_publisher)),
-    Err(Encoding(InvalidTrackProperties)),
+    Err(Encoding(@protocol.EncodeError::new(InvalidTrackProperties))),
   )
-  let inbound = server.track_requests.inbound_subscriptions.get(stream).unwrap()
-  assert_true(inbound.state.is_pending())
+  let inbound = server.requests.inbound_subscription(stream).unwrap()
+  assert_true(inbound.core.state.is_pending())
   assert_true(inbound.publisher_request_id is None)
-  assert_true(server.track_requests.published_subscriptions.get(stream) is None)
+  assert_true(server.requests.published_subscription(stream) is None)
   assert_eq(server.take_notices(), [])
 
   let actions = server
@@ -80,11 +80,9 @@ test "accept_subscription leaves state unchanged when SUBSCRIBE_OK encoding fail
       }).unwrap(),
     ),
   ])
-  let inbound = server.track_requests.inbound_subscriptions.get(stream).unwrap()
+  let inbound = server.requests.inbound_subscription(stream).unwrap()
   assert_eq(inbound.publisher_request_id, Some(good_publisher))
-  assert_true(
-    server.track_requests.published_subscriptions.get(stream) is Some(_),
-  )
+  assert_true(server.requests.published_subscription(stream) is Some(_))
 }
 
 ///|
@@ -96,7 +94,7 @@ test "accept_subscription previews namespace publisher allocation before committ
     .unwrap()
   ignore(server.receive(StreamOpened(Request(namespace_request), StreamId(20))))
   ignore(server.take_notices())
-  let accepted = @protocol.encode_request_ok_for(
+  let accepted = @protocol.encode_request_ok(
     { parameters: [], properties: b"", },
     Namespace,
   ).unwrap()
@@ -119,16 +117,16 @@ test "accept_subscription previews namespace publisher allocation before committ
   )
   ignore(server.take_notices())
   let next_request_id = server.next_request_id
-  let next_track_alias = server.track_requests.next_track_alias
+  let next_track_alias = server.requests.track_requests.next_track_alias
   let (preview_id, preview_alias) = server.preview_namespace_publisher()
   assert_eq(server.next_request_id, next_request_id)
-  assert_eq(server.track_requests.next_track_alias, next_track_alias)
+  assert_eq(server.requests.track_requests.next_track_alias, next_track_alias)
   let actions = server
     .accept_subscription(InboundRequest::new(2UL, stream))
     .unwrap()
-  let inbound = server.track_requests.inbound_subscriptions.get(stream).unwrap()
+  let inbound = server.requests.inbound_subscription(stream).unwrap()
   assert_eq(inbound.publisher_request_id, Some(preview_id))
-  let publisher = server.track_requests.requests.get(preview_id).unwrap()
+  let publisher = server.requests.track_request(preview_id).unwrap()
   assert_true(publisher.namespace_publisher)
   assert_eq(publisher.track_alias, Some(preview_alias))
   assert_eq(actions, [

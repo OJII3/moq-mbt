@@ -45,7 +45,7 @@ test "Draft 22 single-track request and response wire formats" {
     Complete(SubscribeOk(subscribe_ok), subscribe_ok_wire.length()),
   )
   assert_eq(
-    @protocol.encode_request_ok({ parameters: [], properties: b"", }).unwrap(),
+    @protocol.encode_request_ok({ parameters: [], properties: b"", }, Publish).unwrap(),
     b"\x07\x00\x01\x00",
   )
 }
@@ -67,20 +67,20 @@ test "Draft 22 TRACK_STATUS shares SUBSCRIBE fields without subscription state" 
     @protocol.decode_control_with_context(wire, RequestStream),
     Complete(TrackStatus(request), wire.length()),
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_track_status({
       request_id: 2,
       track,
-      parameters: [{ kind: 0x20, value: Byte(1), }],
+      parameters: [SubscriberPriority(1)],
     }),
-    Err(InvalidParameterScope(0x20)),
+    InvalidParameterScope(0x20),
   )
   let ok = @protocol.RequestOkMessage::{
-    parameters: [{ kind: 0x08, value: VarInt(60), }],
+    parameters: [Expires(60)],
     properties: b"",
   }
   let ok_wire = b"\x07\x00\x03\x01\x08\x3c"
-  assert_eq(@protocol.encode_request_ok_for(ok, SubscribeTracks), Ok(ok_wire))
+  assert_eq(@protocol.encode_request_ok(ok, SubscribeTracks), Ok(ok_wire))
   assert_eq(
     @protocol.decode_control_with_context(
       ok_wire,
@@ -96,9 +96,7 @@ test "Draft 22 FETCH carries its range in LOCATION_FILTER" {
   let group_range = @protocol.FetchMessage::{
     request_id: 0,
     track,
-    parameters: [
-      { kind: 0x21, value: LocationFilter(AbsoluteGroupRange(1, 2, 3)), },
-    ],
+    parameters: [LocationFilter(AbsoluteGroupRange(1, 2, 3))],
   }
   let group_range_wire = b"\x16\x00\x0c\x00\x01\x01a\x01x\x01\x21\x03\x01\x02\x02"
   assert_eq(@protocol.encode_fetch(group_range), Ok(group_range_wire))
@@ -110,9 +108,7 @@ test "Draft 22 FETCH carries its range in LOCATION_FILTER" {
   let absolute_range = @protocol.FetchMessage::{
     request_id: 4,
     track: { namespace_fields: [b"live"], name: b"video", },
-    parameters: [
-      { kind: 0x21, value: LocationFilter(AbsoluteRange(1, 0, 2, 3)), },
-    ],
+    parameters: [LocationFilter(AbsoluteRange(1, 0, 2, 3))],
   }
   let absolute_range_wire = b"\x16\x00\x14\x04\x01\x04live\x05video\x01\x21\x04\x01\x00\x01\x03"
   assert_eq(@protocol.encode_fetch(absolute_range), Ok(absolute_range_wire))
@@ -137,23 +133,23 @@ test "Draft 22 FETCH carries its range in LOCATION_FILTER" {
 
 ///|
 test "FETCH validates parameter scope and Track Properties" {
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_fetch({
       request_id: 1,
       track: { namespace_fields: [], name: b"t", },
-      parameters: [{ kind: 0x02, value: VarInt(1), }],
+      parameters: [ObjectDeliveryTimeout(1)],
     }),
-    Err(InvalidParameterScope(0x02)),
+    InvalidParameterScope(0x02),
   )
   let fill_timeout = @protocol.FetchMessage::{
     request_id: 8,
     track: { namespace_fields: [], name: b"t", },
     parameters: [
-      { kind: 0x03, value: Data(b"auth"), },
-      { kind: 0x0a, value: VarInt(0xffffffffffffffffUL), },
-      { kind: 0x20, value: Byte(255), },
-      { kind: 0x21, value: LocationFilter(NextObject), },
-      { kind: 0x22, value: Byte(2), },
+      AuthorizationToken(b"auth"),
+      FillTimeout(0xffffffffffffffffUL),
+      SubscriberPriority(255),
+      LocationFilter(NextObject),
+      GroupOrder(Descending),
     ],
   }
   let fill_timeout_wire = @protocol.encode_fetch(fill_timeout).unwrap()
@@ -162,53 +158,50 @@ test "FETCH validates parameter scope and Track Properties" {
     Complete(Fetch(fill_timeout), fill_timeout_wire.length()),
   )
   let unknown_parameter = b"\x16\x00\x08\x00\x01\x01t\x00\x01\x11\x00"
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(unknown_parameter),
-    Invalid(UnsupportedParameter(0x11)),
+    UnsupportedParameter(0x11),
   )
-  assert_eq(
-    @protocol.encode_request_update_for(
-      { request_id: 2, parameters: [{ kind: 0x22, value: Byte(1), }], },
+  assert_encode_cause(
+    @protocol.encode_request_update(
+      { request_id: 2, parameters: [GroupOrder(Ascending)], },
       FetchRequestStream,
     ),
-    Err(InvalidParameterScope(0x22)),
+    InvalidParameterScope(0x22),
   )
-  let fetch_update = @protocol.encode_request_update_for(
-    { request_id: 2, parameters: [{ kind: 0x20, value: Byte(1), }], },
+  let fetch_update = @protocol.encode_request_update(
+    { request_id: 2, parameters: [SubscriberPriority(1)], },
     FetchRequestStream,
   ).unwrap()
   assert_eq(
     @protocol.decode_control_with_context(fetch_update, FetchRequestStream),
     Complete(
-      RequestUpdate({
-        request_id: 2,
-        parameters: [{ kind: 0x20, value: Byte(1), }],
-      }),
+      RequestUpdate({ request_id: 2, parameters: [SubscriberPriority(1)], }),
       fetch_update.length(),
     ),
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_fetch_ok({
       end_of_track: 2,
       end_location: { group: 1, object: 0, },
       parameters: [],
       track_properties: b"",
     }),
-    Err(InvalidEndOfTrack),
+    InvalidEndOfTrack,
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_fetch_ok({
       end_of_track: 0,
       end_location: { group: 1, object: 0, },
       parameters: [],
       track_properties: b"\x01",
     }),
-    Err(InvalidTrackProperties),
+    InvalidTrackProperties,
   )
   let invalid_fetch_ok = b"\x18\x00\x07\x00\x01\x00\x01\x09\x00\x00"
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(invalid_fetch_ok),
-    Invalid(InvalidParameterScope(0x09)),
+    InvalidParameterScope(0x09),
   )
 }
 
@@ -239,7 +232,9 @@ test "Draft 22 namespace and discovery message golden bytes" {
   )
   for wire in [publish_wire, subscribe_wire, tracks_wire] {
     for split = 0; split < wire.length(); split = split + 1 {
-      assert_eq(@protocol.decode_control(wire[:split].to_owned()), Incomplete)
+      assert_true(
+        @protocol.decode_control(wire[:split].to_owned()) is Incomplete(_),
+      )
     }
   }
   let suffix = @protocol.NamespaceSuffixMessage::{
@@ -268,7 +263,7 @@ test "Draft 22 namespace and discovery message golden bytes" {
     Complete(PublishSkipped(skipped), skipped_wire.length()),
   )
   let notify = @protocol.PublishStateNotifyMessage::{
-    parameters: [{ kind: 0x09, value: Location(5, 300), }],
+    parameters: [LargestObject(5, 300)],
   }
   let notify_wire = b"\x22\x00\x05\x01\x09\x05\x81\x2c"
   assert_eq(@protocol.encode_publish_state_notify(notify), Ok(notify_wire))
@@ -285,31 +280,32 @@ test "namespace tuple and prefix parameter validation" {
     track_namespace: { fields: [b""], },
     parameters: [],
   }
-  assert_true(
-    @protocol.encode_subscribe_namespace(invalid) is Err(InvalidTrackName),
+  assert_encode_cause(
+    @protocol.encode_subscribe_namespace(invalid),
+    InvalidTrackName,
   )
   let prefix = @protocol.RequestUpdateMessage::{
     request_id: 2,
-    parameters: [{ kind: 0x34, value: NamespacePrefix({ fields: [b"a"], }), }],
+    parameters: [TrackNamespacePrefix({ fields: [b"a"], })],
   }
   assert_eq(
-    @protocol.encode_request_update(prefix),
+    @protocol.encode_request_update(prefix, RequestStream),
     Ok(b"\x02\x00\x06\x02\x01\x34\x01\x01a"),
   )
-  assert_true(
+  assert_encode_cause(
     @protocol.encode_subscribe_namespace({
       request_id: 1,
       track_namespace: { fields: [], },
-      parameters: [{ kind: 0x02, value: VarInt(1), }],
-    })
-    is Err(InvalidParameterScope(0x02)),
+      parameters: [ObjectDeliveryTimeout(1)],
+    }),
+    InvalidParameterScope(0x02),
   )
-  assert_true(
-    @protocol.encode_request_update({
-      request_id: 2,
-      parameters: [{ kind: 0x34, value: NamespacePrefix({ fields: [b""], }), }],
-    })
-    is Err(InvalidTrackName),
+  assert_encode_cause(
+    @protocol.encode_request_update(
+      { request_id: 2, parameters: [TrackNamespacePrefix({ fields: [b""], })], },
+      RequestStream,
+    ),
+    InvalidTrackName,
   )
   assert_eq(
     @protocol.encode_namespace({ track_namespace: { fields: [], }, }),
@@ -321,17 +317,17 @@ test "namespace tuple and prefix parameter validation" {
     })
     is Ok(_),
   )
-  assert_true(
+  assert_encode_cause(
     @protocol.encode_namespace({
       track_namespace: { fields: Array::make(33, b"x"), },
-    })
-    is Err(InvalidTrackName),
+    }),
+    InvalidTrackName,
   )
-  assert_true(
+  assert_encode_cause(
     @protocol.join_track_namespace({ fields: Array::make(32, b"x"), }, {
       fields: [b"y"],
-    })
-    is Err(InvalidTrackName),
+    }),
+    InvalidTrackName,
   )
 }
 
@@ -340,14 +336,13 @@ test "control message parsing handles every split and trailing frames" {
   let message = @protocol.SubscribeMessage::{
     request_id: 0,
     track: { namespace_fields: [b"demo"], name: b"video", },
-    parameters: [
-      { kind: 0x10, value: Byte(1), },
-      { kind: 0x21, value: LocationFilter(AbsoluteStart(0, 0)), },
-    ],
+    parameters: [Forward(true), LocationFilter(AbsoluteStart(0, 0))],
   }
   let frame = @protocol.encode_subscribe(message).unwrap()
   for split = 0; split < frame.length(); split = split + 1 {
-    assert_eq(@protocol.decode_control(frame[:split].to_owned()), Incomplete)
+    assert_true(
+      @protocol.decode_control(frame[:split].to_owned()) is Incomplete(_),
+    )
   }
   assert_eq(
     @protocol.decode_control(frame + b"\x07\x00\x01\x00"),
@@ -359,25 +354,31 @@ test "control message parsing handles every split and trailing frames" {
 test "Draft 22 REQUEST_UPDATE and GOAWAY wire formats" {
   let update = @protocol.RequestUpdateMessage::{
     request_id: 4,
-    parameters: [{ kind: 0x20, value: Byte(5), }],
+    parameters: [SubscriberPriority(5)],
   }
   let update_wire = b"\x02\x00\x04\x04\x01\x20\x05"
-  assert_eq(@protocol.encode_request_update(update), Ok(update_wire))
+  assert_eq(
+    @protocol.encode_request_update(update, RequestStream),
+    Ok(update_wire),
+  )
   assert_eq(
     @protocol.decode_control(update_wire),
     Complete(RequestUpdate(update), update_wire.length()),
   )
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control_with_context(update_wire, ControlStream),
-    Invalid(MalformedControlMessage),
+    MalformedControlMessage,
   )
 
   let location = @protocol.RequestUpdateMessage::{
     request_id: 2,
-    parameters: [{ kind: 0x21, value: LocationFilter(NextObject), }],
+    parameters: [LocationFilter(NextObject)],
   }
   let location_wire = b"\x02\x00\x04\x02\x01\x21\x05"
-  assert_eq(@protocol.encode_request_update(location), Ok(location_wire))
+  assert_eq(
+    @protocol.encode_request_update(location, RequestStream),
+    Ok(location_wire),
+  )
   assert_eq(
     @protocol.decode_control(location_wire),
     Complete(RequestUpdate(location), location_wire.length()),
@@ -387,12 +388,12 @@ test "Draft 22 REQUEST_UPDATE and GOAWAY wire formats" {
   let goaway_wire = b"\x10\x00\x0c\x09https://m\x93\x88"
   assert_eq(@protocol.encode_goaway(goaway), Ok(goaway_wire))
   for split = 0; split < goaway_wire.length(); split = split + 1 {
-    assert_eq(
+    assert_true(
       @protocol.decode_control_with_context(
         goaway_wire[:split].to_owned(),
         ControlStream,
-      ),
-      Incomplete,
+      )
+      is Incomplete(_),
     )
   }
   assert_eq(
@@ -403,58 +404,50 @@ test "Draft 22 REQUEST_UPDATE and GOAWAY wire formats" {
     @protocol.decode_control_with_context(goaway_wire, RequestStream),
     Complete(GoAway(goaway), goaway_wire.length()),
   )
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control_with_context(
       b"\x10\x00\x0d\x09https://m\x93\x88\x00",
       ControlStream,
     ),
-    Invalid(MalformedControlMessage),
+    MalformedControlMessage,
   )
 }
 
 ///|
 test "REQUEST_UPDATE validates parameter scope, order, and duplicates" {
-  assert_eq(
-    @protocol.encode_request_update({
-      request_id: 4,
-      parameters: [{ kind: 0x10, value: Byte(2), }],
-    }),
-    Err(InvalidParameterValue(0x10)),
+  assert_decode_cause(
+    @protocol.decode_control(b"\x02\x00\x04\x04\x01\x10\x02"),
+    InvalidParameterValue(0x10),
   )
-  assert_eq(
-    @protocol.encode_request_update({
-      request_id: 4,
-      parameters: [
-        { kind: 0x20, value: Byte(5), },
-        { kind: 0x10, value: Byte(1), },
-      ],
-    }),
-    Err(OptionsOutOfOrder),
+  assert_encode_cause(
+    @protocol.encode_request_update(
+      { request_id: 4, parameters: [SubscriberPriority(5), Forward(true)], },
+      RequestStream,
+    ),
+    OptionsOutOfOrder,
   )
   let repeated_tokens = @protocol.RequestUpdateMessage::{
     request_id: 2,
-    parameters: [
-      { kind: 0x03, value: Data(b"a"), },
-      { kind: 0x03, value: Data(b"b"), },
-    ],
+    parameters: [AuthorizationToken(b"a"), AuthorizationToken(b"b")],
   }
   let repeated_tokens_wire = b"\x02\x00\x08\x02\x02\x03\x01a\x00\x01b"
   assert_eq(
-    @protocol.encode_request_update(repeated_tokens),
+    @protocol.encode_request_update(repeated_tokens, RequestStream),
     Ok(repeated_tokens_wire),
   )
   assert_eq(
     @protocol.decode_control(repeated_tokens_wire),
     Complete(RequestUpdate(repeated_tokens), repeated_tokens_wire.length()),
   )
-  assert_eq(
-    @protocol.encode_request_update({
-      request_id: 4,
-      parameters: [
-        { kind: 0x21, value: LocationFilter(AbsoluteGroupRange(5, 0, 4)), },
-      ],
-    }),
-    Err(InvalidParameterValue(0x21)),
+  assert_encode_cause(
+    @protocol.encode_request_update(
+      {
+        request_id: 4,
+        parameters: [LocationFilter(AbsoluteGroupRange(5, 0, 4))],
+      },
+      RequestStream,
+    ),
+    InvalidParameterValue(0x21),
   )
   let invalid : Array[(Bytes, @protocol.CodecError)] = [
     (b"\x02\x00\x04\x04\x01\x11\x00", UnsupportedParameter(0x11)),
@@ -464,7 +457,7 @@ test "REQUEST_UPDATE validates parameter scope, order, and duplicates" {
   ]
   for entry in invalid {
     let (wire, expected) = entry
-    assert_eq(@protocol.decode_control(wire), Invalid(expected))
+    assert_decode_cause(@protocol.decode_control(wire), expected)
   }
 }
 
@@ -485,22 +478,23 @@ test "LOCATION_FILTER covers every form and rejects malformed shapes" {
   for filter in filters {
     let message = @protocol.RequestUpdateMessage::{
       request_id: 2,
-      parameters: [{ kind: 0x21, value: LocationFilter(filter), }],
+      parameters: [LocationFilter(filter)],
     }
-    let wire = @protocol.encode_request_update(message).unwrap()
+    let wire = @protocol.encode_request_update(message, RequestStream).unwrap()
     assert_eq(
       @protocol.decode_control(wire),
       Complete(RequestUpdate(message), wire.length()),
     )
   }
-  assert_eq(
-    @protocol.encode_request_update({
-      request_id: 2,
-      parameters: [
-        { kind: 0x21, value: LocationFilter(AbsoluteGroupRange(max, 0, 0)), },
-      ],
-    }),
-    Err(InvalidParameterValue(0x21)),
+  assert_encode_cause(
+    @protocol.encode_request_update(
+      {
+        request_id: 2,
+        parameters: [LocationFilter(AbsoluteGroupRange(max, 0, 0))],
+      },
+      RequestStream,
+    ),
+    InvalidParameterValue(0x21),
   )
   let truncated_filter_fields = b"\x02\x00\x05\x02\x01\x21\x03\x01"
   let trailing_field_after_type_2 = b"\x02\x00\x07\x02\x01\x21\x02\x01\x00\x00"
@@ -509,11 +503,11 @@ test "LOCATION_FILTER covers every form and rejects malformed shapes" {
     truncated_filter_fields, trailing_field_after_type_2, trailing_field_after_type_5,
   ]
   for wire in malformed {
-    assert_eq(@protocol.decode_control(wire), Invalid(MalformedControlMessage))
+    assert_decode_cause(@protocol.decode_control(wire), MalformedControlMessage)
   }
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(b"\x02\x00\x04\x02\x01\x21\x06"),
-    Invalid(InvalidParameterValue(0x21)),
+    InvalidParameterValue(0x21),
   )
 }
 
@@ -521,18 +515,10 @@ test "LOCATION_FILTER covers every form and rejects malformed shapes" {
 test "GROUP_ORDER rejects values outside 1 and 2" {
   let values : Array[Byte] = [0, 3]
   for value in values {
-    assert_eq(
-      @protocol.encode_subscribe({
-        request_id: 0,
-        track: { namespace_fields: [], name: b"v", },
-        parameters: [{ kind: 0x22, value: Byte(value), }],
-      }),
-      Err(InvalidParameterValue(0x22)),
-    )
     let wire = b"\x03\x00\x07\x00\x00\x01v\x01\x22" + Bytes::from_array([value])
-    assert_eq(
+    assert_decode_cause(
       @protocol.decode_control(wire),
-      Invalid(InvalidParameterValue(0x22)),
+      InvalidParameterValue(0x22),
     )
   }
 }
@@ -546,17 +532,17 @@ test "GOAWAY validates URI length boundaries" {
     @protocol.decode_control_with_context(wire, ControlStream),
     Complete(GoAway(valid), wire.length()),
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_goaway({ uri: Bytes::make(8193, 0x61), timeout_ms: 0, }),
-    Err(InvalidGoAwayUri),
+    InvalidGoAwayUri,
   )
   let uri_length_exceeds_payload = b"\x10\x00\x01\x02"
   let missing_timeout = b"\x10\x00\x01\x00"
   let trailing_byte = b"\x10\x00\x03\x00\x00\x01"
   for malformed in [uri_length_exceeds_payload, missing_timeout, trailing_byte] {
-    assert_eq(
+    assert_decode_cause(
       @protocol.decode_control_with_context(malformed, ControlStream),
-      Invalid(MalformedControlMessage),
+      MalformedControlMessage,
     )
   }
 }
@@ -574,16 +560,16 @@ test "REQUEST_ERROR carries a Redirect only for REDIRECT" {
     @protocol.decode_control_with_context(plain_wire, FetchRequestStream),
     Complete(RequestError(plain), plain_wire.length()),
   )
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control_with_context(plain_wire, ControlStream),
-    Invalid(MalformedControlMessage),
+    MalformedControlMessage,
   )
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control_with_context(
       b"\x05\x00\x05\x03\x00\x00\x00\x00",
       FetchRequestStream,
     ),
-    Invalid(MalformedControlMessage),
+    MalformedControlMessage,
   )
   let redirect = @protocol.RequestErrorMessage::{
     code: 0x34,
@@ -601,66 +587,63 @@ test "REQUEST_ERROR carries a Redirect only for REDIRECT" {
 ///|
 test "REQUEST_OK is validated according to response context" {
   let update_ok = @protocol.RequestOkMessage::{
-    parameters: [
-      { kind: 0x08, value: VarInt(60000), },
-      { kind: 0x09, value: Location(100, 5), },
-    ],
+    parameters: [Expires(60000), LargestObject(100, 5)],
     properties: b"",
   }
   let wire = b"\x07\x00\x08\x02\x08\xc0\xea\x60\x01\x64\x05"
-  assert_eq(@protocol.encode_request_ok_for(update_ok, RequestUpdate), Ok(wire))
+  assert_eq(@protocol.encode_request_ok(update_ok, RequestUpdate), Ok(wire))
   assert_eq(
     @protocol.decode_control_with_context(wire, RequestStreamFor(RequestUpdate)),
     Complete(RequestOk(update_ok), wire.length()),
   )
-  assert_eq(
-    @protocol.encode_request_ok_for(
+  assert_encode_cause(
+    @protocol.encode_request_ok(
       { parameters: [], properties: b"track properties", },
       RequestUpdate,
     ),
-    Err(InvalidRequestOkProperties),
+    InvalidRequestOkProperties,
   )
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control_with_context(
       b"\x07\x00\x03\x00\x06\x00",
       RequestStreamFor(RequestUpdate),
     ),
-    Invalid(InvalidRequestOkProperties),
+    InvalidRequestOkProperties,
   )
-  assert_eq(
-    @protocol.encode_request_ok_for(
+  assert_encode_cause(
+    @protocol.encode_request_ok(
       { parameters: [], properties: b"publish properties", },
       Publish,
     ),
-    Err(InvalidRequestOkProperties),
+    InvalidRequestOkProperties,
   )
   assert_eq(
-    @protocol.encode_request_ok_for(
+    @protocol.encode_request_ok(
       { parameters: [], properties: b"\x02\x2a", },
       TrackStatus,
     ),
     Ok(b"\x07\x00\x03\x00\x02\x2a"),
   )
-  assert_eq(
-    @protocol.encode_request_ok_for(
+  assert_encode_cause(
+    @protocol.encode_request_ok(
       { parameters: [], properties: b"\x02", },
       TrackStatus,
     ),
-    Err(InvalidTrackProperties),
+    InvalidTrackProperties,
   )
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control_with_context(
       b"\x07\x00\x02\x00\x02",
       RequestStreamFor(TrackStatus),
     ),
-    Invalid(InvalidTrackProperties),
+    InvalidTrackProperties,
   )
-  assert_eq(
-    @protocol.encode_request_ok_for(
-      { parameters: [{ kind: 0x10, value: Byte(1), }], properties: b"", },
+  assert_encode_cause(
+    @protocol.encode_request_ok(
+      { parameters: [Forward(true)], properties: b"", },
       RequestUpdate,
     ),
-    Err(InvalidParameterScope(0x10)),
+    InvalidParameterScope(0x10),
   )
 }
 
@@ -668,17 +651,10 @@ test "REQUEST_OK is validated according to response context" {
 test "Draft 22 FILL_PARAMETERS and Range Filters match reference bytes" {
   let fill = @protocol.RequestUpdateMessage::{
     request_id: 2,
-    parameters: [
-      {
-        kind: 0x23,
-        value: FillParameters([
-          { kind: 0x21, value: LocationFilter(RelativeStart(2)), },
-        ]),
-      },
-    ],
+    parameters: [FillParameters([LocationFilter(RelativeStart(2))])],
   }
   let fill_wire = b"\x02\x00\x08\x02\x01\x23\x04\x01\x21\x01\x02"
-  assert_eq(@protocol.encode_request_update(fill), Ok(fill_wire))
+  assert_eq(@protocol.encode_request_update(fill, RequestStream), Ok(fill_wire))
   assert_eq(
     @protocol.decode_control(fill_wire),
     Complete(RequestUpdate(fill), fill_wire.length()),
@@ -687,19 +663,16 @@ test "Draft 22 FILL_PARAMETERS and Range Filters match reference bytes" {
   let group_filter = @protocol.RequestUpdateMessage::{
     request_id: 2,
     parameters: [
-      {
-        kind: 0x25,
-        value: RangeFilter({
-          set_id: Some(4),
-          property_type: None,
-          ranges: [{ start: 3, end: Some(5), }, { start: 10, end: Some(15), }],
-        }),
-      },
+      SubgroupFilter({
+        set_id: Some(4),
+        property_type: None,
+        ranges: [{ start: 3, end: Some(5), }, { start: 10, end: Some(15), }],
+      }),
     ],
   }
   let group_filter_wire = b"\x02\x00\x09\x02\x01\x25\x05\x04\x03\x02\x05\x05"
   assert_eq(
-    @protocol.encode_request_update(group_filter),
+    @protocol.encode_request_update(group_filter, RequestStream),
     Ok(group_filter_wire),
   )
   assert_eq(
@@ -710,19 +683,16 @@ test "Draft 22 FILL_PARAMETERS and Range Filters match reference bytes" {
   let property_filter = @protocol.RequestUpdateMessage::{
     request_id: 2,
     parameters: [
-      {
-        kind: 0x28,
-        value: RangeFilter({
-          set_id: Some(0),
-          property_type: Some(0x10),
-          ranges: [{ start: 2, end: Some(2), }, { start: 300, end: None, }],
-        }),
-      },
+      ObjectPropertyFilter({
+        set_id: Some(0),
+        property_type: Some(0x10),
+        ranges: [{ start: 2, end: Some(2), }, { start: 300, end: None, }],
+      }),
     ],
   }
   let property_filter_wire = b"\x02\x00\x0a\x02\x01\x28\x06\x00\x10\x02\x00\x81\x2a"
   assert_eq(
-    @protocol.encode_request_update(property_filter),
+    @protocol.encode_request_update(property_filter, RequestStream),
     Ok(property_filter_wire),
   )
   assert_eq(
@@ -733,14 +703,14 @@ test "Draft 22 FILL_PARAMETERS and Range Filters match reference bytes" {
   let removing = @protocol.RequestUpdateMessage::{
     request_id: 2,
     parameters: [
-      {
-        kind: 0x26,
-        value: RangeFilter({ set_id: None, property_type: None, ranges: [], }),
-      },
+      ObjectIdFilter({ set_id: None, property_type: None, ranges: [], }),
     ],
   }
   let removing_wire = b"\x02\x00\x04\x02\x01\x26\x00"
-  assert_eq(@protocol.encode_request_update(removing), Ok(removing_wire))
+  assert_eq(
+    @protocol.encode_request_update(removing, RequestStream),
+    Ok(removing_wire),
+  )
   assert_eq(
     @protocol.decode_control(removing_wire),
     Complete(RequestUpdate(removing), removing_wire.length()),
@@ -762,15 +732,15 @@ test "PUBLISH validates Track Properties KVP syntax" {
     @protocol.decode_control(wire),
     Complete(Publish(publish), wire.length()),
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_publish({ ..publish, properties: b"\x02", }),
-    Err(InvalidTrackProperties),
+    InvalidTrackProperties,
   )
   let publish_with_truncated_property_value = wire[0:wire.length() - 1].to_owned() +
     b"\xff"
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(publish_with_truncated_property_value),
-    Invalid(MalformedControlMessage),
+    InvalidTrackProperties,
   )
   let ok = @protocol.SubscribeOkMessage::{
     track_alias: 2,
@@ -782,46 +752,46 @@ test "PUBLISH validates Track Properties KVP syntax" {
     @protocol.decode_control(ok_wire),
     Complete(SubscribeOk(ok), ok_wire.length()),
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_subscribe_ok({ ..ok, properties: b"\x02", }),
-    Err(InvalidTrackProperties),
+    InvalidTrackProperties,
   )
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(
       ok_wire[0:ok_wire.length() - 1].to_owned() + b"\xff",
     ),
-    Invalid(MalformedControlMessage),
+    InvalidTrackProperties,
   )
 }
 
 ///|
 test "REQUEST_ERROR and PUBLISH_DONE enforce reason and Redirect rules" {
   let long_reason = Bytes::make(1025, 0x61)
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_request_error({
       code: 3,
       retry_interval: 0,
       reason: long_reason,
       redirect: b"",
     }),
-    Err(MalformedControlMessage),
+    MalformedControlMessage,
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_request_error({
       code: 3,
       retry_interval: 0,
       reason: b"",
       redirect: b"x",
     }),
-    Err(MalformedControlMessage),
+    MalformedControlMessage,
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_publish_done({
       code: 0,
       stream_count: 0,
       reason: long_reason,
     }),
-    Err(MalformedControlMessage),
+    MalformedControlMessage,
   )
   let max_payload = b"\x00\x00" +
     @protocol.encode_vi64(1024UL) +
@@ -848,9 +818,9 @@ test "REQUEST_ERROR and PUBLISH_DONE enforce reason and Redirect rules" {
       too_long_payload.length().to_byte(),
     ]) +
     too_long_payload
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(too_long_frame),
-    Invalid(MalformedControlMessage),
+    MalformedControlMessage,
   )
 }
 
@@ -880,44 +850,41 @@ test "ControlStream rejects request-stream messages and AnyStream validates REQU
     reason: b"",
   }).unwrap()
   for wire in [subscribe, publish, subscribe_ok, publish_done] {
-    assert_eq(
+    assert_decode_cause(
       @protocol.decode_control_with_context(wire, ControlStream),
-      Invalid(MalformedControlMessage),
+      MalformedControlMessage,
     )
   }
   let bad_request_ok = @protocol.encode_vi64(7UL) + b"\x00\x03\x01\x02\x01"
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(bad_request_ok),
-    Invalid(InvalidParameterScope(0x02)),
+    InvalidParameterScope(0x02),
   )
   let request_ok_with_properties = @protocol.RequestOkMessage::{
-    parameters: [{ kind: 0x09UL, value: Location(1UL, 0UL), }],
+    parameters: [LargestObject(1UL, 0UL)],
     properties: b"\x02",
   }
   let bad_request_ok_any_stream = @protocol.encode_vi64(7UL) +
     b"\x00\x05\x01\x08\x01\x02\x2a"
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(bad_request_ok_any_stream),
-    Invalid(InvalidParameterScope(0x08)),
+    InvalidParameterScope(0x08),
   )
   let bad_request_ok_properties = @protocol.encode_vi64(7UL) +
     b"\x00\x02\x00\x02"
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(bad_request_ok_properties),
-    Invalid(InvalidTrackProperties),
+    InvalidTrackProperties,
   )
-  assert_eq(
-    @protocol.encode_request_ok_for(request_ok_with_properties, TrackStatus),
-    Err(InvalidTrackProperties),
+  assert_encode_cause(
+    @protocol.encode_request_ok(request_ok_with_properties, TrackStatus),
+    InvalidTrackProperties,
   )
   let valid_request_ok = @protocol.encode_vi64(7UL) + b"\x00\x03\x01\x08\x01"
   assert_eq(
     @protocol.decode_control(valid_request_ok),
     Complete(
-      RequestOk({
-        parameters: [{ kind: 0x08, value: VarInt(1), }],
-        properties: b"",
-      }),
+      RequestOk({ parameters: [Expires(1)], properties: b"", }),
       valid_request_ok.length(),
     ),
   )
@@ -926,51 +893,48 @@ test "ControlStream rejects request-stream messages and AnyStream validates REQU
 ///|
 test "PARAMETER 0x35 and RangeFilter removal forms are validated on encode" {
   let track = @protocol.TrackName::{ namespace_fields: [], name: b"v", }
-  let bad_parameter = @protocol.encode_subscribe({
-    request_id: 1,
-    track,
-    parameters: [{ kind: 0x35, value: Byte(2), }],
-  })
-  assert_eq(bad_parameter, Err(InvalidParameterValue(0x35)))
-  let values : Array[Byte] = [0, 1]
-  for value in values {
+  assert_decode_cause(
+    @protocol.decode_control(b"\x03\x00\x07\x00\x00\x01v\x01\x35\x02"),
+    InvalidParameterValue(0x35),
+  )
+  for enabled in [false, true] {
     let ok = @protocol.encode_subscribe({
       request_id: 1,
       track,
-      parameters: [{ kind: 0x35, value: Byte(value), }],
+      parameters: [IncludeProperties(enabled)],
     })
     assert_true(ok is Ok(_))
   }
-  assert_eq(
-    @protocol.encode_request_update({
-      request_id: 1,
-      parameters: [
-        {
-          kind: 0x26,
-          value: RangeFilter({
+  assert_encode_cause(
+    @protocol.encode_request_update(
+      {
+        request_id: 1,
+        parameters: [
+          ObjectIdFilter({
             set_id: None,
             property_type: None,
             ranges: [{ start: 1, end: Some(2), }],
           }),
-        },
-      ],
-    }),
-    Err(InvalidParameterValue(0x26)),
+        ],
+      },
+      RequestStream,
+    ),
+    InvalidParameterValue(0x26),
   )
-  assert_eq(
-    @protocol.encode_request_update({
-      request_id: 1,
-      parameters: [
-        {
-          kind: 0x28,
-          value: RangeFilter({
+  assert_encode_cause(
+    @protocol.encode_request_update(
+      {
+        request_id: 1,
+        parameters: [
+          ObjectPropertyFilter({
             set_id: None,
             property_type: Some(1),
             ranges: [],
           }),
-        },
-      ],
-    }),
-    Err(InvalidParameterValue(0x28)),
+        ],
+      },
+      RequestStream,
+    ),
+    InvalidParameterValue(0x28),
   )
 }

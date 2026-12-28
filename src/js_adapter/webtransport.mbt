@@ -77,6 +77,7 @@ pub(all) enum WebTransportClose {
 ///|
 struct WebTransportConnection {
   raw : @js.Any
+  config : WebTransportConfig
   ready : @js.Promise[Result[String, WebTransportFailure]]
   closed : @js.Promise[WebTransportClose]
   locally_closed : Ref[Bool]
@@ -99,6 +100,7 @@ struct WebTransportConnection {
 pub fn WebTransportConnection::connect(
   moqt_uri : String,
   certificate_hashes~ : Array[@arraybuffer.Uint8Array] = [],
+  config~ : WebTransportConfig = WebTransportConfig::default(),
 ) -> Result[WebTransportConnection, WebTransportError] {
   let url = match resolve_webtransport_url(moqt_uri) {
     Ok(url) => url
@@ -220,12 +222,14 @@ pub fn WebTransportConnection::connect(
     })
     let connection = WebTransportConnection::{
       raw,
+      config,
       ready,
       closed,
       locally_closed: locally_closed_box,
       negotiated_version,
       stream_manager: {
         raw,
+        config,
         locally_closed: locally_closed_box,
         streams: {},
         active_incoming: 0,
@@ -235,7 +239,8 @@ pub fn WebTransportConnection::connect(
         next_stream_ref: Ref(1L),
         pending_stream_opens: Ref(0),
         send_budget: SendQueueBudget::new(
-          max_pending_stream_sends, max_pending_stream_send_bytes,
+          config.max_pending_stream_sends,
+          config.max_pending_stream_send_bytes,
         ),
         pending_event_bytes: Ref(0),
         connection_ended: Ref(false),
@@ -247,7 +252,7 @@ pub fn WebTransportConnection::connect(
         active_stream_limit_overflows: 0,
         last_overflow: None,
       },
-      datagram_manager: WebTransportDatagramManager::new(raw),
+      datagram_manager: WebTransportDatagramManager::new(raw, config),
     }
     connection_box.val = Some(connection)
     connection.stream_manager.start_accepting_streams()
@@ -334,6 +339,27 @@ pub fn WebTransportConnection::has_stream_send_capacity(
   bytes_len : Int32,
 ) -> Bool {
   self.stream_manager.has_send_capacity(bytes_len)
+}
+
+///|
+/// Whether a datagram of `bytes_len` bytes can be queued now without waiting
+/// for send-queue capacity. Mirrors `has_stream_send_capacity` for the
+/// unreliable datagram send path.
+pub fn WebTransportConnection::has_datagram_send_capacity(
+  self : WebTransportConnection,
+  bytes_len : Int32,
+) -> Bool {
+  self.datagram_manager.has_send_capacity(bytes_len)
+}
+
+///|
+/// Classified preflight used by the session transport: `None` when the send
+/// can start, otherwise the typed datagram error that would be returned.
+fn WebTransportConnection::preflight_datagram_send(
+  self : WebTransportConnection,
+  bytes_len : Int32,
+) -> WebTransportDatagramError? {
+  self.datagram_manager.preflight_send(bytes_len)
 }
 
 ///|

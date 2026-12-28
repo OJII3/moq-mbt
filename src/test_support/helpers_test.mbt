@@ -14,9 +14,13 @@ test "fake clock is monotonic and injectable" {
 ///|
 test "session helpers create client and server Draft 22 sessions" {
   let client = @test_support.client_session()
-  assert_true(client.start() is Ok([OpenStream(Unidirectional, Control)]))
+  assert_eq(client.start_effects().unwrap().actions(), [
+    OpenStream(Unidirectional, Control),
+  ])
   let server = @test_support.server_session()
-  assert_true(server.start() is Ok([OpenStream(Unidirectional, Control)]))
+  assert_eq(server.start_effects().unwrap().actions(), [
+    OpenStream(Unidirectional, Control),
+  ])
 }
 
 ///|
@@ -24,7 +28,10 @@ test "README sample compiles and runs against the current API" {
   let session = @test_support.client_session()
   let transport = @test_support.ScriptedTransport::new()
   let driver = @test_support.session_driver(transport, session)
-  assert_eq(driver.dispatch(session.start().unwrap()), Accepted)
+  assert_eq(
+    driver.dispatch(session.start_effects().unwrap().actions()),
+    Accepted,
+  )
   assert_eq(transport.take_calls(), [OpenStream(Unidirectional, Control)])
   assert_true(transport.complete_open(Opened(StreamId(10L))))
   let setup_writes = transport.take_calls()
@@ -46,7 +53,10 @@ test "session driver helper installs the fake clock" {
     session,
     clock.clock(),
   )
-  assert_eq(driver.dispatch(session.start().unwrap()), Accepted)
+  assert_eq(
+    driver.dispatch(session.start_effects().unwrap().actions()),
+    Accepted,
+  )
   ignore(clock.advance(50UL))
   driver.pump()
   assert_false(driver.failed())
@@ -151,7 +161,6 @@ test "scripted transport notice overflow can fail terminally" {
     transport.take_calls()
     is [CloseConnection(1UL, b"driver pending queue overflow")],
   )
-  assert_eq(session.pending_notice_count(), 1)
   assert_eq(driver.take_notices(), [
     Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
   ])
@@ -168,7 +177,10 @@ test "bulk scripted acceptance helpers append FIFO results" {
   transport.script_datagrams([Retry, Accepted])
   let session = @test_support.client_session()
   let driver = @test_support.session_driver(transport, session)
-  assert_eq(driver.dispatch(session.start().unwrap()), Accepted)
+  assert_eq(
+    driver.dispatch(session.start_effects().unwrap().actions()),
+    Accepted,
+  )
   assert_eq(transport.take_calls(), [OpenStream(Unidirectional, Control)])
   driver.pump()
   assert_eq(transport.take_calls(), [OpenStream(Unidirectional, Control)])

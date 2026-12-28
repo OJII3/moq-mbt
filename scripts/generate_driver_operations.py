@@ -22,10 +22,6 @@ OUTPUT = ROOT / "src/driver/operations_generated.mbt"
 SESSION_EXCLUSIONS = {
     "new": "constructs a raw Session; SessionDriver::new owns construction",
     "receive": "driver feeds events through SessionDriver::receive",
-    "receive_with_notices": "driver feeds events through SessionDriver::receive",
-    "take_notices": "driver drains notices internally during operations",
-    "take_notices_while": "driver drains bounded notice prefixes internally",
-    "pending_notice_count": "driver observes the session notice queue for backpressure",
     "set_stream_delivery_capability": "transport capability configuration, not a session operation",
     "next_deadline_ms": "driver owns scheduling through SessionDriver::next_deadline_ms",
 }
@@ -293,15 +289,15 @@ def classify_session_method(
     if name in SESSION_SPECIAL_CASES:
         kind = SESSION_SPECIAL_CASES[name]
         if kind == "close":
-            if return_type != "Array[SessionAction]":
+            if return_type != "SessionEffects":
                 raise ValueError(
-                    f"Session::{name} special case expects Array[SessionAction], got {return_type}"
+                    f"Session::{name} special case expects SessionEffects, got {return_type}"
                 )
             return "close", "Result[Unit, SessionOperationError]"
         if kind == "forget_unit":
-            if return_type != "Unit":
+            if return_type != "Result[SessionEffects, SessionError]":
                 raise ValueError(
-                    f"Session::{name} special case expects Unit, got {return_type}"
+                    f"Session::{name} special case expects Result[SessionEffects, SessionError], got {return_type}"
                 )
             return "forget_unit", "Result[Unit, SessionOperationError]"
         if kind == "wrap_group_writer":
@@ -311,13 +307,13 @@ def classify_session_method(
                     f"Session::{name} special case expects Result[..., SessionError], got {return_type}"
                 )
             tuple_parts = split_tuple_type(result[0])
-            if tuple_parts is None or len(tuple_parts) != 2 or tuple_parts[1] != "Array[SessionAction]" or tuple_parts[0] != "ObjectGroupWriter":
+            if tuple_parts is None or len(tuple_parts) != 2 or tuple_parts[1] != "SessionEffects" or tuple_parts[0] != "ObjectGroupWriter":
                 raise ValueError(
-                    f"Session::{name} special case expects Result[(ObjectGroupWriter, Array[SessionAction]), SessionError], got {return_type}"
+                    f"Session::{name} special case expects Result[(ObjectGroupWriter, SessionEffects), SessionError], got {return_type}"
                 )
             return "wrap_group_writer", "Result[SessionObjectGroupWriter, SessionOperationError]"
         if kind == "direct":
-            if return_type.startswith("Result[") or return_type == "Array[SessionAction]" or return_type == "Unit":
+            if return_type.startswith("Result[") or return_type == "SessionEffects" or return_type == "Unit":
                 raise ValueError(
                     f"Session::{name} direct special case has unexpected return type {return_type}"
                 )
@@ -350,10 +346,10 @@ def classify_session_method(
             f"Unsupported Session method {name!r} error type {error_type!r}; "
             "map it in SESSION_SPECIAL_CASES or add it to SESSION_EXCLUSIONS"
         )
-    if ok_type == "Array[SessionAction]":
+    if ok_type == "SessionEffects":
         return "actions", "Result[Unit, SessionOperationError]"
     tuple_parts = split_tuple_type(ok_type)
-    if tuple_parts is not None and len(tuple_parts) == 2 and tuple_parts[1] == "Array[SessionAction]":
+    if tuple_parts is not None and len(tuple_parts) == 2 and tuple_parts[1] == "SessionEffects":
         value_type = tuple_parts[0]
         if value_type == "ObjectGroupWriter":
             raise ValueError(
@@ -388,9 +384,9 @@ def classify_writer_method(
                     f"{method.receiver}::{method.name} expects Result[..., SessionError], got {method.return_type}"
                 )
             tuple_parts = split_tuple_type(result[0])
-            if tuple_parts is None or len(tuple_parts) != 2 or tuple_parts[1] != "Array[SessionAction]" or tuple_parts[0] != "ObjectWriter":
+            if tuple_parts is None or len(tuple_parts) != 2 or tuple_parts[1] != "SessionEffects" or tuple_parts[0] != "ObjectWriter":
                 raise ValueError(
-                    f"{method.receiver}::{method.name} expects Result[(ObjectWriter, Array[SessionAction]), SessionError], got {method.return_type}"
+                    f"{method.receiver}::{method.name} expects Result[(ObjectWriter, SessionEffects), SessionError], got {method.return_type}"
                 )
             return "wrap_object_writer", "Result[SessionObjectWriter, SessionOperationError]"
         raise ValueError(f"unknown writer special case kind {kind!r} for {key}")
@@ -407,10 +403,10 @@ def classify_writer_method(
         raise ValueError(
             f"Unsupported {method.receiver} method {method.name!r} error type {error_type!r}"
         )
-    if ok_type == "Array[SessionAction]":
+    if ok_type == "SessionEffects":
         return "actions", "Result[Unit, SessionOperationError]"
     tuple_parts = split_tuple_type(ok_type)
-    if tuple_parts is not None and len(tuple_parts) == 2 and tuple_parts[1] == "Array[SessionAction]":
+    if tuple_parts is not None and len(tuple_parts) == 2 and tuple_parts[1] == "SessionEffects":
         value_type = tuple_parts[0]
         if value_type == "ObjectWriter" and method.receiver == "ObjectGroupWriter":
             return "wrap_object_writer", "Result[SessionObjectWriter, SessionOperationError]"
@@ -438,6 +434,12 @@ def format_call(
     if len(one_line) <= LINE_WIDTH:
         return [one_line]
     lines = [f"{prefix}{target}.{method}("]
+    collapsed = f"{prefix}  {', '.join(args)},"
+    has_label = any(arg.endswith("~") or arg.endswith("?") for arg in args)
+    if not has_label and len(collapsed) <= LINE_WIDTH:
+        lines.append(collapsed)
+        lines.append(f"{prefix})")
+        return lines
     for arg in args:
         lines.append(f"{prefix}  {arg},")
     lines.append(f"{prefix})")
@@ -518,10 +520,12 @@ def generate_session_method(
     method: MbtiMethod,
     source_params: tuple[SourceParam, ...],
     qualify,
+    use_effects: bool,
 ) -> str:
     kind, return_type = classify_session_method(method, qualify)
     param_lines, args = build_params(method, source_params, qualify)
     name = method.name
+    call_name = name + "_effects" if use_effects else name
 
     if kind in ("actions", "with_actions", "wrap_group_writer", "close", "forget_unit"):
         doc = (
@@ -550,11 +554,15 @@ def generate_session_method(
     elif kind == "driver_closed":
         lines.append("  (self.is_driver_closed)()")
     elif kind == "actions":
+        if not use_effects:
+            raise AssertionError(f"missing effects variant for Session::{name}")
         lines.append("  let session = self.session")
-        emit_run_wrapper(lines, "self.run_actions", "session", name, args)
+        emit_run_wrapper(lines, "self.run_effects", "session", call_name, args)
     elif kind == "with_actions":
+        if not use_effects:
+            raise AssertionError(f"missing effects variant for Session::{name}")
         lines.append("  let session = self.session")
-        emit_run_wrapper(lines, "self.run_with_actions", "session", name, args)
+        emit_run_wrapper(lines, "self.run_with_effects", "session", call_name, args)
     elif kind == "query":
         lines.append("  let session = self.session")
         emit_run_wrapper(lines, "self.run_query", "session", name, args)
@@ -563,29 +571,34 @@ def generate_session_method(
         lines.append("  match (self.prepare)() {")
         lines.append("    Some(error) => Err(error)")
         lines.append("    None =>")
-        call_lines = format_call("session", name, args, 6)
+        if not use_effects:
+            raise AssertionError(f"missing effects variant for Session::{name}")
+        call_lines = format_call("session", call_name, args, 6)
         if len(call_lines) == 1:
             lines.append(f"      match (self.commit)({call_lines[0].strip()}) {{")
         else:
             lines.append("      match")
             lines.append("        (self.commit)(")
-            lines.extend("  " + line for line in format_call("session", name, args, 4))
+            lines.extend(
+                "  " + line for line in format_call("session", call_name, args, 4)
+            )
             lines.append("        ) {")
         lines.append("        None => Ok(())")
         lines.append("        Some(error) => Err(error)")
         lines.append("      }")
         lines.append("  }")
     elif kind == "forget_unit":
+        if not use_effects:
+            raise AssertionError(f"missing effects variant for Session::{name}")
         lines.append("  let session = self.session")
-        lines.append("  self.run_actions(fn() {")
-        lines.extend(format_call("session", name, args, 4))
-        lines.append("    Ok([])")
-        lines.append("  })")
+        emit_run_wrapper(lines, "self.run_effects", "session", call_name, args)
     elif kind == "wrap_group_writer":
+        if not use_effects:
+            raise AssertionError(f"missing effects variant for Session::{name}")
         lines.append("  let session = self.session")
         lines.append("  match")
-        lines.append("    self.run_with_actions(fn() {")
-        lines.extend(format_call("session", name, args, 6))
+        lines.append("    self.run_with_effects(fn() {")
+        lines.extend(format_call("session", call_name, args, 6))
         lines.append("    }) {")
         lines.append("    Ok(writer) => Ok({ writer, operations: self, })")
         lines.append("    Err(error) => Err(error)")
@@ -600,11 +613,13 @@ def generate_writer_method(
     method: MbtiMethod,
     source_params: tuple[SourceParam, ...],
     qualify,
+    use_effects: bool,
 ) -> str:
     kind, return_type = classify_writer_method(method, qualify)
     param_lines, args = build_params(method, source_params, qualify)
     wrapper, _ = RECEIVER_WRAPPERS[method.receiver]
     name = method.name
+    call_name = name + "_effects" if use_effects else name
 
     if kind == "direct":
         doc = "/// Return the current Object stream token without routing actions."
@@ -620,14 +635,20 @@ def generate_writer_method(
     if kind == "direct":
         lines.extend(format_call("self.writer", name, args, 2))
     elif kind == "actions":
+        if not use_effects:
+            raise AssertionError(f"missing effects variant for {method.receiver}::{name}")
         lines.append("  let writer = self.writer")
-        emit_run_wrapper(lines, "self.operations.run_actions", "writer", name, args)
+        emit_run_wrapper(
+            lines, "self.operations.run_effects", "writer", call_name, args
+        )
     elif kind == "wrap_object_writer":
+        if not use_effects:
+            raise AssertionError(f"missing effects variant for {method.receiver}::{name}")
         lines.append("  let writer = self.writer")
         lines.append("  let operations = self.operations")
         lines.append("  match")
-        lines.append("    operations.run_with_actions(fn() {")
-        lines.extend(format_call("writer", name, args, 6))
+        lines.append("    operations.run_with_effects(fn() {")
+        lines.extend(format_call("writer", call_name, args, 6))
         lines.append("    }) {")
         lines.append("    Ok(object_writer) => Ok({ writer: object_writer, operations, })")
         lines.append("    Err(error) => Err(error)")
@@ -640,11 +661,11 @@ def generate_writer_method(
 
 def generate() -> str:
     mbti_text = SESSION_MBTI.read_text(encoding="utf-8")
-    methods = parse_mbti_methods(mbti_text)
+    all_methods = parse_mbti_methods(mbti_text)
     source_declarations = parse_source_params()
     qualify = make_type_qualifier(parse_session_type_names(mbti_text))
 
-    mbti_keys = {(method.receiver, method.name) for method in methods}
+    mbti_keys = {(method.receiver, method.name) for method in all_methods}
     source_keys = set(source_declarations)
     if mbti_keys != source_keys:
         missing_in_source = sorted(mbti_keys - source_keys)
@@ -653,6 +674,26 @@ def generate() -> str:
             "public Session/writer declarations differ between source and mbti; "
             f"missing in source: {missing_in_source}, missing in mbti: {missing_in_mbti}"
         )
+
+    operations: list[tuple[MbtiMethod, bool, tuple[str, str]]] = []
+    for method in all_methods:
+        if method.name.endswith("_effects"):
+            operation_name = method.name[: -len("_effects")]
+            synthetic = MbtiMethod(
+                receiver=method.receiver,
+                name=operation_name,
+                param_types=method.param_types,
+                param_markers=method.param_markers,
+                return_type=method.return_type,
+            )
+            operations.append((synthetic, True, (method.receiver, method.name)))
+        else:
+            operations.append((method, False, (method.receiver, method.name)))
+    methods = [operation for operation, _, _ in operations]
+    source_key_by_operation = {
+        (operation.receiver, operation.name): source_key
+        for operation, _, source_key in operations
+    }
 
     session_names = {method.name for method in methods if method.receiver == "Session"}
     unknown_exclusions = sorted(set(SESSION_EXCLUSIONS) - session_names)
@@ -694,8 +735,17 @@ def generate() -> str:
     for method in session_methods:
         if method.name in SESSION_EXCLUSIONS:
             continue
-        source_params = source_declarations[(method.receiver, method.name)]
-        blocks.append(generate_session_method(method, source_params, qualify))
+        key = (method.receiver, method.name)
+        source_key = source_key_by_operation[key]
+        source_params = source_declarations[source_key]
+        blocks.append(
+            generate_session_method(
+                method,
+                source_params,
+                qualify,
+                source_key[1].endswith("_effects"),
+            )
+        )
 
     writer_methods = sorted(
         (method for method in methods if method.receiver != "Session"),
@@ -705,8 +755,16 @@ def generate() -> str:
         key = (method.receiver, method.name)
         if key in WRITER_EXCLUSIONS:
             continue
-        source_params = source_declarations[key]
-        blocks.append(generate_writer_method(method, source_params, qualify))
+        source_key = source_key_by_operation[key]
+        source_params = source_declarations[source_key]
+        blocks.append(
+            generate_writer_method(
+                method,
+                source_params,
+                qualify,
+                source_key[1].endswith("_effects"),
+            )
+        )
 
     return "\n\n".join(blocks) + "\n"
 

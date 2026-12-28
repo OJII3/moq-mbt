@@ -4,10 +4,10 @@ pub fn Session::track_for_request(
   self : Session,
   request_id : RequestId,
 ) -> @protocol.TrackName? {
-  match self.track_requests.requests.get(request_id) {
+  match self.requests.track_request(request_id) {
     Some(request) => Some(request.track)
     None =>
-      match self.fetch.fetches.get(request_id) {
+      match self.requests.fetch_record(request_id) {
         Some(fetch) => Some(fetch.track)
         None => None
       }
@@ -28,7 +28,7 @@ pub fn Session::subscription_track(
   if owner.local_publish() {
     self.track_for_request(owner.publisher_request_id)
   } else {
-    match self.track_requests.requests.get(owner.publisher_request_id) {
+    match self.requests.track_request(owner.publisher_request_id) {
       Some(request) => Some(request.track)
       None => None
     }
@@ -41,7 +41,7 @@ pub fn Session::track_alias_for_request(
   self : Session,
   request_id : RequestId,
 ) -> TrackAlias? {
-  match self.track_requests.requests.get(request_id) {
+  match self.requests.track_request(request_id) {
     Some(request) => request.track_alias
     None => None
   }
@@ -52,5 +52,5 @@ pub fn Session::track_alias_for_request(
 /// when Datagram sending is unavailable. The size includes MoQ framing, not
 /// only the application payload.
 pub fn Session::max_datagram_length(self : Session) -> Int32 {
-  self.max_datagram_length
+  self.capabilities.max_datagram_length
 }

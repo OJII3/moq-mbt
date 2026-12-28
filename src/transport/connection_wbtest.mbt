@@ -59,32 +59,43 @@ test "failed native event queue stops close draining instead of spinning" {
   assert_false(should_drain_close_events(false, true))
   assert_false(should_drain_close_events(true, false))
   assert_false(should_drain_close_events(true, true))
-  assert_true(is_event_queue_failed_code(6))
+  let codes = NativeEventCodes::new()
+  assert_true(is_event_queue_failed_code(codes.event_queue_failed))
   assert_false(is_event_queue_failed_code(0))
-  assert_false(is_event_queue_failed_code(4))
+  assert_false(is_event_queue_failed_code(codes.connection_connected))
 }
 
 ///|
 test "stream event decoding separates table, active, and peer limits" {
   let config = TransportConfig::default()
+  let codes = NativeEventCodes::new()
+  let started = codes.connection_peer_stream_started
+  let closed = codes.stream_shutdown_complete
   assert_eq(
-    stream_action_name(decide_stream_event(11, 2L, None, 0, 0, config)),
+    stream_action_name(decide_stream_event(started, 2L, None, 0, 0, config)),
     "started-uni",
   )
   assert_eq(
-    stream_action_name(decide_stream_event(11, 4L, None, 0, 0, config)),
+    stream_action_name(decide_stream_event(started, 4L, None, 0, 0, config)),
     "started-bidi",
   )
   assert_eq(
     stream_action_name(
-      decide_stream_event(11, 4L, None, config.max_local_streams, 0, config),
+      decide_stream_event(
+        started,
+        4L,
+        None,
+        config.max_local_streams,
+        0,
+        config,
+      ),
     ),
     "dropped",
   )
   assert_eq(
     stream_action_name(
       decide_stream_event(
-        11,
+        started,
         4L,
         None,
         0,
@@ -96,7 +107,7 @@ test "stream event decoding separates table, active, and peer limits" {
   )
   assert_eq(
     stream_action_name(
-      decide_stream_event(11, 4L, None, 0, 0, {
+      decide_stream_event(started, 4L, None, 0, 0, {
         ..config,
         max_active_outgoing_streams: 1,
       }),
@@ -105,7 +116,7 @@ test "stream event decoding separates table, active, and peer limits" {
   )
   assert_eq(
     stream_action_name(
-      decide_stream_event(11, 4L, None, 0, 0, {
+      decide_stream_event(started, 4L, None, 0, 0, {
         ..config,
         max_peer_bidi_streams: 0,
         max_peer_unidi_streams: 0,
@@ -115,7 +126,7 @@ test "stream event decoding separates table, active, and peer limits" {
   )
   assert_eq(
     stream_action_name(
-      decide_stream_event(11, 2L, None, 0, 0, {
+      decide_stream_event(started, 2L, None, 0, 0, {
         ..config,
         max_peer_bidi_streams: 0,
         max_peer_unidi_streams: 0,
@@ -124,24 +135,30 @@ test "stream event decoding separates table, active, and peer limits" {
     "started-uni",
   )
   assert_eq(
-    stream_action_name(decide_stream_event(10, 4L, Some(Local), 0, 0, config)),
+    stream_action_name(
+      decide_stream_event(closed, 4L, Some(Local), 0, 0, config),
+    ),
     "closed-local",
   )
   assert_eq(
-    stream_action_name(decide_stream_event(10, 4L, Some(Peer), 0, 0, config)),
+    stream_action_name(
+      decide_stream_event(closed, 4L, Some(Peer), 0, 0, config),
+    ),
     "closed-peer",
   )
   assert_eq(
-    stream_action_name(decide_stream_event(10, 4L, None, 0, 0, config)),
+    stream_action_name(decide_stream_event(closed, 4L, None, 0, 0, config)),
     "closed-unknown",
   )
   assert_eq(
-    stream_action_name(decide_stream_event(2, 4L, None, 0, 0, config)),
+    stream_action_name(
+      decide_stream_event(codes.stream_data, 4L, None, 0, 0, config),
+    ),
     "none",
   )
-  assert_true(is_stream_lifecycle_event_code(10))
-  assert_true(is_stream_lifecycle_event_code(11))
-  assert_false(is_stream_lifecycle_event_code(2))
+  assert_true(is_stream_lifecycle_event_code(closed))
+  assert_true(is_stream_lifecycle_event_code(started))
+  assert_false(is_stream_lifecycle_event_code(codes.stream_data))
 }
 
 ///|
@@ -163,6 +180,7 @@ test "transport config defaults preserve existing limits and policy" {
   assert_true(!config.send_buffering)
   assert_true(config.datagram_receive)
   assert_eq(config.internal_shutdown_code, 1L)
+  assert_true(config.bind_address_family == PreferIPv4)
   assert_eq(config.close_timeout_ms, 1000)
   config.validate()
 }
@@ -210,12 +228,28 @@ test "execution profiles map to stable native codes" {
 }
 
 ///|
+test "bind address family preferences map to stable native codes" {
+  assert_eq(PreferIPv4.code(), 0)
+  assert_eq(PreferIPv6.code(), 1)
+}
+
+///|
 test "stream close purge mask selects only stream-scoped native events" {
   let mask = stream_event_purge_mask()
-  for event_type in [2, 3, 7, 8, 9, 10, 15] {
+  let codes = NativeEventCodes::new()
+  for
+    event_type in [
+      codes.stream_data,
+      codes.stream_peer_send_shutdown,
+      codes.stream_peer_send_aborted,
+      codes.stream_send_complete,
+      codes.stream_peer_receive_aborted,
+      codes.stream_shutdown_complete,
+      codes.stream_send_shutdown_complete,
+    ] {
     assert_true((mask & (1 << event_type)) != 0)
   }
-  assert_true((mask & (1 << 11)) == 0)
+  assert_true((mask & (1 << codes.connection_peer_stream_started)) == 0)
 }
 
 ///|
@@ -230,6 +264,9 @@ fn closed_connection_with_pending_event(event : Event) -> Connection {
     force_shutdown_ms: None,
     event_queue_failed: false,
     pending_event: Some(event),
+    negotiated_alpn: None,
+    datagram_capability: { enabled: false, max_length: 0, },
+    close_observers: [],
     streams: {},
     stream_origins: {},
     active_incoming: 0,
@@ -276,4 +313,36 @@ test "remaining_event_wait_ms respects the deadline and Int32 range" {
   assert_eq(remaining_event_wait_ms(100UL, 100UL), 0)
   assert_eq(remaining_event_wait_ms(100UL, 200UL), 0)
   assert_eq(remaining_event_wait_ms(5000000000UL, 0UL), 2147483647)
+}
+
+///|
+test "native event codes are unique and fit the purge mask" {
+  let codes = NativeEventCodes::new()
+  let values : Array[Int32] = [
+    codes.stream_data,
+    codes.stream_peer_send_shutdown,
+    codes.stream_peer_send_aborted,
+    codes.stream_peer_receive_aborted,
+    codes.stream_send_complete,
+    codes.stream_send_shutdown_complete,
+    codes.stream_shutdown_complete,
+    codes.connection_connected,
+    codes.connection_datagram_state_changed,
+    codes.connection_datagram_received,
+    codes.connection_datagram_send_state_changed,
+    codes.connection_peer_shutdown,
+    codes.connection_transport_shutdown,
+    codes.connection_shutdown_complete,
+    codes.connection_peer_stream_started,
+    codes.event_queue_failed,
+    codes.connection_peer_certificate_received,
+  ]
+  assert_eq(values.length(), 17)
+  assert_eq(codes.to_bytes().length(), 68)
+  let seen : Map[Int32, Bool] = Map([])
+  for value in values {
+    assert_true(value > 0 && value < 32)
+    assert_false(seen.contains(value))
+    seen[value] = true
+  }
 }

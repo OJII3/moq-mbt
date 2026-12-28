@@ -33,6 +33,86 @@ fn RequestStreamOwner::request_id(self : RequestStreamOwner) -> RequestId {
 }
 
 ///|
+/// The family table for request-stream owners: every owner variant maps to
+/// exactly one family, and `key` turns that family plus the route stream into
+/// the shared `RequestKey`.
+fn RequestStreamOwner::family(self : RequestStreamOwner) -> RequestFamily {
+  match self {
+    TrackResponse(_) | PublicationResponse(_) => TrackRequestFamily
+    InboundSubscription(_) => InboundSubscriptionFamily
+    FetchResponse(_) => FetchFamily
+    NamespacePublicationResponse(_) | PeerNamespacePublication(_) =>
+      NamespaceRequestFamily
+    NamespaceSubscriptionResponse(_) => NamespaceSubscriptionFamily
+    InboundNamespaceSubscription(_) => InboundNamespaceSubscriptionFamily
+    TrackStatusResponse(_) => TrackStatusRequestFamily
+    InboundTrackStatus(_) => InboundTrackStatusFamily
+    SubscribeTracksResponse(_) => SubscribeTracksRequestFamily
+    InboundSubscribeTracks(_) => InboundSubscribeTracksFamily
+  }
+}
+
+///|
+fn RequestStreamOwner::key(
+  self : RequestStreamOwner,
+  stream : StreamId,
+) -> RequestKey {
+  RequestKey::from_family(self.family(), self.request_id(), stream)
+}
+
+///|
+/// Whether the owner is the local response side of a request stream.
+fn RequestStreamOwner::is_local_response(self : RequestStreamOwner) -> Bool {
+  match self {
+    TrackResponse(_)
+    | PublicationResponse(_)
+    | FetchResponse(_)
+    | NamespacePublicationResponse(_)
+    | NamespaceSubscriptionResponse(_)
+    | TrackStatusResponse(_)
+    | SubscribeTracksResponse(_) => true
+    InboundSubscription(_)
+    | PeerNamespacePublication(_)
+    | InboundNamespaceSubscription(_)
+    | InboundTrackStatus(_)
+    | InboundSubscribeTracks(_) => false
+  }
+}
+
+///|
+/// Whether the owner is a peer-initiated PUBLISH whose response side is local.
+fn RequestStreamOwner::is_peer_publication(self : RequestStreamOwner) -> Bool {
+  match self {
+    PublicationResponse(_) => true
+    _ => false
+  }
+}
+
+///|
+/// Whether the owner is a peer-initiated request stream whose frames are
+/// decoded as peer request messages.
+fn RequestStreamOwner::is_inbound_request(self : RequestStreamOwner) -> Bool {
+  match self {
+    InboundSubscription(_)
+    | PeerNamespacePublication(_)
+    | InboundNamespaceSubscription(_)
+    | InboundTrackStatus(_)
+    | InboundSubscribeTracks(_) => true
+    _ => false
+  }
+}
+
+///|
+fn RequestStreamOwner::is_peer_namespace_publication(
+  self : RequestStreamOwner,
+) -> Bool {
+  match self {
+    PeerNamespacePublication(_) => true
+    _ => false
+  }
+}
+
+///|
 #derive(Eq)
 priv enum InboundRouteFamily {
   PeerPublicationRoute
@@ -54,29 +134,16 @@ priv enum RequestStreamErrorDisposition {
 fn RequestStreamOwner::inbound_route_family(
   self : RequestStreamOwner,
 ) -> InboundRouteFamily? {
-  match self {
-    PublicationResponse(_) => Some(PeerPublicationRoute)
-    NamespacePublicationResponse(_) | PeerNamespacePublication(_) =>
-      Some(NamespaceRequestRoute)
-    InboundSubscription(_) => Some(InboundSubscriptionRoute)
-    InboundNamespaceSubscription(_) => Some(InboundNamespaceSubscriptionRoute)
-    InboundSubscribeTracks(_) => Some(InboundSubscribeTracksRoute)
-    InboundTrackStatus(_) => Some(InboundTrackStatusRoute)
-    _ => None
+  if self.family() == TrackRequestFamily && self.is_peer_publication() {
+    Some(PeerPublicationRoute)
+  } else {
+    self.family().meta().inbound_route_family
   }
 }
 
 ///|
 fn RequestStreamOwner::accepts_peer_goaway(self : RequestStreamOwner) -> Bool {
-  match self {
-    InboundSubscription(_)
-    | NamespacePublicationResponse(_)
-    | PeerNamespacePublication(_)
-    | InboundNamespaceSubscription(_)
-    | InboundTrackStatus(_)
-    | InboundSubscribeTracks(_) => true
-    _ => false
-  }
+  self.family().meta().accepts_peer_goaway
 }
 
 ///|
@@ -84,18 +151,26 @@ fn Session::request_stream_error_disposition(
   self : Session,
   stream : StreamId,
 ) -> RequestStreamErrorDisposition {
-  match self.request_routing.request_stream_routes.get(stream) {
+  match self.router.owner(stream) {
     None => StopStreamOnly
-    Some(NamespaceSubscriptionResponse(_))
-    | Some(InboundNamespaceSubscription(_)) => CloseSession
-    Some(NamespacePublicationResponse(request_id)) =>
-      match self.namespaces.namespace_requests.get(request_id) {
-        Some(request) if request.locally_initiated => CloseSession
-        Some(_) => CancelRequest
-        None => StopStreamOnly
+    Some(owner) =>
+      match owner.family() {
+        NamespaceSubscriptionFamily | InboundNamespaceSubscriptionFamily =>
+          CloseSession
+        FetchFamily => StopStreamOnly
+        NamespaceRequestFamily =>
+          match self.requests.namespace_request(owner.request_id()) {
+            Some(request) if request.locally_initiated => CloseSession
+            Some(_) => CancelRequest
+            None =>
+              if owner.is_peer_namespace_publication() {
+                CancelRequest
+              } else {
+                StopStreamOnly
+              }
+          }
+        _ => CancelRequest
       }
-    Some(FetchResponse(_)) => StopStreamOnly
-    Some(_) => CancelRequest
   }
 }
 
@@ -105,8 +180,7 @@ fn Session::validate_inbound_request_route(
   request : InboundRequest,
   family : InboundRouteFamily,
 ) -> Result[Unit, SessionError] {
-  let route_id = match
-    self.request_routing.request_stream_routes.get(request.stream) {
+  let route_id = match self.router.owner(request.stream) {
     Some(owner) if owner.inbound_route_family() == Some(family) =>
       owner.request_id()
     _ => return Err(UnknownStream)
@@ -123,8 +197,7 @@ fn Session::validate_inbound_request_update_route(
   update : InboundRequestUpdate,
   family : InboundRouteFamily,
 ) -> Result[Unit, SessionError] {
-  let route_id = match
-    self.request_routing.request_stream_routes.get(update.stream) {
+  let route_id = match self.router.owner(update.stream) {
     Some(owner) if owner.inbound_route_family() == Some(family) =>
       owner.request_id()
     _ => return Err(UnknownStream)
@@ -141,11 +214,11 @@ fn Session::inbound_request_stream_for_family(
   request_id : RequestId,
   family : InboundRouteFamily,
 ) -> Result[StreamId, SessionError] {
-  let stream = match self.request_routing.peer_request_ids.get(request_id) {
+  let stream = match self.router.peer_request_stream(request_id) {
     Some(value) => value
     None => return Err(UnknownRequest)
   }
-  match self.request_routing.request_stream_routes.get(stream) {
+  match self.router.owner(stream) {
     Some(owner) if owner.inbound_route_family() == Some(family) => Ok(stream)
     _ => Err(UnknownRequest)
   }
@@ -157,7 +230,7 @@ fn Session::set_request_stream_owner(
   stream : StreamId,
   owner : RequestStreamOwner,
 ) -> Unit {
-  self.request_routing.request_stream_routes[stream] = owner
+  self.router.set_owner(stream, owner)
   self.refresh_request_stream_route(stream)
 }
 
@@ -168,99 +241,10 @@ fn Session::update_request_stream_route_lifetime(
   owner : RequestStreamOwner,
   update : (@lifecycle.RequestLifetime) -> @lifecycle.RequestLifetime,
 ) -> @lifecycle.RequestLifetime? {
-  match owner {
-    TrackResponse(request_id) | PublicationResponse(request_id) =>
-      match self.track_requests.requests.get(request_id) {
-        Some(request) => {
-          let lifetime = update(request.lifetime)
-          request.lifetime = lifetime
-          Some(lifetime)
-        }
-        None => None
-      }
-    InboundSubscription(_) =>
-      match self.track_requests.inbound_subscriptions.get(stream) {
-        Some(inbound) => {
-          let lifetime = update(inbound.lifetime)
-          inbound.lifetime = lifetime
-          Some(lifetime)
-        }
-        None => None
-      }
-    FetchResponse(request_id) =>
-      match self.fetch.fetches.get(request_id) {
-        Some(fetch) => {
-          let lifetime = update(fetch.lifetime)
-          fetch.lifetime = lifetime
-          Some(lifetime)
-        }
-        None => None
-      }
-    NamespacePublicationResponse(request_id)
-    | PeerNamespacePublication(request_id) =>
-      match self.namespaces.namespace_requests.get(request_id) {
-        Some(request) => {
-          let lifetime = update(request.lifetime)
-          request.lifetime = lifetime
-          Some(lifetime)
-        }
-        None => None
-      }
-    NamespaceSubscriptionResponse(request_id) =>
-      match self.namespaces.namespace_subscriptions.get(request_id) {
-        Some(request) => {
-          let lifetime = update(request.lifetime)
-          request.lifetime = lifetime
-          Some(lifetime)
-        }
-        None => None
-      }
-    InboundNamespaceSubscription(_) =>
-      match self.namespaces.inbound_namespace_subscriptions.get(stream) {
-        Some(inbound) => {
-          let lifetime = update(inbound.lifetime)
-          inbound.lifetime = lifetime
-          Some(lifetime)
-        }
-        None => None
-      }
-    TrackStatusResponse(request_id) =>
-      match self.track_status.track_status_requests.get(request_id) {
-        Some(request) => {
-          let lifetime = update(request.lifetime)
-          request.lifetime = lifetime
-          Some(lifetime)
-        }
-        None => None
-      }
-    InboundTrackStatus(_) =>
-      match self.track_status.inbound_track_status.get(stream) {
-        Some(inbound) => {
-          let lifetime = update(inbound.lifetime)
-          inbound.lifetime = lifetime
-          Some(lifetime)
-        }
-        None => None
-      }
-    SubscribeTracksResponse(request_id) =>
-      match self.subscription_tracks.subscribe_tracks_requests.get(request_id) {
-        Some(request) => {
-          let lifetime = update(request.lifetime)
-          request.lifetime = lifetime
-          Some(lifetime)
-        }
-        None => None
-      }
-    InboundSubscribeTracks(_) =>
-      match self.subscription_tracks.inbound_subscribe_tracks.get(stream) {
-        Some(inbound) => {
-          let lifetime = update(inbound.lifetime)
-          inbound.lifetime = lifetime
-          Some(lifetime)
-        }
-        None => None
-      }
-  }
+  guard self.request_core(owner.key(stream)) is Some(core) else { return None }
+  let lifetime = update(core.lifetime)
+  core.lifetime = lifetime
+  Some(lifetime)
 }
 
 ///|
@@ -280,12 +264,10 @@ fn Session::update_request_stream_route_lifetime_for_stream(
   stream : StreamId,
   update : (@lifecycle.RequestLifetime) -> @lifecycle.RequestLifetime,
 ) -> @lifecycle.RequestLifetime? {
-  guard self.request_routing.request_stream_routes.get(stream) is Some(owner) else {
-    return None
-  }
+  guard self.router.owner(stream) is Some(owner) else { return None }
   let result = self.update_request_stream_route_lifetime(stream, owner, update)
   if result is Some(_) {
-    self.retention_dirty = true
+
   }
   result
 }
@@ -309,9 +291,7 @@ fn Session::transition_request_stream_route_lifetime(
   event : @lifecycle.RequestLifetimeEvent,
   stream_open : Bool,
 ) -> @lifecycle.RequestLifetimeUpdate? {
-  guard self.request_routing.request_stream_routes.get(stream) is Some(owner) else {
-    return None
-  }
+  guard self.router.owner(stream) is Some(owner) else { return None }
   guard self.request_stream_route_lifetime(stream, owner) is Some(lifetime) else {
     return None
   }
@@ -321,7 +301,6 @@ fn Session::transition_request_stream_route_lifetime(
       update.state
     }),
   )
-  self.retention_dirty = true
   Some(update)
 }
 
@@ -330,10 +309,8 @@ fn Session::refresh_request_stream_route(
   self : Session,
   stream : StreamId,
 ) -> Unit {
-  guard self.request_routing.request_stream_routes.get(stream) is Some(owner) else {
-    return
-  }
-  if self.request_routing.closed_request_stream_routes.contains(stream) {
+  guard self.router.owner(stream) is Some(owner) else { return }
+  if self.router.is_closed_route(stream) {
     return
   }
   guard self.request_stream_route_lifetime(stream, owner) is Some(lifetime) else {
@@ -342,49 +319,16 @@ fn Session::refresh_request_stream_route(
   if !lifetime.local_send_closed || !lifetime.peer_send_closed {
     return
   }
-  self.request_routing.closed_request_stream_routes.push(stream)
+  self.router.mark_closed_route(stream)
   self.evict_closed_request_stream_routes()
 }
 
 ///|
 fn Session::evict_closed_request_stream_routes(self : Session) -> Unit {
   let limit = self.config.max_closed_request_stream_routes
-  if limit == 0UL {
-    return
-  }
-  while self.request_routing.closed_request_stream_routes.length().to_uint64() >
-        limit {
-    let oldest = self.request_routing.closed_request_stream_routes.remove(0)
-    self.request_routing.request_stream_routes.remove(oldest)
-    self.request_routing.inbound_buffers.remove(oldest)
+  for oldest in self.router.evict_closed_routes(limit) {
+    self.release_inbound_buffer(oldest)
     self.release_peer_update_ids_for_stream(oldest)
-    let peer_ids = self.request_routing.peer_request_ids
-      .iter()
-      .filter_map(fn(entry) {
-        let (request_id, stream) = entry
-        if stream == oldest {
-          Some(request_id)
-        } else {
-          None
-        }
-      })
-      .to_array()
-    for request_id in peer_ids {
-      self.request_routing.peer_request_ids.remove(request_id)
-    }
-    self.request_routing.request_goaway_streams.remove(oldest)
-    self.request_routing.request_goaway_deadlines.remove(oldest)
-    self.inbound_stream_kinds[oldest] = Discarded
-    self.request_routing.discarded_request_stream_routes.push(oldest)
-  }
-  while self.request_routing.discarded_request_stream_routes
-        .length()
-        .to_uint64() >
-        limit {
-    let expired = self.request_routing.discarded_request_stream_routes.remove(0)
-    if self.inbound_stream_kinds.get(expired) is Some(Discarded) {
-      self.inbound_stream_kinds.remove(expired)
-    }
   }
 }
 
@@ -393,33 +337,17 @@ fn Session::clear_discarded_stream_marker(
   self : Session,
   stream : StreamId,
 ) -> Unit {
-  self.inbound_stream_kinds.remove(stream)
-  self.request_routing.inbound_buffers.remove(stream)
-  self.inbound_unclassified_buffers.remove(stream)
-  match self.request_routing.discarded_request_stream_routes.search(stream) {
-    Some(index) =>
-      ignore(self.request_routing.discarded_request_stream_routes.remove(index))
-    None => ()
-  }
+  self.router.clear_discarded_stream(stream)
 }
 
 ///|
 fn Session::request_stream_exists(self : Session, stream : StreamId) -> Bool {
-  self.request_routing.request_stream_routes.get(stream) is Some(_)
-}
-
-///|
-fn Session::has_active_request_family_work(self : Session) -> Bool {
-  self.track_requests.has_active_work() ||
-  self.fetch.has_active_work() ||
-  self.track_status.has_active_work() ||
-  self.subscription_tracks.has_active_work() ||
-  self.namespaces.has_active_work()
+  self.router.has_route(stream)
 }
 
 ///|
 fn Session::request_stream_id(self : Session, stream : StreamId) -> RequestId {
-  match self.request_routing.request_stream_routes.get(stream) {
+  match self.router.owner(stream) {
     Some(owner) => owner.request_id()
     None => RequestId(0UL)
   }
@@ -430,31 +358,35 @@ fn Session::finish_non_fetch_request_stream(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError]? {
-  let result = match self.request_routing.request_stream_routes.get(stream) {
-    Some(TrackStatusResponse(request_id)) =>
-      Some(self.finish_track_status_local_stream(stream, request_id))
-    Some(InboundTrackStatus(_)) =>
+  guard self.router.owner(stream) is Some(owner) else { return None }
+  let result = match owner.family() {
+    TrackStatusRequestFamily =>
+      Some(self.finish_track_status_local_stream(stream, owner.request_id()))
+    InboundTrackStatusFamily =>
       Some(self.finish_inbound_track_status_stream(stream))
-    Some(SubscribeTracksResponse(request_id)) =>
-      Some(self.finish_subscribe_tracks_local_stream(stream, request_id))
-    Some(InboundSubscribeTracks(_)) =>
+    SubscribeTracksRequestFamily =>
+      Some(
+        self.finish_subscribe_tracks_local_stream(stream, owner.request_id()),
+      )
+    InboundSubscribeTracksFamily =>
       Some(self.finish_inbound_subscribe_tracks_stream(stream))
-    Some(NamespaceSubscriptionResponse(request_id)) =>
-      Some(self.finish_local_namespace_subscription_stream(stream, request_id))
-    Some(InboundNamespaceSubscription(_)) =>
+    NamespaceSubscriptionFamily =>
+      Some(
+        self.finish_local_namespace_subscription_stream(
+          stream,
+          owner.request_id(),
+        ),
+      )
+    InboundNamespaceSubscriptionFamily =>
       Some(Ok(self.end_inbound_namespace_subscription(stream, PeerFin)))
-    Some(NamespacePublicationResponse(request_id)) =>
-      Some(self.finish_namespace_request_stream(stream, request_id))
-    Some(PeerNamespacePublication(request_id)) =>
-      Some(self.finish_namespace_request_stream(stream, request_id))
-    Some(TrackResponse(request_id)) =>
-      Some(self.finish_track_request_stream(stream, request_id))
-    Some(PublicationResponse(request_id)) =>
-      Some(self.finish_track_request_stream(stream, request_id))
-    Some(InboundSubscription(_)) =>
+    NamespaceRequestFamily =>
+      Some(self.finish_namespace_request_stream(stream, owner.request_id()))
+    TrackRequestFamily =>
+      Some(self.finish_track_request_stream(stream, owner.request_id()))
+    InboundSubscriptionFamily =>
       Some(self.finish_inbound_subscription_stream(stream))
-    Some(FetchResponse(_)) => None
-    None => None
+    FetchFamily => None
+    PublishedSubscriptionFamily => None
   }
   match result {
     Some(Ok(_)) => self.refresh_request_stream_route(stream)
@@ -481,7 +413,7 @@ fn Session::finish_track_request_stream(
   stream : StreamId,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let request = match self.track_requests.requests.get(request_id) {
+  let request = match self.requests.track_request(request_id) {
     Some(value) => value
     None => return Ok([])
   }
@@ -489,16 +421,12 @@ fn Session::finish_track_request_stream(
     is Some(_) else {
     return Ok([])
   }
-  request.response_buffer.clear()
-  self.request_routing.inbound_buffers.remove(stream)
-  let peer_publication = match
-    self.request_routing.request_stream_routes.get(stream) {
-    Some(PublicationResponse(_)) => true
-    _ => false
-  }
+  request.core.response_buffer.clear()
+  self.release_inbound_buffer(stream)
+  let peer_publication = !request.locally_initiated
   if peer_publication && !request.is_terminal() {
-    let error_code = request.lifetime.cancel_error_code.unwrap_or(1UL)
-    request.mark_terminal(self)
+    let error_code = request.core.lifetime.cancel_error_code.unwrap_or(1UL)
+    request.mark_terminal()
     request.pending_local_update = None
     request.object_drain.cancel()
     let actions : Array[SessionAction] = []
@@ -525,20 +453,18 @@ fn Session::finish_inbound_subscription_stream(
     is Some(_) else {
     return Ok([])
   }
-  self.request_routing.inbound_buffers.remove(stream)
+  self.release_inbound_buffer(stream)
   Ok([])
 }
 
 ///|
 fn Session::note_request_local_fin(self : Session, stream : StreamId) -> Unit {
-  guard self.request_routing.request_stream_routes.get(stream) is Some(owner) else {
-    return
-  }
+  guard self.router.owner(stream) is Some(owner) else { return }
   match
     self.update_request_stream_route_lifetime(stream, owner, fn(lifetime) {
       lifetime.advance(LocalFin, true)
     }) {
-    Some(_) => self.retention_dirty = true
+    Some(_) => ()
     None => return
   }
   self.refresh_request_stream_route(stream)
@@ -561,9 +487,7 @@ fn Session::request_local_fin_actions(
   self : Session,
   stream : StreamId,
 ) -> Array[SessionAction] {
-  guard self.request_routing.request_stream_routes.get(stream) is Some(owner) else {
-    return []
-  }
+  guard self.router.owner(stream) is Some(owner) else { return [] }
   match self.request_stream_route_lifetime(stream, owner) {
     Some(lifetime) if lifetime.local_send_closed => return []
     Some(_) => ()
@@ -573,7 +497,7 @@ fn Session::request_local_fin_actions(
     self.update_request_stream_route_lifetime(stream, owner, fn(lifetime) {
       lifetime.advance(LocalFin, true)
     }) {
-    Some(_) => self.retention_dirty = true
+    Some(_) => ()
     None => return []
   }
   self.refresh_request_stream_route(stream)
@@ -586,11 +510,12 @@ fn lifetime_transition_actions(
   update : @lifecycle.RequestLifetimeUpdate,
 ) -> Array[SessionAction] {
   let actions : Array[SessionAction] = []
+  let code = update.state.cancel_error_code.unwrap_or(1UL)
   if update.actions.abort_send {
-    actions.push(AbortSend(stream, update.state.cancel_error_code.unwrap()))
+    actions.push(AbortSend(stream, code))
   }
   if update.actions.stop_receiving {
-    actions.push(StopReceiving(stream, update.state.cancel_error_code.unwrap()))
+    actions.push(StopReceiving(stream, code))
   }
   actions
 }

@@ -21,6 +21,18 @@ pub fn alpn_bytes_for(version : Version) -> Bytes {
 }
 
 ///|
+/// TLS ALPN identifier for HTTP/3, which carries WebTransport on the native
+/// listener. MoQ over WebTransport is still selected by the `moqt-*`
+/// subprotocol, so this identifier is independent of `Version`.
+pub let http3_alpn : String = "h3"
+
+///|
+/// UTF-8 bytes of `http3_alpn` for the transport ALPN list.
+pub fn http3_alpn_bytes() -> Bytes {
+  @utf8.encode(http3_alpn)
+}
+
+///|
 /// The implementation version reported in the MOQT_IMPLEMENTATION setup
 /// option. Keep in sync with the `version` field in `moon.mod`.
 pub let implementation_version : String = "0.8.0"

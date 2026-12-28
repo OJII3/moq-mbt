@@ -1,44 +1,17 @@
 ///|
+/// Aggregate retained bytes of the session: exact bytes held by tracked receive
+/// buffers (incremented by `ByteQueue::tracked` at mutation boundaries) plus a
+/// fixed per-entry approximation for retained metadata. The metadata term is
+/// an approximation: each retained request record, closed-route tombstone,
+/// discarded marker, and resolved peer update ID counts as
+/// `session_retained_entry_cost` bytes regardless of the payload it holds.
 fn Session::session_buffered_bytes(self : Session) -> UInt64 {
-  let mut total = self.control.control_buffer.retained_bytes().to_uint64() +
-    self.handshake.buffered_bytes().to_uint64()
-  for (_, buffer) in self.request_routing.inbound_buffers {
-    total = total + buffer.retained_bytes().to_uint64()
-  }
-  for (_, buffer) in self.inbound_unclassified_buffers {
-    total = total + buffer.retained_bytes().to_uint64()
-  }
-  for (_, fetch) in self.fetch.fetches {
-    total = total + fetch.response_buffer.retained_bytes().to_uint64()
-  }
-  for (_, inbound) in self.fetch.inbound_fetch_streams {
-    total = total + inbound.buffer.retained_bytes().to_uint64()
-  }
-  for (_, stream) in self.object_streams.incoming_object_streams {
-    total = total + stream.buffer.retained_bytes().to_uint64()
-  }
-  for (_, request) in self.namespaces.namespace_requests {
-    total = total + request.response_buffer.retained_bytes().to_uint64()
-  }
-  for (_, request) in self.namespaces.namespace_subscriptions {
-    total = total + request.response_buffer.retained_bytes().to_uint64()
-  }
-  for (_, request) in self.subscription_tracks.subscribe_tracks_requests {
-    total = total + request.response_buffer.retained_bytes().to_uint64()
-  }
-  for (_, request) in self.track_status.track_status_requests {
-    total = total + request.response_buffer.retained_bytes().to_uint64()
-  }
-  for (_, request) in self.track_requests.requests {
-    total = total + request.response_buffer.retained_bytes().to_uint64()
-  }
-  let retained = self.request_routing.closed_request_stream_routes
-    .length()
-    .to_uint64() +
-    self.request_routing.discarded_request_stream_routes.length().to_uint64() +
-    self.request_routing.peer_update_id_history.length().to_uint64() +
+  let metadata_entries = self.router.metadata_entry_count() +
     self.retained_request_record_count()
-  total + retained * session_retained_entry_cost
+  self.buffer_counter.bytes +
+  self.control.buffered_bytes().to_uint64() +
+  self.handshake.buffered_bytes().to_uint64() +
+  metadata_entries * session_retained_entry_cost
 }
 
 ///|

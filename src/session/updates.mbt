@@ -14,8 +14,8 @@ fn merge_subscription_parameters(
       merged.push(current[current_index])
       current_index = current_index + 1
     } else {
-      let current_kind = current[current_index].kind
-      let update_kind = updates[update_index].kind
+      let current_kind = current[current_index].kind()
+      let update_kind = updates[update_index].kind()
       if current_kind < update_kind {
         merged.push(current[current_index])
         current_index = current_index + 1
@@ -24,11 +24,11 @@ fn merge_subscription_parameters(
         update_index = update_index + 1
       } else {
         while current_index < current.length() &&
-              current[current_index].kind == current_kind {
+              current[current_index].kind() == current_kind {
           current_index = current_index + 1
         }
         while update_index < updates.length() &&
-              updates[update_index].kind == update_kind {
+              updates[update_index].kind() == update_kind {
           merged.push(updates[update_index])
           update_index = update_index + 1
         }
@@ -44,7 +44,7 @@ fn merge_subscription_parameters(
 fn without_fill_parameters(
   parameters : Array[@protocol.MessageParameter],
 ) -> Array[@protocol.MessageParameter] {
-  parameters.filter(fn(parameter) { parameter.kind != 0x23UL })
+  parameters.filter(fn(parameter) { !(parameter is FillParameters(_)) })
 }
 
 ///|
@@ -68,12 +68,11 @@ fn Session::reject_published_subscription_updates(
   let request_id = owner.subscription_request_id
   subscription.pending_updates = []
   if owner.local_publish() {
-    if self.track_requests.requests.get(request_id) is Some(request) {
-      request.mark_terminal(self)
+    if self.requests.track_request(request_id) is Some(request) {
+      request.mark_terminal()
     }
-  } else if self.track_requests.inbound_subscriptions.get(stream)
-    is Some(inbound) {
-    inbound.state = Terminal
+  } else if self.requests.inbound_subscription(stream) is Some(inbound) {
+    inbound.core.state = Terminal
   }
   subscription.pending_failure = Some({
     code: 8UL,
@@ -117,15 +116,14 @@ fn Session::receive_peer_subscription_update(
     Err(error) => return Err(error)
   }
   let request_id = owner.subscription_request_id
-  guard self.track_requests.published_subscriptions.get(stream)
-    is Some(subscription) else {
+  guard self.requests.published_subscription(stream) is Some(subscription) else {
     return Err(SubscriptionNotAccepted)
   }
   match self.register_peer_update_id(update_id, stream) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  if self.control.control_goaway_sent {
+  if self.control.goaway_sent() {
     let rejected_updates = subscription.pending_updates.map(fn(pending) {
       pending.request_id
     })
@@ -204,7 +202,8 @@ fn Session::receive_peer_subscription_update(
 ///|
 /// Only one outgoing update can be pending because its response carries no
 /// Request ID (Draft 22).
-pub fn Session::update_subscription(
+/// @effects-api
+fn Session::update_subscription(
   self : Session,
   request_id : RequestId,
   parameters : Array[@protocol.MessageParameter],
@@ -213,12 +212,12 @@ pub fn Session::update_subscription(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.track_requests.requests.get(request_id) is Some(request) else {
+  guard self.requests.track_request(request_id) is Some(request) else {
     return Err(UnknownRequest)
   }
   if request.kind != Subscribing ||
     !request.is_accepted() ||
-    request.lifetime.local_send_closed ||
+    request.core.lifetime.local_send_closed ||
     request.is_terminal() ||
     request.update_failed {
     return Err(SubscriptionNotAccepted)
@@ -227,19 +226,21 @@ pub fn Session::update_subscription(
     return Err(RequestUpdatePending)
   }
   for parameter in parameters {
-    if parameter.kind == 0x32 && !request.dynamic_groups {
-      return Err(Encoding(InvalidParameterValue(0x32)))
+    if parameter is NewGroupRequest(_) && !request.dynamic_groups {
+      return Err(
+        Encoding(@protocol.EncodeError::new(InvalidParameterValue(0x32))),
+      )
     }
   }
-  guard request.stream is Some(stream) else {
+  guard request.core.stream is Some(stream) else {
     return Err(SubscriptionNotAccepted)
   }
   let update_id = self.allocate_request_id()
   let bytes = match
-    @protocol.encode_request_update({
-      request_id: update_id.to_uint64(),
-      parameters,
-    }) {
+    @protocol.encode_request_update(
+      { request_id: update_id.to_uint64(), parameters, },
+      RequestStream,
+    ) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
@@ -262,7 +263,8 @@ pub fn Session::update_subscription(
 
 ///|
 #warnings("-missing_doc")
-pub fn Session::accept_subscription_update(
+/// @effects-api
+fn Session::accept_subscription_update(
   self : Session,
   update : InboundRequestUpdate,
   response : @protocol.RequestOkMessage,
@@ -274,8 +276,7 @@ pub fn Session::accept_subscription_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.track_requests.published_subscriptions.get(stream)
-    is Some(subscription) else {
+  guard self.requests.published_subscription(stream) is Some(subscription) else {
     return Err(UnknownStream)
   }
   if subscription.request_id != request_id {
@@ -298,11 +299,10 @@ pub fn Session::accept_subscription_update(
   let response_largest = match
     subscription_largest_location(response.parameters) {
     Some(value) => Some(value)
-    None =>
-      self.track_requests.largest_published_locations.get(publisher_request_id)
+    None => self.requests.largest_published_location(publisher_request_id)
   }
   let track_properties = match
-    self.track_requests.requests.get(publisher_request_id) {
+    self.requests.track_request(publisher_request_id) {
     Some(request) => request.properties
     None => b""
   }
@@ -316,7 +316,7 @@ pub fn Session::accept_subscription_update(
       Some((group_id, object_id)) =>
         response_parameters = merge_subscription_parameters(
           response_parameters,
-          [{ kind: 0x09UL, value: Location(group_id, object_id), }],
+          [LargestObject(group_id, object_id)],
         )
       None => ()
     }
@@ -328,7 +328,7 @@ pub fn Session::accept_subscription_update(
       Some((group_id, object_id)) =>
         response_parameters = merge_subscription_parameters(
           response_parameters,
-          [{ kind: 0x09UL, value: Location(group_id, object_id), }],
+          [LargestObject(group_id, object_id)],
         )
       None => ()
     }
@@ -338,13 +338,13 @@ pub fn Session::accept_subscription_update(
     properties: response.properties,
   }
   let response_bytes = match
-    @protocol.encode_request_ok_for(response, RequestUpdate) {
+    @protocol.encode_request_ok(response, RequestUpdate) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
   let fill_track = match pending.fill {
     Some(_) =>
-      match self.track_requests.requests.get(publisher_request_id) {
+      match self.requests.track_request(publisher_request_id) {
         Some(request) => Some(request.track)
         None => return Err(UnknownRequest)
       }
@@ -352,18 +352,17 @@ pub fn Session::accept_subscription_update(
   }
   ignore(subscription.pending_updates.remove(0))
   self.release_peer_update_id(pending.request_id)
-  self.retention_dirty = true
   subscription.parameters = pending.effective_parameters
   subscription.forward = forwarding
   subscription.object_timeout = resolve_delivery_timeout(
     track_properties,
     subscription.parameters,
-    0x02UL,
+    @protocol.track_property_object_delivery_timeout,
   )
   subscription.subgroup_timeout = resolve_delivery_timeout(
     track_properties,
     subscription.parameters,
-    0x06UL,
+    @protocol.track_property_subgroup_delivery_timeout,
   )
   if !was_forwarding && forwarding {
     subscription.joining_location = match response_largest {
@@ -394,7 +393,10 @@ pub fn Session::accept_subscription_update(
     actions.append(self.stop_subscription_object_sends(stream, 0UL))
   }
   if pending.fill is Some(fill) {
-    let track = fill_track.unwrap()
+    let track = match fill_track {
+      Some(track) => track
+      None => return Err(UnknownRequest)
+    }
     let filter = fill_location_filter(fill, subscription.parameters)
     match resolve_fill_range(filter, response_largest) {
       Some((start, end)) => {
@@ -421,7 +423,8 @@ pub fn Session::accept_subscription_update(
 
 ///|
 /// Terminates the subscription with UPDATE_FAILED.
-pub fn Session::reject_subscription_update(
+/// @effects-api
+fn Session::reject_subscription_update(
   self : Session,
   update : InboundRequestUpdate,
   error : @protocol.RequestErrorMessage,
@@ -433,8 +436,7 @@ pub fn Session::reject_subscription_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.track_requests.published_subscriptions.get(stream)
-    is Some(subscription) else {
+  guard self.requests.published_subscription(stream) is Some(subscription) else {
     return Err(UnknownStream)
   }
   if subscription.request_id != request_id {
@@ -456,17 +458,15 @@ pub fn Session::reject_subscription_update(
   })
   subscription.pending_updates = []
   self.release_peer_update_ids(rejected_updates)
-  self.retention_dirty = true
   match self.subscription_stream_publisher(stream) {
     Some(owner) if !owner.local_publish() =>
-      match self.track_requests.inbound_subscriptions.get(stream) {
-        Some(inbound) => inbound.state = Terminal
+      match self.requests.inbound_subscription(stream) {
+        Some(inbound) => inbound.core.state = Terminal
         None => ()
       }
     _ =>
-      if self.track_requests.requests.get(subscription.request_id)
-        is Some(request) {
-        request.mark_terminal(self)
+      if self.requests.track_request(subscription.request_id) is Some(request) {
+        request.mark_terminal()
       }
   }
   let failure = @protocol.PublishDoneMessage::{
@@ -488,25 +488,11 @@ fn Session::abort_subscription_object_streams(
   subscription_stream : StreamId,
   error_code : UInt64,
 ) -> (Array[StreamId], Array[SessionAction]) {
-  self.object_streams.pending_object_streams.each(fn(_, pending) {
-    if pending.subscription_stream == subscription_stream {
-      pending.cancelled_error_code = Some(error_code)
-    }
-  })
-  let streams = self.object_streams.outgoing_object_streams
-    .iter()
-    .filter_map(fn(entry) {
-      let (stream, pending) = entry
-      if pending.subscription_stream == subscription_stream {
-        Some(stream)
-      } else {
-        None
-      }
-    })
-    .to_array()
+  self.objects.cancel_pending_for_subscription(subscription_stream, error_code)
+  let streams = self.objects.outgoing_streams_for(subscription_stream)
   let actions : Array[SessionAction] = []
   for stream in streams {
-    if self.object_streams.outgoing_object_streams.get(stream) is Some(outgoing) {
+    if self.objects.outgoing(stream) is Some(outgoing) {
       if !outgoing.abort_sent {
         outgoing.abort_sent = true
         actions.push(AbortSend(stream, error_code))
@@ -533,8 +519,7 @@ fn Session::finish_failed_subscription(
   self : Session,
   stream : StreamId,
 ) -> Array[SessionAction] {
-  guard self.track_requests.published_subscriptions.get(stream)
-    is Some(subscription) else {
+  guard self.requests.published_subscription(stream) is Some(subscription) else {
     return []
   }
   if subscription.open_stream_count != 0UL ||

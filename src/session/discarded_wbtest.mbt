@@ -13,27 +13,23 @@ test "evicted request-stream discarded markers clear on FIN and reset" {
     ignore(session.cancel_request(request_id))
     ignore(session.take_notices())
   }
-  assert_true(session.inbound_stream_kinds.get(StreamId(50)) is Some(Discarded))
-  assert_true(session.inbound_stream_kinds.get(StreamId(52)) is Some(Discarded))
+  assert_true(
+    session.router.inbound_stream_kinds.get(StreamId(50)) is Some(Discarded),
+  )
+  assert_true(
+    session.router.inbound_stream_kinds.get(StreamId(52)) is Some(Discarded),
+  )
 
   assert_eq(session.receive(InboundStreamFinished(StreamId(50))), Ok([]))
-  assert_true(session.inbound_stream_kinds.get(StreamId(50)) is None)
+  assert_true(session.router.inbound_stream_kinds.get(StreamId(50)) is None)
   assert_true(
-    !session.request_routing.discarded_request_stream_routes.contains(
-      StreamId(50),
-    ),
+    !session.router.discarded_request_stream_routes.contains(StreamId(50)),
   )
   assert_eq(session.receive(StreamReset(StreamId(52), 1UL)), Ok([]))
-  assert_true(session.inbound_stream_kinds.get(StreamId(52)) is None)
-  assert_true(
-    session.request_routing.discarded_request_stream_routes.is_empty(),
-  )
-  assert_true(
-    session.request_routing.request_stream_routes.get(StreamId(54)) is Some(_),
-  )
-  assert_true(
-    session.request_routing.request_stream_routes.get(StreamId(56)) is Some(_),
-  )
+  assert_true(session.router.inbound_stream_kinds.get(StreamId(52)) is None)
+  assert_true(session.router.discarded_request_stream_routes.is_empty())
+  assert_true(session.router.request_stream_routes.get(StreamId(54)) is Some(_))
+  assert_true(session.router.request_stream_routes.get(StreamId(56)) is Some(_))
 }
 
 ///|
@@ -59,9 +55,11 @@ test "cancelled fetch discarded markers clear on FIN and reset" {
     ),
     Ok([]),
   )
-  assert_true(session.inbound_stream_kinds.get(StreamId(60)) is Some(Discarded))
+  assert_true(
+    session.router.inbound_stream_kinds.get(StreamId(60)) is Some(Discarded),
+  )
   assert_eq(session.receive(InboundStreamFinished(StreamId(60))), Ok([]))
-  assert_true(session.inbound_stream_kinds.get(StreamId(60)) is None)
+  assert_true(session.router.inbound_stream_kinds.get(StreamId(60)) is None)
 
   let (second_request, _) = session.fetch_track(track, start, end, []).unwrap()
   ignore(session.cancel_fetch(second_request))
@@ -78,9 +76,11 @@ test "cancelled fetch discarded markers clear on FIN and reset" {
     ),
     Ok([]),
   )
-  assert_true(session.inbound_stream_kinds.get(StreamId(62)) is Some(Discarded))
+  assert_true(
+    session.router.inbound_stream_kinds.get(StreamId(62)) is Some(Discarded),
+  )
   assert_eq(session.receive(StreamReset(StreamId(62), 1UL)), Ok([]))
-  assert_true(session.inbound_stream_kinds.get(StreamId(62)) is None)
+  assert_true(session.router.inbound_stream_kinds.get(StreamId(62)) is None)
 }
 
 ///|
@@ -101,16 +101,20 @@ test "object stream discarded markers clear on FIN and reset" {
     session.receive(StreamData(StreamId(70), header)),
     Ok([StopReceiving(StreamId(70), 3UL)]),
   )
-  assert_true(session.inbound_stream_kinds.get(StreamId(70)) is Some(Discarded))
+  assert_true(
+    session.router.inbound_stream_kinds.get(StreamId(70)) is Some(Discarded),
+  )
   assert_eq(session.receive(InboundStreamFinished(StreamId(70))), Ok([]))
-  assert_true(session.inbound_stream_kinds.get(StreamId(70)) is None)
+  assert_true(session.router.inbound_stream_kinds.get(StreamId(70)) is None)
 
   ignore(session.receive(InboundStreamStarted(StreamId(72), Unidirectional)))
   assert_eq(
     session.receive(StreamData(StreamId(72), header)),
     Ok([StopReceiving(StreamId(72), 3UL)]),
   )
-  assert_true(session.inbound_stream_kinds.get(StreamId(72)) is Some(Discarded))
+  assert_true(
+    session.router.inbound_stream_kinds.get(StreamId(72)) is Some(Discarded),
+  )
   assert_eq(session.receive(StreamReset(StreamId(72), 1UL)), Ok([]))
-  assert_true(session.inbound_stream_kinds.get(StreamId(72)) is None)
+  assert_true(session.router.inbound_stream_kinds.get(StreamId(72)) is None)
 }

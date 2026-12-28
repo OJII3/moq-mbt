@@ -1,7 +1,7 @@
 ///|
 fn bench_driver_timed_publisher() -> @session.Session {
   let session = driver_timed_publisher()
-  ignore(session.receive(Clock(100UL)))
+  ignore(session.receive_effects(Clock(100UL)))
   let header = @protocol.SubgroupHeader::{
     track_alias: 1UL,
     group_id: 0UL,
@@ -11,9 +11,10 @@ fn bench_driver_timed_publisher() -> @session.Session {
     first_object: true,
     has_properties: false,
   }
-  let token = session.open_object_stream(StreamId(40), header).unwrap().0
-  ignore(session.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
-  ignore(session.take_notices())
+  let token = session.open_object_stream_effects(StreamId(40), header).unwrap().0
+  ignore(
+    session.receive_effects(StreamOpened(Object(token), StreamId(50))).unwrap(),
+  )
   session
 }
 
@@ -32,7 +33,11 @@ fn bench_pending_driver() -> SessionDriver[FakeTransport] {
   let actions : Array[@session.SessionAction] = []
   for i in 0..<512 {
     let frame = bench_driver_frame(i.to_uint64(), payload)
-    for action in session.send_object(StreamId(50), frame).unwrap() {
+    for
+      action in session
+      .send_object_effects(StreamId(50), frame)
+      .unwrap()
+      .actions() {
       actions.push(action)
     }
   }

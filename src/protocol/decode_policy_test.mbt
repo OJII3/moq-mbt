@@ -33,28 +33,31 @@ fn nested_fill_parameters(depth : Int32) -> Bytes {
 ///|
 test "unknown control message types fail with UnsupportedControlMessage" {
   let wire = @protocol.encode_vi64(0x99UL) + b"\x00\x00"
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(wire),
-    Invalid(UnsupportedControlMessage(0x99)),
+    UnsupportedControlMessage(0x99),
   )
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control_with_context(wire, RequestStream),
-    Invalid(UnsupportedControlMessage(0x99)),
+    UnsupportedControlMessage(0x99),
   )
 }
 
 ///|
 test "unknown parameters fail with UnsupportedParameter" {
   let wire = b"\x02\x00\x04\x04\x01\x11\x00"
-  assert_eq(@protocol.decode_control(wire), Invalid(UnsupportedParameter(0x11)))
+  assert_decode_cause(
+    @protocol.decode_control(wire),
+    UnsupportedParameter(0x11),
+  )
 }
 
 ///|
 test "parameters outside the message scope fail with InvalidParameterScope" {
   let subscribe_with_publish_only_delivery_timeout = b"\x03\x00\x06\x00\x00\x00\x01\x08\x01"
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(subscribe_with_publish_only_delivery_timeout),
-    Invalid(InvalidParameterScope(0x08)),
+    InvalidParameterScope(0x08),
   )
 }
 
@@ -109,8 +112,8 @@ test "deeply nested FILL_PARAMETERS is rejected without recursive decoding" {
   let payload = b"\x00" + parameters_wire
   let wire = b"\x02" + u16_be(payload.length()) + payload
   assert_true(wire.length() <= 65535)
-  assert_eq(
+  assert_decode_cause(
     @protocol.decode_control(wire),
-    Invalid(InvalidParameterScope(0x23)),
+    InvalidParameterScope(0x23),
   )
 }

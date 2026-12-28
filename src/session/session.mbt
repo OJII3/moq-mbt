@@ -117,6 +117,14 @@ fn SessionHandshake::buffered_bytes(self : SessionHandshake) -> Int32 {
 }
 
 ///|
+fn SessionHandshake::role(self : SessionHandshake) -> SessionRole {
+  match self {
+    ClientSide(_) => Client
+    ServerSide(_) => Server
+  }
+}
+
+///|
 /// Opaque token identifying a peer-initiated request by its Request ID and
 /// request stream. Pass it back to the matching accept or reject method.
 #derive(Debug, Eq, Hash)
@@ -335,8 +343,8 @@ pub(all) enum SessionAction {
 pub(all) enum SessionError {
   Handshake(HandshakeError)
   Track(TrackSessionError)
-  Encoding(@protocol.CodecError)
-  Decode(@protocol.CodecError)
+  Encoding(@protocol.EncodeError)
+  Decode(@protocol.DecodeError)
   HandshakeNotComplete
   InvalidRequestId
   DuplicateRequestId
@@ -353,6 +361,9 @@ pub(all) enum SessionError {
   PrefixOverlap
   InvalidFilter
   UnexpectedMessage
+  UnexpectedPeerMessage
+  DuplicatePeerStream
+  UnexpectedStream
   ObjectStreamNotReady
   DeliveryTimeoutUnsupported
   ClockNotInitialized
@@ -373,45 +384,114 @@ priv enum InboundStreamKind {
 }
 
 ///|
+/// Session lifecycle. The handshake completion and the GOAWAY/close state are
+/// one value so the session cannot be both ready and closed, or draining
+/// before the handshake completed.
+priv enum SessionLifecycle {
+  Handshaking
+  Ready
+  DrainingPhase
+  ClosedPhase
+}
+
+///|
+fn SessionLifecycle::handshake_complete(self : SessionLifecycle) -> Bool {
+  match self {
+    Ready | DrainingPhase => true
+    Handshaking | ClosedPhase => false
+  }
+}
+
+///|
+fn SessionLifecycle::is_draining(self : SessionLifecycle) -> Bool {
+  match self {
+    DrainingPhase => true
+    Handshaking | Ready | ClosedPhase => false
+  }
+}
+
+///|
+fn SessionLifecycle::is_closed(self : SessionLifecycle) -> Bool {
+  match self {
+    ClosedPhase => true
+    Handshaking | Ready | DrainingPhase => false
+  }
+}
+
+///|
+/// Transport capabilities reported by the adapter.
+priv struct SessionCapabilities {
+  mut datagram_send_enabled : Bool
+  mut max_datagram_length : Int32
+  mut stream_committed_supported : Bool
+  mut abort_after_fin_supported : Bool
+}
+
+///|
+fn SessionCapabilities::new() -> SessionCapabilities {
+  {
+    datagram_send_enabled: false,
+    max_datagram_length: 0,
+    stream_committed_supported: false,
+    abort_after_fin_supported: false,
+  }
+}
+
+///|
+fn SessionCapabilities::reset(self : SessionCapabilities) -> Unit {
+  self.datagram_send_enabled = false
+  self.max_datagram_length = 0
+  self.stream_committed_supported = false
+  self.abort_after_fin_supported = false
+}
+
+///|
+/// Monotonic clock state supplied by the `Clock` event.
+priv struct SessionClock {
+  mut now_ms : UInt64
+  mut initialized : Bool
+}
+
+///|
+fn SessionClock::new() -> SessionClock {
+  { now_ms: 0UL, initialized: false, }
+}
+
+///|
+fn SessionClock::reset(self : SessionClock) -> Unit {
+  self.now_ms = 0UL
+  self.initialized = false
+}
+
+///|
 #warnings("-missing_doc")
 struct Session {
-  role : SessionRole
   handshake : SessionHandshake
-  mut started : Bool
-  mut ready : Bool
-  mut state : SessionState
+  mut lifecycle : SessionLifecycle
   mut desired_subscriptions : Array[DesiredSubscription]
   mut next_request_id : UInt64
-  mut now_ms : UInt64
-  mut clock_initialized : Bool
+  clock : SessionClock
   local_max_filter_ranges : UInt64
   mut peer_max_filter_ranges : UInt64
   pending_sends : Map[StreamId, UInt64]
   pending_datagram_sends : Map[DatagramToken, Bool]
-  mut datagram_send_enabled : Bool
-  mut max_datagram_length : Int32
-  inbound_stream_kinds : Map[StreamId, InboundStreamKind]
-  inbound_unclassified_buffers : Map[StreamId, ByteQueue]
+  capabilities : SessionCapabilities
+  buffer_counter : BufferCounter
   clock_blocked_streams : Map[StreamId, Bool]
   config : SessionConfig
-  mut stream_committed_supported : Bool
-  mut abort_after_fin_supported : Bool
-  mut notices : Array[SessionNotice]
-  completed_requests : Array[CompletedRequestKey]
-  mut retention_dirty : Bool
+  notices : NoticeLog
+  completed_requests : Array[RequestKey]
   control : ControlState
-  request_routing : RequestRoutingState
-  track_requests : TrackRequestsState
-  fetch : FetchState
-  namespaces : NamespaceState
-  subscription_tracks : SubscriptionTracksState
-  track_status : TrackStatusState
-  object_streams : ObjectStreamsState
+  router : StreamRouter
+  requests : RequestTable
+  objects : ObjectStreamRegistry
 }
 
 ///|
 /// Restores `desired_subscriptions` after SETUP completes; each restored
-/// request receives a fresh Request ID.
+/// request receives a fresh Request ID. Desired subscriptions are keyed by
+/// track: duplicate entries for the same track collapse, with the later
+/// `parameters` replacing the earlier ones.
 pub fn Session::new(
   role : SessionRole,
   version : Version,
@@ -441,48 +521,36 @@ pub fn Session::new(
         Ok(handshake) => ServerSide(handshake)
       }
   }
+  let buffer_counter = BufferCounter::new()
   Ok({
-    role,
     handshake,
     config,
-    stream_committed_supported: false,
-    abort_after_fin_supported: false,
-    notices: [],
+    capabilities: SessionCapabilities::new(),
+    notices: NoticeLog::new(),
     completed_requests: [],
-    retention_dirty: false,
-    started: false,
-    ready: false,
-    state: Active,
+    lifecycle: Handshaking,
     desired_subscriptions: copy_desired_subscriptions(desired_subscriptions),
     next_request_id: match role {
       Client => 0UL
       Server => 1UL
     },
-    now_ms: 0UL,
-    clock_initialized: false,
+    clock: SessionClock::new(),
     local_max_filter_ranges: setup_max_filter_ranges(setup),
     peer_max_filter_ranges: 0UL,
     pending_sends: {},
     pending_datagram_sends: {},
-    datagram_send_enabled: false,
-    max_datagram_length: 0,
-    inbound_stream_kinds: {},
-    inbound_unclassified_buffers: {},
+    buffer_counter,
     clock_blocked_streams: {},
     control: ControlState::new(),
-    request_routing: RequestRoutingState::new(),
-    track_requests: TrackRequestsState::new(),
-    fetch: FetchState::new(),
-    namespaces: NamespaceState::new(),
-    subscription_tracks: SubscriptionTracksState::new(),
-    track_status: TrackStatusState::new(),
-    object_streams: ObjectStreamsState::new(),
+    router: StreamRouter::new(),
+    requests: RequestTable::new(),
+    objects: ObjectStreamRegistry::new(),
   })
 }
 
 ///|
 fn Session::local_request_id_parity(self : Session) -> UInt64 {
-  match self.role {
+  match self.handshake.role() {
     Client => 0UL
     Server => 1UL
   }
@@ -490,7 +558,7 @@ fn Session::local_request_id_parity(self : Session) -> UInt64 {
 
 ///|
 fn Session::peer_request_id_parity(self : Session) -> UInt64 {
-  match self.role {
+  match self.handshake.role() {
     Client => 1UL
     Server => 0UL
   }
@@ -508,85 +576,80 @@ fn Session::peer_request_id_valid(self : Session, request_id : UInt64) -> Bool {
 
 ///|
 /// Ask the adapter to open the local unidirectional control stream.
-pub fn Session::start(
-  self : Session,
-) -> Result[Array[SessionAction], SessionError] {
-  if self.state == Closed {
+/// @effects-api
+fn Session::start(self : Session) -> Result[Array[SessionAction], SessionError] {
+  if self.lifecycle.is_closed() {
     return Err(SessionClosed)
   }
-  if self.started {
+  if self.control.start_requested() {
     return Err(UnexpectedMessage)
   }
-  self.started = true
+  self.control.mark_start_requested()
   Ok([OpenStream(Unidirectional, Control)])
 }
 
 ///|
-/// The returned array contains actions only; notices emitted while handling
-/// the event stay in the session's notice queue. Protocol violations are
-/// converted into terminal actions and notices rather than returned as errors.
-/// A timed GOAWAY with an uninitialized clock returns `ClockNotInitialized`
-/// and keeps the buffered frame for a later `Clock` event.
-pub fn Session::receive(
+/// Action-only form of `receive_effects`. The returned array contains actions
+/// only; notices emitted while handling the event stay in the staging buffer.
+/// `receive_effects` is the public entry point that returns both together.
+///
+/// `receive` returns `Err` exactly when `error.disposition()` is `LocalMisuse`,
+/// `RequestRejected`, or `EncodeFailure`. Errors with `ConnectionClose` or
+/// `StreamScoped` dispositions are resolved by the session into terminal or
+/// stream-scoped actions and notices and are not returned. A timed GOAWAY with
+/// an uninitialized clock returns `ClockNotInitialized` and keeps the buffered
+/// frame for a later `Clock` event.
+/// @effects-api
+fn Session::receive(
   self : Session,
   event : SessionEvent,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.state == Closed {
+  if self.lifecycle.is_closed() {
     return Ok([])
   }
   let notice_start = self.notices.length()
   let result = match event {
     InboundStreamStarted(stream, direction) =>
-      if self.inbound_stream_kinds.get(stream) is Some(_) ||
-        self.inbound_unclassified_buffers.get(stream) is Some(_) ||
-        self.request_routing.inbound_buffers.get(stream) is Some(_) ||
-        self.fetch.inbound_fetch_streams.get(stream) is Some(_) ||
+      if self.router.stream_kind(stream) is Some(_) ||
+        self.router.has_unclassified_buffer(stream) ||
+        self.router.inbound_buffer(stream) is Some(_) ||
+        self.requests.inbound_fetch_stream(stream) is Some(_) ||
         self.request_stream_exists(stream) ||
-        self.object_streams.incoming_object_streams.get(stream) is Some(_) {
-        Err(DuplicateStream)
+        self.objects.incoming(stream) is Some(_) {
+        Err(DuplicatePeerStream)
       } else {
         match direction {
           Bidirectional => {
-            self.inbound_stream_kinds[stream] = Request
-            self.request_routing.inbound_buffers[stream] = ByteQueue::new()
+            self.router.set_stream_kind(stream, Request)
+            self.router.set_inbound_buffer(
+              stream,
+              ByteQueue::tracked(self.buffer_counter),
+            )
           }
           Unidirectional =>
-            self.inbound_unclassified_buffers[stream] = ByteQueue::new()
+            self.router.set_unclassified_buffer(
+              stream,
+              ByteQueue::tracked(self.buffer_counter),
+            )
         }
         Ok([])
       }
     StreamData(stream, bytes) => self.receive_stream_data(stream, bytes)
     DatagramReceived(bytes) => self.receive_object_datagram(bytes)
     DatagramSendCapabilityChanged(enabled~, max_length~) => {
-      self.datagram_send_enabled = enabled
-      self.max_datagram_length = max_length
+      self.capabilities.datagram_send_enabled = enabled
+      self.capabilities.max_datagram_length = max_length
       Ok([])
     }
-    StreamOpened(purpose, stream) => {
-      self.retention_dirty = true
-      self.stream_opened(purpose, stream)
-    }
-    InboundStreamFinished(stream) => {
-      self.retention_dirty = true
-      self.stream_finished(stream)
-    }
-    StreamReset(stream, code) => {
-      self.retention_dirty = true
-      self.stream_reset(stream, code)
-    }
-    SendStopped(stream, code) => {
-      self.retention_dirty = true
-      self.apply_local_send_stopped(stream, code)
-    }
+    StreamOpened(purpose, stream) => self.stream_opened(purpose, stream)
+    InboundStreamFinished(stream) => self.stream_finished(stream)
+    StreamReset(stream, code) => self.stream_reset(stream, code)
+    SendStopped(stream, code) => self.apply_local_send_stopped(stream, code)
     SendCompleted(stream, completion) => {
-      self.retention_dirty = true
       self.note_send_complete(stream)
       self.send_complete(stream, completion)
     }
-    StreamDataCommitted(stream) => {
-      self.retention_dirty = true
-      self.object_stream_committed(stream)
-    }
+    StreamDataCommitted(stream) => self.object_stream_committed(stream)
     DatagramSendComplete(token) => {
       self.pending_datagram_sends.remove(token)
       Ok([])
@@ -596,20 +659,15 @@ pub fn Session::receive(
       self.emit_notice(Datagram(DatagramLocalWriteFailedNotice(token, status)))
       Ok([])
     }
-    ActionDeadlineExpired(StreamSend(stream)) => {
-      self.retention_dirty = true
+    ActionDeadlineExpired(StreamSend(stream)) =>
       self.apply_local_send_stopped(stream, delivery_timeout_error_code)
-    }
     ActionDeadlineExpired(DatagramSend(token)) => {
       self.pending_datagram_sends.remove(token)
       Ok([])
     }
     Clock(now_ms) => self.receive_clock(now_ms)
     PeerClosed(code) => Ok(self.end_session(Peer(code), None, b""))
-    StreamDropped(stream, reason) => {
-      self.retention_dirty = true
-      self.stream_dropped(stream, reason)
-    }
+    StreamDropped(stream, reason) => self.stream_dropped(stream, reason)
     TransportFailed(status) =>
       Ok(self.end_session(Transport(status), None, b""))
   }
@@ -617,39 +675,10 @@ pub fn Session::receive(
     Ok(actions) => Ok(self.finish_actions(actions))
     Err(error) => {
       self.rollback_notices(notice_start)
-      match self.protocol_error_actions(event, error) {
+      match self.resolve_error_actions(event, error) {
         Some(actions) => Ok(self.finish_actions(actions))
         None => Err(error)
       }
-    }
-  }
-}
-
-///|
-/// Returns the actions and exactly the notices emitted by this call; earlier
-/// queued notices stay in the session queue. On error no notices from this call
-/// are retained.
-pub fn Session::receive_with_notices(
-  self : Session,
-  event : SessionEvent,
-) -> Result[(Array[SessionAction], Array[SessionNotice]), SessionError] {
-  let notice_start = self.notices.length()
-  match self.receive(event) {
-    Ok(actions) => {
-      if self.notices.length() == notice_start {
-        return Ok((actions, []))
-      }
-      let emitted = self.notices[notice_start:].to_owned()
-      if notice_start == 0 {
-        self.notices = []
-      } else {
-        self.notices = self.notices[0:notice_start].to_owned()
-      }
-      Ok((actions, emitted))
-    }
-    Err(error) => {
-      self.rollback_notices(notice_start)
-      Err(error)
     }
   }
 }
@@ -660,16 +689,16 @@ fn Session::apply_local_send_stopped(
   stream : StreamId,
   code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.control.outbound_control_stream == Some(stream) {
+  if self.control.is_outbound_stream(stream) {
     Err(Handshake(self.handshake.control_closed()))
   } else {
-    match self.fetch.outgoing_fetch_streams.get(stream) {
+    match self.requests.outgoing_fetch_stream(stream) {
       Some(outgoing) => {
         let request_id = outgoing.request_id
-        let fetch = match self.fetch.fetches.get(request_id) {
+        let fetch = match self.requests.fetch_record(request_id) {
           Some(value) => value
           None => {
-            self.fetch.outgoing_fetch_streams.remove(stream)
+            self.requests.fetch.outgoing_fetch_streams.remove(stream)
             return Ok([AbortSend(stream, code)])
           }
         }
@@ -683,7 +712,7 @@ fn Session::apply_local_send_stopped(
         )
       }
       None =>
-        match self.object_streams.outgoing_object_streams.get(stream) {
+        match self.objects.outgoing(stream) {
           Some(outgoing) => {
             let subscription_stream = outgoing.subscription_stream
             self.close_outgoing_object_stream(stream)
@@ -700,144 +729,94 @@ fn Session::apply_local_send_stopped(
 }
 
 ///|
-fn is_local_contract_error(error : SessionError) -> Bool {
-  match error {
-    ClockNotInitialized => true
-    _ => false
-  }
-}
-
-///|
-fn Session::protocol_error_actions(
-  self : Session,
-  event : SessionEvent,
-  error : SessionError,
-) -> Array[SessionAction]? {
-  if is_local_contract_error(error) {
-    return None
-  }
-  let code = error.protocol_close_code().unwrap_or(close_protocol_violation)
-  // Codec decode failures are connection-level protocol violations
-  // (Draft 22 §9 / §9.20): unknown control messages and unknown or
-  // out-of-scope parameters must close the session regardless of which
-  // request stream carried them.
-  match error {
-    Decode(_) =>
-      return Some(self.end_session(Local(code, b""), Some(code), b""))
-    _ => ()
-  }
-  match error {
-    InvalidRequestId | DuplicateRequestId | AliasInUse =>
-      return Some(self.end_session(Local(code, b""), Some(code), b""))
-    _ => ()
-  }
+fn event_stream(event : SessionEvent) -> StreamId? {
   match event {
-    StreamData(stream, _)
+    InboundStreamStarted(stream, _)
+    | StreamData(stream, _)
+    | StreamOpened(_, stream)
     | InboundStreamFinished(stream)
     | StreamReset(stream, _)
     | SendStopped(stream, _)
-    | ActionDeadlineExpired(StreamSend(stream))
-    | StreamDropped(stream, _) => {
-      let kind = self.inbound_stream_kinds.get(stream)
-      if self.control.peer_control_stream == Some(stream) ||
-        kind is Some(Control) {
-        return Some(self.end_session(Local(code, b""), Some(code), b""))
-      }
-      match self.request_stream_error_disposition(stream) {
-        CloseSession =>
-          return Some(self.end_session(Local(code, b""), Some(code), b""))
-        CancelRequest =>
-          return Some(self.end_request_stream(stream, Cancel(code)))
-        StopStreamOnly => ()
-      }
-      if kind is Some(Request) {
-        self.request_routing.inbound_buffers.remove(stream)
-        return Some([AbortSend(stream, code), StopReceiving(stream, code)])
-      }
-      if kind is Some(Subgroup) {
-        let actions : Array[SessionAction] = []
-        if self.object_streams.incoming_object_streams.get(stream)
-          is Some(state) {
-          match state.route {
-            Some(route) => {
-              let request_id = route.request_id
-              self.note_request_object_stream_closed(request_id)
-              if self.take_ready_publish_done(request_id) is Some(done) {
-                self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
-              }
-            }
-            None => ()
-          }
-          self.object_streams.incoming_object_streams.remove(stream)
-        }
-        self.inbound_stream_kinds[stream] = Discarded
-        actions.push(StopReceiving(stream, code))
-        return Some(actions)
-      }
-      Some(self.end_session(Local(code, b""), Some(code), b""))
-    }
-    DatagramReceived(_) =>
-      Some(self.end_session(Local(code, b""), Some(code), b""))
-    InboundStreamStarted(_, _) =>
-      Some(self.end_session(Local(code, b""), Some(code), b""))
+    | SendCompleted(stream, _)
+    | StreamDataCommitted(stream)
+    | StreamDropped(stream, _) => Some(stream)
+    ActionDeadlineExpired(StreamSend(stream)) => Some(stream)
     _ => None
   }
 }
 
 ///|
+/// Resolve an error produced while handling `event`. `receive` returns `Err`
+/// exactly when the error's disposition is `LocalMisuse`, `RequestRejected`,
+/// or `EncodeFailure`; `ConnectionClose` and `StreamScoped` errors become
+/// terminal or stream-scoped actions.
+fn Session::resolve_error_actions(
+  self : Session,
+  event : SessionEvent,
+  error : SessionError,
+) -> Array[SessionAction]? {
+  match error.disposition() {
+    ConnectionClose(code) =>
+      Some(self.end_session(Local(code, b""), Some(code), b""))
+    StreamScoped(code) =>
+      match event_stream(event) {
+        Some(stream) => Some(self.handle_stream_error(stream, code))
+        None => Some(self.end_session(Local(code, b""), Some(code), b""))
+      }
+    LocalMisuse | RequestRejected | EncodeFailure => None
+  }
+}
+
+///|
+fn Session::handle_stream_error(
+  self : Session,
+  stream : StreamId,
+  code : UInt64,
+) -> Array[SessionAction] {
+  let kind = self.router.stream_kind(stream)
+  if self.control.is_peer_stream(stream) || kind is Some(Control) {
+    return self.end_session(Local(code, b""), Some(code), b"")
+  }
+  match self.request_stream_error_disposition(stream) {
+    CloseSession => return self.end_session(Local(code, b""), Some(code), b"")
+    CancelRequest => return self.end_request_stream(stream, Cancel(code))
+    StopStreamOnly => ()
+  }
+  if kind is Some(Request) {
+    self.release_inbound_buffer(stream)
+    return [AbortSend(stream, code), StopReceiving(stream, code)]
+  }
+  if kind is Some(Subgroup) {
+    let actions : Array[SessionAction] = []
+    if self.objects.incoming(stream) is Some(state) {
+      match state.route {
+        Some(route) => {
+          let request_id = route.request_id
+          self.note_request_object_stream_closed(request_id)
+          if self.take_ready_publish_done(request_id) is Some(done) {
+            self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+          }
+        }
+        None => ()
+      }
+      self.release_incoming_object_stream(stream)
+    }
+    self.router.set_stream_kind(stream, Discarded)
+    actions.push(StopReceiving(stream, code))
+    return actions
+  }
+  self.end_session(Local(code, b""), Some(code), b"")
+}
+
+///|
 /// Request a transport-level connection close.
-pub fn Session::close(
+/// @effects-api
+fn Session::close(
   self : Session,
   code : UInt64,
   reason : Bytes,
 ) -> Array[SessionAction] {
   self.end_session(Local(code, reason), Some(code), reason)
-}
-
-///|
-/// A raw Sans-I/O caller must call this after every operation that can emit
-/// notices: transport events through `receive`, public request APIs, and
-/// close/session-end transitions. `receive` returns actions only and
-/// `receive_with_notices` returns just that call's notices without draining
-/// earlier queued ones, so neither replaces `take_notices`. When the session is
-/// owned by a `SessionDriver`, the driver drains notices automatically and
-/// callers must not also drain the session. Notices are never subject to
-/// driver admission or retry.
-pub fn Session::take_notices(self : Session) -> Array[SessionNotice] {
-  let notices = self.notices
-  self.notices = []
-  notices
-}
-
-///|
-#warnings("-missing_doc")
-pub fn Session::pending_notice_count(self : Session) -> Int32 {
-  self.notices.length()
-}
-
-///|
-/// Removes and returns the longest prefix of queued notices for which `fits`
-/// returns true, leaving the remaining notices queued in order. `fits` is
-/// called once per notice from oldest to newest and stops at the first
-/// rejection.
-pub fn Session::take_notices_while(
-  self : Session,
-  fits : (SessionNotice) -> Bool,
-) -> Array[SessionNotice] {
-  let mut count = 0
-  while count < self.notices.length() && fits(self.notices[count]) {
-    count += 1
-  }
-  if count == 0 {
-    return []
-  }
-  let taken = self.notices[0:count].to_owned()
-  if count == self.notices.length() {
-    self.notices = []
-  } else {
-    self.notices = self.notices[count:].to_owned()
-  }
-  taken
 }
 
 ///|
@@ -847,9 +826,7 @@ fn Session::emit_notice(self : Session, notice : SessionNotice) -> Unit {
 
 ///|
 fn Session::rollback_notices(self : Session, start : Int32) -> Unit {
-  if self.notices.length() > start {
-    self.notices = self.notices[0:start].to_owned()
-  }
+  self.notices.rollback(start)
 }
 
 ///|
@@ -858,7 +835,7 @@ fn Session::receive_control(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  if !self.ready {
+  if !self.lifecycle.handshake_complete() {
     match self.ensure_session_buffer_budget(bytes.length()) {
       Ok(_) => ()
       Err(error) => return Err(error)
@@ -871,9 +848,12 @@ fn Session::receive_control(
         }
       Ok(Pending) => Ok([])
       Ok(Ready(setup, trailing)) => {
-        self.control.peer_control_stream = Some(stream)
+        self.control.bind_peer_stream(stream)
         self.peer_max_filter_ranges = setup_max_filter_ranges(setup)
-        self.ready = true
+        match self.lifecycle {
+          Handshaking => self.lifecycle = Ready
+          _ => ()
+        }
         self.emit_notice(Control(HandshakeCompleteNotice(setup)))
         let mut actions : Array[SessionAction] = []
         if !trailing.is_empty() {
@@ -882,7 +862,7 @@ fn Session::receive_control(
             Err(error) => return Err(error)
           }
         }
-        if self.state == Active {
+        if !self.lifecycle.is_draining() {
           match self.resubscribe_desired() {
             Ok(restored) => actions = actions + restored
             Err(error) => return Err(error)
@@ -892,11 +872,11 @@ fn Session::receive_control(
       }
     }
   } else {
-    if self.control.peer_control_stream != Some(stream) {
+    if !self.control.is_peer_stream(stream) {
       return Err(Handshake(DuplicateControlStream))
     }
     if buffer_limit_exceeded(
-        self.control.control_buffer.length(),
+        self.control.buffer_length(),
         bytes.length(),
         self.config.control_stream_buffer_limit,
       ) {
@@ -906,7 +886,7 @@ fn Session::receive_control(
       Ok(_) => ()
       Err(error) => return Err(error)
     }
-    self.control.control_buffer.append(bytes)
+    self.control.buffer_append(bytes)
     self.decode_control_messages(b"")
   }
 }
@@ -917,7 +897,7 @@ fn Session::decode_control_messages(
   first : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
   if buffer_limit_exceeded(
-      self.control.control_buffer.length(),
+      self.control.buffer_length(),
       first.length(),
       self.config.control_stream_buffer_limit,
     ) {
@@ -927,12 +907,11 @@ fn Session::decode_control_messages(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  self.control.control_buffer.append(first)
+  self.control.buffer_append(first)
   let actions : Array[SessionAction] = []
-  while !self.control.control_buffer.is_empty() {
-    match
-      decode_next_control_frame(self.control.control_buffer, ControlStream) {
-      Incomplete => return Ok(actions)
+  while !self.control.buffer_is_empty() {
+    match decode_next_control_frame(self.control.buffer(), ControlStream) {
+      Incomplete(_) => return Ok(actions)
       Invalid(error) => return Err(Decode(error))
       Complete(message, _) => {
         match message {
@@ -942,8 +921,8 @@ fn Session::decode_control_messages(
           }
           _ => self.emit_notice(Control(ControlMessageReceivedNotice(message)))
         }
-        if self.state == Closed {
-          self.control.control_buffer.clear()
+        if self.lifecycle.is_closed() {
+          self.control.buffer_clear()
           return Ok(actions)
         }
       }
@@ -961,7 +940,7 @@ fn Session::decode_next_session_frame(
   match peek_next_control_frame(buffer, context) {
     Complete(message, consumed) =>
       match message {
-        GoAway(goaway) if goaway.timeout_ms > 0UL && !self.clock_initialized =>
+        GoAway(goaway) if goaway.timeout_ms > 0UL && !self.clock.initialized =>
           Err(ClockNotInitialized)
         _ => {
           buffer.consume(consumed)
@@ -969,7 +948,7 @@ fn Session::decode_next_session_frame(
         }
       }
     Invalid(error) => Ok(Invalid(error))
-    Incomplete => Ok(Incomplete)
+    Incomplete(needed) => Ok(Incomplete(needed))
   }
 }
 
@@ -979,7 +958,7 @@ fn Session::ensure_clock_for_buffered_frames(
   stream : StreamId,
   buffer : ByteQueue,
 ) -> Result[Unit, SessionError] {
-  if !self.clock_initialized && buffer_has_timed_goaway(buffer) {
+  if !self.clock.initialized && buffer_has_timed_goaway(buffer) {
     self.clock_blocked_streams[stream] = true
     Err(ClockNotInitialized)
   } else {
@@ -992,39 +971,14 @@ fn Session::clock_blocked_buffer_pending(
   self : Session,
   stream : StreamId,
 ) -> Bool {
-  match self.request_routing.inbound_buffers.get(stream) {
+  match self.router.inbound_buffer(stream) {
     Some(buffer) if !buffer.is_empty() => return true
     _ => ()
   }
-  match self.request_routing.request_stream_routes.get(stream) {
-    Some(TrackResponse(request_id) | PublicationResponse(request_id)) =>
-      match self.track_requests.requests.get(request_id) {
-        Some(request) => !request.response_buffer.is_empty()
-        None => false
-      }
-    Some(NamespaceSubscriptionResponse(request_id)) =>
-      match self.namespaces.namespace_subscriptions.get(request_id) {
-        Some(request) => !request.response_buffer.is_empty()
-        None => false
-      }
-    Some(NamespacePublicationResponse(request_id)) =>
-      match self.namespaces.namespace_requests.get(request_id) {
-        Some(request) => !request.response_buffer.is_empty()
-        None => false
-      }
-    Some(FetchResponse(request_id)) =>
-      match self.fetch.fetches.get(request_id) {
-        Some(fetch) => !fetch.response_buffer.is_empty()
-        None => false
-      }
-    Some(TrackStatusResponse(request_id)) =>
-      match self.track_status.track_status_requests.get(request_id) {
-        Some(request) => !request.response_buffer.is_empty()
-        None => false
-      }
-    Some(SubscribeTracksResponse(request_id)) =>
-      match self.subscription_tracks.subscribe_tracks_requests.get(request_id) {
-        Some(request) => !request.response_buffer.is_empty()
+  match self.router.owner(stream) {
+    Some(owner) if owner.is_local_response() =>
+      match self.request_core(owner.key(stream)) {
+        Some(core) => !core.response_buffer.is_empty()
         None => false
       }
     Some(_) | None => false
@@ -1043,7 +997,7 @@ fn Session::receive_clock(
   }
   for stream in blocked {
     self.clock_blocked_streams.remove(stream)
-    if self.state == Closed || !self.clock_blocked_buffer_pending(stream) {
+    if self.lifecycle.is_closed() || !self.clock_blocked_buffer_pending(stream) {
       continue
     }
     let notice_start = self.notices.length()
@@ -1051,10 +1005,10 @@ fn Session::receive_clock(
       Ok(more) => actions.append(more)
       Err(error) => {
         self.rollback_notices(notice_start)
-        match self.protocol_error_actions(StreamData(stream, b""), error) {
+        match self.resolve_error_actions(StreamData(stream, b""), error) {
           Some(handled) => {
             actions.append(handled)
-            if self.state == Closed {
+            if self.lifecycle.is_closed() {
               break
             }
           }
@@ -1207,8 +1161,5 @@ pub extend TrackAlias with Show::{to_string, output}
 
 ///|
 fn Session::has_inbound_buffer(self : Session, stream : StreamId) -> Bool {
-  match self.request_routing.inbound_buffers.get(stream) {
-    Some(buffer) => !buffer.is_empty()
-    None => false
-  }
+  self.router.has_inbound_buffer(stream)
 }

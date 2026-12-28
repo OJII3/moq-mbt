@@ -60,59 +60,15 @@ fn should_drain_close_events(
 }
 
 ///|
-/// Native event-queue failure result returned by `msquic.c`
-/// `moq_connection_pop_wait`.
-let native_event_code_event_queue_failed : Int32 = 6
-
-///|
-/// Stream event code for `QUIC_STREAM_EVENT_RECEIVE` in `msquic.c`.
-let native_event_code_stream_receive : Int32 = 2
-
-///|
-/// Stream event code for `QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN` in `msquic.c`.
-let native_event_code_stream_peer_send_shutdown : Int32 = 3
-
-///|
-/// Stream event code for `QUIC_STREAM_EVENT_PEER_SEND_ABORTED` in `msquic.c`.
-let native_event_code_stream_peer_send_aborted : Int32 = 7
-
-///|
-/// Stream event code for `QUIC_STREAM_EVENT_SEND_COMPLETE` in `msquic.c`.
-let native_event_code_stream_send_complete : Int32 = 8
-
-///|
-/// Stream event code for `QUIC_STREAM_EVENT_PEER_RECEIVE_ABORTED` in
-/// `msquic.c`.
-let native_event_code_stream_peer_receive_aborted : Int32 = 9
-
-///|
-/// Stream event code for `QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE` in `msquic.c`.
-let native_event_code_stream_shutdown_complete : Int32 = 10
-
-///|
-/// Stream event code for `QUIC_STREAM_EVENT_SEND_SHUTDOWN_COMPLETE` in
-/// `msquic.c`.
-let native_event_code_stream_send_shutdown_complete : Int32 = 15
-
-///|
-/// Connection event code for `QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED` in
-/// `msquic.c`.
-let native_event_code_peer_stream_started : Int32 = 11
-
-///|
-/// Connection event code for `QUIC_CONNECTION_EVENT_PEER_CERTIFICATE_RECEIVED`
-/// in `msquic.c`. The event data is the leaf certificate DER.
-let native_event_code_peer_certificate_received : Int32 = 16
-
-///|
 fn is_event_queue_failed_code(code : Int32) -> Bool {
-  code == native_event_code_event_queue_failed
+  code == NativeEventCodes::new().event_queue_failed
 }
 
 ///|
 fn is_stream_lifecycle_event_code(event_type : Int32) -> Bool {
-  event_type == native_event_code_stream_shutdown_complete ||
-  event_type == native_event_code_peer_stream_started
+  let codes = NativeEventCodes::new()
+  event_type == codes.stream_shutdown_complete ||
+  event_type == codes.connection_peer_stream_started
 }
 
 ///|
@@ -144,9 +100,10 @@ fn decide_stream_event(
   active_incoming : Int32,
   config : TransportConfig,
 ) -> StreamEventAction? {
-  if event_type == native_event_code_stream_shutdown_complete {
+  let codes = NativeEventCodes::new()
+  if event_type == codes.stream_shutdown_complete {
     Some(Closed(origin))
-  } else if event_type == native_event_code_peer_stream_started {
+  } else if event_type == codes.connection_peer_stream_started {
     let direction = stream_direction_from_id(id)
     if peer_stream_within_limits(table_len, active_incoming, config) {
       Some(Started(direction))
@@ -175,6 +132,21 @@ fn validate_datagram_send(
   if length > config.max_queued_bytes - pending_bytes ||
     pending_sends >= config.max_datagram_sends {
     raise DatagramSendQueueFull
+  }
+}
+
+///|
+/// Map the native datagram send result fields to the transport error taxonomy.
+fn datagram_send_result_error(
+  status : Int32,
+  allocation_failed : Bool,
+) -> TransportError? {
+  if allocation_failed {
+    Some(DatagramSendAllocationFailed)
+  } else if status != 0 {
+    Some(DatagramSendFailed(status))
+  } else {
+    None
   }
 }
 
@@ -219,6 +191,11 @@ struct Connection {
   mut force_shutdown_ms : UInt64?
   mut event_queue_failed : Bool
   mut pending_event : Event?
+  /// Negotiated ALPN carried by the native `Connected` event.
+  mut negotiated_alpn : Bytes?
+  /// Latest datagram capability reported by the native event stream.
+  mut datagram_capability : DatagramSendCapability
+  mut close_observers : Array[() -> Unit]
   streams : Map[Int64, RawStream]
   stream_origins : Map[Int64, StreamOrigin]
   mut active_incoming : Int32
@@ -261,6 +238,7 @@ pub fn Connection::connect_with_trust(
   let credential = prepare_client_credential(trust)
   let host_cstr = @utf8.encode(host) + b"\x00"
   let alpn = @protocol.alpn_bytes_for(version)
+  let event_codes = NativeEventCodes::new().to_bytes()
   let raw = native_connect(
     host_cstr,
     port,
@@ -281,6 +259,9 @@ pub fn Connection::connect_with_trust(
     config.execution_profile.code(),
     config.send_buffering,
     config.datagram_receive,
+    native_registration_name,
+    event_codes,
+    event_codes.length(),
   )
   match credential.temp_path {
     Some(path) => remove_temp_file(path)
@@ -309,6 +290,9 @@ fn Connection::from_raw(
     force_shutdown_ms: None,
     event_queue_failed: false,
     pending_event: None,
+    negotiated_alpn: None,
+    datagram_capability: { enabled: false, max_length: 0, },
+    close_observers: [],
     streams: {},
     stream_origins: {},
     active_incoming: 0,
@@ -332,13 +316,14 @@ fn Connection::handle(self : Connection) -> RawConnection raise TransportError {
 
 ///|
 fn stream_event_purge_mask() -> Int32 {
-  let mask : Int32 = (1 << native_event_code_stream_receive) |
-    (1 << native_event_code_stream_peer_send_shutdown) |
-    (1 << native_event_code_stream_peer_send_aborted) |
-    (1 << native_event_code_stream_send_complete) |
-    (1 << native_event_code_stream_peer_receive_aborted) |
-    (1 << native_event_code_stream_shutdown_complete) |
-    (1 << native_event_code_stream_send_shutdown_complete)
+  let codes = NativeEventCodes::new()
+  let mask : Int32 = (1 << codes.stream_data) |
+    (1 << codes.stream_peer_send_shutdown) |
+    (1 << codes.stream_peer_send_aborted) |
+    (1 << codes.stream_send_complete) |
+    (1 << codes.stream_peer_receive_aborted) |
+    (1 << codes.stream_shutdown_complete) |
+    (1 << codes.stream_send_shutdown_complete)
   mask
 }
 
@@ -353,13 +338,13 @@ pub fn Connection::has_stream_capacity(
 }
 
 ///|
-/// Maximum size of one datagram in bytes.
+/// Latest datagram capability reported by the transport event stream. The
+/// native stub forwards the MsQuic event payload and MoonBit keeps the state.
 pub fn Connection::datagram_send_capability(
   self : Connection,
 ) -> DatagramSendCapability raise TransportError {
-  let raw = self.handle()
-  let state = native_datagram_state(raw)
-  { enabled: (state & 1L) != 0L, max_length: (state >> 1).to_int(), }
+  ignore(self.handle())
+  self.datagram_capability
 }
 
 ///|
@@ -400,18 +385,26 @@ pub fn Connection::negotiated_version(
 }
 
 ///|
-/// The ALPN selected by TLS for this connection.
-/// Returns `None` when the transport has no value yet or MsQuic does not expose it.
+/// The ALPN selected by TLS for this connection, recorded from the native
+/// `Connected` event. Returns `None` before the handshake completes.
 pub fn Connection::negotiated_alpn(
   self : Connection,
 ) -> Bytes? raise TransportError {
-  let raw = self.handle()
-  let out = Bytes::make(255, 0)
-  let length = native_negotiated_alpn(raw, out, out.length())
-  if length <= 0 {
-    None
+  ignore(self.handle())
+  self.negotiated_alpn
+}
+
+///|
+/// Register a callback invoked once when the connection begins closing. Used
+/// by `QuicSessionTransport` so every close path abandons pending waiters.
+fn Connection::add_close_observer(
+  self : Connection,
+  observer : () -> Unit,
+) -> Unit {
+  if self.closing {
+    observer()
   } else {
-    Some(out[:length].to_owned())
+    self.close_observers.push(observer)
   }
 }
 
@@ -456,6 +449,27 @@ pub fn Connection::open_bidi(self : Connection) -> Int64 raise TransportError {
 }
 
 ///|
+/// Sentinel returned by `native_send` when the stream send side is already
+/// aborted or closed, for example after the peer sent STOP_SENDING.
+let native_send_aborted_status : Int32 = -2147483647 - 1
+
+///|
+/// Stable message raised by `Connection::send` when the stream send side is
+/// already closed.
+let stream_send_side_closed_message : String = "stream send side closed"
+
+///|
+/// Whether `error` reports a send on a stream whose send side is already
+/// closed. Callers treat this as a canceled stream send, not a connection
+/// failure.
+pub fn is_stream_send_side_closed(error : TransportError) -> Bool {
+  match error {
+    TransportError(message) => message == stream_send_side_closed_message
+    _ => false
+  }
+}
+
+///|
 /// Copy bytes into a send buffer retained until MsQuic completes the send.
 /// `SendComplete(stream, false)` releases the local send buffer; `true` means
 /// the send was canceled. Only `StreamDataCommitted` confirms QUIC commitment.
@@ -479,6 +493,9 @@ pub fn Connection::send(
   }
   let status = native_send(raw, handle, data, length, fin)
   if status != 0 {
+    if status == native_send_aborted_status {
+      raise TransportError(stream_send_side_closed_message)
+    }
     raise TransportError("stream send failed (status \{status})")
   }
   self.pending_send_bytes += length
@@ -512,16 +529,13 @@ pub fn Connection::send_datagram(
     self.config,
   )
   let id = self.next_datagram_id
-  let status_buffer = Bytes::make(4, 0)
-  let code = native_send_datagram(raw, data, length, id, status_buffer)
-  match code {
-    0 => ()
-    1 => raise DatagramSendAllocationFailed
-    2 => {
-      let status = read_i32_le(status_buffer, 0)
-      raise DatagramSendFailed(status)
-    }
-    _ => raise DatagramSendFailed(code)
+  let result_buffer = Bytes::make(8, 0)
+  native_send_datagram(raw, data, length, id, result_buffer)
+  let status = read_i32_le(result_buffer, 0)
+  let allocation_failed = read_i32_le(result_buffer, 4) != 0
+  match datagram_send_result_error(status, allocation_failed) {
+    Some(error) => raise error
+    None => ()
   }
   self.next_datagram_id += 1L
   self.pending_datagram_bytes += length
@@ -633,19 +647,17 @@ fn remaining_event_wait_ms(deadline_ms : UInt64, now_ms : UInt64) -> Int32 {
 }
 
 ///|
-/// Wait at most `timeout_ms` for an event. Stream data may arrive in arbitrary chunks.
-/// Receive callbacks pause at the configured event/byte limits and resume after
-/// the application drains events; only an internal allocation failure ends the
-/// connection with `AllocationFailed`. Once the connection has been closed and
-/// released, `next_event` and `peek_event` report `ConnectionClosed` instead
-/// of returning stale buffered events.
+/// Wait at most `timeout_ms` for an event; a negative timeout waits until an
+/// event arrives or the connection closes. Stream data may arrive in arbitrary
+/// chunks. Receive callbacks pause at the configured event/byte limits and
+/// resume after the application drains events; only an internal allocation
+/// failure ends the connection with `AllocationFailed`. Once the connection
+/// has been closed and released, `next_event` and `peek_event` report
+/// `ConnectionClosed` instead of returning stale buffered events.
 pub fn Connection::next_event(
   self : Connection,
   timeout_ms : Int32,
 ) -> Event raise TransportError {
-  if timeout_ms < 0 {
-    raise TransportError("negative event timeout")
-  }
   if self.raw is None {
     self.pending_event = None
     raise ConnectionClosed
@@ -657,76 +669,104 @@ pub fn Connection::next_event(
     }
     None => ()
   }
+  let codes = NativeEventCodes::new()
   let raw = self.handle()
-  let deadline_ms = monotonic_now_ms() + timeout_ms.to_uint64()
-  while true {
-    let wait_ms = remaining_event_wait_ms(deadline_ms, monotonic_now_ms())
-    let code = native_pop_wait(raw, wait_ms)
-    let event : Event = match code {
-      0 => Timeout
-      1 => Connected
-      2 => Data(StreamId(native_event_id(raw)), native_event_data(raw))
-      3 => StreamFinished(StreamId(native_event_id(raw)))
-      4 => Closed(native_event_code(raw))
-      5 => TransportClosed(native_event_code(raw).to_int())
-      6 => {
-        self.event_queue_failed = true
-        native_shutdown(raw, self.config.internal_shutdown_code)
-        AllocationFailed
-      }
-      7 => StreamReset(StreamId(native_event_id(raw)), native_event_code(raw))
-      8 => {
-        let id = native_event_id(raw)
-        self.record_send_complete(id)
-        SendComplete(StreamId(id), native_event_code(raw) != 0L)
-      }
-      9 => SendStopped(StreamId(native_event_id(raw)), native_event_code(raw))
-      10 | 11 =>
-        match self.apply_stream_lifecycle_event(raw, code) {
-          Some(event) => event
-          None => raise TransportError("stream event decode failed")
-        }
-      12 => Datagram(native_event_data(raw))
-      13 => {
-        let id = native_event_id(raw)
-        let state = datagram_send_state_from_code(
-          native_event_code(raw).to_int(),
-        )
-        self.record_datagram_send_state(id, state)
-        DatagramSendStateChanged(DatagramSendId(id), state)
-      }
-      14 =>
-        DatagramStateChanged({
-          enabled: native_event_id(raw) != 0L,
-          max_length: native_event_code(raw).to_int(),
-        })
-      15 => StreamDataCommitted(StreamId(native_event_id(raw)))
-      16 => {
-        let der = native_event_data(raw)
-        if der.length() == 0 {
-          ignore(native_set_peer_certificate_valid(raw, false))
-          raise TransportError("server provided an empty TLS certificate")
-        }
-        let digest = @sha256.sum256(der)
-        let accepted = fingerprint_pins_match(self.fingerprint_pins, digest)
-        let status = native_set_peer_certificate_valid(raw, accepted)
-        if status != 0 {
-          raise TransportError(
-            "could not report TLS certificate validation result (status \{status})",
-          )
-        }
-        if !accepted {
-          raise TransportError(
-            "server certificate SHA-256 fingerprint \{@hex.encode(digest)} does not match any configured fingerprint",
-          )
-        }
-        continue
-      }
-      _ => raise TransportError("event queue failed")
-    }
-    return event
+  let mut wait_override : Int32? = None
+  let deadline_ms : UInt64? = if timeout_ms < 0 {
+    None
+  } else {
+    Some(monotonic_now_ms() + timeout_ms.to_uint64())
   }
-  raise TransportError("event loop ended")
+  while true {
+    let wait_ms = match wait_override {
+      Some(value) => value
+      None =>
+        match deadline_ms {
+          Some(deadline) =>
+            remaining_event_wait_ms(deadline, monotonic_now_ms())
+          None => -1
+        }
+    }
+    let kind = native_pop_wait(raw, wait_ms)
+    if kind == 0 {
+      return Timeout
+    } else if kind == codes.event_queue_failed {
+      self.event_queue_failed = true
+      native_shutdown(raw, self.config.internal_shutdown_code)
+      return AllocationFailed
+    } else if kind == codes.connection_connected {
+      let alpn = native_event_data(raw)
+      self.negotiated_alpn = if alpn.is_empty() { None } else { Some(alpn) }
+      return Connected
+    } else if kind == codes.stream_data {
+      return Data(StreamId(native_event_id(raw)), native_event_data(raw))
+    } else if kind == codes.stream_peer_send_shutdown {
+      return StreamFinished(StreamId(native_event_id(raw)))
+    } else if kind == codes.connection_peer_shutdown {
+      return Closed(native_event_code(raw))
+    } else if kind == codes.connection_transport_shutdown {
+      return TransportClosed(native_event_code(raw).to_int())
+    } else if kind == codes.stream_peer_send_aborted {
+      return StreamReset(StreamId(native_event_id(raw)), native_event_code(raw))
+    } else if kind == codes.stream_send_complete {
+      let id = native_event_id(raw)
+      self.record_send_complete(id)
+      return SendComplete(StreamId(id), native_event_code(raw) != 0L)
+    } else if kind == codes.stream_peer_receive_aborted {
+      return SendStopped(StreamId(native_event_id(raw)), native_event_code(raw))
+    } else if kind == codes.stream_shutdown_complete ||
+      kind == codes.connection_peer_stream_started {
+      match self.apply_stream_lifecycle_event(raw, kind) {
+        Some(event) => return event
+        None => raise TransportError("stream event decode failed")
+      }
+    } else if kind == codes.connection_datagram_received {
+      return Datagram(native_event_data(raw))
+    } else if kind == codes.connection_datagram_send_state_changed {
+      let id = native_event_id(raw)
+      let state = datagram_send_state_from_code(native_event_code(raw).to_int())
+      self.record_datagram_send_state(id, state)
+      return DatagramSendStateChanged(DatagramSendId(id), state)
+    } else if kind == codes.connection_datagram_state_changed {
+      let capability = DatagramSendCapability::{
+        enabled: native_event_id(raw) != 0L,
+        max_length: native_event_code(raw).to_int(),
+      }
+      self.datagram_capability = capability
+      return DatagramStateChanged(capability)
+    } else if kind == codes.stream_send_shutdown_complete {
+      if native_event_code(raw) != 0L {
+        return StreamDataCommitted(StreamId(native_event_id(raw)))
+      } else {
+        wait_override = Some(0)
+      }
+    } else if kind == codes.connection_shutdown_complete {
+      return ShutdownComplete
+    } else if kind == codes.connection_peer_certificate_received {
+      let der = native_event_data(raw)
+      if der.length() == 0 {
+        ignore(native_set_peer_certificate_valid(raw, false))
+        raise TransportError("server provided an empty TLS certificate")
+      }
+      let digest = @sha256.sum256(der)
+      let accepted = fingerprint_pins_match(self.fingerprint_pins, digest)
+      let status = native_set_peer_certificate_valid(raw, accepted)
+      if status != 0 {
+        raise TransportError(
+          "could not report TLS certificate validation result (status \{status})",
+        )
+      }
+      if !accepted {
+        raise TransportError(
+          "server certificate SHA-256 fingerprint \{@hex.encode(digest)} does not match any configured fingerprint",
+        )
+      }
+    } else {
+      raise TransportError("unknown native event kind \{kind}")
+    }
+  } nobreak {
+    Timeout
+  }
 }
 
 ///|
@@ -771,6 +811,11 @@ pub fn Connection::begin_close(
       if !self.closing {
         self.closing = true
         native_shutdown(raw, error_code)
+        let observers = self.close_observers
+        self.close_observers = []
+        for observer in observers {
+          observer()
+        }
       }
     None => ()
   }
@@ -781,6 +826,7 @@ fn Connection::drain_close_events(
   self : Connection,
   raw : RawConnection,
 ) -> Unit {
+  let codes = NativeEventCodes::new()
   while true {
     let event = native_pop(raw)
     if event == 0 {
@@ -791,7 +837,7 @@ fn Connection::drain_close_events(
       native_shutdown(raw, self.config.internal_shutdown_code)
       break
     }
-    if event == native_event_code_peer_certificate_received {
+    if event == codes.connection_peer_certificate_received {
       ignore(native_set_peer_certificate_valid(raw, false))
     } else {
       ignore(self.apply_stream_lifecycle_event(raw, event))
@@ -853,7 +899,7 @@ pub fn Connection::poll_close(
     ) {
     Wait => false
     RequestForceShutdown => {
-      native_force_close(raw)
+      native_force_close(raw, self.config.internal_shutdown_code)
       self.force_shutdown_requested = true
       self.force_shutdown_ms = Some(now_ms)
       false
@@ -899,7 +945,11 @@ pub fn Connection::poll_close(
 
 ///|
 /// Close streams and the connection, waiting for `SHUTDOWN_COMPLETE` before
-/// freeing memory. The wait is bounded by `TransportConfig::close_timeout_ms`
+/// freeing memory. A connection owned by a `QuicSessionPump` or
+/// `QuicSessionDriver` should normally be closed through that facade or the
+/// `SessionTransport` so driver waiters are abandoned consistently; direct
+/// closes also notify registered close observers. The wait is bounded by
+/// `TransportConfig::close_timeout_ms`
 /// before requesting a forced shutdown, and by one more
 /// `TransportConfig::close_timeout_ms` before abandoning the connection, so a
 /// stalled shutdown takes at most twice `close_timeout_ms`. Calling this

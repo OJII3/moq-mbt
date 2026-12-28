@@ -126,6 +126,14 @@ impl @transport.ConnectionOps for FakeRelayConnection with fn close_connection(
 }
 
 ///|
+impl @transport.ConnectionOps for FakeRelayConnection with fn on_close(
+  _self,
+  _observer,
+) {
+  ()
+}
+
+///|
 impl @transport.ConnectionOps for FakeRelayConnection with fn poll_close_connection(
   self,
   now_ms,
@@ -233,7 +241,7 @@ fn FakeRelayListener::close(self : FakeRelayListener) -> Unit {
 fn fake_relay_engine(
   listener~ : FakeRelayListener,
   clock : () -> UInt64,
-  config~ : RelayConfig = RelayConfig::default(),
+  config~ : RelayServerConfig = RelayServerConfig::default(),
 ) -> RelayEngine[FakeRelayConnection] {
   let ops = RelayListener::{
     activity: () => listener.activity(),
@@ -336,13 +344,16 @@ fn backpressured_relay_engine() -> (
   FakeRelayConnection,
   FakeRelayListener,
 ) raise {
-  let base = RelayConfig::default()
+  let base = RelayServerConfig::default()
   let config = {
     ..base,
-    driver_config: {
-      ..base.driver_config,
-      max_in_flight_sends: 1,
-      max_pending_actions: 1,
+    relay: {
+      ..base.relay,
+      driver_config: {
+        ..base.relay.driver_config,
+        max_in_flight_sends: 1,
+        max_pending_actions: 1,
+      },
     },
   }
   let listener = FakeRelayListener::new()
@@ -461,7 +472,7 @@ test "relay engine run waits for closing connections before returning" {
   engine.cycle()
   assert_eq(engine.connections.length(), 1)
   engine.drain()
-  engine.run()
+  engine.run(on_failures=fn(_) { () })
   assert_true(engine.core.closed())
   assert_true(engine.closing_connections.is_empty())
   assert_true(listener.closed)
@@ -483,7 +494,7 @@ test "relay engine polls closing connections without blocking" {
   assert_eq(engine.closing_connections.length(), 1)
   assert_true(connection.closing)
   assert_eq(connection.close_calls, 1)
-  let timeout = RelayConfig::default().transport_config.close_timeout_ms.to_uint64()
+  let timeout = RelayServerConfig::default().transport.close_timeout_ms.to_uint64()
   assert_eq(connection.close_polls.length(), 1)
   assert_eq(connection.close_polls[0].0, 7UL)
   assert_eq(connection.close_polls[0].1, timeout)
@@ -526,7 +537,10 @@ test "relay engine treats repeated begin_close as one shutdown" {
 
 ///|
 test "relay engine does not block on connections rejected by max_connections" {
-  let config = { ..RelayConfig::default(), max_connections: 1UL, }
+  let config = {
+    ..RelayServerConfig::default(),
+    relay: { ..@relay_core.RelayConfig::default(), max_connections: 1UL, },
+  }
   let listener = FakeRelayListener::new()
   let first = FakeRelayConnection::new()
   let second = FakeRelayConnection::new()

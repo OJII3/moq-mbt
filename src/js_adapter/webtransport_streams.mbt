@@ -69,6 +69,7 @@ priv struct WebTransportStreamState {
 ///|
 priv struct WebTransportStreamManager {
   raw : @js.Any
+  config : WebTransportConfig
   locally_closed : Ref[Bool]
   streams : Map[Int64, WebTransportStreamState]
   mut active_incoming : Int32
@@ -88,27 +89,6 @@ priv struct WebTransportStreamManager {
   mut active_stream_limit_overflows : Int32
   mut last_overflow : WebTransportStreamOverflow?
 }
-
-///|
-let max_stream_events : Int32 = 256
-
-///|
-let max_stream_event_bytes : Int32 = 1024 * 1024
-
-///|
-let max_pending_stream_opens : Int32 = 64
-
-///|
-let max_active_incoming_streams : Int32 = 64
-
-///|
-let max_active_outgoing_streams : Int32 = 64
-
-///|
-let max_pending_stream_sends : Int32 = 256
-
-///|
-let max_pending_stream_send_bytes : Int32 = 1024 * 1024
 
 ///|
 fn release_reader_lock(reader : @streams.ReadableStreamDefaultReader) -> Unit {
@@ -241,7 +221,7 @@ fn WebTransportStreamManager::has_outgoing_stream_capacity(
     return false
   }
   self.active_stream_count(true) + self.pending_stream_opens.val <
-  max_active_outgoing_streams
+  self.config.max_active_outgoing_streams
 }
 
 ///|
@@ -316,12 +296,12 @@ fn WebTransportStreamManager::enqueue_stream_event(
   match event {
     StreamAcceptFailed(_) => self.events.push_back(event)
     Data(stream, bytes) if bytes.length() >
-      max_stream_event_bytes - self.pending_event_bytes.val =>
+      self.config.max_stream_event_bytes - self.pending_event_bytes.val =>
       self.drop_stream_for_overflow_bypassing_event_queue(
         stream,
         EventQueueBytes,
       )
-    _ if self.events.length() >= max_stream_events - 1 => {
+    _ if self.events.length() >= self.config.max_stream_events - 1 => {
       let stream = stream_event_stream(event)
       if stream != 0L {
         self.drop_stream_for_overflow_bypassing_event_queue(
@@ -463,9 +443,9 @@ fn WebTransportStreamManager::register_stream(
     return 0L
   }
   let active_limit = if locally_opened {
-    max_active_outgoing_streams
+    self.config.max_active_outgoing_streams
   } else {
-    max_active_incoming_streams
+    self.config.max_active_incoming_streams
   }
   if self.active_stream_count(locally_opened) >= active_limit {
     let id = self.allocate_stream_ref()
@@ -714,7 +694,7 @@ fn WebTransportStreamManager::open_stream(
       }),
     )
   }
-  if self.pending_stream_opens.val >= max_pending_stream_opens {
+  if self.pending_stream_opens.val >= self.config.max_pending_stream_opens {
     return @js.Promise::resolve(
       Err({
         name: "QuotaExceededError",

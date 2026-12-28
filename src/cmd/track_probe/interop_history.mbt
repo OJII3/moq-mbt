@@ -305,11 +305,8 @@ fn HistoryPublisher::serve_fetch(
     _ => {
       let mut value = false
       for parameter in parameters {
-        if parameter.kind == 0x22UL {
-          match parameter.value {
-            Byte(2) => value = true
-            _ => ()
-          }
+        if parameter is GroupOrder(order) {
+          value = order == Descending
         }
       }
       value
@@ -583,11 +580,13 @@ fn HistoryFetchReader::send_request(
   } else {
     history_fetch_location(1UL, 5UL)
   }
-  let order : Byte = if self.kind == "fetch-descending" { 2 } else { 1 }
+  let order : @protocol.FetchGroupOrder = if self.kind == "fetch-descending" {
+    Descending
+  } else {
+    Ascending
+  }
   let (request_id, _, _) = drive_session_result_with_context(
-    peer.operations.fetch_track(self.track, start, end, [
-      { kind: 0x22UL, value: Byte(order), },
-    ]),
+    peer.operations.fetch_track(self.track, start, end, [GroupOrder(order)]),
     peer.driver,
     "could not send FETCH",
   )
@@ -823,14 +822,9 @@ fn interop_run_history_scenario(
 
   if test_case == "join" {
     let parameters : Array[@protocol.MessageParameter] = [
-      { kind: 0x21UL, value: LocationFilter(NextObject), },
-      { kind: 0x22UL, value: Byte(1), },
-      {
-        kind: 0x23UL,
-        value: FillParameters([
-          { kind: 0x21UL, value: LocationFilter(RelativeStart(2UL)), },
-        ]),
-      },
+      LocationFilter(NextObject),
+      GroupOrder(Ascending),
+      FillParameters([LocationFilter(RelativeStart(2UL))]),
     ]
     let (join_id, initial_join_notices, _) = drive_session_result_with_context(
       reader.operations.subscribe_track(track, parameters~),

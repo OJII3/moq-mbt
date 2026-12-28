@@ -16,35 +16,35 @@ fn exercise_wire_input(input : Bytes) -> Bool {
       valid = valid &&
         @protocol.decode_vi64(canonical) == Complete(value, canonical.length())
     }
-    Incomplete | Invalid(_) => ()
+    Incomplete(_) | Invalid(_) => ()
   }
 
   let setup = @protocol.decode_setup(input)
   match setup {
     Complete(_, consumed) =>
       valid = valid && consumed > 0 && consumed <= input.length()
-    Incomplete | Invalid(_) => ()
+    Incomplete(_) | Invalid(_) => ()
   }
 
   let control = @protocol.decode_control(input)
   match control {
     Complete(_, consumed) =>
       valid = valid && consumed > 0 && consumed <= input.length()
-    Incomplete | Invalid(_) => ()
+    Incomplete(_) | Invalid(_) => ()
   }
 
   let subgroup = @protocol.decode_subgroup_header(input)
   match subgroup {
     Complete(_, consumed) =>
       valid = valid && consumed > 0 && consumed <= input.length()
-    Incomplete | Invalid(_) => ()
+    Incomplete(_) | Invalid(_) => ()
   }
 
   let fetch_header = @protocol.decode_fetch_header(input)
   match fetch_header {
     Complete(_, consumed) =>
       valid = valid && consumed > 0 && consumed <= input.length()
-    Incomplete | Invalid(_) => ()
+    Incomplete(_) | Invalid(_) => ()
   }
 
   ignore(@protocol.decode_datagram(input))

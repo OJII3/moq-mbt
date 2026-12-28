@@ -54,7 +54,7 @@ test "server listen validates paths, host, and port before native setup" {
 
 ///|
 test "webtransport listen offers h3 alongside the MoQ ALPN" {
-  assert_eq(server_extra_alpn(true), b"h3")
+  assert_eq(server_extra_alpn(true), @protocol.http3_alpn_bytes())
   assert_eq(server_extra_alpn(false), b"")
   assert_true(webtransport_listen_supported(Draft22, b"moqt-22"))
   assert_false(webtransport_listen_supported(Draft22, b"moqt-21"))
@@ -80,43 +80,71 @@ test "webtransport listen offers h3 alongside the MoQ ALPN" {
 test "server listen status codes format user-facing messages" {
   assert_eq(
     server_listen_error_message(
-      server_status_cert_missing, 0, "cert.pem", "key.pem", "127.0.0.1",
+      server_status_codes.cert_missing,
+      0,
+      "cert.pem",
+      "key.pem",
+      "127.0.0.1",
     ),
     "certificate file not found: cert.pem",
   )
   assert_eq(
     server_listen_error_message(
-      server_status_cert_inaccessible, 13, "cert.pem", "key.pem", "127.0.0.1",
+      server_status_codes.cert_inaccessible,
+      13,
+      "cert.pem",
+      "key.pem",
+      "127.0.0.1",
     ),
     "certificate file is inaccessible: cert.pem (errno 13)",
   )
   assert_eq(
     server_listen_error_message(
-      server_status_key_not_file, 0, "cert.pem", "key.pem", "127.0.0.1",
+      server_status_codes.key_not_file,
+      0,
+      "cert.pem",
+      "key.pem",
+      "127.0.0.1",
     ),
     "private key path is not a regular file: key.pem",
   )
   assert_eq(
     server_listen_error_message(
-      server_status_key_unreadable, 13, "cert.pem", "key.pem", "127.0.0.1",
+      server_status_codes.key_unreadable,
+      13,
+      "cert.pem",
+      "key.pem",
+      "127.0.0.1",
     ),
     "private key file is not readable: key.pem (errno 13)",
   )
   assert_eq(
     server_listen_error_message(
-      server_status_invalid_host, -2, "cert.pem", "key.pem", "bad.example",
+      server_status_codes.invalid_host,
+      -2,
+      "cert.pem",
+      "key.pem",
+      "bad.example",
     ),
     "invalid bind host 'bad.example': resolution error -2",
   )
   assert_eq(
     server_listen_error_message(
-      server_status_host_no_address, 0, "cert.pem", "key.pem", "bad.example",
+      server_status_codes.host_no_address,
+      0,
+      "cert.pem",
+      "key.pem",
+      "bad.example",
     ),
     "bind host 'bad.example' did not resolve to an IPv4 or IPv6 address",
   )
   assert_eq(
     server_listen_error_message(
-      server_status_credential, 42, "cert.pem", "key.pem", "127.0.0.1",
+      server_status_codes.credential,
+      42,
+      "cert.pem",
+      "key.pem",
+      "127.0.0.1",
     ),
     "TLS credential load failed (status 42); check certificate and key files",
   )
@@ -201,4 +229,40 @@ test "server certificate fingerprint rejects a non-standard first certificate bl
     _ => Bytes::make(0, 0)
   }
   assert_eq(fingerprint, @sha256.sum256(b"leaf"))
+}
+
+///|
+test "server status codes are packed from the single MoonBit definition" {
+  let codes = ServerStatusCodes::new()
+  assert_eq(codes.ok, 0)
+  assert_eq(codes.cert_missing, 1)
+  assert_eq(codes.invalid_argument, 18)
+  assert_eq(codes.to_bytes().length(), 76)
+  let values : Array[Int32] = [
+    codes.ok,
+    codes.cert_missing,
+    codes.cert_inaccessible,
+    codes.cert_not_file,
+    codes.cert_unreadable,
+    codes.key_missing,
+    codes.key_inaccessible,
+    codes.key_not_file,
+    codes.key_unreadable,
+    codes.invalid_host,
+    codes.host_no_address,
+    codes.out_of_memory,
+    codes.msquic_open,
+    codes.registration,
+    codes.configuration,
+    codes.credential,
+    codes.listener_open,
+    codes.listener_start,
+    codes.invalid_argument,
+  ]
+  let seen : Map[Int32, Bool] = Map([])
+  for value in values {
+    assert_true(value >= 0 && value <= 18)
+    assert_false(seen.contains(value))
+    seen[value] = true
+  }
 }

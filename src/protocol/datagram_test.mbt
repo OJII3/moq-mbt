@@ -202,9 +202,9 @@ test "Draft 22 padding datagrams are distinguished and consumed as one datagram"
       @protocol.decode_datagram(padding),
       Complete(Padding, padding.length()),
     )
-    assert_eq(
+    assert_decode_cause(
       @protocol.decode_object_datagram(padding),
-      Invalid(InvalidDatagram),
+      InvalidDatagram,
     )
   }
   let nonzero_padding = b"\xf0\x13\x2b\x3e\x29\xff\x80\x01"
@@ -212,7 +212,7 @@ test "Draft 22 padding datagrams are distinguished and consumed as one datagram"
     @protocol.decode_datagram(nonzero_padding),
     Complete(Padding, nonzero_padding.length()),
   )
-  assert_eq(@protocol.decode_datagram(b"\x30"), Invalid(InvalidDatagram))
+  assert_decode_cause(@protocol.decode_datagram(b"\x30"), InvalidDatagram)
 }
 
 ///|
@@ -225,7 +225,10 @@ test "Draft 22 OBJECT_DATAGRAM validates type range and property KVP syntax" {
       ..object_datagram(1, b"payload"),
       properties: invalid_properties,
     }
-    assert_eq(@protocol.encode_object_datagram(datagram), Err(InvalidDatagram))
+    assert_encode_cause(
+      @protocol.encode_object_datagram(datagram),
+      InvalidDatagram,
+    )
   }
 
   let overflowing_properties = @protocol.encode_vi64(0xffffffffffffffffUL) +
@@ -267,9 +270,9 @@ test "Draft 22 OBJECT_DATAGRAM validates type range and property KVP syntax" {
     ..object_datagram(1, b"payload"),
     properties: oversized_properties,
   }
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_object_datagram(oversized_datagram),
-    Err(InvalidDatagram),
+    InvalidDatagram,
   )
   let wire = b"\x0d\x01\x02" +
     @protocol.encode_vi64(oversized_properties.length().to_uint64()) +
@@ -284,12 +287,12 @@ test "Draft 22 OBJECT_DATAGRAM validates type range and property KVP syntax" {
       @protocol.encode_vi64(65536UL) +
       oversized_value,
     ] {
-    assert_eq(
+    assert_encode_cause(
       @protocol.encode_object_datagram({
         ..object_datagram(1, b"payload"),
         properties,
       }),
-      Err(InvalidDatagram),
+      InvalidDatagram,
     )
   }
 
@@ -309,7 +312,7 @@ test "Draft 22 OBJECT_DATAGRAM rejects malformed fields and incomplete headers" 
       b"\x2d\x01\x02\x01\xaa\x03", b"\x2c\x01\x02\x05", b"\x2c\x01\x02\x03x", b"\x0c\x01\x02",
       b"\x0d\x01\x02\x01",
     ] {
-    assert_eq(@protocol.decode_datagram(invalid), Invalid(InvalidDatagram))
+    assert_decode_cause(@protocol.decode_datagram(invalid), InvalidDatagram)
   }
 
   for
@@ -317,22 +320,22 @@ test "Draft 22 OBJECT_DATAGRAM rejects malformed fields and incomplete headers" 
       b"", b"\x00", b"\x00\x01", b"\x00\x01\x02", b"\x00\x01\x02\x03", b"\x2c\x01\x02",
       b"\x0d\x01\x02", b"\xf0\x13",
     ] {
-    assert_eq(@protocol.decode_datagram(incomplete), Incomplete)
+    assert_true(@protocol.decode_datagram(incomplete) is Incomplete(_))
   }
 
   let invalid_end_of_group : @protocol.ObjectDatagram = {
     ..object_datagram(0, b""),
     end_of_group: true,
   }
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_object_datagram(invalid_end_of_group),
-    Err(InvalidDatagram),
+    InvalidDatagram,
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_object_datagram({
       ..object_datagram(1, b"payload"),
       status: EndOfGroup,
     }),
-    Err(InvalidDatagram),
+    InvalidDatagram,
   )
 }

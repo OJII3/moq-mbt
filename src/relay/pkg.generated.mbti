@@ -4,6 +4,7 @@ package "OJII3/moq-mbt/relay"
 import {
   "OJII3/moq-mbt/relay_core",
   "OJII3/moq-mbt/transport",
+  "moonbitlang/core/debug",
 }
 
 // Values
@@ -17,11 +18,20 @@ pub fn RelayServer::close(Self) -> Unit
 pub fn RelayServer::drain(Self) -> Unit
 pub fn RelayServer::draining(Self) -> Bool
 #deprecated
-pub fn RelayServer::listen(String, String, String, Int32, config? : @relay_core.RelayConfig, clock? : () -> UInt64) -> Self raise @transport.TransportError
-pub fn RelayServer::listen_tls(@transport.ServerTls, String, Int32, config? : @relay_core.RelayConfig, clock? : () -> UInt64) -> Self raise @transport.TransportError
+pub fn RelayServer::listen(String, String, String, Int32, config? : RelayServerConfig, clock? : () -> UInt64) -> Self raise @transport.TransportError
+pub fn RelayServer::listen_tls(@transport.ServerTls, String, Int32, config? : RelayServerConfig, clock? : () -> UInt64) -> Self raise @transport.TransportError
 pub fn RelayServer::poll(Self, Int32) -> Unit raise @transport.TransportError
 pub fn RelayServer::port(Self) -> Int32 raise @transport.TransportError
-pub fn RelayServer::run(Self) -> Unit raise @transport.TransportError
+pub fn RelayServer::run(Self, on_failures? : (Array[@relay_core.RelayFailure]) -> Unit) -> Unit raise @transport.TransportError
+pub fn RelayServer::stats(Self) -> @relay_core.RelayStats
+pub fn RelayServer::take_failures(Self) -> Array[@relay_core.RelayFailure]
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RelayServerConfig {
+  relay : @relay_core.RelayConfig
+  transport : @transport.TransportConfig
+}
+pub fn RelayServerConfig::default() -> Self
 
 // Type aliases
 pub using @relay_core {type RelayConfig}
