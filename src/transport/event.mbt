@@ -132,8 +132,13 @@ pub(all) enum Event {
   SendComplete(@session.StreamId, Bool)
   /// The peer acknowledged all stream data and the final offset.
   StreamDataCommitted(@session.StreamId)
+  /// The peer initiated connection shutdown with this application error code.
   Closed(Int64)
+  /// The QUIC transport failed with this MsQuic status.
   TransportClosed(Int32)
+  /// The connection finished shutting down. This is a transport lifecycle
+  /// event; it does not imply that the peer closed the connection.
+  ShutdownComplete
   /// The native event queue could not allocate memory. This is a genuine
   /// connection-level failure, not an event/byte limit; those limits pause
   /// receive callbacks and resume after draining.

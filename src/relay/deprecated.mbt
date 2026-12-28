@@ -7,7 +7,7 @@ pub fn RelayServer::listen(
   key_path : String,
   bind_host : String,
   port : Int32,
-  config~ : RelayConfig = RelayConfig::default(),
+  config~ : RelayServerConfig = RelayServerConfig::default(),
   clock~ : () -> UInt64 = fn() { @transport.monotonic_now_ms() },
 ) -> RelayServer raise @transport.TransportError {
   RelayServer::listen_tls(

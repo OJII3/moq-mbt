@@ -83,10 +83,10 @@ test "session aggregate budget charges active request records" {
   let stream = StreamId(40)
   ignore(session.receive(InboundStreamStarted(stream, Bidirectional)))
   assert_eq(session.receive(StreamData(stream, frame)), Ok([]))
-  let inbound = session.track_requests.inbound_subscriptions
+  let inbound = session.requests.track_requests.inbound_subscriptions
     .get(stream)
     .unwrap()
-  assert_true(inbound.state.is_pending())
+  assert_true(inbound.core.state.is_pending())
   assert_eq(session.session_buffered_bytes(), 64UL)
   assert_eq(
     session.receive(StreamData(StreamId(11), b"\x10\x00")),
@@ -128,6 +128,41 @@ test "aggregate budget charges consumed chunk prefixes still retained by ByteQue
   ignore(session.receive(InboundStreamStarted(StreamId(42), Unidirectional)))
   assert_eq(
     session.receive(StreamData(StreamId(42), b"\xff\x00")),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+}
+
+///|
+test "aggregate budget releases bytes when an unclassified stream is classified" {
+  let session = budget_wbtest_ready(64UL)
+  ignore(session.receive(InboundStreamStarted(StreamId(50), Unidirectional)))
+  // An incomplete stream-type varint stays in the unclassified buffer.
+  ignore(session.receive(StreamData(StreamId(50), b"\x93")))
+  assert_eq(session.session_buffered_bytes(), 1UL)
+  // Completing the padding stream type releases the unclassified buffer.
+  ignore(session.receive(StreamData(StreamId(50), b"\x2b\x3e\x28")))
+  assert_eq(session.session_buffered_bytes(), 0UL)
+}
+
+///|
+test "aggregate budget rejects a new request record when metadata exhausts it" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let session = budget_wbtest_ready(64UL)
+  let (first_id, _) = session.track_status(track).unwrap()
+  ignore(session.take_notices())
+  assert_eq(session.session_buffered_bytes(), 64UL)
+  ignore(session.receive(StreamOpened(Request(first_id), StreamId(20))))
+  ignore(session.take_notices())
+  // A second retained record would exceed the 64 byte metadata budget.
+  let (second_id, _) = session.track_status(track).unwrap()
+  ignore(session.take_notices())
+  ignore(session.receive(StreamOpened(Request(second_id), StreamId(22))))
+  ignore(session.take_notices())
+  assert_eq(
+    session.receive(StreamData(StreamId(11), b"\x10\x00")),
     Ok([CloseConnection(3UL, b"")]),
   )
 }

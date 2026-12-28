@@ -10,6 +10,7 @@ priv struct FetchResponseJob {
   mut next : Int32
   mut buffered_bytes : UInt64
   mut stream_open : Bool
+  mut stream_open_deadline_ms : UInt64?
 }
 
 ///|
@@ -38,19 +39,43 @@ fn RelayCore::drop_fetch_response(
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {
-  ignore(self)
   match conn.fetch_responses.remove_and_get(request_id) {
     Some(job) => {
       let bytes = job.buffered_bytes
-      if bytes >= conn.fetch_response_bytes {
-        conn.fetch_response_bytes = 0UL
+      conn.fetch_response_bytes = if bytes >= conn.fetch_response_bytes {
+        0UL
       } else {
-        conn.fetch_response_bytes = conn.fetch_response_bytes - bytes
+        conn.fetch_response_bytes - bytes
       }
+      self.subtract_connection_buffered_bytes(conn.id, bytes)
+      self.subtract_buffered_bytes(bytes)
       job.buffered_bytes = 0UL
     }
     None => ()
   }
+}
+
+///|
+fn RelayCore::fetch_response_would_exceed(
+  self : RelayCore,
+  conn : RelayConnection,
+  bytes : UInt64,
+) -> Bool {
+  buffer_would_exceed(
+    conn.fetch_response_bytes,
+    bytes,
+    self.config.max_fetch_response_bytes,
+  ) ||
+  buffer_would_exceed(
+    conn.buffered_bytes,
+    bytes,
+    self.config.max_buffered_bytes_per_connection,
+  ) ||
+  buffer_would_exceed(
+    self.retained_bytes(),
+    bytes,
+    self.config.max_buffered_bytes_total,
+  )
 }
 
 ///|
@@ -59,17 +84,24 @@ fn RelayCore::enqueue_fetch_response(
   conn : RelayConnection,
   request_id : @session.RequestId,
   emissions : Array[FetchEmission],
-) -> Unit {
+) -> Bool {
   let bytes = fetch_emissions_bytes(emissions)
   self.drop_fetch_response(conn, request_id)
+  if self.fetch_response_would_exceed(conn, bytes) {
+    return false
+  }
   conn.fetch_responses[request_id] = {
     emissions,
     next: 0,
     buffered_bytes: bytes,
     stream_open: false,
+    stream_open_deadline_ms: self.request_wait_deadline(),
   }
   conn.fetch_response_bytes = conn.fetch_response_bytes + bytes
+  conn.buffered_bytes = conn.buffered_bytes + bytes
+  self.buffered_bytes = self.buffered_bytes + bytes
   self.flush_fetch_response(conn, request_id)
+  true
 }
 
 ///|
@@ -105,6 +137,8 @@ fn RelayCore::flush_fetch_response(
     } else {
       conn.fetch_response_bytes - bytes
     }
+    self.subtract_connection_buffered_bytes(conn.id, bytes)
+    self.subtract_buffered_bytes(bytes)
     let result = match emission {
       FetchEmissionObject(object) =>
         conn.operations.send_fetch_object(request_id, {
@@ -433,11 +467,7 @@ fn RelayCore::serve_cached_peer_fetch(
     descending,
   )
   let plan_bytes = fetch_emissions_bytes(plan)
-  if buffer_would_exceed(
-      conn.fetch_response_bytes,
-      plan_bytes,
-      self.config.max_fetch_response_bytes,
-    ) {
+  if self.fetch_response_would_exceed(conn, plan_bytes) {
     self.reject_fetch(conn, token, 0x9UL)
     return
   }
@@ -460,7 +490,7 @@ fn RelayCore::serve_cached_peer_fetch(
       return
     }
   }
-  self.enqueue_fetch_response(conn, request_id, plan)
+  ignore(self.enqueue_fetch_response(conn, request_id, plan))
 }
 
 ///|
@@ -559,7 +589,8 @@ fn fetch_update_parameters_supported(
   parameters : Array[@protocol.MessageParameter],
 ) -> Bool {
   for parameter in parameters {
-    if parameter.kind != 0x03UL && parameter.kind != 0x20UL {
+    if !(parameter is AuthorizationToken(_)) &&
+      !(parameter is SubscriberPriority(_)) {
       return false
     }
   }
@@ -626,15 +657,11 @@ fn RelayCore::serve_fill_objects(
   let objects = hub.cache.range_objects(start, end, descending)
   let plan = plan_fetch_range(objects, start, end, descending)
   let plan_bytes = fetch_emissions_bytes(plan)
-  if buffer_would_exceed(
-      conn.fetch_response_bytes,
-      plan_bytes,
-      self.config.max_fetch_response_bytes,
-    ) {
+  if self.fetch_response_would_exceed(conn, plan_bytes) {
     self.finish_fetch_without_response(conn, request_id)
     return
   }
-  self.enqueue_fetch_response(conn, request_id, plan)
+  ignore(self.enqueue_fetch_response(conn, request_id, plan))
 }
 
 ///|
@@ -662,5 +689,42 @@ fn RelayCore::finish_fill_for_request(
   match link_id {
     Some(id) => self.finish_fill_for_link(conn, id)
     None => ()
+  }
+}
+
+///|
+/// A peer may accept a FETCH response and then never open the FETCH_DATA
+/// stream. The queued response holds cached Objects and send-buffer budget, so
+/// it is discarded when `max_request_wait_ms` elapses without the stream
+/// opening. A standalone FETCH is cancelled; a fill fetch is dropped without
+/// cancelling the subscription that owns it.
+fn RelayCore::expire_fetch_response_waits(self : RelayCore) -> Unit {
+  let now = self.now_ms
+  for id in self.connection_ids() {
+    guard self.connections.get(id) is Some(conn) else { continue }
+    if conn.closing || conn.failed() {
+      continue
+    }
+    let expired : Array[@session.RequestId] = []
+    for (request_id, job) in conn.fetch_responses {
+      if !job.stream_open {
+        match job.stream_open_deadline_ms {
+          Some(deadline) => if deadline <= now { expired.push(request_id) }
+          None => ()
+        }
+      }
+    }
+    for request_id in sorted_request_ids(expired) {
+      self.drop_fetch_response(conn, request_id)
+      if conn.fill_request_links.contains(request_id) {
+        self.finish_fill_for_request(conn, request_id)
+      } else {
+        match conn.operations.cancel_request(request_id) {
+          Ok(_) => ()
+          Err(Driver(_)) => self.queue_cleanup(conn.id)
+          Err(Session(error)) => self.record_session_error(conn.id, error)
+        }
+      }
+    }
   }
 }

@@ -14,7 +14,9 @@ test "vi64 specification examples" {
   for (bytes, value) in examples {
     assert_eq(@protocol.decode_vi64(bytes), Complete(value, bytes.length()))
     for length = 0; length < bytes.length(); length = length + 1 {
-      assert_eq(@protocol.decode_vi64(bytes[:length].to_owned()), Incomplete)
+      assert_true(
+        @protocol.decode_vi64(bytes[:length].to_owned()) is Incomplete(_),
+      )
     }
   }
 }
@@ -54,13 +56,13 @@ test "vi64 width boundaries and full UInt64 range" {
 ///|
 test "property_varint_values collects repeated and mixed property kinds" {
   let properties = b"\x02\x0f\x00\x14\x03\x01x"
-  assert_eq(
-    @protocol.property_varint_values(properties, 2UL),
-    Some([15UL, 20UL]),
+  assert_eq(@protocol.property_varint_values(properties, 2UL), Ok([15UL, 20UL]))
+  assert_eq(@protocol.property_varint_values(properties, 3UL), Ok([]))
+  assert_eq(@protocol.property_varint_values(properties, 99UL), Ok([]))
+  assert_decode_result_cause(
+    @protocol.property_varint_values(b"\x02", 2UL),
+    InvalidTrackProperties,
   )
-  assert_eq(@protocol.property_varint_values(properties, 3UL), Some([]))
-  assert_eq(@protocol.property_varint_values(properties, 99UL), Some([]))
-  assert_eq(@protocol.property_varint_values(b"\x02", 2UL), None)
 }
 
 ///|
@@ -89,16 +91,16 @@ test "property_varint_matches_spans matches, misses, and rejects malformed" {
     @protocol.property_varint_matches_spans(properties, 99UL, spans),
     Ok(false),
   )
-  assert_eq(
+  assert_decode_result_cause(
     @protocol.property_varint_matches_spans(b"\x02", 2UL, spans),
-    Err(InvalidTrackProperties),
+    InvalidTrackProperties,
   )
-  assert_eq(
+  assert_decode_result_cause(
     @protocol.property_varint_matches_spans(b"\x02\x0f\x01", 2UL, spans),
-    Err(InvalidTrackProperties),
+    InvalidTrackProperties,
   )
-  assert_eq(
+  assert_decode_result_cause(
     @protocol.property_varint_matches_spans(b"\x01\x02x", 2UL, spans),
-    Err(InvalidTrackProperties),
+    InvalidTrackProperties,
   )
 }

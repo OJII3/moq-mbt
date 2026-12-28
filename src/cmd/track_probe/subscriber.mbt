@@ -222,9 +222,7 @@ fn run_subscriber(
   defer client.close()
   let operations = driver.operations()
   let (request_id, notices, opened) = drive_session_result(
-    operations.subscribe_track(track, parameters=[
-      { kind: 4UL, value: VarInt(10000UL), },
-    ]),
+    operations.subscribe_track(track, parameters=[RendezvousTimeout(10000UL)]),
     driver,
   )
   let request_id = request_id.to_uint64()

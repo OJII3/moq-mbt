@@ -9,6 +9,8 @@ import {
 }
 
 // Values
+pub fn is_stream_send_side_closed(TransportError) -> Bool
+
 pub fn monotonic_now_ms() -> UInt64
 
 // Errors
@@ -29,6 +31,16 @@ pub(all) suberror TransportError {
 pub fn TransportError::to_repr(Self) -> @debug.Repr
 
 // Types and methods
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum BindAddressFamily {
+  PreferIPv4
+  PreferIPv6
+}
+pub fn BindAddressFamily::equal(Self, Self) -> Bool
+pub fn BindAddressFamily::not_equal(Self, Self) -> Bool
+pub fn BindAddressFamily::to_repr(Self) -> @debug.Repr
+
 type CertificateHttpServer
 pub fn CertificateHttpServer::close(Self) -> Unit
 pub fn CertificateHttpServer::listen(String, Int32, Bytes) -> Self raise TransportError
@@ -109,6 +121,7 @@ pub(all) enum Event {
   StreamDataCommitted(@session.StreamId)
   Closed(Int64)
   TransportClosed(Int32)
+  ShutdownComplete
   AllocationFailed
   Timeout
 }
@@ -133,8 +146,8 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(C, @protocol.Setup
 pub fn[C] NativeClient::input_backpressured(Self[C]) -> Bool
 pub fn[C] NativeClient::is_closed(Self[C]) -> Bool
 pub fn[C] NativeClient::next_deadline_ms(Self[C]) -> UInt64?
-pub fn[C : NativeConnectionOps] NativeClient::next_notice(Self[C], timeout_ms? : Int32) -> Result[@session.SessionNotice?, NativeClientError]
-pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(Self[C], timeout_ms? : Int32) -> Result[(@session.StreamPurpose, @session.StreamId)?, NativeClientError]
+pub fn[C : NativeConnectionOps] NativeClient::next_notice(Self[C], timeout_ms? : Int32) -> Result[NativeClientWait[@session.SessionNotice], NativeClientError]
+pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(Self[C], timeout_ms? : Int32) -> Result[NativeClientWait[(@session.StreamPurpose, @session.StreamId)], NativeClientError]
 pub fn NativeClient::open(String, Int32, @protocol.Setup, insecure? : Bool, trust? : Trust, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::operations(Self[C]) -> @driver.SessionOperations
 pub fn[C : NativeConnectionOps] NativeClient::take_notices(Self[C]) -> Array[@session.SessionNotice]
@@ -158,6 +171,20 @@ pub fn NativeClientError::message(Self) -> String
 pub fn NativeClientError::to_repr(Self) -> @debug.Repr
 pub impl Show for NativeClientError
 
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum NativeClientWait[T] {
+  Value(T)
+  Timeout
+  Ended
+}
+pub fn[T : Eq] NativeClientWait::equal(Self[T], Self[T]) -> Bool
+pub fn[T : Eq] NativeClientWait::not_equal(Self[T], Self[T]) -> Bool
+pub fn[T : @debug.Debug] NativeClientWait::to_repr(Self[T]) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+type NativeEventCodes
+
 type QuicSessionDriver[T]
 pub fn[T] QuicSessionDriver::backpressured(Self[T]) -> Bool
 pub fn[T : ConnectionOps] QuicSessionDriver::deliver_transport_event(Self[T], Event, (@session.SessionNotice) -> Unit, (@session.StreamPurpose, @session.StreamId) -> Unit) -> @driver.DriverReceiveResult
@@ -167,7 +194,7 @@ pub fn[T : ConnectionOps] QuicSessionDriver::handle_transport_event(Self[T], Eve
 pub fn[T] QuicSessionDriver::has_pending_sends(Self[T], @session.StreamId) -> Bool
 pub fn[T] QuicSessionDriver::input_backpressured(Self[T]) -> Bool
 pub fn[T] QuicSessionDriver::is_closed(Self[T]) -> Bool
-pub fn[T] QuicSessionDriver::new(T, @session.Session, driver_config? : @driver.SessionDriverConfig, clock? : () -> UInt64) -> Self[T]
+pub fn[T : ConnectionOps] QuicSessionDriver::new(T, @session.Session, driver_config? : @driver.SessionDriverConfig, clock? : () -> UInt64) -> Self[T]
 pub fn[T] QuicSessionDriver::next_deadline_ms(Self[T]) -> UInt64?
 pub fn[T : ConnectionOps] QuicSessionDriver::operations(Self[T]) -> @driver.SessionOperations
 pub fn[T : ConnectionOps] QuicSessionDriver::pump(Self[T]) -> Unit
@@ -188,7 +215,7 @@ pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(Self[T], Event
 pub fn[T] QuicSessionPump::has_pending_sends(Self[T], @session.StreamId) -> Bool
 pub fn[T] QuicSessionPump::input_backpressured(Self[T]) -> Bool
 pub fn[T] QuicSessionPump::is_closed(Self[T]) -> Bool
-pub fn[T] QuicSessionPump::new(T, @session.Session, driver_config? : @driver.SessionDriverConfig, clock? : () -> UInt64) -> Self[T]
+pub fn[T : ConnectionOps] QuicSessionPump::new(T, @session.Session, driver_config? : @driver.SessionDriverConfig, clock? : () -> UInt64) -> Self[T]
 pub fn[T] QuicSessionPump::next_deadline_ms(Self[T]) -> UInt64?
 pub fn[T : ConnectionOps] QuicSessionPump::operations(Self[T]) -> @driver.SessionOperations
 pub fn[T : ConnectionOps] QuicSessionPump::poll_close(Self[T], UInt64, UInt64) -> Bool
@@ -203,7 +230,7 @@ pub fn[T : ConnectionOps] QuicSessionPump::tick(Self[T]) -> Unit
 type QuicSessionTransport[T]
 pub fn[T] QuicSessionTransport::complete_datagram(Self[T], DatagramSendId, DatagramSendState) -> Unit
 pub fn[T] QuicSessionTransport::complete_send(Self[T], @session.StreamId, Bool) -> Unit
-pub fn[T] QuicSessionTransport::new(T) -> Self[T]
+pub fn[T : ConnectionOps] QuicSessionTransport::new(T) -> Self[T]
 
 type Server
 pub fn Server::accept(Self, Int32) -> Connection? raise TransportError
@@ -215,6 +242,9 @@ pub fn Server::listen(String, String, String, Int32, config? : TransportConfig, 
 pub fn Server::listen_tls(ServerTls, String, Int32, config? : TransportConfig, version? : @protocol.Version, webtransport? : Bool) -> Self raise TransportError
 pub fn Server::port(Self) -> Int32 raise TransportError
 pub fn Server::wait(Self, UInt64, Int32) -> UInt64 raise TransportError
+
+#derive(Eq, @debug.Debug)
+type ServerStatusCodes
 
 #non_exhaustive
 #derive(@debug.Debug)
@@ -265,6 +295,7 @@ pub(all) struct TransportConfig {
   send_buffering : Bool
   datagram_receive : Bool
   internal_shutdown_code : Int64
+  bind_address_family : BindAddressFamily
   close_timeout_ms : Int32
 }
 pub fn TransportConfig::default() -> Self
@@ -310,6 +341,7 @@ pub(open) trait ConnectionOps {
   fn stop_receiving_stream(Self, Int64, Int64) -> Unit raise TransportError
   fn close_connection(Self, Int64) -> Unit
   fn poll_close_connection(Self, UInt64, UInt64) -> Bool
+  fn on_close(Self, () -> Unit) -> Unit
 }
 
 pub(open) trait NativeConnectionOps : ConnectionOps {

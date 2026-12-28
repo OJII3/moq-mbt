@@ -45,7 +45,8 @@ type BrowserClient
 pub fn BrowserClient::backpressured(Self) -> Bool
 pub fn BrowserClient::close(Self, Int64, String) -> Result[Unit, WebTransportError]
 pub fn BrowserClient::closed(Self) -> @js_core.Promise[WebTransportClose]
-pub fn BrowserClient::connect(String, @protocol.Setup, certificate_hashes? : Array[@arraybuffer.Uint8Array], desired_subscriptions? : Array[@session.DesiredSubscription], config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig) -> Result[Self, BrowserClientError]
+pub fn BrowserClient::connect(String, @protocol.Setup, certificate_hashes? : Array[@arraybuffer.Uint8Array], desired_subscriptions? : Array[@session.DesiredSubscription], config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, transport_config? : WebTransportConfig) -> Result[Self, BrowserClientError]
+pub fn BrowserClient::failure(Self) -> @driver.SessionDriverFailureReason?
 pub fn BrowserClient::input_backpressured(Self) -> Bool
 pub fn BrowserClient::is_closed(Self) -> Bool
 pub fn BrowserClient::negotiated_version(Self) -> @protocol.Version?
@@ -84,13 +85,35 @@ pub(all) struct WebTransportCloseInfo {
   reason : String
 }
 
+#derive(Eq, @debug.Debug)
+pub(all) struct WebTransportConfig {
+  max_stream_events : Int32
+  max_stream_event_bytes : Int32
+  max_pending_stream_opens : Int32
+  max_active_incoming_streams : Int32
+  max_active_outgoing_streams : Int32
+  max_pending_stream_sends : Int32
+  max_pending_stream_send_bytes : Int32
+  max_pending_datagram_sends : Int32
+  max_pending_datagram_send_bytes : Int32
+  max_pending_datagram_receives : Int32
+  max_pending_datagram_receive_bytes : Int32
+  handshake_timeout_ms : Int32
+  liveness_clock_poll_interval_ms : Int32
+}
+pub fn WebTransportConfig::default() -> Self
+pub fn WebTransportConfig::equal(Self, Self) -> Bool
+pub fn WebTransportConfig::not_equal(Self, Self) -> Bool
+pub fn WebTransportConfig::to_repr(Self) -> @debug.Repr
+
 type WebTransportConnection
 pub fn WebTransportConnection::abort_stream_write(Self, Int64, Int64) -> @js_core.Promise[Result[Unit, WebTransportFailure]]
 pub fn WebTransportConnection::cancel_stream_read(Self, Int64, Int64) -> @js_core.Promise[Result[Unit, WebTransportFailure]]
 pub fn WebTransportConnection::close(Self, Int64, String) -> Result[Unit, WebTransportError]
 pub fn WebTransportConnection::closed(Self) -> @js_core.Promise[WebTransportClose]
-pub fn WebTransportConnection::connect(String, certificate_hashes? : Array[@arraybuffer.Uint8Array]) -> Result[Self, WebTransportError]
+pub fn WebTransportConnection::connect(String, certificate_hashes? : Array[@arraybuffer.Uint8Array], config? : WebTransportConfig) -> Result[Self, WebTransportError]
 pub fn WebTransportConnection::datagram_capability(Self) -> WebTransportDatagramCapability
+pub fn WebTransportConnection::has_datagram_send_capacity(Self, Int32) -> Bool
 pub fn WebTransportConnection::has_outgoing_stream_capacity(Self) -> Bool
 pub fn WebTransportConnection::has_stream_send_capacity(Self, Int32) -> Bool
 pub fn WebTransportConnection::negotiated_version(Self) -> @protocol.Version?
@@ -139,6 +162,7 @@ pub(all) struct WebTransportFailure {
 
 type WebTransportSessionDriver
 pub fn WebTransportSessionDriver::backpressured(Self) -> Bool
+pub fn WebTransportSessionDriver::failure(Self) -> @driver.SessionDriverFailureReason?
 pub fn WebTransportSessionDriver::from_setup(WebTransportConnection, @protocol.Setup, desired_subscriptions? : Array[@session.DesiredSubscription], config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig) -> Result[Self, @session.SessionError]
 pub fn WebTransportSessionDriver::input_backpressured(Self) -> Bool
 pub fn WebTransportSessionDriver::is_closed(Self) -> Bool

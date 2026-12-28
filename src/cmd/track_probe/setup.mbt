@@ -230,6 +230,11 @@ fn setup_client(
         fail("QUIC failed during SETUP (MsQuic status \{status})")
       }
       AllocationFailed => fail("transport allocation failed")
+      ShutdownComplete => {
+        let (notices, _) = drive_probe_transport_event(driver, event)
+        ignore(notices)
+        fail("connection shut down during SETUP")
+      }
       Timeout => {
         let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)

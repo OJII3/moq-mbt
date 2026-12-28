@@ -1,4 +1,10 @@
 ///|
+fn only_track_link(track : HubTrack) -> SubscriberLink {
+  let keys = sorted_int64_keys(track.links)
+  track.links[keys[0]]
+}
+
+///|
 test "canonical track keys preserve namespace fields and exact bytes" {
   let split_a = @protocol.TrackName::{
     namespace_fields: [b"ab", b"c"],
@@ -114,24 +120,20 @@ fn test_max_location(objects : Array[CachedObject]) -> (UInt64, UInt64)? {
 
 ///|
 test "parameter helpers decode fetch order, rendezvous timeout, and fill order" {
-  let descending : Array[@protocol.MessageParameter] = [
-    { kind: 0x22UL, value: Byte(2), },
-  ]
-  let ascending : Array[@protocol.MessageParameter] = [
-    { kind: 0x22UL, value: Byte(1), },
-  ]
+  let descending : Array[@protocol.MessageParameter] = [GroupOrder(Descending)]
+  let ascending : Array[@protocol.MessageParameter] = [GroupOrder(Ascending)]
   assert_true(fetch_group_order_descending(descending))
   assert_false(fetch_group_order_descending(ascending))
   let descending_fill : Array[@protocol.MessageParameter] = [
-    { kind: 0x23UL, value: FillParameters(descending), },
+    FillParameters(descending),
   ]
   let ascending_fill : Array[@protocol.MessageParameter] = [
-    { kind: 0x23UL, value: FillParameters(ascending), },
+    FillParameters(ascending),
   ]
   assert_true(fill_descending_from_parameters(descending_fill))
   assert_false(fill_descending_from_parameters(ascending_fill))
   let rendezvous : Array[@protocol.MessageParameter] = [
-    { kind: 0x04UL, value: VarInt(1500UL), },
+    RendezvousTimeout(1500UL),
   ]
   assert_eq(rendezvous_timeout_ms(rendezvous), Some(1500UL))
   assert_eq(rendezvous_timeout_ms(ascending), None)
@@ -238,7 +240,7 @@ test "relay excludes a track from subscribers that publish it themselves" {
     properties: b"",
     parameters: [],
     publishers: [],
-    links: [],
+    links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -265,7 +267,7 @@ test "track status response reports track properties and cached tail" {
     properties: b"\x01\x02",
     parameters: [],
     publishers: [],
-    links: [],
+    links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -283,16 +285,13 @@ test "track status response reports track properties and cached tail" {
     payload: b"object",
   })
   let response = track_status_response(hub, [])
-  assert_eq(response.parameters, [{ kind: 0x09UL, value: Location(2UL, 5UL), }])
+  assert_eq(response.parameters, [LargestObject(2UL, 5UL)])
   assert_eq(response.properties, b"\x01\x02")
-  let hidden = track_status_response(hub, [{ kind: 0x35UL, value: Byte(0), }])
-  assert_eq(hidden.parameters, [{ kind: 0x09UL, value: Location(2UL, 5UL), }])
+  let hidden = track_status_response(hub, [IncludeProperties(false)])
+  assert_eq(hidden.parameters, [LargestObject(2UL, 5UL)])
   assert_eq(hidden.properties, b"")
   assert_eq(fetch_track_properties(hub, []), b"\x01\x02")
-  assert_eq(
-    fetch_track_properties(hub, [{ kind: 0x35UL, value: Byte(0), }]),
-    b"",
-  )
+  assert_eq(fetch_track_properties(hub, [IncludeProperties(false)]), b"")
 }
 
 ///|
@@ -393,7 +392,7 @@ test "hub track with a retained tail is not removable when empty" {
     properties: b"",
     parameters: [],
     publishers: [],
-    links: [],
+    links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -407,7 +406,7 @@ test "hub track with a retained tail is not removable when empty" {
     properties: b"",
     parameters: [],
     publishers: [],
-    links: [],
+    links: {},
     cache: TrackCache::with_limits(0UL, 10UL),
   }
   with_tail.cache.put(cached_test_object(0UL, 0UL, b"latest"))
@@ -550,19 +549,19 @@ test "fetch end location clamps to the largest object" {
 ///|
 test "publish scope filter keeps allowed parameters in order" {
   let parameters : Array[@protocol.MessageParameter] = [
-    { kind: 0x02UL, value: VarInt(1UL), },
-    { kind: 0x04UL, value: VarInt(500UL), },
-    { kind: 0x06UL, value: VarInt(2UL), },
-    { kind: 0x10UL, value: Byte(1), },
-    { kind: 0x20UL, value: Byte(4), },
-    { kind: 0x21UL, value: LocationFilter(Unfiltered), },
-    { kind: 0x22UL, value: Byte(2), },
-    { kind: 0x23UL, value: FillParameters([]), },
-    { kind: 0x25UL, value: Byte(0), },
-    { kind: 0x35UL, value: Byte(0), },
+    ObjectDeliveryTimeout(1UL),
+    RendezvousTimeout(500UL),
+    SubgroupDeliveryTimeout(2UL),
+    Forward(true),
+    SubscriberPriority(4),
+    LocationFilter(Unfiltered),
+    GroupOrder(Descending),
+    FillParameters([]),
+    SubgroupFilter(@protocol.RangeFilter::removal()),
+    IncludeProperties(false),
   ]
   assert_eq(
-    publish_scope_parameters(parameters).map(fn(parameter) { parameter.kind }),
+    publish_scope_parameters(parameters).map(fn(parameter) { parameter.kind() }),
     [0x02UL, 0x06UL, 0x10UL, 0x20UL, 0x21UL, 0x22UL],
   )
 }
@@ -570,25 +569,25 @@ test "publish scope filter keeps allowed parameters in order" {
 ///|
 test "subscribe tracks publish filter strips authorization tokens" {
   let parameters : Array[@protocol.MessageParameter] = [
-    { kind: 0x02UL, value: VarInt(1UL), },
-    { kind: 0x03UL, value: Data(b"token"), },
-    { kind: 0x06UL, value: VarInt(2UL), },
-    { kind: 0x08UL, value: VarInt(3UL), },
-    { kind: 0x09UL, value: Location(4UL, 5UL), },
-    { kind: 0x10UL, value: Byte(1), },
-    { kind: 0x20UL, value: Byte(4), },
-    { kind: 0x21UL, value: LocationFilter(Unfiltered), },
-    { kind: 0x22UL, value: Byte(2), },
-    { kind: 0x25UL, value: Byte(0), },
+    ObjectDeliveryTimeout(1UL),
+    AuthorizationToken(b"token"),
+    SubgroupDeliveryTimeout(2UL),
+    Expires(3UL),
+    LargestObject(4UL, 5UL),
+    Forward(true),
+    SubscriberPriority(4),
+    LocationFilter(Unfiltered),
+    GroupOrder(Descending),
+    SubgroupFilter(@protocol.RangeFilter::removal()),
   ]
   assert_eq(
     subscribe_tracks_publish_parameters(parameters).map(fn(parameter) {
-      parameter.kind
+      parameter.kind()
     }),
     [0x02UL, 0x06UL, 0x08UL, 0x09UL, 0x10UL, 0x20UL, 0x21UL, 0x22UL],
   )
   assert_eq(
-    publish_scope_parameters(parameters).map(fn(parameter) { parameter.kind }),
+    publish_scope_parameters(parameters).map(fn(parameter) { parameter.kind() }),
     [0x02UL, 0x03UL, 0x06UL, 0x08UL, 0x09UL, 0x10UL, 0x20UL, 0x21UL, 0x22UL],
   )
 }
@@ -599,21 +598,15 @@ test "hub track metadata replacement clears retained cache" {
     namespace_fields: [b"demo"],
     name: b"video",
   }
-  let old_parameter = @protocol.MessageParameter::{
-    kind: 0x20UL,
-    value: Byte(1),
-  }
-  let new_parameter = @protocol.MessageParameter::{
-    kind: 0x06UL,
-    value: VarInt(5UL),
-  }
+  let old_parameter = @protocol.SubscriberPriority(1)
+  let new_parameter = @protocol.SubgroupDeliveryTimeout(5UL)
   let hub = HubTrack::{
     track,
     creation_seq: 0UL,
     properties: b"\x01\x02",
     parameters: [old_parameter],
     publishers: [],
-    links: [],
+    links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -635,22 +628,22 @@ test "subscribe tracks registration carries include properties and push paramete
     StreamId(30),
     prefix,
     [
-      { kind: 0x03UL, value: Data(b"token"), },
-      { kind: 0x04UL, value: VarInt(100UL), },
-      { kind: 0x06UL, value: VarInt(2UL), },
-      { kind: 0x08UL, value: VarInt(3UL), },
-      { kind: 0x09UL, value: Location(4UL, 5UL), },
-      { kind: 0x10UL, value: Byte(1), },
-      { kind: 0x21UL, value: LocationFilter(Unfiltered), },
-      { kind: 0x22UL, value: Byte(2), },
-      { kind: 0x20UL, value: Byte(4), },
-      { kind: 0x23UL, value: FillParameters([]), },
-      { kind: 0x35UL, value: Byte(0), },
+      AuthorizationToken(b"token"),
+      RendezvousTimeout(100UL),
+      SubgroupDeliveryTimeout(2UL),
+      Expires(3UL),
+      LargestObject(4UL, 5UL),
+      Forward(true),
+      LocationFilter(Unfiltered),
+      GroupOrder(Descending),
+      SubscriberPriority(4),
+      FillParameters([]),
+      IncludeProperties(false),
     ],
   )
   assert_false(hidden.include_properties)
   assert_eq(
-    outgoing_publish_parameters(hidden).map(fn(parameter) { parameter.kind }),
+    outgoing_publish_parameters(hidden).map(fn(parameter) { parameter.kind() }),
     [0x06UL, 0x08UL, 0x09UL, 0x10UL, 0x21UL, 0x22UL, 0x20UL],
   )
   let track = @protocol.TrackName::{
@@ -663,7 +656,7 @@ test "subscribe tracks registration carries include properties and push paramete
     properties: b"\x02\x2a",
     parameters: [],
     publishers: [],
-    links: [],
+    links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -674,7 +667,7 @@ test "subscribe tracks registration carries include properties and push paramete
     RequestId(1UL),
     StreamId(32),
     prefix,
-    [{ kind: 0x35UL, value: Byte(1), }],
+    [IncludeProperties(true)],
   )
   assert_true(shown.include_properties)
   assert_eq(outgoing_publish_properties(shown, hub), b"\x02\x2a")
@@ -702,6 +695,7 @@ test "direct subscription helpers detect links and pending requests" {
     active_targets: {},
     fill_pending: 0,
     pending_done: None,
+    drain_deadline_ms: None,
   }
   let links : Map[Int64, SubscriberLink] = Map([])
   links[1L] = direct
@@ -736,38 +730,34 @@ test "fetch update parameters accept only Draft 22 FetchUpdate kinds" {
   assert_true(fetch_update_parameters_supported([]))
   assert_true(
     fetch_update_parameters_supported([
-      { kind: 0x03UL, value: Data(b"token"), },
-      { kind: 0x20UL, value: Byte(4), },
+      AuthorizationToken(b"token"),
+      SubscriberPriority(4),
     ]),
   )
-  assert_false(
-    fetch_update_parameters_supported([
-      { kind: 0x21UL, value: LocationFilter(Unfiltered), },
-    ]),
-  )
+  assert_false(fetch_update_parameters_supported([LocationFilter(Unfiltered)]))
 }
 
 ///|
 test "upstream fetch parameters preserve fetch scope and strip message-scoped kinds" {
   let parameters : Array[@protocol.MessageParameter] = [
-    { kind: 0x02UL, value: VarInt(1UL), },
-    { kind: 0x03UL, value: Data(b"token"), },
-    { kind: 0x04UL, value: VarInt(100UL), },
-    { kind: 0x0aUL, value: Byte(1), },
-    { kind: 0x10UL, value: Byte(1), },
-    { kind: 0x20UL, value: Byte(4), },
-    { kind: 0x21UL, value: LocationFilter(Unfiltered), },
-    { kind: 0x22UL, value: Byte(2), },
-    { kind: 0x23UL, value: FillParameters([]), },
-    { kind: 0x25UL, value: Byte(0), },
-    { kind: 0x26UL, value: Byte(0), },
-    { kind: 0x27UL, value: Byte(0), },
-    { kind: 0x28UL, value: Byte(0), },
-    { kind: 0x29UL, value: Byte(0), },
-    { kind: 0x35UL, value: Byte(0), },
+    ObjectDeliveryTimeout(1UL),
+    AuthorizationToken(b"token"),
+    RendezvousTimeout(100UL),
+    FillTimeout(1UL),
+    Forward(true),
+    SubscriberPriority(4),
+    LocationFilter(Unfiltered),
+    GroupOrder(Descending),
+    FillParameters([]),
+    SubgroupFilter(@protocol.RangeFilter::removal()),
+    ObjectIdFilter(@protocol.RangeFilter::removal()),
+    PriorityFilter(@protocol.RangeFilter::removal()),
+    ObjectPropertyFilter(@protocol.RangeFilter::removal()),
+    TrackPropertyFilter(@protocol.RangeFilter::removal()),
+    IncludeProperties(false),
   ]
   assert_eq(
-    upstream_fetch_parameters(parameters).map(fn(parameter) { parameter.kind }),
+    upstream_fetch_parameters(parameters).map(fn(parameter) { parameter.kind() }),
     [0x03UL, 0x0aUL, 0x20UL, 0x22UL, 0x25UL, 0x26UL, 0x27UL, 0x28UL, 0x35UL],
   )
 }
@@ -784,7 +774,7 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
     properties: b"",
     parameters: [],
     publishers: [],
-    links: [],
+    links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -809,7 +799,7 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
     properties: b"",
     parameters: [],
     publishers: [],
-    links: [],
+    links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -838,7 +828,7 @@ test "upstream fetch response preserves bounds and filters properties and end-of
     properties: b"\x01\x02",
     parameters: [],
     publishers: [],
-    links: [],
+    links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -856,7 +846,7 @@ test "upstream fetch response preserves bounds and filters properties and end-of
   assert_eq(shown.track_properties, b"\x03\x04")
   let hidden = upstream_fetch_ok_for_downstream(
     response,
-    [{ kind: 0x35UL, value: Byte(0), }],
+    [IncludeProperties(false)],
     hub,
   )
   assert_eq(hidden.end_location, response.end_location)

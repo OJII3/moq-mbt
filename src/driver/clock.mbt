@@ -71,13 +71,10 @@ fn[T : SessionTransport] SessionDriver::advance_session_clock(
   }
   self.last_clock_ms = Some(now_ms)
   let previous_deadline = self.session.next_deadline_ms()
-  match self.session.receive(Clock(now_ms)) {
-    Ok(actions) => {
-      self.drain_session_notices()
-      let produced_actions = !actions.is_empty()
-      if !self.failed {
-        self.route_session_actions(actions)
-      }
+  match self.session.receive_effects(Clock(now_ms)) {
+    Ok(effects) => {
+      let produced_actions = !effects.actions().is_empty()
+      self.route_session_effects(effects)
       if self.session.next_deadline_ms() != previous_deadline {
         self.mark_update()
       }

@@ -24,7 +24,9 @@ test "moq5 cache and URI golden bytes" {
   assert_eq(@protocol.encode_setup(setup), Ok(golden))
   assert_eq(@protocol.decode_setup(golden), Complete(setup, golden.length()))
   for length = 0; length < golden.length(); length = length + 1 {
-    assert_eq(@protocol.decode_setup(golden[:length].to_owned()), Incomplete)
+    assert_true(
+      @protocol.decode_setup(golden[:length].to_owned()) is Incomplete(_),
+    )
   }
   assert_eq(
     @protocol.decode_setup(golden + b"\xaf\x00\x00\x00"),
@@ -54,7 +56,7 @@ test "SETUP unknown options and repeatable tokens retain all values" {
 
 ///|
 test "SETUP malformed payload differs from incomplete frame" {
-  assert_eq(@protocol.decode_setup(b"\xaf\x00\x00\x01"), Incomplete)
+  assert_true(@protocol.decode_setup(b"\xaf\x00\x00\x01") is Incomplete(_))
   let truncated_type_delta = b"\xaf\x00\x00\x01\x80"
   let missing_integer_value = b"\xaf\x00\x00\x01\x04"
   let missing_byte_value = b"\xaf\x00\x00\x02\x01\x02"
@@ -63,55 +65,55 @@ test "SETUP malformed payload differs from incomplete frame" {
     truncated_type_delta, missing_integer_value, missing_byte_value, length_over_65535,
   ]
   for bytes in malformed {
-    assert_eq(@protocol.decode_setup(bytes), Invalid(MalformedOptions))
+    assert_decode_cause(@protocol.decode_setup(bytes), MalformedOptions)
   }
-  assert_eq(@protocol.decode_setup(b"\x01"), Invalid(UnexpectedMessageType(1)))
-  assert_eq(
+  assert_decode_cause(@protocol.decode_setup(b"\x01"), UnexpectedMessageType(1))
+  assert_decode_cause(
     @protocol.decode_setup(b"\xaf\x00\x00\x04\x04\x00\x00\x00"),
-    Invalid(DuplicateOption(4)),
+    DuplicateOption(4),
   )
   let overflow = b"\xaf\x00\x00\x0d\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x01\x00\x00"
-  assert_eq(@protocol.decode_setup(overflow), Invalid(OptionTypeOverflow))
+  assert_decode_cause(@protocol.decode_setup(overflow), OptionTypeOverflow)
 }
 
 ///|
 test "SETUP encoder rejects invalid parity order duplicates and size" {
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_setup({ options: [{ kind: 1, value: Integer(0), }], }),
-    Err(InvalidOptionValue(1)),
+    InvalidOptionValue(1),
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_setup({ options: [{ kind: 4, value: Data(b""), }], }),
-    Err(InvalidOptionValue(4)),
+    InvalidOptionValue(4),
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_setup({
       options: [{ kind: 4, value: Integer(0), }, { kind: 1, value: Data(b""), }],
     }),
-    Err(OptionsOutOfOrder),
+    OptionsOutOfOrder,
   )
   for kind in [1UL, 4UL, 5UL, 7UL] {
     let value = if (kind & 1) == 0 { @protocol.Integer(0) } else { Data(b"") }
-    assert_eq(
+    assert_encode_cause(
       @protocol.encode_setup({ options: [{ kind, value, }, { kind, value, }], }),
-      Err(DuplicateOption(kind)),
+      DuplicateOption(kind),
     )
   }
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_setup({
       options: [{ kind: 9, value: Data(Bytes::make(65536, 0)), }],
     }),
-    Err(MessageTooLarge),
+    MessageTooLarge,
   )
 }
 
 ///|
 test "SETUP option within its own limit still exceeds the message limit" {
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_setup({
       options: [{ kind: 9, value: Data(Bytes::make(65535, 0)), }],
     }),
-    Err(MessageTooLarge),
+    MessageTooLarge,
   )
 }
 
@@ -125,5 +127,5 @@ test "SETUP payload length boundary is inclusive at 65535" {
   let too_large = @protocol.Setup::{
     options: [{ kind: 9, value: Data(Bytes::make(65532, 0xaa)), }],
   }
-  assert_eq(@protocol.encode_setup(too_large), Err(MessageTooLarge))
+  assert_encode_cause(@protocol.encode_setup(too_large), MessageTooLarge)
 }

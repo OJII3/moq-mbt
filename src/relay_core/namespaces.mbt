@@ -78,14 +78,7 @@ fn RelayCore::handle_request_goaway(
     None => ()
   }
   match conn.links_by_stream.get(stream) {
-    Some(link) =>
-      if link.active && !link.done_sent && !link.stopping {
-        link.stopping = true
-        if link.pending_done is None {
-          link.pending_done = Some({ code: 2UL, reason: b"", })
-        }
-        self.try_complete_link(link)
-      }
+    Some(link) => if !link.stopping { self.begin_link_stop(conn, link) }
     None => ()
   }
   match conn.namespace_publishers.get(request_id) {

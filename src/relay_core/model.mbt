@@ -17,19 +17,31 @@ pub(all) enum RelayLinkOverflowPolicy {
 ///|
 /// Limits and component configuration for one relay server. Cache byte/object
 /// limits apply per track; `max_cache_bytes_total` bounds all track caches.
+/// `max_buffered_bytes_total` is the single aggregate limit for every
+/// relay-owned retained byte: outgoing target send queues, pending-open target
+/// buffers, relayed upstream FETCH job buffers, peer-FETCH response emissions,
+/// and track cache bytes. A cache Object is rejected (and counted in
+/// `cache_rejected_objects`) when it would exceed either this aggregate limit
+/// or `max_cache_bytes_total`; send buffers are retired or rejected when they
+/// would exceed it. Zero allows no relay-owned retained bytes at all (no cache,
+/// no send buffering).
 /// `max_buffered_bytes_per_destination` caps frames buffered for one outgoing
-/// target or relayed upstream FETCH job, `max_buffered_bytes_total` bounds all
-/// relay-owned buffers, `max_buffered_bytes_per_connection` bounds the relay
-/// send buffers held for one connection (opened target queues, pending-open
-/// target buffers, and relayed upstream FETCH job buffers whose downstream
-/// connection it is), and `max_link_queued_bytes` bounds one opened target's
-/// send queue before `link_overflow_policy` applies. A zero per-connection
-/// budget allows no relay send buffering on that connection.
-/// `max_fetch_response_bytes` bounds the peer-FETCH response emissions
-/// (standalone FETCH and fill fetch, per connection) queued while the driver is
-/// backpressured; a standalone FETCH whose response would exceed it is rejected
-/// with `EXCESSIVE_LOAD`, and a fill response is finished early. Zero allows no
-/// queued FETCH response data. `max_connections`, `max_namespaces`, and
+/// target or relayed upstream FETCH job, and `max_buffered_bytes_per_connection`
+/// bounds the relay send buffers held for one connection (opened target
+/// queues, pending-open target buffers, relayed upstream FETCH job buffers whose
+/// downstream connection it is, and peer-FETCH response emissions). A zero
+/// per-connection budget allows no relay send buffering on that connection.
+/// `max_link_queued_bytes` bounds one opened target's send queue before
+/// `link_overflow_policy` applies.
+/// `max_fetch_response_bytes` is a per-connection sub-budget for the peer-FETCH
+/// response emissions (standalone FETCH and fill fetch) queued while the driver
+/// is backpressured; a standalone FETCH whose response would exceed it is
+/// rejected with `EXCESSIVE_LOAD`, and a fill response is finished early. Zero
+/// allows no queued FETCH response data.
+/// `max_failures` bounds the queued `RelayFailure` records drained by
+/// `take_failures`; overflow increments `RelayStats::failure_overflows` instead
+/// of growing the queue (zero records no failure details).
+/// `max_connections`, `max_namespaces`, and
 /// `max_upstream_fetch_jobs` bound aggregate relay state;
 /// `max_pending_subscriptions` bounds pending rendezvous subscriptions (0
 /// rejects every pending rendezvous subscription); `max_rendezvous_timeout_ms`
@@ -38,9 +50,11 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// outgoing PUBLISH waits for progress before timing out (0 disables the wait
 /// deadline). Timeouts are in milliseconds.
 ///
-/// `session_config`, `driver_config`, and `transport_config` are passed to
-/// every connection created by the adapter; the relay's per-connection receive
-/// budget is `session_config.max_session_buffered_bytes`. `goaway_timeout_ms`
+/// `session_config` and `driver_config` are passed to every connection created
+/// by the adapter; the relay's per-connection receive budget is
+/// `session_config.max_session_buffered_bytes`. Transport configuration belongs
+/// to the native adapter (`relay.RelayServerConfig`) so this core stays
+/// transport-independent. `goaway_timeout_ms`
 /// is both the timeout advertised in a relay-sent GOAWAY and the core drain
 /// deadline (0 advertises no timeout and relies on session drain only).
 /// `publish_done_retry_ms` is the initial retry delay for a PUBLISH_DONE that
@@ -65,13 +79,13 @@ pub(all) struct RelayConfig {
   max_namespaces : UInt64
   max_upstream_fetch_jobs : UInt64
   max_request_wait_ms : UInt64
+  max_failures : UInt64
   max_filter_ranges : UInt64
   goaway_timeout_ms : UInt64
   publish_done_retry_ms : UInt64
   publish_done_retry_max_ms : UInt64
   session_config : @session.SessionConfig
   driver_config : @driver.SessionDriverConfig
-  transport_config : @transport.TransportConfig
 }
 
 ///|
@@ -94,14 +108,23 @@ pub fn RelayConfig::default() -> RelayConfig {
     max_namespaces: 1024UL,
     max_upstream_fetch_jobs: 256UL,
     max_request_wait_ms: 60000UL,
+    max_failures: 1024UL,
     max_filter_ranges: 64UL,
     goaway_timeout_ms: 5000UL,
     publish_done_retry_ms: 10UL,
     publish_done_retry_max_ms: 1000UL,
     session_config: @session.SessionConfig::default(),
     driver_config: @driver.SessionDriverConfig::default(),
-    transport_config: @transport.TransportConfig::default(),
   }
+}
+
+///|
+/// Datagram send capability reported by the transport adapter. `max_length`
+/// is the largest datagram payload the transport can send in bytes.
+#derive(Debug, Eq)
+pub(all) struct RelayDatagramCapability {
+  enabled : Bool
+  max_length : Int32
 }
 
 ///|
@@ -111,14 +134,20 @@ pub fn RelayConfig::default() -> RelayConfig {
 /// ended link. `driver_failures` counts failed connection drivers.
 /// `dropped_frames` counts frames the relay intentionally discarded for a slow
 /// subscriber (only `DropFrames` discards frames), and `dropped_datagrams`
-/// counts discarded Object Datagrams. `link_overflows` counts every attempt to
+/// counts discarded Object Datagrams; dropped datagrams are not counted as
+/// unexpected session errors. `link_overflows` counts every attempt to
 /// queue a frame on an outgoing target past a relay buffer or queue limit:
 /// the per-destination target budget, the per-connection send-buffer budget,
 /// or the aggregate relay send-buffer budget, for both pending-open buffers and
 /// opened link send queues, regardless of `link_overflow_policy`.
 /// `cache_rejected_objects` counts Objects that were not retained by the cache
 /// because of the cache budget while still advancing the Largest Published
-/// Location.
+/// Location. `cache_bytes` is the current track-cache total, `buffered_bytes`
+/// is the current send-buffer total (target queues, pending-open target
+/// buffers, relayed upstream FETCH job buffers, and peer-FETCH response
+/// emissions), and `retained_bytes` is their sum, bounded by
+/// `max_buffered_bytes_total`. `failure_overflows` counts failures dropped
+/// because `max_failures` was reached.
 #derive(Debug, Eq)
 pub(all) struct RelayStats {
   unexpected_session_errors : UInt64
@@ -130,6 +159,8 @@ pub(all) struct RelayStats {
   cache_rejected_objects : UInt64
   cache_bytes : UInt64
   buffered_bytes : UInt64
+  retained_bytes : UInt64
+  failure_overflows : UInt64
 }
 
 ///|
@@ -173,6 +204,7 @@ struct RelayCore {
   mut dropped_datagrams : UInt64
   mut link_overflows : UInt64
   mut cache_rejected_objects : UInt64
+  mut failure_overflows : UInt64
   mut failures : Array[RelayFailure]
 }
 
@@ -323,70 +355,6 @@ pub impl[T : @driver.SessionTransport] RelayConnectionDriver for @driver.Session
 }
 
 ///|
-/// `close` begins a non-blocking connection shutdown through `ConnectionOps`.
-pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[
-  T,
-] with fn operations(self) {
-  @transport.QuicSessionPump::operations(self)
-}
-
-///|
-pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[
-  T,
-] with fn failed(self) {
-  @transport.QuicSessionPump::failed(self)
-}
-
-///|
-pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[
-  T,
-] with fn receive(self, event) {
-  @transport.QuicSessionPump::receive(self, event)
-}
-
-///|
-pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[
-  T,
-] with fn set_time(self, now_ms) {
-  @transport.QuicSessionPump::set_now_ms(self, now_ms)
-}
-
-///|
-pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[
-  T,
-] with fn tick(self) {
-  @transport.QuicSessionPump::tick(self)
-}
-
-///|
-pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[
-  T,
-] with fn next_deadline_ms(self) {
-  @transport.QuicSessionPump::next_deadline_ms(self)
-}
-
-///|
-pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[
-  T,
-] with fn take_notices(self) {
-  @transport.QuicSessionPump::take_notices(self)
-}
-
-///|
-pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[
-  T,
-] with fn take_opened_streams(self) {
-  @transport.QuicSessionPump::take_opened_streams(self)
-}
-
-///|
-pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[
-  T,
-] with fn close(self) {
-  @transport.QuicSessionPump::begin_close(self)
-}
-
-///|
 priv struct RelayConnection {
   id : Int64
   port : RelayConnectionPort
@@ -405,6 +373,7 @@ priv struct RelayConnection {
   outgoing_publishes : Map[@session.RequestId, OutgoingPublish]
   links_by_stream : Map[@session.StreamId, SubscriberLink]
   links_by_id : Map[Int64, SubscriberLink]
+  stopping_links : Map[Int64, Bool]
   targets : Map[Int64, OutgoingTarget]
   targets_by_stream : Map[@session.StreamId, OutgoingTarget]
   targets_by_token : Map[@session.ObjectStreamToken, OutgoingTarget]
@@ -429,7 +398,7 @@ priv struct HubTrack {
   mut properties : Bytes
   mut parameters : Array[@protocol.MessageParameter]
   mut publishers : Array[PublisherSource]
-  mut links : Array[SubscriberLink]
+  links : Map[Int64, SubscriberLink]
   cache : TrackCache
 }
 
@@ -445,16 +414,19 @@ fn HubTrack::set_published_metadata_and_clear_cache(
 }
 
 ///|
-fn publish_scope_parameter(kind : UInt64) -> Bool {
-  kind == 0x02UL ||
-  kind == 0x03UL ||
-  kind == 0x06UL ||
-  kind == 0x08UL ||
-  kind == 0x09UL ||
-  kind == 0x10UL ||
-  kind == 0x20UL ||
-  kind == 0x21UL ||
-  kind == 0x22UL
+fn publish_scope_parameter(parameter : @protocol.MessageParameter) -> Bool {
+  match parameter {
+    ObjectDeliveryTimeout(_)
+    | AuthorizationToken(_)
+    | SubgroupDeliveryTimeout(_)
+    | Expires(_)
+    | LargestObject(_, _)
+    | Forward(_)
+    | SubscriberPriority(_)
+    | LocationFilter(_)
+    | GroupOrder(_) => true
+    _ => false
+  }
 }
 
 ///|
@@ -463,7 +435,7 @@ fn publish_scope_parameters(
 ) -> Array[@protocol.MessageParameter] {
   let result : Array[@protocol.MessageParameter] = []
   for parameter in parameters {
-    if publish_scope_parameter(parameter.kind) {
+    if publish_scope_parameter(parameter) {
       result.push(parameter)
     }
   }
@@ -478,7 +450,8 @@ fn subscribe_tracks_publish_parameters(
 ) -> Array[@protocol.MessageParameter] {
   let result : Array[@protocol.MessageParameter] = []
   for parameter in parameters {
-    if parameter.kind != 0x03UL && publish_scope_parameter(parameter.kind) {
+    if !(parameter is AuthorizationToken(_)) &&
+      publish_scope_parameter(parameter) {
       result.push(parameter)
     }
   }
@@ -608,13 +581,17 @@ priv struct SubscriberLink {
   active_targets : Map[Int64, Bool]
   mut fill_pending : Int32
   mut pending_done : PendingDone?
+  /// Deadline for a stopping link to finish draining active targets and fill
+  /// responses before it is retired forcibly. `None` when not stopping or when
+  /// `max_request_wait_ms` disables the deadline.
+  mut drain_deadline_ms : UInt64?
 }
 
 ///|
 priv struct OutgoingTarget {
   id : Int64
   connection_id : Int64
-  link : SubscriberLink
+  link_id : Int64
   mut token : @session.ObjectStreamToken?
   mut stream : @session.StreamId?
   mut dead : Bool
@@ -628,7 +605,7 @@ priv struct OutgoingTarget {
 ///|
 priv struct UpstreamFanout {
   subgroup_id : UInt64
-  targets : Array[OutgoingTarget]
+  targets : Array[Int64]
 }
 
 ///|

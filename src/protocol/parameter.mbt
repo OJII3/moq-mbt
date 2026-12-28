@@ -88,48 +88,304 @@ pub(all) struct RangeFilter {
 }
 
 ///|
-/// The encoding depends on the parameter kind.
+/// The zero-length form that removes an existing range filter.
+pub fn RangeFilter::removal() -> RangeFilter {
+  { set_id: None, property_type: None, ranges: [], }
+}
+
+///|
+/// A known Draft 22 Message Parameter. The variant fixes the wire type and the
+/// parameter type number; invalid kind/value combinations cannot be built.
+/// Unknown parameter types are rejected while decoding with
+/// `UnsupportedParameter(kind)`.
 #derive(Debug, Eq)
 #non_exhaustive
-pub(all) enum ParameterValue {
-  VarInt(UInt64)
-  Byte(Byte)
-  Data(Bytes)
-  Location(UInt64, UInt64)
+pub(all) enum MessageParameter {
+  ObjectDeliveryTimeout(UInt64)
+  AuthorizationToken(Bytes)
+  RendezvousTimeout(UInt64)
+  SubgroupDeliveryTimeout(UInt64)
+  Expires(UInt64)
+  LargestObject(UInt64, UInt64)
+  FillTimeout(UInt64)
+  Forward(Bool)
+  SubscriberPriority(Byte)
   LocationFilter(LocationFilter)
-  NamespacePrefix(TrackNamespace)
+  GroupOrder(FetchGroupOrder)
   FillParameters(Array[MessageParameter])
-  RangeFilter(RangeFilter)
+  SubgroupFilter(RangeFilter)
+  ObjectIdFilter(RangeFilter)
+  PriorityFilter(RangeFilter)
+  ObjectPropertyFilter(RangeFilter)
+  TrackPropertyFilter(RangeFilter)
+  NewGroupRequest(UInt64)
+  TrackNamespacePrefix(TrackNamespace)
+  IncludeProperties(Bool)
 }
 
 ///|
-#warnings("-missing_doc")
-#derive(Debug, Eq)
-pub(all) struct MessageParameter {
+/// Wire encoding of a parameter value, used to decode by metadata lookup.
+priv enum ParameterWire {
+  VarInt
+  Byte
+  Bytes
+  Location
+  LocationFilter
+  FillParameters
+  RangeFilter
+  NamespacePrefix
+}
+
+///|
+/// Metadata for one known parameter type: wire shape, repeatability, and the
+/// message scopes that allow it. This is the single table for those rules.
+priv struct ParameterMeta {
   kind : UInt64
-  value : ParameterValue
+  wire : ParameterWire
+  repeatable : Bool
+  scopes : UInt64
 }
 
 ///|
-let forward_parameter_kind : UInt64 = 0x10
+let parameter_metas : Array[ParameterMeta] = [
+  {
+    kind: parameter_object_delivery_timeout,
+    wire: VarInt,
+    repeatable: false,
+    scopes: scope_subscribe |
+    scope_publish |
+    scope_request_update |
+    scope_subscribe_tracks,
+  },
+  {
+    kind: parameter_authorization_token,
+    wire: Bytes,
+    repeatable: true,
+    scopes: scope_subscribe |
+    scope_track_status |
+    scope_publish |
+    scope_request_update |
+    scope_fetch |
+    scope_fetch_update |
+    scope_namespace_request |
+    scope_subscribe_tracks,
+  },
+  {
+    kind: parameter_rendezvous_timeout,
+    wire: VarInt,
+    repeatable: false,
+    scopes: scope_subscribe | scope_subscribe_tracks,
+  },
+  {
+    kind: parameter_subgroup_delivery_timeout,
+    wire: VarInt,
+    repeatable: false,
+    scopes: scope_subscribe |
+    scope_publish |
+    scope_request_update |
+    scope_subscribe_tracks,
+  },
+  {
+    kind: parameter_expires,
+    wire: VarInt,
+    repeatable: false,
+    scopes: scope_publish |
+    scope_subscribe_ok |
+    scope_request_ok_publish |
+    scope_request_ok_request_update |
+    scope_request_ok_namespace |
+    scope_request_ok_subscribe_tracks,
+  },
+  {
+    kind: parameter_largest_object,
+    wire: Location,
+    repeatable: false,
+    scopes: scope_publish |
+    scope_subscribe_ok |
+    scope_request_ok_request_update |
+    scope_request_ok_track_status |
+    scope_publish_state_notify,
+  },
+  {
+    kind: parameter_fill_timeout,
+    wire: VarInt,
+    repeatable: false,
+    scopes: scope_fetch | scope_fill_parameters,
+  },
+  {
+    kind: parameter_forward,
+    wire: Byte,
+    repeatable: false,
+    scopes: scope_subscribe |
+    scope_publish |
+    scope_request_update |
+    scope_subscribe_tracks |
+    scope_publish_state_notify,
+  },
+  {
+    kind: parameter_subscriber_priority,
+    wire: Byte,
+    repeatable: false,
+    scopes: scope_subscribe |
+    scope_publish |
+    scope_request_update |
+    scope_fetch |
+    scope_fetch_update |
+    scope_subscribe_tracks |
+    scope_fill_parameters,
+  },
+  {
+    kind: parameter_location_filter,
+    wire: LocationFilter,
+    repeatable: false,
+    scopes: scope_subscribe |
+    scope_publish |
+    scope_request_update |
+    scope_fetch |
+    scope_subscribe_tracks |
+    scope_publish_state_notify |
+    scope_fill_parameters,
+  },
+  {
+    kind: parameter_group_order,
+    wire: Byte,
+    repeatable: false,
+    scopes: scope_subscribe |
+    scope_publish |
+    scope_fetch |
+    scope_subscribe_tracks |
+    scope_fill_parameters,
+  },
+  {
+    kind: parameter_fill_parameters,
+    wire: FillParameters,
+    repeatable: false,
+    scopes: scope_subscribe | scope_request_update | scope_subscribe_tracks,
+  },
+  {
+    kind: parameter_subgroup_filter,
+    wire: RangeFilter,
+    repeatable: true,
+    scopes: scope_subscribe |
+    scope_publish |
+    scope_request_update |
+    scope_fetch |
+    scope_subscribe_tracks |
+    scope_fill_parameters,
+  },
+  {
+    kind: parameter_object_id_filter,
+    wire: RangeFilter,
+    repeatable: true,
+    scopes: scope_subscribe |
+    scope_publish |
+    scope_request_update |
+    scope_fetch |
+    scope_subscribe_tracks |
+    scope_fill_parameters,
+  },
+  {
+    kind: parameter_priority_filter,
+    wire: RangeFilter,
+    repeatable: true,
+    scopes: scope_subscribe |
+    scope_publish |
+    scope_request_update |
+    scope_fetch |
+    scope_subscribe_tracks |
+    scope_fill_parameters,
+  },
+  {
+    kind: parameter_object_property_filter,
+    wire: RangeFilter,
+    repeatable: true,
+    scopes: scope_subscribe |
+    scope_publish |
+    scope_request_update |
+    scope_fetch |
+    scope_subscribe_tracks |
+    scope_fill_parameters,
+  },
+  {
+    kind: parameter_track_property_filter,
+    wire: RangeFilter,
+    repeatable: true,
+    scopes: scope_request_update | scope_subscribe_tracks,
+  },
+  {
+    kind: parameter_new_group_request,
+    wire: VarInt,
+    repeatable: false,
+    scopes: scope_subscribe | scope_request_update | scope_subscribe_tracks,
+  },
+  {
+    kind: parameter_track_namespace_prefix,
+    wire: NamespacePrefix,
+    repeatable: false,
+    scopes: scope_request_update,
+  },
+  {
+    kind: parameter_include_properties,
+    wire: Byte,
+    repeatable: false,
+    scopes: scope_subscribe |
+    scope_track_status |
+    scope_fetch |
+    scope_subscribe_tracks,
+  },
+]
 
 ///|
-#warnings("-missing_doc")
-pub let location_filter_parameter_kind : UInt64 = 0x21
+fn parameter_meta(kind : UInt64) -> ParameterMeta? {
+  for meta in parameter_metas {
+    if meta.kind == kind {
+      return Some(meta)
+    }
+  }
+  None
+}
 
 ///|
-#warnings("-missing_doc")
-pub let fill_parameters_parameter_kind : UInt64 = 0x23
+fn parameter_repeatable(kind : UInt64) -> Bool {
+  match parameter_meta(kind) {
+    Some(meta) => meta.repeatable
+    None => false
+  }
+}
+
+///|
+/// Return the wire type number of a parameter.
+pub fn MessageParameter::kind(self : MessageParameter) -> UInt64 {
+  match self {
+    ObjectDeliveryTimeout(_) => parameter_object_delivery_timeout
+    AuthorizationToken(_) => parameter_authorization_token
+    RendezvousTimeout(_) => parameter_rendezvous_timeout
+    SubgroupDeliveryTimeout(_) => parameter_subgroup_delivery_timeout
+    Expires(_) => parameter_expires
+    LargestObject(_, _) => parameter_largest_object
+    FillTimeout(_) => parameter_fill_timeout
+    Forward(_) => parameter_forward
+    SubscriberPriority(_) => parameter_subscriber_priority
+    LocationFilter(_) => parameter_location_filter
+    GroupOrder(_) => parameter_group_order
+    FillParameters(_) => parameter_fill_parameters
+    SubgroupFilter(_) => parameter_subgroup_filter
+    ObjectIdFilter(_) => parameter_object_id_filter
+    PriorityFilter(_) => parameter_priority_filter
+    ObjectPropertyFilter(_) => parameter_object_property_filter
+    TrackPropertyFilter(_) => parameter_track_property_filter
+    NewGroupRequest(_) => parameter_new_group_request
+    TrackNamespacePrefix(_) => parameter_track_namespace_prefix
+    IncludeProperties(_) => parameter_include_properties
+  }
+}
 
 ///|
 /// The FORWARD parameter defaults to true when it is absent.
 pub fn forward_requested(parameters : Array[MessageParameter]) -> Bool {
   for parameter in parameters {
-    if parameter.kind == forward_parameter_kind {
-      match parameter.value {
-        Byte(value) => return value != 0
-        _ => return false
-      }
+    if parameter is Forward(enabled) {
+      return enabled
     }
   }
   true
@@ -143,11 +399,8 @@ pub fn include_properties_requested(
   parameters : Array[MessageParameter],
 ) -> Bool {
   for parameter in parameters {
-    if parameter.kind == 0x35UL {
-      match parameter.value {
-        Byte(value) => return value != 0
-        _ => return false
-      }
+    if parameter is IncludeProperties(enabled) {
+      return enabled
     }
   }
   true
@@ -156,14 +409,14 @@ pub fn include_properties_requested(
 ///|
 #warnings("-missing_doc")
 pub fn forward_parameter(enabled : Bool) -> MessageParameter {
-  { kind: forward_parameter_kind, value: Byte(if enabled { 1 } else { 0 }), }
+  Forward(enabled)
 }
 
 ///|
 /// The value is the time in milliseconds the subscriber is willing to wait for
 /// a publisher.
 pub fn rendezvous_timeout_parameter(milliseconds : UInt64) -> MessageParameter {
-  { kind: 0x04, value: VarInt(milliseconds), }
+  RendezvousTimeout(milliseconds)
 }
 
 ///|
@@ -171,7 +424,7 @@ fn write_track_name(
   writer : ByteWriter,
   track : TrackName,
 ) -> Result[Unit, CodecError] {
-  if track.namespace_fields.length() > 32 {
+  if track.namespace_fields.length() > max_track_namespace_fields {
     return Err(InvalidTrackName)
   }
   writer.write_vi64(track.namespace_fields.length().to_uint64())
@@ -181,13 +434,13 @@ fn write_track_name(
       return Err(InvalidTrackName)
     }
     total += field.length()
-    if total > 4096 {
+    if total > max_track_name_bytes {
       return Err(InvalidTrackName)
     }
     writer.write_vi64(field.length().to_uint64())
     writer.write_bytes(field)
   }
-  if total > 4096 {
+  if total > max_track_name_bytes {
     return Err(InvalidTrackName)
   }
   writer.write_vi64(track.name.length().to_uint64())
@@ -200,7 +453,7 @@ fn write_namespace(
   writer : ByteWriter,
   track_namespace : TrackNamespace,
 ) -> Result[Unit, CodecError] {
-  if track_namespace.fields.length() > 32 {
+  if track_namespace.fields.length() > max_track_namespace_fields {
     return Err(InvalidTrackName)
   }
   let mut total = 0
@@ -209,7 +462,7 @@ fn write_namespace(
       return Err(InvalidTrackName)
     }
     total += field.length()
-    if total > 4096 {
+    if total > max_track_name_bytes {
       return Err(InvalidTrackName)
     }
   }
@@ -237,9 +490,10 @@ fn encode_track_namespace(
 pub fn join_track_namespace(
   prefix : TrackNamespace,
   suffix : TrackNamespace,
-) -> Result[TrackNamespace, CodecError] {
-  if prefix.fields.length() + suffix.fields.length() > 32 {
-    return Err(InvalidTrackName)
+) -> Result[TrackNamespace, EncodeError] {
+  if prefix.fields.length() + suffix.fields.length() >
+    max_track_namespace_fields {
+    return Err(EncodeError::new(InvalidTrackName))
   }
   let fields = prefix.fields.copy()
   for field in suffix.fields {
@@ -247,7 +501,7 @@ pub fn join_track_namespace(
   }
   match encode_track_namespace({ fields, }) {
     Ok(_) => Ok({ fields, })
-    Err(error) => Err(error)
+    Err(error) => Err(EncodeError::new(error))
   }
 }
 
@@ -269,7 +523,7 @@ fn write_location_filter(
     }
     AbsoluteGroupRange(start_group, start_object, end_group) => {
       if end_group < start_group {
-        return Err(InvalidParameterValue(location_filter_parameter_kind))
+        return Err(InvalidParameterValue(parameter_location_filter))
       }
       writer.write_vi64(3UL)
       writer.write_vi64(start_group)
@@ -278,7 +532,7 @@ fn write_location_filter(
     }
     AbsoluteRange(start_group, start_object, end_group, end_object) => {
       if end_group < start_group {
-        return Err(InvalidParameterValue(location_filter_parameter_kind))
+        return Err(InvalidParameterValue(parameter_location_filter))
       }
       writer.write_vi64(4UL)
       writer.write_vi64(start_group)
@@ -293,46 +547,90 @@ fn write_location_filter(
 
 ///|
 fn read_location_filter(
-  input : Bytes,
+  input : BytesView,
   offset : Int32,
   end : Int32,
-) -> Result[(LocationFilter, Int32), CodecError] {
-  guard read_varint_at(input, offset, end) is Some((kind, after_kind)) else {
-    return Err(MalformedControlMessage)
+) -> Result[(LocationFilter, Int32), DecodeError] {
+  guard read_vi64_view(input, offset, end) is Some((kind, after_kind)) else {
+    return Err(
+      DecodeError::new(MalformedControlMessage, LocationFilterField, offset),
+    )
   }
   match kind {
     0UL => Ok((Unfiltered, after_kind))
     1UL => {
-      guard read_varint_at(input, after_kind, end) is Some((start, after)) else {
-        return Err(MalformedControlMessage)
+      guard read_vi64_view(input, after_kind, end) is Some((start, after)) else {
+        return Err(
+          DecodeError::new(
+            MalformedControlMessage,
+            LocationFilterField,
+            after_kind,
+          ),
+        )
       }
       Ok((RelativeStart(start), after))
     }
     2UL => {
-      guard read_varint_at(input, after_kind, end)
+      guard read_vi64_view(input, after_kind, end)
         is Some((start_group, after_group)) else {
-        return Err(MalformedControlMessage)
+        return Err(
+          DecodeError::new(
+            MalformedControlMessage,
+            LocationFilterField,
+            after_kind,
+          ),
+        )
       }
-      guard read_varint_at(input, after_group, end)
+      guard read_vi64_view(input, after_group, end)
         is Some((start_object, after)) else {
-        return Err(MalformedControlMessage)
+        return Err(
+          DecodeError::new(
+            MalformedControlMessage,
+            LocationFilterField,
+            after_group,
+          ),
+        )
       }
       Ok((AbsoluteStart(start_group, start_object), after))
     }
     3UL => {
-      guard read_varint_at(input, after_kind, end)
+      guard read_vi64_view(input, after_kind, end)
         is Some((start_group, after_group)) else {
-        return Err(MalformedControlMessage)
+        return Err(
+          DecodeError::new(
+            MalformedControlMessage,
+            LocationFilterField,
+            after_kind,
+          ),
+        )
       }
-      guard read_varint_at(input, after_group, end)
+      guard read_vi64_view(input, after_group, end)
         is Some((start_object, after_object)) else {
-        return Err(MalformedControlMessage)
+        return Err(
+          DecodeError::new(
+            MalformedControlMessage,
+            LocationFilterField,
+            after_group,
+          ),
+        )
       }
-      guard read_varint_at(input, after_object, end) is Some((delta, after)) else {
-        return Err(MalformedControlMessage)
+      guard read_vi64_view(input, after_object, end) is Some((delta, after)) else {
+        return Err(
+          DecodeError::new(
+            MalformedControlMessage,
+            LocationFilterField,
+            after_object,
+          ),
+        )
       }
-      if delta > 0xffffffffffffffffUL - start_group {
-        return Err(InvalidParameterValue(location_filter_parameter_kind))
+      if delta > max_vi64_value - start_group {
+        return Err(
+          DecodeError::new(
+            InvalidParameterValue(parameter_location_filter),
+            LocationFilterField,
+            after_object,
+          ),
+        )
       }
       Ok(
         (
@@ -342,23 +640,53 @@ fn read_location_filter(
       )
     }
     4UL => {
-      guard read_varint_at(input, after_kind, end)
+      guard read_vi64_view(input, after_kind, end)
         is Some((start_group, after_group)) else {
-        return Err(MalformedControlMessage)
+        return Err(
+          DecodeError::new(
+            MalformedControlMessage,
+            LocationFilterField,
+            after_kind,
+          ),
+        )
       }
-      guard read_varint_at(input, after_group, end)
+      guard read_vi64_view(input, after_group, end)
         is Some((start_object, after_object)) else {
-        return Err(MalformedControlMessage)
+        return Err(
+          DecodeError::new(
+            MalformedControlMessage,
+            LocationFilterField,
+            after_group,
+          ),
+        )
       }
-      guard read_varint_at(input, after_object, end)
+      guard read_vi64_view(input, after_object, end)
         is Some((delta, after_delta)) else {
-        return Err(MalformedControlMessage)
+        return Err(
+          DecodeError::new(
+            MalformedControlMessage,
+            LocationFilterField,
+            after_object,
+          ),
+        )
       }
-      guard read_varint_at(input, after_delta, end) is Some((end_object, after)) else {
-        return Err(MalformedControlMessage)
+      guard read_vi64_view(input, after_delta, end) is Some((end_object, after)) else {
+        return Err(
+          DecodeError::new(
+            MalformedControlMessage,
+            LocationFilterField,
+            after_delta,
+          ),
+        )
       }
-      if delta > 0xffffffffffffffffUL - start_group {
-        return Err(InvalidParameterValue(location_filter_parameter_kind))
+      if delta > max_vi64_value - start_group {
+        return Err(
+          DecodeError::new(
+            InvalidParameterValue(parameter_location_filter),
+            LocationFilterField,
+            after_object,
+          ),
+        )
       }
       Ok(
         (
@@ -373,7 +701,14 @@ fn read_location_filter(
       )
     }
     5UL => Ok((NextObject, after_kind))
-    _ => Err(InvalidParameterValue(location_filter_parameter_kind))
+    _ =>
+      Err(
+        DecodeError::new(
+          InvalidParameterValue(parameter_location_filter),
+          LocationFilterField,
+          offset,
+        ),
+      )
   }
 }
 
@@ -383,7 +718,8 @@ fn range_filter_body_length(
   filter : RangeFilter,
 ) -> Result[Int32, CodecError] {
   let mut length = 1
-  if kind == 0x28 || kind == 0x29 {
+  if kind == parameter_object_property_filter ||
+    kind == parameter_track_property_filter {
     match filter.property_type {
       Some(property_type) => length += vi64_width(property_type)
       None => return Err(InvalidParameterValue(kind))
@@ -437,11 +773,12 @@ fn write_range_filter(
   }
   writer.write_vi64(body_length.to_uint64())
   writer.write_byte(set_id)
-  if kind == 0x28 || kind == 0x29 {
+  if kind == parameter_object_property_filter ||
+    kind == parameter_track_property_filter {
     writer.write_vi64(filter.property_type.unwrap())
   }
   let mut previous = 0UL
-  for i in 0..<filter.ranges.length() {
+  for i = 0; i < filter.ranges.length(); i = i + 1 {
     let range = filter.ranges[i]
     writer.write_vi64(range.start - previous)
     match range.end {
@@ -457,29 +794,38 @@ fn write_range_filter(
 
 ///|
 fn read_range_filter(
-  input : Bytes,
+  input : BytesView,
   offset : Int32,
   end : Int32,
   kind : UInt64,
-) -> Result[(RangeFilter, Int32), CodecError] {
-  guard read_varint_at(input, offset, end) is Some((length, after_length)) else {
-    return Err(MalformedControlMessage)
+) -> Result[(RangeFilter, Int32), DecodeError] {
+  guard read_vi64_view(input, offset, end) is Some((length, after_length)) else {
+    return Err(
+      DecodeError::new(MalformedControlMessage, RangeFilterField, offset),
+    )
   }
   if length > (end - after_length).to_uint64() {
-    return Err(MalformedControlMessage)
+    return Err(
+      DecodeError::new(MalformedControlMessage, RangeFilterField, offset),
+    )
   }
   let body_end = after_length + length.to_int()
   if length == 0UL {
     return Ok(({ set_id: None, property_type: None, ranges: [], }, body_end))
   }
   if after_length >= body_end {
-    return Err(MalformedControlMessage)
+    return Err(
+      DecodeError::new(MalformedControlMessage, RangeFilterField, after_length),
+    )
   }
   let set_id = input[after_length]
   let mut next = after_length + 1
-  let property_type = if kind == 0x28 || kind == 0x29 {
-    guard read_varint_at(input, next, body_end) is Some((value, after)) else {
-      return Err(MalformedControlMessage)
+  let property_type = if kind == parameter_object_property_filter ||
+    kind == parameter_track_property_filter {
+    guard read_vi64_view(input, next, body_end) is Some((value, after)) else {
+      return Err(
+        DecodeError::new(MalformedControlMessage, RangeFilterField, next),
+      )
     }
     next = after
     Some(value)
@@ -489,21 +835,29 @@ fn read_range_filter(
   let ranges : Array[PropertyRange] = []
   let mut previous = 0UL
   while next < body_end {
-    guard read_varint_at(input, next, body_end) is Some((delta, after_delta)) else {
-      return Err(MalformedControlMessage)
+    guard read_vi64_view(input, next, body_end) is Some((delta, after_delta)) else {
+      return Err(
+        DecodeError::new(MalformedControlMessage, RangeFilterField, next),
+      )
     }
-    if delta > 0xffffffffffffffffUL - previous {
-      return Err(InvalidParameterValue(kind))
+    if delta > max_vi64_value - previous {
+      return Err(
+        DecodeError::new(InvalidParameterValue(kind), RangeFilterField, next),
+      )
     }
     let start = previous + delta
     next = after_delta
     let range_end = if next < body_end {
-      guard read_varint_at(input, next, body_end)
+      guard read_vi64_view(input, next, body_end)
         is Some((end_delta, after_end)) else {
-        return Err(MalformedControlMessage)
+        return Err(
+          DecodeError::new(MalformedControlMessage, RangeFilterField, next),
+        )
       }
-      if end_delta > 0xffffffffffffffffUL - start {
-        return Err(InvalidParameterValue(kind))
+      if end_delta > max_vi64_value - start {
+        return Err(
+          DecodeError::new(InvalidParameterValue(kind), RangeFilterField, next),
+        )
       }
       next = after_end
       previous = start + end_delta
@@ -517,6 +871,87 @@ fn read_range_filter(
 }
 
 ///|
+fn write_parameter_value(
+  writer : ByteWriter,
+  parameter : MessageParameter,
+) -> Result[Unit, CodecError] {
+  match parameter {
+    ObjectDeliveryTimeout(value)
+    | RendezvousTimeout(value)
+    | SubgroupDeliveryTimeout(value)
+    | Expires(value)
+    | FillTimeout(value)
+    | NewGroupRequest(value) => writer.write_vi64(value)
+    AuthorizationToken(value) => {
+      writer.write_vi64(value.length().to_uint64())
+      writer.write_bytes(value)
+    }
+    LargestObject(group, object) => {
+      writer.write_vi64(group)
+      writer.write_vi64(object)
+    }
+    Forward(enabled) =>
+      writer.write_byte(if enabled { b'\x01' } else { b'\x00' })
+    IncludeProperties(enabled) =>
+      writer.write_byte(if enabled { b'\x01' } else { b'\x00' })
+    SubscriberPriority(value) => writer.write_byte(value)
+    LocationFilter(filter) =>
+      match write_location_filter(writer, filter) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+    GroupOrder(Ascending) => writer.write_byte(b'\x01')
+    GroupOrder(Descending) => writer.write_byte(b'\x02')
+    FillParameters(inner) => {
+      match validate_parameters_scope(inner, FillParameters) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+      let body = ByteWriter::new(capacity=0)
+      match write_parameters(body, inner) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+      writer.write_vi64(body.length().to_uint64())
+      writer.write_writer(body)
+    }
+    SubgroupFilter(filter) =>
+      match write_range_filter(writer, parameter_subgroup_filter, filter) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+    ObjectIdFilter(filter) =>
+      match write_range_filter(writer, parameter_object_id_filter, filter) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+    PriorityFilter(filter) =>
+      match write_range_filter(writer, parameter_priority_filter, filter) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+    ObjectPropertyFilter(filter) =>
+      match
+        write_range_filter(writer, parameter_object_property_filter, filter) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+    TrackPropertyFilter(filter) =>
+      match
+        write_range_filter(writer, parameter_track_property_filter, filter) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+    TrackNamespacePrefix(value) =>
+      match write_namespace(writer, value) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+  }
+  Ok(())
+}
+
+///|
 fn write_parameters(
   writer : ByteWriter,
   parameters : Array[MessageParameter],
@@ -525,295 +960,381 @@ fn write_parameters(
   let mut previous = 0UL
   let mut first = true
   for parameter in parameters {
-    if parameter.kind < previous {
+    let kind = parameter.kind()
+    if kind < previous {
       return Err(OptionsOutOfOrder)
     }
-    if !first &&
-      parameter.kind == previous &&
-      !parameter_repeatable(parameter.kind) {
-      return Err(DuplicateParameter(parameter.kind))
+    if !first && kind == previous && !parameter_repeatable(kind) {
+      return Err(DuplicateParameter(kind))
     }
-    writer.write_vi64(parameter.kind - previous)
-    match (parameter.kind, parameter.value) {
-      (0x10, Byte(value)) => {
-        if value > 1 {
-          return Err(InvalidParameterValue(parameter.kind))
-        }
-        writer.write_byte(value)
-      }
-      (0x20, Byte(value)) => writer.write_byte(value)
-      (0x35, Byte(value)) => {
-        if value > 1 {
-          return Err(InvalidParameterValue(parameter.kind))
-        }
-        writer.write_byte(value)
-      }
-      (0x22, Byte(value)) => {
-        if value < 1 || value > 2 {
-          return Err(InvalidParameterValue(parameter.kind))
-        }
-        writer.write_byte(value)
-      }
-      (0x09, Location(group, object)) => {
-        writer.write_vi64(group)
-        writer.write_vi64(object)
-      }
-      (0x02 | 0x04 | 0x06 | 0x08 | 0x0a | 0x32, VarInt(value)) =>
-        writer.write_vi64(value)
-      (0x03, Data(value)) => {
-        writer.write_vi64(value.length().to_uint64())
-        writer.write_bytes(value)
-      }
-      (0x21, LocationFilter(filter)) =>
-        match write_location_filter(writer, filter) {
-          Ok(_) => ()
-          Err(error) => return Err(error)
-        }
-      (0x23, FillParameters(inner)) => {
-        match validate_parameters_scope(inner, FillParameters) {
-          Ok(_) => ()
-          Err(error) => return Err(error)
-        }
-        let body = ByteWriter::new(capacity=0)
-        match write_parameters(body, inner) {
-          Ok(_) => ()
-          Err(error) => return Err(error)
-        }
-        writer.write_vi64(body.length().to_uint64())
-        writer.write_writer(body)
-      }
-      (0x25 | 0x26 | 0x27 | 0x28 | 0x29, RangeFilter(filter)) =>
-        match write_range_filter(writer, parameter.kind, filter) {
-          Ok(_) => ()
-          Err(error) => return Err(error)
-        }
-      (0x34, NamespacePrefix(value)) =>
-        match write_namespace(writer, value) {
-          Ok(_) => ()
-          Err(error) => return Err(error)
-        }
-      _ => return Err(UnsupportedParameter(parameter.kind))
+    writer.write_vi64(kind - previous)
+    match write_parameter_value(writer, parameter) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
     }
-    previous = parameter.kind
+    previous = kind
     first = false
   }
   Ok(())
 }
 
 ///|
-fn parameter_repeatable(kind : UInt64) -> Bool {
-  kind == 0x03 || (kind >= 0x25 && kind <= 0x29)
+fn read_parameter_value(
+  input : BytesView,
+  offset : Int32,
+  end : Int32,
+  kind : UInt64,
+  wire : ParameterWire,
+  allow_fill_parameters : Bool,
+) -> Result[(MessageParameter, Int32), DecodeError] {
+  match wire {
+    VarInt => {
+      guard read_vi64_view(input, offset, end) is Some((value, next)) else {
+        return Err(
+          DecodeError::new(MalformedControlMessage, ParameterField, offset),
+        )
+      }
+      let parameter = if kind == parameter_object_delivery_timeout {
+        ObjectDeliveryTimeout(value)
+      } else if kind == parameter_rendezvous_timeout {
+        RendezvousTimeout(value)
+      } else if kind == parameter_subgroup_delivery_timeout {
+        SubgroupDeliveryTimeout(value)
+      } else if kind == parameter_expires {
+        Expires(value)
+      } else if kind == parameter_fill_timeout {
+        FillTimeout(value)
+      } else if kind == parameter_new_group_request {
+        NewGroupRequest(value)
+      } else {
+        return Err(
+          DecodeError::new(UnsupportedParameter(kind), ParameterField, offset),
+        )
+      }
+      Ok((parameter, next))
+    }
+    Byte => {
+      if offset >= end {
+        return Err(
+          DecodeError::new(MalformedControlMessage, ParameterField, offset),
+        )
+      }
+      let value = input[offset]
+      let next = offset + 1
+      let parameter = if kind == parameter_forward {
+        if value > 1 {
+          return Err(
+            DecodeError::new(
+              InvalidParameterValue(kind),
+              ParameterField,
+              offset,
+            ),
+          )
+        }
+        Forward(value != 0)
+      } else if kind == parameter_include_properties {
+        if value > 1 {
+          return Err(
+            DecodeError::new(
+              InvalidParameterValue(kind),
+              ParameterField,
+              offset,
+            ),
+          )
+        }
+        IncludeProperties(value != 0)
+      } else if kind == parameter_group_order {
+        if value == 1 {
+          GroupOrder(Ascending)
+        } else if value == 2 {
+          GroupOrder(Descending)
+        } else {
+          return Err(
+            DecodeError::new(
+              InvalidParameterValue(kind),
+              ParameterField,
+              offset,
+            ),
+          )
+        }
+      } else if kind == parameter_subscriber_priority {
+        SubscriberPriority(value)
+      } else {
+        return Err(
+          DecodeError::new(UnsupportedParameter(kind), ParameterField, offset),
+        )
+      }
+      Ok((parameter, next))
+    }
+    Bytes => {
+      let (value, next) = match
+        read_bytes_view(input, offset, end, ParameterField) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      Ok((AuthorizationToken(value), next))
+    }
+    Location => {
+      guard read_vi64_view(input, offset, end) is Some((group, after_group)) else {
+        return Err(
+          DecodeError::new(MalformedControlMessage, ParameterField, offset),
+        )
+      }
+      guard read_vi64_view(input, after_group, end) is Some((object, next)) else {
+        return Err(
+          DecodeError::new(MalformedControlMessage, ParameterField, after_group),
+        )
+      }
+      Ok((LargestObject(group, object), next))
+    }
+    LocationFilter => {
+      let (filter, next) = match read_location_filter(input, offset, end) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      Ok((LocationFilter(filter), next))
+    }
+    FillParameters => {
+      if !allow_fill_parameters {
+        return Err(
+          DecodeError::new(InvalidParameterScope(kind), ParameterField, offset),
+        )
+      }
+      let (body, next) = match
+        read_bytes_view(input, offset, end, ParameterField) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      let body_start = next - body.length()
+      let (inner, consumed) = match
+        read_parameters_at(body, 0, body.length(), false) {
+        Ok(value) => value
+        Err(error) =>
+          return Err(
+            DecodeError::new(
+              error.cause(),
+              ParameterField,
+              body_start + error.offset,
+            ),
+          )
+      }
+      if consumed != body.length() {
+        return Err(
+          DecodeError::new(MalformedControlMessage, ParameterField, body_start),
+        )
+      }
+      match validate_parameters_scope(inner, FillParameters) {
+        Ok(_) => ()
+        Err(error) =>
+          return Err(DecodeError::new(error, ParameterField, body_start))
+      }
+      Ok((FillParameters(inner), next))
+    }
+    RangeFilter => {
+      let (filter, next) = match read_range_filter(input, offset, end, kind) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      let parameter = if kind == parameter_subgroup_filter {
+        SubgroupFilter(filter)
+      } else if kind == parameter_object_id_filter {
+        ObjectIdFilter(filter)
+      } else if kind == parameter_priority_filter {
+        PriorityFilter(filter)
+      } else if kind == parameter_object_property_filter {
+        ObjectPropertyFilter(filter)
+      } else if kind == parameter_track_property_filter {
+        TrackPropertyFilter(filter)
+      } else {
+        return Err(
+          DecodeError::new(UnsupportedParameter(kind), ParameterField, offset),
+        )
+      }
+      Ok((parameter, next))
+    }
+    NamespacePrefix => {
+      let (track_namespace, next) = match
+        read_track_namespace_at(input, offset, end) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      Ok((TrackNamespacePrefix(track_namespace), next))
+    }
+  }
 }
 
 ///|
 fn read_parameters_at(
-  input : Bytes,
+  input : BytesView,
   offset : Int32,
   end : Int32,
   allow_fill_parameters : Bool,
-) -> Result[(Array[MessageParameter], Int32), CodecError] {
-  guard read_varint_at(input, offset, end) is Some((count, first_next)) else {
-    return Err(MalformedControlMessage)
+) -> Result[(Array[MessageParameter], Int32), DecodeError] {
+  guard read_vi64_view(input, offset, end) is Some((count, first_next)) else {
+    return Err(
+      DecodeError::new(MalformedControlMessage, ParameterField, offset),
+    )
   }
   if count > (end - first_next).to_uint64() {
-    return Err(MalformedControlMessage)
+    return Err(
+      DecodeError::new(MalformedControlMessage, ParameterField, offset),
+    )
   }
   let parameters : Array[MessageParameter] = []
   let mut previous = 0UL
   let mut next = first_next
   for i in 0..<count.to_int() {
-    guard read_varint_at(input, next, end) is Some((delta, after_delta)) else {
-      return Err(MalformedControlMessage)
+    guard read_vi64_view(input, next, end) is Some((delta, after_delta)) else {
+      return Err(
+        DecodeError::new(MalformedControlMessage, ParameterField, next),
+      )
     }
-    if delta > 0xffffffffffffffffUL - previous {
-      return Err(MalformedControlMessage)
+    if delta > max_vi64_value - previous {
+      return Err(
+        DecodeError::new(MalformedControlMessage, ParameterField, next),
+      )
     }
     let kind = previous + delta
     if i > 0 && delta == 0 && !parameter_repeatable(kind) {
-      return Err(DuplicateParameter(kind))
+      return Err(
+        DecodeError::new(DuplicateParameter(kind), ParameterField, next),
+      )
     }
-    let value = match kind {
-      0x10 | 0x20 | 0x22 | 0x35 => {
-        if after_delta >= end {
-          return Err(MalformedControlMessage)
-        }
-        let byte = input[after_delta]
-        if (kind == 0x10 && byte > 1) ||
-          (kind == 0x22 && (byte < 1 || byte > 2)) ||
-          (kind == 0x35 && byte > 1) {
-          return Err(InvalidParameterValue(kind))
-        }
-        next = after_delta + 1
-        Byte(byte)
-      }
-      0x09 => {
-        guard read_varint_at(input, after_delta, end)
-          is Some((group, after_group)) else {
-          return Err(MalformedControlMessage)
-        }
-        guard read_varint_at(input, after_group, end)
-          is Some((object, after_object)) else {
-          return Err(MalformedControlMessage)
-        }
-        next = after_object
-        Location(group, object)
-      }
-      0x02 | 0x04 | 0x06 | 0x08 | 0x0a | 0x32 => {
-        guard read_varint_at(input, after_delta, end)
-          is Some((value, after_value)) else {
-          return Err(MalformedControlMessage)
-        }
-        next = after_value
-        VarInt(value)
-      }
-      0x03 => {
-        guard read_bytes_at(input, after_delta, end)
-          is Some((value, after_value)) else {
-          return Err(MalformedControlMessage)
-        }
-        next = after_value
-        Data(value)
-      }
-      0x21 => {
-        let (filter, after_filter) = match
-          read_location_filter(input, after_delta, end) {
-          Ok(value) => value
-          Err(error) => return Err(error)
-        }
-        next = after_filter
-        LocationFilter(filter)
-      }
-      0x23 => {
-        if !allow_fill_parameters {
-          return Err(InvalidParameterScope(kind))
-        }
-        guard read_bytes_at(input, after_delta, end) is Some((body, after_body)) else {
-          return Err(MalformedControlMessage)
-        }
-        let (inner, consumed) = match
-          read_parameters_at(body, 0, body.length(), false) {
-          Ok(value) => value
-          Err(error) => return Err(error)
-        }
-        if consumed != body.length() {
-          return Err(MalformedControlMessage)
-        }
-        match validate_parameters_scope(inner, FillParameters) {
-          Ok(_) => ()
-          Err(error) => return Err(error)
-        }
-        next = after_body
-        FillParameters(inner)
-      }
-      0x25 | 0x26 | 0x27 | 0x28 | 0x29 => {
-        let (filter, after_filter) = match
-          read_range_filter(input, after_delta, end, kind) {
-          Ok(value) => value
-          Err(error) => return Err(error)
-        }
-        next = after_filter
-        RangeFilter(filter)
-      }
-      0x34 => {
-        guard read_track_namespace_at(input, after_delta, end)
-          is Some((track_namespace, after_namespace)) else {
-          return Err(MalformedControlMessage)
-        }
-        next = after_namespace
-        NamespacePrefix(track_namespace)
-      }
-      _ => return Err(UnsupportedParameter(kind))
+    let meta = match parameter_meta(kind) {
+      Some(value) => value
+      None =>
+        return Err(
+          DecodeError::new(
+            UnsupportedParameter(kind),
+            ParameterField,
+            after_delta,
+          ),
+        )
     }
-    parameters.push({ kind, value, })
+    let (parameter, after_value) = match
+      read_parameter_value(
+        input,
+        after_delta,
+        end,
+        kind,
+        meta.wire,
+        allow_fill_parameters,
+      ) {
+      Ok(value) => value
+      Err(error) => return Err(error)
+    }
+    parameters.push(parameter)
     previous = kind
+    next = after_value
   }
   Ok((parameters, next))
 }
 
 ///|
 fn read_namespace_fields_at(
-  input : Bytes,
+  input : BytesView,
   offset : Int32,
   end : Int32,
   count : UInt64,
-) -> (Array[Bytes], Int32, Int32)? {
+  field : DecodeField,
+) -> Result[(Array[Bytes], Int32, Int32), DecodeError] {
   let fields : Array[Bytes] = []
   let mut total = 0
   let mut next = offset
   for _ in 0..<count.to_int() {
-    guard read_bytes_at(input, next, end) is Some((field, field_end)) else {
-      return None
+    guard read_vi64_view(input, next, end) is Some((length, after_length)) else {
+      return Err(DecodeError::new(MalformedControlMessage, field, next))
     }
-    if field.is_empty() {
-      return None
+    if length == 0UL {
+      return Err(DecodeError::new(InvalidTrackName, field, next))
     }
-    total += field.length()
-    if total > 4096 {
-      return None
+    if length > (end - after_length).to_uint64() {
+      return Err(DecodeError::new(MalformedControlMessage, field, next))
     }
-    fields.push(field)
+    let field_end = after_length + length.to_int()
+    let value = input[after_length:field_end].to_owned()
+    total += value.length()
+    if total > max_track_name_bytes {
+      return Err(DecodeError::new(InvalidTrackName, field, next))
+    }
+    fields.push(value)
     next = field_end
   }
-  Some((fields, total, next))
+  Ok((fields, total, next))
 }
 
 ///|
 fn read_track_at(
-  input : Bytes,
+  input : BytesView,
   offset : Int32,
   end : Int32,
-) -> (TrackName, Int32)? {
-  guard read_varint_at(input, offset, end) is Some((field_count, first_next)) else {
-    return None
+) -> Result[(TrackName, Int32), DecodeError] {
+  guard read_vi64_view(input, offset, end) is Some((field_count, first_next)) else {
+    return Err(
+      DecodeError::new(MalformedControlMessage, TrackNameField, offset),
+    )
   }
-  if field_count > 32UL {
-    return None
+  if field_count > max_track_namespace_fields.to_uint64() {
+    return Err(DecodeError::new(InvalidTrackName, TrackNameField, offset))
   }
-  guard read_namespace_fields_at(input, first_next, end, field_count)
-    is Some((namespace_fields, total, next)) else {
-    return None
+  let (namespace_fields, total, next) = match
+    read_namespace_fields_at(
+      input,
+      first_next,
+      end,
+      field_count,
+      TrackNameField,
+    ) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
-  guard read_bytes_at(input, next, end) is Some((name, name_end)) else {
-    return None
+  let (name, name_end) = match
+    read_bytes_view(input, next, end, TrackNameField) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
-  if total + name.length() > 4096 {
-    return None
+  if total + name.length() > max_track_name_bytes {
+    return Err(DecodeError::new(InvalidTrackName, TrackNameField, next))
   }
-  Some(({ namespace_fields, name, }, name_end))
+  Ok(({ namespace_fields, name, }, name_end))
 }
 
 ///|
 fn read_track_namespace_at(
-  input : Bytes,
+  input : BytesView,
   offset : Int32,
   end : Int32,
-) -> (TrackNamespace, Int32)? {
-  guard read_varint_at(input, offset, end) is Some((count, first_next)) else {
-    return None
+) -> Result[(TrackNamespace, Int32), DecodeError] {
+  guard read_vi64_view(input, offset, end) is Some((count, first_next)) else {
+    return Err(
+      DecodeError::new(MalformedControlMessage, TrackNamespaceField, offset),
+    )
   }
-  if count > 32UL {
-    return None
+  if count > max_track_namespace_fields.to_uint64() {
+    return Err(DecodeError::new(InvalidTrackName, TrackNamespaceField, offset))
   }
-  guard read_namespace_fields_at(input, first_next, end, count)
-    is Some((fields, _, next)) else {
-    return None
+  let (fields, _, next) = match
+    read_namespace_fields_at(input, first_next, end, count, TrackNamespaceField) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
-  Some(({ fields, }, next))
+  Ok(({ fields, }, next))
 }
 
 ///|
 fn read_reason_at(
-  input : Bytes,
+  input : BytesView,
   offset : Int32,
   end : Int32,
-) -> (Bytes, Int32)? {
-  guard read_bytes_at(input, offset, end) is Some((reason, next)) else {
-    return None
+) -> Result[(Bytes, Int32), DecodeError] {
+  let (reason, next) = match read_bytes_view(input, offset, end, ReasonField) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
-  if reason.length() > 1024 {
-    return None
+  if reason.length() > max_reason_length {
+    return Err(DecodeError::new(MalformedControlMessage, ReasonField, offset))
   }
-  Some((reason, next))
+  Ok((reason, next))
 }
 
 ///|
@@ -845,12 +1366,6 @@ pub extend RangeFilter with Debug::{to_repr}
 
 ///|
 pub extend RangeFilter with Eq::{equal, not_equal}
-
-///|
-pub extend ParameterValue with Debug::{to_repr}
-
-///|
-pub extend ParameterValue with Eq::{equal, not_equal}
 
 ///|
 pub extend MessageParameter with Debug::{to_repr}

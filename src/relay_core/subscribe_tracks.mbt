@@ -306,11 +306,8 @@ fn RelayCore::stop_outgoing_publish(
     None => None
   }
   match link {
-    Some(value) if value.active && !value.done_sent => {
-      value.stopping = true
-      value.pending_done = Some({ code: 2UL, reason: b"", })
-      self.try_complete_link(value)
-    }
+    Some(value) if value.active && !value.done_sent =>
+      self.begin_link_stop(conn, value)
     _ => conn.outgoing_publishes.remove(request_id)
   }
 }
@@ -622,8 +619,9 @@ fn RelayCore::maybe_create_outgoing_publish_link(
     active_targets: {},
     fill_pending: 0,
     pending_done: None,
+    drain_deadline_ms: None,
   }
-  hub.links.push(link)
+  hub.links[link_id] = link
   conn.links_by_stream[stream] = link
   conn.links_by_id[link_id] = link
 }
@@ -657,18 +655,12 @@ fn RelayCore::handle_local_subscription_ended(
     link.active = false
     link.done_sent = true
     link.pending_done = None
+    link.drain_deadline_ms = None
+    conn.stopping_links.remove(link.id)
     link.retry_on_timer = false
     self.drop_link_targets(conn, link)
     match self.tracks.get(link.track_key) {
-      Some(track) => {
-        let kept : Array[SubscriberLink] = []
-        for entry in track.links {
-          if entry.id != link.id {
-            kept.push(entry)
-          }
-        }
-        track.links = kept
-      }
+      Some(track) => track.links.remove(link.id)
       None => ()
     }
     remove_link_maps(conn, link)

@@ -29,6 +29,7 @@ pub(all) enum WebTransportDatagramEvent {
 
 ///|
 priv struct WebTransportDatagramManager {
+  config : WebTransportConfig
   mut reader : @streams.ReadableStreamDefaultReader?
   mut writer : @streams.WritableStreamDefaultWriter?
   datagrams : @js.Any
@@ -44,20 +45,9 @@ priv struct WebTransportDatagramManager {
 }
 
 ///|
-let max_pending_datagram_sends : Int32 = 64
-
-///|
-let max_pending_datagram_send_bytes : Int32 = 1024 * 1024
-
-///|
-let max_pending_datagram_receives : Int32 = 256
-
-///|
-let max_pending_datagram_receive_bytes : Int32 = 1024 * 1024
-
-///|
 fn WebTransportDatagramManager::new(
   raw : @js.Any,
+  config : WebTransportConfig,
 ) -> WebTransportDatagramManager {
   let datagrams = raw["datagrams"]
   let enabled = !@js.is_nullish(datagrams) &&
@@ -76,13 +66,15 @@ fn WebTransportDatagramManager::new(
     None
   }
   {
+    config,
     reader,
     writer,
     datagrams,
     queue: @deque.from_array([]),
     waiters: @deque.from_array([]),
     send_budget: SendQueueBudget::new(
-      max_pending_datagram_sends, max_pending_datagram_send_bytes,
+      config.max_pending_datagram_sends,
+      config.max_pending_datagram_send_bytes,
     ),
     pending_receive_bytes: Ref(0),
     receive_queue_full: Ref(false),
@@ -169,9 +161,10 @@ fn WebTransportDatagramManager::start_reading(
                   match self.waiters.pop_front() {
                     Some(waiter) => waiter(DatagramReceived(bytes))
                     None =>
-                      if self.queue.length() < max_pending_datagram_receives &&
+                      if self.queue.length() <
+                        self.config.max_pending_datagram_receives &&
                         bytes.length() <=
-                        max_pending_datagram_receive_bytes -
+                        self.config.max_pending_datagram_receive_bytes -
                         self.pending_receive_bytes.val {
                         self.queue.push_back(bytes)
                         self.pending_receive_bytes.val += bytes.length()
@@ -262,6 +255,63 @@ fn WebTransportDatagramManager::next_datagram(
 }
 
 ///|
+fn WebTransportDatagramManager::current_max_length(
+  self : WebTransportDatagramManager,
+) -> Result[Int32, WebTransportFailure] {
+  let max_result = @js.throwable(fn() -> Result[Int32, @js.Any] {
+    let max_length : Int32 = self.datagrams["maxDatagramSize"].cast()
+    Ok(max_length)
+  }) catch {
+    ThrowError(error) => Err(error)
+  }
+  match max_result {
+    Ok(max_length) => Ok(max_length)
+    Err(error) => Err(webtransport_failure(error))
+  }
+}
+
+///|
+/// Classify whether a datagram of `bytes_len` bytes can be queued now without
+/// starting a browser write. The transport uses `DatagramQueueFull` for
+/// backpressure (`Retry`); other failures map to explicit write outcomes.
+fn WebTransportDatagramManager::preflight_send(
+  self : WebTransportDatagramManager,
+  bytes_len : Int32,
+) -> WebTransportDatagramError? {
+  guard self.writer is Some(_) else {
+    return Some(
+      if self.ended.val {
+        DatagramConnectionClosed
+      } else {
+        DatagramUnavailable
+      },
+    )
+  }
+  if self.ended.val {
+    return Some(DatagramConnectionClosed)
+  }
+  match self.current_max_length() {
+    Err(failure) => Some(DatagramWriteFailed(failure))
+    Ok(max_length) =>
+      if bytes_len > max_length {
+        Some(DatagramTooLarge(bytes_len, max_length))
+      } else if !self.send_budget.has_capacity(bytes_len) {
+        Some(DatagramQueueFull)
+      } else {
+        None
+      }
+  }
+}
+
+///|
+fn WebTransportDatagramManager::has_send_capacity(
+  self : WebTransportDatagramManager,
+  bytes_len : Int32,
+) -> Bool {
+  self.preflight_send(bytes_len) is None
+}
+
+///|
 fn WebTransportDatagramManager::send_datagram(
   self : WebTransportDatagramManager,
   bytes : Bytes,
@@ -280,18 +330,10 @@ fn WebTransportDatagramManager::send_datagram(
   if self.ended.val {
     return @js.Promise::resolve(Err(DatagramConnectionClosed))
   }
-  let max_result = @js.throwable(fn() -> Result[Int32, @js.Any] {
-    let max_length : Int32 = self.datagrams["maxDatagramSize"].cast()
-    Ok(max_length)
-  }) catch {
-    ThrowError(error) => Err(error)
-  }
-  let max_length = match max_result {
+  let max_length = match self.current_max_length() {
     Ok(max_length) => max_length
-    Err(error) =>
-      return @js.Promise::resolve(
-        Err(DatagramWriteFailed(webtransport_failure(error))),
-      )
+    Err(failure) =>
+      return @js.Promise::resolve(Err(DatagramWriteFailed(failure)))
   }
   if bytes.length() > max_length {
     return @js.Promise::resolve(
@@ -317,14 +359,8 @@ fn WebTransportDatagramManager::send_datagram(
     if self.ended.val {
       return complete(Err(DatagramConnectionClosed))
     }
-    let max_result = @js.throwable(fn() -> Result[Int32, @js.Any] {
-      let current_max_length : Int32 = self.datagrams["maxDatagramSize"].cast()
-      Ok(current_max_length)
-    }) catch {
-      ThrowError(error) => Err(error)
-    }
-    match max_result {
-      Err(error) => fail_send(error)
+    match self.current_max_length() {
+      Err(failure) => complete(Err(DatagramWriteFailed(failure)))
       Ok(current_max_length) =>
         if bytes.length() > current_max_length {
           complete(Err(DatagramTooLarge(bytes.length(), current_max_length)))

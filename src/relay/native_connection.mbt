@@ -243,7 +243,7 @@ fn NativeConnection::handle_connected(self : NativeConnection) -> Unit {
   }
   match alpn {
     Some(value) =>
-      if value == b"h3" {
+      if value == @protocol.http3_alpn_bytes() {
         self.start_h3()
       } else {
         match @protocol.version_from_alpn_bytes(value) {
@@ -320,6 +320,9 @@ fn classify_h3_action_error(
   action : @http3.Action,
   error : @transport.TransportError,
 ) -> H3ActionErrorKind {
+  if @transport.is_stream_send_side_closed(error) {
+    return IgnoreH3Action
+  }
   match error {
     SendQueueFull => RetryH3Action
     ConnectionClosed | ServerClosed => FatalH3Action
@@ -479,7 +482,7 @@ fn NativeConnection::handle_h3_event(
   event : @transport.Event,
 ) -> Unit {
   match event {
-    Timeout | Connected => ()
+    Timeout | Connected | ShutdownComplete => ()
     StreamDropped(_, _) => ()
     Datagram(data) =>
       match self.h3 {
@@ -848,4 +851,12 @@ impl @transport.ConnectionOps for NativeConnection with fn poll_close_connection
   timeout_ms,
 ) {
   @transport.ConnectionOps::poll_close_connection(self.raw, now_ms, timeout_ms)
+}
+
+///|
+impl @transport.ConnectionOps for NativeConnection with fn on_close(
+  self,
+  observer,
+) {
+  @transport.ConnectionOps::on_close(self.raw, observer)
 }

@@ -7,7 +7,7 @@ priv type RawConnection
 priv type RawStream
 
 ///|
-#borrow(host, alpn, ca_path)
+#borrow(host, alpn, ca_path, registration_name, event_codes)
 extern "C" fn native_connect(
   host : Bytes,
   port : Int32,
@@ -28,6 +28,9 @@ extern "C" fn native_connect(
   execution_profile : Int32,
   send_buffering : Bool,
   datagram_receive : Bool,
+  registration_name : Bytes,
+  event_codes : Bytes,
+  event_codes_len : Int32,
 ) -> RawConnection = "moq_connection_connect"
 
 ///|
@@ -58,14 +61,6 @@ extern "C" fn native_orig_dest_cid(
   out : Bytes,
   capacity : Int32,
 ) -> Int32 = "moq_connection_orig_dest_cid"
-
-///|
-#borrow(out)
-extern "C" fn native_negotiated_alpn(
-  connection : RawConnection,
-  out : Bytes,
-  capacity : Int32,
-) -> Int32 = "moq_connection_negotiated_alpn"
 
 ///|
 extern "C" fn native_stream_close(
@@ -99,17 +94,16 @@ extern "C" fn native_stop_receiving(
 ) -> Int32 = "moq_connection_stop_receiving"
 
 ///|
-#borrow(data, status_out)
+/// Writes the backend status and an allocation-failure flag into `result_out`
+/// (two little-endian 32-bit values) without a numeric result-code contract.
+#borrow(data, result_out)
 extern "C" fn native_send_datagram(
   connection : RawConnection,
   data : Bytes,
   length : Int32,
   id : Int64,
-  status_out : Bytes,
-) -> Int32 = "moq_connection_send_datagram"
-
-///|
-extern "C" fn native_datagram_state(connection : RawConnection) -> Int64 = "moq_connection_datagram_state"
+  result_out : Bytes,
+) -> Unit = "moq_connection_send_datagram"
 
 ///|
 extern "C" fn native_pop(connection : RawConnection) -> Int32 = "moq_connection_pop"
@@ -142,7 +136,10 @@ extern "C" fn native_shutdown(
 extern "C" fn native_shutdown_complete(connection : RawConnection) -> Bool = "moq_connection_shutdown_complete"
 
 ///|
-extern "C" fn native_force_close(connection : RawConnection) -> Unit = "moq_connection_force_close"
+extern "C" fn native_force_close(
+  connection : RawConnection,
+  error_code : Int64,
+) -> Unit = "moq_connection_force_close"
 
 ///|
 extern "C" fn native_abandon(connection : RawConnection) -> Unit = "moq_connection_abandon"
@@ -167,7 +164,7 @@ pub fn monotonic_now_ms() -> UInt64 {
 priv type RawServer
 
 ///|
-#borrow(cert_path, key_path, host, alpn, extra_alpn, status_out)
+#borrow(cert_path, key_path, host, alpn, extra_alpn, registration_name, event_codes, status_codes, status_out)
 extern "C" fn native_server_listen(
   cert_path : Bytes,
   key_path : Bytes,
@@ -188,6 +185,12 @@ extern "C" fn native_server_listen(
   execution_profile : Int32,
   send_buffering : Bool,
   datagram_receive : Bool,
+  bind_address_family : Int32,
+  registration_name : Bytes,
+  event_codes : Bytes,
+  event_codes_len : Int32,
+  status_codes : Bytes,
+  status_codes_len : Int32,
   status_out : Bytes,
 ) -> RawServer = "moq_server_listen"
 

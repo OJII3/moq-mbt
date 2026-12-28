@@ -33,10 +33,11 @@ test "driver operations map session errors while preserving notices" {
   assert_eq(transport.opens.length(), 1)
   assert_eq(ops.start(), Err(Session(UnexpectedMessage)))
   assert_false(driver.failed())
-  assert_eq(
-    session.receive(DatagramSendFailed(DatagramToken(1UL), Unavailable)),
-    Ok([]),
-  )
+  let effects = session
+    .receive_effects(DatagramSendFailed(DatagramToken(1UL), Unavailable))
+    .unwrap()
+  route_session_notices(driver, effects)
+  assert_eq(effects.actions(), [])
   assert_eq(ops.start(), Err(Session(UnexpectedMessage)))
   assert_false(driver.failed())
   assert_eq(driver.take_notices(), [

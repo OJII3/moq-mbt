@@ -128,7 +128,7 @@ fn main {
   }
   let mut bind_host = "0.0.0.0"
   let mut port_text = "4443"
-  let mut config = @relay_core.RelayConfig::default()
+  let mut config = @relay.RelayServerConfig::default()
   let mut valid = true
   let positionals : Array[String] = []
   let tls_certs : Array[String] = []
@@ -147,51 +147,85 @@ fn main {
       port_text = arg[7:].to_owned()
     } else if option_value(arg, "max-connections") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_connections: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_connections: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-tracks") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_tracks: value, }
+        Some(value) =>
+          config = { ..config, relay: { ..config.relay, max_tracks: value, }, }
         None => valid = false
       }
     } else if option_value(arg, "max-namespaces") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_namespaces: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_namespaces: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-cache-bytes-per-track") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_cache_bytes_per_track: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_cache_bytes_per_track: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-cache-bytes-total") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_cache_bytes_total: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_cache_bytes_total: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-buffered-bytes-per-destination")
       is Some(text) {
       match parse_u64(text) {
         Some(value) =>
-          config = { ..config, max_buffered_bytes_per_destination: value, }
+          config = {
+            ..config,
+            relay: {
+              ..config.relay,
+              max_buffered_bytes_per_destination: value,
+            },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-buffered-bytes-total") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_buffered_bytes_total: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_buffered_bytes_total: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-buffered-bytes-per-connection")
       is Some(text) {
       match parse_u64(text) {
         Some(value) =>
-          config = { ..config, max_buffered_bytes_per_connection: value, }
+          config = {
+            ..config,
+            relay: { ..config.relay, max_buffered_bytes_per_connection: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-fetch-response-bytes") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_fetch_response_bytes: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_fetch_response_bytes: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-session-buffered-bytes") is Some(text) {
@@ -199,9 +233,12 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            session_config: {
-              ..config.session_config,
-              max_session_buffered_bytes: value,
+            relay: {
+              ..config.relay,
+              session_config: {
+                ..config.relay.session_config,
+                max_session_buffered_bytes: value,
+              },
             },
           }
         None => valid = false
@@ -210,17 +247,23 @@ fn main {
       if text == "backpressure" {
         config = {
           ..config,
-          driver_config: {
-            ..config.driver_config,
-            pending_overflow: Backpressure,
+          relay: {
+            ..config.relay,
+            driver_config: {
+              ..config.relay.driver_config,
+              pending_overflow: Backpressure,
+            },
           },
         }
       } else if text == "fail-session" {
         config = {
           ..config,
-          driver_config: {
-            ..config.driver_config,
-            pending_overflow: FailSession,
+          relay: {
+            ..config.relay,
+            driver_config: {
+              ..config.relay.driver_config,
+              pending_overflow: FailSession,
+            },
           },
         }
       } else {
@@ -228,47 +271,83 @@ fn main {
       }
     } else if option_value(arg, "max-link-queued-bytes") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_link_queued_bytes: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_link_queued_bytes: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-request-wait-ms") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_request_wait_ms: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_request_wait_ms: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-pending-subscriptions") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_pending_subscriptions: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_pending_subscriptions: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-rendezvous-timeout-ms") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_rendezvous_timeout_ms: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_rendezvous_timeout_ms: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-upstream-fetch-jobs") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_upstream_fetch_jobs: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_upstream_fetch_jobs: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-filter-ranges") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, max_filter_ranges: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_filter_ranges: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "goaway-timeout-ms") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, goaway_timeout_ms: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, goaway_timeout_ms: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "publish-done-retry-ms") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, publish_done_retry_ms: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, publish_done_retry_ms: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "publish-done-retry-max-ms") is Some(text) {
       match parse_u64(text) {
-        Some(value) => config = { ..config, publish_done_retry_max_ms: value, }
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, publish_done_retry_max_ms: value, },
+          }
         None => valid = false
       }
     } else if option_value(arg, "max-queued-bytes") is Some(text) {
@@ -276,10 +355,7 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            transport_config: {
-              ..config.transport_config,
-              max_queued_bytes: value,
-            },
+            transport: { ..config.transport, max_queued_bytes: value, },
           }
         None => valid = false
       }
@@ -288,10 +364,7 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            transport_config: {
-              ..config.transport_config,
-              max_queued_events: value,
-            },
+            transport: { ..config.transport, max_queued_events: value, },
           }
         None => valid = false
       }
@@ -300,10 +373,7 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            transport_config: {
-              ..config.transport_config,
-              max_local_streams: value,
-            },
+            transport: { ..config.transport, max_local_streams: value, },
           }
         None => valid = false
       }
@@ -312,8 +382,8 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            transport_config: {
-              ..config.transport_config,
+            transport: {
+              ..config.transport,
               max_active_incoming_streams: value,
             },
           }
@@ -324,8 +394,8 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            transport_config: {
-              ..config.transport_config,
+            transport: {
+              ..config.transport,
               max_active_outgoing_streams: value,
             },
           }
@@ -336,10 +406,7 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            transport_config: {
-              ..config.transport_config,
-              max_peer_bidi_streams: value,
-            },
+            transport: { ..config.transport, max_peer_bidi_streams: value, },
           }
         None => valid = false
       }
@@ -348,10 +415,7 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            transport_config: {
-              ..config.transport_config,
-              max_peer_unidi_streams: value,
-            },
+            transport: { ..config.transport, max_peer_unidi_streams: value, },
           }
         None => valid = false
       }
@@ -360,10 +424,7 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            transport_config: {
-              ..config.transport_config,
-              handshake_timeout_ms: value,
-            },
+            transport: { ..config.transport, handshake_timeout_ms: value, },
           }
         None => valid = false
       }
@@ -372,10 +433,7 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            transport_config: {
-              ..config.transport_config,
-              idle_timeout_ms: value,
-            },
+            transport: { ..config.transport, idle_timeout_ms: value, },
           }
         None => valid = false
       }
@@ -384,10 +442,7 @@ fn main {
         Some(value) =>
           config = {
             ..config,
-            transport_config: {
-              ..config.transport_config,
-              close_timeout_ms: value,
-            },
+            transport: { ..config.transport, close_timeout_ms: value, },
           }
         None => valid = false
       }
@@ -551,7 +606,25 @@ fn main {
       }
       None => {
         flush_stdout()
-        server.run()
+        server.run(on_failures=fn(failures) {
+          for failure in failures {
+            match failure {
+              UnexpectedSessionError(connection_id, error) =>
+                eprintln(
+                  "relay failure: unexpected session error on connection \{connection_id}: \{error.message()}",
+                )
+              DriverFailed(connection_id) =>
+                eprintln(
+                  "relay failure: connection \{connection_id} driver failed",
+                )
+              DroppedDatagram(publisher, subscriber, error) =>
+                eprintln(
+                  "relay failure: dropped datagram from connection \{publisher} to \{subscriber}: \{error.message()}",
+                )
+              @relay_core.RelayFailure::.. => eprintln("relay failure")
+            }
+          }
+        })
       }
     }
   } catch {

@@ -55,25 +55,25 @@ test "accept_namespace_subscription rolls back on max_active_namespaces overflow
     server.accept_namespace_subscription(request, [ns1, ns2]),
     Err(BufferLimitExceeded),
   )
-  let inbound = server.namespaces.inbound_namespace_subscriptions
+  let inbound = server.requests.namespaces.inbound_namespace_subscriptions
     .get(StreamId(40))
     .unwrap()
-  assert_true(inbound.state.is_pending())
+  assert_true(inbound.core.state.is_pending())
   assert_true(inbound.active_namespaces.is_empty())
-  assert_true(server.namespaces.application_namespaces.is_empty())
+  assert_true(server.requests.namespaces.application_namespaces.is_empty())
   assert_eq(server.take_notices(), [])
 
   let actions = server.accept_namespace_subscription(request, [ns1]).unwrap()
-  let inbound = server.namespaces.inbound_namespace_subscriptions
+  let inbound = server.requests.namespaces.inbound_namespace_subscriptions
     .get(StreamId(40))
     .unwrap()
-  assert_true(inbound.state.is_accepted())
+  assert_true(inbound.core.state.is_accepted())
   assert_eq(inbound.active_namespaces, [ns1])
-  assert_eq(server.namespaces.application_namespaces, [ns1])
+  assert_eq(server.requests.namespaces.application_namespaces, [ns1])
   assert_eq(actions, [
     SendChunk(
       StreamId(40),
-      @protocol.encode_request_ok_for(
+      @protocol.encode_request_ok(
         { parameters: [], properties: b"", },
         Namespace,
       ).unwrap(),
@@ -112,10 +112,10 @@ test "accept_namespace_subscription_update rolls back on max_active_namespaces o
     server.receive(
       StreamData(
         StreamId(40),
-        @protocol.encode_request_update({
-          request_id: 4UL,
-          parameters: [{ kind: 0x34UL, value: NamespacePrefix(new_prefix), }],
-        }).unwrap(),
+        @protocol.encode_request_update(
+          { request_id: 4UL, parameters: [TrackNamespacePrefix(new_prefix)], },
+          RequestStream,
+        ).unwrap(),
       ),
     ),
   )
@@ -129,7 +129,7 @@ test "accept_namespace_subscription_update rolls back on max_active_namespaces o
     server.accept_namespace_subscription_update(update, response),
     Err(BufferLimitExceeded),
   )
-  let inbound = server.namespaces.inbound_namespace_subscriptions
+  let inbound = server.requests.namespaces.inbound_namespace_subscriptions
     .get(StreamId(40))
     .unwrap()
   assert_eq(inbound.prefix, old_prefix)
@@ -162,11 +162,11 @@ test "publish_application_namespace is atomic across subscriptions" {
   ignore(server.take_notices())
 
   assert_eq(server.publish_application_namespace(ns2), Err(BufferLimitExceeded))
-  let inbound = server.namespaces.inbound_namespace_subscriptions
+  let inbound = server.requests.namespaces.inbound_namespace_subscriptions
     .get(StreamId(40))
     .unwrap()
   assert_eq(inbound.active_namespaces, [ns1])
-  assert_eq(server.namespaces.application_namespaces, [ns1])
+  assert_eq(server.requests.namespaces.application_namespaces, [ns1])
   assert_eq(server.take_notices(), [])
 
   ignore(server.withdraw_application_namespace(ns1).unwrap())
@@ -189,7 +189,7 @@ test "zero max_active_namespaces disables the per-subscription limit" {
     .accept_namespace_subscription(request, [ns1, ns2])
     .unwrap()
   assert_eq(actions.length(), 3)
-  let inbound = server.namespaces.inbound_namespace_subscriptions
+  let inbound = server.requests.namespaces.inbound_namespace_subscriptions
     .get(StreamId(40))
     .unwrap()
   assert_eq(inbound.active_namespaces.length(), 2)

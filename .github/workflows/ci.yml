@@ -50,6 +50,9 @@ jobs:
       - name: Check generated driver operations
         run: python3 scripts/generate_driver_operations.py --check
 
+      - name: Check generated session effects
+        run: python3 scripts/generate_session_effects.py --check
+
       - name: Check version synchronization
         run: bash scripts/check-version-sync.sh
 
@@ -64,7 +67,7 @@ jobs:
           moon build --target js src/cmd/web_interop_probe
 
       - name: Check portable packages on WebAssembly
-        run: moon check --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3
+        run: moon check --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core
 
       - name: Run MoonBit tests
         run: moon test
@@ -78,7 +81,7 @@ jobs:
       - name: Run protocol and session tests on JavaScript and WebAssembly
         run: |
           moon test --target js src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/js_adapter
-          moon test --target wasm-gc src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3
+          moon test --target wasm-gc src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core
 
       - name: Check formatting
         run: moon fmt --check

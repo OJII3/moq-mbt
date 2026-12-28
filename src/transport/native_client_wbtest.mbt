@@ -67,7 +67,7 @@ test "native client selects the version from the negotiated ALPN and completes S
   assert_true(!client.is_closed())
   assert_true(connection.sends.length() > 0)
   let no_notice = match client.next_notice(timeout_ms=0) {
-    Ok(None) => true
+    Ok(Timeout) => true
     _ => false
   }
   assert_true(no_notice)
@@ -337,5 +337,35 @@ test "native client processes send completion while output is backpressured" {
   }
   assert_eq(connection.events.length(), 0)
   assert_true(connection.sends.length() > sent_before)
+  client.close()
+}
+
+///|
+test "native client distinguishes timeout, value, and ended wait results" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  ignore(client.take_notices())
+  ignore(client.take_opened_streams())
+  assert_true(client.next_notice(timeout_ms=0) is Ok(Timeout))
+  assert_true(client.next_opened_stream(timeout_ms=0) is Ok(Timeout))
+  assert_true(client.next_notice() is Ok(Timeout))
+  connection.events.push(Closed(3L))
+  match client.next_notice(timeout_ms=0) {
+    Ok(Value(Lifecycle(SessionEndedNotice(Peer(3UL))))) => ()
+    Ok(_) => fail("peer close did not produce the expected notice")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_true(client.next_notice(timeout_ms=0) is Ok(Ended))
+  assert_true(client.next_opened_stream(timeout_ms=0) is Ok(Ended))
   client.close()
 }

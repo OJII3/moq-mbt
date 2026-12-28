@@ -3,9 +3,7 @@ fn Session::peer_request_id_seen(
   self : Session,
   request_id : RequestId,
 ) -> Bool {
-  self.request_routing.peer_request_ids.get(request_id) is Some(_) ||
-  self.request_routing.peer_update_ids.get(request_id) is Some(_) ||
-  self.request_routing.peer_update_id_history.contains(request_id)
+  self.router.peer_request_id_seen(request_id)
 }
 
 ///|
@@ -17,7 +15,7 @@ fn Session::register_peer_update_id(
   if self.peer_request_id_seen(update_id) {
     return Err(DuplicateRequestId)
   }
-  self.request_routing.peer_update_ids[update_id] = stream
+  self.router.register_peer_update(update_id, stream)
   Ok(())
 }
 
@@ -26,17 +24,7 @@ fn Session::release_peer_update_id(
   self : Session,
   update_id : RequestId,
 ) -> Unit {
-  if self.request_routing.peer_update_ids.get(update_id) is Some(_) {
-    self.request_routing.peer_update_ids.remove(update_id)
-    self.request_routing.peer_update_id_history.push(update_id)
-    let limit = self.config.max_peer_update_ids
-    if limit > 0UL {
-      while self.request_routing.peer_update_id_history.length().to_uint64() >
-            limit {
-        ignore(self.request_routing.peer_update_id_history.remove(0))
-      }
-    }
-  }
+  self.router.release_peer_update(update_id, self.config.max_peer_update_ids)
 }
 
 ///|
@@ -54,18 +42,10 @@ fn Session::release_peer_update_ids_for_stream(
   self : Session,
   stream : StreamId,
 ) -> Unit {
-  let ids = self.request_routing.peer_update_ids
-    .iter()
-    .filter_map(fn(entry) {
-      let (update_id, mapped_stream) = entry
-      if mapped_stream == stream {
-        Some(update_id)
-      } else {
-        None
-      }
-    })
-    .to_array()
-  self.release_peer_update_ids(ids)
+  self.router.release_peer_update_ids_for_stream(
+    stream,
+    self.config.max_peer_update_ids,
+  )
 }
 
 ///|

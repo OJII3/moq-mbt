@@ -5,7 +5,6 @@ import {
   "OJII3/moq-mbt/driver",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
-  "OJII3/moq-mbt/transport",
   "moonbitlang/core/debug",
 }
 
@@ -33,13 +32,13 @@ pub(all) struct RelayConfig {
   max_namespaces : UInt64
   max_upstream_fetch_jobs : UInt64
   max_request_wait_ms : UInt64
+  max_failures : UInt64
   max_filter_ranges : UInt64
   goaway_timeout_ms : UInt64
   publish_done_retry_ms : UInt64
   publish_done_retry_max_ms : UInt64
   session_config : @session.SessionConfig
   driver_config : @driver.SessionDriverConfig
-  transport_config : @transport.TransportConfig
 }
 pub fn RelayConfig::default() -> Self
 
@@ -52,7 +51,7 @@ pub fn RelayCore::add_connection(Self, RelayConnectionPort) -> Int64?
 pub fn RelayCore::advance_time(Self, UInt64) -> UInt64
 pub fn RelayCore::close(Self) -> Unit
 pub fn RelayCore::closed(Self) -> Bool
-pub fn RelayCore::connected(Self, Int64, @transport.DatagramSendCapability?) -> Unit
+pub fn RelayCore::connected(Self, Int64, RelayDatagramCapability?) -> Unit
 pub fn RelayCore::connection_active(Self, Int64) -> Bool
 pub fn RelayCore::connection_exists(Self, Int64) -> Bool
 pub fn RelayCore::current_time_ms(Self) -> UInt64
@@ -64,6 +63,12 @@ pub fn RelayCore::next_deadline_ms(Self) -> UInt64?
 pub fn RelayCore::stats(Self) -> RelayStats
 pub fn RelayCore::take_failures(Self) -> Array[RelayFailure]
 pub fn RelayCore::transport_closed(Self, Int64) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RelayDatagramCapability {
+  enabled : Bool
+  max_length : Int32
+}
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -91,6 +96,8 @@ pub(all) struct RelayStats {
   cache_rejected_objects : UInt64
   cache_bytes : UInt64
   buffered_bytes : UInt64
+  retained_bytes : UInt64
+  failure_overflows : UInt64
 }
 
 // Type aliases
@@ -108,4 +115,3 @@ pub(open) trait RelayConnectionDriver {
   fn close(Self) -> Unit
 }
 pub impl[T : @driver.SessionTransport] RelayConnectionDriver for @driver.SessionDriver[T]
-pub impl[T : @transport.ConnectionOps] RelayConnectionDriver for @transport.QuicSessionPump[T]

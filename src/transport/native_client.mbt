@@ -88,6 +88,20 @@ pub fn NativeClientError::message(self : NativeClientError) -> String {
 }
 
 ///|
+/// Result of waiting for the next native client item.
+#derive(Debug, Eq)
+#non_exhaustive
+pub(all) enum NativeClientWait[T] {
+  /// The requested notice or opened stream is available.
+  Value(T)
+  /// The requested timeout expired, or input backpressure prevented progress
+  /// until the caller drains notices and retries.
+  Timeout
+  /// The session ended and no further item will be produced.
+  Ended
+}
+
+///|
 struct NativeClient[C] {
   connection : C
   driver : QuicSessionDriver[C]
@@ -258,7 +272,7 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
     let remaining = deadline - now
     let wait : Int32 = if remaining > 100UL { 100 } else { remaining.to_int() }
     match client.next_notice(timeout_ms=wait) {
-      Ok(Some(notice)) =>
+      Ok(Value(notice)) =>
         match notice {
           Control(HandshakeCompleteNotice(_)) => handshake_complete = true
           Lifecycle(SessionEndedNotice(end)) => {
@@ -267,18 +281,15 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
           }
           _ => early.push(notice)
         }
-      Ok(None) =>
-        if client.driver.failed() {
-          client.close()
-          return Err(DriverFailed(client.driver.failure().unwrap()))
-        } else if client.driver.is_closed() && client.notices.is_empty() {
-          client.close()
-          let code = match client.close_code {
-            Some(value) => value
-            None => 0L
-          }
-          return Err(Closed(code))
+      Ok(Timeout) => ()
+      Ok(Ended) => {
+        client.close()
+        let code = match client.close_code {
+          Some(value) => value
+          None => 0L
         }
+        return Err(Closed(code))
+      }
       Err(error) => {
         client.close()
         return Err(error)
@@ -351,6 +362,9 @@ pub fn[C : NativeConnectionOps] NativeClient::close(
   self : NativeClient[C],
   error_code~ : Int64 = 0,
 ) -> Unit {
+  // Begin through the pump so pending driver waiters are abandoned, then wait
+  // for shutdown through the connection facade.
+  self.driver.pump.begin_close(error_code~)
   self.connection.close_connection_now(error_code)
 }
 
@@ -380,76 +394,49 @@ pub fn[C : NativeConnectionOps] NativeClient::take_opened_streams(
 
 ///|
 /// Wait for the next session notice, pumping transport events and resolving
-/// driver backpressure internally. `timeout_ms < 0` waits indefinitely;
-/// `Ok(None)` means the timeout expired or the session ended.
+/// driver backpressure internally. `timeout_ms < 0` waits until an item
+/// arrives or the session ends; `Timeout` means the deadline expired or input
+/// backpressure prevented progress until the caller drains notices and
+/// retries; `Ended` means the session ended.
 /// While the driver needs notices drained the facade drains them and pumps but
 /// does not read another transport event; with a non-negative timeout it
-/// returns `Ok(None)` when no queued notice is available so the caller can
-/// drain or call `tick` and retry, and without a timeout it keeps waiting.
-/// Output-side backpressure (staged actions) does not stop event reading, so
-/// completion events can release in-flight sends.
+/// returns `Timeout` when no queued notice is available so the caller can
+/// drain or call `tick` and retry. Output-side backpressure (staged actions)
+/// does not stop event reading, so completion events can release in-flight
+/// sends.
 pub fn[C : NativeConnectionOps] NativeClient::next_notice(
   self : NativeClient[C],
   timeout_ms~ : Int32 = -1,
-) -> Result[@session.SessionNotice?, NativeClientError] {
-  let deadline : UInt64? = if timeout_ms < 0 {
-    None
-  } else {
-    Some((self.clock)() + timeout_ms.to_uint64())
-  }
-  while true {
-    self.drain_driver()
-    match self.notices.pop_front() {
-      Some(notice) => return Ok(Some(notice))
-      None => ()
-    }
-    if self.driver.failed() {
-      return Err(DriverFailed(self.driver.failure().unwrap()))
-    }
-    if self.driver.is_closed() {
-      return Ok(None)
-    }
-    let wait : Int32 = match deadline {
-      None => -1
-      Some(end) => {
-        let now = (self.clock)()
-        if now >= end {
-          return Ok(None)
-        }
-        let remaining = end - now
-        if remaining > 2147483647UL {
-          2147483647
-        } else {
-          remaining.to_int()
-        }
-      }
-    }
-    match self.pump_once(wait) {
-      Ok(Progressed) => ()
-      Ok(TimedOut | StillInputBackpressured) =>
-        if timeout_ms >= 0 {
-          return Ok(None)
-        } else {
-          native_sleep_ms(1)
-        }
-      Err(error) => return Err(error)
-    }
-  } nobreak {
-    Err(Connection(TransportError("native client polling loop exited")))
-  }
+) -> Result[NativeClientWait[@session.SessionNotice], NativeClientError] {
+  self.wait_for(timeout_ms, fn() { self.notices.pop_front() })
 }
 
 ///|
 /// Wait for the next stream opened by a session action, pumping transport
-/// events internally. `timeout_ms < 0` waits indefinitely; `Ok(None)` means
-/// the timeout expired or the session ended.
+/// events internally. `timeout_ms < 0` waits until an item arrives or the
+/// session ends; `Timeout` means the deadline expired or input backpressure
+/// prevented progress until the caller drains notices and retries; `Ended`
+/// means the session ended.
 /// Like `next_notice`, it does not read a transport event while the driver
 /// needs notices drained, but keeps reading events while only output is
 /// staged.
 pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(
   self : NativeClient[C],
   timeout_ms~ : Int32 = -1,
-) -> Result[(@session.StreamPurpose, @session.StreamId)?, NativeClientError] {
+) -> Result[
+  NativeClientWait[(@session.StreamPurpose, @session.StreamId)],
+  NativeClientError,
+] {
+  self.wait_for(timeout_ms, fn() { self.opened.pop_front() })
+}
+
+///|
+/// Shared wait loop for `next_notice` and `next_opened_stream`.
+fn[C : NativeConnectionOps, T] NativeClient::wait_for(
+  self : NativeClient[C],
+  timeout_ms : Int32,
+  pop : () -> T?,
+) -> Result[NativeClientWait[T], NativeClientError] {
   let deadline : UInt64? = if timeout_ms < 0 {
     None
   } else {
@@ -457,39 +444,37 @@ pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(
   }
   while true {
     self.drain_driver()
-    match self.opened.pop_front() {
-      Some(stream) => return Ok(Some(stream))
+    match pop() {
+      Some(value) => return Ok(Value(value))
       None => ()
     }
     if self.driver.failed() {
       return Err(DriverFailed(self.driver.failure().unwrap()))
     }
     if self.driver.is_closed() {
-      return Ok(None)
+      return Ok(Ended)
     }
     let wait : Int32 = match deadline {
       None => -1
       Some(end) => {
         let now = (self.clock)()
         if now >= end {
-          return Ok(None)
-        }
-        let remaining = end - now
-        if remaining > 2147483647UL {
-          2147483647
+          // Perform one non-blocking poll before reporting the timeout so a
+          // zero timeout still processes already available transport events.
+          0
         } else {
-          remaining.to_int()
+          let remaining = end - now
+          if remaining > 2147483647UL {
+            2147483647
+          } else {
+            remaining.to_int()
+          }
         }
       }
     }
     match self.pump_once(wait) {
       Ok(Progressed) => ()
-      Ok(TimedOut | StillInputBackpressured) =>
-        if timeout_ms >= 0 {
-          return Ok(None)
-        } else {
-          native_sleep_ms(1)
-        }
+      Ok(TimedOut | StillInputBackpressured) => return Ok(Timeout)
       Err(error) => return Err(error)
     }
   } nobreak {
@@ -578,6 +563,12 @@ fn[C : ConnectionOps] NativeClient::deliver_event(
     @driver.DriverReceiveResult::.. => Ok(true)
   }
 }
+
+///|
+pub extend NativeClientWait with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub extend NativeClientWait with Eq::{equal, not_equal}
 
 ///|
 pub impl Show for NativeClientError with fn output(self, logger) {

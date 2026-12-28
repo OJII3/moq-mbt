@@ -223,11 +223,8 @@ fn fetch_group_order_descending(
   parameters : Array[@protocol.MessageParameter],
 ) -> Bool {
   for parameter in parameters {
-    if parameter.kind == 0x22UL {
-      match parameter.value {
-        Byte(2) => return true
-        _ => return false
-      }
+    if parameter is GroupOrder(order) {
+      return order == Descending
     }
   }
   false
@@ -238,11 +235,8 @@ fn rendezvous_timeout_ms(
   parameters : Array[@protocol.MessageParameter],
 ) -> UInt64? {
   for parameter in parameters {
-    if parameter.kind == 0x04UL {
-      match parameter.value {
-        VarInt(value) => return Some(value)
-        _ => return None
-      }
+    if parameter is RendezvousTimeout(value) {
+      return Some(value)
     }
   }
   None
@@ -253,11 +247,8 @@ fn fill_descending_from_parameters(
   parameters : Array[@protocol.MessageParameter],
 ) -> Bool {
   for parameter in parameters {
-    if parameter.kind == 0x23UL {
-      match parameter.value {
-        FillParameters(inner) => return fetch_group_order_descending(inner)
-        _ => ()
-      }
+    if parameter is FillParameters(inner) {
+      return fetch_group_order_descending(inner)
     }
   }
   false
@@ -300,6 +291,11 @@ fn RelayCore::cache_put(
         self.cache_bytes,
         increase,
         self.config.max_cache_bytes_total,
+      ) ||
+      buffer_would_exceed(
+        self.retained_bytes(),
+        increase,
+        self.config.max_buffered_bytes_total,
       ) {
       self.cache_rejected_objects = self.cache_rejected_objects + 1UL
       hub.cache.advance_largest_published_location(

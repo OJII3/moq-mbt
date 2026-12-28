@@ -7,7 +7,7 @@ test "FETCH_HEADER encodes and decodes the request ID" {
     @protocol.decode_fetch_header(wire),
     Complete(header, wire.length()),
   )
-  assert_eq(@protocol.decode_fetch_header(b"\x05"), Incomplete)
+  assert_true(@protocol.decode_fetch_header(b"\x05") is Incomplete(_))
 }
 
 ///|
@@ -102,7 +102,7 @@ test "FETCH object decoder handles byte splits without advancing on incomplete i
     .unwrap()
   for split = 0; split < wire.length(); split = split + 1 {
     let decoder = @protocol.FetchDataDecoder::new(Ascending)
-    assert_eq(decoder.decode_next(wire[:split].to_owned()), Incomplete)
+    assert_true(decoder.decode_next(wire[:split].to_owned()) is Incomplete(_))
     assert_eq(
       decoder.decode_next(wire),
       Complete(FetchDataObject(object), wire.length()),
@@ -135,7 +135,7 @@ test "FETCH object decoder preserves prior state across an incomplete next frame
   let next_wire = encoder.encode(FetchDataObject(next)).unwrap()
   let decoder = @protocol.FetchDataDecoder::new(Ascending)
   assert_true(decoder.decode_next(first_wire) is Complete(_, _))
-  assert_eq(decoder.decode_next(next_wire[:2].to_owned()), Incomplete)
+  assert_true(decoder.decode_next(next_wire[:2].to_owned()) is Incomplete(_))
   assert_eq(
     decoder.decode_next(next_wire),
     Complete(FetchDataObject(next), next_wire.length()),
@@ -157,7 +157,7 @@ test "FETCH range end is distinct and updates group and object references" {
     decoder.decode_next(wire),
     Complete(FetchDataRangeEnd(marker), wire.length()),
   )
-  assert_eq(decoder.finish(b"\x05"), Err(InvalidFetchObject))
+  assert_decode_result_cause(decoder.finish(b"\x05"), InvalidFetchObject)
 }
 
 ///|
@@ -222,12 +222,12 @@ test "FETCH decode_next_with_payload rejects trailing header bytes" {
     Complete(FetchDataObject(object), wire.length()),
   )
   let trailing_decoder = @protocol.FetchDataDecoder::new(Ascending)
-  assert_eq(
+  assert_decode_cause(
     trailing_decoder.decode_next_with_payload(
       (frame_header.to_owned() + b"\x00").exact_view(),
       b"first",
     ),
-    Invalid(InvalidFetchObject),
+    InvalidFetchObject,
   )
 }
 
@@ -242,11 +242,11 @@ test "FETCH range end rejects payload override and trailing header bytes" {
     .encode(FetchDataRangeEnd(marker))
     .unwrap()
   let decoder = @protocol.FetchDataDecoder::new(Ascending)
-  assert_eq(decoder.decode_next(wire + b"\x00"), Invalid(InvalidFetchObject))
+  assert_decode_cause(decoder.decode_next(wire + b"\x00"), InvalidFetchObject)
   let override_decoder = @protocol.FetchDataDecoder::new(Ascending)
-  assert_eq(
+  assert_decode_cause(
     override_decoder.decode_next_with_payload(wire.exact_view(), b""),
-    Invalid(InvalidFetchObject),
+    InvalidFetchObject,
   )
 }
 
@@ -308,18 +308,18 @@ test "FETCH descending group order and integer overflow are validated" {
     b"\x03\x00"
   let at_max = @protocol.FetchDataDecoder::new(Ascending)
   assert_true(at_max.decode_next(initial) is Complete(_, _))
-  assert_eq(at_max.decode_next(b"\x00"), Invalid(InvalidFetchObject))
+  assert_decode_cause(at_max.decode_next(b"\x00"), InvalidFetchObject)
 }
 
 ///|
 test "FETCH rejects undefined flags and leading marker state references" {
-  assert_true(
-    @protocol.FetchDataDecoder::new(Ascending).decode_next(b"\x81\x00")
-    is Invalid(InvalidFetchObject),
+  assert_decode_cause(
+    @protocol.FetchDataDecoder::new(Ascending).decode_next(b"\x81\x00"),
+    InvalidFetchObject,
   )
   let decoder = @protocol.FetchDataDecoder::new(Ascending)
   assert_true(decoder.decode_next(b"\x81\x0c\x01\x02") is Complete(_, _))
-  assert_eq(decoder.decode_next(b"\x01\x00"), Invalid(InvalidFetchObject))
+  assert_decode_cause(decoder.decode_next(b"\x01\x00"), InvalidFetchObject)
 }
 
 ///|
@@ -387,13 +387,13 @@ test "FETCH object properties must be valid KVP lists" {
     properties: b"\x02",
     payload: b"x",
   }
-  assert_eq(
+  assert_encode_cause(
     @protocol.FetchDataEncoder::new(Ascending).encode(FetchDataObject(object)),
-    Err(InvalidFetchObject),
+    InvalidFetchObject,
   )
   let wire = b"\x3c\x01\x02\x03\x01\x02\x01x"
-  assert_eq(
+  assert_decode_cause(
     @protocol.FetchDataDecoder::new(Ascending).decode_next(wire),
-    Invalid(InvalidFetchObject),
+    InvalidFetchObject,
   )
 }

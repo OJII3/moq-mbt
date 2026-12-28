@@ -7,10 +7,7 @@ priv struct ClientFetch {
   locally_initiated : Bool
   mut fill : Bool
   mut fill_owner : RequestId?
-  mut stream : StreamId?
-  response_buffer : ByteQueue
-  mut state : RequestPhase
-  mut lifetime : @lifecycle.RequestLifetime
+  core : RequestCore
   mut parameters : Array[@protocol.MessageParameter]
   mut end_location : @protocol.FetchLocation?
   mut end_of_track : Bool
@@ -20,7 +17,6 @@ priv struct ClientFetch {
   mut pending_update_id : RequestId?
   mut pending_update_parameters : Array[@protocol.MessageParameter]
   mut resolved_range_filters : ResolvedRangeFilters?
-  mut completed_queued : Bool
 }
 
 ///|
@@ -40,6 +36,7 @@ fn new_client_fetch(
   locally_initiated : Bool,
   stream : StreamId?,
   parameters : Array[@protocol.MessageParameter],
+  counter : BufferCounter,
 ) -> ClientFetch {
   {
     request_id,
@@ -49,10 +46,7 @@ fn new_client_fetch(
     locally_initiated,
     fill: false,
     fill_owner: None,
-    stream,
-    response_buffer: ByteQueue::new(),
-    state: Pending,
-    lifetime: @lifecycle.RequestLifetime::new(),
+    core: RequestCore::new(counter, stream),
     parameters,
     end_location: None,
     end_of_track: false,
@@ -62,7 +56,6 @@ fn new_client_fetch(
     pending_update_id: None,
     pending_update_parameters: [],
     resolved_range_filters: None,
-    completed_queued: false,
   }
 }
 
@@ -74,8 +67,7 @@ fn Session::terminate_fetch(
   notification : SessionNotice?,
   data_disposition : FetchDataDisposition,
 ) -> Array[SessionAction] {
-  fetch.state = Terminal
-  self.retention_dirty = true
+  fetch.core.state = Terminal
   match fetch.pending_update_id {
     Some(update_id) => {
       self.release_peer_update_id(update_id)
@@ -102,9 +94,9 @@ fn Session::terminate_fetch(
       }
     None => ()
   }
-  if !fetch.lifetime.cancelled {
-    match fetch.stream {
-      Some(stream) if !fetch.lifetime.local_send_closed =>
+  if !fetch.core.lifetime.cancelled {
+    match fetch.core.stream {
+      Some(stream) if !fetch.core.lifetime.local_send_closed =>
         actions.append(self.request_local_fin_actions(stream))
       _ => ()
     }
@@ -116,7 +108,7 @@ fn Session::terminate_fetch(
   if fetch.fill && fetch.locally_initiated {
     self.complete_fill_owner_publish_done(fetch.drain_owner())
   }
-  match fetch.stream {
+  match fetch.core.stream {
     Some(stream) => self.refresh_request_stream_route(stream)
     None => ()
   }
@@ -216,11 +208,8 @@ fn fetch_location_filter(
   parameters : Array[@protocol.MessageParameter],
 ) -> @protocol.LocationFilter {
   for parameter in parameters {
-    if parameter.kind == 0x21 {
-      match parameter.value {
-        LocationFilter(filter) => return filter
-        _ => ()
-      }
+    if parameter is LocationFilter(filter) {
+      return filter
     }
   }
   Unfiltered
@@ -234,13 +223,14 @@ fn with_fetch_range(
   let result : Array[@protocol.MessageParameter] = []
   let mut inserted = false
   for parameter in parameters {
-    if parameter.kind == 0x21 {
+    if parameter is LocationFilter(_) {
       if !inserted {
-        result.push({ kind: 0x21, value: LocationFilter(filter), })
+        result.push(LocationFilter(filter))
         inserted = true
       }
-    } else if parameter.kind > 0x21 && !inserted {
-      result.push({ kind: 0x21, value: LocationFilter(filter), })
+    } else if parameter.kind() > @protocol.LocationFilter(Unfiltered).kind() &&
+      !inserted {
+      result.push(LocationFilter(filter))
       inserted = true
       result.push(parameter)
     } else {
@@ -248,7 +238,7 @@ fn with_fetch_range(
     }
   }
   if !inserted {
-    result.push({ kind: 0x21, value: LocationFilter(filter), })
+    result.push(LocationFilter(filter))
   }
   result
 }
@@ -268,13 +258,13 @@ fn Session::clear_fetch_data_stream(
   if fetch.fill && fetch.locally_initiated && fetch.data_stream == Some(stream) {
     self.note_request_object_stream_closed(fetch.drain_owner())
   }
-  self.fetch.inbound_fetch_streams.remove(stream)
-  self.fetch.inbound_fetch_request_ids.remove(fetch.request_id)
-  self.fetch.outgoing_fetch_streams.remove(stream)
+  self.release_inbound_fetch_stream(stream)
+  self.requests.fetch.inbound_fetch_request_ids.remove(fetch.request_id)
+  self.requests.fetch.outgoing_fetch_streams.remove(stream)
   if discard_inbound {
-    self.inbound_stream_kinds[stream] = Discarded
+    self.router.set_stream_kind(stream, Discarded)
   } else {
-    self.inbound_stream_kinds.remove(stream)
+    self.router.clear_stream_kind(stream)
   }
   if fetch.data_stream == Some(stream) {
     fetch.data_stream = None
@@ -307,7 +297,7 @@ pub fn Session::fill_fetch_bounds(
   self : Session,
   request_id : RequestId,
 ) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
-  match self.fetch.fetches.get(request_id) {
+  match self.requests.fetch_record(request_id) {
     Some(fetch) if fetch.fill && !fetch.locally_initiated =>
       Some((fetch.start, fetch.end_location.unwrap_or(fetch.end)))
     _ => None
@@ -316,7 +306,8 @@ pub fn Session::fill_fetch_bounds(
 
 ///|
 #warnings("-missing_doc")
-pub fn Session::fetch_track(
+/// @effects-api
+fn Session::fetch_track(
   self : Session,
   track : @protocol.TrackName,
   start : @protocol.FetchLocation,
@@ -327,7 +318,7 @@ pub fn Session::fetch_track(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  if !self.ready {
+  if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
   if @moq_core.fetch_range_invalid(
@@ -357,7 +348,7 @@ pub fn Session::fetch_track(
     Err(error) => return Err(Encoding(error))
   }
   let request_id = self.allocate_request_id()
-  self.fetch.fetches[request_id] = new_client_fetch(
+  self.requests.fetch.fetches[request_id] = new_client_fetch(
     request_id,
     track,
     start,
@@ -365,6 +356,7 @@ pub fn Session::fetch_track(
     true,
     None,
     parameters,
+    self.buffer_counter,
   )
   Ok(
     (
@@ -376,18 +368,20 @@ pub fn Session::fetch_track(
 
 ///|
 /// Accept a peer's standalone FETCH and open its single Object stream.
-pub fn Session::accept_fetch(
+/// @effects-api
+fn Session::accept_fetch(
   self : Session,
   request : InboundRequest,
   response : @protocol.FetchOkMessage,
 ) -> Result[Array[SessionAction], SessionError] {
   let request_id = request.request_id
   let token_stream = request.stream
-  let fetch = match self.fetch.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state.is_pending() => value
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if !value.locally_initiated && value.core.state.is_pending() =>
+      value
     _ => return Err(UnknownRequest)
   }
-  if fetch.stream != Some(token_stream) {
+  if fetch.core.stream != Some(token_stream) {
     return Err(UnknownStream)
   }
   let effective_end = exclusive_end_from_inclusive(response.end_location)
@@ -404,12 +398,12 @@ pub fn Session::accept_fetch(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  fetch.state = Accepted
+  fetch.core.state = Accepted
   fetch.end_location = Some(effective_end)
   fetch.end_of_track = response.end_of_track == 1
   let track_properties = match self.find_publisher(fetch.track) {
     Some(publisher_id) =>
-      match self.track_requests.requests.get(publisher_id) {
+      match self.requests.track_request(publisher_id) {
         Some(request) => request.properties
         None => b""
       }
@@ -419,7 +413,7 @@ pub fn Session::accept_fetch(
     fetch.parameters,
     track_properties,
   )
-  let stream = fetch.stream.unwrap()
+  let stream = token_stream
   self.emit_notice(Fetch(PeerFetchAcceptedNotice(request)))
   Ok(
     self.finish_actions([
@@ -431,18 +425,20 @@ pub fn Session::accept_fetch(
 
 ///|
 /// Reject a peer FETCH before sending data.
-pub fn Session::reject_fetch(
+/// @effects-api
+fn Session::reject_fetch(
   self : Session,
   request : InboundRequest,
   error : @protocol.RequestErrorMessage,
 ) -> Result[Array[SessionAction], SessionError] {
   let request_id = request.request_id
   let token_stream = request.stream
-  let fetch = match self.fetch.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state.is_pending() => value
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if !value.locally_initiated && value.core.state.is_pending() =>
+      value
     _ => return Err(UnknownRequest)
   }
-  if fetch.stream != Some(token_stream) {
+  if fetch.core.stream != Some(token_stream) {
     return Err(UnknownStream)
   }
   let bytes = match @protocol.encode_request_error(error) {
@@ -450,13 +446,11 @@ pub fn Session::reject_fetch(
     Err(codec_error) => return Err(Encoding(codec_error))
   }
   ignore(
-    self
-    .advance_request_stream_route_lifetime(token_stream, LocalFin, true)
-    .unwrap(),
+    self.advance_request_stream_route_lifetime(token_stream, LocalFin, true),
   )
   Ok(
     self.finish_actions(
-      [SendFin(fetch.stream.unwrap(), bytes)] +
+      [SendFin(token_stream, bytes)] +
       self.terminate_fetch(
         fetch,
         [],
@@ -469,13 +463,14 @@ pub fn Session::reject_fetch(
 
 ///|
 /// Send an Object on an accepted peer FETCH.
-pub fn Session::send_fetch_object(
+/// @effects-api
+fn Session::send_fetch_object(
   self : Session,
   request_id : RequestId,
   object : @protocol.FetchObject,
 ) -> Result[Array[SessionAction], SessionError] {
-  let fetch = match self.fetch.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if !value.locally_initiated && value.core.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
@@ -495,28 +490,30 @@ pub fn Session::send_fetch_object(
     None => ()
   }
   guard fetch.data_stream is Some(stream) else { return Err(UnknownStream) }
-  let encoder = match self.fetch.outgoing_fetch_streams.get(stream) {
-    Some(value) if !value.finishing => value.encoder
+  let outgoing = match self.requests.outgoing_fetch_stream(stream) {
+    Some(value) if !value.finishing => value
     Some(_) => return Err(UnknownStream)
     None => return Err(UnknownStream)
   }
+  let encoder = outgoing.encoder
   let bytes = match encoder.encode(FetchDataObject(object)) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  self.fetch.outgoing_fetch_streams.get(stream).unwrap().pending_send_count += 1UL
+  outgoing.pending_send_count += 1UL
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
 ///|
 /// Send an explicit unknown or nonexistent range marker on a peer FETCH.
-pub fn Session::send_fetch_range_end(
+/// @effects-api
+fn Session::send_fetch_range_end(
   self : Session,
   request_id : RequestId,
   range_end : @protocol.FetchRangeEnd,
 ) -> Result[Array[SessionAction], SessionError] {
-  let fetch = match self.fetch.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if !value.locally_initiated && value.core.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
@@ -528,7 +525,10 @@ pub fn Session::send_fetch_range_end(
     return Err(InvalidFetchRange)
   }
   guard fetch.data_stream is Some(stream) else { return Err(UnknownStream) }
-  let outgoing = self.fetch.outgoing_fetch_streams.get(stream).unwrap()
+  let outgoing = match self.requests.outgoing_fetch_stream(stream) {
+    Some(value) => value
+    None => return Err(UnknownStream)
+  }
   if outgoing.finishing {
     return Err(UnknownStream)
   }
@@ -537,23 +537,24 @@ pub fn Session::send_fetch_range_end(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  self.fetch.outgoing_fetch_streams.get(stream).unwrap().pending_send_count += 1UL
+  outgoing.pending_send_count += 1UL
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
 ///|
 /// The receiver reports success only after this FIN.
-pub fn Session::finish_fetch(
+/// @effects-api
+fn Session::finish_fetch(
   self : Session,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let fetch = match self.fetch.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if !value.locally_initiated && value.core.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
   guard fetch.data_stream is Some(stream) else { return Err(UnknownStream) }
-  match self.fetch.outgoing_fetch_streams.get(stream) {
+  match self.requests.outgoing_fetch_stream(stream) {
     Some(outgoing) if !outgoing.finishing => {
       outgoing.finishing = true
       outgoing.pending_send_count += 1UL
@@ -565,22 +566,26 @@ pub fn Session::finish_fetch(
 
 ///|
 /// Cancel a local standalone FETCH.
-pub fn Session::cancel_fetch(
+/// @effects-api
+fn Session::cancel_fetch(
   self : Session,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let fetch = match self.fetch.fetches.get(request_id) {
+  let fetch = match self.requests.fetch_record(request_id) {
     Some(value) if value.locally_initiated => value
     _ => return Err(UnknownRequest)
   }
-  if fetch.state.is_terminal() || fetch.lifetime.cancelled {
+  if fetch.core.state.is_terminal() || fetch.core.lifetime.cancelled {
     return Ok([])
   }
-  let update = fetch.lifetime.transition(Cancel(1UL), fetch.stream is Some(_))
-  fetch.lifetime = update.state
+  let update = fetch.core.lifetime.transition(
+    Cancel(1UL),
+    fetch.core.stream is Some(_),
+  )
+  fetch.core.lifetime = update.state
   let effects = update.actions
   let actions : Array[SessionAction] = []
-  match fetch.stream {
+  match fetch.core.stream {
     Some(stream) => {
       if effects.abort_send {
         actions.push(AbortSend(stream, 1UL))
@@ -605,7 +610,8 @@ pub fn Session::cancel_fetch(
 
 ///|
 /// Send a permitted REQUEST_UPDATE on an active Fetch request.
-pub fn Session::update_fetch(
+/// @effects-api
+fn Session::update_fetch(
   self : Session,
   request_id : RequestId,
   parameters : Array[@protocol.MessageParameter],
@@ -614,17 +620,21 @@ pub fn Session::update_fetch(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let fetch = match self.fetch.fetches.get(request_id) {
-    Some(value) if value.locally_initiated && value.state.is_accepted() => value
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if value.locally_initiated && value.core.state.is_accepted() =>
+      value
     _ => return Err(UnknownRequest)
   }
-  let stream = fetch.stream.unwrap()
+  let stream = match fetch.core.stream {
+    Some(stream) => stream
+    None => return Err(UnknownRequest)
+  }
   if fetch.pending_update_id is Some(_) {
     return Err(RequestUpdatePending)
   }
   let update_id = RequestId(@lifecycle.peek_request_id(self.next_request_id))
   let encoded = match
-    @protocol.encode_request_update_for(
+    @protocol.encode_request_update(
       { request_id: update_id.to_uint64(), parameters, },
       FetchRequestStream,
     ) {
@@ -642,7 +652,7 @@ fn Session::complete_inbound_fetch_if_ready(
   self : Session,
   fetch : ClientFetch,
 ) -> Array[SessionAction] {
-  if fetch.state.is_accepted() &&
+  if fetch.core.state.is_accepted() &&
     fetch.data_finished &&
     !fetch.terminal_notified {
     return self.terminate_fetch(
@@ -661,43 +671,43 @@ fn Session::start_inbound_fetch_data(
   stream : StreamId,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let fetch = match self.fetch.fetches.get(request_id) {
+  let fetch = match self.requests.fetch_record(request_id) {
     Some(value) if value.locally_initiated => value
     Some(_) => return Err(UnknownRequest)
     None =>
       match self.find_evicted_fetch(request_id) {
         Some(_) => {
-          self.inbound_stream_kinds[stream] = Discarded
+          self.router.set_stream_kind(stream, Discarded)
           return Ok([])
         }
         None => return Err(UnknownRequest)
       }
   }
-  if fetch.lifetime.cancelled || fetch.state.is_terminal() {
-    self.inbound_stream_kinds[stream] = Discarded
+  if fetch.core.lifetime.cancelled || fetch.core.state.is_terminal() {
+    self.router.set_stream_kind(stream, Discarded)
     return Ok([])
   }
   if fetch.fill {
-    let request = match self.track_requests.requests.get(fetch.drain_owner()) {
+    let request = match self.requests.track_request(fetch.drain_owner()) {
       Some(request) => request
       None => {
-        self.inbound_stream_kinds[stream] = Discarded
+        self.router.set_stream_kind(stream, Discarded)
         return Ok([])
       }
     }
-    let active = !request.lifetime.cancelled &&
+    let active = !request.core.lifetime.cancelled &&
       (!request.is_terminal() || request.object_drain.has_pending_done())
     if !active {
-      self.inbound_stream_kinds[stream] = Discarded
+      self.router.set_stream_kind(stream, Discarded)
       return Ok([])
     }
     if !request.object_drain.can_observe_stream() {
-      self.inbound_stream_kinds[stream] = Discarded
+      self.router.set_stream_kind(stream, Discarded)
       return Ok([StopReceiving(stream, close_protocol_violation)])
     }
   }
   if fetch.data_finished ||
-    self.fetch.inbound_fetch_request_ids.get(request_id) is Some(_) ||
+    self.requests.inbound_fetch_request_stream(request_id) is Some(_) ||
     fetch.data_stream is Some(_) {
     return Err(DuplicateRequestId)
   }
@@ -708,10 +718,10 @@ fn Session::start_inbound_fetch_data(
   let decoder = @protocol.FetchDataDecoder::new(
     Session::fetch_group_order(fetch.parameters),
   )
-  self.fetch.inbound_fetch_request_ids[request_id] = stream
-  self.fetch.inbound_fetch_streams[stream] = {
+  self.requests.fetch.inbound_fetch_request_ids[request_id] = stream
+  self.requests.fetch.inbound_fetch_streams[stream] = {
     request_id,
-    buffer: ByteQueue::new(),
+    buffer: ByteQueue::tracked(self.buffer_counter),
     pending_frame_length: None,
     pending_header_validation_length: None,
     decoder: Some(decoder),
@@ -725,11 +735,12 @@ fn Session::start_outbound_fetch_data(
   stream : StreamId,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
-  let fetch = match self.fetch.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if !value.locally_initiated && value.core.state.is_accepted() =>
       value
-    Some(value) if value.state.is_terminal() || value.lifetime.cancelled => {
-      let error_code = value.lifetime.cancel_error_code.unwrap_or(1UL)
+    Some(value) if value.core.state.is_terminal() ||
+      value.core.lifetime.cancelled => {
+      let error_code = value.core.lifetime.cancel_error_code.unwrap_or(1UL)
       return Ok([
         if value.locally_initiated {
           StopReceiving(stream, error_code)
@@ -738,7 +749,7 @@ fn Session::start_outbound_fetch_data(
         },
       ])
     }
-    Some(_) => return Err(UnknownRequest)
+    Some(_) => return Err(UnexpectedStream)
     None =>
       match self.find_evicted_fetch(request_id) {
         Some(tombstone) =>
@@ -749,15 +760,15 @@ fn Session::start_outbound_fetch_data(
               AbortSend(stream, tombstone.error_code)
             },
           ])
-        None => return Err(UnknownRequest)
+        None => return Err(UnexpectedStream)
       }
   }
   if fetch.data_stream is Some(_) ||
-    self.fetch.outgoing_fetch_streams.get(stream) is Some(_) {
+    self.requests.outgoing_fetch_stream(stream) is Some(_) {
     return Err(DuplicateStream)
   }
   fetch.data_stream = Some(stream)
-  self.fetch.outgoing_fetch_streams[stream] = {
+  self.requests.fetch.outgoing_fetch_streams[stream] = {
     request_id,
     encoder: @protocol.FetchDataEncoder::new(
       Session::fetch_group_order(fetch.parameters),
@@ -778,18 +789,18 @@ fn Session::finish_inbound_fetch_data(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
-  guard self.fetch.inbound_fetch_streams.get(stream) is Some(inbound) else {
+  guard self.requests.inbound_fetch_stream(stream) is Some(inbound) else {
     return Err(UnknownStream)
   }
-  let fetch = match self.fetch.fetches.get(inbound.request_id) {
+  let fetch = match self.requests.fetch_record(inbound.request_id) {
     Some(value) => value
     None => {
-      self.fetch.inbound_fetch_streams.remove(stream)
-      self.fetch.inbound_fetch_request_ids.remove(inbound.request_id)
+      self.release_inbound_fetch_stream(stream)
+      self.requests.fetch.inbound_fetch_request_ids.remove(inbound.request_id)
       return Ok([])
     }
   }
-  if fetch.lifetime.cancelled || fetch.state.is_terminal() {
+  if fetch.core.lifetime.cancelled || fetch.core.state.is_terminal() {
     self.clear_fetch_data_stream(fetch, stream, false)
     return Ok([])
   }
@@ -808,14 +819,14 @@ fn Session::reset_inbound_fetch_data(
   stream : StreamId,
   error_code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  guard self.fetch.inbound_fetch_streams.get(stream) is Some(inbound) else {
+  guard self.requests.inbound_fetch_stream(stream) is Some(inbound) else {
     return Err(UnknownStream)
   }
-  let fetch = match self.fetch.fetches.get(inbound.request_id) {
+  let fetch = match self.requests.fetch_record(inbound.request_id) {
     Some(value) => value
     None => {
-      self.fetch.inbound_fetch_streams.remove(stream)
-      self.fetch.inbound_fetch_request_ids.remove(inbound.request_id)
+      self.release_inbound_fetch_stream(stream)
+      self.requests.fetch.inbound_fetch_request_ids.remove(inbound.request_id)
       return Ok([])
     }
   }
@@ -835,18 +846,18 @@ fn Session::receive_fetch_data(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  guard self.fetch.inbound_fetch_streams.get(stream) is Some(data) else {
+  guard self.requests.inbound_fetch_stream(stream) is Some(data) else {
     return Err(UnknownStream)
   }
-  let fetch = match self.fetch.fetches.get(data.request_id) {
+  let fetch = match self.requests.fetch_record(data.request_id) {
     Some(value) => value
     None => {
-      self.fetch.inbound_fetch_streams.remove(stream)
-      self.fetch.inbound_fetch_request_ids.remove(data.request_id)
+      self.release_inbound_fetch_stream(stream)
+      self.requests.fetch.inbound_fetch_request_ids.remove(data.request_id)
       return Ok([])
     }
   }
-  if fetch.lifetime.cancelled || fetch.state.is_terminal() {
+  if fetch.core.lifetime.cancelled || fetch.core.state.is_terminal() {
     return Ok([])
   }
   if buffer_limit_exceeded(
@@ -870,19 +881,19 @@ fn Session::receive_fetch_data_buffer(
   stream : StreamId,
   incoming : ByteQueue,
 ) -> Result[Array[SessionAction], SessionError] {
-  guard self.fetch.inbound_fetch_streams.get(stream) is Some(data) else {
+  guard self.requests.inbound_fetch_stream(stream) is Some(data) else {
     return Err(UnknownStream)
   }
-  let fetch = match self.fetch.fetches.get(data.request_id) {
+  let fetch = match self.requests.fetch_record(data.request_id) {
     Some(value) => value
     None => {
       incoming.clear()
-      self.fetch.inbound_fetch_streams.remove(stream)
-      self.fetch.inbound_fetch_request_ids.remove(data.request_id)
+      self.release_inbound_fetch_stream(stream)
+      self.requests.fetch.inbound_fetch_request_ids.remove(data.request_id)
       return Ok([])
     }
   }
-  if fetch.lifetime.cancelled || fetch.state.is_terminal() {
+  if fetch.core.lifetime.cancelled || fetch.core.state.is_terminal() {
     incoming.clear()
     return Ok([])
   }
@@ -916,7 +927,10 @@ fn Session::process_inbound_fetch_data(
     if data.buffer.is_empty() {
       return Ok(actions)
     }
-    let decoder = data.decoder.unwrap()
+    let decoder = match data.decoder {
+      Some(decoder) => decoder
+      None => return Ok(actions)
+    }
     let (frame_length, frame_header_validation_length) : (Int32, Int32) = match
       data.pending_frame_length {
       Some(length) => {
@@ -936,8 +950,17 @@ fn Session::process_inbound_fetch_data(
                   data.buffer.peek_prefix_view(scan.header_validation_length),
                 ) {
                 Invalid(error) => return Err(Decode(error))
-                Complete(_, _) => return Err(Decode(MalformedControlMessage))
-                Incomplete => {
+                Complete(_, _) =>
+                  return Err(
+                    Decode(
+                      @protocol.DecodeError::new(
+                        MalformedControlMessage,
+                        FetchDataFrameField,
+                        0,
+                      ),
+                    ),
+                  )
+                Incomplete(_) => {
                   data.pending_frame_length = Some(scan.total_length)
                   data.pending_header_validation_length = Some(
                     scan.header_validation_length,
@@ -953,12 +976,22 @@ fn Session::process_inbound_fetch_data(
                   data.buffer.peek_prefix_view(validation_length),
                 ) {
                 Invalid(error) => return Err(Decode(error))
-                Complete(_, _) => return Err(Decode(MalformedControlMessage))
-                Incomplete => ()
+                Complete(_, _) =>
+                  return Err(
+                    Decode(
+                      @protocol.DecodeError::new(
+                        MalformedControlMessage,
+                        FetchDataFrameField,
+                        0,
+                      ),
+                    ),
+                  )
+                Incomplete(_) => ()
               }
             }
             return Ok(actions)
           }
+          FrameScanInvalid(error) => return Err(Decode(error))
         }
     }
     let decoded = match data.buffer.peek_contiguous_view(0, frame_length) {
@@ -978,7 +1011,7 @@ fn Session::process_inbound_fetch_data(
         }
     }
     match decoded {
-      Incomplete => return Ok(actions)
+      Incomplete(_) => return Ok(actions)
       Invalid(error) => return Err(Decode(error))
       Complete(frame, consumed) => {
         data.buffer.consume(consumed)
@@ -1005,7 +1038,7 @@ fn Session::process_inbound_fetch_data(
               Fetch(FetchRangeEndedNotice(data.request_id, range_end)),
             )
           }
-          @protocol.FetchDataFrame::.. => return Err(UnexpectedMessage)
+          @protocol.FetchDataFrame::.. => return Err(UnexpectedPeerMessage)
         }
       }
     }
@@ -1055,18 +1088,18 @@ fn Session::receive_fetch_response(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  let fetch = match self.fetch.fetches.get(request_id) {
+  let fetch = match self.requests.fetch_record(request_id) {
     Some(value) => value
     None => return Ok([])
   }
-  if fetch.stream != Some(stream) {
-    return Err(UnexpectedMessage)
+  if fetch.core.stream != Some(stream) {
+    return Err(UnexpectedPeerMessage)
   }
-  if fetch.lifetime.cancelled || fetch.state.is_terminal() {
+  if fetch.core.lifetime.cancelled || fetch.core.state.is_terminal() {
     return Ok([])
   }
   if buffer_limit_exceeded(
-      fetch.response_buffer.length(),
+      fetch.core.response_buffer.length(),
       bytes.length(),
       self.config.request_stream_buffer_limit,
     ) {
@@ -1076,22 +1109,26 @@ fn Session::receive_fetch_response(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  fetch.response_buffer.append(bytes)
-  match self.ensure_clock_for_buffered_frames(stream, fetch.response_buffer) {
+  fetch.core.response_buffer.append(bytes)
+  match
+    self.ensure_clock_for_buffered_frames(stream, fetch.core.response_buffer) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
   let actions : Array[SessionAction] = []
   while true {
     match
-      self.decode_next_session_frame(fetch.response_buffer, FetchRequestStream) {
+      self.decode_next_session_frame(
+        fetch.core.response_buffer,
+        FetchRequestStream,
+      ) {
       Err(error) => return Err(error)
-      Ok(Incomplete) => return Ok(actions)
+      Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
-        let remainder = fetch.response_buffer.take_remainder()
+        let remainder = fetch.core.response_buffer.take_remainder()
         let frame_actions : Array[SessionAction] = match message {
-          FetchOk(response) if fetch.state.is_pending() => {
+          FetchOk(response) if fetch.core.state.is_pending() => {
             let end_location = exclusive_end_from_inclusive(
               response.end_location,
             )
@@ -1108,7 +1145,7 @@ fn Session::receive_fetch_response(
             }
             fetch.end_location = Some(end_location)
             fetch.end_of_track = response.end_of_track == 1
-            fetch.state = Accepted
+            fetch.core.state = Accepted
             self.emit_notice(
               Fetch(LocalFetchAcceptedNotice(request_id, stream)),
             )
@@ -1122,7 +1159,7 @@ fn Session::receive_fetch_response(
             }
             self.complete_inbound_fetch_if_ready(fetch)
           }
-          RequestError(error) if fetch.state.is_pending() =>
+          RequestError(error) if fetch.core.state.is_pending() =>
             self.terminate_fetch(
               fetch,
               [],
@@ -1130,8 +1167,8 @@ fn Session::receive_fetch_response(
               StopFetchData(error.code),
             )
           RequestUpdate(update) if !fetch.locally_initiated &&
-            fetch.state.is_accepted() &&
-            !fetch.lifetime.peer_send_closed => {
+            fetch.core.state.is_accepted() &&
+            !fetch.core.lifetime.peer_send_closed => {
             if !self.peer_request_id_valid(update.request_id) {
               return Err(InvalidRequestId)
             }
@@ -1140,9 +1177,9 @@ fn Session::receive_fetch_response(
               return Err(DuplicateRequestId)
             }
             if fetch.pending_update_id is Some(_) {
-              return Err(UnexpectedMessage)
+              return Err(UnexpectedPeerMessage)
             }
-            if self.control.control_goaway_sent {
+            if self.control.goaway_sent() {
               let error = @protocol.RequestErrorMessage::{
                 code: request_error_going_away,
                 retry_interval: 0UL,
@@ -1182,7 +1219,7 @@ fn Session::receive_fetch_response(
           RequestOk(response) if fetch.locally_initiated &&
             fetch.pending_update_id is Some(update_id) => {
             if !self.local_request_id_valid(update_id.to_uint64()) {
-              return Err(UnexpectedMessage)
+              return Err(UnexpectedPeerMessage)
             }
             fetch.pending_update_id = None
             fetch.parameters = merge_subscription_parameters(
@@ -1199,7 +1236,10 @@ fn Session::receive_fetch_response(
           }
           RequestError(error) if fetch.locally_initiated &&
             fetch.pending_update_id is Some(_) => {
-            let update_id = fetch.pending_update_id.unwrap()
+            let update_id = match fetch.pending_update_id {
+              Some(update_id) => update_id
+              None => return Err(UnexpectedPeerMessage)
+            }
             fetch.pending_update_id = None
             fetch.pending_update_parameters = []
             self.emit_notice(
@@ -1214,19 +1254,19 @@ fn Session::receive_fetch_response(
               Ok(actions) => actions
               Err(error) => return Err(error)
             }
-          _ => return Err(UnexpectedMessage)
+          _ => return Err(UnexpectedPeerMessage)
         }
         actions.append(frame_actions)
-        if self.state == Closed {
+        if self.lifecycle.is_closed() {
           return Ok(actions)
         }
         if remainder.is_empty() {
           return Ok(actions)
         }
-        if fetch.stream != Some(stream) {
-          return Err(UnexpectedMessage)
+        if fetch.core.stream != Some(stream) {
+          return Err(UnexpectedPeerMessage)
         }
-        if fetch.lifetime.cancelled || fetch.state.is_terminal() {
+        if fetch.core.lifetime.cancelled || fetch.core.state.is_terminal() {
           return Ok(actions)
         }
         if buffer_limit_exceeded(
@@ -1236,7 +1276,7 @@ fn Session::receive_fetch_response(
           ) {
           return Err(BufferLimitExceeded)
         }
-        fetch.response_buffer.replace_with(remainder)
+        fetch.core.response_buffer.replace_with(remainder)
       }
     }
   }
@@ -1245,23 +1285,24 @@ fn Session::receive_fetch_response(
 
 ///|
 /// Accept a pending FETCH_UPDATE and send REQUEST_OK on the request stream.
-pub fn Session::accept_fetch_update(
+/// @effects-api
+fn Session::accept_fetch_update(
   self : Session,
   update : InboundRequestUpdate,
 ) -> Result[Array[SessionAction], SessionError] {
   let request_id = update.request_id
   let update_id = update.update_id
   let stream = update.stream
-  let fetch = match self.fetch.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if !value.locally_initiated && value.core.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
-  if fetch.stream != Some(stream) {
+  if fetch.core.stream != Some(stream) {
     return Err(UnknownStream)
   }
   if !self.peer_request_id_valid(update_id.to_uint64()) ||
-    fetch.stream is None ||
+    fetch.core.stream is None ||
     fetch.pending_update_id != Some(update_id) {
     return Err(InvalidRequestId)
   }
@@ -1273,19 +1314,20 @@ pub fn Session::accept_fetch_update(
   )
   fetch.pending_update_parameters = []
   let encoded = match
-    @protocol.encode_request_ok_for(
+    @protocol.encode_request_ok(
       { parameters: [], properties: b"", },
       FetchUpdate,
     ) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  Ok(self.finish_actions([SendChunk(fetch.stream.unwrap(), encoded)]))
+  Ok(self.finish_actions([SendChunk(stream, encoded)]))
 }
 
 ///|
 /// Reject a pending FETCH_UPDATE, send REQUEST_ERROR, and end the FETCH.
-pub fn Session::reject_fetch_update(
+/// @effects-api
+fn Session::reject_fetch_update(
   self : Session,
   update : InboundRequestUpdate,
   error : @protocol.RequestErrorMessage,
@@ -1293,12 +1335,12 @@ pub fn Session::reject_fetch_update(
   let request_id = update.request_id
   let update_id = update.update_id
   let stream = update.stream
-  let fetch = match self.fetch.fetches.get(request_id) {
-    Some(value) if !value.locally_initiated && value.state.is_accepted() =>
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if !value.locally_initiated && value.core.state.is_accepted() =>
       value
     _ => return Err(UnknownRequest)
   }
-  if fetch.stream != Some(stream) {
+  if fetch.core.stream != Some(stream) {
     return Err(UnknownStream)
   }
   if fetch.pending_update_id != Some(update_id) {
@@ -1308,9 +1350,7 @@ pub fn Session::reject_fetch_update(
     Ok(value) => value
     Err(codec_error) => return Err(Encoding(codec_error))
   }
-  let actions : Array[SessionAction] = [
-    SendChunk(fetch.stream.unwrap(), encoded),
-  ]
+  let actions : Array[SessionAction] = [SendChunk(stream, encoded)]
   fetch.pending_update_id = None
   fetch.pending_update_parameters = []
   self.release_peer_update_id(update_id)
@@ -1331,11 +1371,8 @@ fn Session::fetch_group_order(
   parameters : Array[@protocol.MessageParameter],
 ) -> @protocol.FetchGroupOrder {
   for parameter in parameters {
-    if parameter.kind == 0x22 {
-      match parameter.value {
-        Byte(2) => return Descending
-        _ => return Ascending
-      }
+    if parameter is GroupOrder(order) {
+      return order
     }
   }
   Ascending
@@ -1345,14 +1382,7 @@ fn Session::fetch_group_order(
 fn valid_fetch_group_order(
   parameters : Array[@protocol.MessageParameter],
 ) -> Bool {
-  for parameter in parameters {
-    if parameter.kind == 0x22 {
-      match parameter.value {
-        Byte(1) | Byte(2) => ()
-        _ => return false
-      }
-    }
-  }
+  ignore(parameters)
   true
 }
 
@@ -1361,11 +1391,8 @@ fn fill_parameter_list(
   parameters : Array[@protocol.MessageParameter],
 ) -> Array[@protocol.MessageParameter]? {
   for parameter in parameters {
-    if parameter.kind == 0x23 {
-      match parameter.value {
-        FillParameters(inner) => return Some(inner)
-        _ => ()
-      }
+    if parameter is FillParameters(inner) {
+      return Some(inner)
     }
   }
   None
@@ -1377,11 +1404,8 @@ fn fill_location_filter(
   subscription : Array[@protocol.MessageParameter],
 ) -> @protocol.LocationFilter {
   for parameter in fill {
-    if parameter.kind == 0x21 {
-      match parameter.value {
-        LocationFilter(filter) => return filter
-        _ => ()
-      }
+    if parameter is LocationFilter(filter) {
+      return filter
     }
   }
   fetch_location_filter(subscription)
@@ -1461,12 +1485,13 @@ fn Session::register_fill_fetch(
     locally_initiated,
     None,
     parameters,
+    self.buffer_counter,
   )
-  fetch.state = Accepted
+  fetch.core.state = Accepted
   fetch.fill = true
   fetch.fill_owner = Some(subscription_request_id)
   fetch.resolved_range_filters = resolve_range_filters(parameters, b"")
-  self.fetch.fetches[request_id] = fetch
+  self.requests.fetch.fetches[request_id] = fetch
 }
 
 ///|
@@ -1476,10 +1501,10 @@ fn Session::update_local_fill_range(
   track : @protocol.TrackName,
   subscription_parameters : Array[@protocol.MessageParameter],
 ) -> Array[SessionAction] {
-  let fill = match self.fetch.fetches.get(request_id) {
+  let fill = match self.requests.fetch_record(request_id) {
     Some(value) if value.locally_initiated &&
       value.track == track &&
-      value.state.is_accepted() => value
+      value.core.state.is_accepted() => value
     _ => return []
   }
   let filter = fill_location_filter(fill.parameters, subscription_parameters)
@@ -1501,7 +1526,7 @@ fn Session::complete_fill_owner_publish_done(
   self : Session,
   request_id : RequestId,
 ) -> Unit {
-  guard self.track_requests.requests.get(request_id) is Some(_) else { return }
+  guard self.requests.track_request(request_id) is Some(_) else { return }
   if self.take_ready_publish_done(request_id) is Some(done) {
     self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
   }
@@ -1513,11 +1538,11 @@ fn Session::stop_open_fill_fetches_on_publish_done(
   subscription_request_id : RequestId,
 ) -> Array[SessionAction] {
   let actions : Array[SessionAction] = []
-  for (_, fetch) in self.fetch.fetches {
+  for (_, fetch) in self.requests.fetch.fetches {
     if !fetch.fill ||
       fetch.fill_owner != Some(subscription_request_id) ||
-      fetch.state.is_terminal() ||
-      fetch.lifetime.cancelled {
+      fetch.core.state.is_terminal() ||
+      fetch.core.lifetime.cancelled {
       continue
     }
     match fetch.data_stream {
@@ -1528,8 +1553,8 @@ fn Session::stop_open_fill_fetches_on_publish_done(
           actions.push(AbortSend(stream, 0UL))
         }
         self.clear_fetch_data_stream(fetch, stream, fetch.locally_initiated)
-        fetch.state = Terminal
-        fetch.lifetime = fetch.lifetime.advance(Cancel(0UL), false)
+        fetch.core.state = Terminal
+        fetch.core.lifetime = fetch.core.lifetime.advance(Cancel(0UL), false)
       }
       None => ()
     }
@@ -1542,14 +1567,13 @@ fn Session::discard_unopened_fill_fetches(
   self : Session,
   subscription_request_id : RequestId,
 ) -> Unit {
-  for (_, fetch) in self.fetch.fetches {
+  for (_, fetch) in self.requests.fetch.fetches {
     if fetch.fill &&
       fetch.fill_owner == Some(subscription_request_id) &&
       fetch.data_stream is None &&
-      !fetch.state.is_terminal() {
-      fetch.state = Terminal
-      fetch.lifetime = fetch.lifetime.advance(Cancel(0UL), false)
-      self.retention_dirty = true
+      !fetch.core.state.is_terminal() {
+      fetch.core.state = Terminal
+      fetch.core.lifetime = fetch.core.lifetime.advance(Cancel(0UL), false)
     }
   }
 }
@@ -1561,7 +1585,7 @@ fn Session::remove_fill_fetches(
   error_code : UInt64,
 ) -> Array[SessionAction] {
   let actions : Array[SessionAction] = []
-  for (_, fetch) in self.fetch.fetches {
+  for (_, fetch) in self.requests.fetch.fetches {
     if !fetch.fill || fetch.fill_owner != Some(subscription_request_id) {
       continue
     }
@@ -1576,9 +1600,8 @@ fn Session::remove_fill_fetches(
       }
       None => ()
     }
-    fetch.state = Terminal
-    fetch.lifetime = fetch.lifetime.advance(Cancel(error_code), false)
-    self.retention_dirty = true
+    fetch.core.state = Terminal
+    fetch.core.lifetime = fetch.core.lifetime.advance(Cancel(error_code), false)
   }
   actions
 }

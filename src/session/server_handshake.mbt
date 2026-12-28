@@ -17,7 +17,7 @@ pub fn ServerHandshake::new(
     None => ()
   }
   match SetupHandshakeState::new(version, setup, buffer_limit) {
-    Err(error) => Err(InvalidSetup(error))
+    Err(error) => Err(InvalidSetup(error.cause()))
     Ok(state) => Ok({ state, })
   }
 }

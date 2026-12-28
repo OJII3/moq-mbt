@@ -47,9 +47,14 @@ pub fn BrowserClient::connect(
   desired_subscriptions~ : Array[@session.DesiredSubscription] = [],
   config~ : @session.SessionConfig = @session.SessionConfig::default(),
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
+  transport_config~ : WebTransportConfig = WebTransportConfig::default(),
 ) -> Result[BrowserClient, BrowserClientError] {
   let connection = match
-    WebTransportConnection::connect(url, certificate_hashes~) {
+    WebTransportConnection::connect(
+      url,
+      certificate_hashes~,
+      config=transport_config,
+    ) {
     Ok(connection) => connection
     Err(error) => return Err(Connection(error))
   }
@@ -70,11 +75,23 @@ pub fn BrowserClient::connect(
 }
 
 ///|
-#warnings("-missing_doc")
+/// Start the session. Returns `Ok(())` once I/O is started; asynchronous
+/// handshake, timeout, and start failures are observable through `failure()`,
+/// the `SessionEnded` notice, and `closed()`. See
+/// `WebTransportSessionDriver::start`.
 pub fn BrowserClient::start(
   self : BrowserClient,
 ) -> Result[Unit, @driver.SessionDriverFailureReason] {
   self.driver.start()
+}
+
+///|
+/// The terminal failure reason recorded by the driver or by the asynchronous
+/// session start, or `None` when no failure occurred.
+pub fn BrowserClient::failure(
+  self : BrowserClient,
+) -> @driver.SessionDriverFailureReason? {
+  self.driver.failure()
 }
 
 ///|

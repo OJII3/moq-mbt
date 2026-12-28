@@ -85,6 +85,7 @@ pub(all) enum SessionDriverFailureReason {
   SessionError(@session.SessionError)
   Transport(@session.TransportFailure)
   PendingOverflow
+  HandshakeTimeout
 }
 pub fn SessionDriverFailureReason::equal(Self, Self) -> Bool
 pub fn SessionDriverFailureReason::not_equal(Self, Self) -> Bool

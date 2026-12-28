@@ -16,13 +16,12 @@ test "streaming object header matches complete frame encoding" {
       properties: b"\x02\x2a",
       payload,
     }
-    let prefix = @protocol.encode_subgroup_object_header(
-      header,
-      Some(1UL),
-      3UL,
-      b"\x02\x2a",
-      payload.length().to_uint64(),
-    ).unwrap()
+    let prefix = @protocol.encode_subgroup_object_header(header, Some(1UL), {
+      object_id: 3UL,
+      status: Normal,
+      properties: b"\x02\x2a",
+      payload_length: payload.length().to_uint64(),
+    }).unwrap()
     assert_eq(
       prefix + payload,
       @protocol.encode_subgroup_frame(header, Some(1UL), frame).unwrap(),
@@ -103,13 +102,13 @@ test "one subgroup frame parser handles every split" {
   for split = 0; split < wire.length(); split = split + 1 {
     let partial = wire[:split].to_owned()
     match @protocol.decode_subgroup_header(partial) {
-      Incomplete => ()
+      Incomplete(_) => ()
       Complete(partial_header, header_length) =>
-        assert_eq(
+        assert_true(
           @protocol.SubgroupDecoder::new(partial_header).decode_next(
             partial[header_length:].to_owned(),
-          ),
-          Incomplete,
+          )
+          is Incomplete(_),
         )
       Invalid(_) => fail("invalid subgroup header")
     }
@@ -186,12 +185,12 @@ test "subgroup decode_next_with_payload rejects trailing header bytes" {
     Complete(frame, 5),
   )
   let trailing_decoder = @protocol.SubgroupDecoder::new(header)
-  assert_eq(
+  assert_decode_cause(
     trailing_decoder.decode_next_with_payload(
       b"\x00\x03\x00".exact_view(),
       b"abc",
     ),
-    Invalid(InvalidSubgroup),
+    InvalidSubgroup,
   )
 }
 
@@ -226,9 +225,9 @@ test "subgroup frame encoder accepts the previous object ID" {
       b"\x02\x00\x00\x00\x04\x02\x02\x2a\x03abc",
     ),
   )
-  assert_eq(
+  assert_encode_cause(
     @protocol.encode_subgroup_frame(header, Some(7), frame),
-    Err(InvalidSubgroup),
+    InvalidSubgroup,
   )
 }
 
@@ -323,13 +322,13 @@ test "subgroup stream decoder handles every byte split" {
   for split = 0; split < wire.length(); split = split + 1 {
     let partial = wire[:split].to_owned()
     match @protocol.decode_subgroup_header(partial) {
-      Incomplete => ()
+      Incomplete(_) => ()
       Complete(partial_header, header_length) =>
-        assert_eq(
+        assert_true(
           @protocol.SubgroupDecoder::new(partial_header).decode_next(
             partial[header_length:].to_owned(),
-          ),
-          Incomplete,
+          )
+          is Incomplete(_),
         )
       Invalid(_) => fail("invalid subgroup header")
     }
@@ -419,13 +418,12 @@ test "subgroup frame encoders produce exact minimal wire bytes" {
   }
   let frame_wire = @protocol.encode_subgroup_frame(header, None, frame).unwrap()
   assert_eq(frame_wire, b"\x05\x02\x02\x0f\x03abc")
-  let object_header = @protocol.encode_subgroup_object_header(
-    header,
-    None,
-    5UL,
-    b"\x02\x0f",
-    3UL,
-  ).unwrap()
+  let object_header = @protocol.encode_subgroup_object_header(header, None, {
+    object_id: 5UL,
+    status: Normal,
+    properties: b"\x02\x0f",
+    payload_length: 3UL,
+  }).unwrap()
   assert_eq(object_header, b"\x05\x02\x02\x0f\x03")
   let stream_wire = @protocol.encode_subgroup_stream(header, [frame]).unwrap()
   assert_eq(stream_wire, b"\x31\x01\x00" + frame_wire)

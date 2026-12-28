@@ -95,6 +95,7 @@ fn assert_frame_scan_matches(
         }
         _ => fail("frame scan mismatch")
       }
+    FrameScanInvalid(_) => fail("unexpected invalid frame scan")
   }
 }
 

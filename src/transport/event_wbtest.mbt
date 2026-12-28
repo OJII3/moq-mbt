@@ -60,6 +60,9 @@ test "stream send completion releases only its matching queued buffer" {
     force_shutdown_ms: None,
     event_queue_failed: false,
     pending_event: None,
+    negotiated_alpn: None,
+    datagram_capability: { enabled: false, max_length: 0, },
+    close_observers: [],
     streams: {},
     stream_origins: {},
     active_incoming: 0,
@@ -106,6 +109,9 @@ test "interim datagram states retain buffers and final states release them" {
     force_shutdown_ms: None,
     event_queue_failed: false,
     pending_event: None,
+    negotiated_alpn: None,
+    datagram_capability: { enabled: false, max_length: 0, },
+    close_observers: [],
     streams: {},
     stream_origins: {},
     active_incoming: 0,
@@ -140,4 +146,28 @@ test "interim datagram states retain buffers and final states release them" {
     _ => false
   }
   assert_true(unknown_final)
+}
+
+///|
+fn datagram_result_name(result : TransportError?) -> String {
+  match result {
+    None => "ok"
+    Some(DatagramSendAllocationFailed) => "alloc"
+    Some(DatagramSendFailed(status)) => "backend \{status}"
+    Some(_) => "other"
+  }
+}
+
+///|
+test "datagram send result fields map to allocation and backend failures" {
+  assert_eq(datagram_result_name(datagram_send_result_error(0, false)), "ok")
+  assert_eq(datagram_result_name(datagram_send_result_error(0, true)), "alloc")
+  assert_eq(
+    datagram_result_name(datagram_send_result_error(123, false)),
+    "backend 123",
+  )
+  assert_eq(
+    datagram_result_name(datagram_send_result_error(123, true)),
+    "alloc",
+  )
 }

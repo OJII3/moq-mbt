@@ -32,6 +32,40 @@ fn ExecutionProfile::code(self : ExecutionProfile) -> Int32 {
 }
 
 ///|
+/// Address family preference when a listener bind host resolves to both IPv4
+/// and IPv6 addresses.
+#derive(Debug, Eq)
+#non_exhaustive
+pub(all) enum BindAddressFamily {
+  /// Bind the IPv4 address. This is the default because IPv4 loopback and
+  /// dual-stack peers are the common interop target and MsQuic listeners bind
+  /// one address family per listener.
+  PreferIPv4
+  /// Bind the IPv6 address when one exists.
+  PreferIPv6
+}
+
+///|
+pub extend BindAddressFamily with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub extend BindAddressFamily with Eq::{equal, not_equal}
+
+///|
+fn BindAddressFamily::code(self : BindAddressFamily) -> Int32 {
+  match self {
+    PreferIPv4 => 0
+    PreferIPv6 => 1
+  }
+}
+
+///|
+/// MsQuic registration application name passed to `msquic.c`. Keeping it here
+/// makes the native stub take the name as an argument instead of duplicating
+/// the literal.
+let native_registration_name : Bytes = b"moq-mbt\x00"
+
+///|
 /// Operational limits and FFI policy for one native QUIC connection or listener.
 ///
 /// Exhausting `max_local_streams` or `max_active_outgoing_streams` refuses a
@@ -92,9 +126,13 @@ pub(all) struct TransportConfig {
   /// Object Datagrams can be received.
   datagram_receive : Bool
   /// Application error code passed to MsQuic when MoonBit decides an internal
-  /// allocation failure must shut the connection down. Default 1; the decision
-  /// itself stays in MoonBit.
+  /// allocation failure must shut the connection down, and the code used for
+  /// the forced silent shutdown requested after `close_timeout_ms` expires.
+  /// Default 1; the decision itself stays in MoonBit.
   internal_shutdown_code : Int64
+  /// Address family selected when a listener host resolves to both families.
+  /// Default `PreferIPv4` preserves the existing IPv4-first bind behavior.
+  bind_address_family : BindAddressFamily
   /// Per-stage shutdown wait (default 1000 ms) used by `Connection::poll_close`
   /// and `Connection::close`. After one `close_timeout_ms` without shutdown
   /// completion the connection requests an immediate silent shutdown, then
@@ -130,6 +168,7 @@ pub fn TransportConfig::default() -> TransportConfig {
     send_buffering: false,
     datagram_receive: true,
     internal_shutdown_code: 1L,
+    bind_address_family: PreferIPv4,
     close_timeout_ms: 1000,
   }
 }

@@ -1,6 +1,8 @@
 ///|
-struct QuicSessionTransport[T] {
-  connection : T
+/// Pending completion callbacks for one wrapped connection. The connection's
+/// close observer shares this object so waiters are abandoned even when the
+/// connection is closed directly instead of through the transport.
+priv struct QuicSessionWaiters {
   mut send_waiters : Map[
     @session.StreamId,
     Array[(@driver.TransportWriteOutcome) -> Unit],
@@ -12,10 +14,27 @@ struct QuicSessionTransport[T] {
 }
 
 ///|
+struct QuicSessionTransport[T] {
+  connection : T
+  waiters : QuicSessionWaiters
+}
+
+///|
 /// Completion events for the wrapped connection must be forwarded through
 /// `complete_send` / `complete_datagram` until they reach a final state.
-pub fn[T] QuicSessionTransport::new(connection : T) -> QuicSessionTransport[T] {
-  { connection, send_waiters: Map([]), datagram_waiters: Map([]), }
+/// Closing the connection through any path abandons the remaining waiters.
+pub fn[T : ConnectionOps] QuicSessionTransport::new(
+  connection : T,
+) -> QuicSessionTransport[T] {
+  let waiters = QuicSessionWaiters::{
+    send_waiters: Map([]),
+    datagram_waiters: Map([]),
+  }
+  connection.on_close(fn() {
+    abandon_all_sends(waiters)
+    abandon_datagrams(waiters)
+  })
+  { connection, waiters, }
 }
 
 ///|
@@ -69,9 +88,13 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
 ) {
   self.connection.send_bytes(stream.to_int64(), bytes, fin) catch {
     SendQueueFull => return Retry
+    error if is_stream_send_side_closed(error) => {
+      on_done(Abandoned)
+      return Accepted
+    }
     error => return Fatal(transport_failure_from_error(error))
   }
-  let waiters = self.send_waiters.get_or_init(stream, fn() { [] })
+  let waiters = self.waiters.send_waiters.get_or_init(stream, fn() { [] })
   waiters.push(on_done)
   Accepted
 }
@@ -86,7 +109,7 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
     DatagramSendQueueFull => return Retry
     error => return Fatal(transport_failure_from_error(error))
   }
-  self.datagram_waiters[id] = on_done
+  self.waiters.datagram_waiters[id] = on_done
   Accepted
 }
 
@@ -96,7 +119,7 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
   stream,
   code,
 ) -> Unit {
-  self.abandon_send(stream)
+  abandon_send(self.waiters, stream)
   ignore(
     self.connection.abort_send_stream(
       stream.to_int64(),
@@ -133,8 +156,9 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
   // Connection shutdown stops MsQuic from delivering further completion
   // events, so pending sends and datagrams are abandoned immediately:
   // https://microsoft.github.io/msquic/msquicdocs/docs/api/ConnectionShutdown.html
-  self.abandon_all_sends()
-  self.abandon_datagrams()
+  // The close observer installed in `new` also covers direct closes.
+  abandon_all_sends(self.waiters)
+  abandon_datagrams(self.waiters)
 }
 
 ///|
@@ -144,11 +168,11 @@ pub fn[T] QuicSessionTransport::complete_send(
   stream : @session.StreamId,
   canceled : Bool,
 ) -> Unit {
-  match self.send_waiters.get(stream) {
+  match self.waiters.send_waiters.get(stream) {
     Some(waiters) if !waiters.is_empty() => {
       let callback = waiters.remove(0)
       if waiters.is_empty() {
-        self.send_waiters.remove(stream)
+        self.waiters.send_waiters.remove(stream)
       }
       callback(if canceled { WriteCanceled } else { Written })
     }
@@ -181,9 +205,9 @@ pub fn[T] QuicSessionTransport::complete_datagram(
 ) -> Unit {
   match datagram_send_outcome(state) {
     Some(outcome) =>
-      match self.datagram_waiters.get(id) {
+      match self.waiters.datagram_waiters.get(id) {
         Some(callback) => {
-          self.datagram_waiters.remove(id)
+          self.waiters.datagram_waiters.remove(id)
           callback(outcome)
         }
         None => ()
@@ -193,25 +217,23 @@ pub fn[T] QuicSessionTransport::complete_datagram(
 }
 
 ///|
-fn[T] QuicSessionTransport::abandon_datagrams(
-  self : QuicSessionTransport[T],
-) -> Unit {
-  let waiters = self.datagram_waiters
-  self.datagram_waiters = Map([])
-  for _, waiter in waiters {
+fn abandon_datagrams(waiters : QuicSessionWaiters) -> Unit {
+  let pending = waiters.datagram_waiters
+  waiters.datagram_waiters = Map([])
+  for _, waiter in pending {
     waiter(Abandoned)
   }
 }
 
 ///|
-fn[T] QuicSessionTransport::abandon_send(
-  self : QuicSessionTransport[T],
+fn abandon_send(
+  waiters : QuicSessionWaiters,
   stream : @session.StreamId,
 ) -> Unit {
-  match self.send_waiters.get(stream) {
-    Some(waiters) => {
-      self.send_waiters.remove(stream)
-      for waiter in waiters {
+  match waiters.send_waiters.get(stream) {
+    Some(pending) => {
+      waiters.send_waiters.remove(stream)
+      for waiter in pending {
         waiter(Abandoned)
       }
     }
@@ -220,12 +242,10 @@ fn[T] QuicSessionTransport::abandon_send(
 }
 
 ///|
-fn[T] QuicSessionTransport::abandon_all_sends(
-  self : QuicSessionTransport[T],
-) -> Unit {
-  let waiters = self.send_waiters
-  self.send_waiters = Map([])
-  for _, stream_waiters in waiters {
+fn abandon_all_sends(waiters : QuicSessionWaiters) -> Unit {
+  let pending = waiters.send_waiters
+  waiters.send_waiters = Map([])
+  for _, stream_waiters in pending {
     for waiter in stream_waiters {
       waiter(Abandoned)
     }
@@ -270,6 +290,7 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
     | StreamClosed(_)
     | SendComplete(_, _)
     | StreamDataCommitted(_)
+    | ShutdownComplete
     | Timeout => None
   }
 }
@@ -283,7 +304,7 @@ struct QuicSessionPump[T] {
 ///|
 /// The clock is shared with the session through the driver's single monotonic
 /// clock.
-pub fn[T] QuicSessionPump::new(
+pub fn[T : ConnectionOps] QuicSessionPump::new(
   connection : T,
   session : @session.Session,
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
@@ -377,7 +398,13 @@ pub fn[T : ConnectionOps] QuicSessionPump::begin_close(
   self : QuicSessionPump[T],
   error_code~ : Int64 = 0,
 ) -> Unit {
-  self.transport.connection.close_connection(error_code)
+  // Go through the transport so pending send and datagram waiters are
+  // abandoned exactly like a driver-issued CloseConnection action.
+  @driver.SessionTransport::close_connection(
+    self.transport,
+    error_code.reinterpret_as_uint64(),
+    b"",
+  )
 }
 
 ///|
@@ -388,7 +415,14 @@ pub fn[T : ConnectionOps] QuicSessionPump::poll_close(
   now_ms : UInt64,
   timeout_ms : UInt64,
 ) -> Bool {
-  self.transport.connection.poll_close_connection(now_ms, timeout_ms)
+  let released = self.transport.connection.poll_close_connection(
+    now_ms, timeout_ms,
+  )
+  if released {
+    abandon_all_sends(self.transport.waiters)
+    abandon_datagrams(self.transport.waiters)
+  }
+  released
 }
 
 ///|
@@ -510,7 +544,7 @@ pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(
   match event {
     Connected => self.completion_result()
     StreamClosed(stream) => {
-      self.transport.abandon_send(stream)
+      abandon_send(self.transport.waiters, stream)
       self.completion_result()
     }
     DatagramSendStateChanged(id, state) => {
@@ -527,13 +561,13 @@ pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(
       self.driver.tick()
       self.completion_result()
     }
-    Closed(_) | TransportClosed(_) | AllocationFailed => {
+    Closed(_) | TransportClosed(_) | AllocationFailed | ShutdownComplete => {
       let result = match session_event_from_transport_event(event) {
         Some(session_event) => self.driver.receive(session_event)
         None => self.completion_result()
       }
-      self.transport.abandon_all_sends()
-      self.transport.abandon_datagrams()
+      abandon_all_sends(self.transport.waiters)
+      abandon_datagrams(self.transport.waiters)
       result
     }
     _ =>
@@ -552,7 +586,7 @@ struct QuicSessionDriver[T] {
 ///|
 /// The clock is shared with the session through the driver's single monotonic
 /// clock.
-pub fn[T] QuicSessionDriver::new(
+pub fn[T : ConnectionOps] QuicSessionDriver::new(
   connection : T,
   session : @session.Session,
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),

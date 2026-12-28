@@ -1,9 +1,14 @@
 ///|
 /// A track subscription the application wants restored after reconnecting.
+///
+/// `track` is the identity: a session keeps at most one desired subscription
+/// per track, and `parameters` is the value associated with that key. When a
+/// desired subscription for the same track is registered again, the later
+/// `parameters` replace the earlier ones.
 #derive(Debug, Eq)
 pub(all) struct DesiredSubscription {
   track : @protocol.TrackName
-  mut parameters : Array[@protocol.MessageParameter]
+  parameters : Array[@protocol.MessageParameter]
 }
 
 ///|
@@ -13,23 +18,43 @@ pub extend DesiredSubscription with @moonbitlang/core/debug.Debug::{to_repr}
 pub extend DesiredSubscription with Eq::{equal, not_equal}
 
 ///|
-fn copy_desired_subscription(
-  desired : DesiredSubscription,
-) -> DesiredSubscription {
-  {
-    track: {
-      namespace_fields: desired.track.namespace_fields.copy(),
-      name: desired.track.name,
-    },
-    parameters: desired.parameters.copy(),
-  }
-}
-
-///|
 fn copy_desired_subscriptions(
   desired_subscriptions : Array[DesiredSubscription],
 ) -> Array[DesiredSubscription] {
-  desired_subscriptions.map(copy_desired_subscription)
+  let normalized : Array[DesiredSubscription] = []
+  for desired in desired_subscriptions {
+    put_desired_subscription(normalized, desired.track, desired.parameters)
+  }
+  normalized
+}
+
+///|
+/// Replace the parameters of the existing desired subscription for `track`, or
+/// append a new entry. The first registration position is preserved.
+fn put_desired_subscription(
+  desired_subscriptions : Array[DesiredSubscription],
+  track : @protocol.TrackName,
+  parameters : Array[@protocol.MessageParameter],
+) -> Unit {
+  match
+    desired_subscriptions.search_by(fn(desired) { desired.track == track }) {
+    Some(index) =>
+      desired_subscriptions[index] = {
+        track: {
+          namespace_fields: track.namespace_fields.copy(),
+          name: track.name,
+        },
+        parameters: parameters.copy(),
+      }
+    None =>
+      desired_subscriptions.push({
+        track: {
+          namespace_fields: track.namespace_fields.copy(),
+          name: track.name,
+        },
+        parameters: parameters.copy(),
+      })
+  }
 }
 
 ///|
@@ -43,8 +68,10 @@ pub fn Session::desired_subscriptions(
 
 ///|
 /// Available while the session is closed, when no request stream remains to
-/// cancel.
-pub fn Session::forget_desired_subscriptions(
+/// cancel. Desired subscriptions are keyed by track, so every desired
+/// subscription for `track` is removed.
+/// @effects-api
+fn Session::forget_desired_subscriptions(
   self : Session,
   track : @protocol.TrackName,
 ) -> Unit {
@@ -59,35 +86,36 @@ fn Session::remember_desired_subscription(
   track : @protocol.TrackName,
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
-  self.desired_subscriptions.push({ track, parameters: parameters.copy(), })
+  put_desired_subscription(self.desired_subscriptions, track, parameters)
 }
 
 ///|
 fn Session::forget_desired_subscription(
   self : Session,
   track : @protocol.TrackName,
-  parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
-  if self.desired_subscriptions.search_by(fn(desired) {
-      desired.track == track && desired.parameters == parameters
-    })
-    is Some(index) {
-    ignore(self.desired_subscriptions.remove(index))
-  }
+  self.desired_subscriptions = self.desired_subscriptions.filter(fn(desired) {
+    desired.track != track
+  })
 }
 
 ///|
 fn Session::update_desired_subscription_parameters(
   self : Session,
   track : @protocol.TrackName,
-  old_parameters : Array[@protocol.MessageParameter],
   new_parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
-  for desired in self.desired_subscriptions {
-    if desired.track == track && desired.parameters == old_parameters {
-      desired.parameters = new_parameters.copy()
-      return
-    }
+  match
+    self.desired_subscriptions.search_by(fn(desired) { desired.track == track }) {
+    Some(index) =>
+      self.desired_subscriptions[index] = {
+        track: {
+          namespace_fields: track.namespace_fields.copy(),
+          name: track.name,
+        },
+        parameters: new_parameters.copy(),
+      }
+    None => ()
   }
 }
 

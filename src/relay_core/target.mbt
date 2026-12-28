@@ -18,6 +18,21 @@ fn RelayCore::handle_object_notice(
 }
 
 ///|
+/// Resolve an outgoing target by its globally unique id across connections.
+fn RelayCore::find_target(
+  self : RelayCore,
+  target_id : Int64,
+) -> OutgoingTarget? {
+  for (_, conn) in self.connections {
+    match conn.targets.get(target_id) {
+      Some(target) => return Some(target)
+      None => ()
+    }
+  }
+  None
+}
+
+///|
 fn RelayCore::handle_object_received(
   self : RelayCore,
   conn : RelayConnection,
@@ -44,13 +59,14 @@ fn RelayCore::handle_object_received(
         FirstObject => if frames.is_empty() { 0UL } else { frames[0].object_id }
         @protocol.SubgroupIdMode::.. => 0UL
       }
-      let targets : Array[OutgoingTarget] = []
-      for link in hub.links.copy() {
+      let targets : Array[Int64] = []
+      for link_id in sorted_int64_keys(hub.links) {
+        guard hub.links.get(link_id) is Some(link) else { continue }
         if !link.active || link.done_sent || link.stopping {
           continue
         }
         match self.open_downstream_target(link, header) {
-          Some(target) => targets.push(target)
+          Some(target) => targets.push(target.id)
           None => ()
         }
       }
@@ -79,15 +95,20 @@ fn RelayCore::handle_object_received(
       _ => ()
     }
   }
-  for target in state.targets {
-    if target.retired || target.dead {
-      continue
-    }
-    for frame in frames {
-      if target.retired || target.dead {
-        break
+  for target_id in state.targets {
+    match self.find_target(target_id) {
+      Some(target) => {
+        if target.retired || target.dead {
+          continue
+        }
+        for frame in frames {
+          if target.retired || target.dead {
+            break
+          }
+          self.forward_frame_to_target(target, frame)
+        }
       }
-      self.forward_frame_to_target(target, frame)
+      None => ()
     }
   }
 }
@@ -124,7 +145,7 @@ fn RelayCore::open_downstream_target(
       let target = OutgoingTarget::{
         id: target_id,
         connection_id: conn.id,
-        link,
+        link_id: link.id,
         token: Some(token),
         stream: None,
         dead: false,
@@ -325,12 +346,15 @@ fn RelayCore::handle_object_stream_finished(
     Some(value) => value
     None => return
   }
-  for target in state.targets {
-    if target.retired || target.dead {
-      continue
+  for target_id in state.targets {
+    match self.find_target(target_id) {
+      Some(target) =>
+        if !target.retired && !target.dead {
+          target.finish_requested = true
+          self.finish_target_stream(target)
+        }
+      None => ()
     }
-    target.finish_requested = true
-    self.finish_target_stream(target)
   }
 }
 
@@ -344,10 +368,13 @@ fn RelayCore::handle_object_stream_reset(
     Some(value) => value
     None => return
   }
-  for target in state.targets {
-    if target.retired {
-      continue
+  for target_id in state.targets {
+    match self.find_target(target_id) {
+      Some(target) =>
+        if !target.retired {
+          self.abort_downstream_target(target)
+        }
+      None => ()
     }
-    self.abort_downstream_target(target)
   }
 }

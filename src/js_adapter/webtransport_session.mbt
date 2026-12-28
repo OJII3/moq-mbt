@@ -4,6 +4,74 @@ priv struct WebTransportTransport {
 }
 
 ///|
+/// Browser WebTransport close codes are unsigned 32-bit integers.
+let webtransport_max_close_code : Int64 = 4294967295L
+
+///|
+/// Close code used when a MoQ/QUIC close code cannot be represented by the
+/// browser WebTransport API. 1 is the MoQ internal error code, so an
+/// unrepresentable error never becomes a clean close.
+let webtransport_unrepresentable_close_code : Int64 = 1L
+
+///|
+/// Browser WebTransport close reasons are limited to 1024 UTF-8 bytes.
+let webtransport_max_close_reason_bytes : Int32 = 1024
+
+///|
+/// Internal error close code used when the browser session driver fails.
+let webtransport_internal_error_close_code : Int64 = 1L
+
+///|
+/// Truncate UTF-8 text to at most `max_bytes` bytes on a character boundary.
+fn truncate_utf8_bytes(text : String, max_bytes : Int32) -> String {
+  let bytes = @utf8.encode(text)
+  if bytes.length() <= max_bytes {
+    return text
+  }
+  let mut end = max_bytes
+  while end > 0 && (bytes[end].to_int() & 0xC0) == 0x80 {
+    end -= 1
+  }
+  @utf8.decode_lossy(bytes[:end])
+}
+
+///|
+/// Normalize a MoQ close code and reason for the browser WebTransport API.
+/// The code is preserved whenever it fits the API's unsigned 32-bit range;
+/// only the reason is truncated to the API's 1024-byte limit. Native QUIC
+/// carries only the code, so preserving the code is the cross-platform rule.
+fn webtransport_close_arguments(
+  code : UInt64,
+  reason : Bytes,
+) -> (Int64, String) {
+  let close_code = if code <=
+    webtransport_max_close_code.reinterpret_as_uint64() {
+    code.reinterpret_as_int64()
+  } else {
+    webtransport_unrepresentable_close_code
+  }
+  let text = @utf8.decode_lossy(reason)
+  (close_code, truncate_utf8_bytes(text, webtransport_max_close_reason_bytes))
+}
+
+///|
+fn datagram_write_failure_outcome(
+  error : WebTransportDatagramError,
+) -> @driver.TransportWriteOutcome {
+  match error {
+    DatagramUnavailable => WriteFailed(Unavailable)
+    DatagramTooLarge(_, _) => WriteFailed(Internal)
+    DatagramQueueFull => WriteFailed(Unavailable)
+    DatagramConnectionClosed => WriteFailed(Closed)
+    DatagramWriteFailed(failure) =>
+      match failure.source {
+        Some("session") => WriteFailed(Closed)
+        _ => WriteFailed(Unavailable)
+      }
+  }
+}
+
+///|
 fn open_failure_outcome(
   failure : WebTransportFailure,
 ) -> @session.TransportFailure {
@@ -132,6 +200,14 @@ impl @driver.SessionTransport for WebTransportTransport with fn send_datagram(
   bytes,
   on_done,
 ) {
+  match self.connection.preflight_datagram_send(bytes.length()) {
+    Some(DatagramQueueFull) => return Retry
+    Some(DatagramUnavailable) => return Fatal(Unavailable)
+    Some(DatagramConnectionClosed) => return Fatal(Closed)
+    Some(DatagramTooLarge(_, _)) => return Fatal(Internal)
+    Some(DatagramWriteFailed(_)) => return Fatal(Internal)
+    None => ()
+  }
   let sending = self.connection.send_datagram(bytes)
   let settled = Ref(false)
   let settle = fn(outcome : @driver.TransportWriteOutcome) -> Unit {
@@ -149,7 +225,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn send_datagram(
     .then(fn(result) {
       match result {
         Ok(_) => settle(Written)
-        Err(_) => settle(WriteFailed(Unavailable))
+        Err(error) => settle(datagram_write_failure_outcome(error))
       }
       @js.Promise::resolve(())
     })
@@ -195,10 +271,10 @@ impl @driver.SessionTransport for WebTransportTransport with fn close_connection
   code,
   reason,
 ) -> Unit {
-  let reason = @utf8.decode_lossy(reason)
-  match self.connection.close(code.reinterpret_as_int64(), reason) {
+  let (close_code, close_reason) = webtransport_close_arguments(code, reason)
+  match self.connection.close(close_code, close_reason) {
     Ok(_) => ()
-    Err(_) => ignore(self.connection.close(0L, ""))
+    Err(_) => ignore(self.connection.close(close_code, ""))
   }
 }
 
@@ -220,6 +296,9 @@ struct WebTransportSessionDriver {
   mut clock_scheduled_deadline : UInt64?
   mut datagram_read_ended : Bool
   mut datagram_capability : WebTransportDatagramCapability?
+  mut failure_reason : @driver.SessionDriverFailureReason?
+  mut handshake_timer : Int32?
+  mut ready_resolved : Bool
 }
 
 ///|
@@ -250,6 +329,9 @@ fn WebTransportSessionDriver::with_config(
     clock_scheduled_deadline: None,
     datagram_read_ended: false,
     datagram_capability: None,
+    failure_reason: None,
+    handshake_timer: None,
+    ready_resolved: false,
   }
   result.driver.set_update_handler(fn() { result.flush() })
   result
@@ -327,6 +409,17 @@ fn WebTransportSessionDriver::fail_unavailable(
 ///|
 /// Start the session, advertise Datagram capability, then process all
 /// transport events until the session or connection ends.
+///
+/// `Ok(())` means I/O was started and the asynchronous WebTransport handshake
+/// wait was scheduled; it does not mean the session is ready. Wait for the
+/// `HandshakeCompleteNotice`. `Err(reason)` reports a driver that had already
+/// failed synchronously. Asynchronous handshake, timeout, and session start
+/// failures are reported through `failure()`, a `SessionEnded` notice when the
+/// session is still live, and the connection close outcome.
+///
+/// The handshake wait uses `WebTransportConfig::handshake_timeout_ms` and
+/// fails with `HandshakeTimeout` when it expires, mirroring the native
+/// handshake deadline.
 pub fn WebTransportSessionDriver::start(
   self : WebTransportSessionDriver,
 ) -> Result[Unit, @driver.SessionDriverFailureReason] {
@@ -338,7 +431,7 @@ pub fn WebTransportSessionDriver::start(
   self.receiving_paused = false
   self.connection.resume_receiving()
   self.refresh_datagram_capability()
-  match self.driver.failure() {
+  match self.failure() {
     Some(error) => {
       self.fail_close()
       return Err(error)
@@ -348,18 +441,47 @@ pub fn WebTransportSessionDriver::start(
   self.ensure_stream_reading()
   self.ensure_datagram_reading()
   self.read_close()
+  self.ready_resolved = false
+  let handshake_timeout_ms = self.connection.config.handshake_timeout_ms
+  if handshake_timeout_ms > 0 {
+    self.handshake_timer = Some(
+      ffi_webtransport_set_timeout(
+        fn() {
+          self.handshake_timer = None
+          if self.active && !self.ready_resolved {
+            self.failure_reason = Some(HandshakeTimeout)
+            self.receive_event(TransportFailed(Unavailable))
+            self.fail_close()
+          }
+        },
+        handshake_timeout_ms,
+      ),
+    )
+  }
   self.run_clock()
   ignore(
     self.connection
     .ready()
     .then(fn(result) {
+      self.ready_resolved = true
+      match self.handshake_timer {
+        Some(timer) => {
+          ffi_webtransport_clear_timeout(timer)
+          self.handshake_timer = None
+        }
+        None => ()
+      }
       if self.active {
         match result {
           Ok(_) => {
             self.refresh_datagram_capability()
             match self.operations().start() {
               Ok(_) => ()
-              Err(Session(_)) => self.fail_close()
+              Err(Session(error)) => {
+                self.failure_reason = Some(SessionError(error))
+                self.receive_event(TransportFailed(Internal))
+                self.fail_close()
+              }
               Err(Driver(PendingOverflow)) => {
                 self.receive_event(TransportFailed(QueueOverflow))
                 self.fail_close()
@@ -384,6 +506,18 @@ pub fn WebTransportSessionDriver::start(
     }),
   )
   Ok(())
+}
+
+///|
+/// The terminal failure reason recorded by the driver or by the asynchronous
+/// session start, or `None` when no failure occurred.
+pub fn WebTransportSessionDriver::failure(
+  self : WebTransportSessionDriver,
+) -> @driver.SessionDriverFailureReason? {
+  match self.failure_reason {
+    Some(reason) => Some(reason)
+    None => self.driver.failure()
+  }
 }
 
 ///|
@@ -822,9 +956,6 @@ fn WebTransportSessionDriver::run_clock(
 }
 
 ///|
-let liveness_clock_poll_interval_ms : Int32 = 1000
-
-///|
 let max_clock_timer_delay_ms : UInt64 = 2147483647UL
 
 ///|
@@ -841,7 +972,14 @@ fn WebTransportSessionDriver::next_clock_delay_ms(
         delay.to_int()
       }
     }
-    None => liveness_clock_poll_interval_ms
+    None => {
+      let interval = self.connection.config.liveness_clock_poll_interval_ms
+      if interval < 1 {
+        1
+      } else {
+        interval
+      }
+    }
   }
 }
 
@@ -903,6 +1041,13 @@ fn WebTransportSessionDriver::finish(self : WebTransportSessionDriver) -> Unit {
   }
   self.clock_timer = None
   self.clock_scheduled_deadline = None
+  match self.handshake_timer {
+    Some(timer) => {
+      ffi_webtransport_clear_timeout(timer)
+      self.handshake_timer = None
+    }
+    None => ()
+  }
   while !self.notice_waiters.is_empty() {
     match self.notice_waiters.pop_front() {
       Some(waiter) => waiter(None)
@@ -922,7 +1067,11 @@ fn WebTransportSessionDriver::fail_close(
   self : WebTransportSessionDriver,
 ) -> Unit {
   self.finish()
-  ignore(self.connection.close(0L, "session driver failed"))
+  ignore(
+    self.connection.close(
+      webtransport_internal_error_close_code, "session driver failed",
+    ),
+  )
 }
 
 ///|

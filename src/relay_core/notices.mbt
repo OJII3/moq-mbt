@@ -26,7 +26,7 @@ fn RelayCore::handle_object_datagram(
     Some(value) => value
     None => return
   }
-  for link in hub.links.copy() {
+  for (_, link) in hub.links.copy() {
     if !link.active || link.done_sent || link.stopping {
       continue
     }
@@ -62,8 +62,12 @@ fn RelayCore::complete_target_for_stream(
   match conn.targets_by_stream.get(stream) {
     Some(target) => {
       self.retire_target(target)
-      if target.link.pending_done is Some(_) {
-        self.try_complete_link(target.link)
+      match conn.links_by_id.get(target.link_id) {
+        Some(link) =>
+          if link.pending_done is Some(_) {
+            self.try_complete_link(link)
+          }
+        None => ()
       }
     }
     None => ()

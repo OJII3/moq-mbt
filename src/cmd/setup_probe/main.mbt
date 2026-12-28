@@ -120,6 +120,7 @@ fn probe(
       TransportClosed(status) =>
         fail("QUIC failed before SETUP (MsQuic status \{status})")
       AllocationFailed => fail("transport allocation failed")
+      ShutdownComplete => fail("connection shut down before SETUP")
       Timeout => ()
       @transport.Event::.. => fail("unsupported transport event")
     }

@@ -4,11 +4,12 @@ fn Session::receive_peer_request(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  match self.request_routing.request_stream_routes.get(stream) {
-    Some(InboundSubscription(_)) =>
-      match self.track_requests.inbound_subscriptions.get(stream) {
+  match self.router.owner(stream) {
+    Some(owner) if owner.family() == InboundSubscriptionFamily =>
+      match self.requests.inbound_subscription(stream) {
         Some(inbound) =>
-          if inbound.lifetime.cancelled || inbound.lifetime.peer_send_closed {
+          if inbound.core.lifetime.cancelled ||
+            inbound.core.lifetime.peer_send_closed {
             return Ok([])
           }
         None => return Ok([])
@@ -18,9 +19,9 @@ fn Session::receive_peer_request(
   if self.ignore_late_namespace_peer_request(stream) {
     return Ok([])
   }
-  let buffer = match self.request_routing.inbound_buffers.get(stream) {
+  let buffer = match self.router.inbound_buffer(stream) {
     Some(value) => value
-    None => ByteQueue::new()
+    None => ByteQueue::tracked(self.buffer_counter)
   }
   if buffer_limit_exceeded(
       buffer.length(),
@@ -37,7 +38,7 @@ fn Session::receive_peer_request(
   match self.ensure_clock_for_buffered_frames(stream, buffer) {
     Ok(_) => ()
     Err(error) => {
-      self.request_routing.inbound_buffers[stream] = buffer
+      self.router.set_inbound_buffer(stream, buffer)
       return Err(error)
     }
   }
@@ -45,17 +46,16 @@ fn Session::receive_peer_request(
   while !buffer.is_empty() {
     match self.decode_next_session_frame(buffer, RequestStream) {
       Err(error) => {
-        self.request_routing.inbound_buffers[stream] = buffer
+        self.router.set_inbound_buffer(stream, buffer)
         return Err(error)
       }
-      Ok(Incomplete) => {
-        self.request_routing.inbound_buffers[stream] = buffer
+      Ok(Incomplete(_)) => {
+        self.router.set_inbound_buffer(stream, buffer)
         return Ok(actions)
       }
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
-        match
-          (self.request_routing.request_stream_routes.get(stream), message) {
+        match (self.router.owner(stream), message) {
           (None, Fetch(request)) => {
             if !self.peer_request_id_valid(request.request_id) {
               return Err(InvalidRequestId)
@@ -64,7 +64,7 @@ fn Session::receive_peer_request(
             if self.peer_request_id_seen(request_id) {
               return Err(DuplicateRequestId)
             }
-            self.request_routing.peer_request_ids[request_id] = stream
+            self.router.map_peer_request(request_id, stream)
             let inbound_request = InboundRequest::new(request_id, stream)
             if !valid_fetch_group_order(request.parameters) {
               let error = @protocol.RequestErrorMessage::{
@@ -104,7 +104,7 @@ fn Session::receive_peer_request(
               self.emit_notice(
                 Fetch(PeerFetchRejectedNotice(inbound_request, error)),
               )
-            } else if self.control.control_goaway_sent {
+            } else if self.control.goaway_sent() {
               let error = @protocol.RequestErrorMessage::{
                 code: request_error_going_away,
                 retry_interval: 0UL,
@@ -139,7 +139,7 @@ fn Session::receive_peer_request(
               )
             } else {
               self.set_request_stream_owner(stream, FetchResponse(request_id))
-              self.fetch.fetches[request_id] = new_client_fetch(
+              self.requests.fetch.fetches[request_id] = new_client_fetch(
                 request_id,
                 request.track,
                 start,
@@ -147,6 +147,7 @@ fn Session::receive_peer_request(
                 false,
                 Some(stream),
                 request.parameters,
+                self.buffer_counter,
               )
               self.emit_notice(
                 Fetch(
@@ -179,9 +180,9 @@ fn Session::receive_peer_request(
             if self.peer_request_id_seen(request_id) {
               return Err(DuplicateRequestId)
             }
-            self.request_routing.peer_request_ids[request_id] = stream
+            self.router.map_peer_request(request_id, stream)
             let inbound_subscription = InboundRequest::new(request_id, stream)
-            if self.control.control_goaway_sent {
+            if self.control.goaway_sent() {
               let error = match
                 @protocol.encode_request_error({
                   code: request_error_going_away,
@@ -212,14 +213,12 @@ fn Session::receive_peer_request(
                 Subscribe(PeerSubscriptionRejectedNotice(inbound_subscription)),
               )
             } else {
-              self.track_requests.inbound_subscriptions[stream] = {
+              self.requests.track_requests.inbound_subscriptions[stream] = {
                 request_id,
                 track: request.track,
                 publisher_request_id: None,
-                state: Pending,
                 parameters: request.parameters,
-                lifetime: @lifecycle.RequestLifetime::new(),
-                completed_queued: false,
+                core: RequestCore::new(self.buffer_counter, Some(stream)),
               }
               self.set_request_stream_owner(
                 stream,
@@ -257,31 +256,31 @@ fn Session::receive_peer_request(
               Err(error) => return Err(error)
             }
           (Some(owner), RequestUpdate(update)) => {
-            let result = match owner {
-              InboundSubscription(_) =>
+            let result = match owner.family() {
+              InboundSubscriptionFamily =>
                 self.receive_peer_subscription_update(stream, update)
-              NamespacePublicationResponse(_) | PeerNamespacePublication(_) =>
+              NamespaceRequestFamily =>
                 self.receive_peer_namespace_update(stream, update)
-              InboundSubscribeTracks(_) =>
+              InboundSubscribeTracksFamily =>
                 self.receive_peer_subscribe_tracks_update(stream, update)
-              InboundNamespaceSubscription(_) =>
+              InboundNamespaceSubscriptionFamily =>
                 self.receive_peer_namespace_subscription_update(stream, update)
-              _ => return Err(UnexpectedMessage)
+              _ => return Err(UnexpectedPeerMessage)
             }
             match result {
               Ok(values) => actions.append(values)
               Err(error) => return Err(error)
             }
           }
-          _ => return Err(UnexpectedMessage)
+          _ => return Err(UnexpectedPeerMessage)
         }
-        if self.state == Closed {
+        if self.lifecycle.is_closed() {
           return Ok(actions)
         }
       }
     }
   }
-  self.request_routing.inbound_buffers.remove(stream)
+  self.release_inbound_buffer(stream)
   Ok(actions)
 }
 
@@ -290,7 +289,7 @@ fn Session::find_publisher(
   self : Session,
   track : @protocol.TrackName,
 ) -> RequestId? {
-  for (request_id, request) in self.track_requests.requests {
+  for (request_id, request) in self.requests.track_requests.requests {
     if request.kind == Publishing &&
       request.track == track &&
       request.is_accepted() &&
@@ -306,11 +305,11 @@ fn Session::find_namespace_publisher(
   self : Session,
   track : @protocol.TrackName,
 ) -> RequestId? {
-  for (request_id, request) in self.namespaces.namespace_requests {
+  for (request_id, request) in self.requests.namespaces.namespace_requests {
     if request.locally_initiated &&
-      request.state.is_accepted() &&
-      !request.lifetime.cancelled &&
-      !request.lifetime.peer_send_closed &&
+      request.core.state.is_accepted() &&
+      !request.core.lifetime.cancelled &&
+      !request.core.lifetime.peer_send_closed &&
       track.namespace_fields.has_prefix(request.track_namespace.fields) {
       return Some(request_id)
     }
@@ -321,7 +320,7 @@ fn Session::find_namespace_publisher(
 ///|
 fn Session::track_aliases_in_use(self : Session) -> FixedArray[UInt64] {
   let used : Array[UInt64] = []
-  for (_, request) in self.track_requests.requests {
+  for (_, request) in self.requests.track_requests.requests {
     match request.track_alias {
       Some(track_alias) => used.push(track_alias.to_uint64())
       None => ()
@@ -348,7 +347,7 @@ fn Session::preview_namespace_publisher(
 ) -> (RequestId, TrackAlias) {
   let request_id = @lifecycle.allocate_request_id(self.next_request_id)
   let track_alias = @lifecycle.allocate_track_alias(
-    self.track_requests.next_track_alias,
+    self.requests.track_requests.next_track_alias,
     self.track_aliases_in_use(),
   )
   (RequestId(request_id.request_id), TrackAlias(track_alias.track_alias))
@@ -356,7 +355,9 @@ fn Session::preview_namespace_publisher(
 
 ///|
 /// The peer SUBSCRIBE must target one of this session's published tracks.
-pub fn Session::accept_subscription(
+#warnings("-unused_default_value")
+/// @effects-api
+fn Session::accept_subscription(
   self : Session,
   request : InboundRequest,
   publisher~ : RequestId? = None,
@@ -370,11 +371,11 @@ pub fn Session::accept_subscription(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let inbound = match self.track_requests.inbound_subscriptions.get(stream) {
+  let inbound = match self.requests.inbound_subscription(stream) {
     Some(value) => value
     None => return Err(UnknownRequest)
   }
-  if !inbound.state.is_pending() {
+  if !inbound.core.state.is_pending() {
     return Err(UnexpectedMessage)
   }
   let mut publisher_request_id = RequestId(0UL)
@@ -384,7 +385,7 @@ pub fn Session::accept_subscription(
     None =>
       match publisher {
         Some(request_id) => {
-          let record = match self.track_requests.requests.get(request_id) {
+          let record = match self.requests.track_request(request_id) {
             Some(value) => value
             None => return Err(TrackNotPublished)
           }
@@ -415,7 +416,7 @@ pub fn Session::accept_subscription(
   let encode_alias = match namespace_preview {
     Some((_, track_alias)) => track_alias
     None =>
-      match self.track_requests.requests.get(publisher_request_id) {
+      match self.requests.track_request(publisher_request_id) {
         Some(record) =>
           match record.track_alias {
             Some(track_alias) => track_alias
@@ -426,13 +427,12 @@ pub fn Session::accept_subscription(
   }
   let encode_largest = match namespace_preview {
     Some(_) => None
-    None =>
-      self.track_requests.largest_published_locations.get(publisher_request_id)
+    None => self.requests.largest_published_location(publisher_request_id)
   }
   let encode_properties = match namespace_preview {
     Some(_) => b""
     None =>
-      match self.track_requests.requests.get(publisher_request_id) {
+      match self.requests.track_request(publisher_request_id) {
         Some(record) =>
           if @protocol.include_properties_requested(inbound.parameters) {
             record.properties
@@ -446,8 +446,7 @@ pub fn Session::accept_subscription(
     @protocol.encode_subscribe_ok({
       track_alias: encode_alias.to_uint64(),
       parameters: match encode_largest {
-        Some((group_id, object_id)) =>
-          [{ kind: 0x09UL, value: Location(group_id, object_id), }]
+        Some((group_id, object_id)) => [LargestObject(group_id, object_id)]
         None => []
       },
       properties: encode_properties,
@@ -462,15 +461,14 @@ pub fn Session::accept_subscription(
   }
   inbound.publisher_request_id = Some(publisher_request_id)
   let publisher_request = match
-    self.track_requests.requests.get(publisher_request_id) {
+    self.requests.track_request(publisher_request_id) {
     Some(value) => value
     None => return Err(TrackNotPublished)
   }
-  inbound.state = Accepted
+  inbound.core.state = Accepted
   let forward = subscription_forward(inbound.parameters)
   let joining_location : @protocol.FetchLocation? = if forward {
-    match
-      self.track_requests.largest_published_locations.get(publisher_request_id) {
+    match self.requests.largest_published_location(publisher_request_id) {
       Some((group_id, object_id)) =>
         Some({ group: group_id, object: object_id, })
       None => None
@@ -478,7 +476,7 @@ pub fn Session::accept_subscription(
   } else {
     None
   }
-  self.track_requests.published_subscriptions[stream] = {
+  self.requests.track_requests.published_subscriptions[stream] = {
     opened_stream_count: 0UL,
     open_stream_count: 0UL,
     parameters: inbound.parameters,
@@ -486,7 +484,7 @@ pub fn Session::accept_subscription(
     pending_failure: None,
     resolved_filter: resolve_subscription_filter(
       inbound.parameters,
-      self.track_requests.largest_published_locations.get(publisher_request_id),
+      self.requests.largest_published_location(publisher_request_id),
     ),
     resolved_range_filters: resolve_range_filters(
       inbound.parameters,
@@ -494,18 +492,18 @@ pub fn Session::accept_subscription(
     ),
     request_id: inbound.request_id,
     publisher_request_id,
-    completed_queued: false,
+    core: RequestCore::new(self.buffer_counter, Some(stream)),
     joining_location,
     forward,
     object_timeout: resolve_delivery_timeout(
       publisher_request.properties,
       inbound.parameters,
-      0x02UL,
+      @protocol.track_property_object_delivery_timeout,
     ),
     subgroup_timeout: resolve_delivery_timeout(
       publisher_request.properties,
       inbound.parameters,
-      0x06UL,
+      @protocol.track_property_subgroup_delivery_timeout,
     ),
   }
   if forward && joining_location is None {
@@ -515,7 +513,10 @@ pub fn Session::accept_subscription(
     Subscribe(
       PeerSubscriptionAcceptedNotice(
         request,
-        publisher_request.track_alias.unwrap(),
+        match publisher_request.track_alias {
+          Some(track_alias) => track_alias
+          None => return Err(UnknownRequest)
+        },
       ),
     ),
   )
@@ -525,9 +526,7 @@ pub fn Session::accept_subscription(
     match
       resolve_fill_range(
         filter,
-        self.track_requests.largest_published_locations.get(
-          publisher_request_id,
-        ),
+        self.requests.largest_published_location(publisher_request_id),
       ) {
       Some((start, end)) => {
         self.register_fill_fetch(
@@ -539,8 +538,8 @@ pub fn Session::accept_subscription(
           false,
           fill,
         )
-        self.track_requests.published_subscriptions[stream].opened_stream_count
-        = self.track_requests.published_subscriptions[stream].opened_stream_count +
+        self.requests.track_requests.published_subscriptions[stream].opened_stream_count
+        = self.requests.track_requests.published_subscriptions[stream].opened_stream_count +
           1UL
         actions.push(OpenStream(Unidirectional, FetchData(inbound.request_id)))
       }
@@ -552,7 +551,8 @@ pub fn Session::accept_subscription(
 
 ///|
 #warnings("-missing_doc")
-pub fn Session::reject_subscription(
+/// @effects-api
+fn Session::reject_subscription(
   self : Session,
   request : InboundRequest,
   error : @protocol.RequestErrorMessage,
@@ -566,19 +566,18 @@ pub fn Session::reject_subscription(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let inbound = match self.track_requests.inbound_subscriptions.get(stream) {
+  let inbound = match self.requests.inbound_subscription(stream) {
     Some(value) => value
     None => return Err(UnknownRequest)
   }
-  if !inbound.state.is_pending() {
+  if !inbound.core.state.is_pending() {
     return Err(UnexpectedMessage)
   }
   let response = match @protocol.encode_request_error(error) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  inbound.state = Terminal
-  self.retention_dirty = true
+  inbound.core.state = Terminal
   let fill_actions = self.remove_fill_fetches(inbound.request_id, error.code)
   self.note_request_local_fin(stream)
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)
@@ -592,15 +591,15 @@ fn Session::end_inbound_subscription(
   stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.request_routing.request_goaway_deadlines.remove(stream)
-  let inbound = match self.track_requests.inbound_subscriptions.get(stream) {
+  self.router.clear_request_goaway_deadline(stream)
+  let inbound = match self.requests.inbound_subscription(stream) {
     Some(value) => value
     None => return []
   }
   self.refresh_request_stream_route(stream)
-  if inbound.state.is_terminal() &&
+  if inbound.core.state.is_terminal() &&
     !self.has_pending_publish_done(stream) &&
-    !inbound.lifetime.cancelled {
+    !inbound.core.lifetime.cancelled {
     guard self.advance_request_stream_route_lifetime(stream, event, true)
       is Some(_) else {
       return []
@@ -618,10 +617,9 @@ fn Session::end_inbound_subscription(
   if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
     return []
   }
-  let error_code = inbound.lifetime.cancel_error_code.unwrap()
-  inbound.state = Terminal
-  self.retention_dirty = true
-  self.request_routing.inbound_buffers.remove(stream)
+  let error_code = inbound.core.lifetime.cancel_error_code.unwrap_or(1UL)
+  inbound.core.state = Terminal
+  self.release_inbound_buffer(stream)
   let actions : Array[SessionAction] = self.remove_fill_fetches(
     inbound.request_id,
     error_code,
@@ -653,15 +651,15 @@ fn Session::finish_idle_namespace_publisher(
   request_id : RequestId?,
 ) -> Unit {
   guard request_id is Some(request_id) else { return }
-  guard self.track_requests.requests.get(request_id) is Some(request) &&
+  guard self.requests.track_request(request_id) is Some(request) &&
     request.namespace_publisher else {
     return
   }
-  for (_, inbound) in self.track_requests.inbound_subscriptions {
+  for (_, inbound) in self.requests.track_requests.inbound_subscriptions {
     if inbound.publisher_request_id == Some(request_id) &&
-      !inbound.state.is_terminal() {
+      !inbound.core.state.is_terminal() {
       return
     }
   }
-  request.mark_terminal(self)
+  request.mark_terminal()
 }

@@ -6,8 +6,17 @@ test "unknown control message preserves the codec error detail" {
     Ok(_) => fail("expected a decode error")
     Err(error) => error
   }
-  assert_eq(error, Decode(UnsupportedControlMessage(0x7f)))
-  assert_eq(error.protocol_close_code(), Some(3UL))
+  assert_eq(
+    error,
+    Decode(
+      @protocol.DecodeError::new(
+        UnsupportedControlMessage(0x7f),
+        ControlMessageField,
+        3,
+      ),
+    ),
+  )
+  assert_eq(error.disposition(), ConnectionClose(3UL))
 }
 
 ///|
@@ -34,6 +43,15 @@ test "unknown request-stream message preserves the codec error detail" {
     Ok(_) => fail("expected a decode error")
     Err(error) => error
   }
-  assert_eq(error, Decode(UnsupportedControlMessage(0x7f)))
+  assert_eq(
+    error,
+    Decode(
+      @protocol.DecodeError::new(
+        UnsupportedControlMessage(0x7f),
+        ControlMessageField,
+        3,
+      ),
+    ),
+  )
   assert_eq(session.state(), Active)
 }

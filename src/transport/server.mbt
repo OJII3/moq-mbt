@@ -8,60 +8,8 @@ struct Server {
 }
 
 ///|
-/// Server status codes 1..18 must stay in sync with `MOQ_SERVER_STATUS_*` in
-/// `src/transport/msquic.c`.
-let server_status_cert_missing : Int32 = 1
-
-///|
-let server_status_cert_inaccessible : Int32 = 2
-
-///|
-let server_status_cert_not_file : Int32 = 3
-
-///|
-let server_status_cert_unreadable : Int32 = 4
-
-///|
-let server_status_key_missing : Int32 = 5
-
-///|
-let server_status_key_inaccessible : Int32 = 6
-
-///|
-let server_status_key_not_file : Int32 = 7
-
-///|
-let server_status_key_unreadable : Int32 = 8
-
-///|
-let server_status_invalid_host : Int32 = 9
-
-///|
-let server_status_host_no_address : Int32 = 10
-
-///|
-let server_status_out_of_memory : Int32 = 11
-
-///|
-let server_status_msquic_open : Int32 = 12
-
-///|
-let server_status_registration : Int32 = 13
-
-///|
-let server_status_configuration : Int32 = 14
-
-///|
-let server_status_credential : Int32 = 15
-
-///|
-let server_status_listener_open : Int32 = 16
-
-///|
-let server_status_listener_start : Int32 = 17
-
-///|
-let server_status_invalid_argument : Int32 = 18
+/// Single source of the server listen status codes passed to `msquic.c`.
+let server_status_codes : ServerStatusCodes = ServerStatusCodes::new()
 
 ///|
 fn server_listen_error_message(
@@ -71,41 +19,41 @@ fn server_listen_error_message(
   key_path : String,
   bind_host : String,
 ) -> String {
-  if code == server_status_cert_missing {
+  if code == server_status_codes.cert_missing {
     "certificate file not found: \{cert_path}"
-  } else if code == server_status_cert_inaccessible {
+  } else if code == server_status_codes.cert_inaccessible {
     "certificate file is inaccessible: \{cert_path} (errno \{detail})"
-  } else if code == server_status_cert_not_file {
+  } else if code == server_status_codes.cert_not_file {
     "certificate path is not a regular file: \{cert_path}"
-  } else if code == server_status_cert_unreadable {
+  } else if code == server_status_codes.cert_unreadable {
     "certificate file is not readable: \{cert_path} (errno \{detail})"
-  } else if code == server_status_key_missing {
+  } else if code == server_status_codes.key_missing {
     "private key file not found: \{key_path}"
-  } else if code == server_status_key_inaccessible {
+  } else if code == server_status_codes.key_inaccessible {
     "private key file is inaccessible: \{key_path} (errno \{detail})"
-  } else if code == server_status_key_not_file {
+  } else if code == server_status_codes.key_not_file {
     "private key path is not a regular file: \{key_path}"
-  } else if code == server_status_key_unreadable {
+  } else if code == server_status_codes.key_unreadable {
     "private key file is not readable: \{key_path} (errno \{detail})"
-  } else if code == server_status_invalid_host {
+  } else if code == server_status_codes.invalid_host {
     "invalid bind host '\{bind_host}': resolution error \{detail}"
-  } else if code == server_status_host_no_address {
+  } else if code == server_status_codes.host_no_address {
     "bind host '\{bind_host}' did not resolve to an IPv4 or IPv6 address"
-  } else if code == server_status_out_of_memory {
+  } else if code == server_status_codes.out_of_memory {
     "out of memory"
-  } else if code == server_status_msquic_open {
+  } else if code == server_status_codes.msquic_open {
     "MsQuic open failed (status \{detail})"
-  } else if code == server_status_registration {
+  } else if code == server_status_codes.registration {
     "MsQuic registration failed (status \{detail})"
-  } else if code == server_status_configuration {
+  } else if code == server_status_codes.configuration {
     "MsQuic configuration failed (status \{detail})"
-  } else if code == server_status_credential {
+  } else if code == server_status_codes.credential {
     "TLS credential load failed (status \{detail}); check certificate and key files"
-  } else if code == server_status_listener_open {
+  } else if code == server_status_codes.listener_open {
     "MsQuic listener open failed (status \{detail})"
-  } else if code == server_status_listener_start {
+  } else if code == server_status_codes.listener_start {
     "MsQuic listener start failed (status \{detail})"
-  } else if code == server_status_invalid_argument {
+  } else if code == server_status_codes.invalid_argument {
     "invalid server configuration"
   } else {
     "MsQuic server initialization failed"
@@ -113,7 +61,7 @@ fn server_listen_error_message(
 }
 
 ///|
-let webtransport_alpn : Bytes = b"h3"
+let webtransport_alpn : Bytes = @protocol.http3_alpn_bytes()
 
 ///|
 fn server_extra_alpn(webtransport : Bool) -> Bytes {
@@ -171,6 +119,8 @@ fn server_listen_native(
   let key_cstr = @utf8.encode(key_path) + b"\x00"
   let host_cstr = @utf8.encode(bind_host) + b"\x00"
   let extra_alpn = server_extra_alpn(webtransport)
+  let event_codes = NativeEventCodes::new().to_bytes()
+  let status_codes = server_status_codes.to_bytes()
   let status_buffer = Bytes::make(8, 0)
   let raw = native_server_listen(
     cert_cstr,
@@ -192,6 +142,12 @@ fn server_listen_native(
     config.execution_profile.code(),
     config.send_buffering,
     config.datagram_receive,
+    config.bind_address_family.code(),
+    native_registration_name,
+    event_codes,
+    event_codes.length(),
+    status_codes,
+    status_codes.length(),
     status_buffer,
   )
   if !native_server_valid(raw) {

@@ -46,6 +46,10 @@ pub(all) enum SessionDriverFailureReason {
   SessionError(@session.SessionError)
   Transport(@session.TransportFailure)
   PendingOverflow
+  /// A facade waiting for the transport handshake gave up before the session
+  /// driver itself failed. The browser facade records this for its
+  /// asynchronous WebTransport handshake wait.
+  HandshakeTimeout
 }
 
 ///|
@@ -67,6 +71,10 @@ pub(open) trait SessionTransport {
   fn send_datagram(Self, Bytes, (TransportWriteOutcome) -> Unit) -> TransportAcceptance
   fn abort_send(Self, @session.StreamId, UInt64) -> Unit
   fn stop_receiving(Self, @session.StreamId, UInt64) -> Unit
+  /// Close the connection with the protocol close code `UInt64` and a
+  /// diagnostic reason. Transports preserve the code whenever their API can
+  /// represent it; the reason is best effort (native QUIC carries no reason
+  /// text, and the browser WebTransport API truncates it to 1024 UTF-8 bytes).
   fn close_connection(Self, UInt64, Bytes) -> Unit
 }
 
@@ -76,8 +84,8 @@ pub(open) trait SessionTransport {
 #non_exhaustive
 pub(all) enum SessionDriverOverflowPolicy {
   /// Retain the excess output and report backpressure to callers. Notices stay
-  /// queued in the session and actions wait in driver order until the bounded
-  /// queues drain. This is the default.
+  /// in driver order and actions wait in driver order until the bounded queues
+  /// drain. This is the default.
   Backpressure
   /// Treat output that does not fit the configured limits as a terminal
   /// `PendingOverflow` failure and close the connection.
@@ -90,8 +98,8 @@ pub(all) enum SessionDriverOverflowPolicy {
 /// In-flight limits may be disabled with zero. Pending action, notice, opened
 /// stream, and byte limits must be positive; control actions are exempt.
 /// Stream writes are divided into chunks of at most `max_send_chunk_bytes`. A
-/// notice or action that does not fit is retained by the session or by the
-/// driver's ordered action staging unless `pending_overflow` selects
+/// notice or action that does not fit is retained by the driver's ordered
+/// notice/action queues unless `pending_overflow` selects
 /// `FailSession`. Opened-stream overflow and a single action that exceeds the
 /// action-count limit remain terminal failures. Staging overflow is always
 /// terminal (`PendingOverflow`).
@@ -158,8 +166,8 @@ pub(all) enum DriverDispatchResult {
 
 ///|
 /// `Accepted` means the event was consumed and the driver can accept more.
-/// `Backpressure` means the event was consumed but session notices are waiting
-/// for notice capacity (the input-side condition reported by
+/// `Backpressure` means the event was consumed but notices are waiting for
+/// notice capacity (the input-side condition reported by
 /// `SessionDriver::input_backpressured`); the caller should stop feeding
 /// events, drain notices and opened streams, and pump until input
 /// backpressure clears, then resume. Output-side backpressure (deferred
@@ -208,6 +216,7 @@ struct SessionDriver[T] {
   mut last_clock_ms : UInt64?
   events : @deque.Deque[@session.SessionEvent]
   notices : @deque.Deque[QueuedNotice]
+  deferred_notices : @deque.Deque[@session.SessionNotice]
   mut notice_bytes : Int64
   opened_streams : @deque.Deque[(@session.StreamPurpose, @session.StreamId)]
   mut in_flight_opens : Int32
@@ -259,6 +268,7 @@ pub fn[T] SessionDriver::new(
     last_clock_ms: None,
     events: @deque.from_array([]),
     notices: @deque.from_array([]),
+    deferred_notices: @deque.from_array([]),
     notice_bytes: 0L,
     opened_streams: @deque.from_array([]),
     in_flight_opens: 0,
@@ -314,18 +324,18 @@ pub fn[T] SessionDriver::is_closed(self : SessionDriver[T]) -> Bool {
 /// are staged (see `input_backpressured`).
 pub fn[T] SessionDriver::backpressured(self : SessionDriver[T]) -> Bool {
   !self.is_closed() &&
-  (!self.deferred_actions.is_empty() || self.session.pending_notice_count() > 0)
+  (!self.deferred_actions.is_empty() || !self.deferred_notices.is_empty())
 }
 
 ///|
-/// Whether the driver needs the caller to drain session notices before it can
-/// consume more transport events. This is true while the session still holds
-/// notices that do not fit the driver's bounded notice queue. Output-side
+/// Whether the driver needs the caller to drain notices before it can consume
+/// more transport events. This is true while the driver still holds notices
+/// that do not fit its bounded notice queue. Output-side
 /// backpressure from deferred actions does not set this condition, because
 /// the driver can keep consuming events and stage the resulting actions in
 /// order. Draining notices (and pumping) resumes event processing.
 pub fn[T] SessionDriver::input_backpressured(self : SessionDriver[T]) -> Bool {
-  !self.is_closed() && self.session.pending_notice_count() > 0
+  !self.is_closed() && !self.deferred_notices.is_empty()
 }
 
 ///|
@@ -555,8 +565,8 @@ pub fn[T : SessionTransport] SessionDriver::receive(
 
 ///|
 /// Drain queued notices in FIFO order. At most the configured pending notice
-/// limits are returned per call; notices that do not fit stay queued in the
-/// session and are returned by later calls without loss or duplication.
+/// limits are returned per call; notices that do not fit stay queued by the
+/// driver and are returned by later calls without loss or duplication.
 pub fn[T : SessionTransport] SessionDriver::take_notices(
   self : SessionDriver[T],
 ) -> Array[@session.SessionNotice] {
@@ -579,7 +589,7 @@ pub fn[T : SessionTransport] SessionDriver::take_notices(
 }
 
 ///|
-/// Removing a notice frees capacity; notices still waiting in the session are
+/// Removing a notice frees capacity; notices still waiting in the driver are
 /// pulled forward in order.
 pub fn[T : SessionTransport] SessionDriver::pop_notice(
   self : SessionDriver[T],
@@ -717,32 +727,43 @@ fn[T : SessionTransport] SessionDriver::drain_session_notices(
     self.fail_pending_overflow()
     return
   }
-  if self.session.pending_notice_count() == 0 {
-    return
-  }
-  let count = Ref(self.notices.length().to_int64())
-  let total = Ref(self.notice_bytes)
-  let taken = self.session.take_notices_while(fn(notice) {
-    let bytes = notice_size_bytes(notice)
-    if self.notice_fits_limits(bytes, count.val, total.val) {
-      count.val = count.val + 1L
-      total.val = total.val + bytes
-      true
-    } else {
-      false
+  let mut moved = false
+  while !self.deferred_notices.is_empty() {
+    let notice = match self.deferred_notices.pop_front() {
+      Some(notice) => notice
+      None => break
     }
-  })
-  if !taken.is_empty() {
-    for notice in taken {
-      let bytes = notice_size_bytes(notice)
+    let bytes = notice_size_bytes(notice)
+    let count = self.notices.length().to_int64()
+    if self.notice_fits_limits(bytes, count, self.notice_bytes) {
       self.notices.push_back({ notice, bytes, })
       self.notice_bytes = self.notice_bytes + bytes
+      moved = true
+    } else {
+      self.deferred_notices.push_front(notice)
+      break
     }
+  }
+  if moved {
     self.mark_update()
   }
-  if self.session.pending_notice_count() > 0 &&
+  if !self.deferred_notices.is_empty() &&
     self.config.pending_overflow == FailSession {
     self.fail_pending_overflow()
+  }
+}
+
+///|
+fn[T : SessionTransport] SessionDriver::route_session_effects(
+  self : SessionDriver[T],
+  effects : @session.SessionEffects,
+) -> Unit {
+  for notice in effects.notices() {
+    self.deferred_notices.push_back(notice)
+  }
+  self.drain_session_notices()
+  if !self.failed {
+    self.route_session_actions(effects.actions())
   }
 }
 
@@ -1167,9 +1188,10 @@ fn[T : SessionTransport] SessionDriver::fail_session(
   self : SessionDriver[T],
   error : @session.SessionError,
 ) -> Unit {
-  let code = match error.protocol_close_code() {
-    Some(code) => code
-    None => moqt_internal_error_close_code
+  let code = match error.disposition() {
+    ConnectionClose(code) | StreamScoped(code) => code
+    LocalMisuse | RequestRejected | EncodeFailure =>
+      moqt_internal_error_close_code
   }
   self.transport.close_connection(code, b"session error")
   self.abort(SessionError(error))
@@ -1187,13 +1209,8 @@ fn[T : SessionTransport] SessionDriver::deliver_events(
     match event {
       TransportFailed(status) => self.fail(status)
       _ =>
-        match self.session.receive(event) {
-          Ok(actions) => {
-            self.drain_session_notices()
-            if !self.failed {
-              self.route_session_actions(actions)
-            }
-          }
+        match self.session.receive_effects(event) {
+          Ok(effects) => self.route_session_effects(effects)
           Err(error) => {
             self.drain_session_notices()
             if !self.failed {
@@ -1368,10 +1385,13 @@ fn[T : SessionTransport] SessionDriver::fail(
   self.clear_pending()
   self.events.clear()
   self.mark_update()
-  match self.session.receive(TransportFailed(status)) {
-    Ok(actions) => {
+  match self.session.receive_effects(TransportFailed(status)) {
+    Ok(effects) => {
+      for notice in effects.notices() {
+        self.deferred_notices.push_back(notice)
+      }
       self.drain_session_notices()
-      for action in actions {
+      for action in effects.actions() {
         match action {
           CloseConnection(code, reason) =>
             self.transport.close_connection(code, reason)

@@ -17,12 +17,16 @@ pub(open) trait ConnectionOps {
   fn stop_receiving_stream(Self, Int64, Int64) -> Unit raise TransportError
   /// Begin closing the connection with an application error code. The call
   /// must not wait for shutdown to complete; poll `poll_close_connection` from
-  /// the adapter event loop.
+  /// the adapter event loop. Native QUIC carries only the code, not a reason.
   fn close_connection(Self, Int64) -> Unit
   /// Advance a begun close using the caller's monotonic time and report
   /// whether the connection is fully released. `timeout_ms` bounds how long
   /// shutdown may wait before the connection is force-closed.
   fn poll_close_connection(Self, UInt64, UInt64) -> Bool
+  /// Register a callback invoked once when the connection begins closing,
+  /// whichever API initiated the close. Adapters use it to abandon pending
+  /// completion waiters on every close path.
+  fn on_close(Self, () -> Unit) -> Unit
 }
 
 ///|
@@ -85,4 +89,9 @@ pub impl ConnectionOps for Connection with fn poll_close_connection(
   timeout_ms,
 ) {
   self.poll_close(now_ms, timeout_ms)
+}
+
+///|
+pub impl ConnectionOps for Connection with fn on_close(self, observer) {
+  self.add_close_observer(observer)
 }

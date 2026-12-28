@@ -22,6 +22,7 @@ pub fn SessionOperationError::message(self : SessionOperationError) -> String {
         @session.TransportFailure::.. => "Transport failed"
       }
     Driver(PendingOverflow) => "Driver pending queue overflow"
+    Driver(HandshakeTimeout) => "Handshake timed out"
   }
 }
 
@@ -44,7 +45,7 @@ pub extend SessionOperationError with Show::{to_string}
 struct SessionOperations {
   session : @session.Session
   prepare : () -> SessionOperationError?
-  commit : (Array[@session.SessionAction]) -> SessionOperationError?
+  commit : (@session.SessionEffects) -> SessionOperationError?
   fail : (@session.SessionError) -> SessionOperationError
   is_driver_closed : () -> Bool
   is_backpressured : () -> Bool
@@ -85,11 +86,12 @@ fn[T : SessionTransport] SessionDriver::prepare_session_operation(
 ///|
 fn[T : SessionTransport] SessionDriver::commit_session_operation(
   self : SessionDriver[T],
-  actions : Array[@session.SessionAction],
+  effects : @session.SessionEffects,
 ) -> SessionOperationError? {
-  self.drain_session_notices()
   if !self.failed {
-    self.route_session_actions(actions)
+    self.route_session_effects(effects)
+  } else {
+    self.drain_session_notices()
   }
   if self.failed || self.pumping {
     self.notify_update()
@@ -132,7 +134,7 @@ pub fn[T : SessionTransport] SessionDriver::operations(
   {
     session,
     prepare: fn() { self.prepare_session_operation() },
-    commit: fn(actions) { self.commit_session_operation(actions) },
+    commit: fn(effects) { self.commit_session_operation(effects) },
     fail: fn(error) { self.fail_session_operation(error) },
     is_driver_closed: fn() { self.is_closed() },
     is_backpressured: fn() { self.backpressured() },
@@ -141,19 +143,16 @@ pub fn[T : SessionTransport] SessionDriver::operations(
 }
 
 ///|
-fn[A] SessionOperations::run_with_actions(
+fn[A] SessionOperations::run_with_effects(
   self : SessionOperations,
-  operation : () -> Result[
-    (A, Array[@session.SessionAction]),
-    @session.SessionError,
-  ],
+  operation : () -> Result[(A, @session.SessionEffects), @session.SessionError],
 ) -> Result[A, SessionOperationError] {
   match (self.prepare)() {
     Some(error) => Err(error)
     None =>
       match operation() {
-        Ok((value, actions)) =>
-          match (self.commit)(actions) {
+        Ok((value, effects)) =>
+          match (self.commit)(effects) {
             None => Ok(value)
             Some(error) => Err(error)
           }
@@ -163,13 +162,13 @@ fn[A] SessionOperations::run_with_actions(
 }
 
 ///|
-fn SessionOperations::run_actions(
+fn SessionOperations::run_effects(
   self : SessionOperations,
-  operation : () -> Result[Array[@session.SessionAction], @session.SessionError],
+  operation : () -> Result[@session.SessionEffects, @session.SessionError],
 ) -> Result[Unit, SessionOperationError] {
-  self.run_with_actions(fn() {
+  self.run_with_effects(fn() {
     match operation() {
-      Ok(actions) => Ok(((), actions))
+      Ok(effects) => Ok(((), effects))
       Err(error) => Err(error)
     }
   })
@@ -185,7 +184,7 @@ fn[A] SessionOperations::run_query(
     None =>
       match operation() {
         Ok(value) =>
-          match (self.commit)([]) {
+          match (self.commit)(@session.SessionEffects::empty()) {
             None => Ok(value)
             Some(error) => Err(error)
           }
