@@ -12,10 +12,13 @@ import {
 
 // Types and methods
 type RelayServer
+pub fn RelayServer::certificate_sha256(Self) -> Bytes
 pub fn RelayServer::close(Self) -> Unit
 pub fn RelayServer::drain(Self) -> Unit
 pub fn RelayServer::draining(Self) -> Bool
+#deprecated
 pub fn RelayServer::listen(String, String, String, Int32, config? : @relay_core.RelayConfig, clock? : () -> UInt64) -> Self raise @transport.TransportError
+pub fn RelayServer::listen_tls(@transport.ServerTls, String, Int32, config? : @relay_core.RelayConfig, clock? : () -> UInt64) -> Self raise @transport.TransportError
 pub fn RelayServer::poll(Self, Int32) -> Unit raise @transport.TransportError
 pub fn RelayServer::port(Self) -> Int32 raise @transport.TransportError
 pub fn RelayServer::run(Self) -> Unit raise @transport.TransportError

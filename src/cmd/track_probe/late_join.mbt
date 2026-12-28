@@ -6,13 +6,13 @@ pub fn run_late_join(
   path : String,
   namespace_field : String,
   track_name : String,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> Unit raise {
   let track = @protocol.TrackName::{
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, driver) = setup_client(host, port, path, insecure)
+  let (client, driver) = setup_client(host, port, path, trust)
   defer client.close()
   let operations = driver.operations()
   let peer = LifecyclePeer::{ client, operations, driver, closed_streams: {}, }

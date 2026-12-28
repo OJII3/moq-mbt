@@ -4,6 +4,7 @@ struct Server {
   mut raw : RawServer?
   config : TransportConfig
   version : @protocol.Version
+  certificate_fingerprint : Bytes
 }
 
 ///|
@@ -132,25 +133,13 @@ fn webtransport_listen_supported(
 }
 
 ///|
-/// Start a QUIC listener offering the ALPN for `version` and the given PEM
-/// certificate and private key files. `port` may be 0 to bind an ephemeral UDP
-/// port. When `webtransport` is true, the listener also offers the `h3` ALPN;
-/// `webtransport` requires Draft 22.
-pub fn Server::listen(
-  cert_path : String,
-  key_path : String,
+fn validate_server_listen_options(
   bind_host : String,
   port : Int32,
-  config~ : TransportConfig = TransportConfig::default(),
-  version~ : @protocol.Version = Draft22,
-  webtransport~ : Bool = false,
-) -> Server raise TransportError {
-  if cert_path.is_empty() || cert_path.contains("\u0000") {
-    raise TransportError("invalid certificate path")
-  }
-  if key_path.is_empty() || key_path.contains("\u0000") {
-    raise TransportError("invalid private key path")
-  }
+  config : TransportConfig,
+  version : @protocol.Version,
+  webtransport : Bool,
+) -> Unit raise TransportError {
   if bind_host.is_empty() ||
     bind_host.length() > 255 ||
     bind_host.contains("\u0000") {
@@ -164,6 +153,20 @@ pub fn Server::listen(
   if webtransport && !webtransport_listen_supported(version, alpn) {
     raise TransportError("WebTransport requires Draft 22")
   }
+}
+
+///|
+fn server_listen_native(
+  cert_path : String,
+  key_path : String,
+  bind_host : String,
+  port : Int32,
+  config : TransportConfig,
+  version : @protocol.Version,
+  webtransport : Bool,
+) -> RawServer raise TransportError {
+  validate_server_listen_options(bind_host, port, config, version, webtransport)
+  let alpn = @protocol.alpn_bytes_for(version)
   let cert_cstr = @utf8.encode(cert_path) + b"\x00"
   let key_cstr = @utf8.encode(key_path) + b"\x00"
   let host_cstr = @utf8.encode(bind_host) + b"\x00"
@@ -198,7 +201,92 @@ pub fn Server::listen(
       server_listen_error_message(code, detail, cert_path, key_path, bind_host),
     )
   }
-  { raw: Some(raw), config, version, }
+  raw
+}
+
+///|
+fn certificate_fingerprint_from_pem(
+  path : String,
+  data : Bytes,
+) -> Bytes raise TransportError {
+  let blocks = @pem.decode(data) catch {
+    _ => raise TransportError("certificate file is not valid PEM: \{path}")
+  }
+  for block in blocks {
+    if block.label == "CERTIFICATE" {
+      return @sha256.sum256(block.bytes)
+    }
+    if block.label == "TRUSTED CERTIFICATE" || block.label == "X509 CERTIFICATE" {
+      raise TransportError(
+        "unsupported certificate PEM block in \{path}: expected CERTIFICATE first, got \{block.label}",
+      )
+    }
+  }
+  raise TransportError(
+    "certificate file contains no CERTIFICATE block: \{path}",
+  )
+}
+
+///|
+/// Start a QUIC listener offering the ALPN for `version` and the given TLS
+/// source. `port` may be 0 to bind an ephemeral UDP port. When `webtransport`
+/// is true, the listener also offers the `h3` ALPN; `webtransport` requires
+/// Draft 22.
+pub fn Server::listen_tls(
+  tls : ServerTls,
+  bind_host : String,
+  port : Int32,
+  config~ : TransportConfig = TransportConfig::default(),
+  version~ : @protocol.Version = Draft22,
+  webtransport~ : Bool = false,
+) -> Server raise TransportError {
+  tls.validate()
+  validate_server_listen_options(bind_host, port, config, version, webtransport)
+  match tls {
+    Files({ cert, key, }) => {
+      let data = read_tls_material(cert)
+      let fingerprint = certificate_fingerprint_from_pem(cert, data)
+      let cert_tmp = write_private_temp_file("moq-cert-", data, "certificate")
+      defer remove_temp_file(cert_tmp)
+      let raw = server_listen_native(
+        cert_tmp, key, bind_host, port, config, version, webtransport,
+      )
+      { raw: Some(raw), config, version, certificate_fingerprint: fingerprint, }
+    }
+    Generate({ hosts, }) => {
+      let now = native_unix_time_seconds()
+      let generated = generate_self_signed_certificate(hosts, now)
+      let cert_tmp = write_private_temp_file(
+        "moq-cert-",
+        generated.cert_pem,
+        "certificate",
+      )
+      defer remove_temp_file(cert_tmp)
+      let key_tmp = write_private_temp_file(
+        "moq-key-",
+        generated.key_pem,
+        "private key",
+      )
+      defer remove_temp_file(key_tmp)
+      let raw = server_listen_native(
+        cert_tmp, key_tmp, bind_host, port, config, version, webtransport,
+      )
+      {
+        raw: Some(raw),
+        config,
+        version,
+        certificate_fingerprint: @sha256.sum256(generated.cert_der),
+      }
+    }
+  }
+}
+
+///|
+/// SHA-256 digest of the DER-encoded leaf certificate served by this
+/// listener. Use lowercase hex encoding for the `/certificate.sha256` value
+/// and fingerprint pins.
+pub fn Server::certificate_sha256(self : Server) -> Bytes {
+  self.certificate_fingerprint
 }
 
 ///|

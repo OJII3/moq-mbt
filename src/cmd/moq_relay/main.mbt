@@ -7,6 +7,11 @@ extern "C" fn flush_stdout() -> Unit = "moq_relay_flush_stdout"
 ///|
 fn usage() -> String {
   "usage: moq_relay CERT KEY [--bind=HOST] [--port=PORT]\n" +
+  "       moq_relay --listen-tls-cert=PATH --listen-tls-key=PATH [--bind=HOST] [--port=PORT]\n" +
+  "       moq_relay --listen-tls-generate=HOST[,HOST...] [--bind=HOST] [--port=PORT]\n" +
+  "  TLS source (exactly one): positional CERT KEY, --listen-tls-cert with\n" +
+  "    --listen-tls-key, or --listen-tls-generate (repeatable, comma-separated IP/DNS hosts)\n" +
+  "  certificate fingerprint HTTP endpoint: --web-http-listen=HOST:PORT\n" +
   "  relay limits: --max-connections=N --max-tracks=N --max-namespaces=N\n" +
   "    --max-cache-bytes-per-track=N --max-cache-bytes-total=N\n" +
   "    --max-buffered-bytes-per-destination=N --max-buffered-bytes-total=N\n" +
@@ -63,23 +68,80 @@ fn option_value(arg : String, name : String) -> String? {
 }
 
 ///|
+fn trim_host(text : String) -> String {
+  let bytes = @utf8.encode(text)
+  let mut first = 0
+  let mut last = bytes.length()
+  while first < last {
+    let code = bytes[first].to_int()
+    if code == 0x20 || code == 0x09 || code == 0x0a || code == 0x0d {
+      first += 1
+    } else {
+      break
+    }
+  }
+  while last > first {
+    let code = bytes[last - 1].to_int()
+    if code == 0x20 || code == 0x09 || code == 0x0a || code == 0x0d {
+      last -= 1
+    } else {
+      break
+    }
+  }
+  let out : Array[Byte] = []
+  for index in first..<last {
+    out.push(bytes[index])
+  }
+  @utf8.decode_lossy(Bytes::from_array(out))
+}
+
+///|
+fn parse_host_port(text : String) -> (String, String)? {
+  if text.is_empty() {
+    return None
+  }
+  if text.has_prefix("[") {
+    let parts = text[1:].split("]:").map(fn(part) { part.to_owned() }).collect()
+    if parts.length() != 2 ||
+      parts[0].is_empty() ||
+      parts[1].is_empty() ||
+      parts[1].contains("]") {
+      return None
+    }
+    Some((parts[0], parts[1]))
+  } else {
+    let parts = text.split(":").map(fn(part) { part.to_owned() }).collect()
+    if parts.length() != 2 || parts[0].is_empty() || parts[1].is_empty() {
+      return None
+    }
+    Some((parts[0], parts[1]))
+  }
+}
+
+///|
 fn main {
   let args = @env.args()
-  if args.length() < 3 {
+  if args.length() < 2 {
     eprintln(usage())
     exit(2)
     return
   }
-  let cert_path = args[1]
-  let key_path = args[2]
   let mut bind_host = "0.0.0.0"
   let mut port_text = "4443"
   let mut config = @relay_core.RelayConfig::default()
   let mut valid = true
-  let mut index = 3
+  let positionals : Array[String] = []
+  let tls_certs : Array[String] = []
+  let tls_keys : Array[String] = []
+  let tls_generate_hosts : Array[String] = []
+  let mut listen_tls_flag_seen = false
+  let mut web_http_listen_text : String? = None
+  let mut index = 1
   while index < args.length() {
     let arg = args[index]
-    if arg.has_prefix("--bind=") {
+    if !arg.has_prefix("--") {
+      positionals.push(arg)
+    } else if arg.has_prefix("--bind=") {
       bind_host = arg[7:].to_owned()
     } else if arg.has_prefix("--port=") {
       port_text = arg[7:].to_owned()
@@ -329,29 +391,169 @@ fn main {
           }
         None => valid = false
       }
+    } else if option_value(arg, "listen-tls-cert") is Some(text) {
+      listen_tls_flag_seen = true
+      if text.is_empty() {
+        eprintln("moq_relay: --listen-tls-cert requires a non-empty path")
+        valid = false
+      } else {
+        tls_certs.push(text)
+      }
+    } else if option_value(arg, "listen-tls-key") is Some(text) {
+      listen_tls_flag_seen = true
+      if text.is_empty() {
+        eprintln("moq_relay: --listen-tls-key requires a non-empty path")
+        valid = false
+      } else {
+        tls_keys.push(text)
+      }
+    } else if option_value(arg, "listen-tls-generate") is Some(text) {
+      listen_tls_flag_seen = true
+      for piece in text.split(",") {
+        let host = trim_host(piece.to_owned())
+        if host.is_empty() {
+          valid = false
+        } else {
+          tls_generate_hosts.push(host)
+        }
+      }
+    } else if option_value(arg, "web-http-listen") is Some(text) {
+      web_http_listen_text = Some(text)
     } else {
       valid = false
     }
     index += 1
+  }
+  let mut tls_source : @transport.ServerTls? = None
+  if valid {
+    let positional_tls = positionals.length() == 2
+    if positionals.length() != 0 && positionals.length() != 2 {
+      eprintln(
+        "moq_relay: pass CERT KEY as two positional arguments or use --listen-tls-* options",
+      )
+      valid = false
+    } else if positional_tls && listen_tls_flag_seen {
+      eprintln(
+        "moq_relay: cannot combine positional CERT KEY with --listen-tls-* options",
+      )
+      valid = false
+    } else if listen_tls_flag_seen {
+      if !tls_certs.is_empty() || !tls_keys.is_empty() {
+        if tls_certs.length() != 1 || tls_keys.length() != 1 {
+          eprintln(
+            "moq_relay: provide exactly one --listen-tls-cert and one --listen-tls-key",
+          )
+          valid = false
+        } else if !tls_generate_hosts.is_empty() {
+          eprintln(
+            "moq_relay: --listen-tls-generate cannot be combined with --listen-tls-cert/--listen-tls-key",
+          )
+          valid = false
+        } else {
+          tls_source = Some(
+            @transport.ServerTls::files(tls_certs[0], tls_keys[0]),
+          )
+        }
+      } else if !tls_generate_hosts.is_empty() {
+        tls_source = Some(@transport.ServerTls::generate(tls_generate_hosts))
+      } else {
+        eprintln(
+          "moq_relay: provide exactly one TLS source (--listen-tls-cert with --listen-tls-key, or --listen-tls-generate)",
+        )
+        valid = false
+      }
+    } else if positional_tls {
+      tls_source = Some(
+        @transport.ServerTls::files(positionals[0], positionals[1]),
+      )
+    } else {
+      eprintln(
+        "moq_relay: no TLS certificate source; pass CERT KEY, --listen-tls-cert/--listen-tls-key, or --listen-tls-generate=HOSTS",
+      )
+      valid = false
+    }
+  }
+  let mut http_listen : (String, Int32)? = None
+  if valid {
+    match web_http_listen_text {
+      Some(text) =>
+        match parse_host_port(text) {
+          Some((host, http_port_text)) =>
+            match parse_i32(http_port_text) {
+              Some(value) if value <= 65535 => http_listen = Some((host, value))
+              _ => {
+                eprintln("moq_relay: invalid --web-http-listen port: \{text}")
+                valid = false
+              }
+            }
+          None => {
+            eprintln(
+              "moq_relay: invalid --web-http-listen value: \{text} (expected HOST:PORT or [IPv6]:PORT)",
+            )
+            valid = false
+          }
+        }
+      None => ()
+    }
+  }
+  if valid {
+    match tls_source {
+      Some(tls) =>
+        tls.validate() catch {
+          error => {
+            match error {
+              TransportError(message) => eprintln(message)
+              _ => eprintln(error.to_repr())
+            }
+            valid = false
+          }
+        }
+      None => ()
+    }
   }
   if !valid {
     eprintln(usage())
     exit(2)
     return
   }
+  let tls = match tls_source {
+    Some(value) => value
+    None => {
+      eprintln(usage())
+      exit(2)
+      return
+    }
+  }
   try {
     let port = @string.parse_int(port_text)
-    let server = @relay.RelayServer::listen(
-      cert_path,
-      key_path,
-      bind_host,
-      port,
-      config~,
-    )
+    let server = @relay.RelayServer::listen_tls(tls, bind_host, port, config~)
     let actual_port = server.port()
     println("Listening on \{bind_host}:\{actual_port}")
-    flush_stdout()
-    server.run()
+    match http_listen {
+      Some((http_host, http_port)) => {
+        let fingerprint = server.certificate_sha256()
+        let http = @transport.CertificateHttpServer::listen(
+          http_host, http_port, fingerprint,
+        )
+        let http_host_text = if http_host.contains(":") {
+          "[\{http_host}]"
+        } else {
+          http_host
+        }
+        println(
+          "Serving certificate SHA-256 at http://\{http_host_text}:\{http.port()}/certificate.sha256",
+        )
+        flush_stdout()
+        while true {
+          server.poll(10)
+          http.poll()
+        }
+      }
+      None => {
+        flush_stdout()
+        server.run()
+      }
+    }
   } catch {
     error => {
       match error {

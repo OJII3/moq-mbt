@@ -29,11 +29,19 @@ pub(all) suberror TransportError {
 pub fn TransportError::to_repr(Self) -> @debug.Repr
 
 // Types and methods
+type CertificateHttpServer
+pub fn CertificateHttpServer::close(Self) -> Unit
+pub fn CertificateHttpServer::listen(String, Int32, Bytes) -> Self raise TransportError
+pub fn CertificateHttpServer::poll(Self) -> Unit
+pub fn CertificateHttpServer::port(Self) -> Int32
+
 type Connection
 pub fn Connection::abort_send(Self, Int64, Int64) -> Unit raise TransportError
 pub fn Connection::begin_close(Self, error_code? : Int64) -> Unit
 pub fn Connection::close(Self, error_code? : Int64) -> Unit
+#deprecated
 pub fn Connection::connect(String, Int32, insecure? : Bool, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
+pub fn Connection::connect_with_trust(String, Int32, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn Connection::datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
 pub fn Connection::has_stream_capacity(Self) -> Bool raise TransportError
 pub fn Connection::initial_destination_connection_id(Self) -> Bytes? raise TransportError
@@ -127,7 +135,7 @@ pub fn[C] NativeClient::is_closed(Self[C]) -> Bool
 pub fn[C] NativeClient::next_deadline_ms(Self[C]) -> UInt64?
 pub fn[C : NativeConnectionOps] NativeClient::next_notice(Self[C], timeout_ms? : Int32) -> Result[@session.SessionNotice?, NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(Self[C], timeout_ms? : Int32) -> Result[(@session.StreamPurpose, @session.StreamId)?, NativeClientError]
-pub fn NativeClient::open(String, Int32, @protocol.Setup, insecure? : Bool, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
+pub fn NativeClient::open(String, Int32, @protocol.Setup, insecure? : Bool, trust? : Trust, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::operations(Self[C]) -> @driver.SessionOperations
 pub fn[C : NativeConnectionOps] NativeClient::take_notices(Self[C]) -> Array[@session.SessionNotice]
 pub fn[C : NativeConnectionOps] NativeClient::take_opened_streams(Self[C]) -> Array[(@session.StreamPurpose, @session.StreamId)]
@@ -200,10 +208,34 @@ pub fn[T] QuicSessionTransport::new(T) -> Self[T]
 type Server
 pub fn Server::accept(Self, Int32) -> Connection? raise TransportError
 pub fn Server::activity(Self) -> UInt64 raise TransportError
+pub fn Server::certificate_sha256(Self) -> Bytes
 pub fn Server::close(Self) -> Unit
+#deprecated
 pub fn Server::listen(String, String, String, Int32, config? : TransportConfig, version? : @protocol.Version, webtransport? : Bool) -> Self raise TransportError
+pub fn Server::listen_tls(ServerTls, String, Int32, config? : TransportConfig, version? : @protocol.Version, webtransport? : Bool) -> Self raise TransportError
 pub fn Server::port(Self) -> Int32 raise TransportError
 pub fn Server::wait(Self, UInt64, Int32) -> UInt64 raise TransportError
+
+#non_exhaustive
+#derive(@debug.Debug)
+pub(all) enum ServerTls {
+  Files(ServerTlsFiles)
+  Generate(ServerTlsGenerate)
+}
+pub fn ServerTls::files(String, String) -> Self
+pub fn ServerTls::generate(Array[String]) -> Self
+pub fn ServerTls::validate(Self) -> Unit raise TransportError
+
+#derive(@debug.Debug)
+pub(all) struct ServerTlsFiles {
+  cert : String
+  key : String
+}
+
+#derive(@debug.Debug)
+pub(all) struct ServerTlsGenerate {
+  hosts : Array[String]
+}
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -239,6 +271,31 @@ pub fn TransportConfig::default() -> Self
 pub fn TransportConfig::equal(Self, Self) -> Bool
 pub fn TransportConfig::not_equal(Self, Self) -> Bool
 pub fn TransportConfig::to_repr(Self) -> @debug.Repr
+
+#non_exhaustive
+#derive(@debug.Debug)
+pub(all) enum Trust {
+  System
+  Roots(TrustRoots)
+  Fingerprints(TrustFingerprints)
+  Insecure
+}
+pub fn Trust::fingerprints(Array[Bytes]) -> Self
+pub fn Trust::fingerprints_from_hex(Array[String]) -> Self raise TransportError
+pub fn Trust::from_fingerprint_hex(String) -> Self raise TransportError
+pub fn Trust::roots(Array[String], system? : Bool) -> Self
+pub fn Trust::validate(Self) -> Unit raise TransportError
+
+#derive(@debug.Debug)
+pub(all) struct TrustFingerprints {
+  sha256 : Array[Bytes]
+}
+
+#derive(@debug.Debug)
+pub(all) struct TrustRoots {
+  paths : Array[String]
+  system : Bool
+}
 
 // Type aliases
 

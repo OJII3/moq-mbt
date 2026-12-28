@@ -281,10 +281,10 @@ pub fn run_namespace(
   host : String,
   port : Int32,
   path : String,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> Unit raise {
   let (subscriber_client, subscriber_driver) = setup_client(
-    host, port, path, insecure,
+    host, port, path, trust,
   )
   defer subscriber_client.close()
   let subscriber_operations = subscriber_driver.operations()
@@ -295,7 +295,7 @@ pub fn run_namespace(
     closed_streams: {},
   }
   let (publisher_client, publisher_driver) = setup_client(
-    host, port, path, insecure,
+    host, port, path, trust,
   )
   defer publisher_client.close()
   let publisher_operations = publisher_driver.operations()

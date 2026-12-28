@@ -93,7 +93,7 @@ fn setup_client(
   host : String,
   port : Int32,
   path : String,
-  insecure : Bool,
+  trust : @transport.Trust,
   timeout_ms~ : UInt64 = 10000UL,
 ) -> (
   @transport.Connection,
@@ -104,7 +104,7 @@ fn setup_client(
   } else {
     "\{host}:\{port}"
   }
-  let client = @transport.Connection::connect(host, port, insecure~)
+  let client = @transport.Connection::connect_with_trust(host, port, trust~)
   let mut handed_off = false
   defer (if !handed_off { client.close() })
   let connect_deadline = @env.now() + timeout_ms

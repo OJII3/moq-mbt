@@ -102,6 +102,112 @@ static void connection_notify_server(connection *c) {
     pthread_mutex_unlock(&s->mutex);
 }
 
+/* Serialize MsQuic credential loading because excluding system roots during a
+ * client credential load temporarily changes the process environment that
+ * OpenSSL reads for its default verify paths. Server credential loads take the
+ * same lock so a concurrent load never observes the temporary values. */
+static pthread_mutex_t credential_load_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+typedef struct saved_cert_env {
+    int had_file;
+    char *file;
+    int had_dir;
+    char *dir;
+} saved_cert_env;
+
+static char *copy_env_value(const char *value) {
+    size_t len = strlen(value) + 1;
+    char *copy = malloc(len);
+    if (!copy) return NULL;
+    memcpy(copy, value, len);
+    return copy;
+}
+
+/* Restore the saved SSL_CERT_FILE / SSL_CERT_DIR values. Returns -1 if any
+ * setenv/unsetenv call failed, after still attempting the other variable and
+ * freeing the saved copies. */
+static int restore_cert_env(saved_cert_env *saved) {
+    int failed = 0;
+    if (saved->had_file) {
+        if (!saved->file || setenv("SSL_CERT_FILE", saved->file, 1) != 0)
+            failed = 1;
+    } else if (unsetenv("SSL_CERT_FILE") != 0) {
+        failed = 1;
+    }
+    if (saved->had_dir) {
+        if (!saved->dir || setenv("SSL_CERT_DIR", saved->dir, 1) != 0)
+            failed = 1;
+    } else if (unsetenv("SSL_CERT_DIR") != 0) {
+        failed = 1;
+    }
+    free(saved->file);
+    free(saved->dir);
+    saved->file = NULL;
+    saved->dir = NULL;
+    return failed ? -1 : 0;
+}
+
+/* Returns 0 on success, -1 when saving an old value failed, and -2 when
+ * setting or restoring the temporary environment failed. */
+static int exclude_system_roots_begin(saved_cert_env *saved) {
+    memset(saved, 0, sizeof(*saved));
+    const char *file = getenv("SSL_CERT_FILE");
+    const char *dir = getenv("SSL_CERT_DIR");
+    saved->had_file = file != NULL;
+    saved->had_dir = dir != NULL;
+    if (file) {
+        saved->file = copy_env_value(file);
+        if (!saved->file) return -1;
+    }
+    if (dir) {
+        saved->dir = copy_env_value(dir);
+        if (!saved->dir) {
+            free(saved->file);
+            saved->file = NULL;
+            return -1;
+        }
+    }
+    if (setenv("SSL_CERT_FILE", "/dev/null", 1) != 0 ||
+        setenv("SSL_CERT_DIR", "/nonexistent", 1) != 0) {
+        (void)restore_cert_env(saved);
+        return -2;
+    }
+    return 0;
+}
+
+static QUIC_STATUS load_configuration_credential(
+    const QUIC_API_TABLE *api,
+    HQUIC configuration,
+    const QUIC_CREDENTIAL_CONFIG *cred,
+    int exclude_system_roots) {
+    saved_cert_env saved;
+    int restore = 0;
+    pthread_mutex_lock(&credential_load_mutex);
+    if (exclude_system_roots) {
+        int begin = exclude_system_roots_begin(&saved);
+        if (begin != 0) {
+            pthread_mutex_unlock(&credential_load_mutex);
+            return begin == -1 ? QUIC_STATUS_OUT_OF_MEMORY :
+                                 QUIC_STATUS_INTERNAL_ERROR;
+        }
+        restore = 1;
+    }
+    QUIC_STATUS status = api->ConfigurationLoadCredential(configuration, cred);
+    if (restore && restore_cert_env(&saved) != 0) {
+        if (!QUIC_FAILED(status)) status = QUIC_STATUS_INTERNAL_ERROR;
+    }
+    pthread_mutex_unlock(&credential_load_mutex);
+    return status;
+}
+
+int32_t moq_tls_custom_roots_supported(void) {
+#if defined(__linux__)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 static QUIC_EXECUTION_PROFILE execution_profile(int32_t profile) {
     switch (profile) {
     case 1: return QUIC_EXECUTION_PROFILE_TYPE_MAX_THROUGHPUT;
@@ -402,6 +508,20 @@ static QUIC_STATUS QUIC_API conn_cb(HQUIC conn, void *ctx, QUIC_CONNECTION_EVENT
         pthread_mutex_unlock(&c->mutex);
         break;
     }
+    case QUIC_CONNECTION_EVENT_PEER_CERTIFICATE_RECEIVED: {
+        /* With USE_PORTABLE_CERTIFICATES the OpenSSL backend passes the
+         * portable leaf DER as a QUIC_BUFFER in the Certificate field. MoonBit
+         * computes the fingerprint and decides whether to accept it. Returning
+         * PENDING keeps the handshake open until
+         * QUIC_PARAM_CONN_PEER_CERTIFICATE_VALID reports the decision. */
+        const QUIC_BUFFER* portable =
+            (const QUIC_BUFFER*)e->PEER_CERTIFICATE_RECEIVED.Certificate;
+        if (!portable || !portable->Buffer || portable->Length == 0)
+            return QUIC_STATUS_BAD_CERTIFICATE;
+        if (push(c, 16, 0, 0, NULL, portable->Buffer, portable->Length) < 0)
+            return QUIC_STATUS_OUT_OF_MEMORY;
+        return QUIC_STATUS_PENDING;
+    }
     case QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED: {
         HQUIC stream = e->PEER_STREAM_STARTED.Stream;
         stream_ctx *sc = malloc(sizeof(*sc));
@@ -514,6 +634,15 @@ void moq_connection_shutdown(connection *c, int64_t code) {
         c->api->ConnectionShutdown(c->connection, QUIC_CONNECTION_SHUTDOWN_FLAG_NONE, (uint64_t)code & QUIC_UINT62_MAX);
 }
 
+int32_t moq_connection_set_peer_certificate_valid(connection *c, int32_t valid) {
+    if (!c || !c->connection) return -1;
+    BOOLEAN value = valid ? TRUE : FALSE;
+    QUIC_STATUS status = c->api->SetParam(
+        c->connection, QUIC_PARAM_CONN_PEER_CERTIFICATE_VALID,
+        (uint32_t)sizeof(value), &value);
+    return QUIC_FAILED(status) ? (int32_t)status : 0;
+}
+
 int32_t moq_connection_shutdown_complete(connection *c) {
     if (!c) return 1;
     pthread_mutex_lock(&c->mutex);
@@ -589,7 +718,9 @@ void moq_connection_free(connection *c) {
     connection_free(c);
 }
 
-connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_bytes_t alpn, int32_t alpn_len, int32_t insecure,
+connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_bytes_t alpn, int32_t alpn_len,
+                           int32_t credential_mode, moonbit_bytes_t ca_path, int32_t ca_path_len,
+                           int32_t exclude_system_roots,
                            int32_t max_queued_bytes, int32_t max_queued_events,
                            int32_t resume_queued_bytes, int32_t resume_queued_events,
                            int32_t max_peer_bidi_streams, int32_t max_peer_unidi_streams,
@@ -614,11 +745,37 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
         .HandshakeIdleTimeoutMs = (uint64_t)handshake_timeout_ms,
         .IdleTimeoutMs = (uint64_t)idle_timeout_ms,
     };
-    QUIC_CREDENTIAL_CONFIG cred = { .Type = QUIC_CREDENTIAL_TYPE_NONE, .Flags = QUIC_CREDENTIAL_FLAG_CLIENT | (insecure ? QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION : 0) };
+    QUIC_CREDENTIAL_CONFIG cred = {0};
+    cred.Type = QUIC_CREDENTIAL_TYPE_NONE;
+    QUIC_CREDENTIAL_FLAGS credential_flags = QUIC_CREDENTIAL_FLAG_CLIENT;
+    switch (credential_mode) {
+    case 0: /* System roots */
+        break;
+    case 1: /* Custom root certificates */
+        if (!ca_path || ca_path_len <= 0) {
+            connection_free(c);
+            return NULL;
+        }
+        credential_flags |= QUIC_CREDENTIAL_FLAG_SET_CA_CERTIFICATE_FILE;
+        cred.CaCertificateFile = (const char *)ca_path;
+        break;
+    case 2: /* Leaf certificate fingerprint pins */
+        credential_flags |= QUIC_CREDENTIAL_FLAG_INDICATE_CERTIFICATE_RECEIVED |
+                            QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION |
+                            QUIC_CREDENTIAL_FLAG_USE_PORTABLE_CERTIFICATES;
+        break;
+    case 3: /* Insecure: no certificate validation */
+        credential_flags |= QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION;
+        break;
+    default:
+        connection_free(c);
+        return NULL;
+    }
+    cred.Flags = credential_flags;
     if (QUIC_FAILED(MsQuicOpen2(&c->api)) ||
         QUIC_FAILED(c->api->RegistrationOpen(&reg, &c->registration)) ||
         QUIC_FAILED(c->api->ConfigurationOpen(c->registration, &alpn_buf, 1, &settings, sizeof(settings), NULL, &c->configuration)) ||
-        QUIC_FAILED(c->api->ConfigurationLoadCredential(c->configuration, &cred)) ||
+        QUIC_FAILED(load_configuration_credential(c->api, c->configuration, &cred, exclude_system_roots)) ||
         QUIC_FAILED(c->api->ConnectionOpen(c->registration, conn_cb, c, &c->connection))) {
         connection_free(c);
         return NULL;
@@ -1107,7 +1264,7 @@ server_state *moq_server_listen(
         server_state_destroy(s);
         return NULL;
     }
-    if (QUIC_FAILED(status = s->api->ConfigurationLoadCredential(s->configuration, &cred))) {
+    if (QUIC_FAILED(status = load_configuration_credential(s->api, s->configuration, &cred, 0))) {
         server_write_status(status_out, MOQ_SERVER_STATUS_CREDENTIAL, (int32_t)status);
         server_state_destroy(s);
         return NULL;

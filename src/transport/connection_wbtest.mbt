@@ -241,6 +241,7 @@ fn closed_connection_with_pending_event(event : Event) -> Connection {
     pending_send_bytes: 0,
     pending_datagram_bytes: 0,
     pending_datagrams: 0,
+    fingerprint_pins: [],
   }
 }
 
@@ -266,4 +267,13 @@ test "closed connection discards stale peeked events consistently" {
   }
   assert_true(peek_raised)
   assert_true(peeked.pending_event is None)
+}
+
+///|
+test "remaining_event_wait_ms respects the deadline and Int32 range" {
+  assert_eq(remaining_event_wait_ms(100UL, 0UL), 100)
+  assert_eq(remaining_event_wait_ms(100UL, 40UL), 60)
+  assert_eq(remaining_event_wait_ms(100UL, 100UL), 0)
+  assert_eq(remaining_event_wait_ms(100UL, 200UL), 0)
+  assert_eq(remaining_event_wait_ms(5000000000UL, 0UL), 2147483647)
 }

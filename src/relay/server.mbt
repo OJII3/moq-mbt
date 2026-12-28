@@ -66,23 +66,22 @@ struct RelayServer {
 pub type RelayConfig = @relay_core.RelayConfig
 
 ///|
-/// Start a native Draft 22 MoQ relay listener. `clock` is the monotonic
-/// millisecond source shared by the core and every connection driver. It
-/// defaults to the platform monotonic clock (`@transport.monotonic_now_ms`).
-/// `config.transport_config` configures the listener and every accepted
-/// connection, `config.session_config` configures each relay session, and
-/// `config.driver_config` configures each session driver.
-pub fn RelayServer::listen(
-  cert_path : String,
-  key_path : String,
+/// Start a native Draft 22 MoQ relay listener from a TLS certificate source.
+/// `clock` is the monotonic millisecond source shared by the core and every
+/// connection driver. It defaults to the platform monotonic clock
+/// (`@transport.monotonic_now_ms`). `config.transport_config` configures the
+/// listener and every accepted connection, `config.session_config` configures
+/// each relay session, and `config.driver_config` configures each session
+/// driver.
+pub fn RelayServer::listen_tls(
+  tls : @transport.ServerTls,
   bind_host : String,
   port : Int32,
   config~ : RelayConfig = RelayConfig::default(),
   clock~ : () -> UInt64 = fn() { @transport.monotonic_now_ms() },
 ) -> RelayServer raise @transport.TransportError {
-  let listener = @transport.Server::listen(
-    cert_path,
-    key_path,
+  let listener = @transport.Server::listen_tls(
+    tls,
     bind_host,
     port,
     config=config.transport_config,
@@ -117,6 +116,13 @@ pub fn RelayServer::port(
   self : RelayServer,
 ) -> Int32 raise @transport.TransportError {
   self.listener.port()
+}
+
+///|
+/// SHA-256 digest of the DER-encoded leaf certificate served by this relay
+/// listener. Encode as lowercase hex for `/certificate.sha256` and pins.
+pub fn RelayServer::certificate_sha256(self : RelayServer) -> Bytes {
+  self.listener.certificate_sha256()
 }
 
 ///|

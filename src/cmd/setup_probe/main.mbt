@@ -6,14 +6,14 @@ fn probe(
   host : String,
   port : Int32,
   path : String,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> Unit raise {
   let authority = if host.contains(":") {
     "[\{host}]:\{port}"
   } else {
     "\{host}:\{port}"
   }
-  let client = @transport.Connection::connect(host, port, insecure~)
+  let client = @transport.Connection::connect_with_trust(host, port, trust~)
   let mut close_code = 0L
   defer client.close(error_code=close_code)
   let connect_deadline = @env.now() + 10000
@@ -132,24 +132,111 @@ fn probe(
 }
 
 ///|
+fn parse_trust_bool(text : String) -> Bool raise @transport.TransportError {
+  let lower = text.to_lower()
+  if lower == "1" || lower == "true" || lower == "yes" || lower == "on" {
+    true
+  } else if lower == "0" || lower == "false" || lower == "no" || lower == "off" {
+    false
+  } else {
+    raise TransportError(
+      "invalid --tls-system-roots value: \{text} (expected true or false)",
+    )
+  }
+}
+
+///|
+fn resolve_trust(
+  insecure : Bool,
+  roots : Array[String],
+  fingerprints : Array[String],
+  system_roots : Bool?,
+) -> @transport.Trust raise @transport.TransportError {
+  if system_roots is Some(_) && roots.is_empty() {
+    raise TransportError("--tls-system-roots requires at least one --tls-root")
+  }
+  if insecure {
+    if !roots.is_empty() || !fingerprints.is_empty() || system_roots is Some(_) {
+      raise TransportError(
+        "--insecure/--tls-disable-verify cannot be combined with --tls-root, --tls-fingerprint, or --tls-system-roots",
+      )
+    }
+    return Insecure
+  }
+  if !fingerprints.is_empty() {
+    if !roots.is_empty() {
+      raise TransportError(
+        "--tls-fingerprint cannot be combined with --tls-root",
+      )
+    }
+    return @transport.Trust::fingerprints_from_hex(fingerprints)
+  }
+  if roots.is_empty() {
+    return System
+  }
+  let trust = @transport.Trust::roots(roots, system=system_roots == Some(true))
+  trust.validate()
+  trust
+}
+
+///|
 fn main {
   let args = @env.args()
-  guard args.length() == 4 || (args.length() == 5 && args[4] == "--insecure") else {
-    eprintln("usage: setup_probe HOST PORT PATH [--insecure]")
+  if args.length() < 4 {
+    eprintln(
+      "usage: setup_probe HOST PORT PATH [--insecure|--tls-disable-verify] [--tls-root=PATH]... [--tls-fingerprint=HEX]... [--tls-system-roots=true|false (requires --tls-root)]",
+    )
     exit(2)
     return
   }
-  try {
-    let port = @string.parse_int(args[2])
-    guard args[3].is_empty() ||
-      args[3].has_prefix("/") ||
-      args[3].has_prefix("?") else {
-      fail("PATH must be empty or start with / or ?")
+  let port = @string.parse_int(args[2]) catch {
+    _ => {
+      eprintln("invalid PORT: \{args[2]}")
+      exit(2)
+      return
     }
-    probe(args[1], port, args[3], args.length() == 5)
+  }
+  if !(args[3].is_empty() || args[3].has_prefix("/") || args[3].has_prefix("?")) {
+    eprintln("PATH must be empty or start with / or ?")
+    exit(2)
+    return
+  }
+  let trust = try {
+    let mut insecure = false
+    let roots : Array[String] = []
+    let fingerprints : Array[String] = []
+    let mut system_roots : Bool? = None
+    for index in 4..<args.length() {
+      let arg = args[index]
+      if arg == "--insecure" || arg == "--tls-disable-verify" {
+        insecure = true
+      } else if arg.has_prefix("--tls-root=") {
+        roots.push(arg[11:].to_owned())
+      } else if arg.has_prefix("--tls-fingerprint=") {
+        fingerprints.push(arg[18:].to_owned())
+      } else if arg.has_prefix("--tls-system-roots=") {
+        system_roots = Some(parse_trust_bool(arg[19:].to_owned()))
+      } else {
+        raise @transport.TransportError("unknown option: \{arg}")
+      }
+    }
+    resolve_trust(insecure, roots, fingerprints, system_roots)
   } catch {
     error => {
-      eprintln(error.to_string())
+      match error {
+        TransportError(message) => eprintln(message)
+        _ => eprintln(error.to_repr())
+      }
+      exit(2)
+      return
+    }
+  }
+  probe(args[1], port, args[3], trust) catch {
+    error => {
+      match error {
+        @transport.TransportError(message) => eprintln(message)
+        _ => eprintln(error.to_string())
+      }
       exit(1)
     }
   }

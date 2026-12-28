@@ -29,9 +29,9 @@ fn run_datagram_smoke(
   host : String,
   port : Int32,
   path : String,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> Unit raise {
-  let (client, _) = setup_client(host, port, path, insecure)
+  let (client, _) = setup_client(host, port, path, trust)
   defer client.close()
 
   let capability = client.datagram_send_capability()

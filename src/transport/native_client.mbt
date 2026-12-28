@@ -102,21 +102,29 @@ struct NativeClient[C] {
 /// Connect to a native MoQ endpoint, negotiate the version from the ALPN, and
 /// wait until the peer's SETUP has been received. `setup` is the local client
 /// SETUP.
+///
+/// `trust` selects how the server certificate is verified. The `insecure`
+/// flag remains for compatibility and is equivalent to `trust=Trust::Insecure`;
+/// combining it with custom roots or fingerprint pins is rejected.
 pub fn NativeClient::open(
   host : String,
   port : Int32,
   setup : @protocol.Setup,
   insecure~ : Bool = false,
+  trust~ : Trust = System,
   transport_config~ : TransportConfig = TransportConfig::default(),
   session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
   handshake_timeout_ms~ : UInt64 = 10000UL,
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[Connection], NativeClientError] {
-  let connection = Connection::connect(
+  let effective_trust = resolve_connection_trust(insecure, trust) catch {
+    error => return Err(Connection(error))
+  }
+  let connection = Connection::connect_with_trust(
     host,
     port,
-    insecure~,
+    trust=effective_trust,
     config=transport_config,
   ) catch {
     error => return Err(Connection(error))

@@ -24,7 +24,7 @@ priv struct InteropEndpoint {
 priv struct InteropOptions {
   relay_url : String?
   test_case : String?
-  insecure : Bool
+  trust : @transport.Trust
   verbose : Bool
   list : Bool
   help : Bool
@@ -40,7 +40,7 @@ priv struct InteropSession {
 ///|
 priv struct InteropContext {
   endpoint : InteropEndpoint
-  insecure : Bool
+  trust : @transport.Trust
   verbose : Bool
   sessions : Array[InteropSession]
 }
@@ -48,10 +48,10 @@ priv struct InteropContext {
 ///|
 fn InteropContext::new(
   endpoint : InteropEndpoint,
-  insecure : Bool,
+  trust : @transport.Trust,
   verbose : Bool,
 ) -> InteropContext {
-  { endpoint, insecure, verbose, sessions: [], }
+  { endpoint, trust, verbose, sessions: [], }
 }
 
 ///|
@@ -64,7 +64,7 @@ fn InteropContext::connect(
       "connecting \{role} to \{self.endpoint.host}:\{self.endpoint.port}",
     )
   }
-  let peer = interop_peer(self.endpoint, self.insecure)
+  let peer = interop_peer(self.endpoint, self.trust)
   let dcid : String? = try {
     match peer.client.initial_destination_connection_id() {
       Some(value) => Some(@moq_core.hex_encode(value))
@@ -137,7 +137,11 @@ fn interop_client_mode(args : Array[String]) -> Bool {
       | "-h" => return true
       _ => ()
     }
-    if args[1].has_prefix("--relay=") || args[1].has_prefix("--test=") {
+    if args[1].has_prefix("--relay=") ||
+      args[1].has_prefix("--test=") ||
+      args[1].has_prefix("--tls-root=") ||
+      args[1].has_prefix("--tls-fingerprint=") ||
+      args[1].has_prefix("--tls-system-roots=") {
       return true
     }
   }
@@ -149,10 +153,12 @@ fn interop_client_mode(args : Array[String]) -> Bool {
 }
 
 ///|
-fn parse_interop_options(args : Array[String]) -> InteropOptions raise {
+fn parse_interop_options(
+  args : Array[String],
+) -> InteropOptions raise @transport.TransportError {
   let mut relay_url = interop_env_nonempty("RELAY_URL")
   let mut test_case = interop_env_nonempty("TESTCASE")
-  let mut insecure = interop_env_truthy("TLS_DISABLE_VERIFY")
+  let trust_options = TrustOptions::from_env()
   let mut verbose = interop_env_truthy("VERBOSE")
   let mut list = false
   let mut help = false
@@ -161,28 +167,36 @@ fn parse_interop_options(args : Array[String]) -> InteropOptions raise {
     let arg = args[index]
     match arg {
       "--list" | "-l" => list = true
-      "--tls-disable-verify" => insecure = true
+      "--tls-disable-verify" => trust_options.set_insecure()
       "--verbose" | "-v" => verbose = true
       "--help" | "-h" => help = true
       "-r" | "--relay" => {
         index += 1
-        guard index < args.length() else { fail("missing value for \{arg}") }
+        if index >= args.length() {
+          raise TransportError("missing value for \{arg}")
+        }
         relay_url = interop_optional_value(args[index])
       }
       "-t" | "--test" => {
         index += 1
-        guard index < args.length() else { fail("missing value for \{arg}") }
+        if index >= args.length() {
+          raise TransportError("missing value for \{arg}")
+        }
         test_case = interop_optional_value(args[index])
       }
       _ if arg.has_prefix("--relay=") =>
         relay_url = interop_optional_value(arg[8:].to_owned())
       _ if arg.has_prefix("--test=") =>
         test_case = interop_optional_value(arg[7:].to_owned())
-      _ => fail("unknown option: \{arg}")
+      _ =>
+        if !trust_options.parse_arg(arg) {
+          raise TransportError("unknown option: \{arg}")
+        }
     }
     index += 1
   }
-  { relay_url, test_case, insecure, verbose, list, help, }
+  let trust = trust_options.resolve()
+  { relay_url, test_case, trust, verbose, list, help, }
 }
 
 ///|
@@ -230,13 +244,13 @@ fn parse_interop_endpoint(url : String) -> InteropEndpoint raise {
 ///|
 fn interop_peer(
   endpoint : InteropEndpoint,
-  insecure : Bool,
+  trust : @transport.Trust,
 ) -> LifecyclePeer raise {
   let (client, driver) = setup_client(
     endpoint.host,
     endpoint.port,
     endpoint.path,
-    insecure,
+    trust,
     timeout_ms=2000UL,
   )
   let operations = driver.operations()
@@ -380,14 +394,17 @@ fn print_interop_tap_point(
 fn run_interop_client(args : Array[String]) -> Unit {
   let options = parse_interop_options(args) catch {
     error => {
-      eprintln(error.to_string())
+      match error {
+        TransportError(message) => eprintln(message)
+        _ => eprintln(error.to_repr())
+      }
       exit(2)
       return
     }
   }
   if options.help {
     println(
-      "usage: track_probe [--relay URL] [--test NAME] [--tls-disable-verify] [--verbose] [--list]",
+      "usage: track_probe [--relay URL] [--test NAME] [--tls-root=PATH]... [--tls-fingerprint=HEX]... [--tls-system-roots=true|false (requires --tls-root)] [--tls-disable-verify] [--verbose] [--list]",
     )
     return
   }
@@ -432,7 +449,7 @@ fn run_interop_client(args : Array[String]) -> Unit {
     } else {
       let context = InteropContext::new(
         endpoint,
-        options.insecure,
+        options.trust,
         options.verbose,
       )
       let started = @env.now()
