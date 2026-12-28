@@ -367,7 +367,6 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
   let mut track_accepted = false
   let mut track_forwarding = true
   let mut track_subscribe_started = false
-  let mut forward_ready_at = 0UL
   let mut track_id = 0UL
   let mut track_stream : Int64 = -1
   let mut track_subscription = 0UL
@@ -459,10 +458,13 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
       match notice {
         Publish(LocalPublishAcceptedNotice(id, _, _)) if id.to_uint64() ==
           track_id => track_accepted = true
-        Subscribe(PeerSubscriptionRequestedNotice(request, subscribed_track, _)) => {
+        Subscribe(
+          PeerSubscriptionRequestedNotice(request, subscribed_track, parameters),
+        ) => {
           guard subscribed_track == track else {
             fail("upstream SUBSCRIBE requested an unexpected track")
           }
+          track_forwarding = @protocol.forward_requested(parameters)
           let (_, more, _) = drive_session_result_with_context(
             publisher.operations.accept_subscription(request),
             publisher.driver,
@@ -483,15 +485,26 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
             publisher.driver,
             "could not accept the subscription update",
           )
-          if track_forwarding {
-            forward_ready_at = @env.now() + 20UL
-          }
           pending_publisher = pending_publisher + more
         }
         Stream(ObjectStreamSendFinishedNotice(stream)) if publisher_object_stream >=
           0 &&
           stream.to_int64() == publisher_object_stream =>
           publisher_stream_finished = true
+        Stream(StreamSendFinishedNotice(stream, completion)) if publisher_object_stream >=
+          0 &&
+          stream.to_int64() == publisher_object_stream =>
+          match completion {
+            Sent => ()
+            Reset =>
+              if !publisher_stream_finished {
+                fail("publisher Object stream was reset before it finished")
+              }
+            @session.SendCompletion::.. =>
+              fail(
+                "publisher Object stream ended with an unexpected completion",
+              )
+          }
         Namespace(LocalNamespaceWithdrawnNotice(id, _)) if id.to_uint64() ==
           publication => withdrawn = true
         Publish(PublishDoneNotice(_, done)) if publisher_done_sent => {
@@ -539,7 +552,7 @@ fn interop_publish_namespace_done_track(context : InteropContext) -> Unit raise 
     }
     if track_accepted &&
       track_forwarding &&
-      @env.now() >= forward_ready_at &&
+      observer_track_established &&
       publisher_object_stream < 0 {
       publisher_send_stream = track_stream
       let header = @protocol.SubgroupHeader::{
