@@ -44,20 +44,27 @@ if [[ -z "${PLAYWRIGHT_CORE_PATH:-}" ]]; then
   exit 1
 fi
 
-if ! moon build --release --target native \
-  src/cmd/moq_relay src/cmd/setup_probe src/cmd/track_probe \
-  >"$task_tmp/build-native.log" 2>&1; then
-  fail "native build" "$task_tmp/build-native.log"
-fi
-if ! moon build --release --target js src/cmd/web_interop_probe \
-  >"$task_tmp/build-js.log" 2>&1; then
-  fail "browser probe build" "$task_tmp/build-js.log"
-fi
-
-relay_bin=_build/native/release/build/cmd/moq_relay/moq_relay.exe
-setup_probe=_build/native/release/build/cmd/setup_probe/setup_probe.exe
-track_probe=_build/native/release/build/cmd/track_probe/track_probe.exe
+relay_bin=_build/native/debug/build/cmd/moq_relay/moq_relay.exe
+setup_probe=_build/native/debug/build/cmd/setup_probe/setup_probe.exe
+track_probe=_build/native/debug/build/cmd/track_probe/track_probe.exe
 browser_bundle=_build/js/release/build/cmd/web_interop_probe/web_interop_probe.js
+if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
+  for required in "$relay_bin" "$setup_probe" "$track_probe" "$browser_bundle"; do
+    if [[ ! -f "$required" ]]; then
+      fail "missing prebuilt file: $required (unset MOQ_SKIP_BUILD or build it first)"
+    fi
+  done
+else
+  if ! moon build --target native \
+    src/cmd/moq_relay src/cmd/setup_probe src/cmd/track_probe \
+    >"$task_tmp/build-native.log" 2>&1; then
+    fail "native build" "$task_tmp/build-native.log"
+  fi
+  if ! moon build --release --target js src/cmd/web_interop_probe \
+    >"$task_tmp/build-js.log" 2>&1; then
+    fail "browser probe build" "$task_tmp/build-js.log"
+  fi
+fi
 
 scenario_timeout=${MOQ_RELAY_SCENARIO_TIMEOUT:-60s}
 browser_timeout=${MOQ_RELAY_BROWSER_TIMEOUT:-180s}

@@ -41,19 +41,15 @@ jobs:
         run: python3 scripts/generate_session_effects.py --check
 
       - name: Check JavaScript adapter
-        run: |
-          moon check --target js --deny-warn src/js_adapter
-          moon build --target js src/js_adapter
-          moon check --target js --deny-warn src/cmd/web_interop_probe
-          moon build --target js src/cmd/web_interop_probe
+        run: moon build --target js --deny-warn src/js_adapter src/cmd/web_interop_probe
 
-      - name: Check portable packages on WebAssembly
-        run: moon check --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/app src/replay
+      - name: Check generated interfaces
+        run: bash scripts/check-interfaces.sh js
 
       - name: Run protocol and session tests on JavaScript and WebAssembly
         run: |
-          moon test --target js src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/js_adapter src/app src/replay
-          moon test --target wasm-gc src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/app src/replay
+          moon test --target js --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/js_adapter src/app src/replay
+          moon test --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/app src/replay
 
   native:
     runs-on: ubuntu-24.04
@@ -92,14 +88,11 @@ jobs:
       - name: Update MoonBit package registry
         run: moon update
 
-      - name: Check MoonBit packages
-        run: moon check --target native --deny-warn
-
       - name: Check generated interfaces
-        run: bash scripts/check-interfaces.sh
+        run: bash scripts/check-interfaces.sh native
 
       - name: Run MoonBit tests
-        run: moon test
+        run: moon test --target native --deny-warn
 
   relay:
     runs-on: ubuntu-24.04
@@ -138,11 +131,21 @@ jobs:
       - name: Update MoonBit package registry
         run: moon update
 
-      - name: Run native relay server checks
-        run: bash scripts/check-relay.sh
+      - name: Build native probes
+        run: moon build --target native src/cmd/moq_relay src/cmd/setup_probe src/cmd/track_probe
 
-      - name: Run native relay TLS checks
-        run: bash scripts/check-relay-tls.sh
+      - name: Run native relay server and TLS checks
+        run: |
+          MOQ_SKIP_BUILD=1 bash scripts/check-relay.sh >"$RUNNER_TEMP/check-relay.log" 2>&1 &
+          relay_pid=$!
+          MOQ_SKIP_BUILD=1 bash scripts/check-relay-tls.sh >"$RUNNER_TEMP/check-relay-tls.log" 2>&1 &
+          tls_pid=$!
+          status=0
+          wait "$relay_pid" || status=1
+          wait "$tls_pid" || status=1
+          cat "$RUNNER_TEMP/check-relay.log"
+          cat "$RUNNER_TEMP/check-relay-tls.log"
+          exit "$status"
 
   interop-native:
     runs-on: ubuntu-24.04
@@ -165,14 +168,30 @@ jobs:
       - name: Update MoonBit package registry
         run: nix develop -c moon update
 
-      - name: Prove verified packages
-        run: nix develop -c moon prove
+      - name: Build probes
+        run: |
+          nix develop -c moon build --target native src/cmd/setup_probe src/cmd/track_probe
+          nix develop -c moon build --release --target js src/cmd/web_interop_probe
 
-      - name: Run Native relay interoperability
-        run: nix develop -c bash scripts/check-interop.sh
+      - name: Pull pinned interop relay image
+        run: nix develop -c bash -c 'source scripts/interop-relay.sh; docker pull "$MOQ_INTEROP_RELAY_IMAGE"'
 
-      - name: Run raw QUIC and WebTransport interoperability
-        run: nix develop -c bash scripts/check-interop-dual.sh
+      - name: Run interop checks and prove verified packages
+        run: |
+          MOQ_SKIP_BUILD=1 MOQ_INTEROP_PORT=4443 nix develop -c bash scripts/check-interop.sh >"$RUNNER_TEMP/check-interop.log" 2>&1 &
+          interop_pid=$!
+          MOQ_SKIP_BUILD=1 MOQ_INTEROP_PORT=4444 nix develop -c bash scripts/check-interop-dual.sh >"$RUNNER_TEMP/check-interop-dual.log" 2>&1 &
+          dual_pid=$!
+          nix develop -c moon prove >"$RUNNER_TEMP/moon-prove.log" 2>&1 &
+          prove_pid=$!
+          status=0
+          wait "$interop_pid" || status=1
+          wait "$dual_pid" || status=1
+          wait "$prove_pid" || status=1
+          cat "$RUNNER_TEMP/check-interop.log"
+          cat "$RUNNER_TEMP/check-interop-dual.log"
+          cat "$RUNNER_TEMP/moon-prove.log"
+          exit "$status"
 
   interop-browser:
     runs-on: ubuntu-24.04
@@ -196,15 +215,29 @@ jobs:
         run: nix develop -c moon update
 
       - name: Report locked browser profile
+        run: nix develop -c bash -c 'node -p "require(process.env.PLAYWRIGHT_CORE_PATH + \"/package.json\").version"; browser_binary=$(find -L "$PLAYWRIGHT_BROWSERS_PATH" -path "*/chrome-linux64/chrome" -print -quit); "$browser_binary" --version'
+
+      - name: Build probes
         run: |
-          nix develop -c node -p "require(process.env.PLAYWRIGHT_CORE_PATH + '/package.json').version"
-          nix develop -c bash -c 'browser_binary=$(find -L "$PLAYWRIGHT_BROWSERS_PATH" -path "*/chrome-linux64/chrome" -print -quit); "$browser_binary" --version'
+          nix develop -c moon build --target native src/cmd/moq_relay src/cmd/setup_probe src/cmd/track_probe
+          nix develop -c moon build --release --target js src/cmd/web_interop_probe
 
-      - name: Run native relay WebTransport interoperability
-        run: nix develop -c bash scripts/check-relay-webtransport.sh
+      - name: Pull pinned interop relay image
+        run: nix develop -c bash -c 'source scripts/interop-relay.sh; docker pull "$MOQ_INTEROP_RELAY_IMAGE"'
 
-      - name: Check browser memory leaks
-        run: nix develop -c bash scripts/check-browser-leaks.sh
-
-      - name: Check native memory leaks
-        run: nix develop -c bash scripts/check-native-leaks.sh
+      - name: Run WebTransport and memory leak checks
+        run: |
+          MOQ_SKIP_BUILD=1 nix develop -c bash scripts/check-relay-webtransport.sh >"$RUNNER_TEMP/check-relay-webtransport.log" 2>&1 &
+          webtransport_pid=$!
+          MOQ_SKIP_BUILD=1 nix develop -c bash scripts/check-browser-leaks.sh >"$RUNNER_TEMP/check-browser-leaks.log" 2>&1 &
+          browser_leaks_pid=$!
+          MOQ_SKIP_BUILD=1 nix develop -c bash scripts/check-native-leaks.sh >"$RUNNER_TEMP/check-native-leaks.log" 2>&1 &
+          native_leaks_pid=$!
+          status=0
+          wait "$webtransport_pid" || status=1
+          wait "$browser_leaks_pid" || status=1
+          wait "$native_leaks_pid" || status=1
+          cat "$RUNNER_TEMP/check-relay-webtransport.log"
+          cat "$RUNNER_TEMP/check-browser-leaks.log"
+          cat "$RUNNER_TEMP/check-native-leaks.log"
+          exit "$status"

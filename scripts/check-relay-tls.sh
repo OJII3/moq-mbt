@@ -27,13 +27,19 @@ fail() {
   exit 1
 }
 
-if ! moon build --release --target native src/cmd/moq_relay src/cmd/setup_probe src/cmd/track_probe \
+relay_bin=_build/native/debug/build/cmd/moq_relay/moq_relay.exe
+setup_probe=_build/native/debug/build/cmd/setup_probe/setup_probe.exe
+track_probe=_build/native/debug/build/cmd/track_probe/track_probe.exe
+if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
+  for binary in "$relay_bin" "$setup_probe" "$track_probe"; do
+    if [[ ! -f "$binary" ]]; then
+      fail "missing prebuilt binary: $binary (unset MOQ_SKIP_BUILD or build it first)"
+    fi
+  done
+elif ! moon build --target native src/cmd/moq_relay src/cmd/setup_probe src/cmd/track_probe \
   >"$task_tmp/build.log" 2>&1; then
   fail "build" "$task_tmp/build.log"
 fi
-relay_bin=_build/native/release/build/cmd/moq_relay/moq_relay.exe
-setup_probe=_build/native/release/build/cmd/setup_probe/setup_probe.exe
-track_probe=_build/native/release/build/cmd/track_probe/track_probe.exe
 
 wait_for_log() {
   local pattern=$1

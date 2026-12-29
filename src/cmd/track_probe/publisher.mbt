@@ -297,7 +297,7 @@ fn handle_publisher_notices(
         state.publish_accepted = true
         // Fallback for relays that do not send REQUEST_UPDATE: wait briefly
         // for a delayed forward=0 update before publishing.
-        state.forward_grace_deadline = @env.now() + 250UL
+        state.forward_grace_deadline = @env.now() + 100UL
       }
       Publish(LocalPublishRejectedNotice(_, error)) =>
         fail("PUBLISH rejected (\{error.code})")

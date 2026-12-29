@@ -222,7 +222,7 @@ fn interop_rendezvous_timeout(context : InteropContext) -> Unit raise {
   )
   let (request_id, notices, _) = drive_session_result(
     subscriber.operations.subscribe_track(track, parameters=[
-      @protocol.rendezvous_timeout_parameter(500UL),
+      @protocol.rendezvous_timeout_parameter(200UL),
     ]),
     subscriber.driver,
   )
@@ -533,7 +533,7 @@ fn interop_publish_namespace_multi_publisher_retention(
       "the observer did not receive NAMESPACE_DONE for the synchronization namespace",
     )
   }
-  let retention_deadline = @env.now() + 300UL
+  let retention_deadline = @env.now() + 100UL
   while @env.now() < retention_deadline {
     observer_state.observe(lifecycle_poll(observer, 10))
   }
@@ -666,7 +666,7 @@ fn interop_subscribe_before_announce(context : InteropContext) -> Unit raise {
       _ => ()
     }
   }
-  let early_deadline = @env.now() + 500UL
+  let early_deadline = @env.now() + 200UL
   while !subscribed && !rejected && @env.now() < early_deadline {
     for notice in lifecycle_poll(subscriber, 20) {
       match notice {
