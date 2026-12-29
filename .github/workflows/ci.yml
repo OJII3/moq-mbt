@@ -171,6 +171,9 @@ jobs:
       - name: Run Native relay interoperability
         run: nix develop -c bash scripts/check-interop.sh
 
+      - name: Run raw QUIC and WebTransport interoperability
+        run: nix develop -c bash scripts/check-interop-dual.sh
+
       - name: Check native memory leaks
         run: nix develop -c bash scripts/check-native-leaks.sh
 
@@ -199,9 +202,6 @@ jobs:
         run: |
           nix develop -c node -p "require(process.env.PLAYWRIGHT_CORE_PATH + '/package.json').version"
           nix develop -c bash -c 'browser_binary=$(find -L "$PLAYWRIGHT_BROWSERS_PATH" -path "*/chrome-linux64/chrome" -print -quit); "$browser_binary" --version'
-
-      - name: Run raw QUIC and WebTransport interoperability
-        run: nix develop -c bash scripts/check-interop-dual.sh
 
       - name: Run native relay WebTransport interoperability
         run: nix develop -c bash scripts/check-relay-webtransport.sh
