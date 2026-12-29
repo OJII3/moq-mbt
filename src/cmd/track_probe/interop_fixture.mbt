@@ -658,9 +658,11 @@ fn InteropFixtureSender::start(
   self.started = true
   self.next_group = self.fixture.first_group
   self.next_object = self.fixture.first_object
-  self.next_send_at = @env.now() + 150UL
+  self.next_send_at = @env.now() + 100UL
   if self.forward_zero {
     self.finished_generation = true
+    // The relay needs to match the held FORWARD=0 subscription to the
+    // publishing track before it can answer the subscriber.
     self.done_ready_at = @env.now() + 150UL
   }
 }
@@ -957,7 +959,11 @@ fn InteropFixtureSender::observe_publisher_notices(
       Subscribe(
         PeerSubscriptionUpdateRequestedNotice(update, _, effective_parameters),
       ) => {
-        self.forward_enabled = @protocol.forward_requested(effective_parameters)
+        let forwarding = @protocol.forward_requested(effective_parameters)
+        self.forward_enabled = forwarding
+        if forwarding && self.started {
+          self.next_send_at = @env.now()
+        }
         let response = @protocol.RequestOkMessage::{
           parameters: [],
           properties: b"",
@@ -1042,8 +1048,7 @@ fn InteropFixtureSender::step(
         if object_id == self.fixture.last_object {
           if group_id == self.fixture.last_group {
             self.finished_generation = true
-            self.done_ready_at = @env.now() +
-              (if self.fixture.mode == 3 { 200UL } else { 0UL })
+            self.done_ready_at = @env.now()
           } else {
             self.next_group = group_id + self.fixture.group_step
             self.next_object = self.fixture.first_object

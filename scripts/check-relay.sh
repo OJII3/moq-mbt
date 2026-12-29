@@ -57,7 +57,7 @@ scenario_timeout=${MOQ_RELAY_SCENARIO_TIMEOUT:-60s}
   --bind=127.0.0.1 --port="$port_arg" >"$task_tmp/relay.log" 2>&1 &
 relay_pid=$!
 
-for ((attempt = 0; attempt < 100; attempt++)); do
+for ((attempt = 0; attempt < 1000; attempt++)); do
   if grep -Fq 'Listening on' "$task_tmp/relay.log"; then
     listening_line=$(grep -Fm1 'Listening on' "$task_tmp/relay.log" || true)
     parsed_port=${listening_line##*:}
@@ -66,10 +66,10 @@ for ((attempt = 0; attempt < 100; attempt++)); do
       break
     fi
   fi
-  if ! kill -0 "$relay_pid" 2>/dev/null || ((attempt == 99)); then
+  if ! kill -0 "$relay_pid" 2>/dev/null || ((attempt == 999)); then
     fail "relay startup" "$task_tmp/relay.log"
   fi
-  sleep 0.1
+  sleep 0.01
 done
 if [[ -z "$port" ]]; then
   fail "relay startup port" "$task_tmp/relay.log"
@@ -80,14 +80,14 @@ wait_for_log() {
   local file=$2
   local pid=$3
   local name=$4
-  for ((attempt = 0; attempt < 150; attempt++)); do
+  for ((attempt = 0; attempt < 1500; attempt++)); do
     if grep -Fq "$pattern" "$file" 2>/dev/null; then
       return 0
     fi
-    if ! kill -0 "$pid" 2>/dev/null || ((attempt == 149)); then
+    if ! kill -0 "$pid" 2>/dev/null || ((attempt == 1499)); then
       fail "$name" "$file"
     fi
-    sleep 0.1
+    sleep 0.01
   done
 }
 

@@ -46,7 +46,7 @@ TLS_FINGERPRINT="$FP" RELAY_URL=moqt://127.0.0.1:4443/interop \
 
 ## track_probe のコマンド
 
-`HOST PORT PATH` の後ろに operation ごとの引数を続ける。publish / subscribe は `NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP` を取り、`--datagrams` で Object Datagram、`--object-bytes=BYTES` で incremental writer による指定長 payload を送る。publish はさらに `--hold-open`、`--wait-for-start`、`--wait-for-fetch`、`--fetch-after-groups=N` を受け付ける。
+`HOST PORT PATH` の後ろに operation ごとの引数を続ける。publish / subscribe は `NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP` を取り、`--datagrams` で Object Datagram、`--object-bytes=BYTES` で incremental writer による指定長 payload を送る。publish はさらに `--hold-open`、`--wait-for-start`、`--wait-for-fetch`、`--fetch-after-groups=N`、`--fetch-wait-ms=N` を受け付ける。`--fetch-wait-ms` は relay が FETCH の残りをローカル cache から返す場合に、publisher が残りの group を送り始めるまでの猶予で、既定値は 10000 ms。
 
 ~~~sh
 moon run src/cmd/track_probe -- publish 127.0.0.1 4443 /interop my-namespace track0 2 5 --insecure
@@ -63,7 +63,7 @@ moon run src/cmd/track_probe -- late-join 127.0.0.1 4443 /interop my-namespace t
 moon run src/cmd/track_probe -- datagram-smoke 127.0.0.1 4443 /interop --insecure
 ~~~
 
-`fetch` は `START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP` を取る。end object の `0` は end group の末尾を意味する。`late-join` は group 0 を FETCH してから group 1 の live track に参加する。対応する publisher は `--wait-for-fetch --fetch-after-groups=1` を使う。CI は publisher が group 0 を送れるよう、先に同じ track へ warm-up subscriber を接続する。
+`fetch` は `START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP` を取る。end object の `0` は end group の末尾を意味する。`late-join` は group 1 の live track に参加してから group 0 を FETCH する。対応する publisher は `--wait-for-fetch --fetch-after-groups=1` を使う。CI は publisher が group 0 を送れるよう、先に同じ track へ warm-up subscriber を接続する。
 
 ## ネイティブ client のメモリリーク検査
 

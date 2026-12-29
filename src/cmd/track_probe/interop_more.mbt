@@ -25,14 +25,25 @@ fn interop_start_subscription(
   parameters : Array[@protocol.MessageParameter],
 ) -> (LifecyclePeer, UInt64, InteropObserver) raise {
   let peer = context.connect(role)
-  let (request_id, _, _) = drive_session_result_with_context(
+  let (request_id, notices, opened) = drive_session_result_with_context(
     peer.operations.subscribe_track(track, parameters~),
     peer.driver,
     "could not subscribe",
   )
   let request_id = request_id.to_uint64()
   let expect_none = !@protocol.forward_requested(parameters)
-  (peer, request_id, InteropObserver::new(fixture, request_id, expect_none))
+  let observer = InteropObserver::new(fixture, request_id, expect_none)
+  observer.observe_notices(notices)
+  let request_stream = lifecycle_request_stream(opened, request_id)
+  let send_deadline = @env.now() + 5000UL
+  while peer.driver.has_pending_sends(StreamId(request_stream)) &&
+        @env.now() < send_deadline {
+    observer.observe_notices(lifecycle_poll(peer, 2))
+  }
+  guard !peer.driver.has_pending_sends(StreamId(request_stream)) else {
+    fail("SUBSCRIBE request stream did not finish sending")
+  }
+  (peer, request_id, observer)
 }
 
 ///|
@@ -92,9 +103,11 @@ fn interop_run_direct_fixture(
     let (subscriber_peer, _, observer_state) = interop_start_subscription(
       context, "subscriber", fixture, track, parameters,
     )
-    let pump_deadline = @env.now() + 200UL
-    while @env.now() < pump_deadline {
-      observer_state.observe_notices(lifecycle_poll(subscriber_peer, 10))
+    // The request stream send completing locally does not guarantee the relay
+    // has processed SUBSCRIBE before the publisher announces the track.
+    let ordering_deadline = @env.now() + 20UL
+    while @env.now() < ordering_deadline {
+      observer_state.observe_notices(lifecycle_poll(subscriber_peer, 2))
     }
     let (publisher_peer, sender_state) = interop_start_direct_publish(
       context, fixture, track, forward_zero, false,
@@ -115,16 +128,25 @@ fn interop_run_direct_fixture(
 
   let deadline = @env.now() + 15000UL
   let mut settled_at : UInt64? = None
+  let mut allow_done = fixture.mode != 3
   while @env.now() < deadline {
     observer_state.observe_notices(lifecycle_poll(subscriber_peer, 2))
     sender_state.observe_publisher_notices(
       publisher_peer,
       lifecycle_poll(publisher_peer, 2),
     )
-    sender_state.step(publisher_peer)
+    if allow_done || !sender_state.finished_generation {
+      sender_state.step(publisher_peer)
+    }
+    if !allow_done &&
+      sender_state.finished_generation &&
+      observer_state.objects == fixture.normal_count() &&
+      observer_state.markers == fixture.marker_count() {
+      allow_done = true
+    }
     if observer_state.complete() && sender_state.done_observed {
       match settled_at {
-        None => settled_at = Some(@env.now() + 100UL)
+        None => settled_at = Some(@env.now() + 50UL)
         Some(ready) => if @env.now() >= ready { break }
       }
     }
@@ -286,6 +308,7 @@ fn interop_subscribe_cancel_live(context : InteropContext) -> Unit raise {
 
   let deadline = @env.now() + 10000UL
   let mut settle_deadline : UInt64? = None
+  let mut early_settle = false
   while @env.now() < deadline {
     observer.observe_notices(lifecycle_poll(subscriber, 2))
     if !observer.canceled && observer.objects >= 2 {
@@ -305,6 +328,16 @@ fn interop_subscribe_cancel_live(context : InteropContext) -> Unit raise {
     }
     sender.observe_publisher_notices(publisher, lifecycle_poll(publisher, 2))
     sender.step(publisher)
+    if observer.canceled &&
+      !early_settle &&
+      (
+        sender.stopped ||
+        sender.done_observed ||
+        (!sender.forward_enabled && !sender.finished_generation)
+      ) {
+      early_settle = true
+      settle_deadline = Some(@env.now() + 100UL)
+    }
     match settle_deadline {
       Some(settle) => if @env.now() >= settle { break }
       None => ()

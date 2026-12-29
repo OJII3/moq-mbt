@@ -1,4 +1,19 @@
 ///|
+async fn wait_until(condition : () -> Bool, message : String) -> Unit {
+  let mut remaining = 1000
+  while !condition() && remaining > 0 {
+    @js.sleep(0)
+    remaining -= 1
+  }
+  guard condition() else { fail(message) }
+}
+
+///|
+async fn yield_js_event_loop() -> Unit {
+  @js.sleep(0)
+}
+
+///|
 test "webtransport setup drops native PATH and AUTHORITY options" {
   let setup = @protocol.Setup::{
     options: [
@@ -162,14 +177,19 @@ async test "WebTransport connection and session lifecycle" {
   assert_eq(ffi_fake_created_write_bytes(), "reply")
   ffi_fake_delay_stream_writes()
   let delayed_write = connection.write_stream(stream, b"blocked")
-  let delayed_write_done = delayed_write.then(fn(_) {
-    @js.Promise::resolve(true)
-  })
-  let write_timeout = @js.from_async(async fn() {
-    @js.sleep(5)
-    false
-  })
-  assert_true(!@js.Promise::race([delayed_write_done, write_timeout]).wait())
+  wait_until(
+    fn() { ffi_fake_pending_stream_write_count() == 1 },
+    "delayed stream write did not start",
+  )
+  let delayed_write_settled = Ref(false)
+  ignore(
+    delayed_write.then(fn(_) {
+      delayed_write_settled.val = true
+      @js.Promise::resolve(())
+    }),
+  )
+  yield_js_event_loop()
+  assert_false(delayed_write_settled.val)
   let excess_writes : Array[
     @js.Promise[Result[Unit, @js_adapter.WebTransportFailure]],
   ] = []
@@ -194,7 +214,10 @@ async test "WebTransport connection and session lifecycle" {
     Err(error) => assert_eq(error.name, "QuotaExceededError")
     Ok(_) => fail("the pending stream byte budget exceeded its limit")
   }
-  @js.sleep(1)
+  wait_until(
+    fn() { ffi_fake_pending_stream_write_count() == 1 },
+    "full-budget stream write did not start",
+  )
   ffi_fake_resolve_pending_stream_writes()
   assert_true(full_byte_budget.wait() is Ok(_))
   assert_true(connection.write_stream(stream, b"recovered").wait() is Ok(_))
@@ -259,12 +282,15 @@ async test "WebTransport connection and session lifecycle" {
   )
   assert_eq(ffi_fake_abort_error_code(), 24)
   let pending_event = connection.next_stream_event()
-  let next_event = pending_event.then(fn(_) { @js.Promise::resolve(false) })
-  let timeout = @js.from_async(async fn() {
-    @js.sleep(5)
-    true
-  })
-  assert_true(@js.Promise::race([next_event, timeout]).wait())
+  let pending_event_settled = Ref(false)
+  ignore(
+    pending_event.then(fn(_) {
+      pending_event_settled.val = true
+      @js.Promise::resolve(())
+    }),
+  )
+  yield_js_event_loop()
+  assert_false(pending_event_settled.val)
   let fin_stream = match connection.open_bidirectional().wait() {
     Ok(stream) => stream
     Err(error) => fail(error.message)
@@ -299,7 +325,10 @@ async test "WebTransport connection and session lifecycle" {
     b"queued",
     fin=true,
   )
-  @js.sleep(1)
+  wait_until(
+    fn() { ffi_fake_pending_stream_write_count() == 1 },
+    "stream write did not start before abort",
+  )
   let aborting_fin = connection.abort_stream_write(aborted_fin_stream, 26L)
   ffi_fake_resolve_pending_stream_writes()
   assert_true(aborting_fin.wait() is Ok(_))
@@ -467,7 +496,10 @@ async test "WebTransport connection and session lifecycle" {
     Err(DatagramQueueFull) => ()
     _ => fail("the pending datagram byte budget exceeded its limit")
   }
-  @js.sleep(1)
+  wait_until(
+    fn() { ffi_fake_pending_datagram_write_count() == 1 },
+    "full-budget datagram write did not start",
+  )
   ffi_fake_resolve_pending_datagram_writes()
   assert_true(full_byte_budget.wait() is Ok(_))
   assert_true(connection.send_datagram(b"recovered").wait() is Ok(_))
@@ -605,7 +637,11 @@ async fn webtransport_session_driver_reports_close() -> Unit {
   }
   let driver = @js_adapter.WebTransportSessionDriver::new(connection, session)
   assert_true(driver.start() is Ok(_))
-  @js.sleep(5)
+  match driver.next_opened_stream().wait() {
+    Some((Control, _)) => ()
+    Some(_) => fail("session driver opened an unexpected stream first")
+    None => fail("session driver ended before the control stream opened")
+  }
 
   ffi_fake_peer_close(37, "peer done")
   ignore(connection.closed().wait())
@@ -641,7 +677,11 @@ async fn webtransport_session_driver_reports_close() -> Unit {
     failed_connection, failed_session,
   )
   assert_true(failed_driver.start() is Ok(_))
-  @js.sleep(5)
+  match failed_driver.next_opened_stream().wait() {
+    Some((Control, _)) => ()
+    Some(_) => fail("failed session driver opened an unexpected stream first")
+    None => fail("failed session driver ended before the control stream opened")
+  }
   ffi_fake_reject_closed("transport failed")
   ignore(failed_connection.closed().wait())
   let mut failure_ended = false
@@ -802,7 +842,7 @@ async fn webtransport_session_driver_isolates_stream_errors_without_code() -> Un
       None => fail("stream write failure terminated the session")
     }
   }
-  @js.sleep(5)
+  yield_js_event_loop()
   assert_eq(driver.operations().state(), Active)
 
   ignore(connection.close(0L, "done"))
@@ -826,7 +866,10 @@ async fn webtransport_reports_event_byte_overflow() -> Unit {
   ffi_fake_push_created_data(
     @js_adapter.bytes_to_uint8array(Bytes::make(1024 * 1024 + 1, 0)),
   )
-  @js.sleep(1)
+  wait_until(
+    fn() { connection.stream_statistics().event_queue_byte_overflows == 1 },
+    "stream event byte overflow was not reported",
+  )
   match connection.next_stream_event().wait() {
     LocalStreamOpened(id, Bidirectional) => assert_eq(id, stream)
     _ => fail("local stream start was not announced first")
@@ -1207,7 +1250,10 @@ async fn webtransport_session_driver_accepts_injected_driver_config() -> Unit {
     Err(error) => fail(error.message())
   }
   assert_true(driver.start() is Ok(_))
-  @js.sleep(5)
+  wait_until(
+    fn() { driver.is_closed() && connection.was_closed_locally() },
+    "driver did not close after the opened stream limit was exhausted",
+  )
   assert_true(driver.is_closed())
   assert_true(connection.was_closed_locally())
   ignore(connection.closed().wait())
@@ -1226,12 +1272,14 @@ async fn browser_client_exposes_connection_read_accessors() -> Unit {
   assert_eq(client.offered_version(), Draft22)
   assert_eq(client.failure(), None)
   assert_true(client.start() is Ok(_))
-  @js.sleep(5)
+  wait_until(
+    fn() { client.negotiated_version() == Some(Draft22) },
+    "browser client did not finish version negotiation",
+  )
   assert_eq(client.negotiated_version(), Some(Draft22))
   assert_false(client.was_closed_locally())
   assert_false(client.receiving_paused())
   ignore(client.close(0L, "done"))
-  @js.sleep(5)
   assert_true(client.was_closed_locally())
   ignore(client.closed().wait())
 }
@@ -1252,7 +1300,10 @@ async fn browser_client_accepts_injected_driver_config() -> Unit {
     Err(error) => fail(error.message())
   }
   assert_true(client.start() is Ok(_))
-  @js.sleep(5)
+  wait_until(
+    fn() { client.is_closed() },
+    "browser client did not close after the opened stream limit was exhausted",
+  )
   assert_true(client.is_closed())
   ignore(client.close(0L, "done"))
   ignore(client.closed().wait())
@@ -1359,7 +1410,14 @@ async fn webtransport_session_driver_pauses_and_resumes_receiving() -> Unit {
     ).unwrap()
     ffi_fake_push_peer_bidi_data(@js_adapter.bytes_to_uint8array(update))
   }
-  @js.sleep(10)
+  wait_until(
+    fn() {
+      driver.backpressured() &&
+      driver.input_backpressured() &&
+      connection.receiving_paused()
+    },
+    "driver did not become backpressured after peer updates filled its queues",
+  )
   assert_true(driver.backpressured())
   assert_true(driver.input_backpressured())
   assert_true(connection.receiving_paused())
@@ -1374,7 +1432,14 @@ async fn webtransport_session_driver_pauses_and_resumes_receiving() -> Unit {
     }
   }
   assert_false(driver.is_closed())
-  @js.sleep(5)
+  wait_until(
+    fn() {
+      !driver.backpressured() &&
+      !driver.input_backpressured() &&
+      !connection.receiving_paused()
+    },
+    "driver did not resume reading after its notices were drained",
+  )
   assert_false(driver.backpressured())
   assert_false(driver.input_backpressured())
   assert_false(connection.receiving_paused())
@@ -1491,6 +1556,10 @@ extern "js" fn ffi_fake_resolve_pending_datagram_writes() -> Unit =
   #| }
 
 ///|
+extern "js" fn ffi_fake_pending_datagram_write_count() -> Int32 =
+  #| () => globalThis.__moqWtLast.pendingDatagramWriteResolvers.length
+
+///|
 extern "js" fn ffi_fake_push_datagram(data : @arraybuffer.Uint8Array) -> Unit =
   #| (data) => globalThis.__moqWtLast.datagramController.enqueue(data)
 
@@ -1525,6 +1594,10 @@ extern "js" fn ffi_fake_resolve_pending_stream_writes() -> Unit =
   #|   globalThis.__moqWtLast.pendingWriteResolvers = [];
   #|   globalThis.__moqWtDelayWrites = false;
   #| }
+
+///|
+extern "js" fn ffi_fake_pending_stream_write_count() -> Int32 =
+  #| () => globalThis.__moqWtLast.pendingWriteResolvers.length
 
 ///|
 extern "js" fn ffi_fake_url() -> String =
@@ -1752,7 +1825,14 @@ async fn webtransport_session_driver_reports_handshake_timeout() -> Unit {
   }
   let driver = @js_adapter.WebTransportSessionDriver::new(connection, session)
   assert_true(driver.start() is Ok(_))
-  @js.sleep(10)
+  wait_until(
+    fn() {
+      driver.failure() == Some(HandshakeTimeout) &&
+      driver.is_closed() &&
+      connection.was_closed_locally()
+    },
+    "handshake timeout did not close the browser session driver",
+  )
   assert_eq(driver.failure(), Some(HandshakeTimeout))
   assert_true(driver.is_closed())
   assert_true(connection.was_closed_locally())
@@ -1776,7 +1856,13 @@ async fn webtransport_session_driver_reports_async_start_failure() -> Unit {
   ignore(session.start_effects())
   let driver = @js_adapter.WebTransportSessionDriver::new(connection, session)
   assert_true(driver.start() is Ok(_))
-  @js.sleep(5)
+  wait_until(
+    fn() {
+      driver.failure() == Some(SessionError(UnexpectedMessage)) &&
+      driver.is_closed()
+    },
+    "asynchronous session start failure was not reported",
+  )
   assert_eq(driver.failure(), Some(SessionError(UnexpectedMessage)))
   assert_true(driver.is_closed())
   ignore(connection.closed().wait())

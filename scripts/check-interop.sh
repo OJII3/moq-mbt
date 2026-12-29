@@ -27,8 +27,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-moon run --release --target native --build-only src/cmd/setup_probe
-moon run --release --target native --build-only src/cmd/track_probe
+moon build --release --target native src/cmd/setup_probe src/cmd/track_probe
+setup_probe=_build/native/release/build/cmd/setup_probe/setup_probe.exe
 runner_client=_build/native/release/build/cmd/track_probe/track_probe.exe
 scenario_timeout=${MOQ_INTEROP_SCENARIO_TIMEOUT:-90}s
 openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \
@@ -43,13 +43,13 @@ interop_relay_start "$task_tmp/cert.pem" "$task_tmp/key.pem" "$port" \
 
 echo "Checking Draft 22 interoperability with the pinned aiomoqt relay"
 
-if moon run --release --target native src/cmd/setup_probe -- \
+if "$setup_probe" \
   127.0.0.1 "$port" /interop >"$task_tmp/verify.log" 2>&1; then
   echo "the relay unexpectedly trusted the self-signed certificate" >&2
   exit 1
 fi
 
-if ! moon run --release --target native src/cmd/setup_probe -- \
+if ! "$setup_probe" \
   127.0.0.1 "$port" /interop --insecure >"$task_tmp/probe.log" 2>&1; then
   cat "$task_tmp/probe.log" >&2
   cat "$task_tmp/relay.log" >&2
@@ -57,61 +57,22 @@ if ! moon run --release --target native src/cmd/setup_probe -- \
 fi
 cat "$task_tmp/probe.log"
 
-# The relay rejects subscriptions until a publisher has registered the track.
-moon run --release --target native src/cmd/track_probe -- \
-  publish 127.0.0.1 "$port" /interop interop multi-object 3 2 --insecure \
-  >"$task_tmp/publisher.log" 2>&1 &
-publisher_pid=$!
-for ((attempt = 0; attempt < 100; attempt++)); do
-  if grep -Fq 'PUBLISH request accepted' "$task_tmp/publisher.log"; then
-    break
-  fi
-  if ! kill -0 "$publisher_pid" 2>/dev/null || ((attempt == 99)); then
-    cat "$task_tmp/publisher.log" >&2
-    cat "$task_tmp/relay.log" >&2
-    echo "publisher did not register the track" >&2
-    exit 1
-  fi
-  sleep 0.1
-done
-
-moon run --release --target native src/cmd/track_probe -- \
-  subscribe 127.0.0.1 "$port" /interop interop multi-object 3 2 --insecure \
-  >"$task_tmp/subscriber.log" 2>&1 &
-subscriber_pid=$!
-if ! wait "$subscriber_pid"; then
-  subscriber_pid=
-  cat "$task_tmp/publisher.log" "$task_tmp/subscriber.log" >&2
-  cat "$task_tmp/relay.log" >&2
-  exit 1
-fi
-subscriber_pid=
-
-if ! wait "$publisher_pid"; then
-  publisher_pid=
-  cat "$task_tmp/publisher.log" >&2
-  cat "$task_tmp/relay.log" >&2
-  exit 1
-fi
-publisher_pid=
-cat "$task_tmp/publisher.log" "$task_tmp/subscriber.log"
-
 wait_for_log() {
   local pattern=$1
   local file=$2
   local pid=$3
   local message=$4
-  for ((attempt = 0; attempt < 150; attempt++)); do
+  for ((attempt = 0; attempt < 1500; attempt++)); do
     if grep -Fq "$pattern" "$file"; then
       return 0
     fi
-    if ! kill -0 "$pid" 2>/dev/null || ((attempt == 149)); then
+    if ! kill -0 "$pid" 2>/dev/null || ((attempt == 1499)); then
       cat "$file" >&2 || true
       cat "$task_tmp/relay.log" >&2 || true
       echo "$message" >&2
       return 1
     fi
-    sleep 0.1
+    sleep 0.01
   done
 }
 
@@ -131,10 +92,13 @@ run_scaled_publish_subscribe() {
   done
   local publisher_log="$task_tmp/$name-publisher.log"
   local subscriber_log="$task_tmp/$name-subscriber.log"
+  local fifo="$task_tmp/$name.stdin"
+  mkfifo "$fifo"
+  exec 3<>"$fifo"
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$runner_client" publish 127.0.0.1 "$port" /interop interop \
-    "$name" "$groups" "$objects" "${publish_flags[@]}" \
-    >"$publisher_log" 2>&1 &
+    "$name" "$groups" "$objects" "${publish_flags[@]}" --wait-for-start \
+    <&3 >"$publisher_log" 2>&1 &
   publisher_pid=$!
   wait_for_log 'PUBLISH request accepted' "$publisher_log" "$publisher_pid" \
     "$name publisher did not register the track"
@@ -143,6 +107,10 @@ run_scaled_publish_subscribe() {
     "$name" "$groups" "$objects" "${subscribe_flags[@]}" \
     >"$subscriber_log" 2>&1 &
   subscriber_pid=$!
+  wait_for_log 'SUBSCRIBE_OK received' "$subscriber_log" "$subscriber_pid" \
+    "$name subscriber did not subscribe"
+  printf '\n' >&3
+  exec 3>&-
   if ! wait "$subscriber_pid"; then
     subscriber_pid=
     cat "$publisher_log" "$subscriber_log" >&2
@@ -220,6 +188,7 @@ run_publish_fanout() {
   done
 }
 
+run_scaled_publish_subscribe multi-object 3 2 --insecure
 run_scaled_publish_subscribe large-object 1 1 --object-bytes=2097152 --insecure
 run_publish_fanout fanout 3 2 3
 run_scaled_publish_subscribe bulk-objects 32 8 --insecure

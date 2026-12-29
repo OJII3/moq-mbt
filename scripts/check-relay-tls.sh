@@ -40,14 +40,14 @@ wait_for_log() {
   local file=$2
   local pid=$3
   local name=$4
-  for ((attempt = 0; attempt < 150; attempt++)); do
+  for ((attempt = 0; attempt < 1500; attempt++)); do
     if grep -Fq "$pattern" "$file" 2>/dev/null; then
       return 0
     fi
-    if ! kill -0 "$pid" 2>/dev/null || ((attempt == 149)); then
+    if ! kill -0 "$pid" 2>/dev/null || ((attempt == 1499)); then
       fail "$name" "$file"
     fi
-    sleep 0.1
+    sleep 0.01
   done
 }
 
