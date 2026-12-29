@@ -174,9 +174,6 @@ jobs:
       - name: Run raw QUIC and WebTransport interoperability
         run: nix develop -c bash scripts/check-interop-dual.sh
 
-      - name: Check native memory leaks
-        run: nix develop -c bash scripts/check-native-leaks.sh
-
   interop-browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -208,3 +205,6 @@ jobs:
 
       - name: Check browser memory leaks
         run: nix develop -c bash scripts/check-browser-leaks.sh
+
+      - name: Check native memory leaks
+        run: nix develop -c bash scripts/check-native-leaks.sh
