@@ -10,7 +10,8 @@ priv struct PublisherProbeState {
   finished_object_streams : Map[Int64, Bool]
   mut finished_stream_count : UInt64
   mut publish_accepted : Bool
-  mut publish_after : UInt64
+  mut forward_update_received : Bool
+  mut forward_grace_deadline : UInt64
   mut peer_ready : Bool
   mut forward_enabled : Bool
   wait_for_fetch : Bool
@@ -18,6 +19,7 @@ priv struct PublisherProbeState {
   mut fetch_served : Bool
   mut waiting_for_fetch : Bool
   mut fetch_wait_deadline : UInt64
+  fetch_wait_ms : UInt64
   datagrams : Bool
   mut datagram_send_count : UInt64
   mut datagram_send_final_count : UInt64
@@ -278,9 +280,6 @@ fn serve_publisher_fetch(
   }
   ignore(drive_session_result(operations.finish_fetch(request_id), driver))
   state.fetch_served = true
-  if state.fetch_after_groups > 0 {
-    state.publish_after = @env.now() + 10000UL
-  }
   eprintln("Served relay FETCH request")
 }
 
@@ -296,7 +295,9 @@ fn handle_publisher_notices(
       Publish(LocalPublishAcceptedNotice(_, _, _)) => {
         eprintln("PUBLISH request accepted")
         state.publish_accepted = true
-        state.publish_after = @env.now() + 1000UL
+        // Fallback for relays that do not send REQUEST_UPDATE: wait briefly
+        // for a delayed forward=0 update before publishing.
+        state.forward_grace_deadline = @env.now() + 250UL
       }
       Publish(LocalPublishRejectedNotice(_, error)) =>
         fail("PUBLISH rejected (\{error.code})")
@@ -308,6 +309,7 @@ fn handle_publisher_notices(
           "PUBLISH update requested (request \{request_id}, update \{update_id}, stream \{stream})",
         )
         let forwarding = update_enables_forwarding(notice)
+        state.forward_update_received = true
         state.forward_enabled = forwarding
         state.peer_ready = forwarding
         eprintln(
@@ -451,6 +453,7 @@ fn run_publisher(
   wait_for_start : Bool,
   wait_for_fetch : Bool,
   fetch_after_groups : Int32,
+  fetch_wait_ms : UInt64,
 ) -> Unit raise {
   let track = @protocol.TrackName::{
     namespace_fields: [@utf8.encode(namespace_field)],
@@ -484,7 +487,8 @@ fn run_publisher(
     finished_object_streams: {},
     finished_stream_count: 0UL,
     publish_accepted: false,
-    publish_after: 0UL,
+    forward_update_received: false,
+    forward_grace_deadline: 0UL,
     peer_ready: !wait_for_start,
     forward_enabled: true,
     wait_for_fetch,
@@ -492,6 +496,7 @@ fn run_publisher(
     fetch_served: false,
     waiting_for_fetch: false,
     fetch_wait_deadline: 0UL,
+    fetch_wait_ms,
     datagram_send_count: 0UL,
     datagram_send_final_count: 0UL,
     next_group_index: 0,
@@ -503,7 +508,7 @@ fn run_publisher(
   let mut waiting_for_start = false
   let deadline = @env.now() + 60000
   while @env.now() < deadline {
-    let event = client.next_event(100)
+    let event = client.next_event(10)
     match event {
       DatagramSendStateChanged(id, send_state) => {
         println("Datagram send \{id.to_int64()} state: \{send_state.to_repr()}")
@@ -558,8 +563,11 @@ fn run_publisher(
       continue
     }
     if state.publish_accepted &&
+      (
+        state.forward_update_received ||
+        @env.now() >= state.forward_grace_deadline
+      ) &&
       state.peer_ready &&
-      @env.now() >= state.publish_after &&
       state.datagrams &&
       state.datagram_send_count < datagram_count {
       while state.peer_ready && state.datagram_send_count < datagram_count {
@@ -591,7 +599,7 @@ fn run_publisher(
       !state.fetch_served
     if fetch_gate && !state.waiting_for_fetch {
       state.waiting_for_fetch = true
-      state.fetch_wait_deadline = @env.now() + 10000UL
+      state.fetch_wait_deadline = @env.now() + state.fetch_wait_ms
       eprintln("Waiting for relay FETCH before sending the remaining groups")
     }
     if state.waiting_for_fetch &&
@@ -603,8 +611,11 @@ fn run_publisher(
       )
     }
     if state.publish_accepted &&
+      (
+        state.forward_update_received ||
+        @env.now() >= state.forward_grace_deadline
+      ) &&
       state.peer_ready &&
-      @env.now() >= state.publish_after &&
       state.next_group_index < state.group_count.to_int() &&
       !fetch_gate &&
       client.has_stream_capacity() {
@@ -616,8 +627,11 @@ fn run_publisher(
       )
       handle_publisher_notices(operations, notices, driver, state)
     } else if state.publish_accepted &&
+      (
+        state.forward_update_received ||
+        @env.now() >= state.forward_grace_deadline
+      ) &&
       state.peer_ready &&
-      @env.now() >= state.publish_after &&
       state.next_group_index < state.group_count.to_int() &&
       !fetch_gate {
       eprintln("Waiting for capacity to open the next object stream")

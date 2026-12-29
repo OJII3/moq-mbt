@@ -81,7 +81,7 @@ fi
 relay_pid=$!
 
 port=
-for ((attempt = 0; attempt < 100; attempt++)); do
+for ((attempt = 0; attempt < 1000; attempt++)); do
   if grep -Fq 'Listening on' "$task_tmp/relay.log"; then
     listening_line=$(grep -Fm1 'Listening on' "$task_tmp/relay.log" || true)
     parsed_port=${listening_line##*:}
@@ -90,10 +90,10 @@ for ((attempt = 0; attempt < 100; attempt++)); do
       break
     fi
   fi
-  if ! kill -0 "$relay_pid" 2>/dev/null || ((attempt == 99)); then
+  if ! kill -0 "$relay_pid" 2>/dev/null || ((attempt == 999)); then
     fail "relay startup" "$task_tmp/relay.log"
   fi
-  sleep 0.1
+  sleep 0.01
 done
 if [[ -z "$port" ]]; then
   fail "relay startup port" "$task_tmp/relay.log"

@@ -3,7 +3,7 @@ extern "C" fn exit(status : Int32) -> Unit = "exit"
 
 ///|
 fn probe_usage() -> String {
-  "usage: track_probe publish HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [TLS] [--object-bytes=BYTES] [--hold-open] [--wait-for-start] [--wait-for-fetch] [--fetch-after-groups=N]\n       track_probe subscribe HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [TLS] [--object-bytes=BYTES]\n       track_probe lifecycle HOST PORT PATH [TLS]\n       track_probe namespace HOST PORT PATH [TLS]\n       track_probe datagram-smoke HOST PORT PATH [TLS]\n       track_probe fetch HOST PORT PATH NAMESPACE TRACK START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP [TLS]\n       track_probe late-join HOST PORT PATH NAMESPACE TRACK [TLS]\n       [TLS]: [--insecure|--tls-disable-verify] | [--tls-root=PATH]... [--tls-system-roots=true|false (requires --tls-root)] | [--tls-fingerprint=HEX]..."
+  "usage: track_probe publish HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [TLS] [--object-bytes=BYTES] [--hold-open] [--wait-for-start] [--wait-for-fetch] [--fetch-after-groups=N] [--fetch-wait-ms=N]\n       track_probe subscribe HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [TLS] [--object-bytes=BYTES]\n       track_probe lifecycle HOST PORT PATH [TLS]\n       track_probe namespace HOST PORT PATH [TLS]\n       track_probe datagram-smoke HOST PORT PATH [TLS]\n       track_probe fetch HOST PORT PATH NAMESPACE TRACK START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP [TLS]\n       track_probe late-join HOST PORT PATH NAMESPACE TRACK [TLS]\n       [TLS]: [--insecure|--tls-disable-verify] | [--tls-root=PATH]... [--tls-system-roots=true|false (requires --tls-root)] | [--tls-fingerprint=HEX]..."
 }
 
 ///|
@@ -26,6 +26,7 @@ fn main {
   let mut wait_for_fetch = false
   let mut object_bytes_text : String? = None
   let mut fetch_after_groups_text : String? = None
+  let mut fetch_wait_ms_text : String? = None
   for arg in args {
     if arg == "--insecure" || arg == "--tls-disable-verify" {
       trust_options.set_insecure()
@@ -55,6 +56,8 @@ fn main {
         object_bytes_text = Some(arg[15:].to_owned())
       } else if arg.has_prefix("--fetch-after-groups=") {
         fetch_after_groups_text = Some(arg[21:].to_owned())
+      } else if arg.has_prefix("--fetch-wait-ms=") {
+        fetch_wait_ms_text = Some(arg[16:].to_owned())
       }
     }
   }
@@ -67,7 +70,8 @@ fn main {
       (if wait_for_start { 1 } else { 0 }) +
       (if wait_for_fetch { 1 } else { 0 }) +
       (if object_bytes_text is Some(_) { 1 } else { 0 }) +
-      (if fetch_after_groups_text is Some(_) { 1 } else { 0 })
+      (if fetch_after_groups_text is Some(_) { 1 } else { 0 }) +
+      (if fetch_wait_ms_text is Some(_) { 1 } else { 0 })
     "subscribe" =>
       9 +
       tls_arg_count +
@@ -114,6 +118,13 @@ fn main {
     guard fetch_after_groups >= 0 else {
       fail("--fetch-after-groups must not be negative")
     }
+    let fetch_wait_ms = match fetch_wait_ms_text {
+      Some(text) => @string.parse_int(text)
+      None => 10000
+    }
+    guard fetch_wait_ms >= 0 else {
+      fail("--fetch-wait-ms must not be negative")
+    }
     match args[1] {
       "lifecycle" => run_lifecycle(args[2], port, args[4], trust)
       "namespace" => run_namespace(args[2], port, args[4], trust)
@@ -155,6 +166,7 @@ fn main {
           wait_for_start,
           wait_for_fetch,
           fetch_after_groups,
+          fetch_wait_ms.to_uint64(),
         )
       }
       "subscribe" => {

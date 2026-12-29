@@ -878,7 +878,7 @@ fn interop_run_history_scenario(
         join_reader.done &&
         history.generation_finished &&
         !history.fill_pending() {
-        let settle = @env.now() + 100UL
+        let settle = @env.now() + 50UL
         while @env.now() < settle {
           observer.observe_notices(lifecycle_poll(subscriber, 2))
           history.observe_publisher_notices(
@@ -935,7 +935,7 @@ fn interop_run_history_scenario(
         fetch_reader.finished &&
         observer.complete() &&
         history.generation_finished {
-        let settle = @env.now() + 100UL
+        let settle = @env.now() + 50UL
         while @env.now() < settle {
           observer.observe_notices(lifecycle_poll(subscriber, 2))
           history.observe_publisher_notices(

@@ -16,7 +16,52 @@ pub fn run_late_join(
   defer client.close()
   let operations = driver.operations()
   let peer = LifecyclePeer::{ client, operations, driver, closed_streams: {}, }
-  let (fetch_id, _, _) = drive_session_result(
+  let (subscribe_id, notices, _) = drive_session_result(
+    operations.subscribe_track(track),
+    peer.driver,
+  )
+  let mut subscribed = false
+  let mut live_alias : UInt64? = None
+  let mut live_objects = 0UL
+  let mut group_finished = false
+  let mut done = false
+  let eot_groups : Map[UInt64, Bool] = Map([])
+  let mut pending : Array[@session.SessionNotice] = []
+  for notice in notices {
+    match notice {
+      Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value)) if id ==
+        subscribe_id => {
+        subscribed = true
+        live_alias = Some(track_alias_value.to_uint64())
+      }
+      Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
+        fail("late-join SUBSCRIBE rejected (code \{error.code})")
+      Lifecycle(SessionEndedNotice(end)) =>
+        fail("session ended: \{end.to_repr()}")
+      _ => pending.push(notice)
+    }
+  }
+  let subscribe_deadline = @env.now() + 30000UL
+  while !subscribed && @env.now() < subscribe_deadline {
+    for notice in lifecycle_poll(peer, 50) {
+      match notice {
+        Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value)) if id ==
+          subscribe_id => {
+          subscribed = true
+          live_alias = Some(track_alias_value.to_uint64())
+        }
+        Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
+          fail("late-join SUBSCRIBE rejected (code \{error.code})")
+        Lifecycle(SessionEndedNotice(end)) =>
+          fail("session ended: \{end.to_repr()}")
+        _ => pending.push(notice)
+      }
+    }
+  }
+  guard subscribed else { fail("late-join SUBSCRIBE did not complete") }
+  println("Late-join SUBSCRIBE established; fetching retained group 0")
+
+  let (fetch_id, fetch_notices, _) = drive_session_result(
     operations.fetch_track(
       track,
       { group: 0UL, object: 0UL, },
@@ -26,13 +71,16 @@ pub fn run_late_join(
     peer.driver,
   )
   println("Late-join FETCH request sent")
-
   let mut fetch_accepted = false
   let mut fetch_objects = 0UL
   let mut fetch_finished = false
-  let fetch_deadline = @env.now() + 30000UL
-  while !fetch_finished && @env.now() < fetch_deadline {
-    for notice in lifecycle_poll(peer, 100) {
+  pending = pending + fetch_notices
+  let deadline = @env.now() + 30000UL
+  let mut complete = false
+  while !complete && @env.now() < deadline {
+    let notices = pending + lifecycle_poll(peer, 50)
+    pending = []
+    for notice in notices {
       match notice {
         Fetch(LocalFetchAcceptedNotice(id, _)) if id == fetch_id =>
           fetch_accepted = true
@@ -62,52 +110,6 @@ pub fn run_late_join(
         }
         Fetch(LocalFetchFinishedNotice(id)) if id == fetch_id =>
           fetch_finished = true
-        Lifecycle(SessionEndedNotice(end)) =>
-          fail("session ended: \{end.to_repr()}")
-        _ => ()
-      }
-    }
-  }
-  guard fetch_finished && fetch_objects == 2UL else {
-    fail("late-join FETCH did not return both retained Objects")
-  }
-  println("Fetched group 0; joining the live track for group 1")
-
-  let (subscribe_id, notices, _) = drive_session_result(
-    operations.subscribe_track(track),
-    peer.driver,
-  )
-  let mut subscribed = false
-  let mut live_alias : UInt64? = None
-  let mut live_objects = 0UL
-  let mut group_finished = false
-  let mut done = false
-  let eot_groups : Map[UInt64, Bool] = Map([])
-  for notice in notices {
-    match notice {
-      Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value)) if id ==
-        subscribe_id => {
-        subscribed = true
-        live_alias = Some(track_alias_value.to_uint64())
-      }
-      Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
-        fail("late-join SUBSCRIBE rejected (code \{error.code})")
-      Lifecycle(SessionEndedNotice(end)) =>
-        fail("session ended: \{end.to_repr()}")
-      _ => ()
-    }
-  }
-  let live_deadline = @env.now() + 30000UL
-  while !done && @env.now() < live_deadline {
-    for notice in lifecycle_poll(peer, 100) {
-      match notice {
-        Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value)) if id ==
-          subscribe_id => {
-          subscribed = true
-          live_alias = Some(track_alias_value.to_uint64())
-        }
-        Subscribe(LocalSubscribeRejectedNotice(_, error)) =>
-          fail("late-join SUBSCRIBE rejected (code \{error.code})")
         Object(ObjectReceivedNotice(id, _, _, header, frames)) if id ==
           subscribe_id => {
           guard subscribed && live_alias == Some(header.track_alias) else {
@@ -159,8 +161,18 @@ pub fn run_late_join(
         _ => ()
       }
     }
+    if fetch_finished &&
+      fetch_objects == 2UL &&
+      group_finished &&
+      live_objects == 2UL &&
+      done {
+      complete = true
+    }
   }
-  guard subscribed && group_finished && live_objects == 2UL && done else {
+  guard fetch_finished && fetch_objects == 2UL else {
+    fail("late-join FETCH did not return both retained Objects")
+  }
+  guard group_finished && live_objects == 2UL && done else {
     fail("late-join live subscription did not complete")
   }
   println("Verified FETCH for group 0 and live delivery for group 1")

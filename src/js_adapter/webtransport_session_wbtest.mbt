@@ -117,6 +117,21 @@ fn test_connection_with_datagrams() -> WebTransportConnection {
 }
 
 ///|
+async fn wait_until(condition : () -> Bool, message : String) -> Unit {
+  let mut remaining = 1000
+  while !condition() && remaining > 0 {
+    @js.sleep(0)
+    remaining -= 1
+  }
+  guard condition() else { fail(message) }
+}
+
+///|
+async fn yield_js_event_loop() -> Unit {
+  @js.sleep(0)
+}
+
+///|
 async test "web transport stream reader stops on connection close without masking the close cause" {
   let closed : @js.Promise[WebTransportClose] = @js.Promise::resolve(
     PeerClose({ close_code: 37L, reason: "peer done", }),
@@ -129,7 +144,10 @@ async test "web transport stream reader stops on connection close without maskin
     ConnectionClosed(PeerClose({ close_code: 37L, reason: "peer done", })),
   )
   driver.ensure_stream_reading()
-  @js.sleep(1)
+  wait_until(
+    fn() { driver.receiving_stopped },
+    "stream reader did not stop after the connection closed",
+  )
   assert_true(driver.receiving_stopped)
   assert_true(driver.active)
   assert_false(driver.driver.failed())
@@ -149,11 +167,14 @@ async test "web transport paused datagram reader keeps the receive queue bounded
   manager.pause_reading()
   manager.start_reading()
   test_push_datagrams(raw, 300, 1)
-  @js.sleep(1)
+  yield_js_event_loop()
   assert_eq(manager.queue.length(), 0)
   assert_true(manager.read_paused.val)
   manager.resume_reading()
-  @js.sleep(1)
+  wait_until(
+    fn() { manager.receive_queue_full.val },
+    "paused datagram reader did not fill its bounded queue after resume",
+  )
   assert_eq(
     manager.queue.length(),
     WebTransportConfig::default().max_pending_datagram_receives,
@@ -174,7 +195,10 @@ async test "web transport datagram receive queue enforces its byte bound" {
   )
   manager.start_reading()
   test_push_datagrams(raw, 2, 600 * 1024)
-  @js.sleep(1)
+  wait_until(
+    fn() { manager.receive_queue_full.val },
+    "datagram reader did not enforce the receive byte bound",
+  )
   assert_eq(manager.queue.length(), 1)
   assert_true(manager.receive_queue_full.val)
 }
@@ -295,7 +319,10 @@ async test "web transport send returns retry when local send budget is full" {
     }),
     Accepted,
   )
-  @js.sleep(1)
+  wait_until(
+    fn() { outcomes.length() == 1 },
+    "send completion was not delivered after the send budget freed",
+  )
   assert_eq(outcomes, [WriteCanceled])
 }
 
@@ -316,7 +343,13 @@ async test "web transport driver retries after local send budget frees without f
   assert_false(driver.failed())
   reservation.release()
   driver.pump()
-  @js.sleep(1)
+  wait_until(
+    fn() {
+      driver.pending_action_count() == 0 &&
+      !driver.has_pending_sends(StreamId(4L))
+    },
+    "driver did not retry the pending send after the budget freed",
+  )
   assert_eq(driver.pending_action_count(), 0)
   assert_false(driver.failed())
   assert_eq(driver.take_notices(), [
@@ -334,7 +367,13 @@ async test "web transport stream-local write errors stay stream-scoped" {
     @driver.SessionDriverConfig::default(),
   )
   assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"x")]), Accepted)
-  @js.sleep(1)
+  wait_until(
+    fn() {
+      driver.pending_action_count() == 0 &&
+      !driver.has_pending_sends(StreamId(4L))
+    },
+    "stream-local send error did not settle the pending action",
+  )
   assert_false(driver.failed())
   assert_eq(driver.failure(), None)
   assert_eq(driver.pending_action_count(), 0)
@@ -540,10 +579,13 @@ async test "web transport read gate waits for resume" {
       @js.Promise::resolve(())
     }),
   )
-  @js.sleep(1)
+  yield_js_event_loop()
   assert_false(resumed.val)
   connection.resume_receiving()
-  @js.sleep(1)
+  wait_until(
+    fn() { resumed.val },
+    "read resume waiter did not resolve after resuming",
+  )
   assert_true(resumed.val)
   assert_false(connection.receiving_paused())
 }
@@ -701,7 +743,10 @@ async test "web transport datagram transport maps budget to retry and other fail
     }),
     Accepted,
   )
-  @js.sleep(1)
+  wait_until(
+    fn() { outcomes.length() == 1 },
+    "datagram send completion was not delivered",
+  )
   assert_eq(outcomes, [Written])
   assert_eq(
     @driver.SessionTransport::send_datagram(

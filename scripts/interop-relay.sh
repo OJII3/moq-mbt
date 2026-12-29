@@ -40,7 +40,7 @@ interop_relay_start() {
     >"$log" 2>&1 &
   local pid=$!
 
-  for ((attempt = 0; attempt < 200; attempt++)); do
+  for ((attempt = 0; attempt < 2000; attempt++)); do
     if ! kill -0 "$pid" 2>/dev/null; then
       cat "$log" >&2 || true
       echo "the interop relay exited while starting" >&2
@@ -51,7 +51,7 @@ interop_relay_start() {
       INTEROP_RELAY_PID=$pid
       return 0
     fi
-    sleep 0.1
+    sleep 0.01
   done
   cat "$log" >&2 || true
   echo "the interop relay did not start" >&2
@@ -62,7 +62,7 @@ interop_relay_start() {
 
 interop_relay_stop() {
   if [[ -n ${INTEROP_RELAY_CONTAINER:-} ]]; then
-    docker stop --time 1 "$INTEROP_RELAY_CONTAINER" >/dev/null 2>&1 || true
+    docker kill "$INTEROP_RELAY_CONTAINER" >/dev/null 2>&1 || true
     INTEROP_RELAY_CONTAINER=
   fi
   if [[ -n ${INTEROP_RELAY_PID:-} ]]; then

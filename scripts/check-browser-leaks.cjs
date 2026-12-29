@@ -125,10 +125,12 @@ async function stopNativePeer(peer) {
 async function collectGarbageAndMeasure(cdp, page) {
   let liveRefs = 0;
   let heap = null;
-  for (let attempt = 0; attempt < 6; attempt++) {
-    await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 50 : 40));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (attempt > 0) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
     await cdp.send("HeapProfiler.collectGarbage");
-    await new Promise(resolve => setTimeout(resolve, 20));
     await cdp.send("HeapProfiler.collectGarbage");
     heap = await cdp.send("Runtime.getHeapUsage");
     liveRefs = await page.evaluate(() => {
