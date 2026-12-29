@@ -127,8 +127,8 @@ fn RelayCore::handle_fetch_notice(
   notice : @session.FetchNotice,
 ) -> Unit {
   match notice {
-    PeerFetchRequestedNotice(token, track, start, end, parameters) =>
-      self.handle_peer_fetch(conn, token, track, start, end, parameters)
+    PeerFetchRequestedNotice(token, track, bounds, parameters) =>
+      self.handle_peer_fetch(conn, token, track, bounds, parameters)
     PeerFetchFinishedNotice(request_id) => {
       self.finish_fill_for_request(conn, request_id)
       self.handle_downstream_fetch_finished(conn, request_id)

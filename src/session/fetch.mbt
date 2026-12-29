@@ -181,25 +181,26 @@ fn exclusive_end_from_inclusive(
 fn fetch_range_from_location_filter(
   filter : @protocol.LocationFilter,
   largest : (UInt64, UInt64)?,
-) -> (@protocol.FetchLocation, @protocol.FetchLocation) {
+) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
   let open_end = fetch_location(0xffffffffffffffffUL, 0UL)
-  let invalid = (fetch_location(1UL, 0UL), fetch_location(0UL, 0UL))
   let exclusive_end = fn(group : UInt64, object : UInt64) {
     fetch_location_from_core(@moq_core.exclusive_end_point({ group, object, }))
   }
   match filter {
-    Unfiltered => (fetch_location(0UL, 0UL), open_end)
+    Unfiltered => Some((fetch_location(0UL, 0UL), open_end))
     RelativeStart(groups_back) =>
       match largest {
         Some((largest_group, largest_object)) =>
-          (
-            fetch_location(
-              @moq_core.relative_start_group(largest_group, groups_back),
-              0UL,
+          Some(
+            (
+              fetch_location(
+                @moq_core.relative_start_group(largest_group, groups_back),
+                0UL,
+              ),
+              exclusive_end(largest_group, largest_object),
             ),
-            exclusive_end(largest_group, largest_object),
           )
-        None => invalid
+        None => None
       }
     NextObject =>
       match largest {
@@ -208,41 +209,35 @@ fn fetch_range_from_location_filter(
             Some({ group: largest_group, object: largest_object, }),
           )
           if start.impossible {
-            invalid
+            None
           } else {
-            (
-              fetch_location(start.group, start.object),
-              exclusive_end(largest_group, largest_object),
+            Some(
+              (
+                fetch_location(start.group, start.object),
+                exclusive_end(largest_group, largest_object),
+              ),
             )
           }
         }
-        None => invalid
+        None => None
       }
-    AbsoluteStart(group, object) => (fetch_location(group, object), open_end)
+    AbsoluteStart(group, object) =>
+      Some((fetch_location(group, object), open_end))
     AbsoluteGroupRange(group, object, end_group) =>
-      (fetch_location(group, object), fetch_location(end_group, 0UL))
+      Some((fetch_location(group, object), fetch_location(end_group, 0UL)))
     AbsoluteRange(group, object, end_group, end_object) =>
-      (
-        fetch_location(group, object),
-        fetch_location_from_core(
-          @moq_core.exclusive_end_point({
-            group: end_group,
-            object: end_object,
-          }),
+      Some(
+        (
+          fetch_location(group, object),
+          fetch_location_from_core(
+            @moq_core.exclusive_end_point({
+              group: end_group,
+              object: end_object,
+            }),
+          ),
         ),
       )
-    @protocol.LocationFilter::.. => (fetch_location(0UL, 0UL), open_end)
-  }
-}
-
-///|
-fn fetch_range_from_location_filter_without_publisher(
-  filter : @protocol.LocationFilter,
-) -> (@protocol.FetchLocation, @protocol.FetchLocation) {
-  match filter {
-    RelativeStart(_) | NextObject =>
-      (fetch_location(0UL, 0UL), fetch_location(0xffffffffffffffffUL, 0UL))
-    _ => fetch_range_from_location_filter(filter, None)
+    @protocol.LocationFilter::.. => Some((fetch_location(0UL, 0UL), open_end))
   }
 }
 

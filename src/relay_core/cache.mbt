@@ -142,17 +142,27 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
 }
 
 ///|
-fn largest_location_advanced(
+priv enum LargestLocationChange {
+  Advanced
+  Unchanged
+  Cleared
+}
+
+///|
+fn largest_location_change(
   before : (UInt64, UInt64)?,
   after : (UInt64, UInt64)?,
-) -> Bool {
-  match after {
-    None => false
-    Some(current) =>
-      match before {
-        None => true
-        Some(previous) => current.0 != previous.0 || current.1 != previous.1
+) -> LargestLocationChange {
+  match (before, after) {
+    (Some(_), None) => Cleared
+    (None, Some(_)) => Advanced
+    (Some(previous), Some(current)) =>
+      if current.0 != previous.0 || current.1 != previous.1 {
+        Advanced
+      } else {
+        Unchanged
       }
+    (None, None) => Unchanged
   }
 }
 
@@ -364,8 +374,9 @@ fn RelayCore::cache_put(
         object.group_id,
         object.object_id,
       )
-      if largest_location_advanced(previous_tail, hub.cache.tail) {
-        self.propagate_largest_published_location(hub)
+      match largest_location_change(previous_tail, hub.cache.tail) {
+        Advanced => self.propagate_largest_published_location(hub)
+        Unchanged | Cleared => ()
       }
       return
     }
@@ -383,7 +394,8 @@ fn RelayCore::cache_put(
       self.cache_bytes - freed
     }
   }
-  if largest_location_advanced(previous_tail, hub.cache.tail) {
-    self.propagate_largest_published_location(hub)
+  match largest_location_change(previous_tail, hub.cache.tail) {
+    Advanced => self.propagate_largest_published_location(hub)
+    Unchanged | Cleared => ()
   }
 }

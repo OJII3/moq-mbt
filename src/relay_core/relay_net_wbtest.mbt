@@ -1920,6 +1920,46 @@ test "relative FETCH resolves from the LargestObject publish parameter without a
 }
 
 ///|
+test "cache clear keeps the subscription session's largest published location" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 5UL, 0UL, b"a")
+  core.cycle(0UL)
+  sub.subscribe(42, 2UL, track)
+  core.cycle(0UL)
+  let hub = core.tracks[track_key(track)]
+  assert_eq(hub.cache.tail, Some((5UL, 0UL)))
+  core.clear_track_cache(hub)
+  assert_true(hub.cache.tail is None)
+  ignore(sub.transport.take_calls())
+  ignore(publisher.transport.take_calls())
+  sub.fetch_with_parameters(50, 4UL, track, [LocationFilter(RelativeStart(1UL))])
+  core.cycle(0UL)
+  assert_true(publisher.transport.complete_open(Opened(StreamId(80))))
+  core.cycle(0UL)
+  let calls = publisher.transport.take_calls()
+  match transport_fetch_request(calls, 80) {
+    Some(message) => {
+      let mut filter : @protocol.LocationFilter? = None
+      for parameter in message.parameters {
+        if parameter is LocationFilter(value) {
+          filter = Some(value)
+        }
+      }
+      assert_eq(filter, Some(AbsoluteRange(5UL, 0UL, 5UL, 0UL)))
+    }
+    None => fail("expected an upstream FETCH")
+  }
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
 test "RelativeStart(0) is valid when the cache tail is in the max group" {
   let core = RelayCore::new(RelayConfig::default())
   let publisher = RelayPeer::new(core)

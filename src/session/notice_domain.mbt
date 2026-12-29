@@ -116,6 +116,19 @@ pub(all) enum SubscribeTracksNotice {
 }
 
 ///|
+/// Bounds of a peer-initiated FETCH.
+///
+/// `Resolved` carries the `[start, end)` bounds fixed when the FETCH arrived.
+/// `Unresolved` means the session has no local publisher for the track, so the
+/// application resolves a relative `LOCATION_FILTER` from its own state.
+#derive(Debug, Eq)
+#non_exhaustive
+pub(all) enum PeerFetchBounds {
+  Resolved(@protocol.FetchLocation, @protocol.FetchLocation)
+  Unresolved
+}
+
+///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
@@ -123,8 +136,7 @@ pub(all) enum FetchNotice {
   PeerFetchRequestedNotice(
     InboundRequest,
     @protocol.TrackName,
-    @protocol.FetchLocation,
-    @protocol.FetchLocation,
+    PeerFetchBounds,
     Array[@protocol.MessageParameter],
   )
   LocalFetchAcceptedNotice(RequestId, StreamId)

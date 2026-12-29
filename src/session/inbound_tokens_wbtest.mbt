@@ -15,7 +15,7 @@ test "inbound request tokens reject cross-family and stale operations" {
     Ok([]),
   )
   let fetch_token = match publisher.take_notices() {
-    [Fetch(PeerFetchRequestedNotice(token, _, _, _, _))] => token
+    [Fetch(PeerFetchRequestedNotice(token, _, _, _))] => token
     _ => fail("expected peer FETCH notice")
   }
   assert_eq(fetch_token.request_id(), RequestId(1UL))

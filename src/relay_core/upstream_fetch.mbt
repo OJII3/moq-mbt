@@ -364,8 +364,7 @@ fn RelayCore::fail_upstream_fetch_job(
                 job.downstream_token,
                 value,
                 job.track_key,
-                job.downstream_start,
-                job.downstream_end,
+                { start: job.downstream_start, end: job.downstream_end, },
                 job.downstream_parameters,
               )
             None => ()

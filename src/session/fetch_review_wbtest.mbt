@@ -218,8 +218,7 @@ test "peer FETCH RelativeStart resolves against the largest published location" 
       PeerFetchRequestedNotice(
         InboundRequest::new(1UL, 60),
         publisher_track(),
-        { group: 2UL, object: 0UL, },
-        { group: 2UL, object: 4UL, },
+        Resolved({ group: 2UL, object: 0UL, }, { group: 2UL, object: 4UL, }),
         peer_fetch_parameters(RelativeStart(1UL)),
       ),
     ),
@@ -231,8 +230,7 @@ test "peer FETCH RelativeStart resolves against the largest published location" 
       PeerFetchRequestedNotice(
         InboundRequest::new(3UL, 62),
         publisher_track(),
-        { group: 1UL, object: 0UL, },
-        { group: 2UL, object: 4UL, },
+        Resolved({ group: 1UL, object: 0UL, }, { group: 2UL, object: 4UL, }),
         peer_fetch_parameters(RelativeStart(2UL)),
       ),
     ),
@@ -352,9 +350,34 @@ test "peer FETCH relative filters stay open without a local publisher" {
       PeerFetchRequestedNotice(
         InboundRequest::new(1UL, 60),
         track,
-        { group: 0UL, object: 0UL, },
-        { group: 0xffffffffffffffffUL, object: 0UL, },
+        Unresolved,
         parameters,
+      ),
+    ),
+  ])
+  let next_parameters = peer_fetch_parameters(NextObject)
+  ignore(client.receive(InboundStreamStarted(StreamId(62), Bidirectional)))
+  ignore(client.take_notices())
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(62),
+        @protocol.encode_fetch({
+          request_id: 3UL,
+          track,
+          parameters: next_parameters,
+        }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [
+    Fetch(
+      PeerFetchRequestedNotice(
+        InboundRequest::new(3UL, 62),
+        track,
+        Unresolved,
+        next_parameters,
       ),
     ),
   ])

@@ -116,8 +116,7 @@ test "peer Standalone FETCH is accepted and served on one data stream" {
       PeerFetchRequestedNotice(
         InboundRequest::new(1UL, 20),
         track,
-        start,
-        end_location,
+        Resolved(start, end_location),
         fetch_parameters(start, end_location),
       ),
     ),

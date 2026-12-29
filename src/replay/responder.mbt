@@ -187,17 +187,6 @@ fn replay_location_after(
 }
 
 ///|
-fn replay_open_fetch_bounds(
-  start : @protocol.FetchLocation,
-  end : @protocol.FetchLocation,
-) -> Bool {
-  start.group == 0UL &&
-  start.object == 0UL &&
-  end.group == 0xffffffffffffffffUL &&
-  end.object == 0UL
-}
-
-///|
 fn replay_clamp_fetch_end_location(
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
@@ -457,8 +446,7 @@ fn ReplayResponder::handle_fetch_requested(
   self : ReplayResponder,
   inbound : @session.InboundRequest,
   track : @protocol.TrackName,
-  start : @protocol.FetchLocation,
-  end : @protocol.FetchLocation,
+  bounds : @session.PeerFetchBounds,
   parameters : Array[@protocol.MessageParameter],
   ops : @driver.SessionOperations,
 ) -> Bool {
@@ -472,13 +460,28 @@ fn ReplayResponder::handle_fetch_requested(
     return true
   }
   let filter = replay_location_filter(parameters)
-  let open_bounds = replay_open_fetch_bounds(start, end)
-  let (range_start, range_end) = match filter {
-    RelativeStart(groups_back) =>
-      if open_bounds {
-        let latest = match self.history.latest(track) {
-          Some(value) => value
-          None => {
+  let (range_start, range_end) = match bounds {
+    Resolved(start, end) => (start, end)
+    Unresolved =>
+      match filter {
+        RelativeStart(groups_back) => {
+          let latest = match self.history.latest(track) {
+            Some(value) => value
+            None => {
+              ignore(
+                ops.reject_fetch(
+                  inbound,
+                  replay_request_error(request_error_invalid_range),
+                ),
+              )
+              return true
+            }
+          }
+          let resolved_start = @protocol.FetchLocation::{
+            group: @moq_core.relative_start_group(latest.0, groups_back),
+            object: 0UL,
+          }
+          if replay_location_after(resolved_start, latest) {
             ignore(
               ops.reject_fetch(
                 inbound,
@@ -487,12 +490,13 @@ fn ReplayResponder::handle_fetch_requested(
             )
             return true
           }
+          let resolved_end = replay_exclusive_end({
+            group: latest.0,
+            object: latest.1,
+          })
+          (resolved_start, resolved_end)
         }
-        let resolved_start = @protocol.FetchLocation::{
-          group: @moq_core.relative_start_group(latest.0, groups_back),
-          object: 0UL,
-        }
-        if replay_location_after(resolved_start, latest) {
+        _ => {
           ignore(
             ops.reject_fetch(
               inbound,
@@ -501,27 +505,16 @@ fn ReplayResponder::handle_fetch_requested(
           )
           return true
         }
-        let resolved_end = replay_exclusive_end({
-          group: latest.0,
-          object: latest.1,
-        })
-        (resolved_start, resolved_end)
-      } else {
-        (start, end)
       }
-    NextObject =>
-      if open_bounds {
-        ignore(
-          ops.reject_fetch(
-            inbound,
-            replay_request_error(request_error_invalid_range),
-          ),
-        )
-        return true
-      } else {
-        (start, end)
-      }
-    _ => (start, end)
+    @session.PeerFetchBounds::.. => {
+      ignore(
+        ops.reject_fetch(
+          inbound,
+          replay_request_error(request_error_invalid_range),
+        ),
+      )
+      return true
+    }
   }
   let end_location = match
     replay_clamp_fetch_end_location(
@@ -603,8 +596,8 @@ pub fn ReplayResponder::handle_notice(
     Subscribe(PeerSubscriptionEndedNotice(inbound, _)) =>
       self.discard_fill_responses_for_owner(inbound.request_id())
     Subscribe(_) => false
-    Fetch(PeerFetchRequestedNotice(inbound, track, start, end, parameters)) =>
-      self.handle_fetch_requested(inbound, track, start, end, parameters, ops)
+    Fetch(PeerFetchRequestedNotice(inbound, track, bounds, parameters)) =>
+      self.handle_fetch_requested(inbound, track, bounds, parameters, ops)
     Fetch(PeerFetchResetNotice(request_id, _, _)) =>
       self.discard_response_for_request(request_id)
     Fetch(PeerFetchCancelledNotice(inbound, _)) =>

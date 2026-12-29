@@ -425,8 +425,30 @@ fn HistoryPublisher::observe_publisher_notices(
         )
         self.observe_publisher_notices(peer, more)
       }
-      Fetch(PeerFetchRequestedNotice(request, track, start, end, parameters)) =>
-        self.serve_fetch(peer, request, track, start, end, parameters)
+      Fetch(PeerFetchRequestedNotice(request, track, bounds, parameters)) => {
+        let range = match bounds {
+          Resolved(start, end) => Some((start, end))
+          Unresolved => None
+          @session.PeerFetchBounds::.. => None
+        }
+        match range {
+          Some((start, end)) =>
+            self.serve_fetch(peer, request, track, start, end, parameters)
+          None => {
+            let (_, notices, _) = drive_session_result_with_context(
+              peer.operations.reject_fetch(request, {
+                code: 0x11UL,
+                retry_interval: 0UL,
+                reason: b"",
+                redirect: b"",
+              }),
+              peer.driver,
+              "could not reject FETCH",
+            )
+            self.observe_publisher_notices(peer, notices)
+          }
+        }
+      }
       Stream(ObjectStreamSendFinishedNotice(stream)) => {
         let stream_id = stream.to_int64()
         match self.stream_owners.get(stream_id) {

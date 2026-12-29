@@ -12,6 +12,22 @@
   - Migration: add `max_datagram_token_tracks: 256UL` to exhaustive literals,
     or build the value with `..SessionConfig::default()` and override only the
     fields you need.
+- **`FetchNotice::PeerFetchRequestedNotice` carries `PeerFetchBounds`**
+  - Affected packages: `session`, `driver`, `relay_core`, `replay`,
+    `cmd/track_probe`.
+  - Old API: `PeerFetchRequestedNotice(InboundRequest, TrackName,
+    FetchLocation, FetchLocation, Array[MessageParameter])`.
+  - New API: `PeerFetchRequestedNotice(InboundRequest, TrackName,
+    PeerFetchBounds, Array[MessageParameter])`, where
+    `PeerFetchBounds::Resolved(start, end)` carries the `[start, end)` bounds
+    fixed when the FETCH arrived and `PeerFetchBounds::Unresolved` means the
+    session has no local publisher for the track, so the application resolves a
+    relative `LOCATION_FILTER` from its own state. `PeerFetchBounds` is
+    `#non_exhaustive`.
+  - Migration: match `PeerFetchBounds::{Resolved, Unresolved}` (plus
+    `PeerFetchBounds::..` for the non-exhaustive enum); use `Resolved` bounds
+    directly and resolve `Unresolved` from the notice's `parameters` and your
+    own largest location.
 
 ### Features
 
@@ -53,11 +69,12 @@
     (including `NextObject` and `RelativeStart(0)` for ordinary groups) are
     rejected with `INVALID_RANGE` instead of being treated as the whole track.
     When the session has no local publisher for the track, relative filters
-    stay open so the application (for example `relay_core`) can resolve them.
+    are reported as `PeerFetchBounds::Unresolved` so the application (for
+    example `relay_core`) can resolve them.
   - `relay_core` keeps each connection's largest published location in sync
     with the track cache tail (including `SUBSCRIBE_TRACKS` outgoing publishes)
-    and resolves relative filters against the cache, including connections that
-    only fetch. An empty but valid `FETCH` range is
+    and resolves `Unresolved` relative filters against the cache, including
+    connections that only fetch. An empty but valid `FETCH` range is
     accepted with `FETCH_OK` and an empty stream, and a fill fetch response
     that exceeds the relay's response budget resets its FETCH data stream with
     `EXCESSIVE_LOAD` instead of sending an empty FIN.

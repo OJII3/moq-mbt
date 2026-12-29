@@ -466,7 +466,7 @@ test "fetch range plan emits unknown markers for ascending gaps" {
   assert_eq(partial.map(fetch_emission_test_repr), partial_expected)
 
   let empty = plan_fetch_range([], start, { group: 0UL, object: 2UL, }, false)
-  let empty_expected : Array[(Int32, UInt64, UInt64)] = [(1, 0UL, 1UL)]
+  let empty_expected : Array[(Int32, UInt64, UInt64)] = []
   assert_eq(empty.map(fetch_emission_test_repr), empty_expected)
 }
 
@@ -513,6 +513,22 @@ test "fetch range plan emits unknown markers for descending gaps" {
     (0, 0UL, 4UL),
   ]
   assert_eq(same_group.map(fetch_emission_test_repr), same_expected)
+}
+
+///|
+test "largest location change names advancement, clearing, and no change" {
+  assert_true(largest_location_change(None, Some((0UL, 0UL))) is Advanced)
+  assert_true(
+    largest_location_change(Some((1UL, 0UL)), Some((2UL, 0UL))) is Advanced,
+  )
+  assert_true(
+    largest_location_change(Some((1UL, 0UL)), Some((1UL, 1UL))) is Advanced,
+  )
+  assert_true(
+    largest_location_change(Some((1UL, 0UL)), Some((1UL, 0UL))) is Unchanged,
+  )
+  assert_true(largest_location_change(None, None) is Unchanged)
+  assert_true(largest_location_change(Some((1UL, 0UL)), None) is Cleared)
 }
 
 ///|

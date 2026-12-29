@@ -335,10 +335,33 @@ fn handle_publisher_notices(
           }
         }
       }
-      Fetch(PeerFetchRequestedNotice(request, track, start, end, _)) =>
-        serve_publisher_fetch(
-          operations, driver, state, request, track, start, end,
-        )
+      Fetch(PeerFetchRequestedNotice(request, track, bounds, _)) => {
+        let range = match bounds {
+          Resolved(start, end) => Some((start, end))
+          Unresolved => None
+          @session.PeerFetchBounds::.. => None
+        }
+        match range {
+          Some((start, end)) =>
+            serve_publisher_fetch(
+              operations, driver, state, request, track, start, end,
+            )
+          None => {
+            let error = @protocol.RequestErrorMessage::{
+              code: 0x11UL,
+              retry_interval: 0UL,
+              reason: b"",
+              redirect: b"",
+            }
+            ignore(
+              drive_session_result(
+                operations.reject_fetch(request, error),
+                driver,
+              ),
+            )
+          }
+        }
+      }
       Control(ControlGoAwayReceivedNotice(uri, timeout_ms)) =>
         eprintln(
           "session GOAWAY received (URI \{uri.length()} bytes, timeout \{timeout_ms} ms)",

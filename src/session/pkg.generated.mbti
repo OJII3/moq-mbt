@@ -59,7 +59,7 @@ pub fn DesiredSubscription::to_repr(Self) -> @debug.Repr
 #non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum FetchNotice {
-  PeerFetchRequestedNotice(InboundRequest, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter])
+  PeerFetchRequestedNotice(InboundRequest, @protocol.TrackName, PeerFetchBounds, Array[@protocol.MessageParameter])
   LocalFetchAcceptedNotice(RequestId, StreamId)
   PeerFetchAcceptedNotice(InboundRequest)
   LocalFetchResponseAcceptedNotice(RequestId, StreamId, @protocol.FetchOkMessage)
@@ -203,6 +203,13 @@ pub impl Show for ObjectStreamToken
 type ObjectWriter
 pub fn ObjectWriter::finish_effects(Self) -> Result[SessionEffects, SessionError]
 pub fn ObjectWriter::write_effects(Self, Bytes) -> Result[SessionEffects, SessionError]
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum PeerFetchBounds {
+  Resolved(@protocol.FetchLocation, @protocol.FetchLocation)
+  Unresolved
+}
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)

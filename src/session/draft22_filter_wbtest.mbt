@@ -533,8 +533,10 @@ test "publisher filters FETCH Objects by Range Filters" {
       PeerFetchRequestedNotice(
         InboundRequest::new(1, 60),
         track,
-        { group: 0, object: 0, },
-        { group: 0xffffffffffffffffUL, object: 0, },
+        Resolved({ group: 0, object: 0, }, {
+          group: 0xffffffffffffffffUL,
+          object: 0,
+        }),
         [filter],
       ),
     ),

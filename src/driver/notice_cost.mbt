@@ -103,7 +103,7 @@ fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
     | Publish(PeerPublicationRejectedNotice(_, error)) =>
       notice_request_error_bytes(error)
     Subscribe(PeerSubscriptionRequestedNotice(_, track, parameters))
-    | Fetch(PeerFetchRequestedNotice(_, track, _, _, parameters))
+    | Fetch(PeerFetchRequestedNotice(_, track, _, parameters))
     | TrackStatus(PeerTrackStatusRequestedNotice(_, track, parameters)) =>
       notice_track_name_bytes(track) + notice_parameters_bytes(parameters)
     Publish(LocalPublishSkippedReceivedNotice(_, track))

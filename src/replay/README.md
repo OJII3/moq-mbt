@@ -106,18 +106,17 @@ aborted (fill).
 For a standalone `FETCH`, the responder:
 
 1. Rejects a track with no stored objects with `DOES_NOT_EXIST` (`0x10`).
-2. Resolves the `LOCATION_FILTER` parameter. For `RelativeStart` / `NextObject`,
-   if the notice bounds are the no-publisher fallback open bounds
-   (`start = {0, 0}`, `end = {UInt64::max, 0}`), the responder resolves from
+2. Resolves the `LOCATION_FILTER` parameter. `PeerFetchBounds::Resolved` carries
+   the bounds the session fixed when the FETCH arrived, and the responder uses
+   them unchanged. `PeerFetchBounds::Unresolved` means the session has no local
+   publisher for the track, so the responder resolves a relative filter from
    `history.latest`: `RelativeStart(n)` starts at
    `{relative_start_group(latest_group, n), 0}` and ends after the track's
    latest object, rejecting with `INVALID_RANGE` (`0x11`) if the start is after
    the latest object (normal-group `RelativeStart(0)`; at
    `latest_group == UInt64::max`, `RelativeStart(0)` starts at the max group and
-   is valid). `NextObject` is after the latest object and rejects with
-   `INVALID_RANGE`. Otherwise the session resolved the bounds when it received
-   the FETCH, and the responder uses the notice bounds unchanged. Absolute
-   filters and `Unfiltered` also use the notice bounds.
+   is valid). `NextObject` and every other filter under `Unresolved` reject with
+   `INVALID_RANGE`.
 3. Clamps `FETCH_OK.end_location` to the smaller of the requested inclusive end
    and the track's latest object. If the latest object is before `start`, it
    rejects with `INVALID_RANGE` (`0x11`).
