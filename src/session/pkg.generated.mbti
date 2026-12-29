@@ -7,6 +7,7 @@ import {
 }
 
 // Values
+pub fn fill_latest_parameters(UInt64) -> Array[@protocol.MessageParameter]
 
 // Errors
 
@@ -247,6 +248,7 @@ pub fn ServerHandshake::receive(Self, StreamId, Bytes) -> Result[HandshakeProgre
 pub fn ServerHandshake::version(Self) -> @protocol.Version
 
 type Session
+pub fn Session::abort_fetch_effects(Self, RequestId, UInt64) -> Result[SessionEffects, SessionError]
 pub fn Session::abort_object_stream_effects(Self, StreamId, UInt64) -> Result[SessionEffects, SessionError]
 pub fn Session::accept_fetch_effects(Self, InboundRequest, @protocol.FetchOkMessage) -> Result[SessionEffects, SessionError]
 pub fn Session::accept_fetch_update_effects(Self, InboundRequestUpdate) -> Result[SessionEffects, SessionError]
@@ -264,6 +266,7 @@ pub fn Session::allocate_track_alias(Self) -> Result[TrackAlias, SessionError]
 pub fn Session::cancel_fetch_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
 pub fn Session::cancel_request_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
 pub fn Session::close_effects(Self, UInt64, Bytes) -> SessionEffects
+pub fn Session::datagram_track(Self, DatagramToken) -> @protocol.TrackName?
 pub fn Session::desired_subscriptions(Self) -> Array[DesiredSubscription]
 pub fn Session::fetch_track_effects(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::fill_fetch_bounds(Self, RequestId) -> (@protocol.FetchLocation, @protocol.FetchLocation)?
@@ -271,6 +274,8 @@ pub fn Session::finish_fetch_effects(Self, RequestId) -> Result[SessionEffects, 
 pub fn Session::finish_object_stream_effects(Self, StreamId) -> Result[SessionEffects, SessionError]
 pub fn Session::finish_subscription_updates_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
 pub fn Session::forget_desired_subscriptions_effects(Self, @protocol.TrackName) -> Result[SessionEffects, SessionError]
+pub fn Session::goaway_deadline_ms(Self) -> UInt64?
+pub fn Session::goaway_received(Self) -> Bool
 pub fn Session::is_closed(Self) -> Bool
 pub fn Session::max_datagram_length(Self) -> Int32
 pub fn Session::new(SessionRole, @protocol.Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], config? : SessionConfig) -> Result[Self, SessionError]
@@ -307,6 +312,7 @@ pub fn Session::set_largest_published_location_effects(Self, RequestId, UInt64, 
 pub fn Session::set_stream_delivery_capability(Self, committed~ : Bool, abort_after_fin~ : Bool) -> Unit
 pub fn Session::start_effects(Self) -> Result[SessionEffects, SessionError]
 pub fn Session::state(Self) -> SessionState
+pub fn Session::subscribe_latest_effects(Self, @protocol.TrackName, UInt64, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::subscribe_namespace_effects(Self, @protocol.TrackNamespace) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::subscribe_track_effects(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::subscribe_tracks_allows_track(Self, RequestId, Bytes) -> Result[Bool, SessionError]
@@ -314,12 +320,14 @@ pub fn Session::subscribe_tracks_effects(Self, @protocol.TrackNamespace, paramet
 pub fn Session::subscription_track(Self, StreamId) -> @protocol.TrackName?
 pub fn Session::track_alias_for_request(Self, RequestId) -> TrackAlias?
 pub fn Session::track_for_request(Self, RequestId) -> @protocol.TrackName?
+pub fn Session::track_request_pending(Self, RequestId) -> Bool
 pub fn Session::track_status_effects(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::update_fetch_effects(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::update_namespace_subscription_effects(Self, RequestId, @protocol.TrackNamespace) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::update_published_namespace_effects(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::update_subscribe_tracks_effects(Self, RequestId, @protocol.TrackNamespace) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::update_subscription_effects(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
+pub fn Session::update_subscription_latest_effects(Self, RequestId, UInt64, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::withdraw_application_namespace_effects(Self, @protocol.TrackNamespace) -> Result[SessionEffects, SessionError]
 
 #non_exhaustive
@@ -351,6 +359,7 @@ pub(all) struct SessionConfig {
   max_peer_update_ids : UInt64
   max_pending_peer_updates : UInt64
   max_active_namespaces : UInt64
+  max_datagram_token_tracks : UInt64
   max_session_buffered_bytes : UInt64
 }
 pub fn SessionConfig::default() -> Self

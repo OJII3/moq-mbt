@@ -116,9 +116,18 @@ let client_result = @js_adapter.BrowserClient::connect(
 
 `BrowserClient::connect` returns `Result[BrowserClient, BrowserClientError]`. Call `start()`, wait for the `HandshakeCompleteNotice`, then use `operations()`, `next_notice()`, and `next_opened_stream()`. See [`src/js_adapter/README.md`](src/js_adapter/README.md) for configuration, certificate pinning, subscription restoration, and adapter details.
 
+### Application helpers
+
+`app` and `replay` are optional packages built on the session notices and driver operations:
+
+- `app.SubscriptionQueue` queues `SUBSCRIBE` and `REQUEST_UPDATE` requests. It issues them only while `SessionOperations::backpressured()` is false, stops issuing after GOAWAY or session end, merges repeated updates for one subscription into the latest parameters, retries `RequestUpdatePending` after `retry_interval_ms` (default 100 ms), and does not resend an update after its accepted or rejected notice. `subscribe_latest` / `update_latest` add `FILL_PARAMETERS` for the largest group plus the requested number of earlier groups. Call `poll(ops, now_ms)` on each driver iteration, pass drained notices to `on_notice`, and call `clear()` when reconnecting a new session. See [`src/app/README.md`](src/app/README.md).
+- `replay.TrackHistory` is a bounded in-memory object history, and `replay.ReplayResponder` answers peer `SUBSCRIBE`, subscription updates with `FILL_PARAMETERS`, and `FETCH` (including fill fetches) from that history. It rejects unknown tracks with `DOES_NOT_EXIST`, fetches whose start is beyond the largest stored object with `INVALID_RANGE`, and standalone fetches beyond its queue limits with `EXCESSIVE_LOAD`. An empty but valid FETCH range is accepted with an empty stream, and a fill fetch response that would exceed the queue limits aborts its data stream. Fill responses follow the subscription's `GROUP_ORDER` with inner `FILL_PARAMETERS` overriding it. `poll(ops)` pauses while the driver is backpressured and retries while a fetch data stream is still opening. See [`src/replay/README.md`](src/replay/README.md).
+
+Session-level helpers cover the same gaps without the queues. `@session.fill_latest_parameters(previous_groups)` builds the latest-fill `FILL_PARAMETERS` value (`previous_groups = 0` selects the largest group only), and `Session::subscribe_latest_effects` / `update_subscription_latest_effects` (with the matching `SessionOperations` methods) merge it into a request. `Session::goaway_received()` and `goaway_deadline_ms()` expose GOAWAY state. `Session::datagram_track(token)` returns the track a datagram token was sent for, bounded by `SessionConfig::max_datagram_token_tracks` (default 256; 0 is unlimited). `Session::track_request_pending(request_id)` distinguishes a pending local subscription from a terminal one. `Session::abort_fetch_effects` / `SessionOperations::abort_fetch` resets the FETCH data stream of an accepted peer FETCH or fill fetch. Fill fetches inherit their subscription's parameters with inner `FILL_PARAMETERS` overriding them, and peer standalone FETCH relative filters resolve against the publisher's largest published location (or stay open for the application to resolve when the session has no local publisher for the track).
+
 ### Configuration and errors
 
-- `SessionConfig` owns per-buffer limits, closed route / completed request retention, `max_peer_update_ids`, `max_pending_peer_updates`, `max_active_namespaces`, and the aggregate `max_session_buffered_bytes` budget (64 MiB by default; every retained request record, including active ones, is charged 64 bytes and received-chunk retention is charged). Zero means unlimited for the retention and peer-state bounds and zero capacity for byte buffers.
+- `SessionConfig` owns per-buffer limits, closed route / completed request retention, `max_peer_update_ids`, `max_pending_peer_updates`, `max_active_namespaces`, `max_datagram_token_tracks`, and the aggregate `max_session_buffered_bytes` budget (64 MiB by default; every retained request record, including active ones, is charged 64 bytes and received-chunk retention is charged). Zero means unlimited for the retention and peer-state bounds and zero capacity for byte buffers.
 - `SessionDriverConfig::pending_overflow` defaults to `Backpressure`; `FailSession` turns queue overflow into a terminal `PendingOverflow` failure. Actions that do not fit the pending queue are staged in order up to `max_deferred_actions` (4096) and `max_deferred_bytes` (64 MiB); zero or a negative value disables staging, and a staging overflow terminates the driver with `PendingOverflow`. `SessionDriver::receive` returns `DriverReceiveResult::{Accepted, Backpressure, Closed, DriverFailed}`.
 - `TransportConfig` owns native queue, stream, timeout, execution-profile, and close settings (including `close_timeout_ms`). `Event` carries typed `@session.StreamId` and `DatagramSendId` values.
 - `RelayConfig` owns relay cache, buffer, link-queue, per-connection peer-FETCH response (`max_fetch_response_bytes`), filter, GOAWAY, `PUBLISH_DONE` retry, and component (`session_config`, `driver_config`, `transport_config`) settings.
@@ -153,6 +162,8 @@ bash scripts/check-browser-leaks.sh    # Playwright Chromium leak check
 - [Local interop notes](docs/interop-local.md)
 - [JavaScript adapter](docs/js-adapter.md)
 - [WebTransport adapter](src/js_adapter/README.md)
+- [Application helpers](src/app/README.md)
+- [Replay helpers](src/replay/README.md)
 - [Test support](src/test_support/README.md)
 - [Native publish/subscribe example](src/examples/native/main.mbt)
 - [Browser sample guide](src/examples/browser/README.md)

@@ -36,6 +36,21 @@ pub fn Session::subscription_track(
 }
 
 ///|
+/// Whether a local PUBLISH or SUBSCRIBE request exists and has not been
+/// accepted or terminated yet. A pending SUBSCRIBE has no Track Alias, so
+/// applications can use this to distinguish a pending subscription from a
+/// terminal one.
+pub fn Session::track_request_pending(
+  self : Session,
+  request_id : RequestId,
+) -> Bool {
+  match self.requests.track_request(request_id) {
+    Some(request) => !request.is_accepted() && !request.is_terminal()
+    None => false
+  }
+}
+
+///|
 /// Returns the Track Alias of a local PUBLISH or SUBSCRIBE request.
 pub fn Session::track_alias_for_request(
   self : Session,

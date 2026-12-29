@@ -197,6 +197,7 @@ test "Object receive buffer rejects configured limit" {
     max_peer_update_ids: 1024UL,
     max_pending_peer_updates: 16UL,
     max_active_namespaces: 1024UL,
+    max_datagram_token_tracks: 256UL,
     max_session_buffered_bytes: 64UL * 1024UL * 1024UL,
   }
   let subscriber = client_session_ready(config~)

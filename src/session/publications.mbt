@@ -375,7 +375,9 @@ fn Session::receive_publication_message(
                     start,
                     end,
                     true,
-                    fill,
+                    without_fill_parameters(
+                      merge_subscription_parameters(request.parameters, fill),
+                    ),
                   )
                 None => ()
               }

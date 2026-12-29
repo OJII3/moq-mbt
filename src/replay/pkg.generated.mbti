@@ -1,0 +1,50 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/replay"
+
+import {
+  "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/protocol",
+  "OJII3/moq-mbt/session",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+type ReplayResponder
+pub fn ReplayResponder::clear(Self, @driver.SessionOperations) -> Unit
+pub fn ReplayResponder::handle_notice(Self, @session.SessionNotice, @driver.SessionOperations) -> Bool
+pub fn ReplayResponder::new(TrackHistory, config? : ReplayResponderConfig) -> Self
+pub fn ReplayResponder::pending_fetches(Self) -> Int32
+pub fn ReplayResponder::poll(Self, @driver.SessionOperations) -> Unit
+
+pub(all) struct ReplayResponderConfig {
+  max_pending_fetches : Int32
+  max_pending_objects : Int32
+  max_pending_bytes : Int64
+  accept_subscriptions : Bool
+}
+pub fn ReplayResponderConfig::default() -> Self
+
+type TrackHistory
+pub fn TrackHistory::append(Self, @protocol.TrackName, @protocol.FetchObject) -> Bool
+pub fn TrackHistory::contains(Self, @protocol.TrackName) -> Bool
+pub fn TrackHistory::latest(Self, @protocol.TrackName) -> (UInt64, UInt64)?
+pub fn TrackHistory::new(config? : TrackHistoryConfig) -> Self
+pub fn TrackHistory::object_count(Self) -> Int32
+pub fn TrackHistory::range(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, descending? : Bool) -> Array[@protocol.FetchObject]
+pub fn TrackHistory::remove(Self, @protocol.TrackName) -> Unit
+pub fn TrackHistory::total_bytes(Self) -> Int64
+
+pub(all) struct TrackHistoryConfig {
+  max_objects_per_track : Int32
+  max_bytes_per_track : Int64
+  max_tracks : Int32
+  max_bytes_total : Int64
+}
+pub fn TrackHistoryConfig::default() -> Self
+
+// Type aliases
+
+// Traits

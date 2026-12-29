@@ -1,0 +1,47 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/app"
+
+import {
+  "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/protocol",
+  "OJII3/moq-mbt/session",
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+type SubscriptionQueue
+pub fn SubscriptionQueue::cancel_subscribe(Self, @protocol.TrackName) -> Unit
+pub fn SubscriptionQueue::cancel_update(Self, @session.RequestId) -> Unit
+pub fn SubscriptionQueue::clear(Self) -> Unit
+pub fn SubscriptionQueue::new(config? : SubscriptionQueueConfig) -> Self
+pub fn SubscriptionQueue::next_deadline_ms(Self) -> UInt64?
+pub fn SubscriptionQueue::on_notice(Self, @session.SessionNotice) -> Unit
+pub fn SubscriptionQueue::pending_count(Self) -> Int32
+pub fn SubscriptionQueue::poll(Self, @driver.SessionOperations, UInt64) -> Array[SubscriptionQueueEvent]
+pub fn SubscriptionQueue::subscribe(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Unit
+pub fn SubscriptionQueue::subscribe_latest(Self, @protocol.TrackName, UInt64, parameters? : Array[@protocol.MessageParameter]) -> Unit
+pub fn SubscriptionQueue::update(Self, @session.RequestId, Array[@protocol.MessageParameter]) -> Unit
+pub fn SubscriptionQueue::update_latest(Self, @session.RequestId, UInt64, parameters? : Array[@protocol.MessageParameter]) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SubscriptionQueueConfig {
+  retry_interval_ms : UInt64
+}
+pub fn SubscriptionQueueConfig::default() -> Self
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum SubscriptionQueueEvent {
+  SubscribeSent(@protocol.TrackName, @session.RequestId)
+  UpdateSent(@session.RequestId, @session.RequestId)
+  SubscribeFailed(@protocol.TrackName, @driver.SessionOperationError)
+  UpdateFailed(@session.RequestId, @driver.SessionOperationError)
+}
+
+// Type aliases
+
+// Traits

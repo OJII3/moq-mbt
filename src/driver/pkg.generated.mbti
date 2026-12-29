@@ -125,6 +125,7 @@ pub fn SessionOperationError::to_string(Self) -> String
 pub impl Show for SessionOperationError
 
 type SessionOperations
+pub fn SessionOperations::abort_fetch(Self, @session.RequestId, UInt64) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::abort_object_stream(Self, @session.StreamId, UInt64) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::accept_fetch(Self, @session.InboundRequest, @protocol.FetchOkMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::accept_fetch_update(Self, @session.InboundRequestUpdate) -> Result[Unit, SessionOperationError]
@@ -143,6 +144,7 @@ pub fn SessionOperations::backpressured(Self) -> Bool
 pub fn SessionOperations::cancel_fetch(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::cancel_request(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::close(Self, UInt64, Bytes) -> Result[Unit, SessionOperationError]
+pub fn SessionOperations::datagram_track(Self, @session.DatagramToken) -> @protocol.TrackName?
 pub fn SessionOperations::desired_subscriptions(Self) -> Array[@session.DesiredSubscription]
 pub fn SessionOperations::failed(Self) -> Bool
 pub fn SessionOperations::fetch_track(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
@@ -151,6 +153,8 @@ pub fn SessionOperations::finish_fetch(Self, @session.RequestId) -> Result[Unit,
 pub fn SessionOperations::finish_object_stream(Self, @session.StreamId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::finish_subscription_updates(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::forget_desired_subscriptions(Self, @protocol.TrackName) -> Result[Unit, SessionOperationError]
+pub fn SessionOperations::goaway_deadline_ms(Self) -> UInt64?
+pub fn SessionOperations::goaway_received(Self) -> Bool
 pub fn SessionOperations::is_closed(Self) -> Bool
 pub fn SessionOperations::max_datagram_length(Self) -> Int32
 pub fn SessionOperations::open_object_group(Self, @session.StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[SessionObjectGroupWriter, SessionOperationError]
@@ -183,6 +187,7 @@ pub fn SessionOperations::send_object_datagram_for_track(Self, @protocol.TrackNa
 pub fn SessionOperations::set_largest_published_location(Self, @session.RequestId, UInt64, UInt64) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::start(Self) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::state(Self) -> @session.SessionState
+pub fn SessionOperations::subscribe_latest(Self, @protocol.TrackName, UInt64, parameters? : Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::subscribe_namespace(Self, @protocol.TrackNamespace) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::subscribe_track(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::subscribe_tracks(Self, @protocol.TrackNamespace, parameters? : Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
@@ -190,12 +195,14 @@ pub fn SessionOperations::subscribe_tracks_allows_track(Self, @session.RequestId
 pub fn SessionOperations::subscription_track(Self, @session.StreamId) -> @protocol.TrackName?
 pub fn SessionOperations::track_alias_for_request(Self, @session.RequestId) -> @session.TrackAlias?
 pub fn SessionOperations::track_for_request(Self, @session.RequestId) -> @protocol.TrackName?
+pub fn SessionOperations::track_request_pending(Self, @session.RequestId) -> Bool
 pub fn SessionOperations::track_status(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::update_fetch(Self, @session.RequestId, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::update_namespace_subscription(Self, @session.RequestId, @protocol.TrackNamespace) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::update_published_namespace(Self, @session.RequestId, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::update_subscribe_tracks(Self, @session.RequestId, @protocol.TrackNamespace) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::update_subscription(Self, @session.RequestId, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
+pub fn SessionOperations::update_subscription_latest(Self, @session.RequestId, UInt64, parameters? : Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::withdraw_application_namespace(Self, @protocol.TrackNamespace) -> Result[Unit, SessionOperationError]
 
 #non_exhaustive

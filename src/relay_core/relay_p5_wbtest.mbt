@@ -421,10 +421,11 @@ test "slow subscriber backpressure queues frames and resumes without closing" {
       test_object_frame(object_id, b"x"),
     )
   }
-  harness.transport.script_send(Retry)
-  harness.transport.script_send(Retry)
-  harness.transport.script_send(Retry)
-  harness.transport.script_send(Retry)
+  // One refused send per forwarded object and per cache tail propagation.
+  for attempt = 0; attempt < 8; attempt = attempt + 1 {
+    ignore(attempt)
+    harness.transport.script_send(Retry)
+  }
   harness.core.cycle(0UL)
   assert_true(harness.driver.backpressured())
   assert_true(harness.core.connection_active(harness.id))

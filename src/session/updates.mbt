@@ -401,7 +401,15 @@ fn Session::accept_subscription_update(
     match resolve_fill_range(filter, response_largest) {
       Some((start, end)) => {
         self.register_fill_fetch(
-          request_id, update_id, track, start, end, false, fill,
+          request_id,
+          update_id,
+          track,
+          start,
+          end,
+          false,
+          without_fill_parameters(
+            merge_subscription_parameters(subscription.parameters, fill),
+          ),
         )
         subscription.opened_stream_count = subscription.opened_stream_count +
           1UL

@@ -122,6 +122,23 @@ pub fn Session::cancel_fetch_effects(
 }
 
 ///|
+/// Effects-returning form of `Session::abort_fetch`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::abort_fetch_effects(
+  self : Session,
+  request_id : RequestId,
+  error_code : UInt64,
+) -> Result[SessionEffects, SessionError] {
+  let notice_start = self.notices.length()
+  match self.abort_fetch(request_id, error_code) {
+    Ok(actions) => Ok(self.effects_since(notice_start, actions))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
 /// Effects-returning form of `Session::update_fetch`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
 pub fn Session::update_fetch_effects(
   self : Session,

@@ -35,10 +35,14 @@ SESSION_SPECIAL_CASES = {
     "desired_subscriptions": "direct",
     "max_datagram_length": "direct",
     "track_for_request": "direct",
+    "track_request_pending": "direct",
     "track_alias_for_request": "direct",
     "subscription_track": "direct",
     "subscribe_tracks_allows_track": "query",
     "fill_fetch_bounds": "direct",
+    "goaway_received": "direct",
+    "goaway_deadline_ms": "direct",
+    "datagram_track": "direct",
     "register_published_track": "query",
 }
 

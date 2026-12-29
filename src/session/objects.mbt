@@ -708,6 +708,11 @@ fn Session::send_object_datagram(
     datagram.object_id,
   )
   let token = self.objects.allocate_datagram_token()
+  self.objects.record_datagram_track(
+    token,
+    publisher.track,
+    self.config.max_datagram_token_tracks,
+  )
   self.emit_notice(Datagram(DatagramQueuedNotice(token)))
   Ok(
     (
@@ -834,6 +839,11 @@ fn Session::send_object_datagram_for_track(
       )
     }
     let token = self.objects.allocate_datagram_token()
+    self.objects.record_datagram_track(
+      token,
+      track,
+      self.config.max_datagram_token_tracks,
+    )
     tokens.push(token)
     actions.push(
       object_datagram_action_with_timeout(
@@ -857,6 +867,16 @@ fn Session::send_object_datagram_for_track(
     self.emit_notice(notice)
   }
   Ok((tokens, self.finish_actions(actions)))
+}
+
+///|
+/// Return the track a Datagram token was sent for, or `None` when the token is
+/// unknown or its record was evicted by `max_datagram_token_tracks`.
+pub fn Session::datagram_track(
+  self : Session,
+  token : DatagramToken,
+) -> @protocol.TrackName? {
+  self.objects.datagram_track(token)
 }
 
 ///|
