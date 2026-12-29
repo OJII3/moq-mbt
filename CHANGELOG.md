@@ -1,9 +1,29 @@
 # Changelog
 
-## Unreleased
+## draft22-v0.10.0
 
 ### Breaking changes
 
+- **Removed deprecated `moq_core` wrappers**
+  - Affected package: `moq_core`.
+  - Old API: the 15 `#deprecated` wrappers listed in `draft22-v0.8.0`:
+    `filter_property_type_even`, `filter_span_end_before_start`,
+    `filter_priority_span_invalid`, `filter_clause_spans_invalid`,
+    `filter_clause_local_invalid`, `filter_clause_same_key`,
+    `filter_clauses_have_any_invalid`, `filter_clauses_have_duplicate`,
+    `filter_span_match`, `property_values_match_spans`, `clauses_match`,
+    `any_set_matches`, `next_object_point`, `fetch_location_before`, and
+    `fetch_location_after_start`.
+  - New API: filter validation → `range_filters_invalid_spec`; matching →
+    `value_in_filter_spans` / `optional_value_in_filter_spans`; fetch-range →
+    `fetch_location_in_range` / `fetch_location_not_after` /
+    `fetch_range_invalid` / `exclusive_end_point`. `clauses_match` and
+    `any_set_matches` have no direct public replacement; implement the
+    aggregation at the call site.
+  - Migration: replace calls with the new API listed above. This removal was
+    announced in `draft22-v0.8.0`; the wrappers were kept through
+    `draft22-v0.9.0` and removed in this release. The internal `*_impl`
+    helpers remain.
 - **`SessionConfig` gained `max_datagram_token_tracks`**
   - Affected package: `session`.
   - Old API: exhaustive `SessionConfig` struct literals that listed every
