@@ -8,32 +8,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
-
-      - name: Install MsQuic native dependencies
-        env:
-          # Keep in sync with pkgs.libmsquic used by the interop job (nix develop).
-          # Update this together with flake.lock when nixpkgs-unstable bumps libmsquic.
-          MSQUIC_VERSION: "2.6.4"
-        run: |
-          curl -fsSLO --retry 5 --retry-delay 2 --retry-all-errors https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
-          sudo dpkg -i packages-microsoft-prod.deb
-          rm packages-microsoft-prod.deb
-          sudo apt-get update
-          sudo apt-get install -y "libmsquic=${MSQUIC_VERSION}"
-          for header in msquic.h msquic_posix.h quic_sal_stub.h; do
-            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/microsoft/msquic/v${MSQUIC_VERSION}/src/inc/$header" -o "$RUNNER_TEMP/$header"
-          done
-          sudo install -m 0644 "$RUNNER_TEMP"/*.h /usr/local/include/
-          msquic_lib="$(ldconfig -p | awk '$1 == "libmsquic.so.2" { print $NF; exit }')"
-          test -n "$msquic_lib"
-          sudo ln -s "$msquic_lib" /usr/local/lib/libmsquic.so
-          sudo ldconfig
 
       - name: Install MoonBit CLI
         shell: bash
@@ -41,23 +25,20 @@ jobs:
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s latest
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
-      - name: Update MoonBit package registry for native checks
+      - name: Update MoonBit package registry
         run: moon update
 
-      - name: Check MoonBit packages
-        run: moon check --target native --deny-warn
+      - name: Check formatting
+        run: moon fmt --check
+
+      - name: Check version synchronization
+        run: bash scripts/check-version-sync.sh
 
       - name: Check generated driver operations
         run: python3 scripts/generate_driver_operations.py --check
 
       - name: Check generated session effects
         run: python3 scripts/generate_session_effects.py --check
-
-      - name: Check version synchronization
-        run: bash scripts/check-version-sync.sh
-
-      - name: Check generated interfaces
-        run: bash scripts/check-interfaces.sh
 
       - name: Check JavaScript adapter
         run: |
@@ -69,8 +50,93 @@ jobs:
       - name: Check portable packages on WebAssembly
         run: moon check --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/app src/replay
 
+      - name: Run protocol and session tests on JavaScript and WebAssembly
+        run: |
+          moon test --target js src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/js_adapter src/app src/replay
+          moon test --target wasm-gc src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/app src/replay
+
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install MsQuic native dependencies
+        env:
+          MSQUIC_VERSION: "2.6.4"
+        run: |
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://packages.microsoft.com/ubuntu/24.04/prod/pool/main/libm/libmsquic/libmsquic_${MSQUIC_VERSION}_amd64.deb" -o "$RUNNER_TEMP/libmsquic.deb"
+          if ! sudo dpkg -i "$RUNNER_TEMP/libmsquic.deb"; then
+            # The runner image provides the dependencies, but fall back to apt
+            # so a missing package does not depend on an unrelated one.
+            sudo apt-get update
+            sudo apt-get install -f -y
+          fi
+          rm "$RUNNER_TEMP/libmsquic.deb"
+          for header in msquic.h msquic_posix.h quic_sal_stub.h; do
+            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/microsoft/msquic/v${MSQUIC_VERSION}/src/inc/$header" -o "$RUNNER_TEMP/$header"
+          done
+          sudo install -m 0644 "$RUNNER_TEMP"/*.h /usr/local/include/
+          sudo ldconfig
+          msquic_lib="$(ldconfig -p | awk '$1 == "libmsquic.so.2" { print $NF; exit }')"
+          test -n "$msquic_lib"
+          sudo ln -sf "$msquic_lib" /usr/local/lib/libmsquic.so
+          sudo ldconfig
+
+      - name: Install MoonBit CLI
+        shell: bash
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s latest
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Update MoonBit package registry
+        run: moon update
+
+      - name: Check MoonBit packages
+        run: moon check --target native --deny-warn
+
+      - name: Check generated interfaces
+        run: bash scripts/check-interfaces.sh
+
       - name: Run MoonBit tests
         run: moon test
+
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install MsQuic native dependencies
+        env:
+          MSQUIC_VERSION: "2.6.4"
+        run: |
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://packages.microsoft.com/ubuntu/24.04/prod/pool/main/libm/libmsquic/libmsquic_${MSQUIC_VERSION}_amd64.deb" -o "$RUNNER_TEMP/libmsquic.deb"
+          if ! sudo dpkg -i "$RUNNER_TEMP/libmsquic.deb"; then
+            # The runner image provides the dependencies, but fall back to apt
+            # so a missing package does not depend on an unrelated one.
+            sudo apt-get update
+            sudo apt-get install -f -y
+          fi
+          rm "$RUNNER_TEMP/libmsquic.deb"
+          for header in msquic.h msquic_posix.h quic_sal_stub.h; do
+            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/microsoft/msquic/v${MSQUIC_VERSION}/src/inc/$header" -o "$RUNNER_TEMP/$header"
+          done
+          sudo install -m 0644 "$RUNNER_TEMP"/*.h /usr/local/include/
+          sudo ldconfig
+          msquic_lib="$(ldconfig -p | awk '$1 == "libmsquic.so.2" { print $NF; exit }')"
+          test -n "$msquic_lib"
+          sudo ln -sf "$msquic_lib" /usr/local/lib/libmsquic.so
+          sudo ldconfig
+
+      - name: Install MoonBit CLI
+        shell: bash
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s latest
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Update MoonBit package registry
+        run: moon update
 
       - name: Run native relay server checks
         run: bash scripts/check-relay.sh
@@ -78,15 +144,7 @@ jobs:
       - name: Run native relay TLS checks
         run: bash scripts/check-relay-tls.sh
 
-      - name: Run protocol and session tests on JavaScript and WebAssembly
-        run: |
-          moon test --target js src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/js_adapter src/app src/replay
-          moon test --target wasm-gc src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/app src/replay
-
-      - name: Check formatting
-        run: moon fmt --check
-
-  interop:
+  interop-native:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -104,11 +162,6 @@ jobs:
       - name: Set up Nix development environment
         run: nix develop -c true
 
-      - name: Report locked browser profile
-        run: |
-          nix develop -c node -p "require(process.env.PLAYWRIGHT_CORE_PATH + '/package.json').version"
-          nix develop -c bash -c 'browser_binary=$(find -L "$PLAYWRIGHT_BROWSERS_PATH" -path "*/chrome-linux64/chrome" -print -quit); "$browser_binary" --version'
-
       - name: Update MoonBit package registry
         run: nix develop -c moon update
 
@@ -121,11 +174,37 @@ jobs:
       - name: Run raw QUIC and WebTransport interoperability
         run: nix develop -c bash scripts/check-interop-dual.sh
 
+  interop-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: cachix/install-nix-action@v32.1.1
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: cachix/cachix-action@v18.0.0
+        with:
+          name: moq-mbt
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+      - name: Set up Nix development environment
+        run: nix develop -c true
+
+      - name: Update MoonBit package registry
+        run: nix develop -c moon update
+
+      - name: Report locked browser profile
+        run: |
+          nix develop -c node -p "require(process.env.PLAYWRIGHT_CORE_PATH + '/package.json').version"
+          nix develop -c bash -c 'browser_binary=$(find -L "$PLAYWRIGHT_BROWSERS_PATH" -path "*/chrome-linux64/chrome" -print -quit); "$browser_binary" --version'
+
       - name: Run native relay WebTransport interoperability
         run: nix develop -c bash scripts/check-relay-webtransport.sh
 
-      - name: Check native memory leaks
-        run: nix develop -c bash scripts/check-native-leaks.sh
-
       - name: Check browser memory leaks
         run: nix develop -c bash scripts/check-browser-leaks.sh
+
+      - name: Check native memory leaks
+        run: nix develop -c bash scripts/check-native-leaks.sh
