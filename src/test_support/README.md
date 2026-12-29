@@ -59,10 +59,13 @@ exercise driver limits. For example, notice-overflow tests can use
 `script_open`, `script_send`, and `script_datagram` append FIFO acceptance
 results for the corresponding operation kind. `script_opens`, `script_sends`,
 and `script_datagrams` append an array of results in one call. Scripts are
-consumed per attempt, including retries, and default to `Accepted` once
-exhausted. For example, `transport.script_send(@driver.Retry)` refuses the next
-send; `driver.pump()` retries it. `Fatal(failure)` exercises the driver's
-transport failure path.
+consumed per attempt, including retries. Once a script is exhausted, opens and
+datagrams default to `Accepted`, and sends default to the acceptance set with
+`set_send_acceptance` (initially `Accepted`). For example,
+`transport.script_send(@driver.Retry)` refuses the next send, while
+`transport.set_send_acceptance(@driver.Retry)` refuses every unscripted send
+until the acceptance is changed back; `driver.pump()` retries refused sends.
+`Fatal(failure)` exercises the driver's transport failure path.
 
 `take_calls()` drains all attempted transport operations, including refused
 attempts, aborts, receive stops, and connection closes. It does not drain pending

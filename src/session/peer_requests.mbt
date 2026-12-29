@@ -83,9 +83,52 @@ fn Session::receive_peer_request(
               )
               continue
             }
-            let (start, end) = fetch_range_from_location_filter(
-              fetch_location_filter(request.parameters),
-            )
+            let filter = fetch_location_filter(request.parameters)
+            let resolved = match self.find_publisher(request.track) {
+              Some(publisher_id) =>
+                match
+                  fetch_range_from_location_filter(
+                    filter,
+                    self.requests.largest_published_location(publisher_id),
+                  ) {
+                  Some((start, end)) => Some((start, end, Resolved(start, end)))
+                  None => None
+                }
+              None =>
+                match filter {
+                  RelativeStart(_) | NextObject =>
+                    Some(
+                      (
+                        fetch_location(0UL, 0UL),
+                        fetch_location(0xffffffffffffffffUL, 0UL),
+                        Unresolved,
+                      ),
+                    )
+                  _ =>
+                    match fetch_range_from_location_filter(filter, None) {
+                      Some((start, end)) =>
+                        Some((start, end, Resolved(start, end)))
+                      None => None
+                    }
+                }
+            }
+            guard resolved is Some((start, end, bounds)) else {
+              let error = @protocol.RequestErrorMessage::{
+                code: 0x11UL,
+                retry_interval: 0UL,
+                reason: b"",
+                redirect: b"",
+              }
+              let error_bytes = match @protocol.encode_request_error(error) {
+                Ok(value) => value
+                Err(codec_error) => return Err(Encoding(codec_error))
+              }
+              actions.push(SendFin(stream, error_bytes))
+              self.emit_notice(
+                Fetch(PeerFetchRejectedNotice(inbound_request, error)),
+              )
+              continue
+            }
             if @moq_core.fetch_range_invalid(
                 fetch_core_point(start),
                 fetch_core_point(end),
@@ -154,8 +197,7 @@ fn Session::receive_peer_request(
                   PeerFetchRequestedNotice(
                     inbound_request,
                     request.track,
-                    start,
-                    end,
+                    bounds,
                     request.parameters,
                   ),
                 ),
@@ -536,7 +578,9 @@ fn Session::accept_subscription(
           start,
           end,
           false,
-          fill,
+          without_fill_parameters(
+            merge_subscription_parameters(inbound.parameters, fill),
+          ),
         )
         self.requests.track_requests.published_subscriptions[stream].opened_stream_count
         = self.requests.track_requests.published_subscriptions[stream].opened_stream_count +

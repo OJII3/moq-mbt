@@ -16,6 +16,7 @@ fn configured_test_session(
     max_peer_update_ids: 1024UL,
     max_pending_peer_updates: 16UL,
     max_active_namespaces: 1024UL,
+    max_datagram_token_tracks: 256UL,
     max_session_buffered_bytes: 64UL * 1024UL * 1024UL,
   }
   client_session_ready(config~)
@@ -34,6 +35,7 @@ fn setup_only_session(control_stream_buffer_limit : UInt64) -> Session {
     max_peer_update_ids: 1024UL,
     max_pending_peer_updates: 16UL,
     max_active_namespaces: 1024UL,
+    max_datagram_token_tracks: 256UL,
     max_session_buffered_bytes: 64UL * 1024UL * 1024UL,
   }).unwrap()
 }

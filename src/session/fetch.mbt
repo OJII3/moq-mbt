@@ -180,26 +180,64 @@ fn exclusive_end_from_inclusive(
 ///|
 fn fetch_range_from_location_filter(
   filter : @protocol.LocationFilter,
-) -> (@protocol.FetchLocation, @protocol.FetchLocation) {
+  largest : (UInt64, UInt64)?,
+) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
   let open_end = fetch_location(0xffffffffffffffffUL, 0UL)
+  let exclusive_end = fn(group : UInt64, object : UInt64) {
+    fetch_location_from_core(@moq_core.exclusive_end_point({ group, object, }))
+  }
   match filter {
-    Unfiltered => (fetch_location(0UL, 0UL), open_end)
-    RelativeStart(_) => (fetch_location(0UL, 0UL), open_end)
-    NextObject => (fetch_location(0UL, 0UL), open_end)
-    AbsoluteStart(group, object) => (fetch_location(group, object), open_end)
+    Unfiltered => Some((fetch_location(0UL, 0UL), open_end))
+    RelativeStart(groups_back) =>
+      match largest {
+        Some((largest_group, largest_object)) =>
+          Some(
+            (
+              fetch_location(
+                @moq_core.relative_start_group(largest_group, groups_back),
+                0UL,
+              ),
+              exclusive_end(largest_group, largest_object),
+            ),
+          )
+        None => None
+      }
+    NextObject =>
+      match largest {
+        Some((largest_group, largest_object)) => {
+          let start = @moq_core.next_object_start(
+            Some({ group: largest_group, object: largest_object, }),
+          )
+          if start.impossible {
+            None
+          } else {
+            Some(
+              (
+                fetch_location(start.group, start.object),
+                exclusive_end(largest_group, largest_object),
+              ),
+            )
+          }
+        }
+        None => None
+      }
+    AbsoluteStart(group, object) =>
+      Some((fetch_location(group, object), open_end))
     AbsoluteGroupRange(group, object, end_group) =>
-      (fetch_location(group, object), fetch_location(end_group, 0UL))
+      Some((fetch_location(group, object), fetch_location(end_group, 0UL)))
     AbsoluteRange(group, object, end_group, end_object) =>
-      (
-        fetch_location(group, object),
-        fetch_location_from_core(
-          @moq_core.exclusive_end_point({
-            group: end_group,
-            object: end_object,
-          }),
+      Some(
+        (
+          fetch_location(group, object),
+          fetch_location_from_core(
+            @moq_core.exclusive_end_point({
+              group: end_group,
+              object: end_object,
+            }),
+          ),
         ),
       )
-    @protocol.LocationFilter::.. => (fetch_location(0UL, 0UL), open_end)
+    @protocol.LocationFilter::.. => Some((fetch_location(0UL, 0UL), open_end))
   }
 }
 
@@ -606,6 +644,50 @@ fn Session::cancel_fetch(
       ),
     ),
   )
+}
+
+///|
+/// Abort an accepted peer-initiated FETCH or fill fetch with `error_code`.
+/// A fill fetch resets its FETCH data stream and leaves its subscription
+/// alive; a standalone peer FETCH also ends its request stream without FIN.
+/// @effects-api
+fn Session::abort_fetch(
+  self : Session,
+  request_id : RequestId,
+  error_code : UInt64,
+) -> Result[Array[SessionAction], SessionError] {
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if !value.locally_initiated && value.core.state.is_accepted() =>
+      value
+    _ => return Err(UnknownRequest)
+  }
+  match fetch.data_stream {
+    Some(stream) =>
+      match self.requests.outgoing_fetch_stream(stream) {
+        Some(outgoing) if outgoing.finishing => return Ok([])
+        _ => ()
+      }
+    None => ()
+  }
+  if fetch.fill {
+    fetch.core.lifetime = fetch.core.lifetime.advance(Cancel(error_code), false)
+    return Ok(
+      self.finish_actions(
+        self.terminate_fetch(fetch, [], None, AbortFetchData(error_code)),
+      ),
+    )
+  }
+  let actions = match fetch.core.stream {
+    Some(stream) => self.end_request_stream(stream, Cancel(error_code))
+    None => []
+  }
+  if !fetch.core.state.is_terminal() {
+    fetch.core.lifetime = fetch.core.lifetime.advance(Cancel(error_code), false)
+    actions.append(
+      self.terminate_fetch(fetch, [], None, AbortFetchData(error_code)),
+    )
+  }
+  Ok(self.finish_actions(actions))
 }
 
 ///|

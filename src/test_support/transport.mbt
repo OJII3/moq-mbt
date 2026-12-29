@@ -14,13 +14,16 @@ pub(all) enum TransportCall {
 ///|
 /// In-memory transport for tests using the public `SessionDriver`.
 ///
-/// Each operation kind consumes its own FIFO script of acceptance results and
-/// defaults to `Accepted` when its script is empty. Accepted operations remain
-/// pending until explicitly completed; `Retry` and `Fatal` retain no callback.
+/// Each operation kind consumes its own FIFO script of acceptance results.
+/// Open and datagram operations default to `Accepted` when their script is
+/// empty. Sends default to `default_send_acceptance`, initially `Accepted` and
+/// changed with `set_send_acceptance`. Accepted operations remain pending until
+/// explicitly completed; `Retry` and `Fatal` retain no callback.
 struct ScriptedTransport {
   open_script : Array[@driver.TransportAcceptance]
   send_script : Array[@driver.TransportAcceptance]
   datagram_script : Array[@driver.TransportAcceptance]
+  mut default_send_acceptance : @driver.TransportAcceptance
   mut calls : Array[TransportCall]
   open_callbacks : Array[(@driver.TransportOpenOutcome) -> Unit]
   send_callbacks : Array[
@@ -36,6 +39,7 @@ pub fn ScriptedTransport::new() -> ScriptedTransport {
     open_script: [],
     send_script: [],
     datagram_script: [],
+    default_send_acceptance: Accepted,
     calls: [],
     open_callbacks: [],
     send_callbacks: [],
@@ -68,6 +72,15 @@ pub fn ScriptedTransport::script_datagram(
   acceptance : @driver.TransportAcceptance,
 ) -> Unit {
   self.datagram_script.push(acceptance)
+}
+
+///|
+#warnings("-missing_doc")
+pub fn ScriptedTransport::set_send_acceptance(
+  self : ScriptedTransport,
+  acceptance : @driver.TransportAcceptance,
+) -> Unit {
+  self.default_send_acceptance = acceptance
 }
 
 ///|
@@ -140,6 +153,18 @@ fn next_acceptance(
 }
 
 ///|
+fn next_send_acceptance(
+  script : Array[@driver.TransportAcceptance],
+  default : @driver.TransportAcceptance,
+) -> @driver.TransportAcceptance {
+  if script.is_empty() {
+    default
+  } else {
+    script.remove(0)
+  }
+}
+
+///|
 pub impl @driver.SessionTransport for ScriptedTransport with fn open_stream(
   self,
   direction,
@@ -164,7 +189,10 @@ pub impl @driver.SessionTransport for ScriptedTransport with fn send(
   on_done,
 ) {
   self.calls.push(Send(stream, bytes, fin))
-  let acceptance = next_acceptance(self.send_script)
+  let acceptance = next_send_acceptance(
+    self.send_script,
+    self.default_send_acceptance,
+  )
   match acceptance {
     Accepted => self.send_callbacks.push((stream, on_done))
     _ => ()

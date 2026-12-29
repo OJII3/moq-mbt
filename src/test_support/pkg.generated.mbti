@@ -45,6 +45,7 @@ pub fn ScriptedTransport::script_send(Self, @driver.TransportAcceptance) -> Unit
 pub fn ScriptedTransport::script_sends(Self, Array[@driver.TransportAcceptance]) -> Unit
 pub fn ScriptedTransport::send(Self, @session.StreamId, Bytes, Bool, (@driver.TransportWriteOutcome) -> Unit) -> @driver.TransportAcceptance
 pub fn ScriptedTransport::send_datagram(Self, Bytes, (@driver.TransportWriteOutcome) -> Unit) -> @driver.TransportAcceptance
+pub fn ScriptedTransport::set_send_acceptance(Self, @driver.TransportAcceptance) -> Unit
 pub fn ScriptedTransport::stop_receiving(Self, @session.StreamId, UInt64) -> Unit
 pub fn ScriptedTransport::take_calls(Self) -> Array[TransportCall]
 pub impl @driver.SessionTransport for ScriptedTransport

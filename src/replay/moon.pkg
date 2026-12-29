@@ -1,0 +1,10 @@
+import {
+  "OJII3/moq-mbt/protocol",
+  "OJII3/moq-mbt/session",
+  "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/moq_core",
+}
+
+import {
+  "OJII3/moq-mbt/test_support",
+} for "wbtest"

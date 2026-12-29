@@ -1663,8 +1663,7 @@ test "driver notice size matches protocol measurements across notice kinds" {
         PeerFetchRequestedNotice(
           @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
           track,
-          { group: 0UL, object: 0UL, },
-          { group: 1UL, object: 0UL, },
+          Resolved({ group: 0UL, object: 0UL, }, { group: 1UL, object: 0UL, }),
           parameters,
         ),
       ),
@@ -1858,8 +1857,7 @@ test "driver notice cost uses protocol sizes for peer fetch request parameters" 
     PeerFetchRequestedNotice(
       @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
       track,
-      { group: 0UL, object: 0UL, },
-      { group: 1UL, object: 0UL, },
+      Resolved({ group: 0UL, object: 0UL, }, { group: 1UL, object: 0UL, }),
       parameters,
     ),
   )

@@ -624,6 +624,18 @@ fn RelayCore::maybe_create_outgoing_publish_link(
   hub.links[link_id] = link
   conn.links_by_stream[stream] = link
   conn.links_by_id[link_id] = link
+  match hub.cache.tail {
+    Some((group_id, object_id)) =>
+      match
+        conn.operations.set_largest_published_location(
+          request_id, group_id, object_id,
+        ) {
+        Ok(_) => ()
+        Err(Driver(_)) => self.queue_cleanup(conn.id)
+        Err(Session(error)) => self.record_session_error(conn.id, error)
+      }
+    None => ()
+  }
 }
 
 ///|

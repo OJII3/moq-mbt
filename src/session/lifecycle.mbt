@@ -234,6 +234,22 @@ pub fn Session::is_closed(self : Session) -> Bool {
 }
 
 ///|
+/// Whether the peer sent a control GOAWAY. While true, new requests are
+/// rejected with `SessionDraining` and applications should stop issuing or
+/// retrying requests until they reconnect.
+pub fn Session::goaway_received(self : Session) -> Bool {
+  self.control.peer_goaway_received()
+}
+
+///|
+/// Absolute deadline in the session clock domain for a control GOAWAY sent by
+/// this session, or `None` when no GOAWAY was sent, its timeout was zero, or
+/// the session has since ended.
+pub fn Session::goaway_deadline_ms(self : Session) -> UInt64? {
+  self.control.goaway_deadline()
+}
+
+///|
 /// Send a control GOAWAY with an empty New Session URI.
 /// @effects-api
 fn Session::send_goaway(

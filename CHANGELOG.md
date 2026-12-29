@@ -1,5 +1,84 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- **`SessionConfig` gained `max_datagram_token_tracks`**
+  - Affected package: `session`.
+  - Old API: exhaustive `SessionConfig` struct literals that listed every
+    field. New API: `SessionConfig` has an additional
+    `max_datagram_token_tracks : UInt64` field (default 256, `0` is unlimited).
+  - Migration: add `max_datagram_token_tracks: 256UL` to exhaustive literals,
+    or build the value with `..SessionConfig::default()` and override only the
+    fields you need.
+- **`FetchNotice::PeerFetchRequestedNotice` carries `PeerFetchBounds`**
+  - Affected packages: `session`, `driver`, `relay_core`, `replay`,
+    `cmd/track_probe`.
+  - Old API: `PeerFetchRequestedNotice(InboundRequest, TrackName,
+    FetchLocation, FetchLocation, Array[MessageParameter])`.
+  - New API: `PeerFetchRequestedNotice(InboundRequest, TrackName,
+    PeerFetchBounds, Array[MessageParameter])`, where
+    `PeerFetchBounds::Resolved(start, end)` carries the `[start, end)` bounds
+    fixed when the FETCH arrived and `PeerFetchBounds::Unresolved` means the
+    session has no local publisher for the track, so the application resolves a
+    relative `LOCATION_FILTER` from its own state. `PeerFetchBounds` is
+    `#non_exhaustive`.
+  - Migration: match `PeerFetchBounds::{Resolved, Unresolved}` (plus
+    `PeerFetchBounds::..` for the non-exhaustive enum); use `Resolved` bounds
+    directly and resolve `Unresolved` from the notice's `parameters` and your
+    own largest location.
+
+### Features
+
+- **Client application helpers (`app` and `replay`)**
+  - Affected packages: `app` (new), `replay` (new), `session`, `driver`.
+  - `session` adds `fill_latest_parameters(previous_groups)` and
+    `Session::subscribe_latest_effects` / `update_subscription_latest_effects`
+    (exposed as `SessionOperations::subscribe_latest` /
+    `update_subscription_latest`) that merge the latest-fill `FILL_PARAMETERS`
+    into a request and replace a caller-supplied value. It also adds
+    `Session::goaway_received()`, `Session::goaway_deadline_ms()`,
+    `Session::datagram_track(token)`, `Session::track_request_pending(request_id)`,
+    and `Session::abort_fetch_effects(request_id, error_code)` (exposed as
+    `SessionOperations::abort_fetch`). `SessionOperations` forwards the new
+    queries. See `docs/architecture.md` for the session contracts.
+  - New `app` package: `SubscriptionQueue` queues `SUBSCRIBE` and
+    `REQUEST_UPDATE` requests and issues them while the driver accepts work.
+    See `src/app/README.md` for the queue contract.
+  - New `replay` package: `TrackHistory` is a bounded in-memory object history
+    and `ReplayResponder` answers peer `SUBSCRIBE`, subscription updates,
+    `FETCH`, and fill fetch requests from it. See `src/replay/README.md` for
+    the responder contract.
+
+### Fixes
+
+- **Fill fetch inherits subscription parameters**
+  - Affected package: `session`.
+  - `register_fill_fetch` now stores the subscription parameters merged with
+    the inner `FILL_PARAMETERS` (inner values override). Fill fetches therefore
+    inherit `GROUP_ORDER`, range filters, and other subscription parameters as
+    Draft 22 §3.4 requires; previously only the inner fill parameters were
+    stored.
+- **Peer FETCH relative location filters**
+  - Affected packages: `session`, `relay_core`.
+  - A peer standalone `FETCH` with `LocationFilter::RelativeStart(n)` now
+    resolves its start against the publisher's largest published location
+    (`largest_group + 1 - n`) and ends at the largest published object.
+    Relative filters whose resolved start is past the largest published object
+    (including `NextObject` and `RelativeStart(0)` for ordinary groups) are
+    rejected with `INVALID_RANGE` instead of being treated as the whole track.
+    When the session has no local publisher for the track, relative filters
+    are reported as `PeerFetchBounds::Unresolved` so the application (for
+    example `relay_core`) can resolve them.
+  - `relay_core` keeps each connection's largest published location in sync
+    with the track cache tail (including `SUBSCRIBE_TRACKS` outgoing publishes)
+    and resolves `Unresolved` relative filters against the cache, including
+    connections that only fetch. An empty but valid `FETCH` range is
+    accepted with `FETCH_OK` and an empty stream, and a fill fetch response
+    that exceeds the relay's response budget resets its FETCH data stream with
+    `EXCESSIVE_LOAD` instead of sending an empty FIN.
+
 ## draft22-v0.9.0
 
 ### Features

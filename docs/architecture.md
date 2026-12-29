@@ -83,11 +83,23 @@ driver は開設や書き込みの完了、失敗をセッションイベント�
 
 要求の受理段階（pending / accepted / terminal）は共有の `RequestPhase` として扱い、`RequestLifetime` の送受信方向の終了とは別の状態にする。terminal でも `PUBLISH_DONE` 後の Object drain が残るため、stream 数・稼働数・保留中の完了通知と drain 完了条件は `ObjectDrain` に集約する。
 
-track 名の逆引きは session が所有する。`track_for_request`、`subscription_track`、`track_alias_for_request` を公開し、`LocalPublishAccepted`、`LocalSubscriptionEnded` / `PeerSubscriptionEnded`、`ObjectReceived`、`ObjectDatagramReceived` の notice には track を載せ、`LocalPublishAccepted` は alias も返す。アプリケーションは track 名だけを目的とした対応表を持たない。
+track 名の逆引きは session が所有する。`track_for_request`、`subscription_track`、`track_alias_for_request`、`track_request_pending` を公開し、`LocalPublishAccepted`、`LocalSubscriptionEnded` / `PeerSubscriptionEnded`、`ObjectReceived`、`ObjectDatagramReceived` の notice には track を載せ、`LocalPublishAccepted` は alias も返す。アプリケーションは track 名だけを目的とした対応表を持たない。
 
 Object の送信も session 側の状態を使う。`send_object_datagram_for_track` は publisher 側の track から forwarding 中の subscription を列挙し、subscription ごとの Track Alias に詰め替えて datagram を返す。`ObjectGroupWriter` は `open_object_group` が返す `ObjectStreamToken` ベースの thin な handle で、Object ID の採番、`rotate`、FIN 待ち、abort を session の状態だけで説明する。128 objects ごとの rotation のような方針はアプリケーション側に残す。
 
 Object の送信は Stream の開設後に受け付ける。大きな Object は `begin_object` で長さを宣言し、`ObjectWriter::write` で分割して渡し、`finish` で入力の完了を検証する。`write` の chunk は driver の待機バイト上限以下にする。既に生成した単一アクションが上限を超えると `TooLarge` からの再試行はできず、Subgroup の abort が必要になる。受信側は Object を一つの値として組み立て、そのバッファの上限は `SessionConfig::max_object_buffer_bytes` で指定する（既定 16 MiB）。
+
+## アプリケーション向けヘルパー
+
+`session` はプロトコル状態機械と primitive な操作・通知だけを提供し、要求のキューイングや peer 要求への応答は上位パッケージ（`app`、`replay`）が担う。各パッケージの契約と例は [`src/app/README.md`](../src/app/README.md) と [`src/replay/README.md`](../src/replay/README.md) を参照する。
+
+`fill_latest_parameters(previous_groups)` は Draft 22 §9.20.9 の `RelativeStart(n)` が `largest_group + 1 - n` を意味することを吸収し、`RelativeStart(previous_groups + 1)` を返す（`UInt64::max` で飽和）。`previous_groups = 0` は最大グループのみ、`previous_groups = 1` は最大グループとその 1 つ前のグループを要求する。`Session::subscribe_latest_effects` と `Session::update_subscription_latest_effects`（および driver の `SessionOperations::subscribe_latest` / `update_subscription_latest`）は呼び出し側の `FILL_PARAMETERS` をこの値で置き換える。
+
+`Session::goaway_received()` は peer から control GOAWAY を受信したかを返し、true の間は新規要求が `SessionDraining` で拒否される。`Session::goaway_deadline_ms()` は自分が送った control GOAWAY の期限を返す。`Session::datagram_track(token)` は `send_object_datagram` / `send_object_datagram_for_track` が割り当てた token の送信元 track を返し、保持数は `SessionConfig::max_datagram_token_tracks` で上限づける。
+
+fill fetch は subscription のパラメータ（`GROUP_ORDER`、range filters など）を継承し、inner `FILL_PARAMETERS` が同じ種別を override する。`Session::abort_fetch_effects` は受理済みの peer FETCH / fill fetch の FETCH data stream を `AbortSend` でリセットし、fill fetch の subscription は維持する。peer の standalone `FETCH` の `RelativeStart(n)` は `largest_published_location` から `{largest_group + 1 - n, 0}` に解決し、end は largest object とする。解決した start が largest object より後になる相対指定（通常の group では `NextObject` や `RelativeStart(0)`）や、local publisher はあるが largest が存在しない場合は `INVALID_RANGE` で拒否する。FETCH 到着時に確定した bounds は `PeerFetchBounds::Resolved` として通知し、アプリケーションは再解決しない。local publisher が存在しない track では `PeerFetchBounds::Unresolved` を通知し、アプリケーション（`relay_core` など）が自身の状態から解決する。
+
+`TrackHistoryConfig` と `ReplayResponderConfig` の既定値はそれぞれの `default()` だけに置く。count 上限の `0` は無制限、byte 上限の `0` は容量 0 を意味する。
 
 ## セッション設定
 
@@ -107,9 +119,10 @@ Object の送信は Stream の開設後に受け付ける。大きな Object は
 | `max_peer_update_ids` | 1024 | 解決済み peer `REQUEST_UPDATE` ID の重複検出履歴の上限。0 は無制限 |
 | `max_pending_peer_updates` | 16 | 1 つの購読・namespace 要求・`SUBSCRIBE_TRACKS` で応答待ちの peer `REQUEST_UPDATE` の上限。超過時は `EXCESSIVE_LOAD` で拒否し要求を終了する。0 は無制限 |
 | `max_active_namespaces` | 1024 | 1 つの namespace subscription が追跡する active namespace の上限。受信 `NAMESPACE` の超過は `PROTOCOL_VIOLATION` で session を終了し、ローカル publish は `BufferLimitExceeded` を返す。0 は無制限 |
+| `max_datagram_token_tracks` | 256 | `Session::datagram_track` のために保持する Object Datagram token と送信元 track の対応エントリ数の上限。超過時は最も古い token から退避する。0 は無制限 |
 | `max_session_buffered_bytes` | 64 MiB | 全受信バッファと保持メタデータの集約予算。closed route tombstone、discarded marker、保持中の request record（active を含む全保持レコード）、解決済み peer update ID、受信 chunk の保持記憶を計上する。request record は 64 バイト単位で数える。超過する追加は `BufferLimitExceeded`。0 は容量 0 |
 
-バイト上限はバッファ容量であり、`0` はそのバッファに 1 byte も保持できないことを意味する。`max_closed_request_stream_routes`、`max_completed_requests`、`max_peer_update_ids`、`max_pending_peer_updates`、`max_active_namespaces` の `0` は上限なしを意味する。
+バイト上限はバッファ容量であり、`0` はそのバッファに 1 byte も保持できないことを意味する。`max_closed_request_stream_routes`、`max_completed_requests`、`max_peer_update_ids`、`max_pending_peer_updates`、`max_active_namespaces`、`max_datagram_token_tracks` の `0` は上限なしを意味する。
 
 Delivery Timeout の意味論は `Session` が所有する。`Session` は期限付きアクションの締切を計算し、期限切れ時に適用する送信停止コード、`AbortSend`、notice、保留中の datagram send の解放を決める。`Session` は最後に受け取った `Clock` イベントの時刻を期限付き操作の現在時刻として使う。`SessionDriver` は単一の単調時計を所有し、イベント配送・アクション投入・pump・`tick` の境界で共有時刻を `Clock` としてセッションへ供給する。driver は transport への投入直前にも時計を確認し、待機中の期限付きアクションが期限を過ぎていれば、protocol の停止コードや停止通知を捏造せず、中立な `ActionDeadlineExpired(TimedActionId)`（`StreamSend` / `DatagramSend`）イベントで session へ通知し、その待機アクションと同一 stream の待機アクションを破棄する。したがって driver を使うアダプターは `Clock` イベントを手動で注入しない。生の Sans-I/O `Session` を直接使う場合は、期限付きの Object 入力や Subgroup の終了の前に `Clock` イベントを渡す。`Clock` 未初期化のまま時刻を必要とする操作やイベントを `Session` に渡した場合、`Session` はイベントを原子的に拒否して `Err(ClockNotInitialized)` を返し、受け取ったフレームは保持したまま後続の `Clock` で自動的に再処理する。`SessionDriver` は `ClockNotInitialized` を終端失敗にせず、`Clock` を設定した後の `tick` / `pump` で処理を再開する。`SessionDriver::new` は clock 未設定を出発点とし、`set_clock` または `set_now_ms` で時刻を設定する。native / browser の facade は既定で単調時計を設定する。adapter は Stream 確定と FIN 後の abort の能力を session に登録する。Browser の Web Streams は close 処理中の abort を保証できないため、非ゼロの Subgroup Delivery Timeout は明示的に拒否する。
 

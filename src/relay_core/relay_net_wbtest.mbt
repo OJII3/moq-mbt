@@ -61,6 +61,7 @@ fn RelayPeer::publish(
   stream : Int64,
   request_id : UInt64,
   track : @protocol.TrackName,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Unit {
   ignore(
     self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
@@ -73,7 +74,7 @@ fn RelayPeer::publish(
           request_id,
           track,
           track_alias: 1UL,
-          parameters: [],
+          parameters,
           properties: b"",
         }).unwrap(),
       ),
@@ -87,6 +88,7 @@ fn RelayPeer::subscribe(
   stream : Int64,
   request_id : UInt64,
   track : @protocol.TrackName,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Unit {
   ignore(
     self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
@@ -95,7 +97,7 @@ fn RelayPeer::subscribe(
     self.driver.receive(
       StreamData(
         StreamId(stream),
-        @protocol.encode_subscribe({ request_id, track, parameters: [], }).unwrap(),
+        @protocol.encode_subscribe({ request_id, track, parameters, }).unwrap(),
       ),
     ),
   )
@@ -177,6 +179,27 @@ fn RelayPeer::fetch(
 }
 
 ///|
+fn RelayPeer::fetch_with_parameters(
+  self : RelayPeer,
+  stream : Int64,
+  request_id : UInt64,
+  track : @protocol.TrackName,
+  parameters : Array[@protocol.MessageParameter],
+) -> Unit {
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_fetch({ request_id, track, parameters, }).unwrap(),
+      ),
+    ),
+  )
+}
+
+///|
 fn peer_accept_local_publish(peer : RelayPeer, stream : Int64) -> Unit {
   ignore(
     peer.driver.receive(
@@ -213,6 +236,29 @@ fn test_object_frame(
   payload : Bytes,
 ) -> @protocol.SubgroupFrame {
   { object_id, status: Normal, properties: b"", payload, }
+}
+
+///|
+fn feed_test_object(
+  peer : RelayPeer,
+  stream : Int64,
+  group_id : UInt64,
+  object_id : UInt64,
+  payload : Bytes,
+) -> Unit {
+  ignore(
+    peer.driver.receive(InboundStreamStarted(StreamId(stream), Unidirectional)),
+  )
+  ignore(
+    peer.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_subgroup_stream(test_object_header(1UL, group_id), [
+          test_object_frame(object_id, payload),
+        ]).unwrap(),
+      ),
+    ),
+  )
 }
 
 ///|
@@ -284,6 +330,93 @@ fn transport_has_request_error(
     }
   }
   false
+}
+
+///|
+fn transport_fetch_ok(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> @protocol.FetchOkMessage? {
+  for call in calls {
+    match call {
+      Send(StreamId(id), bytes, _) =>
+        if id == stream {
+          match @protocol.decode_control(bytes) {
+            Complete(FetchOk(response), _) => return Some(response)
+            _ => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+fn transport_fetch_request(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> @protocol.FetchMessage? {
+  for call in calls {
+    match call {
+      Send(StreamId(id), bytes, _) =>
+        if id == stream {
+          match @protocol.decode_control(bytes) {
+            Complete(Fetch(message), _) => return Some(message)
+            _ => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+fn transport_abort_code(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> UInt64? {
+  for call in calls {
+    match call {
+      AbortSend(StreamId(id), code) => if id == stream { return Some(code) }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+fn transport_fin_count(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> Int32 {
+  let mut count = 0
+  for call in calls {
+    match call {
+      Send(StreamId(id), _, fin) => if id == stream && fin { count = count + 1 }
+      _ => ()
+    }
+  }
+  count
+}
+
+///|
+fn transport_stream_bytes(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> Bytes {
+  let mut bytes : Bytes = b""
+  for call in calls {
+    match call {
+      Send(StreamId(id), data, fin) =>
+        if id == stream && !fin {
+          bytes = bytes + data
+        }
+      _ => ()
+    }
+  }
+  bytes
 }
 
 ///|
@@ -1467,4 +1600,514 @@ test "cached FETCH over the response budget is rejected with EXCESSIVE_LOAD" {
   assert_true(sub_conn.fetch_responses.is_empty())
   let calls = sub.transport.take_calls()
   assert_true(transport_has_request_error(calls, 50, 0x9UL))
+}
+
+///|
+test "relay propagates cache tail to subscriptions and resolves relative FETCH from it" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 1UL, 0UL, b"a")
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((1UL, 0UL)))
+  sub.subscribe(42, 2UL, track)
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  assert_eq(sub_conn.registrations.length(), 1)
+  feed_test_object(publisher, 61, 5UL, 0UL, b"b")
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((5UL, 0UL)))
+  assert_true(sub.transport.complete_open(Opened(StreamId(60))))
+  core.cycle(0UL)
+  ignore(sub.transport.take_calls())
+  sub.fetch_with_parameters(50, 4UL, track, [LocationFilter(RelativeStart(1UL))])
+  core.cycle(0UL)
+  let calls = sub.transport.take_calls()
+  match transport_fetch_ok(calls, 50) {
+    Some(response) => {
+      assert_eq(response.end_location, { group: 5UL, object: 0UL, })
+      assert_eq(response.end_of_track, 0)
+    }
+    None => fail("expected FETCH_OK")
+  }
+  assert_true(sub.transport.complete_open(Opened(StreamId(70))))
+  core.cycle(0UL)
+  let data_calls = sub.transport.take_calls()
+  let stream_bytes = transport_stream_bytes(data_calls, 70)
+  match @protocol.decode_fetch_header(stream_bytes) {
+    Complete(header, header_bytes) => {
+      assert_eq(header.request_id, 4UL)
+      let decoder = @protocol.FetchDataDecoder::new(Ascending)
+      let mut remaining = stream_bytes[header_bytes:].to_owned()
+      match decoder.decode_next(remaining) {
+        Complete(FetchDataObject(object), frame_bytes) => {
+          assert_eq(object.group_id, 5UL)
+          assert_eq(object.object_id, 0UL)
+          remaining = remaining[frame_bytes:].to_owned()
+        }
+        _ => fail("expected a FETCH object frame")
+      }
+      assert_true(remaining.is_empty())
+    }
+    _ => fail("expected a FETCH_HEADER")
+  }
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "relay resolves relative FETCH from cache tail for a FETCH-only connection" {
+  let core = RelayCore::new(RelayConfig::default())
+  let fetcher = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  fetcher.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 1UL, 0UL, b"a")
+  feed_test_object(publisher, 61, 5UL, 0UL, b"b")
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((5UL, 0UL)))
+  assert_true(
+    core.connections.get(fetcher.id).unwrap().registrations.is_empty(),
+  )
+  ignore(fetcher.transport.take_calls())
+  fetcher.fetch_with_parameters(50, 4UL, track, [
+    LocationFilter(RelativeStart(1UL)),
+  ])
+  core.cycle(0UL)
+  let calls = fetcher.transport.take_calls()
+  match transport_fetch_ok(calls, 50) {
+    Some(response) => {
+      assert_eq(response.end_location, { group: 5UL, object: 0UL, })
+      assert_eq(response.end_of_track, 0)
+    }
+    None => fail("expected FETCH_OK")
+  }
+  assert_true(fetcher.transport.complete_open(Opened(StreamId(70))))
+  core.cycle(0UL)
+  let data_calls = fetcher.transport.take_calls()
+  let stream_bytes = transport_stream_bytes(data_calls, 70)
+  match @protocol.decode_fetch_header(stream_bytes) {
+    Complete(header, header_bytes) => {
+      assert_eq(header.request_id, 4UL)
+      let decoder = @protocol.FetchDataDecoder::new(Ascending)
+      let mut remaining = stream_bytes[header_bytes:].to_owned()
+      match decoder.decode_next(remaining) {
+        Complete(FetchDataObject(object), frame_bytes) => {
+          assert_eq(object.group_id, 5UL)
+          assert_eq(object.object_id, 0UL)
+          remaining = remaining[frame_bytes:].to_owned()
+        }
+        _ => fail("expected a FETCH object frame")
+      }
+      assert_true(remaining.is_empty())
+    }
+    _ => fail("expected a FETCH_HEADER")
+  }
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "relay rejects RelativeStart(0), NextObject, and relative FETCH without a cache tail" {
+  let core = RelayCore::new(RelayConfig::default())
+  let fetcher = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  fetcher.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  ignore(fetcher.transport.take_calls())
+  fetcher.fetch_with_parameters(50, 4UL, track, [
+    LocationFilter(RelativeStart(1UL)),
+  ])
+  core.cycle(0UL)
+  assert_true(
+    transport_has_request_error(fetcher.transport.take_calls(), 50, 0x11UL),
+  )
+  feed_test_object(publisher, 60, 5UL, 0UL, b"a")
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((5UL, 0UL)))
+  ignore(fetcher.transport.take_calls())
+  fetcher.fetch_with_parameters(51, 6UL, track, [
+    LocationFilter(RelativeStart(0UL)),
+  ])
+  core.cycle(0UL)
+  assert_true(
+    transport_has_request_error(fetcher.transport.take_calls(), 51, 0x11UL),
+  )
+  fetcher.fetch_with_parameters(52, 8UL, track, [LocationFilter(NextObject)])
+  core.cycle(0UL)
+  assert_true(
+    transport_has_request_error(fetcher.transport.take_calls(), 52, 0x11UL),
+  )
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "empty but valid cached FETCH accepts with FETCH_OK and an empty FIN" {
+  let core = RelayCore::new(RelayConfig::default())
+  let fetcher = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  fetcher.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 5UL, 0UL, b"a")
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((5UL, 0UL)))
+  core.transport_closed(publisher.id)
+  core.cycle(0UL)
+  assert_false(core.connection_exists(publisher.id))
+  ignore(fetcher.transport.take_calls())
+  fetcher.fetch(50, 4UL, track, { group: 2UL, object: 0UL, }, {
+    group: 3UL,
+    object: 0UL,
+  })
+  core.cycle(0UL)
+  let calls = fetcher.transport.take_calls()
+  match transport_fetch_ok(calls, 50) {
+    Some(response) => {
+      assert_eq(response.end_location, {
+        group: 3UL,
+        object: 0xffffffffffffffffUL,
+      })
+      assert_eq(response.end_of_track, 0)
+    }
+    None => fail("expected FETCH_OK")
+  }
+  assert_true(fetcher.transport.complete_open(Opened(StreamId(70))))
+  core.cycle(0UL)
+  let data_calls = fetcher.transport.take_calls()
+  assert_eq(transport_fin_count(data_calls, 70), 1)
+  let stream_bytes = transport_stream_bytes(data_calls, 70)
+  match @protocol.decode_fetch_header(stream_bytes) {
+    Complete(header, header_bytes) => {
+      assert_eq(header.request_id, 4UL)
+      assert_true(header_bytes == stream_bytes.length())
+    }
+    _ => fail("expected a FETCH_HEADER")
+  }
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "fill FETCH over the response budget resets its data stream" {
+  let config = { ..RelayConfig::default(), max_fetch_response_bytes: 1UL, }
+  let core = RelayCore::new(config)
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 0UL, 0UL, b"a")
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((0UL, 0UL)))
+  ignore(sub.transport.take_calls())
+  sub.subscribe(42, 2UL, track, parameters=[
+    FillParameters([LocationFilter(AbsoluteStart(0UL, 0UL))]),
+  ])
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  assert_true(sub_conn.fetch_responses.is_empty())
+  assert_true(sub_conn.fill_request_links.is_empty())
+  assert_true(sub.transport.complete_open(Opened(StreamId(70))))
+  core.cycle(0UL)
+  let calls = sub.transport.take_calls()
+  assert_eq(transport_abort_code(calls, 70), Some(0x9UL))
+  assert_eq(transport_fin_count(calls, 70), 0)
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "relative FETCH keeps session bounds when the cache advances in the same cycle" {
+  let core = RelayCore::new(RelayConfig::default())
+  let publisher = RelayPeer::new(core)
+  let sub = RelayPeer::new(core)
+  publisher.connect()
+  sub.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 1UL, 0UL, b"a")
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((1UL, 0UL)))
+  sub.subscribe(42, 2UL, track)
+  core.cycle(0UL)
+  assert_eq(core.connections.get(sub.id).unwrap().registrations.length(), 1)
+  ignore(sub.transport.take_calls())
+  sub.fetch_with_parameters(50, 4UL, track, [LocationFilter(RelativeStart(1UL))])
+  feed_test_object(publisher, 61, 5UL, 0UL, b"b")
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((5UL, 0UL)))
+  let calls = sub.transport.take_calls()
+  match transport_fetch_ok(calls, 50) {
+    Some(response) => {
+      assert_eq(response.end_location, { group: 1UL, object: 0UL, })
+      assert_eq(response.end_of_track, 0)
+    }
+    None => fail("expected FETCH_OK")
+  }
+  assert_true(sub.transport.complete_open(Opened(StreamId(60))))
+  core.cycle(0UL)
+  assert_true(sub.transport.complete_open(Opened(StreamId(70))))
+  core.cycle(0UL)
+  let data_calls = sub.transport.take_calls()
+  let stream_bytes = transport_stream_bytes(data_calls, 70)
+  match @protocol.decode_fetch_header(stream_bytes) {
+    Complete(header, header_bytes) => {
+      assert_eq(header.request_id, 4UL)
+      let decoder = @protocol.FetchDataDecoder::new(Ascending)
+      let mut remaining = stream_bytes[header_bytes:].to_owned()
+      match decoder.decode_next(remaining) {
+        Complete(FetchDataObject(object), frame_bytes) => {
+          assert_eq(object.group_id, 1UL)
+          assert_eq(object.object_id, 0UL)
+          remaining = remaining[frame_bytes:].to_owned()
+        }
+        _ => fail("expected a FETCH object frame")
+      }
+      assert_true(remaining.is_empty())
+    }
+    _ => fail("expected a FETCH_HEADER")
+  }
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "relative FETCH resolves from the LargestObject publish parameter without a cache tail" {
+  let core = RelayCore::new(RelayConfig::default())
+  let publisher = RelayPeer::new(core)
+  let fetcher = RelayPeer::new(core)
+  publisher.connect()
+  fetcher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track, parameters=[LargestObject(5UL, 0UL)])
+  core.cycle(0UL)
+  assert_true(core.tracks[track_key(track)].cache.tail is None)
+  ignore(publisher.transport.take_calls())
+  ignore(fetcher.transport.take_calls())
+  fetcher.fetch_with_parameters(50, 4UL, track, [
+    LocationFilter(RelativeStart(1UL)),
+  ])
+  core.cycle(0UL)
+  assert_true(publisher.transport.complete_open(Opened(StreamId(80))))
+  core.cycle(0UL)
+  let calls = publisher.transport.take_calls()
+  match transport_fetch_request(calls, 80) {
+    Some(message) => {
+      assert_eq(message.track, track)
+      let mut filter : @protocol.LocationFilter? = None
+      for parameter in message.parameters {
+        if parameter is LocationFilter(value) {
+          filter = Some(value)
+        }
+      }
+      assert_eq(filter, Some(AbsoluteRange(5UL, 0UL, 5UL, 0UL)))
+    }
+    None => fail("expected an upstream FETCH")
+  }
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "cache clear keeps the subscription session's largest published location" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 5UL, 0UL, b"a")
+  core.cycle(0UL)
+  sub.subscribe(42, 2UL, track)
+  core.cycle(0UL)
+  let hub = core.tracks[track_key(track)]
+  assert_eq(hub.cache.tail, Some((5UL, 0UL)))
+  core.clear_track_cache(hub)
+  assert_true(hub.cache.tail is None)
+  ignore(sub.transport.take_calls())
+  ignore(publisher.transport.take_calls())
+  sub.fetch_with_parameters(50, 4UL, track, [LocationFilter(RelativeStart(1UL))])
+  core.cycle(0UL)
+  assert_true(publisher.transport.complete_open(Opened(StreamId(80))))
+  core.cycle(0UL)
+  let calls = publisher.transport.take_calls()
+  match transport_fetch_request(calls, 80) {
+    Some(message) => {
+      let mut filter : @protocol.LocationFilter? = None
+      for parameter in message.parameters {
+        if parameter is LocationFilter(value) {
+          filter = Some(value)
+        }
+      }
+      assert_eq(filter, Some(AbsoluteRange(5UL, 0UL, 5UL, 0UL)))
+    }
+    None => fail("expected an upstream FETCH")
+  }
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "RelativeStart(0) is valid when the cache tail is in the max group" {
+  let core = RelayCore::new(RelayConfig::default())
+  let publisher = RelayPeer::new(core)
+  let fetcher = RelayPeer::new(core)
+  publisher.connect()
+  fetcher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 0xffffffffffffffffUL, 0UL, b"a")
+  core.cycle(0UL)
+  assert_eq(
+    core.tracks[track_key(track)].cache.tail,
+    Some((0xffffffffffffffffUL, 0UL)),
+  )
+  ignore(fetcher.transport.take_calls())
+  fetcher.fetch_with_parameters(50, 4UL, track, [
+    LocationFilter(RelativeStart(0UL)),
+  ])
+  core.cycle(0UL)
+  let calls = fetcher.transport.take_calls()
+  match transport_fetch_ok(calls, 50) {
+    Some(response) => {
+      assert_eq(response.end_location, {
+        group: 0xffffffffffffffffUL,
+        object: 0UL,
+      })
+      assert_eq(response.end_of_track, 0)
+    }
+    None => fail("expected FETCH_OK")
+  }
+  assert_true(fetcher.transport.complete_open(Opened(StreamId(70))))
+  core.cycle(0UL)
+  let data_calls = fetcher.transport.take_calls()
+  let stream_bytes = transport_stream_bytes(data_calls, 70)
+  match @protocol.decode_fetch_header(stream_bytes) {
+    Complete(header, header_bytes) => {
+      assert_eq(header.request_id, 4UL)
+      let decoder = @protocol.FetchDataDecoder::new(Ascending)
+      let mut remaining = stream_bytes[header_bytes:].to_owned()
+      match decoder.decode_next(remaining) {
+        Complete(FetchDataObject(object), frame_bytes) => {
+          assert_eq(object.group_id, 0xffffffffffffffffUL)
+          assert_eq(object.object_id, 0UL)
+          remaining = remaining[frame_bytes:].to_owned()
+        }
+        _ => fail("expected a FETCH object frame")
+      }
+      assert_true(remaining.is_empty())
+    }
+    _ => fail("expected a FETCH_HEADER")
+  }
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "SUBSCRIBE_TRACKS outgoing publish seeds and propagates largest for relative FETCH" {
+  let core = RelayCore::new(RelayConfig::default())
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 1UL, 0UL, b"a")
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((1UL, 0UL)))
+  ignore(sub.transport.take_calls())
+  sub.subscribe_tracks(40, 0UL, prefix)
+  core.cycle(0UL)
+  assert_true(sub.transport.complete_open(Opened(StreamId(20))))
+  core.cycle(0UL)
+  ignore(sub.transport.take_calls())
+  peer_accept_local_publish(sub, 20)
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  assert_eq(sub_conn.outgoing_publishes.length(), 1)
+  assert_eq(core.tracks[track_key(track)].links.length(), 1)
+  ignore(sub.transport.take_calls())
+  sub.fetch_with_parameters(50, 4UL, track, [LocationFilter(RelativeStart(1UL))])
+  core.cycle(0UL)
+  let calls = sub.transport.take_calls()
+  match transport_fetch_ok(calls, 50) {
+    Some(response) => {
+      assert_eq(response.end_location, { group: 1UL, object: 0UL, })
+      assert_eq(response.end_of_track, 0)
+    }
+    None => fail("expected FETCH_OK")
+  }
+  assert_true(sub.transport.complete_open(Opened(StreamId(70))))
+  core.cycle(0UL)
+  let data_calls = sub.transport.take_calls()
+  let stream_bytes = transport_stream_bytes(data_calls, 70)
+  match @protocol.decode_fetch_header(stream_bytes) {
+    Complete(header, header_bytes) => {
+      assert_eq(header.request_id, 4UL)
+      let decoder = @protocol.FetchDataDecoder::new(Ascending)
+      let mut remaining = stream_bytes[header_bytes:].to_owned()
+      match decoder.decode_next(remaining) {
+        Complete(FetchDataObject(object), frame_bytes) => {
+          assert_eq(object.group_id, 1UL)
+          assert_eq(object.object_id, 0UL)
+          remaining = remaining[frame_bytes:].to_owned()
+        }
+        _ => fail("expected a FETCH object frame")
+      }
+      assert_true(remaining.is_empty())
+    }
+    _ => fail("expected a FETCH_HEADER")
+  }
+  feed_test_object(publisher, 61, 5UL, 0UL, b"b")
+  core.cycle(0UL)
+  assert_eq(core.tracks[track_key(track)].cache.tail, Some((5UL, 0UL)))
+  assert_true(sub.transport.complete_open(Opened(StreamId(60))))
+  core.cycle(0UL)
+  ignore(sub.transport.take_calls())
+  sub.fetch_with_parameters(51, 6UL, track, [LocationFilter(RelativeStart(1UL))])
+  core.cycle(0UL)
+  let calls = sub.transport.take_calls()
+  match transport_fetch_ok(calls, 51) {
+    Some(response) => {
+      assert_eq(response.end_location, { group: 5UL, object: 0UL, })
+      assert_eq(response.end_of_track, 0)
+    }
+    None => fail("expected FETCH_OK")
+  }
+  assert_true(sub.transport.complete_open(Opened(StreamId(72))))
+  core.cycle(0UL)
+  let data_calls = sub.transport.take_calls()
+  let stream_bytes = transport_stream_bytes(data_calls, 72)
+  match @protocol.decode_fetch_header(stream_bytes) {
+    Complete(header, header_bytes) => {
+      assert_eq(header.request_id, 6UL)
+      let decoder = @protocol.FetchDataDecoder::new(Ascending)
+      let mut remaining = stream_bytes[header_bytes:].to_owned()
+      match decoder.decode_next(remaining) {
+        Complete(FetchDataObject(object), frame_bytes) => {
+          assert_eq(object.group_id, 5UL)
+          assert_eq(object.object_id, 0UL)
+          remaining = remaining[frame_bytes:].to_owned()
+        }
+        _ => fail("expected a FETCH object frame")
+      }
+      assert_true(remaining.is_empty())
+    }
+    _ => fail("expected a FETCH_HEADER")
+  }
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
 }

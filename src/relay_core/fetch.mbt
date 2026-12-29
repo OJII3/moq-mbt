@@ -200,6 +200,25 @@ fn RelayCore::finish_fetch_without_response(
 }
 
 ///|
+/// Draft 22 §3.4.1 signals a fill failure by resetting the stream; an empty
+/// FIN would report the range as complete. Resetting a fill fetch stream
+/// leaves its subscription alive.
+fn RelayCore::abort_fill_fetch(
+  self : RelayCore,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+) -> Unit {
+  match conn.operations.abort_fetch(request_id, 0x9UL) {
+    Ok(_) => self.finish_fill_for_request(conn, request_id)
+    Err(Driver(_)) => self.queue_cleanup(conn.id)
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
+      self.finish_fetch_without_response(conn, request_id)
+    }
+  }
+}
+
+///|
 fn fetch_inclusive_end(
   end : @protocol.FetchLocation,
 ) -> @protocol.FetchLocation {
@@ -341,6 +360,9 @@ fn plan_fetch_range(
   descending : Bool,
 ) -> Array[FetchEmission] {
   let result : Array[FetchEmission] = []
+  if objects.is_empty() {
+    return result
+  }
   if !fetch_range_valid(start, end) {
     return result
   }
@@ -426,30 +448,98 @@ fn fetch_track_properties(
 }
 
 ///|
+fn fetch_location_filter(
+  parameters : Array[@protocol.MessageParameter],
+) -> @protocol.LocationFilter {
+  for parameter in parameters {
+    if parameter is LocationFilter(filter) {
+      return filter
+    }
+  }
+  Unfiltered
+}
+
+///|
+fn largest_object_parameter(
+  parameters : Array[@protocol.MessageParameter],
+) -> (UInt64, UInt64)? {
+  for parameter in parameters {
+    if parameter is LargestObject(group_id, object_id) {
+      return Some((group_id, object_id))
+    }
+  }
+  None
+}
+
+///|
+priv struct ResolvedFetchBounds {
+  start : @protocol.FetchLocation
+  end : @protocol.FetchLocation
+}
+
+///|
+fn resolve_peer_fetch_bounds(
+  parameters : Array[@protocol.MessageParameter],
+  bounds : @session.PeerFetchBounds,
+  tail : (UInt64, UInt64)?,
+  publish_parameters : Array[@protocol.MessageParameter],
+) -> ResolvedFetchBounds? {
+  match bounds {
+    Resolved(start, end) => Some({ start, end, })
+    Unresolved =>
+      match fetch_location_filter(parameters) {
+        RelativeStart(groups_back) => {
+          let largest = match tail {
+            Some(value) => Some(value)
+            None => largest_object_parameter(publish_parameters)
+          }
+          match largest {
+            Some((group_id, object_id)) => {
+              let start_group = @moq_core.relative_start_group(
+                group_id, groups_back,
+              )
+              if start_group > group_id {
+                None
+              } else {
+                Some({
+                  start: { group: start_group, object: 0UL, },
+                  end: fetch_internal_end({
+                    group: group_id,
+                    object: object_id,
+                  }),
+                })
+              }
+            }
+            None => None
+          }
+        }
+        _ => None
+      }
+    @session.PeerFetchBounds::.. => None
+  }
+}
+
+///|
 fn RelayCore::serve_cached_peer_fetch(
   self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
   hub : HubTrack,
   _key : String,
-  start : @protocol.FetchLocation,
-  end : @protocol.FetchLocation,
+  bounds : ResolvedFetchBounds,
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
   let descending = fetch_group_order_descending(parameters)
-  let objects = hub.cache.range_objects(start, end, descending)
-  if objects.is_empty() {
-    self.reject_fetch(conn, token, 0x11UL)
-    return
-  }
   let end_location = match
-    clamp_fetch_end_location(start, end, hub.cache.tail) {
+    clamp_fetch_end_location(bounds.start, bounds.end, hub.cache.tail) {
     Some(value) => value
     None => {
       self.reject_fetch(conn, token, 0x11UL)
       return
     }
   }
+  let exclusive_end = fetch_internal_end(end_location)
+  let objects = hub.cache.range_objects(bounds.start, exclusive_end, descending)
   let is_tail = match hub.cache.tail {
     Some((group_id, object_id)) =>
       group_id == end_location.group && object_id == end_location.object
@@ -460,12 +550,7 @@ fn RelayCore::serve_cached_peer_fetch(
   } else {
     0
   }
-  let plan = plan_fetch_range(
-    objects,
-    start,
-    fetch_internal_end(end_location),
-    descending,
-  )
+  let plan = plan_fetch_range(objects, bounds.start, exclusive_end, descending)
   let plan_bytes = fetch_emissions_bytes(plan)
   if self.fetch_response_would_exceed(conn, plan_bytes) {
     self.reject_fetch(conn, token, 0x9UL)
@@ -499,8 +584,7 @@ fn RelayCore::handle_peer_fetch(
   conn : RelayConnection,
   token : @session.InboundRequest,
   track : @protocol.TrackName,
-  start : @protocol.FetchLocation,
-  end : @protocol.FetchLocation,
+  bounds : @session.PeerFetchBounds,
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
   let key = track_key(track)
@@ -511,19 +595,40 @@ fn RelayCore::handle_peer_fetch(
       return
     }
   }
+  let resolved = match
+    resolve_peer_fetch_bounds(
+      parameters,
+      bounds,
+      hub.cache.tail,
+      hub.parameters,
+    ) {
+    Some(value) => value
+    None => {
+      self.reject_fetch(conn, token, 0x11UL)
+      return
+    }
+  }
   let healthy_publisher = self.healthy_publisher_for_track(hub, key)
   if healthy_publisher is Some(_) &&
-    fetch_request_needs_upstream(hub, start, end, true) {
+    fetch_request_needs_upstream(hub, resolved.start, resolved.end, true) {
     if self.upstream_fetches.length().to_uint64() >=
       self.config.max_upstream_fetch_jobs {
       self.reject_fetch(conn, token, 0x9UL)
       return
     }
-    if self.start_upstream_fetch(conn, token, hub, key, start, end, parameters) {
+    if self.start_upstream_fetch(
+        conn,
+        token,
+        hub,
+        key,
+        resolved.start,
+        resolved.end,
+        parameters,
+      ) {
       return
     }
   }
-  self.serve_cached_peer_fetch(conn, token, hub, key, start, end, parameters)
+  self.serve_cached_peer_fetch(conn, token, hub, key, resolved, parameters)
 }
 
 ///|
@@ -658,7 +763,7 @@ fn RelayCore::serve_fill_objects(
   let plan = plan_fetch_range(objects, start, end, descending)
   let plan_bytes = fetch_emissions_bytes(plan)
   if self.fetch_response_would_exceed(conn, plan_bytes) {
-    self.finish_fetch_without_response(conn, request_id)
+    self.abort_fill_fetch(conn, request_id)
     return
   }
   ignore(self.enqueue_fetch_response(conn, request_id, plan))

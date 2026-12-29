@@ -67,7 +67,7 @@ jobs:
           moon build --target js src/cmd/web_interop_probe
 
       - name: Check portable packages on WebAssembly
-        run: moon check --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core
+        run: moon check --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/app src/replay
 
       - name: Run MoonBit tests
         run: moon test
@@ -80,8 +80,8 @@ jobs:
 
       - name: Run protocol and session tests on JavaScript and WebAssembly
         run: |
-          moon test --target js src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/js_adapter
-          moon test --target wasm-gc src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core
+          moon test --target js src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/js_adapter src/app src/replay
+          moon test --target wasm-gc src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/app src/replay
 
       - name: Check formatting
         run: moon fmt --check

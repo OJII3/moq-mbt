@@ -2,6 +2,17 @@
 // Regenerate with: python3 scripts/generate_driver_operations.py
 
 ///|
+/// Run `Session::abort_fetch` through the driver, routing emitted actions and draining notices.
+pub fn SessionOperations::abort_fetch(
+  self : SessionOperations,
+  request_id : @session.RequestId,
+  error_code : UInt64,
+) -> Result[Unit, SessionOperationError] {
+  let session = self.session
+  self.run_effects(fn() { session.abort_fetch_effects(request_id, error_code) })
+}
+
+///|
 /// Run `Session::abort_object_stream` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::abort_object_stream(
   self : SessionOperations,
@@ -214,6 +225,15 @@ pub fn SessionOperations::close(
 }
 
 ///|
+/// Forward `Session::datagram_track` to the underlying session state.
+pub fn SessionOperations::datagram_track(
+  self : SessionOperations,
+  token : @session.DatagramToken,
+) -> @protocol.TrackName? {
+  self.session.datagram_track(token)
+}
+
+///|
 /// Forward `Session::desired_subscriptions` to the underlying session state.
 pub fn SessionOperations::desired_subscriptions(
   self : SessionOperations,
@@ -285,6 +305,20 @@ pub fn SessionOperations::forget_desired_subscriptions(
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
   self.run_effects(fn() { session.forget_desired_subscriptions_effects(track) })
+}
+
+///|
+/// Forward `Session::goaway_deadline_ms` to the underlying session state.
+pub fn SessionOperations::goaway_deadline_ms(
+  self : SessionOperations,
+) -> UInt64? {
+  self.session.goaway_deadline_ms()
+}
+
+///|
+/// Forward `Session::goaway_received` to the underlying session state.
+pub fn SessionOperations::goaway_received(self : SessionOperations) -> Bool {
+  self.session.goaway_received()
 }
 
 ///|
@@ -678,6 +712,20 @@ pub fn SessionOperations::state(
 }
 
 ///|
+/// Run `Session::subscribe_latest` through the driver, routing emitted actions and draining notices.
+pub fn SessionOperations::subscribe_latest(
+  self : SessionOperations,
+  track : @protocol.TrackName,
+  previous_groups : UInt64,
+  parameters~ : Array[@protocol.MessageParameter] = [],
+) -> Result[@session.RequestId, SessionOperationError] {
+  let session = self.session
+  self.run_with_effects(fn() {
+    session.subscribe_latest_effects(track, previous_groups, parameters~)
+  })
+}
+
+///|
 /// Run `Session::subscribe_namespace` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::subscribe_namespace(
   self : SessionOperations,
@@ -751,6 +799,15 @@ pub fn SessionOperations::track_for_request(
   request_id : @session.RequestId,
 ) -> @protocol.TrackName? {
   self.session.track_for_request(request_id)
+}
+
+///|
+/// Forward `Session::track_request_pending` to the underlying session state.
+pub fn SessionOperations::track_request_pending(
+  self : SessionOperations,
+  request_id : @session.RequestId,
+) -> Bool {
+  self.session.track_request_pending(request_id)
 }
 
 ///|
@@ -828,6 +885,24 @@ pub fn SessionOperations::update_subscription(
   let session = self.session
   self.run_with_effects(fn() {
     session.update_subscription_effects(request_id, parameters)
+  })
+}
+
+///|
+/// Run `Session::update_subscription_latest` through the driver, routing emitted actions and draining notices.
+pub fn SessionOperations::update_subscription_latest(
+  self : SessionOperations,
+  request_id : @session.RequestId,
+  previous_groups : UInt64,
+  parameters~ : Array[@protocol.MessageParameter] = [],
+) -> Result[@session.RequestId, SessionOperationError] {
+  let session = self.session
+  self.run_with_effects(fn() {
+    session.update_subscription_latest_effects(
+      request_id,
+      previous_groups,
+      parameters~,
+    )
   })
 }
 

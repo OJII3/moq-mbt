@@ -82,6 +82,24 @@ test "scripted transport retries sends in order" {
 }
 
 ///|
+test "set_send_acceptance changes the default for unscripted sends" {
+  let transport = @test_support.ScriptedTransport::new()
+  transport.set_send_acceptance(Retry)
+  let session = @test_support.client_session()
+  let driver = @test_support.session_driver(transport, session)
+  assert_eq(driver.dispatch([SendChunk(StreamId(10L), b"first")]), Accepted)
+  assert_eq(driver.pending_action_count(), 1)
+  assert_eq(transport.take_calls().length(), 1)
+  driver.pump()
+  assert_eq(driver.pending_action_count(), 1)
+  assert_eq(transport.take_calls().length(), 1)
+  transport.set_send_acceptance(Accepted)
+  driver.pump()
+  assert_eq(driver.pending_action_count(), 0)
+  assert_eq(transport.take_calls().length(), 1)
+}
+
+///|
 test "scripted transport Fatal fails the driver" {
   let transport = @test_support.ScriptedTransport::new()
   transport.script_sends([Fatal(Unavailable)])

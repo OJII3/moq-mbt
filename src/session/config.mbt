@@ -56,6 +56,13 @@ pub(all) struct SessionConfig {
   /// PROTOCOL_VIOLATION, and a local publish operation returns
   /// `BufferLimitExceeded`. Zero disables the bound. Default 1024.
   max_active_namespaces : UInt64
+  /// Maximum number of Object Datagram tokens whose sending track is retained
+  /// for `Session::datagram_track`, counted in token entries. When the bound is
+  /// exceeded the oldest recorded token is evicted. Zero disables eviction and
+  /// retains every token for the session lifetime. Default 256, which covers
+  /// several in-flight Datagram windows without retaining one entry per token
+  /// on a long-lived connection.
+  max_datagram_token_tracks : UInt64
   /// Aggregate byte budget across all receive buffers plus retained metadata:
   /// closed request-stream route tombstones, discarded markers, retained
   /// request records (active as well as completed), and resolved peer update
@@ -79,6 +86,7 @@ pub fn SessionConfig::default() -> SessionConfig {
     max_peer_update_ids: 1024UL,
     max_pending_peer_updates: 16UL,
     max_active_namespaces: 1024UL,
+    max_datagram_token_tracks: 256UL,
     max_session_buffered_bytes: 64UL * 1024UL * 1024UL,
   }
 }

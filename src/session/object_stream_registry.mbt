@@ -66,6 +66,8 @@ priv struct ObjectStreamRegistry {
   pending_object_streams : Map[ObjectStreamToken, PendingObjectStream]
   outgoing_object_streams : Map[StreamId, OutgoingObjectStream]
   group_streams : Map[ObjectStreamToken, StreamId]
+  datagram_token_tracks : Map[DatagramToken, @protocol.TrackName]
+  datagram_token_order : Array[DatagramToken]
   mut next_object_token : UInt64
   mut next_datagram_token : UInt64
   mut timed_outgoing_streams : Int32
@@ -79,6 +81,8 @@ fn ObjectStreamRegistry::new() -> ObjectStreamRegistry {
     pending_object_streams: {},
     outgoing_object_streams: {},
     group_streams: {},
+    datagram_token_tracks: {},
+    datagram_token_order: [],
     next_object_token: 0UL,
     next_datagram_token: 0UL,
     timed_outgoing_streams: 0,
@@ -92,6 +96,8 @@ fn ObjectStreamRegistry::clear(self : ObjectStreamRegistry) -> Unit {
   self.pending_object_streams.clear()
   self.outgoing_object_streams.clear()
   self.group_streams.clear()
+  self.datagram_token_tracks.clear()
+  self.datagram_token_order.clear()
   self.timed_outgoing_streams = 0
 }
 
@@ -121,6 +127,33 @@ fn ObjectStreamRegistry::allocate_datagram_token(
   let token = DatagramToken(self.next_datagram_token)
   self.next_datagram_token = token.to_uint64() + 1UL
   token
+}
+
+///|
+fn ObjectStreamRegistry::record_datagram_track(
+  self : ObjectStreamRegistry,
+  token : DatagramToken,
+  track : @protocol.TrackName,
+  limit : UInt64,
+) -> Unit {
+  if self.datagram_token_tracks.get(token) is None {
+    self.datagram_token_order.push(token)
+  }
+  self.datagram_token_tracks[token] = track
+  if limit > 0UL {
+    while self.datagram_token_order.length().to_uint64() > limit {
+      let oldest = self.datagram_token_order.remove(0)
+      ignore(self.datagram_token_tracks.remove(oldest))
+    }
+  }
+}
+
+///|
+fn ObjectStreamRegistry::datagram_track(
+  self : ObjectStreamRegistry,
+  token : DatagramToken,
+) -> @protocol.TrackName? {
+  self.datagram_token_tracks.get(token)
 }
 
 ///|

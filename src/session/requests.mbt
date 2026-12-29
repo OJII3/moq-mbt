@@ -601,7 +601,9 @@ fn Session::receive_response(
                     start,
                     end,
                     true,
-                    fill,
+                    without_fill_parameters(
+                      merge_subscription_parameters(request.parameters, fill),
+                    ),
                   )
                 None => ()
               }
@@ -961,7 +963,7 @@ fn Session::start_subscription_request(
       fetch_location(0UL, 0UL),
       fetch_location(0xffffffffffffffffUL, 0UL),
       true,
-      fill,
+      without_fill_parameters(merge_subscription_parameters(parameters, fill)),
     )
   }
   Ok(
