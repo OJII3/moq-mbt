@@ -11,13 +11,8 @@ from memory:
 only after the application has published the track in the session (for example
 with `register_published_track`, or by accepting a peer publish). Fill fetch
 ranges are resolved by the session from `set_largest_published_location`, so
-update that location together with `history.append`. A track with no stored
-objects is treated as unknown. Relative standalone `FETCH` filters
-(`RELATIVE_START` / `NEXT_OBJECT`) are resolved by the session from
-`largest_published_location` when a local publisher exists. When the session has
-no local publisher, it leaves the notice bounds open and `ReplayResponder`
-resolves the filter from `history.latest`. When a local publisher exists, keep
-the session's largest published location and `history.latest` in sync.
+update that location together with `history.append` and keep it in sync with
+`history.latest`. A track with no stored objects is treated as unknown.
 
 ## TrackHistory
 
@@ -122,18 +117,15 @@ For a standalone `FETCH`, the responder:
    is valid). `NextObject` is after the latest object and rejects with
    `INVALID_RANGE`. Otherwise the session resolved the bounds when it received
    the FETCH, and the responder uses the notice bounds unchanged. Absolute
-   filters and `Unfiltered` also use the notice bounds. Keep the session's
-   largest published location and `history.latest` in sync when a local
-   publisher exists.
+   filters and `Unfiltered` also use the notice bounds.
 3. Clamps `FETCH_OK.end_location` to the smaller of the requested inclusive end
    and the track's latest object. If the latest object is before `start`, it
    rejects with `INVALID_RANGE` (`0x11`).
-4. Reads history in the requested `GROUP_ORDER`.
-5. Rejects with `EXCESSIVE_LOAD` (`0x9`) before accepting when the response
+4. Rejects with `EXCESSIVE_LOAD` (`0x9`) before accepting when the response
    would exceed `max_pending_fetches`, `max_pending_objects`, or
    `max_pending_bytes`. An empty response fits the byte limits even when the
    byte capacity is zero.
-6. Accepts the fetch and queues the objects. If the requested range contains no
+5. Accepts the fetch and queues the objects. If the requested range contains no
    objects but the track's latest object is at or after `start`, the fetch is
    still accepted with `FETCH_OK` and `poll` finishes the data stream with an
    empty FIN.

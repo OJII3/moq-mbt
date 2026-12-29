@@ -142,8 +142,6 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
 }
 
 ///|
-/// Whether the cache tail moved from `before` to `after`. `clear` resets the
-/// tail to `None` without publishing a new location, so only an advance counts.
 fn largest_location_advanced(
   before : (UInt64, UInt64)?,
   after : (UInt64, UInt64)?,
@@ -283,12 +281,6 @@ fn RelayCore::clear_track_cache(self : RelayCore, hub : HubTrack) -> Unit {
 }
 
 ///|
-/// Publish the track's cache tail to every local publisher that serves the
-/// track, so each subscribing session resolves relative peer FETCH filters
-/// against the current largest published location. The track's subscriber
-/// links are visited in link id order: a registered subscription updates its
-/// local track registration, and an outgoing publish subscription updates its
-/// local publish request.
 fn RelayCore::propagate_largest_published_location(
   self : RelayCore,
   hub : HubTrack,

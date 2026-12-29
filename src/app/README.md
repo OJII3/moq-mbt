@@ -6,19 +6,14 @@ Application-level helpers built on `driver` and `session`.
 
 `SubscriptionQueue` queues `SUBSCRIBE` and `REQUEST_UPDATE` requests and issues
 them through a `SessionOperations` only when the driver can accept more work.
-Applications use it to:
-
-- issue requests without checking driver backpressure at every call site,
-- stop issuing requests after a peer GOAWAY or session end,
-- merge repeated updates for one subscription into the latest parameters, and
-- retry an update rejected with `RequestUpdatePending` after the retry interval
-  or when another update response arrives.
 
 ### Behavior
 
 - `subscribe` and `subscribe_latest` queue one entry per track. Calling them
   again for the same track replaces the parameters and latest-fill setting of
-  the queued entry while keeping its position.
+  the queued entry while keeping its position. `subscribe_latest` /
+  `update_latest` add the latest-fill `FILL_PARAMETERS` for the largest group
+  plus `previous_groups` earlier groups.
 - `update` and `update_latest` queue one entry per subscription request ID, and
   repeated calls merge into the latest parameters. At most one update per
   subscription is in flight until the matching accepted or rejected notice is
@@ -78,8 +73,3 @@ match queue.next_deadline_ms() {
   None => ()
 }
 ```
-
-Forward every notice drained from the driver to `on_notice` so update
-completion, subscription end, GOAWAY, and session end are reflected. `poll`
-returns `SubscribeSent`, `UpdateSent`, `SubscribeFailed`, and `UpdateFailed`
-events for the requests it issued or dropped.

@@ -178,9 +178,6 @@ fn exclusive_end_from_inclusive(
 }
 
 ///|
-/// Resolve a peer FETCH location filter into `[start, end)` bounds. Relative
-/// filters resolve against the publisher's largest published location; without
-/// one they produce an invalid range so the FETCH is rejected.
 fn fetch_range_from_location_filter(
   filter : @protocol.LocationFilter,
   largest : (UInt64, UInt64)?,
@@ -239,10 +236,6 @@ fn fetch_range_from_location_filter(
 }
 
 ///|
-/// Resolve a peer FETCH location filter when this session has no local
-/// publisher for the track. Relative and NextObject filters stay open so the
-/// application can resolve them against its own state; absolute filters are
-/// unchanged.
 fn fetch_range_from_location_filter_without_publisher(
   filter : @protocol.LocationFilter,
 ) -> (@protocol.FetchLocation, @protocol.FetchLocation) {

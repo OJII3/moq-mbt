@@ -200,11 +200,9 @@ fn RelayCore::finish_fetch_without_response(
 }
 
 ///|
-/// Reset the FETCH_DATA stream of a fill fetch whose response would exceed the
-/// send budget. Draft 22 §3.4.1 requires a stream reset rather than an empty
-/// FIN, which would report the range as complete; the subscription that owns
-/// the fill fetch stays alive. If the reset cannot be issued, fall back to
-/// ending the fetch without a response.
+/// Draft 22 §3.4.1 signals a fill failure by resetting the stream; an empty
+/// FIN would report the range as complete. Resetting a fill fetch stream
+/// leaves its subscription alive.
 fn RelayCore::abort_fill_fetch(
   self : RelayCore,
   conn : RelayConnection,
@@ -471,8 +469,6 @@ fn largest_object_parameter(
 }
 
 ///|
-/// Whether the session could not resolve a relative location filter and
-/// passed the no-publisher fallback open range.
 fn fetch_bounds_are_open_fallback(
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
@@ -484,15 +480,6 @@ fn fetch_bounds_are_open_fallback(
 }
 
 ///|
-/// Resolve a peer FETCH's bounds. The session resolves a relative location
-/// filter (`RelativeStart` or `NextObject`) against the largest published
-/// location it knows when the FETCH arrives and fixes the fetch record's
-/// bounds from it. Those bounds are authoritative: a cache tail that advances
-/// before the notice is handled must not change them, or `accept_fetch` would
-/// reject the response as out of range. Only the no-publisher fallback open
-/// range is resolved here, from the cache tail or, when no object is cached
-/// yet, the track's `LargestObject` publish parameter. `None` means the filter
-/// cannot be resolved and the FETCH is rejected with INVALID_RANGE.
 fn resolve_peer_fetch_bounds(
   parameters : Array[@protocol.MessageParameter],
   start : @protocol.FetchLocation,
@@ -530,7 +517,6 @@ fn resolve_peer_fetch_bounds(
       }
     NextObject =>
       if fetch_bounds_are_open_fallback(start, end) {
-        // The object after the largest published location is not cached yet.
         None
       } else {
         Some((start, end))
@@ -540,9 +526,6 @@ fn resolve_peer_fetch_bounds(
 }
 
 ///|
-/// Serve a peer FETCH from the cache. The caller has already resolved the
-/// notice's bounds through `resolve_peer_fetch_bounds`, so `start` and `end`
-/// are absolute bounds here.
 fn RelayCore::serve_cached_peer_fetch(
   self : RelayCore,
   conn : RelayConnection,
@@ -574,8 +557,6 @@ fn RelayCore::serve_cached_peer_fetch(
   } else {
     0
   }
-  // An empty but valid range still accepts the FETCH; the queued response has
-  // no emissions and finishes the FETCH_DATA stream with an empty FIN.
   let plan = if objects.is_empty() {
     []
   } else {

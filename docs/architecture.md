@@ -91,29 +91,15 @@ Object の送信は Stream の開設後に受け付ける。大きな Object は
 
 ## アプリケーション向けヘルパー
 
-`session` はプロトコル状態機械と primitive な操作・通知だけを提供し、要求のキューイングや peer 要求への応答は上位パッケージが担う。
-
-- `app` の `SubscriptionQueue` は track ごとの `SUBSCRIBE` と購読 Request ID ごとの `REQUEST_UPDATE` を保持する。`poll(ops, now_ms)` は `SessionOperations::backpressured()` の間は発行せず、`retry_interval_ms`（既定 100 ms、0 は待たずに次回 poll）後に再試行する。`goaway_received()` または `is_closed()` を観測するとキューを保持したまま発行を止める。更新は Request ID ごとに最新パラメータへ合流し、発行済みの更新が Accepted / Rejected 通知で解決するまで次の更新を発行しない。受理された更新のパラメータは消費済みとして扱い、新しいパラメータが積まれていなければ再送しない。購読がまだ accepted でない（`track_alias_for_request` が None で `track_request_pending` が true）間の更新は defer し、terminal な request への更新は `UpdateFailed` にする。`subscribe_latest` / `update_latest` は `fill_latest_parameters` を使う。再接続時は `clear()` してから新しい session に要求を積み直す。
-- `replay` の `TrackHistory` は track ごとに Object を上限付きで保持し、`ReplayResponder` は peer の `SUBSCRIBE` / `SUBSCRIPTION UPDATE` / `FETCH` / fill fetch を履歴から処理する。standalone `FETCH` の相対フィルタは、session が no-publisher fallback の open bounds を通知したときだけ `history.latest` から解決し、session が解決済みの bounds はそのまま使う。未知 track は `DOES_NOT_EXIST`、largest object より前の start を持つ FETCH は `INVALID_RANGE`、standalone FETCH の応答キュー上限超過は `EXCESSIVE_LOAD` で拒否する。空だが有効な FETCH 範囲は `FETCH_OK` と空ストリームで応答する。fill fetch 応答は受理後に生成されるため拒否できず、キュー上限を超える場合は `SessionOperations::abort_fetch` で data stream を `EXCESSIVE_LOAD` でリセットする。fill 応答は subscription の `GROUP_ORDER` を継承し inner `FILL_PARAMETERS` が override する。応答は `backpressured()` の間は送信を止め、FETCH data stream の開設が完了するまでは次回の `poll` で再試行する。
+`session` はプロトコル状態機械と primitive な操作・通知だけを提供し、要求のキューイングや peer 要求への応答は上位パッケージ（`app`、`replay`）が担う。各パッケージの契約と例は [`src/app/README.md`](../src/app/README.md) と [`src/replay/README.md`](../src/replay/README.md) を参照する。
 
 `fill_latest_parameters(previous_groups)` は Draft 22 §9.20.9 の `RelativeStart(n)` が `largest_group + 1 - n` を意味することを吸収し、`RelativeStart(previous_groups + 1)` を返す（`UInt64::max` で飽和）。`previous_groups = 0` は最大グループのみ、`previous_groups = 1` は最大グループとその 1 つ前のグループを要求する。`Session::subscribe_latest_effects` と `Session::update_subscription_latest_effects`（および driver の `SessionOperations::subscribe_latest` / `update_subscription_latest`）は呼び出し側の `FILL_PARAMETERS` をこの値で置き換える。
 
-`Session::goaway_received()` は peer から control GOAWAY を受信したかを返し、true の間は新規要求が `SessionDraining` で拒否される。`Session::goaway_deadline_ms()` は自分が送った control GOAWAY の期限を返す。`Session::datagram_track(token)` は `send_object_datagram` / `send_object_datagram_for_track` が割り当てた token の送信元 track を返す。保持数は `SessionConfig::max_datagram_token_tracks`（既定 256、0 は無制限）で上限づけ、超過時は最古の token から退避する。
+`Session::goaway_received()` は peer から control GOAWAY を受信したかを返し、true の間は新規要求が `SessionDraining` で拒否される。`Session::goaway_deadline_ms()` は自分が送った control GOAWAY の期限を返す。`Session::datagram_track(token)` は `send_object_datagram` / `send_object_datagram_for_track` が割り当てた token の送信元 track を返し、保持数は `SessionConfig::max_datagram_token_tracks` で上限づける。
 
-fill fetch は subscription のパラメータ（`GROUP_ORDER`、range filters など）を継承し、inner `FILL_PARAMETERS` が同じ種別を override する。`Session::abort_fetch` は受理済みの peer FETCH / fill fetch の FETCH data stream を `AbortSend` でリセットし、fill fetch の subscription は維持する。peer の standalone `FETCH` の `RelativeStart(n)` は `largest_published_location` から `{largest_group + 1 - n, 0}` に解決し、end は largest object とする。解決した start が largest object より後になる相対指定（通常の group では `NextObject` や `RelativeStart(0)`）や、local publisher はあるが largest が存在しない場合は `INVALID_RANGE` で拒否する。local publisher が存在しない track では相対指定の start/end を open のまま通知し、アプリケーション（`relay_core` など）が自身の状態から解決する。
+fill fetch は subscription のパラメータ（`GROUP_ORDER`、range filters など）を継承し、inner `FILL_PARAMETERS` が同じ種別を override する。`Session::abort_fetch_effects` は受理済みの peer FETCH / fill fetch の FETCH data stream を `AbortSend` でリセットし、fill fetch の subscription は維持する。peer の standalone `FETCH` の `RelativeStart(n)` は `largest_published_location` から `{largest_group + 1 - n, 0}` に解決し、end は largest object とする。解決した start が largest object より後になる相対指定（通常の group では `NextObject` や `RelativeStart(0)`）や、local publisher はあるが largest が存在しない場合は `INVALID_RANGE` で拒否する。local publisher が存在しない track では相対指定の start/end を open のまま通知し、アプリケーション（`relay_core` など）が自身の状態から解決する。
 
 `TrackHistoryConfig` と `ReplayResponderConfig` の既定値はそれぞれの `default()` だけに置く。count 上限の `0` は無制限、byte 上限の `0` は容量 0 を意味する。
-
-| フィールド | 既定値 | 意味 |
-| --- | --- | --- |
-| `TrackHistoryConfig::max_objects_per_track` | 1024 | track ごとに保持する Object 数上限。0 は無制限 |
-| `TrackHistoryConfig::max_bytes_per_track` | 4 MiB | track ごとの properties + payload バイト上限。0 は容量 0 |
-| `TrackHistoryConfig::max_tracks` | 64 | 保持する track 数上限。0 は無制限 |
-| `TrackHistoryConfig::max_bytes_total` | 32 MiB | 全 track の properties + payload バイト上限。0 は容量 0 |
-| `ReplayResponderConfig::max_pending_fetches` | 64 | standalone FETCH の accept 時に判定する保留応答数上限。fill 応答も上限内ならキューされ 1 エントリを使うが、上限超過時は abort されるため消費しない。0 は無制限 |
-| `ReplayResponderConfig::max_pending_objects` | 4096 | 未送信の保留 Object 数上限。0 は無制限 |
-| `ReplayResponderConfig::max_pending_bytes` | 16 MiB | 未送信の保留 properties + payload バイト上限。0 は容量 0 |
-| `ReplayResponderConfig::accept_subscriptions` | `true` | peer SUBSCRIBE / SUBSCRIPTION UPDATE に応答するか |
 
 ## セッション設定
 

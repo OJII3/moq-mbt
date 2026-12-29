@@ -130,10 +130,6 @@ fn ObjectStreamRegistry::allocate_datagram_token(
 }
 
 ///|
-/// Record the track a Datagram token was sent for. Recording a known token
-/// keeps its existing position in the eviction order. A zero `limit` keeps
-/// every record; otherwise the oldest recorded token is evicted until the
-/// number of entries fits the limit.
 fn ObjectStreamRegistry::record_datagram_track(
   self : ObjectStreamRegistry,
   token : DatagramToken,

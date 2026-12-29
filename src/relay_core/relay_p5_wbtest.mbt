@@ -421,7 +421,6 @@ test "slow subscriber backpressure queues frames and resumes without closing" {
       test_object_frame(object_id, b"x"),
     )
   }
-  // One refused send per forwarded object and per cache tail propagation.
   for attempt = 0; attempt < 8; attempt = attempt + 1 {
     ignore(attempt)
     harness.transport.script_send(Retry)

@@ -86,8 +86,6 @@ test "goaway queries expose received and sent GOAWAY state" {
   assert_eq(client.goaway_deadline_ms(), Some(10UL))
   assert_false(client.goaway_received())
   let subscriber = client_session_ready()
-  // Keep one request in flight so the session stays draining after GOAWAY
-  // instead of completing the drain immediately.
   ignore(subscriber.subscribe_track(client_track(b"existing")))
   ignore(
     subscriber.receive(

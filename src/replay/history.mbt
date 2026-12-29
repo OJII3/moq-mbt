@@ -1,6 +1,4 @@
 ///|
-/// Limits for one `TrackHistory`.
-///
 /// Count limits treat zero as unlimited. Byte limits treat zero as a capacity
 /// of zero, so no object fits.
 pub(all) struct TrackHistoryConfig {
@@ -17,8 +15,7 @@ pub(all) struct TrackHistoryConfig {
 }
 
 ///|
-/// Default `TrackHistoryConfig`: 1024 objects and 4 MiB per track, 64 tracks,
-/// 32 MiB total.
+#warnings("-missing_doc")
 pub fn TrackHistoryConfig::default() -> TrackHistoryConfig {
   {
     max_objects_per_track: 1024,
@@ -29,11 +26,6 @@ pub fn TrackHistoryConfig::default() -> TrackHistoryConfig {
 }
 
 ///|
-/// Bounded in-memory object history keyed by track.
-///
-/// Objects are indexed by `(group_id, object_id)`; appending the same location
-/// replaces the stored object. Appends that would exceed a configured limit
-/// return false and leave the history unchanged.
 struct TrackHistory {
   config : TrackHistoryConfig
   track_keys : Array[String]
@@ -45,7 +37,7 @@ struct TrackHistory {
 }
 
 ///|
-/// Create an empty history with `config`, or the default limits when omitted.
+#warnings("-missing_doc")
 pub fn TrackHistory::new(
   config~ : TrackHistoryConfig = TrackHistoryConfig::default(),
 ) -> TrackHistory {
@@ -98,10 +90,6 @@ fn history_location_greater(
 }
 
 ///|
-/// The half-open range convention shared with `Session::fill_fetch_bounds`:
-/// `start` is inclusive, and `end` excludes locations at or after it. An
-/// `end.object` of zero ends after the whole `end.group`, matching the
-/// protocol's end-of-group encoding.
 fn history_location_in_range(
   group_id : UInt64,
   object_id : UInt64,
@@ -160,8 +148,6 @@ fn history_find_object(
 }
 
 ///|
-/// Store `object` under `track` at its `(group_id, object_id)` location.
-///
 /// Replacing an existing location counts only the size delta against the byte
 /// limits. Returns false without changing the history when the object would
 /// exceed the per-track object limit, either byte limit, or `max_tracks` for a
@@ -255,7 +241,7 @@ pub fn TrackHistory::latest(
 }
 
 ///|
-/// Whether `track` has at least one stored object.
+#warnings("-missing_doc")
 pub fn TrackHistory::contains(
   self : TrackHistory,
   track : @protocol.TrackName,
@@ -264,7 +250,7 @@ pub fn TrackHistory::contains(
 }
 
 ///|
-/// Remove every object stored for `track`.
+#warnings("-missing_doc")
 pub fn TrackHistory::remove(
   self : TrackHistory,
   track : @protocol.TrackName,
@@ -283,8 +269,9 @@ pub fn TrackHistory::remove(
 }
 
 ///|
-/// Objects in the half-open range `[start, end)` using the same location
-/// convention as `Session::fill_fetch_bounds`.
+/// Objects in the half-open range `[start, end)`: `start` is inclusive and
+/// `end` excludes locations at or after it. An `end.object` of zero ends after
+/// the whole `end.group`, matching the protocol's end-of-group encoding.
 ///
 /// Ascending order is `(group, object)` ascending. Descending order reverses
 /// group order while keeping object order ascending within each group.
@@ -315,13 +302,13 @@ pub fn TrackHistory::range(
 }
 
 ///|
-/// Total number of stored objects across all tracks.
+#warnings("-missing_doc")
 pub fn TrackHistory::object_count(self : TrackHistory) -> Int32 {
   self.object_total
 }
 
 ///|
-/// Total stored bytes across all tracks.
+#warnings("-missing_doc")
 pub fn TrackHistory::total_bytes(self : TrackHistory) -> Int64 {
   self.bytes
 }

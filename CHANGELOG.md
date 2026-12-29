@@ -17,62 +17,23 @@
 
 - **Client application helpers (`app` and `replay`)**
   - Affected packages: `app` (new), `replay` (new), `session`, `driver`.
-  - `session.fill_latest_parameters(previous_groups)` builds the Draft 22
-    `FILL_PARAMETERS` value for the largest group plus `previous_groups` earlier
-    groups. `RelativeStart(n)` resolves to `largest_group + 1 - n`, so the
-    helper encodes `RelativeStart(previous_groups + 1)` (saturated at
-    `UInt64::max`); `previous_groups = 0` selects the largest group only.
-    `Session::subscribe_latest_effects` and
-    `Session::update_subscription_latest_effects` (exposed as
-    `SessionOperations::subscribe_latest` / `update_subscription_latest`) merge
-    this parameter into a request and replace any caller-supplied
-    `FILL_PARAMETERS`.
-  - `Session::goaway_received()` reports whether the peer sent a control GOAWAY
-    (new requests are rejected with `SessionDraining` while true), and
-    `Session::goaway_deadline_ms()` returns the deadline of a control GOAWAY
-    sent by this session. Both are forwarded by `SessionOperations`.
-  - `Session::datagram_track(token)` returns the track an Object Datagram token
-    was sent for, covering both `send_object_datagram` and
-    `send_object_datagram_for_track`, so applications no longer need their own
-    token-to-track table for `DatagramLocalWriteFailedNotice`. Records are
-    bounded by `SessionConfig::max_datagram_token_tracks` (default 256 entries;
-    the oldest token is evicted; 0 is unlimited).
-  - `Session::track_request_pending(request_id)` reports whether a local
-    `PUBLISH` or `SUBSCRIBE` request exists and has not been accepted or
-    terminated yet, so applications can distinguish a pending subscription
-    (no Track Alias yet) from a terminal one. Forwarded by `SessionOperations`.
-  - `Session::abort_fetch_effects(request_id, error_code)` (exposed as
-    `SessionOperations::abort_fetch`) resets the FETCH data stream of an
-    accepted peer-initiated `FETCH` or fill fetch with
-    `AbortSend(error_code)`. A fill fetch keeps its subscription alive; a
-    standalone peer fetch also ends its request stream without FIN (emitting
-    `PeerFetchCancelledNotice`). A data stream that has not opened yet is
-    aborted when it opens.
+  - `session` adds `fill_latest_parameters(previous_groups)` and
+    `Session::subscribe_latest_effects` / `update_subscription_latest_effects`
+    (exposed as `SessionOperations::subscribe_latest` /
+    `update_subscription_latest`) that merge the latest-fill `FILL_PARAMETERS`
+    into a request and replace a caller-supplied value. It also adds
+    `Session::goaway_received()`, `Session::goaway_deadline_ms()`,
+    `Session::datagram_track(token)`, `Session::track_request_pending(request_id)`,
+    and `Session::abort_fetch_effects(request_id, error_code)` (exposed as
+    `SessionOperations::abort_fetch`). `SessionOperations` forwards the new
+    queries. See `docs/architecture.md` for the session contracts.
   - New `app` package: `SubscriptionQueue` queues `SUBSCRIBE` and
-    `REQUEST_UPDATE` requests and issues them only while the driver is not
-    backpressured. It stops issuing after GOAWAY or session end, merges repeated
-    updates per subscription Request ID into the latest parameters, never
-    resends an update after its accepted or rejected notice, and retries
-    `RequestUpdatePending` after `retry_interval_ms` (default 100 ms; 0 retries
-    on the next poll). `subscribe_latest` / `update_latest` use the latest-fill
-    helper. `poll(ops, now_ms)` returns issued/failed events,
-    `next_deadline_ms()` schedules the next poll, `on_notice` reflects update
-    completion, subscription end, GOAWAY, and session end, and `clear()` resets
-    the queue for a new session after reconnect.
+    `REQUEST_UPDATE` requests and issues them while the driver accepts work.
+    See `src/app/README.md` for the queue contract.
   - New `replay` package: `TrackHistory` is a bounded in-memory object history
-    (`append`, `latest`, `range`, `remove`, per-track object and byte limits,
-    track and total byte limits). `ReplayResponder` answers peer `SUBSCRIBE`,
-    subscription updates, `FETCH`, and fill fetch streams from that history,
-    rejects unknown tracks with `DOES_NOT_EXIST` (0x10), fetches whose start is
-    beyond the largest stored object with `INVALID_RANGE` (0x11), and
-    standalone fetches beyond its queue limits with `EXCESSIVE_LOAD` (0x9). An
-    empty but valid FETCH range is accepted with `FETCH_OK` and an empty
-    stream, and a fill fetch response that would exceed the queue limits aborts
-    its data stream. Fill responses follow the subscription's `GROUP_ORDER`
-    with inner `FILL_PARAMETERS` overriding it. Responses pause while the
-    driver is backpressured and retry while a fetch data stream is still
-    opening. Applications call `handle_notice` for drained notices and
-    `poll(ops)` on driver iterations.
+    and `ReplayResponder` answers peer `SUBSCRIBE`, subscription updates,
+    `FETCH`, and fill fetch requests from it. See `src/replay/README.md` for
+    the responder contract.
 
 ### Fixes
 

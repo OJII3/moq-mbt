@@ -37,8 +37,6 @@ fn ReplayHarness::new(
 }
 
 ///|
-/// Transport whose opens and sends complete synchronously, so a fill fetch data
-/// stream is already open when the responder aborts it.
 priv struct ReplaySyncTransport {
   mut calls : Array[@test_support.TransportCall]
   mut next_stream_id : Int64
@@ -457,7 +455,6 @@ test "ReplayResponder answers a peer FETCH from history and retries after the da
     (replay_fetch_ok_bytes({ group: 1UL, object: 2UL, }), false),
   ])
   assert_eq(replay_open_purposes(calls), [FetchData(RequestId(2UL))])
-  // The data stream is not open yet: poll keeps the response for a later poll.
   responder.poll(harness.ops)
   assert_eq(responder.pending_fetches(), 1)
   assert_eq(harness.transport.take_calls(), [])
@@ -1207,7 +1204,6 @@ test "ReplayResponder aborts an already-open fill fetch stream when pending limi
   assert_eq(responder.pending_objects, 0)
   assert_eq(responder.pending_bytes, 0L)
   let calls = harness.transport.take_calls()
-  // Control used stream 50, so the fill fetch data stream is 51.
   assert_eq(replay_aborts_on(calls, 51), [0x9UL])
   assert_eq(replay_sends_on(calls, 51), [
     (@protocol.encode_fetch_header({ request_id: 2UL, }), false),
@@ -1320,7 +1316,6 @@ test "ReplayResponder clear ends queued fetch streams before dropping responses"
   assert_eq(responder.pending_objects, 0)
   assert_eq(responder.pending_bytes, 0L)
   ignore(harness.transport.take_calls())
-  // The fill data stream opens first (stream 50), then the standalone one.
   assert_true(harness.transport.complete_open(Opened(StreamId(50))))
   assert_true(harness.transport.complete_open(Opened(StreamId(51))))
   let calls = harness.transport.take_calls()
@@ -1390,8 +1385,6 @@ test "ReplayResponder keeps session fetch bounds for a relative FETCH after hist
   assert_true(history.append(track, history_test_object(1UL, 0UL, b"x")))
   let responder = ReplayResponder::new(history)
   harness.peer_fetch(30, 2UL, track, [LocationFilter(RelativeStart(1UL))])
-  // The session resolved the FETCH bounds from largest (1,0) when it received
-  // the FETCH. Advance history and largest before handling the notice.
   assert_true(history.append(track, history_test_object(5UL, 0UL, b"y")))
   assert_true(
     harness.ops.set_largest_published_location(publisher, 5UL, 0UL) is Ok(_),
@@ -1561,7 +1554,6 @@ test "ReplayResponder aborts a fill fetch stream when max_pending_fetches would 
   assert_eq(responder.pending_fetches(), 1)
   assert_eq(responder.pending_objects, 2)
   ignore(harness.transport.take_calls())
-  // The standalone fetch opens first (stream 50), then the aborted fill (51).
   assert_true(harness.transport.complete_open(Opened(StreamId(50))))
   assert_true(harness.transport.complete_open(Opened(StreamId(51))))
   let calls = harness.transport.take_calls()

@@ -11,15 +11,13 @@ let request_error_does_not_exist : UInt64 = 0x10UL
 let request_error_invalid_range : UInt64 = 0x11UL
 
 ///|
-/// Limits for queued FETCH responses in a `ReplayResponder`.
-///
 /// Count limits treat zero as unlimited. `max_pending_bytes` treats zero as a
 /// capacity of zero, so no response with objects fits.
 pub(all) struct ReplayResponderConfig {
   /// Maximum queued FETCH responses. This limit is used for standalone FETCH
   /// accept decisions and for the fill fetch limit check. A fill fetch whose
-  /// response would exceed it is aborted after accept and does not occupy a
-  /// queue entry. Zero means unlimited. Default 64.
+  /// response would exceed it is aborted after accept (or queued as an empty
+  /// response if the abort fails). Zero means unlimited. Default 64.
   max_pending_fetches : Int32
   /// Maximum queued objects across responses that have not been sent yet.
   /// A fill fetch response that would exceed this limit is aborted after accept
@@ -38,8 +36,7 @@ pub(all) struct ReplayResponderConfig {
 }
 
 ///|
-/// Default `ReplayResponderConfig`: 64 pending fetches, 4096 pending objects,
-/// 16 MiB pending bytes, subscriptions accepted.
+#warnings("-missing_doc")
 pub fn ReplayResponderConfig::default() -> ReplayResponderConfig {
   {
     max_pending_fetches: 64,
@@ -50,15 +47,6 @@ pub fn ReplayResponderConfig::default() -> ReplayResponderConfig {
 }
 
 ///|
-/// Answers peer SUBSCRIBE, SUBSCRIPTION UPDATE, FETCH, and fill fetch requests
-/// from a `TrackHistory`.
-///
-/// `handle_notice` accepts or rejects a request and queues any response
-/// objects. `poll` sends queued responses in insertion order and stops while
-/// `SessionOperations::backpressured()` is true. Call `poll` again after the
-/// driver is pumped or the peer's FETCH data stream open completes. A fill
-/// fetch whose response would exceed the pending limits is aborted after its
-/// subscription is accepted.
 struct ReplayResponder {
   history : TrackHistory
   config : ReplayResponderConfig
@@ -72,8 +60,7 @@ struct ReplayResponder {
 }
 
 ///|
-/// Create a responder that reads from `history` with `config`, or the default
-/// limits when omitted.
+#warnings("-missing_doc")
 pub fn ReplayResponder::new(
   history : TrackHistory,
   config~ : ReplayResponderConfig = ReplayResponderConfig::default(),
@@ -121,8 +108,6 @@ fn replay_parameter_group_order(
 }
 
 ///|
-/// Resolve the effective group order of a fill fetch: the inner
-/// `FILL_PARAMETERS` group order overrides the subscription parameters.
 fn replay_fill_group_order(
   outer : Array[@protocol.MessageParameter],
   fallback : Array[@protocol.MessageParameter],
@@ -202,8 +187,6 @@ fn replay_location_after(
 }
 
 ///|
-/// The open bounds the session emits for a relative FETCH when it has no local
-/// publisher to resolve the filter against.
 fn replay_open_fetch_bounds(
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
@@ -215,9 +198,6 @@ fn replay_open_fetch_bounds(
 }
 
 ///|
-/// Clamp the inclusive `FETCH_OK` end to the smaller of the requested end and
-/// the track's latest stored object. Returns None when the latest object is
-/// before `start`.
 fn replay_clamp_fetch_end_location(
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
@@ -305,10 +285,6 @@ fn ReplayResponder::discard_fill_responses_for_owner(
 }
 
 ///|
-/// Used before accepting a standalone FETCH and before queuing a fill fetch
-/// response. A standalone FETCH that would exceed a limit is rejected; a fill
-/// fetch whose response would exceed a limit is aborted. An empty response
-/// fits the byte limits even when the byte capacity is zero.
 fn ReplayResponder::would_exceed_limits(
   self : ReplayResponder,
   objects : Array[@protocol.FetchObject],
@@ -333,9 +309,6 @@ fn ReplayResponder::would_exceed_limits(
 }
 
 ///|
-/// Queue a fill fetch response, or abort its FETCH data stream when the
-/// response would exceed a pending limit. If the abort fails, an empty response
-/// is queued so `poll` can still finish the stream.
 fn ReplayResponder::queue_fill_response(
   self : ReplayResponder,
   request_id : @session.RequestId,
@@ -603,15 +576,12 @@ fn ReplayResponder::handle_fetch_requested(
 }
 
 ///|
-/// Handle one session notice.
-///
 /// Returns true when the notice was a peer SUBSCRIBE, SUBSCRIPTION UPDATE, or
 /// FETCH that this responder answered (accepted or rejected), or when a
 /// `PeerFetchResetNotice`, `PeerFetchCancelledNotice`, or
 /// `PeerSubscriptionEndedNotice` discarded a queued response. Unrelated
 /// notices, and subscription notices while `accept_subscriptions` is false,
-/// return false. A fill fetch whose response would exceed the pending limits is
-/// aborted after the subscription is accepted.
+/// return false.
 pub fn ReplayResponder::handle_notice(
   self : ReplayResponder,
   notice : @session.SessionNotice,
@@ -654,9 +624,6 @@ pub fn ReplayResponder::handle_notice(
 }
 
 ///|
-/// End the FETCH data stream of a response that cannot be sent. A fill fetch
-/// is aborted without touching its subscription; a standalone peer FETCH is
-/// cancelled through its request stream.
 fn ReplayResponder::abort_failed_response(
   self : ReplayResponder,
   index : Int32,
@@ -671,15 +638,14 @@ fn ReplayResponder::abort_failed_response(
 }
 
 ///|
-/// Send queued FETCH responses in insertion order.
+/// Sends queued FETCH responses in insertion order.
 ///
 /// Does nothing while `ops.is_closed()`. While `ops.backpressured()` is true
 /// no object or FIN is sent and the remaining work stays queued. A
 /// `Session(UnknownStream)` result from `send_fetch_object` or `finish_fetch`
-/// means the FETCH data stream has not opened yet; that response is kept for
-/// the next `poll` and the poll moves on to the next response. Any other error
-/// aborts a fill fetch stream or cancels a standalone fetch before discarding
-/// that response.
+/// keeps that response for the next `poll` and moves on to the next response.
+/// Any other error aborts a fill fetch stream or cancels a standalone fetch
+/// before discarding that response.
 pub fn ReplayResponder::poll(
   self : ReplayResponder,
   ops : @driver.SessionOperations,
@@ -747,21 +713,18 @@ pub fn ReplayResponder::poll(
 }
 
 ///|
-/// Number of queued FETCH responses. A response stays queued until
-/// `finish_fetch` returns `Ok`; after that the FIN has been handed to the
-/// session and the response is removed.
+/// Number of queued FETCH responses. A response is removed when `finish_fetch`
+/// returns `Ok` (the FIN has been handed to the session) or when a send error
+/// aborts its stream.
 pub fn ReplayResponder::pending_fetches(self : ReplayResponder) -> Int32 {
   self.response_ids.length()
 }
 
 ///|
-/// End every queued response's FETCH data stream and drop the responses.
-///
-/// A fill fetch is aborted with `abort_fetch(request_id, 1)` and a standalone
-/// fetch is cancelled with `cancel_request(request_id)` before the queue and
-/// pending totals are cleared. Errors from those calls are ignored. A data
-/// stream that opens after `clear` is aborted by the session without sending a
-/// header or FIN.
+/// A fill fetch is aborted and a standalone fetch is cancelled before the
+/// queue and pending totals are cleared; errors from those calls are ignored.
+/// A data stream that opens after `clear` is aborted by the session without
+/// sending a header or FIN.
 pub fn ReplayResponder::clear(
   self : ReplayResponder,
   ops : @driver.SessionOperations,

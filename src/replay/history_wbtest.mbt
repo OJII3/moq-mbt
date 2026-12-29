@@ -64,7 +64,6 @@ test "TrackHistory range is start-inclusive and end-exclusive" {
     ),
     [(0UL, 1UL), (0UL, 2UL), (1UL, 0UL)],
   )
-  // An end object of zero ends after the whole end group.
   assert_eq(
     history_locations(
       history.range(track, { group: 0UL, object: 1UL, }, {
@@ -138,12 +137,9 @@ test "TrackHistory append replaces the same location and keeps size accounting" 
   assert_true(history.append(track, history_test_object(0UL, 0UL, b"123456")))
   assert_eq(history.total_bytes(), 6L)
   assert_eq(history.object_count(), 1)
-  // Replacing with a smaller object frees the delta.
   assert_true(history.append(track, history_test_object(0UL, 0UL, b"")))
   assert_eq(history.total_bytes(), 0L)
   assert_eq(history.object_count(), 1)
-  // Replacing with a larger object that exceeds the per-track limit is rejected
-  // and keeps the previous object.
   assert_false(history.append(track, history_test_object(0UL, 0UL, b"1234567")))
   assert_eq(history.total_bytes(), 0L)
   assert_eq(history.object_count(), 1)
@@ -171,14 +167,12 @@ test "TrackHistory enforces object and track limits without mutation" {
   assert_false(limited.append(track_a, history_test_object(0UL, 2UL, b"z")))
   assert_eq(limited.object_count(), 2)
   assert_eq(limited.latest(track_a), Some((0UL, 1UL)))
-  // Replacing an existing object stays within the count limit.
   assert_true(limited.append(track_a, history_test_object(0UL, 1UL, b"yy")))
   assert_eq(limited.object_count(), 2)
   assert_true(limited.append(track_b, history_test_object(0UL, 0UL, b"q")))
   assert_eq(limited.object_count(), 3)
   assert_true(limited.append(track_b, history_test_object(0UL, 1UL, b"r")))
   assert_false(limited.append(track_b, history_test_object(0UL, 2UL, b"s")))
-  // A third track is refused while the existing tracks remain.
   assert_false(limited.append(track_c, history_test_object(0UL, 0UL, b"s")))
   assert_false(limited.contains(track_c))
   assert_true(limited.contains(track_a))

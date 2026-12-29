@@ -18,8 +18,6 @@ pub fn fill_latest_parameters(
 }
 
 ///|
-/// Merge caller parameters with the latest-fill parameter, replacing any
-/// caller-supplied `FILL_PARAMETERS`.
 fn with_latest_fill(
   parameters : Array[@protocol.MessageParameter],
   previous_groups : UInt64,

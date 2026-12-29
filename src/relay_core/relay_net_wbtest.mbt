@@ -1615,17 +1615,13 @@ test "relay propagates cache tail to subscriptions and resolves relative FETCH f
   feed_test_object(publisher, 60, 1UL, 0UL, b"a")
   core.cycle(0UL)
   assert_eq(core.tracks[track_key(track)].cache.tail, Some((1UL, 0UL)))
-  // Accept the subscription at cache tail (1, 0).
   sub.subscribe(42, 2UL, track)
   core.cycle(0UL)
   let sub_conn = core.connections.get(sub.id).unwrap()
   assert_eq(sub_conn.registrations.length(), 1)
-  // The cache advances after the subscription was accepted. The relay must
-  // forward the new tail to the subscription's local registration.
   feed_test_object(publisher, 61, 5UL, 0UL, b"b")
   core.cycle(0UL)
   assert_eq(core.tracks[track_key(track)].cache.tail, Some((5UL, 0UL)))
-  // Complete the object stream the relay opened for the forwarded group.
   assert_true(sub.transport.complete_open(Opened(StreamId(60))))
   core.cycle(0UL)
   ignore(sub.transport.take_calls())
@@ -1727,7 +1723,6 @@ test "relay rejects RelativeStart(0), NextObject, and relative FETCH without a c
   let track = @protocol.TrackName::from_utf8_field("demo", "video")
   publisher.publish(41, 0UL, track)
   core.cycle(0UL)
-  // No cached objects yet, so the tail is unknown.
   ignore(fetcher.transport.take_calls())
   fetcher.fetch_with_parameters(50, 4UL, track, [
     LocationFilter(RelativeStart(1UL)),
@@ -1768,8 +1763,6 @@ test "empty but valid cached FETCH accepts with FETCH_OK and an empty FIN" {
   feed_test_object(publisher, 60, 5UL, 0UL, b"a")
   core.cycle(0UL)
   assert_eq(core.tracks[track_key(track)].cache.tail, Some((5UL, 0UL)))
-  // End the publisher so the relay serves the request from the cache instead
-  // of relaying it upstream. The retained cache keeps tail (5, 0).
   core.transport_closed(publisher.id)
   core.cycle(0UL)
   assert_false(core.connection_exists(publisher.id))
@@ -1852,10 +1845,6 @@ test "relative FETCH keeps session bounds when the cache advances in the same cy
   core.cycle(0UL)
   assert_eq(core.connections.get(sub.id).unwrap().registrations.length(), 1)
   ignore(sub.transport.take_calls())
-  // The session fixes the fetch bounds from largest (1, 0) when it receives
-  // the FETCH. The publisher's group 5 object arrives in the same cycle and
-  // advances the cache tail first because the publisher connection id is
-  // smaller.
   sub.fetch_with_parameters(50, 4UL, track, [LocationFilter(RelativeStart(1UL))])
   feed_test_object(publisher, 61, 5UL, 0UL, b"b")
   core.cycle(0UL)
@@ -1868,8 +1857,6 @@ test "relative FETCH keeps session bounds when the cache advances in the same cy
     }
     None => fail("expected FETCH_OK")
   }
-  // The relay opened an object stream for the forwarded group 5 object and
-  // then the FETCH data stream.
   assert_true(sub.transport.complete_open(Opened(StreamId(60))))
   core.cycle(0UL)
   assert_true(sub.transport.complete_open(Opened(StreamId(70))))
@@ -1913,8 +1900,6 @@ test "relative FETCH resolves from the LargestObject publish parameter without a
     LocationFilter(RelativeStart(1UL)),
   ])
   core.cycle(0UL)
-  // Nothing is cached, so the relay relays the FETCH upstream using the
-  // bounds resolved from LargestObject(5, 0).
   assert_true(publisher.transport.complete_open(Opened(StreamId(80))))
   core.cycle(0UL)
   let calls = publisher.transport.take_calls()
@@ -2010,15 +1995,12 @@ test "SUBSCRIBE_TRACKS outgoing publish seeds and propagates largest for relativ
   assert_true(sub.transport.complete_open(Opened(StreamId(20))))
   core.cycle(0UL)
   ignore(sub.transport.take_calls())
-  // Accept the relay's outgoing PUBLISH so the relay creates the link and
-  // seeds the local publish request with the cache tail (1, 0).
   peer_accept_local_publish(sub, 20)
   core.cycle(0UL)
   let sub_conn = core.connections.get(sub.id).unwrap()
   assert_eq(sub_conn.outgoing_publishes.length(), 1)
   assert_eq(core.tracks[track_key(track)].links.length(), 1)
   ignore(sub.transport.take_calls())
-  // The session resolves the relative filter against the seeded largest.
   sub.fetch_with_parameters(50, 4UL, track, [LocationFilter(RelativeStart(1UL))])
   core.cycle(0UL)
   let calls = sub.transport.take_calls()
@@ -2050,8 +2032,6 @@ test "SUBSCRIBE_TRACKS outgoing publish seeds and propagates largest for relativ
     }
     _ => fail("expected a FETCH_HEADER")
   }
-  // The cache advances after the link was created; the tail is propagated to
-  // the outgoing publish request.
   feed_test_object(publisher, 61, 5UL, 0UL, b"b")
   core.cycle(0UL)
   assert_eq(core.tracks[track_key(track)].cache.tail, Some((5UL, 0UL)))

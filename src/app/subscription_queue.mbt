@@ -1,5 +1,5 @@
 ///|
-/// Tuning for `SubscriptionQueue`.
+#warnings("-missing_doc")
 #derive(Eq, Debug)
 pub(all) struct SubscriptionQueueConfig {
   /// Delay in milliseconds before a request deferred by backpressure or a
@@ -9,25 +9,21 @@ pub(all) struct SubscriptionQueueConfig {
 }
 
 ///|
-/// Default queue configuration with a 100 ms retry interval.
+#warnings("-missing_doc")
 pub fn SubscriptionQueueConfig::default() -> SubscriptionQueueConfig {
   { retry_interval_ms: 100UL, }
 }
 
 ///|
-/// Result of one `SubscriptionQueue::poll` step.
+#warnings("-missing_doc")
 #non_exhaustive
 #derive(Eq, Debug)
 pub(all) enum SubscriptionQueueEvent {
-  /// A queued subscribe was issued for `track` with the session-assigned
-  /// request ID.
   SubscribeSent(@protocol.TrackName, @session.RequestId)
-  /// A queued update was issued for subscription `request_id`; the second
-  /// value is the update request ID assigned by the session.
+  /// Issued for subscription `request_id`; the second value is the update
+  /// request ID assigned by the session.
   UpdateSent(@session.RequestId, @session.RequestId)
-  /// A queued subscribe failed and was removed from the queue.
   SubscribeFailed(@protocol.TrackName, @driver.SessionOperationError)
-  /// A queued update failed and was removed from the queue.
   UpdateFailed(@session.RequestId, @driver.SessionOperationError)
 }
 
@@ -49,13 +45,6 @@ priv struct QueueEntry {
 }
 
 ///|
-/// FIFO queue of subscribe and subscription-update requests.
-///
-/// The queue issues requests through a `SessionOperations` only while the
-/// driver accepts more work. Subscribes are keyed by track and updates by
-/// subscription request ID, so repeated calls merge into the latest parameters
-/// while preserving insertion order. At most one update per subscription is in
-/// flight until the matching accepted or rejected notice arrives.
 struct SubscriptionQueue {
   config : SubscriptionQueueConfig
   entries : Array[QueueEntry]
@@ -63,7 +52,7 @@ struct SubscriptionQueue {
 }
 
 ///|
-/// Create an empty queue.
+#warnings("-missing_doc")
 pub fn SubscriptionQueue::new(
   config~ : SubscriptionQueueConfig = SubscriptionQueueConfig::default(),
 ) -> SubscriptionQueue {
@@ -71,8 +60,8 @@ pub fn SubscriptionQueue::new(
 }
 
 ///|
-/// Queue a `SUBSCRIBE` for `track`. A subscribe that is still queued for the
-/// same track is replaced with the latest parameters.
+/// A SUBSCRIBE that is still queued for the same track is replaced with the
+/// latest parameters, keeping its queue position.
 pub fn SubscriptionQueue::subscribe(
   self : SubscriptionQueue,
   track : @protocol.TrackName,
@@ -94,8 +83,9 @@ pub fn SubscriptionQueue::subscribe_latest(
 }
 
 ///|
-/// Queue a `REQUEST_UPDATE` for `request_id`. A queued or in-flight update for
-/// the same subscription is replaced with the latest parameters.
+/// A queued or in-flight update for the same subscription is replaced with the
+/// latest parameters, keeping its queue position. At most one update per
+/// subscription is in flight until its accepted or rejected notice arrives.
 pub fn SubscriptionQueue::update(
   self : SubscriptionQueue,
   request_id : @session.RequestId,
@@ -141,12 +131,10 @@ pub fn SubscriptionQueue::cancel_update(
 }
 
 ///|
-/// Apply a session notice to the queue state. Forward the notices drained from
-/// the driver; update accepted/rejected notices release the in-flight update
-/// only when their update ID matches the issued update, the subscribe
-/// established notice releases a deferred update, subscribe-ended and
-/// subscribe-rejected notices drop queued updates, and GOAWAY or session end
-/// stops issuance until `clear`.
+/// Update accepted/rejected notices release the in-flight update only when
+/// their update ID matches the issued update, the subscribe established notice
+/// releases a deferred update, subscribe-ended and subscribe-rejected notices
+/// drop queued updates, and GOAWAY or session end stops issuance until `clear`.
 pub fn SubscriptionQueue::on_notice(
   self : SubscriptionQueue,
   notice : @session.SessionNotice,
@@ -189,14 +177,14 @@ pub fn SubscriptionQueue::on_notice(
 }
 
 ///|
-/// Issue ready entries in insertion order and return the resulting events.
+/// Issues ready entries in insertion order.
 ///
-/// Nothing is issued while the session is closed, has received a GOAWAY, or is
-/// draining; queued entries are retained and the queue becomes stopped. While
-/// the driver is backpressured, unsent entries are deferred by
-/// `retry_interval_ms`. A `RequestUpdatePending` rejection also defers that
-/// entry without emitting an event. An update whose subscription is not yet
-/// accepted is deferred until the subscribe established notice arrives.
+/// Nothing is issued while the session is closed or the peer sent a GOAWAY;
+/// queued entries are retained and the queue becomes stopped. While the driver
+/// is backpressured, unsent entries are deferred by `retry_interval_ms`. A
+/// `RequestUpdatePending` rejection defers that entry without emitting an
+/// event. An update whose subscription is not accepted yet is deferred until
+/// the subscribe established notice arrives.
 pub fn SubscriptionQueue::poll(
   self : SubscriptionQueue,
   ops : @driver.SessionOperations,
@@ -313,7 +301,8 @@ pub fn SubscriptionQueue::poll(
 
 ///|
 /// Earliest time at which a poll can issue a queued entry, or `None` when
-/// stopped or when every entry is an in-flight update.
+/// stopped, when the queue is empty, or when every entry with unsent
+/// parameters is an in-flight update.
 pub fn SubscriptionQueue::next_deadline_ms(self : SubscriptionQueue) -> UInt64? {
   if self.stopped {
     return None
