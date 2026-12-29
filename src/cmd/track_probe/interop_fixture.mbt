@@ -168,7 +168,7 @@ fn InteropFixture::for_case(name : String) -> InteropFixture? {
 
 ///|
 fn InteropFixture::history() -> InteropFixture {
-  { ..InteropFixture::baseline(), last_group: 5UL, size: 64, pace_ms: 20UL, }
+  { ..InteropFixture::baseline(), last_group: 5UL, size: 64, pace_ms: 10UL, }
 }
 
 ///|
@@ -658,12 +658,12 @@ fn InteropFixtureSender::start(
   self.started = true
   self.next_group = self.fixture.first_group
   self.next_object = self.fixture.first_object
-  self.next_send_at = @env.now() + 100UL
+  self.next_send_at = @env.now() + 25UL
   if self.forward_zero {
     self.finished_generation = true
     // The relay needs to match the held FORWARD=0 subscription to the
     // publishing track before it can answer the subscriber.
-    self.done_ready_at = @env.now() + 150UL
+    self.done_ready_at = @env.now() + 50UL
   }
 }
 
@@ -1023,7 +1023,7 @@ fn InteropFixtureSender::step(
   }
   if !self.finished_generation && self.forward_zero {
     self.finished_generation = true
-    self.done_ready_at = @env.now() + 50UL
+    self.done_ready_at = @env.now() + 20UL
   }
   if !self.finished_generation && @env.now() >= self.next_send_at {
     if self.fixture.mode == 4 {

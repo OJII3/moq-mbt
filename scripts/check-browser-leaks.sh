@@ -13,9 +13,19 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-moon build --release --target js src/cmd/web_interop_probe
-moon build --release --target native src/cmd/track_probe
 bundle=_build/js/release/build/cmd/web_interop_probe/web_interop_probe.js
+track_probe=_build/native/debug/build/cmd/track_probe/track_probe.exe
+if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
+  for required in "$bundle" "$track_probe"; do
+    if [[ ! -f "$required" ]]; then
+      echo "missing prebuilt file: $required (unset MOQ_SKIP_BUILD or build it first)" >&2
+      exit 1
+    fi
+  done
+else
+  moon build --release --target js src/cmd/web_interop_probe
+  moon build --target native src/cmd/track_probe
+fi
 browser_timeout=${MOQ_BROWSER_LEAK_TIMEOUT:-180}s
 
 openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \

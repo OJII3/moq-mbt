@@ -105,7 +105,7 @@ fn interop_run_direct_fixture(
     )
     // The request stream send completing locally does not guarantee the relay
     // has processed SUBSCRIBE before the publisher announces the track.
-    let ordering_deadline = @env.now() + 20UL
+    let ordering_deadline = @env.now() + 10UL
     while @env.now() < ordering_deadline {
       observer_state.observe_notices(lifecycle_poll(subscriber_peer, 2))
     }
@@ -146,7 +146,7 @@ fn interop_run_direct_fixture(
     }
     if observer_state.complete() && sender_state.done_observed {
       match settled_at {
-        None => settled_at = Some(@env.now() + 50UL)
+        None => settled_at = Some(@env.now() + 20UL)
         Some(ready) => if @env.now() >= ready { break }
       }
     }
@@ -324,7 +324,7 @@ fn interop_subscribe_cancel_live(context : InteropContext) -> Unit raise {
           subscriber.driver,
         ),
       )
-      settle_deadline = Some(@env.now() + 1200UL)
+      settle_deadline = Some(@env.now() + 300UL)
     }
     sender.observe_publisher_notices(publisher, lifecycle_poll(publisher, 2))
     sender.step(publisher)

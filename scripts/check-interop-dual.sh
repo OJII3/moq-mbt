@@ -29,10 +29,19 @@ setup_timeout=${MOQ_INTEROP_SETUP_TIMEOUT:-45}s
 scenario_timeout=${MOQ_INTEROP_SCENARIO_TIMEOUT:-60}s
 browser_timeout=${MOQ_INTEROP_BROWSER_TIMEOUT:-120}s
 browser_e2e_bundle=_build/js/release/build/cmd/web_interop_probe/web_interop_probe.js
-runner_probe=_build/native/release/build/cmd/track_probe/track_probe.exe
-moon build --release --target js src/cmd/web_interop_probe
-moon build --release --target native src/cmd/setup_probe src/cmd/track_probe
-setup_probe=_build/native/release/build/cmd/setup_probe/setup_probe.exe
+runner_probe=_build/native/debug/build/cmd/track_probe/track_probe.exe
+setup_probe=_build/native/debug/build/cmd/setup_probe/setup_probe.exe
+if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
+  for required in "$browser_e2e_bundle" "$runner_probe" "$setup_probe"; do
+    if [[ ! -f "$required" ]]; then
+      echo "missing prebuilt file: $required (unset MOQ_SKIP_BUILD or build it first)" >&2
+      exit 1
+    fi
+  done
+else
+  moon build --release --target js src/cmd/web_interop_probe
+  moon build --target native src/cmd/setup_probe src/cmd/track_probe
+fi
 openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \
   >"$task_tmp/cert.log" 2>&1
 openssl req -x509 -new -key "$task_tmp/key.pem" -sha256 -days 1 \

@@ -27,9 +27,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
-moon build --release --target native src/cmd/setup_probe src/cmd/track_probe
-setup_probe=_build/native/release/build/cmd/setup_probe/setup_probe.exe
-runner_client=_build/native/release/build/cmd/track_probe/track_probe.exe
+setup_probe=_build/native/debug/build/cmd/setup_probe/setup_probe.exe
+runner_client=_build/native/debug/build/cmd/track_probe/track_probe.exe
+if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
+  for required in "$setup_probe" "$runner_client"; do
+    if [[ ! -f "$required" ]]; then
+      echo "missing prebuilt binary: $required (unset MOQ_SKIP_BUILD or build it first)" >&2
+      exit 1
+    fi
+  done
+else
+  moon build --target native src/cmd/setup_probe src/cmd/track_probe
+fi
 scenario_timeout=${MOQ_INTEROP_SCENARIO_TIMEOUT:-90}s
 openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \
   >"$task_tmp/cert.log" 2>&1

@@ -39,7 +39,7 @@ async function runNative(role, trackName, options = {}) {
     args.push("--hold-open");
     if (options.waitForStart) args.push("--wait-for-start");
   }
-  const child = spawn("_build/native/release/build/cmd/track_probe/track_probe.exe", args, {
+  const child = spawn("_build/native/debug/build/cmd/track_probe/track_probe.exe", args, {
     stdio: [options.waitForStart ? "pipe" : "ignore", "pipe", "pipe"],
   });
   let output = "";
