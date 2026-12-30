@@ -41,3 +41,15 @@ test "object drain observes each stream at most stream_count times" {
   assert_false(counters.can_begin(0UL))
   assert_true(counters.can_begin(1UL))
 }
+
+///|
+test "object drain treats the maximum Stream Count as unknown until streams close" {
+  let unknown = 0xffffffffffffffffUL
+  let idle = @lifecycle.ObjectDrainCounters::new()
+  assert_true(idle.ready(unknown))
+  let opened = idle.note_open()
+  assert_true(opened.can_begin(unknown))
+  assert_true(opened.can_observe_stream(unknown))
+  assert_false(opened.ready(unknown))
+  assert_true(opened.note_close().ready(unknown))
+}

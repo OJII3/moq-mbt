@@ -108,7 +108,11 @@ pub fn ObjectDrainCounters::ready(
     result == object_drain_ready_pred(self, done_stream_count)
   },
 } {
-  self.observed_streams == done_stream_count && self.active_streams == 0UL
+  (
+    done_stream_count == 0xffffffffffffffffUL ||
+    self.observed_streams == done_stream_count
+  ) &&
+  self.active_streams == 0UL
 }
 
 ///|

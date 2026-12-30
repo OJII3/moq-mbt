@@ -195,6 +195,7 @@ test "Object receive buffer rejects configured limit" {
     max_early_datagram_count: 256UL,
     max_early_datagram_bytes: 1024UL * 1024UL,
     max_early_object_streams: 64UL,
+    publish_done_drain_timeout_ms: 10000UL,
     max_closed_request_stream_routes: 1024UL,
     max_completed_requests: 1024UL,
     max_peer_update_ids: 1024UL,

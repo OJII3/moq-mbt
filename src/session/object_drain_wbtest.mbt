@@ -4,6 +4,9 @@ test "session object drain count invariant across open close and cancel" {
     observed_streams: 0UL,
     active_streams: 0UL,
     pending_done: None,
+    pending_done_deadline: None,
+    pending_done_expired: false,
+    pending_done_timeout_ms: 0UL,
   }
   let done = @protocol.PublishDoneMessage::{
     code: 0UL,
@@ -19,7 +22,7 @@ test "session object drain count invariant across open close and cancel" {
   assert_true(drain.has_work())
   assert_false(drain.has_pending_done())
 
-  drain.begin(done)
+  drain.begin(done, 0UL, None)
   assert_false(drain.can_observe_stream())
   assert_true(drain.can_begin(done))
   assert_true(drain.take_ready_done() is None)
@@ -36,7 +39,7 @@ test "session object drain count invariant across open close and cancel" {
   assert_eq(drain.observed_streams, 2UL)
   assert_eq(drain.active_streams, 1UL)
 
-  drain.begin(done)
+  drain.begin(done, 0UL, None)
   drain.note_stream_closed()
   assert_eq(drain.observed_streams, 2UL)
   assert_eq(drain.active_streams, 0UL)
@@ -52,6 +55,9 @@ test "session object drain begins only when done covers observed streams" {
     observed_streams: 1UL,
     active_streams: 1UL,
     pending_done: None,
+    pending_done_deadline: None,
+    pending_done_expired: false,
+    pending_done_timeout_ms: 0UL,
   }
   let too_small = @protocol.PublishDoneMessage::{
     code: 0UL,
@@ -65,7 +71,7 @@ test "session object drain begins only when done covers observed streams" {
   }
   assert_false(drain.can_begin(too_small))
   assert_true(drain.can_begin(exact))
-  drain.begin(exact)
+  drain.begin(exact, 0UL, None)
   assert_false(drain.can_observe_stream())
   drain.note_stream_closed()
   assert_eq(drain.take_ready_done(), Some(exact))

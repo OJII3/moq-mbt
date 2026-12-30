@@ -153,6 +153,7 @@ fn Session::current_time(self : Session) -> UInt64 {
 fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
   self.update_time(now_ms)
   let actions : Array[SessionAction] = self.expire_object_streams()
+  actions.append(self.expire_publish_done_drains())
   for stream in self.router.take_expired_request_goaways(self.clock.now_ms) {
     for
       action in self.end_request_stream(
@@ -199,6 +200,7 @@ pub fn Session::next_deadline_ms(self : Session) -> UInt64? {
   ) {
     self.subgroup_deadline(subscription_stream, time)
   })
+  earliest = self.earliest_publish_done_deadline(earliest)
   earliest
 }
 

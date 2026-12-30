@@ -154,9 +154,18 @@ fn Session::insert_local_published_track(
       observed_streams: 0UL,
       active_streams: 0UL,
       pending_done: None,
+      pending_done_deadline: None,
+      pending_done_expired: false,
+      pending_done_timeout_ms: 0UL,
     },
     parameters,
     forward: subscription_forward(parameters),
+    object_timeout: resolve_delivery_timeout(
+      properties, parameters, @protocol.track_property_object_delivery_timeout,
+    ),
+    subgroup_timeout: resolve_delivery_timeout(
+      properties, parameters, @protocol.track_property_subgroup_delivery_timeout,
+    ),
     joining_location: None,
     pending_local_update: None,
     update_failed: false,
@@ -265,9 +274,22 @@ fn Session::receive_peer_publication(
       observed_streams: 0UL,
       active_streams: 0UL,
       pending_done: None,
+      pending_done_deadline: None,
+      pending_done_expired: false,
+      pending_done_timeout_ms: 0UL,
     },
     parameters: message.parameters,
     forward,
+    object_timeout: resolve_delivery_timeout(
+      message.properties,
+      message.parameters,
+      @protocol.track_property_object_delivery_timeout,
+    ),
+    subgroup_timeout: resolve_delivery_timeout(
+      message.properties,
+      message.parameters,
+      @protocol.track_property_subgroup_delivery_timeout,
+    ),
     joining_location: if forward {
       match subscription_largest_location(message.parameters) {
         Some((group_id, object_id)) =>
@@ -352,6 +374,16 @@ fn Session::receive_publication_message(
               notify.parameters,
             )
             request.forward = subscription_forward(request.parameters)
+            request.object_timeout = resolve_delivery_timeout(
+              request.properties,
+              request.parameters,
+              @protocol.track_property_object_delivery_timeout,
+            )
+            request.subgroup_timeout = resolve_delivery_timeout(
+              request.properties,
+              request.parameters,
+              @protocol.track_property_subgroup_delivery_timeout,
+            )
             self.emit_notice(
               Publish(PublishStateNotifyReceivedNotice(request_id, notify)),
             )
@@ -367,6 +399,16 @@ fn Session::receive_publication_message(
             let forwarding = subscription_forward(pending.effective_parameters)
             request.parameters = pending.effective_parameters
             request.forward = forwarding
+            request.object_timeout = resolve_delivery_timeout(
+              request.properties,
+              pending.effective_parameters,
+              @protocol.track_property_object_delivery_timeout,
+            )
+            request.subgroup_timeout = resolve_delivery_timeout(
+              request.properties,
+              pending.effective_parameters,
+              @protocol.track_property_subgroup_delivery_timeout,
+            )
             if !was_forwarding && forwarding {
               request.joining_location = match
                 subscription_largest_location(response.parameters) {

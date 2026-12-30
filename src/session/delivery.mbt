@@ -26,6 +26,53 @@ fn resolve_delivery_timeout(
 }
 
 ///|
+/// Recompute one delivery timeout after an update only when the update carries
+/// that timeout parameter, so an unrelated update keeps the subscription's
+/// previously resolved value.
+fn update_delivery_timeout(
+  current : UInt64,
+  properties : Bytes,
+  parameters : Array[@protocol.MessageParameter],
+  kind : UInt64,
+) -> UInt64 {
+  let mut present = false
+  for parameter in parameters {
+    match parameter {
+      ObjectDeliveryTimeout(_) if kind ==
+        @protocol.track_property_object_delivery_timeout => present = true
+      SubgroupDeliveryTimeout(_) if kind ==
+        @protocol.track_property_subgroup_delivery_timeout => present = true
+      _ => ()
+    }
+  }
+  if present {
+    resolve_delivery_timeout(properties, parameters, kind)
+  } else {
+    current
+  }
+}
+
+///|
+/// Effective PUBLISH_DONE drain wait: at least the larger of the subscription's
+/// resolved delivery timeouts (Draft 22 §9.9) and the configured fallback.
+fn Session::publish_done_drain_timeout(
+  self : Session,
+  request : ClientRequest,
+) -> UInt64 {
+  let delivery_timeout = if request.object_timeout > request.subgroup_timeout {
+    request.object_timeout
+  } else {
+    request.subgroup_timeout
+  }
+  let configured = self.config.publish_done_drain_timeout_ms
+  if configured > delivery_timeout {
+    configured
+  } else {
+    delivery_timeout
+  }
+}
+
+///|
 fn Session::delivery_timeout(
   self : Session,
   subscription_stream : StreamId,
