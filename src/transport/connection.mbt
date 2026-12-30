@@ -221,6 +221,29 @@ pub fn Connection::connect_with_trust(
   config~ : TransportConfig = TransportConfig::default(),
   version~ : @protocol.Version = Draft22,
 ) -> Connection raise TransportError {
+  Connection::connect_with_alpn(
+    host,
+    port,
+    alpn=@protocol.alpn_bytes_for(version),
+    trust~,
+    config~,
+    version~,
+  )
+}
+
+///|
+/// Start a QUIC connection offering `alpn` and, when non-empty, `extra_alpn`
+/// in order. The negotiated ALPN is reported by `negotiated_alpn` after
+/// `Connected`. Use this to offer both a MoQ ALPN and `h3` for WebTransport.
+pub fn Connection::connect_with_alpn(
+  host : String,
+  port : Int32,
+  alpn~ : Bytes,
+  extra_alpn~ : Bytes = b"",
+  trust~ : Trust = System,
+  config~ : TransportConfig = TransportConfig::default(),
+  version~ : @protocol.Version = Draft22,
+) -> Connection raise TransportError {
   if port <= 0 ||
     port > 65535 ||
     host.is_empty() ||
@@ -228,16 +251,20 @@ pub fn Connection::connect_with_trust(
     host.contains("\u0000") {
     raise TransportError("invalid host or port")
   }
+  if alpn.is_empty() {
+    raise TransportError("ALPN must not be empty")
+  }
   config.validate()
   let credential = prepare_client_credential(trust)
   let host_cstr = @utf8.encode(host) + b"\x00"
-  let alpn = @protocol.alpn_bytes_for(version)
   let event_codes = NativeEventCodes::new().to_bytes()
   let raw = native_connect(
     host_cstr,
     port,
     alpn,
     alpn.length(),
+    extra_alpn,
+    extra_alpn.length(),
     credential.mode,
     credential.ca_path,
     credential.ca_path.length(),
@@ -265,6 +292,27 @@ pub fn Connection::connect_with_trust(
     raise TransportError("MsQuic connection initialization failed")
   }
   Connection::from_raw(raw, config, version, pins=credential.pins)
+}
+
+///|
+/// Start a QUIC connection offering only the `h3` ALPN for WebTransport over
+/// HTTP/3. `version` is the MoQ version the caller intends to negotiate in
+/// the WebTransport `WT-Protocol` subprotocol; the TLS ALPN is always `h3`.
+pub fn Connection::connect_h3_with_trust(
+  host : String,
+  port : Int32,
+  trust~ : Trust = System,
+  config~ : TransportConfig = TransportConfig::default(),
+  version~ : @protocol.Version = Draft22,
+) -> Connection raise TransportError {
+  Connection::connect_with_alpn(
+    host,
+    port,
+    alpn=@protocol.http3_alpn_bytes(),
+    trust~,
+    config~,
+    version~,
+  )
 }
 
 ///|

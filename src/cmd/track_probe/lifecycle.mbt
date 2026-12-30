@@ -1,8 +1,8 @@
 ///|
 priv struct LifecyclePeer {
-  client : @transport.Connection
+  client : ProbeClient
   operations : @driver.SessionOperations
-  driver : @transport.QuicSessionDriver[@transport.Connection]
+  driver : @transport.QuicSessionDriver[ProbeClient]
   closed_streams : Map[Int64, Bool]
 }
 

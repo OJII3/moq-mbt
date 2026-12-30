@@ -7,12 +7,14 @@ priv type RawConnection
 priv type RawStream
 
 ///|
-#borrow(host, alpn, ca_path, registration_name, event_codes)
+#borrow(host, alpn, extra_alpn, ca_path, registration_name, event_codes)
 extern "C" fn native_connect(
   host : Bytes,
   port : Int32,
   alpn : Bytes,
   alpn_len : Int32,
+  extra_alpn : Bytes,
+  extra_alpn_len : Int32,
   credential_mode : Int32,
   ca_path : Bytes,
   ca_path_len : Int32,

@@ -5,7 +5,7 @@ fn padding_datagram(length : Int32) -> Bytes {
 
 ///|
 fn wait_for_datagram_final(
-  client : @transport.Connection,
+  client : ProbeClient,
   id : @transport.DatagramSendId,
 ) -> @transport.DatagramSendState raise {
   let deadline = @env.now() + 10000UL

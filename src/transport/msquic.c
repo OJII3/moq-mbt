@@ -762,6 +762,7 @@ enum credential_mode {
 };
 
 connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_bytes_t alpn, int32_t alpn_len,
+                           moonbit_bytes_t extra_alpn, int32_t extra_alpn_len,
                            int32_t credential_mode, moonbit_bytes_t ca_path, int32_t ca_path_len,
                            int32_t exclude_system_roots,
                            int32_t max_queued_bytes, int32_t max_queued_events,
@@ -772,7 +773,8 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
                            int32_t datagram_receive, moonbit_bytes_t registration_name,
                            moonbit_bytes_t event_codes_bytes, int32_t event_codes_len) {
     event_codes codes;
-    if (!registration_name ||
+    if (!registration_name || !alpn || alpn_len <= 0 || extra_alpn_len < 0 ||
+        (!extra_alpn && extra_alpn_len > 0) ||
         !read_event_codes(event_codes_bytes, event_codes_len, &codes))
         return NULL;
     connection *c = connection_alloc();
@@ -792,7 +794,11 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
         c->registration_name,
         execution_profile(execution_profile_value),
     };
-    QUIC_BUFFER alpn_buf = { (uint32_t)alpn_len, alpn };
+    QUIC_BUFFER alpn_bufs[2] = {
+        { (uint32_t)alpn_len, alpn },
+        { (uint32_t)extra_alpn_len, extra_alpn },
+    };
+    uint32_t alpn_count = extra_alpn_len > 0 ? 2 : 1;
     QUIC_SETTINGS settings = {
         .IsSet = { .SendBufferingEnabled = 1, .DatagramReceiveEnabled = 1, .PeerBidiStreamCount = 1, .PeerUnidiStreamCount = 1, .HandshakeIdleTimeoutMs = 1, .IdleTimeoutMs = 1 },
         .SendBufferingEnabled = send_buffering ? TRUE : FALSE,
@@ -831,7 +837,7 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
     cred.Flags = credential_flags;
     if (QUIC_FAILED(MsQuicOpen2(&c->api)) ||
         QUIC_FAILED(c->api->RegistrationOpen(&reg, &c->registration)) ||
-        QUIC_FAILED(c->api->ConfigurationOpen(c->registration, &alpn_buf, 1, &settings, sizeof(settings), NULL, &c->configuration)) ||
+        QUIC_FAILED(c->api->ConfigurationOpen(c->registration, alpn_bufs, alpn_count, &settings, sizeof(settings), NULL, &c->configuration)) ||
         QUIC_FAILED(load_configuration_credential(c->api, c->configuration, &cred, exclude_system_roots)) ||
         QUIC_FAILED(c->api->ConnectionOpen(c->registration, conn_cb, c, &c->connection))) {
         connection_free(c);

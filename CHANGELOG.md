@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Native WebTransport-over-HTTP/3 client support**
+  - `transport`: `Connection::connect_with_alpn` offers an ordered ALPN list
+    (with an optional extra ALPN, mirroring the server listener), and
+    `Connection::connect_h3_with_trust` connects with ALPN `h3`. The existing
+    `Connection::connect_with_trust` behavior is unchanged.
+  - `http3`: new Sans-I/O `Client` state machine for WebTransport over HTTP/3
+    draft-02: client control stream and SETTINGS, deferred extended CONNECT
+    after server SETTINGS enable WebTransport, response validation
+    (`:status=200`, `wt-protocol`), server stream classification and
+    preamble stripping, datagrams with Quarter Stream ID prefix, close
+    capsules, reset/stop error-code mapping, and pre-session buffering.
+  - `transport`: new `WebTransportConnection` adapter over `Connection` and
+    `http3.Client` implementing `ConnectionOps` and `NativeConnectionOps`
+    (stream preambles, datagram prefix and capability, close capsule + FIN,
+    local/remote close code translation, initial DCID, negotiated ALPN and
+    WT protocol).
+  - `cmd/track_probe`: the interop client accepts `https://` relay URLs in
+    addition to `moqt://`. WebTransport connections negotiate the MoQ version
+    through `WT-Protocol`, omit PATH/AUTHORITY from SETUP, and report
+    `transport: webtransport-h3`, `alpn: h3`, `webtransport_protocol`, and
+    `moqt_version` in TAP metadata. `moqt://` remains raw QUIC.
+  - `scripts/check-interop.sh` runs all 37 interop scenarios over both raw
+    QUIC and WebTransport; `scripts/check-relay-webtransport.sh` also checks
+    native `track_probe` WebTransport scenarios against the native relay.
+
+### Notes
+
+- WebTransport over HTTP/3 draft-02 requires the server's
+  SETTINGS_ENABLE_WEBTRANSPORT before the client sends the extended CONNECT
+  request; the native client enforces this ordering and requires the response
+  `wt-protocol` to match the offered MoQ protocol.
+
 ## draft22-v0.12.0
 
 ### Features
