@@ -54,6 +54,13 @@
   `:status` (draft-02), and WebTransport stream error-code conversion is
   shared in `http3` with MoQ codes outside the 32-bit range mapping to
   application code 0.
+- `session`: a `FETCH_OK` End Location that precedes the FETCH Start
+  Location is rejected with `InvalidFetchRange` (PROTOCOL_VIOLATION), including
+  when the inclusive End Location is one Object before a nonzero Start Object.
+- `cmd/track_probe`: the history interop publisher resolves group-end
+  `LOCATION_FILTER` bounds and descending group traversal per draft-22, and
+  the fetch/join readers accept and validate End-of-Range gap markers inside
+  the requested range instead of rejecting them.
 
 ### Features
 

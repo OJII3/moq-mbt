@@ -422,11 +422,10 @@ fn Session::accept_fetch(
     return Err(UnknownStream)
   }
   let effective_end = exclusive_end_from_inclusive(response.end_location)
-  if effective_end.group < fetch.start.group ||
+  if response.end_location.group < fetch.start.group ||
     (
-      effective_end.group == fetch.start.group &&
-      effective_end.object != 0UL &&
-      effective_end.object < fetch.start.object
+      response.end_location.group == fetch.start.group &&
+      response.end_location.object < fetch.start.object
     ) ||
     !fetch_location_not_after(effective_end, fetch.end) {
     return Err(InvalidFetchRange)
@@ -1215,11 +1214,10 @@ fn Session::receive_fetch_response(
             let end_location = exclusive_end_from_inclusive(
               response.end_location,
             )
-            if end_location.group < fetch.start.group ||
+            if response.end_location.group < fetch.start.group ||
               (
-                end_location.group == fetch.start.group &&
-                end_location.object != 0UL &&
-                end_location.object < fetch.start.object
+                response.end_location.group == fetch.start.group &&
+                response.end_location.object < fetch.start.object
               ) {
               return Err(InvalidFetchRange)
             }
