@@ -198,7 +198,7 @@ test "subscriber isolates interleaved subgroup streams" {
 }
 
 ///|
-test "subscriber rejects unknown aliases and invalid object status" {
+test "subscriber holds unknown aliases and rejects invalid object status" {
   let subscriber = subscriber_started()
   let bad_alias : @protocol.SubgroupHeader = {
     ..subscriber_header(1, false),
@@ -206,10 +206,8 @@ test "subscriber rejects unknown aliases and invalid object status" {
   }
   subscriber_start_stream(subscriber, 40)
   let alias_wire = @protocol.encode_subgroup_header(bad_alias) + b"\x00\x01x"
-  assert_eq(
-    subscriber.receive(StreamData(StreamId(40), alias_wire)),
-    Ok([StopReceiving(StreamId(40), 3)]),
-  )
+  assert_eq(subscriber.receive(StreamData(StreamId(40), alias_wire)), Ok([]))
+  assert_eq(subscriber.take_notices(), [])
   subscriber_start_stream(subscriber, 41)
   let invalid_status = @protocol.encode_subgroup_header(
       subscriber_header(1, false),

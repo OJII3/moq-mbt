@@ -19,6 +19,38 @@ pub(all) struct SessionConfig {
   /// Maximum buffered bytes for one incoming Subgroup/Object, including
   /// framing and partial payload. Default 16 MiB.
   max_object_buffer_bytes : UInt64
+  /// Maximum number of early Object Datagrams held across all Track Aliases
+  /// whose subscription is not yet established, including unknown aliases and
+  /// known aliases of requests pending acceptance. Early Datagrams are
+  /// received with a Track Alias before the corresponding SUBSCRIBE_OK or
+  /// PUBLISH acceptance is processed (Draft 22 §3.1.3, §3.1.3.1). When the
+  /// bound is exceeded the incoming Datagram is dropped without failing the
+  /// session. Zero disables early Datagram buffering (every early Datagram is
+  /// dropped). Default 256, enough to cover relay replay bursts while keeping
+  /// per-session metadata bounded.
+  max_early_datagram_count : UInt64
+  /// Maximum total encoded bytes of early Object Datagrams held across all
+  /// Track Aliases whose subscription is not yet established (unknown aliases
+  /// or pending acceptance). Counts each received Object Datagram's wire
+  /// bytes, including framing, properties, and payload; each held Datagram
+  /// also charges the fixed session metadata entry cost to the session budget.
+  /// When the bound is exceeded the incoming Datagram is dropped without
+  /// failing the session. Zero gives early Datagram buffering zero capacity.
+  /// Default 1 MiB, matching the other single-stream receive buffer defaults
+  /// while remaining a small fraction of `max_session_buffered_bytes`.
+  max_early_datagram_bytes : UInt64
+  /// Maximum number of inbound Object Streams held while the Track Alias in
+  /// their Subgroup header is unknown or belongs to a request pending
+  /// acceptance. Held stream bytes count toward `max_object_buffer_bytes` and
+  /// `max_session_buffered_bytes` through their receive buffer. When the bound
+  /// is exceeded the incoming stream is rejected with `UnknownRequest`
+  /// handling (`StopReceiving`): this is unchanged for unknown aliases, and is
+  /// now also applied to a known alias whose request is pending acceptance.
+  /// Zero disables holding and returns the same `StopReceiving` handling for
+  /// every early stream, including a known alias whose request is pending
+  /// acceptance. Default 64, enough for concurrent early Subgroups without
+  /// allowing unbounded stream state.
+  max_early_object_streams : UInt64
   /// Maximum number of retained closed request-stream route tombstones, and
   /// maximum number of lightweight discarded markers retained for evicted
   /// closed routes. Active routes are never evicted. When the closed route
@@ -81,6 +113,9 @@ pub fn SessionConfig::default() -> SessionConfig {
     fetch_data_buffer_limit: 1024UL * 1024UL,
     unclassified_stream_buffer_limit: 1024UL * 1024UL,
     max_object_buffer_bytes: 16UL * 1024UL * 1024UL,
+    max_early_datagram_count: 256UL,
+    max_early_datagram_bytes: 1024UL * 1024UL,
+    max_early_object_streams: 64UL,
     max_closed_request_stream_routes: 1024UL,
     max_completed_requests: 1024UL,
     max_peer_update_ids: 1024UL,

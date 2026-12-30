@@ -34,6 +34,9 @@ priv struct IncomingObjectStream {
   mut pending_frame_length : Int32?
   mut pending_header_validation_length : Int32?
   mut route : IncomingObjectRoute?
+  mut early : Bool
+  mut early_alias : TrackAlias?
+  mut peer_finished : Bool
 }
 
 ///|
@@ -43,6 +46,9 @@ fn IncomingObjectStream::new(counter : BufferCounter) -> IncomingObjectStream {
     pending_frame_length: None,
     pending_header_validation_length: None,
     route: None,
+    early: false,
+    early_alias: None,
+    peer_finished: false,
   }
 }
 
@@ -61,6 +67,7 @@ priv struct ObjectStreamRegistry {
   group_streams : Map[ObjectStreamToken, StreamId]
   datagram_token_tracks : Map[DatagramToken, @protocol.TrackName]
   datagram_token_order : Array[DatagramToken]
+  early : EarlyDataState
   mut next_object_token : UInt64
   mut next_datagram_token : UInt64
   mut timed_outgoing_streams : Int32
@@ -76,6 +83,7 @@ fn ObjectStreamRegistry::new() -> ObjectStreamRegistry {
     group_streams: {},
     datagram_token_tracks: {},
     datagram_token_order: [],
+    early: EarlyDataState::new(),
     next_object_token: 0UL,
     next_datagram_token: 0UL,
     timed_outgoing_streams: 0,
@@ -91,6 +99,7 @@ fn ObjectStreamRegistry::clear(self : ObjectStreamRegistry) -> Unit {
   self.group_streams.clear()
   self.datagram_token_tracks.clear()
   self.datagram_token_order.clear()
+  self.early.clear()
   self.timed_outgoing_streams = 0
 }
 
@@ -392,7 +401,13 @@ fn ObjectStreamRegistry::release_incoming(
   stream : StreamId,
 ) -> Unit {
   match self.incoming_object_streams.get(stream) {
-    Some(state) => state.buffer.clear()
+    Some(state) => {
+      state.buffer.clear()
+      if state.early {
+        self.early.remove_stream(stream)
+        state.early = false
+      }
+    }
     None => ()
   }
   self.incoming_object_streams.remove(stream)
@@ -463,7 +478,11 @@ fn ObjectStreamRegistry::remove_ignored(
 
 ///|
 fn ObjectStreamRegistry::has_active_work(self : ObjectStreamRegistry) -> Bool {
-  !self.incoming_object_streams.is_empty() ||
+  for (_, incoming) in self.incoming_object_streams {
+    if !incoming.early {
+      return true
+    }
+  }
   !self.ignored_object_streams.is_empty() ||
   !self.pending_object_streams.is_empty() ||
   !self.outgoing_object_streams.is_empty()

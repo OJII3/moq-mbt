@@ -58,6 +58,19 @@
     which let callers name `@session.Version`.
   - New API: use `@protocol.Version` directly.
   - Migration: replace `@session.Version` with `@protocol.Version`.
+- **`SessionConfig` gained early Object buffering limits**
+  - Affected package: `session`.
+  - Old API: exhaustive `SessionConfig` struct literals that listed every
+    field. New API: `SessionConfig` has additional
+    `max_early_datagram_count : UInt64` (default 256, `0` disables early
+    Datagram buffering), `max_early_datagram_bytes : UInt64` (default 1 MiB,
+    `0` gives early Datagram buffering zero capacity), and
+    `max_early_object_streams : UInt64` (default 64, `0` disables holding and
+    rejects early streams with `StopReceiving`; this is unchanged for unknown
+    aliases and now also applies to a known alias whose request is pending
+    acceptance).
+  - Migration: add `..SessionConfig::default()` to exhaustive literals and
+    override only the fields you need, or set the three new fields explicitly.
 - **Removed `Connection::peek_event`**
   - Affected package: `transport`.
   - Old API: `Connection::peek_event(timeout_ms)` returned the next event
@@ -208,6 +221,30 @@
 
 ### Fixes
 
+- **Early Object Datagrams and Object Streams are buffered until the Track Alias is established**
+  - Affected package: `session`.
+  - Object Datagrams received for an unknown Track Alias, or for a request
+    pending acceptance, are now held up to `max_early_datagram_count` and
+    `max_early_datagram_bytes` and delivered in arrival order after the local
+    `SUBSCRIBE_OK` or inbound PUBLISH `accept_publication` establishes the
+    subscription. Previously they were dropped for unknown aliases.
+  - Inbound Object Streams whose Subgroup header carries an unknown alias or
+    belongs to a request pending acceptance are held up to
+    `max_early_object_streams` instead of being rejected with `UnknownRequest`
+    / `StopReceiving`. Held streams are processed and their Object notices are
+    emitted in order after the alias is established. Exceeding the bound or
+    setting it to `0` rejects the incoming stream with `StopReceiving`: this is
+    unchanged for unknown aliases and now also applies to a known alias whose
+    request is pending acceptance.
+  - Held data counts toward the session receive-buffer budget (each held
+    Datagram also charges the fixed 64-byte metadata entry cost). Buffered data
+    is cleared on request rejection, cancellation, removal, request-stream FIN
+    termination, and alias release at the time of cleanup. Rejecting or
+    cancelling a pending local subscription also clears unclaimed early data
+    buffered before that rejection or cancellation so it is not delivered to a
+    later request that reuses the same Track Alias. Data arriving for a
+    released alias after cleanup may still be buffered as early data for a
+    future request that reuses that alias.
 - **Fill fetch inherits subscription parameters**
   - Affected package: `session`.
   - `register_fill_fetch` now stores the subscription parameters merged with

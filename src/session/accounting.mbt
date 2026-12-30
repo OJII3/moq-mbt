@@ -28,6 +28,24 @@ fn BufferCounter::subtract(self : BufferCounter, delta : Int32) -> Unit {
 }
 
 ///|
+fn BufferCounter::add_u64(self : BufferCounter, delta : UInt64) -> Unit {
+  if delta > 0UL {
+    self.bytes = self.bytes + delta
+  }
+}
+
+///|
+fn BufferCounter::subtract_u64(self : BufferCounter, delta : UInt64) -> Unit {
+  if delta > 0UL {
+    if self.bytes >= delta {
+      self.bytes = self.bytes - delta
+    } else {
+      self.bytes = 0UL
+    }
+  }
+}
+
+///|
 fn BufferCounter::reset(self : BufferCounter) -> Unit {
   self.bytes = 0UL
 }

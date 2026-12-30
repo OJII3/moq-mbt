@@ -143,8 +143,7 @@ fn interop_run_direct_fixture(
       allow_done = true
     }
     sender_state.done_allowed = allow_done
-    if observer_state.track_alias is Some(_) &&
-      (allow_done || !sender_state.finished_generation) {
+    if allow_done || !sender_state.finished_generation {
       sender_state.step(publisher_peer)
     }
     if observer_state.complete() && sender_state.done_observed {

@@ -558,6 +558,19 @@ fn Session::has_active_request_family_work(self : Session) -> Bool {
 
 ///|
 fn Session::remove_request_record(self : Session, key : RequestKey) -> Unit {
+  let early_alias : (RequestId, TrackAlias)? = match key {
+    TrackRequestRecord(request_id) =>
+      match self.requests.track_request(request_id) {
+        Some(request) =>
+          match request.track_alias {
+            Some(track_alias) if self.requests.track_alias_request(track_alias) ==
+              Some(request_id) => Some((request_id, track_alias))
+            _ => None
+          }
+        None => None
+      }
+    _ => None
+  }
   let stream = self.requests.remove_record(
     key,
     self.config.max_completed_requests,
@@ -567,6 +580,15 @@ fn Session::remove_request_record(self : Session, key : RequestKey) -> Unit {
       Some(stream) => self.clear_request_stream_companions(stream)
       None => ()
     }
+  }
+  match early_alias {
+    Some((request_id, track_alias)) => {
+      self.drop_early_datagrams_for_alias(track_alias)
+      ignore(
+        self.stop_early_object_streams_for_alias(track_alias, request_id, None),
+      )
+    }
+    None => ()
   }
 }
 

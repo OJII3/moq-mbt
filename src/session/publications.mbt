@@ -31,7 +31,17 @@ fn Session::accept_publication(
   }
   stored.mark_accepted()
   self.emit_notice(Publish(PeerPublicationAcceptedNotice(request)))
-  Ok(self.finish_actions([SendChunk(stream, bytes)]))
+  let early_actions = match stored.track_alias {
+    Some(track_alias) => {
+      self.drain_early_datagrams_for_alias(track_alias)
+      match self.drain_early_object_streams_for_alias(track_alias) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+    }
+    None => []
+  }
+  Ok(self.finish_actions([SendChunk(stream, bytes)] + early_actions))
 }
 
 ///|
@@ -68,8 +78,13 @@ fn Session::reject_publication(
     self.advance_request_stream_route_lifetime(stream, Cancel(0x20UL), false),
   )
   self.note_request_local_fin(stream)
+  let early_actions = self.cleanup_early_data_for_request(
+    request_id,
+    stored,
+    Some(1UL),
+  )
   self.emit_notice(Publish(PeerPublicationRejectedNotice(request, error)))
-  Ok(self.finish_actions([SendFin(stream, bytes)]))
+  Ok(self.finish_actions([SendFin(stream, bytes)] + early_actions))
 }
 
 ///|

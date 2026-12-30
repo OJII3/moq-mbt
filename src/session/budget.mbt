@@ -23,3 +23,12 @@ fn Session::ensure_session_buffer_budget(
     Ok(())
   }
 }
+
+///|
+fn Session::can_hold_early_datagram(
+  self : Session,
+  wire_length : Int32,
+) -> Bool {
+  let cost = wire_length.to_uint64() + session_retained_entry_cost
+  self.session_buffered_bytes() + cost <= self.config.max_session_buffered_bytes
+}

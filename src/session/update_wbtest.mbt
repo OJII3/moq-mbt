@@ -324,7 +324,7 @@ test "publisher datagram send obeys the same FORWARD update and alias checks" {
 }
 
 ///|
-test "unknown, malformed, and post-cancel datagrams do not reach the application" {
+test "unknown datagrams are held while malformed and post-cancel datagrams do not reach the application" {
   let subscriber = subscriber_started()
   assert_eq(
     subscriber.receive(DatagramReceived(b"\xf0\x13\x2b\x3e\x29\x00\x00")),
@@ -342,6 +342,8 @@ test "unknown, malformed, and post-cancel datagrams do not reach the application
     ),
     Ok([]),
   )
+  assert_eq(subscriber.take_notices(), [])
+  assert_true(!subscriber.objects.early.datagrams.is_empty())
   let canceled = subscriber_started()
   assert_eq(
     canceled.cancel_request(RequestId(0)),

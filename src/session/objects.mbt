@@ -304,11 +304,43 @@ fn Session::process_incoming_object_stream(
         Incomplete(_) => return Ok([])
         Invalid(error) => return Err(Decode(error))
         Complete(header, consumed) => {
-          guard self.requests.track_alias_request(
-              TrackAlias(header.track_alias),
-            )
-            is Some(request_id) else {
-            return Err(UnknownRequest)
+          let track_alias = TrackAlias(header.track_alias)
+          let request_id = self.requests.track_alias_request(track_alias)
+          let mut hold_early = false
+          match request_id {
+            None => hold_early = true
+            Some(id) =>
+              match self.requests.track_request(id) {
+                Some(request) =>
+                  if request.core.lifetime.cancelled {
+                    self.release_incoming_object_stream(stream)
+                    self.objects.ignore_stream(stream, id, false)
+                    return Ok([StopReceiving(stream, 1UL)])
+                  } else if request.kind == Subscribing &&
+                    !request.is_accepted() &&
+                    !request.is_terminal() {
+                    hold_early = true
+                  }
+                None => ()
+              }
+          }
+          if hold_early {
+            if state.early {
+              return Ok([])
+            }
+            if self.config.max_early_object_streams == 0UL ||
+              self.objects.early.early_stream_count >=
+              self.config.max_early_object_streams {
+              return Err(UnknownRequest)
+            }
+            state.early = true
+            state.early_alias = Some(track_alias)
+            self.objects.early.add_stream(stream)
+            return Ok([])
+          }
+          let request_id = match request_id {
+            Some(value) => value
+            None => return Err(UnknownRequest)
           }
           let request = match self.requests.track_request(request_id) {
             Some(value) => value
@@ -325,6 +357,10 @@ fn Session::process_incoming_object_stream(
           }
           if !request.object_drain.can_observe_stream() {
             return Err(UnexpectedPeerMessage)
+          }
+          if state.early {
+            state.early = false
+            self.objects.early.remove_stream(stream)
           }
           state.route = Some({
             request_id,
@@ -471,6 +507,35 @@ fn Session::process_incoming_object_stream(
 }
 
 ///|
+fn Session::finish_routed_object_stream(
+  self : Session,
+  stream : StreamId,
+  state : IncomingObjectStream,
+) -> Result[Array[SessionAction], SessionError] {
+  if !state.buffer.is_empty() {
+    return Err(Track(IncompleteObjectStream))
+  }
+  let route = match state.route {
+    Some(route) => route
+    None => return Err(Track(IncompleteObjectStream))
+  }
+  let request_id = route.request_id
+  let group_id = route.header.group_id
+  let group_finished = route.header.end_of_group
+  self.note_request_object_stream_closed(request_id)
+  self.release_incoming_object_stream(stream)
+  self.router.clear_stream_kind(stream)
+  if group_finished {
+    self.emit_notice(Object(GroupFinishedNotice(request_id, group_id)))
+  }
+  self.emit_notice(Object(ObjectStreamFinishedNotice(request_id, stream)))
+  if self.take_ready_publish_done(request_id) is Some(done) {
+    self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+  }
+  Ok([])
+}
+
+///|
 fn Session::receive_object_datagram(
   self : Session,
   bytes : Bytes,
@@ -490,20 +555,31 @@ fn Session::receive_object_datagram(
       }
     _ => return Err(UnexpectedPeerMessage)
   }
-  guard self.requests.track_alias_request(TrackAlias(datagram.track_alias))
-    is Some(request_id) else {
-    return Ok([])
+  let track_alias = TrackAlias(datagram.track_alias)
+  match self.requests.track_alias_request(track_alias) {
+    Some(request_id) =>
+      match self.requests.track_request(request_id) {
+        Some(request) =>
+          if request.can_receive_object_data() {
+            self.emit_notice(
+              Datagram(
+                ObjectDatagramReceivedNotice(
+                  request_id,
+                  request.track,
+                  datagram,
+                ),
+              ),
+            )
+          } else if request.kind == Subscribing &&
+            !request.is_accepted() &&
+            !request.is_terminal() &&
+            !request.core.lifetime.cancelled {
+            self.hold_early_datagram(track_alias, bytes)
+          }
+        None => ()
+      }
+    None => self.hold_early_datagram(track_alias, bytes)
   }
-  let request = match self.requests.track_request(request_id) {
-    Some(value) => value
-    None => return Ok([])
-  }
-  if !request.can_receive_object_data() {
-    return Ok([])
-  }
-  self.emit_notice(
-    Datagram(ObjectDatagramReceivedNotice(request_id, request.track, datagram)),
-  )
   Ok([])
 }
 
