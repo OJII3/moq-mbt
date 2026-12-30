@@ -34,7 +34,7 @@ pub fn http3_alpn_bytes() -> Bytes {
 
 ///|
 #warnings("-missing_doc")
-pub let implementation_version : String = "0.11.0"
+pub let implementation_version : String = "0.12.0"
 
 ///|
 #warnings("-missing_doc")
