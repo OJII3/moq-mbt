@@ -380,7 +380,7 @@ fn Session::register_namespace_publisher_track(
   self : Session,
   track : @protocol.TrackName,
 ) -> RequestId {
-  self.insert_local_published_track(track, b"", [], false, true).0
+  self.insert_local_published_track(track, 0UL, b"", [], false, true).0
 }
 
 ///|

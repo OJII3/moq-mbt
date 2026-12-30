@@ -88,6 +88,8 @@ track 名の逆引きは session が所有する。`track_for_request`、`subscr
 
 Object の送信も session 側の状態を使う。`send_object_datagram_for_track` は publisher 側の track から forwarding 中の subscription を列挙し、subscription ごとの Track Alias に詰め替えて datagram を返す。`ObjectGroupWriter` は `open_object_group` が返す `ObjectStreamToken` ベースの thin な handle で、Object ID の採番、`rotate`、FIN 待ち、abort を session の状態だけで説明する。128 objects ごとの rotation のような方針はアプリケーション側に残す。
 
+Group ID の採番は session が所有する。`publish_track` と `register_published_track` は `initial_group_id`（既定 0）でローカル公開トラックのカーソルを初期化し、`allocate_group_id` と `open_next_object_group` がカーソルを進める。明示的な `open_object_group` / `open_object_stream`、Object の送信、datagram 送信も、使った Group ID より後ろにカーソルを進める。`ObjectGroupWriter::rotate` はローカル公開では同じカーソルを継続し、それ以外では `group_id + 1` を使う。カーソルは publication が終了しても session が閉じるまで保持される。relay が前の publisher の track location を覚えている場合があるため、publisher を再起動するアプリケーションは保存した `next_group_id` カーソルか `initial_group_id_from_epoch_ms`（1 ミリ秒あたり 1024 Group ID を予約）を `initial_group_id` に渡す。session を跨いだ Group ID の一意性は session では保証できない。
+
 Object の送信は Stream の開設後に受け付ける。大きな Object は `begin_object` で長さを宣言し、`ObjectWriter::write` で分割して渡し、`finish` で入力の完了を検証する。`write` の chunk は driver の待機バイト上限以下にする。既に生成した単一アクションが上限を超えると `TooLarge` からの再試行はできず、Subgroup の abort が必要になる。受信側は Object を一つの値として組み立て、そのバッファの上限は `SessionConfig::max_object_buffer_bytes` で指定する（既定 16 MiB）。
 
 ## アプリケーション向けヘルパー

@@ -367,6 +367,7 @@ pub(all) enum SessionError {
   ObjectStreamNotReady
   DeliveryTimeoutUnsupported
   ClockNotInitialized
+  GroupIdExhausted
   ObjectPayloadLengthMismatch
   BufferLimitExceeded
   DatagramSendUnavailable

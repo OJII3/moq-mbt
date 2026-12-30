@@ -160,7 +160,7 @@ fn publish(
     None => fail("timed out waiting for the PUBLISH request stream")
   }
   let writer = match
-    operations.open_object_group(publish_stream, 0UL, end_of_group=true) {
+    operations.open_next_object_group(publish_stream, end_of_group=true) {
     Ok(writer) => writer
     Err(error) => fail("could not open Object stream: \{error.message()}")
   }

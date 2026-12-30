@@ -93,10 +93,14 @@ fn Session::reject_publication(
 /// Objects of this track. `properties` and `parameters` are validated as for
 /// `publish_track`. Multiple publishing tracks for the same TrackName may
 /// coexist with distinct Track Aliases. Remains available after a received
-/// GOAWAY; only a closed session rejects the registration.
+/// GOAWAY; only a closed session rejects the registration. `initial_group_id`
+/// seeds the track's Group ID cursor; republishing a track that a relay may
+/// still remember requires the saved `next_group_id` cursor or an
+/// epoch-derived seed.
 pub fn Session::register_published_track(
   self : Session,
   track : @protocol.TrackName,
+  initial_group_id~ : UInt64 = 0UL,
   properties~ : Bytes = b"",
   parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(RequestId, TrackAlias), SessionError] {
@@ -116,7 +120,7 @@ pub fn Session::register_published_track(
   }
   Ok(
     self.insert_local_published_track(
-      track, properties, parameters, dynamic_groups, false,
+      track, initial_group_id, properties, parameters, dynamic_groups, false,
     ),
   )
 }
@@ -125,6 +129,7 @@ pub fn Session::register_published_track(
 fn Session::insert_local_published_track(
   self : Session,
   track : @protocol.TrackName,
+  initial_group_id : UInt64,
   properties : Bytes,
   parameters : Array[@protocol.MessageParameter],
   dynamic_groups : Bool,
@@ -157,6 +162,7 @@ fn Session::insert_local_published_track(
     update_failed: false,
     namespace_publisher,
   }
+  self.requests.track_requests.raise_group_id_cursor(track, initial_group_id)
   (request_id, track_alias)
 }
 

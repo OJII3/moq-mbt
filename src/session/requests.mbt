@@ -874,12 +874,16 @@ pub fn Session::allocate_track_alias(
 ///|
 /// IDs are shared across request families and increase by two, preserving the
 /// session role's parity (even for clients, odd for servers).
+/// `initial_group_id` seeds the track's Group ID cursor. Republishing a track
+/// that a relay may still remember requires the saved `next_group_id` cursor or
+/// an epoch-derived seed.
 #warnings("-unused_default_value")
 /// @effects-api
 fn Session::publish_track(
   self : Session,
   track : @protocol.TrackName,
   track_alias : TrackAlias,
+  initial_group_id~ : UInt64 = 0UL,
   properties~ : Bytes = b"",
   parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(RequestId, Array[SessionAction]), SessionError] {
@@ -925,6 +929,7 @@ fn Session::publish_track(
     update_failed: false,
     namespace_publisher: false,
   }
+  self.requests.track_requests.raise_group_id_cursor(track, initial_group_id)
   Ok(
     (
       request_id,

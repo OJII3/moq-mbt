@@ -9,6 +9,8 @@ import {
 // Values
 pub fn fill_latest_parameters(UInt64) -> Array[@protocol.MessageParameter]
 
+pub fn initial_group_id_from_epoch_ms(UInt64) -> UInt64
+
 // Errors
 
 // Types and methods
@@ -174,6 +176,7 @@ type ObjectGroupWriter
 pub fn ObjectGroupWriter::abort_effects(Self, UInt64) -> Result[SessionEffects, SessionError]
 pub fn ObjectGroupWriter::begin_object_effects(Self, UInt64, properties? : Bytes) -> Result[(ObjectWriter, SessionEffects), SessionError]
 pub fn ObjectGroupWriter::finish_effects(Self) -> Result[SessionEffects, SessionError]
+pub fn ObjectGroupWriter::group_id(Self) -> UInt64
 pub fn ObjectGroupWriter::rotate_effects(Self) -> Result[SessionEffects, SessionError]
 pub fn ObjectGroupWriter::send_effects(Self, Bytes) -> Result[SessionEffects, SessionError]
 pub fn ObjectGroupWriter::send_frame_effects(Self, @protocol.SubgroupFrame) -> Result[SessionEffects, SessionError]
@@ -269,6 +272,7 @@ pub fn Session::accept_subscribe_tracks_update_effects(Self, InboundRequestUpdat
 pub fn Session::accept_subscription_effects(Self, InboundRequest, publisher? : RequestId?) -> Result[SessionEffects, SessionError]
 pub fn Session::accept_subscription_update_effects(Self, InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[SessionEffects, SessionError]
 pub fn Session::accept_track_status_effects(Self, InboundRequest, @protocol.RequestOkMessage) -> Result[SessionEffects, SessionError]
+pub fn Session::allocate_group_id(Self, @protocol.TrackName) -> Result[UInt64, SessionError]
 pub fn Session::allocate_track_alias(Self) -> Result[TrackAlias, SessionError]
 pub fn Session::cancel_fetch_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
 pub fn Session::cancel_request_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
@@ -287,15 +291,17 @@ pub fn Session::is_closed(Self) -> Bool
 pub fn Session::max_datagram_length(Self) -> Int32
 pub fn Session::new(SessionRole, @protocol.Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], config? : SessionConfig) -> Result[Self, SessionError]
 pub fn Session::next_deadline_ms(Self) -> UInt64?
+pub fn Session::next_group_id(Self, @protocol.TrackName) -> UInt64?
+pub fn Session::open_next_object_group_effects(Self, StreamId, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, SessionEffects), SessionError]
 pub fn Session::open_object_group_effects(Self, StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, SessionEffects), SessionError]
 pub fn Session::open_object_stream_effects(Self, StreamId, @protocol.SubgroupHeader) -> Result[(ObjectStreamToken, SessionEffects), SessionError]
 pub fn Session::publish_application_namespace_effects(Self, @protocol.TrackNamespace) -> Result[SessionEffects, SessionError]
 pub fn Session::publish_done_effects(Self, StreamId, UInt64, Bytes) -> Result[SessionEffects, SessionError]
 pub fn Session::publish_namespace_effects(Self, @protocol.TrackNamespace, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::publish_skipped_effects(Self, RequestId, @protocol.TrackName) -> Result[SessionEffects, SessionError]
-pub fn Session::publish_track_effects(Self, @protocol.TrackName, TrackAlias, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
+pub fn Session::publish_track_effects(Self, @protocol.TrackName, TrackAlias, initial_group_id? : UInt64, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::receive_effects(Self, SessionEvent) -> Result[SessionEffects, SessionError]
-pub fn Session::register_published_track(Self, @protocol.TrackName, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, TrackAlias), SessionError]
+pub fn Session::register_published_track(Self, @protocol.TrackName, initial_group_id? : UInt64, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, TrackAlias), SessionError]
 pub fn Session::reject_fetch_effects(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[SessionEffects, SessionError]
 pub fn Session::reject_fetch_update_effects(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[SessionEffects, SessionError]
 pub fn Session::reject_namespace_publication_effects(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[SessionEffects, SessionError]
@@ -427,6 +433,7 @@ pub(all) enum SessionError {
   ObjectStreamNotReady
   DeliveryTimeoutUnsupported
   ClockNotInitialized
+  GroupIdExhausted
   ObjectPayloadLengthMismatch
   BufferLimitExceeded
   DatagramSendUnavailable

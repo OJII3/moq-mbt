@@ -19,10 +19,39 @@ pub fn ObjectGroupWriter::token(self : ObjectGroupWriter) -> ObjectStreamToken {
 }
 
 ///|
+/// The Group ID this writer currently targets.
+pub fn ObjectGroupWriter::group_id(self : ObjectGroupWriter) -> UInt64 {
+  self.group_id
+}
+
+///|
+fn Session::new_object_group_writer(
+  self : Session,
+  subscription_stream : StreamId,
+  group_id : UInt64,
+  token : ObjectStreamToken,
+  has_properties : Bool,
+) -> ObjectGroupWriter {
+  {
+    host: self.object_stream_host(),
+    subscription_stream,
+    group_id,
+    token,
+    next_object_id: 0UL,
+    finished: false,
+    aborted: false,
+    has_properties,
+  }
+}
+
+///|
 /// The returned actions contain the `OpenStream` request. Use `token()` to
 /// match the `StreamOpened` event for this group. Wait for `StreamOpened`
 /// before submitting Objects; earlier sends return `ObjectStreamNotReady`
-/// without retaining payload.
+/// without retaining payload. For a local publication, prefer
+/// `open_next_object_group`, which allocates the Group ID from the session
+/// cursor; an explicit Group ID is for callers that manage Group IDs
+/// themselves.
 #warnings("-unused_default_value")
 /// @effects-api
 fn Session::open_object_group(
@@ -39,16 +68,46 @@ fn Session::open_object_group(
   }
   Ok(
     (
-      {
-        host: self.object_stream_host(),
-        subscription_stream,
-        group_id,
-        token,
-        next_object_id: 0UL,
-        finished: false,
-        aborted: false,
-        has_properties,
-      },
+      self.new_object_group_writer(
+        subscription_stream, group_id, token, has_properties,
+      ),
+      actions,
+    ),
+  )
+}
+
+///|
+/// Opens the next Object group for a local publication using the session's
+/// Group ID cursor, which `publish_track` initializes. The writer's `rotate`
+/// continues the same cursor. A failed open consumes the allocated Group ID.
+#warnings("-unused_default_value")
+/// @effects-api
+fn Session::open_next_object_group(
+  self : Session,
+  subscription_stream : StreamId,
+  end_of_group~ : Bool = false,
+  has_properties~ : Bool = false,
+) -> Result[(ObjectGroupWriter, Array[SessionAction]), SessionError] {
+  match self.ensure_open() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let group_id = match
+    self.allocate_group_id_for_subscription_stream(subscription_stream) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err(UnexpectedMessage)
+    Err(error) => return Err(error)
+  }
+  let (token, actions) = match
+    self.open_group(subscription_stream, group_id, end_of_group, has_properties) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  Ok(
+    (
+      self.new_object_group_writer(
+        subscription_stream, group_id, token, has_properties,
+      ),
       actions,
     ),
   )
@@ -96,17 +155,30 @@ fn ObjectGroupWriter::send_frame(
 }
 
 ///|
-/// The returned actions contain the FIN and the next `OpenStream`.
+/// The returned actions contain the FIN and the next `OpenStream`. For a local
+/// publication the next Group ID comes from the session cursor; other writers
+/// continue with `group_id + 1`. Exhaustion is reported before the current group
+/// is finished, leaving the writer usable.
 /// @effects-api
 fn ObjectGroupWriter::rotate(
   self : ObjectGroupWriter,
 ) -> Result[Array[SessionAction], SessionError] {
   let notice_start = (self.host.notice_mark_op)()
+  let next_group_id = match
+    (self.host.allocate_group_op)(self.subscription_stream) {
+    Ok(Some(value)) => value
+    Ok(None) =>
+      if self.group_id == 0xffffffffffffffffUL {
+        return Err(GroupIdExhausted)
+      } else {
+        self.group_id + 1UL
+      }
+    Err(error) => return Err(error)
+  }
   let finish_actions = match self.finish() {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let next_group_id = self.group_id + 1UL
   let (next_token, open_actions) = match
     (self.host.open_group_op)(
       self.subscription_stream,

@@ -631,6 +631,7 @@ fn Session::open_object_stream(
   }
   let token = self.objects.open_pending(subscription_stream, header)
   let actions = self.finish_actions([OpenStream(Unidirectional, Object(token))])
+  self.observe_group_id(publisher_request_id, header.group_id)
   Ok((token, actions))
 }
 
@@ -1014,6 +1015,7 @@ fn Session::note_published_location(
         group_id, object_id,
       )
   }
+  self.observe_group_id(publisher_request_id, group_id)
   match
     self.requests.track_requests.pending_joining_locations.get(
       publisher_request_id,
