@@ -93,6 +93,16 @@ fn blackbox_connect_request() -> Bytes {
 }
 
 ///|
+fn blackbox_response_headers() -> Bytes {
+  let section = blackbox_qpack_literal_fields([
+    (":status", "200"),
+    ("sec-webtransport-http3-draft", "draft02"),
+    ("wt-protocol", "\"moqt-22\""),
+  ])
+  blackbox_frame(0x01UL, section)
+}
+
+///|
 test "public api webtransport handshake" {
   let server = @http3.Server::new(3L)
   let initial = server.take_actions()
@@ -183,4 +193,69 @@ test "public api data streams and datagrams" {
   server.on_stream_data(0L, @http3.close_webtransport_data_frame(5U, "bye"))
   assert_eq(server.take_events(), [SessionClosed(error_code=5U, reason="bye")])
   assert_true(!server.session_established())
+}
+
+///|
+test "public api webtransport client handshake" {
+  let client = @http3.Client::new(2L, 0L, "localhost:4433", "/moq", "moqt-22")
+  let initial = client.take_actions()
+  assert_eq(initial.length(), 1)
+  match initial[0] {
+    Send(stream_id~, data~, fin~) => {
+      assert_eq(stream_id, 2L)
+      assert_eq(fin, false)
+      let (stream_type, _) = @http3.decode_quic_varint(data, 0).unwrap()
+      assert_eq(stream_type, 0UL)
+    }
+    _ => assert_true(false)
+  }
+  let control = blackbox_concat([
+    b"\x00",
+    blackbox_settings([(0x2b603742UL, 1UL), (0x33UL, 1UL)]),
+  ])
+  client.on_stream_started(3L, Unidirectional)
+  client.on_stream_data(3L, control)
+  let actions = client.take_actions()
+  assert_eq(actions.length(), 1)
+  match actions[0] {
+    Send(stream_id~, data~, fin~) => {
+      assert_eq(stream_id, 0L)
+      assert_eq(fin, false)
+      let text = @utf8.decode_lossy(data)
+      assert_true(text.contains("CONNECT"))
+      assert_true(text.contains("webtransport"))
+      assert_true(text.contains("moqt-22"))
+    }
+    _ => assert_true(false)
+  }
+  client.on_stream_data(0L, blackbox_response_headers())
+  let events = client.take_events()
+  assert_eq(events.length(), 1)
+  match events[0] {
+    SessionOpened(session_id~, protocol~, path~, authority~) => {
+      assert_eq(session_id, 0L)
+      assert_eq(protocol, "moqt-22")
+      assert_eq(path, "/moq")
+      assert_eq(authority, "localhost:4433")
+    }
+    _ => assert_true(false)
+  }
+  assert_true(client.session_established())
+  assert_true(client.datagrams_enabled())
+  assert_eq(client.negotiated_protocol(), Some("moqt-22"))
+  let datagram = blackbox_concat([@http3.http_datagram_prefix(0L), b"payload"])
+  client.on_datagram(datagram)
+  assert_eq(client.take_events(), [Datagram(b"payload")])
+  client.close_webtransport_session(5U, "bye")
+  assert_eq(client.take_events(), [SessionClosed(error_code=5U, reason="bye")])
+  let close_actions = client.take_actions()
+  assert_eq(close_actions.length(), 1)
+  match close_actions[0] {
+    Send(stream_id~, data~, fin~) => {
+      assert_eq(stream_id, 0L)
+      assert_eq(data, @http3.close_webtransport_data_frame(5U, "bye"))
+      assert_eq(fin, true)
+    }
+    _ => assert_true(false)
+  }
 }

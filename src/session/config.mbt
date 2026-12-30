@@ -51,6 +51,20 @@ pub(all) struct SessionConfig {
   /// acceptance. Default 64, enough for concurrent early Subgroups without
   /// allowing unbounded stream state.
   max_early_object_streams : UInt64
+  /// Maximum time in milliseconds a received PUBLISH_DONE waits for Object
+  /// Streams to match its Stream Count before the subscriber releases the
+  /// PublishDone notice and stops the remaining streams. Draft 22 §9.9
+  /// recommends a timer of at least the larger of SUBGROUP_DELIVERY_TIMEOUT
+  /// and OBJECT_DELIVERY_TIMEOUT; the effective wait is the larger of this
+  /// value and the subscription's nonzero delivery timeouts. Zero disables
+  /// the fallback timer when the subscription has no delivery timeout; a
+  /// nonzero subscription delivery timeout still arms the timer. Default
+  /// 10000 ms. A Stream Count of 2^64-1 (the publisher could not count its
+  /// streams) releases the notice as soon as the currently open streams close
+  /// instead of waiting for the timer; streams that open later are discarded
+  /// because waiting for 2^64-1 observed streams is impossible. Draft 22 §9.9
+  /// allows a timer or another mechanism for this case.
+  publish_done_drain_timeout_ms : UInt64
   /// Maximum number of retained closed request-stream route tombstones, and
   /// maximum number of lightweight discarded markers retained for evicted
   /// closed routes. Active routes are never evicted. When the closed route
@@ -116,6 +130,7 @@ pub fn SessionConfig::default() -> SessionConfig {
     max_early_datagram_count: 256UL,
     max_early_datagram_bytes: 1024UL * 1024UL,
     max_early_object_streams: 64UL,
+    publish_done_drain_timeout_ms: 10000UL,
     max_closed_request_stream_routes: 1024UL,
     max_completed_requests: 1024UL,
     max_peer_update_ids: 1024UL,

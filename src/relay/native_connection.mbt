@@ -6,30 +6,6 @@ priv enum NativeConnectionMode {
 }
 
 ///|
-fn h3_error_code_from_moq_code(code : Int64) -> Int64 {
-  let value = code.reinterpret_as_uint64()
-  let application : UInt32 = if value <= 0xffffffffUL {
-    value.to_uint()
-  } else {
-    0U
-  }
-  @http3.webtransport_error_to_http3(application).reinterpret_as_int64()
-}
-
-///|
-fn low32_code(code : Int64) -> UInt32 {
-  (code.reinterpret_as_uint64() & 0xffffffffUL).to_uint()
-}
-
-///|
-fn moq_code_from_h3_wire_code(code : UInt64) -> Int64 {
-  match @http3.http3_error_to_webtransport(code) {
-    Some(application) => application.to_uint64().reinterpret_as_int64()
-    None => 0L
-  }
-}
-
-///|
 fn transport_direction_from_h3(
   direction : @http3.StreamDirection,
 ) -> @transport.StreamDirection {
@@ -442,11 +418,17 @@ fn NativeConnection::translate_h3_event(
       self.queue_event(StreamFinished(StreamId(stream_id)))
     StreamReset(stream_id~, code~) =>
       self.queue_event(
-        StreamReset(StreamId(stream_id), moq_code_from_h3_wire_code(code)),
+        StreamReset(
+          StreamId(stream_id),
+          @http3.webtransport_error_code_to_moq_code(code),
+        ),
       )
     StreamStopped(stream_id~, code~) =>
       self.queue_event(
-        SendStopped(StreamId(stream_id), moq_code_from_h3_wire_code(code)),
+        SendStopped(
+          StreamId(stream_id),
+          @http3.webtransport_error_code_to_moq_code(code),
+        ),
       )
     StreamClosed(stream_id~) => {
       self.peer_wt_streams.remove(stream_id)
@@ -556,7 +538,9 @@ fn NativeConnection::handle_h3_event(
         self.queue_event(
           StreamReset(
             stream,
-            moq_code_from_h3_wire_code(code.reinterpret_as_uint64()),
+            @http3.webtransport_error_code_to_moq_code(
+              code.reinterpret_as_uint64(),
+            ),
           ),
         )
       } else {
@@ -576,7 +560,9 @@ fn NativeConnection::handle_h3_event(
         self.queue_event(
           SendStopped(
             stream,
-            moq_code_from_h3_wire_code(code.reinterpret_as_uint64()),
+            @http3.webtransport_error_code_to_moq_code(
+              code.reinterpret_as_uint64(),
+            ),
           ),
         )
       } else {
@@ -696,7 +682,10 @@ fn NativeConnection::close_webtransport_session_before_raw(
   if self.terminal || !@http3.Server::session_established(server) {
     return
   }
-  server.close_webtransport_session(low32_code(code), "")
+  server.close_webtransport_session(
+    @http3.moq_code_application_error_code(code),
+    "",
+  )
   self.flush_h3_actions()
 }
 
@@ -809,7 +798,7 @@ impl @transport.ConnectionOps for NativeConnection with fn abort_send_stream(
       @transport.ConnectionOps::abort_send_stream(
         self.raw,
         stream,
-        h3_error_code_from_moq_code(code),
+        @http3.moq_code_to_webtransport_error_code(code),
       )
     }
     _ => @transport.ConnectionOps::abort_send_stream(self.raw, stream, code)
@@ -828,7 +817,7 @@ impl @transport.ConnectionOps for NativeConnection with fn stop_receiving_stream
       @transport.ConnectionOps::stop_receiving_stream(
         self.raw,
         stream,
-        h3_error_code_from_moq_code(code),
+        @http3.moq_code_to_webtransport_error_code(code),
       )
     }
     _ => @transport.ConnectionOps::stop_receiving_stream(self.raw, stream, code)
@@ -841,6 +830,9 @@ impl @transport.ConnectionOps for NativeConnection with fn close_connection(
   code,
 ) {
   self.close_webtransport_session_before_raw(code)
+  // The QUIC application close code mirrors the MoQ close code so native
+  // peers can observe it; the WebTransport CLOSE capsule already carries the
+  // 32-bit application code.
   @transport.ConnectionOps::close_connection(self.raw, code)
 }
 

@@ -784,8 +784,12 @@ fn Session::handle_stream_error(
         Some(route) => {
           let request_id = route.request_id
           self.note_request_object_stream_closed(request_id)
-          if self.take_ready_publish_done(request_id) is Some(done) {
-            self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+          let (done, stop_actions) = self.take_ready_publish_done(request_id)
+          actions.append(stop_actions)
+          match done {
+            Some(done) =>
+              self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+            None => ()
           }
         }
         None => ()

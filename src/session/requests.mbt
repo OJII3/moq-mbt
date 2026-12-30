@@ -16,10 +16,13 @@ priv struct ClientRequest {
   object_drain : ObjectDrain
   mut parameters : Array[@protocol.MessageParameter]
   mut forward : Bool
-  properties : Bytes
+  mut properties : Bytes
+  mut object_timeout : UInt64
+  mut subgroup_timeout : UInt64
   mut joining_location : @protocol.FetchLocation?
   mut pending_local_update : PendingSubscriptionUpdate?
   mut update_failed : Bool
+  fill_parameters : Array[@protocol.MessageParameter]?
   namespace_publisher : Bool
 }
 
@@ -28,6 +31,9 @@ priv struct ObjectDrain {
   mut observed_streams : UInt64
   mut active_streams : UInt64
   mut pending_done : @protocol.PublishDoneMessage?
+  mut pending_done_deadline : UInt64?
+  mut pending_done_expired : Bool
+  mut pending_done_timeout_ms : UInt64
 }
 
 ///|
@@ -108,13 +114,25 @@ fn ObjectDrain::note_stream_open(self : ObjectDrain) -> Unit {
 fn ObjectDrain::begin(
   self : ObjectDrain,
   done : @protocol.PublishDoneMessage,
+  timeout_ms : UInt64,
+  now_ms : UInt64?,
 ) -> Unit {
   self.pending_done = Some(done)
+  self.pending_done_expired = false
+  self.pending_done_timeout_ms = timeout_ms
+  self.pending_done_deadline = match (now_ms, timeout_ms) {
+    (Some(now), duration) if duration > 0UL =>
+      Some(@moq_core.deadline_after(now, duration))
+    _ => None
+  }
 }
 
 ///|
 fn ObjectDrain::cancel(self : ObjectDrain) -> Unit {
   self.pending_done = None
+  self.pending_done_deadline = None
+  self.pending_done_expired = false
+  self.pending_done_timeout_ms = 0UL
 }
 
 ///|
@@ -144,8 +162,12 @@ fn ObjectDrain::take_ready_done(
   self : ObjectDrain,
 ) -> @protocol.PublishDoneMessage? {
   match self.pending_done {
-    Some(done) if self.counters().ready(done.stream_count) => {
+    Some(done) if self.pending_done_expired ||
+      self.counters().ready(done.stream_count) => {
       self.pending_done = None
+      self.pending_done_deadline = None
+      self.pending_done_expired = false
+      self.pending_done_timeout_ms = 0UL
       Some(done)
     }
     _ => None
@@ -501,8 +523,20 @@ fn Session::receive_response(
                 )] = request_id
                 request.track_alias = Some(TrackAlias(response.track_alias))
                 request.dynamic_groups = dynamic_groups
+                let subscriber_parameters = request.parameters
                 request.parameters = response.parameters
                 request.forward = subscription_forward(request.parameters)
+                request.properties = response.properties
+                request.object_timeout = resolve_delivery_timeout(
+                  response.properties,
+                  subscriber_parameters,
+                  @protocol.track_property_object_delivery_timeout,
+                )
+                request.subgroup_timeout = resolve_delivery_timeout(
+                  response.properties,
+                  subscriber_parameters,
+                  @protocol.track_property_subgroup_delivery_timeout,
+                )
                 self.update_desired_subscription_parameters(
                   request.track,
                   request.parameters,
@@ -570,6 +604,18 @@ fn Session::receive_response(
               notify.parameters,
             )
             request.forward = subscription_forward(request.parameters)
+            request.object_timeout = update_delivery_timeout(
+              request.object_timeout,
+              request.properties,
+              notify.parameters,
+              @protocol.track_property_object_delivery_timeout,
+            )
+            request.subgroup_timeout = update_delivery_timeout(
+              request.subgroup_timeout,
+              request.properties,
+              notify.parameters,
+              @protocol.track_property_subgroup_delivery_timeout,
+            )
             self.emit_notice(
               Publish(PublishStateNotifyReceivedNotice(request_id, notify)),
             )
@@ -581,6 +627,18 @@ fn Session::receive_response(
             let forwarding = subscription_forward(pending.effective_parameters)
             request.parameters = pending.effective_parameters
             request.forward = forwarding
+            request.object_timeout = update_delivery_timeout(
+              request.object_timeout,
+              request.properties,
+              pending.effective_parameters,
+              @protocol.track_property_object_delivery_timeout,
+            )
+            request.subgroup_timeout = update_delivery_timeout(
+              request.subgroup_timeout,
+              request.properties,
+              pending.effective_parameters,
+              @protocol.track_property_subgroup_delivery_timeout,
+            )
             self.update_desired_subscription_parameters(
               request.track,
               request.parameters,
@@ -765,13 +823,19 @@ fn Session::receive_publish_done(
   }
   request.mark_terminal()
   request.pending_local_update = None
-  request.object_drain.begin(message)
-  let fill_actions = self.stop_open_fill_fetches_on_publish_done(request_id)
+  let drain_timeout = self.publish_done_drain_timeout(request)
+  let now_ms : UInt64? = if self.clock.initialized {
+    Some(self.current_time())
+  } else {
+    None
+  }
+  request.object_drain.begin(message, drain_timeout, now_ms)
   let fin_actions = match request.core.stream {
     Some(stream) => self.request_local_fin_actions(stream)
     None => []
   }
-  match self.take_ready_publish_done(request_id) {
+  let (ready_done, fill_actions) = self.take_ready_publish_done(request_id)
+  match ready_done {
     Some(done) => {
       self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
       Ok(fill_actions + fin_actions)
@@ -818,10 +882,10 @@ fn Session::note_request_object_stream_closed(
 fn Session::take_ready_publish_done(
   self : Session,
   request_id : RequestId,
-) -> @protocol.PublishDoneMessage? {
+) -> (@protocol.PublishDoneMessage?, Array[SessionAction]) {
   let request = match self.requests.track_request(request_id) {
     Some(value) => value
-    None => return None
+    None => return (None, [])
   }
   match request.object_drain.take_ready_done() {
     Some(message) => {
@@ -843,11 +907,86 @@ fn Session::take_ready_publish_done(
         _ => ()
       }
       request.track_alias = None
+      let stop_actions = self.stop_open_fill_fetches_on_publish_done(request_id)
       self.discard_unopened_fill_fetches(request_id)
-      Some(message)
+      (Some(message), stop_actions)
     }
-    None => None
+    None => (None, [])
   }
+}
+
+///|
+/// Earliest pending PUBLISH_DONE drain deadline, or `earliest` when none is
+/// earlier.
+fn Session::earliest_publish_done_deadline(
+  self : Session,
+  earliest : UInt64?,
+) -> UInt64? {
+  let mut result = earliest
+  for (_, request) in self.requests.track_requests.requests {
+    match request.object_drain.pending_done_deadline {
+      Some(deadline) =>
+        result = match result {
+          Some(current) =>
+            Some(if deadline < current { deadline } else { current })
+          None => Some(deadline)
+        }
+      None => ()
+    }
+  }
+  result
+}
+
+///|
+/// Release received PUBLISH_DONE notices whose drain timer has expired. The
+/// first `Clock` event after an unclocked PUBLISH_DONE arms the deferred
+/// deadline, and an expired drain stops any remaining Object Streams for the
+/// subscription (Draft 22 §9.9).
+fn Session::expire_publish_done_drains(self : Session) -> Array[SessionAction] {
+  let now_ms = self.clock.now_ms
+  let expired : Array[RequestId] = []
+  for (request_id, request) in self.requests.track_requests.requests {
+    if request.object_drain.pending_done is Some(_) {
+      if request.object_drain.pending_done_deadline is None &&
+        request.object_drain.pending_done_timeout_ms > 0UL {
+        request.object_drain.pending_done_deadline = Some(
+          @moq_core.deadline_after(
+            now_ms,
+            request.object_drain.pending_done_timeout_ms,
+          ),
+        )
+      }
+      match request.object_drain.pending_done_deadline {
+        Some(deadline) if @moq_core.deadline_reached(now_ms, deadline) =>
+          expired.push(request_id)
+        _ => ()
+      }
+    }
+  }
+  let actions : Array[SessionAction] = []
+  for request_id in expired {
+    match self.requests.track_request(request_id) {
+      Some(request) =>
+        if request.object_drain.pending_done is Some(_) {
+          request.object_drain.pending_done_expired = true
+          let (done, stop_actions) = self.take_ready_publish_done(request_id)
+          match done {
+            Some(done) => {
+              actions.append(stop_actions)
+              actions.append(
+                self.cancel_incoming_object_streams(
+                  request_id, delivery_timeout_error_code,
+                ),
+              )
+              self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+            }
+            None => ()
+          }
+        }
+      None => ()
+    }
+  }
+  actions
 }
 
 ///|
@@ -921,12 +1060,22 @@ fn Session::publish_track(
       observed_streams: 0UL,
       active_streams: 0UL,
       pending_done: None,
+      pending_done_deadline: None,
+      pending_done_expired: false,
+      pending_done_timeout_ms: 0UL,
     },
     parameters,
     forward: subscription_forward(parameters),
+    object_timeout: resolve_delivery_timeout(
+      properties, parameters, @protocol.track_property_object_delivery_timeout,
+    ),
+    subgroup_timeout: resolve_delivery_timeout(
+      properties, parameters, @protocol.track_property_subgroup_delivery_timeout,
+    ),
     joining_location: None,
     pending_local_update: None,
     update_failed: false,
+    fill_parameters: None,
     namespace_publisher: false,
   }
   self.requests.track_requests.raise_group_id_cursor(track, initial_group_id)
@@ -984,12 +1133,22 @@ fn Session::start_subscription_request(
       observed_streams: 0UL,
       active_streams: 0UL,
       pending_done: None,
+      pending_done_deadline: None,
+      pending_done_expired: false,
+      pending_done_timeout_ms: 0UL,
     },
     parameters,
     forward: subscription_forward(parameters),
+    object_timeout: resolve_delivery_timeout(
+      b"", parameters, @protocol.track_property_object_delivery_timeout,
+    ),
+    subgroup_timeout: resolve_delivery_timeout(
+      b"", parameters, @protocol.track_property_subgroup_delivery_timeout,
+    ),
     joining_location: None,
     pending_local_update: None,
     update_failed: false,
+    fill_parameters: fill_parameter_list(parameters),
     namespace_publisher: false,
   }
   if fill_parameter_list(parameters) is Some(fill) {

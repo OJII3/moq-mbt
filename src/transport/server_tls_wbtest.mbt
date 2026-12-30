@@ -88,3 +88,57 @@ test "fingerprint-pinned client rejects a mismatched certificate" {
   assert_false(connected)
   assert_true(error_message.contains("does not match"))
 }
+
+///|
+test "connect_with_alpn offers the extra ALPN after the primary" {
+  let server = Server::listen_tls(
+    ServerTls::generate(["localhost", "127.0.0.1"]),
+    "127.0.0.1",
+    0,
+  )
+  defer server.close()
+  let port = server.port()
+  let fingerprint = server.certificate_sha256()
+  let client = Connection::connect_with_alpn(
+    "127.0.0.1",
+    port,
+    alpn=@protocol.http3_alpn_bytes(),
+    extra_alpn=@protocol.alpn_bytes_for(Draft22),
+    trust=Trust::fingerprints([fingerprint]),
+  )
+  defer client.close()
+  let deadline = monotonic_now_ms() + 5000UL
+  let mut connected = false
+  let mut failure = ""
+  while !connected && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch {
+      error => {
+        match error {
+          TransportError(message) => failure = message
+          _ => failure = "\{error.to_repr()}"
+        }
+        break
+      }
+    }
+    match event {
+      Connected => connected = true
+      TransportClosed(_) => {
+        failure = "transport closed"
+        break
+      }
+      Closed(_) => {
+        failure = "closed"
+        break
+      }
+      AllocationFailed => {
+        failure = "allocation failed"
+        break
+      }
+      _ => ()
+    }
+  }
+  assert_eq(failure, "")
+  assert_true(connected)
+  let negotiated = client.negotiated_alpn() catch { _ => None }
+  assert_eq(negotiated, Some(@protocol.alpn_bytes_for(Draft22)))
+}

@@ -590,6 +590,8 @@ priv struct InteropFixtureSender {
   publish_request : UInt64
   publish_stream : Int64
   mut forward_enabled : Bool
+  mut forward_state_known : Bool
+  mut forward_wait_deadline : UInt64
   mut publish_accepted : Bool
   mut active : Bool
   mut stopped : Bool
@@ -629,6 +631,8 @@ fn InteropFixtureSender::new(
     publish_request,
     publish_stream,
     forward_enabled: !forward_zero,
+    forward_state_known: false,
+    forward_wait_deadline: 0UL,
     publish_accepted: false,
     active: false,
     stopped: false,
@@ -654,6 +658,24 @@ fn InteropFixtureSender::new(
 let relay_forward_zero_match_wait_ms : UInt64 = 50UL
 
 ///|
+/// Wall-clock fallback before publishing when the relay never sends a
+/// REQUEST_UPDATE that reveals the forwarding state. Some relays (for example
+/// the native relay) never send an upstream REQUEST_UPDATE, so the interop
+/// fixture cannot wait for an event forever; after this fallback it assumes
+/// forwarding is enabled. Tests that need exact forwarding semantics should
+/// drive the state from the REQUEST_UPDATE notice instead.
+let relay_forward_wait_ms : UInt64 = 100UL
+
+///|
+fn InteropFixtureSender::effective_forward(self : InteropFixtureSender) -> Bool {
+  if self.forward_state_known {
+    self.forward_enabled
+  } else {
+    self.forward_enabled && @env.now() >= self.forward_wait_deadline
+  }
+}
+
+///|
 fn InteropFixtureSender::start(
   self : InteropFixtureSender,
   sub_stream : Int64,
@@ -664,6 +686,7 @@ fn InteropFixtureSender::start(
   self.next_group = self.fixture.first_group
   self.next_object = self.fixture.first_object
   self.next_send_at = @env.now() + 25UL
+  self.forward_wait_deadline = @env.now() + relay_forward_wait_ms
   if self.forward_zero {
     self.finished_generation = true
     self.done_ready_at = @env.now() + relay_forward_zero_match_wait_ms
@@ -963,6 +986,7 @@ fn InteropFixtureSender::observe_publisher_notices(
         PeerSubscriptionUpdateRequestedNotice(update, _, effective_parameters),
       ) => {
         let forwarding = @protocol.forward_requested(effective_parameters)
+        self.forward_state_known = true
         self.forward_enabled = forwarding
         if forwarding && self.started {
           self.next_send_at = @env.now()
@@ -1021,14 +1045,16 @@ fn InteropFixtureSender::step(
     !self.publish_accepted {
     return
   }
-  if !self.forward_enabled && !self.finished_generation {
+  if !self.effective_forward() && !self.finished_generation {
     return
   }
   if !self.finished_generation && self.forward_zero {
     self.finished_generation = true
     self.done_ready_at = @env.now() + 20UL
   }
-  if !self.finished_generation && @env.now() >= self.next_send_at {
+  if !self.finished_generation &&
+    self.effective_forward() &&
+    @env.now() >= self.next_send_at {
     if self.fixture.mode == 4 {
       if !self.fragmented_sent {
         self.send_fragmented(peer)

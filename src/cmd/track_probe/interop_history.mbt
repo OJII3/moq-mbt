@@ -73,6 +73,120 @@ fn interop_location_le(
 }
 
 ///|
+fn history_order_before(a : (UInt64, UInt64), b : (UInt64, UInt64)) -> Bool {
+  a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
+}
+
+///|
+/// Resolve the inclusive End Location for a FETCH from the internal session
+/// bounds. An internal end object of 0 means "through the end of the group".
+/// Returns None when the request must be rejected with INVALID_RANGE.
+fn history_fetch_end_location(
+  fixture : InteropFixture,
+  items_sent : Int32,
+  start : (UInt64, UInt64),
+  end : (UInt64, UInt64),
+) -> (UInt64, UInt64)? {
+  if items_sent <= 0 {
+    return None
+  }
+  let largest = fixture.item_at(items_sent - 1)
+  if !interop_location_le(start.0, start.1, largest.0, largest.1) {
+    return None
+  }
+  let end_before_start = end.0 < start.0 ||
+    (end.0 == start.0 && end.1 != 0UL && start.1 >= end.1)
+  if end_before_start {
+    return None
+  }
+  let requested_last = if end.1 > 0UL {
+    (end.0, end.1 - 1UL)
+  } else {
+    (end.0, 0xffffffffffffffffUL)
+  }
+  let end_location = if interop_location_le(
+      requested_last.0,
+      requested_last.1,
+      largest.0,
+      largest.1,
+    ) {
+    requested_last
+  } else {
+    largest
+  }
+  if !interop_location_le(start.0, start.1, end_location.0, end_location.1) {
+    return None
+  }
+  Some(end_location)
+}
+
+///|
+/// List the existing Objects in a resolved fetch range. Groups follow the
+/// requested group order, while Objects within a group are ascending.
+fn history_fetch_locations(
+  fixture : InteropFixture,
+  start : (UInt64, UInt64),
+  end_location : (UInt64, UInt64),
+  descending : Bool,
+) -> Array[(UInt64, UInt64)] {
+  let locations : Array[(UInt64, UInt64)] = []
+  let groups : Array[UInt64] = []
+  if descending && end_location.0 > start.0 {
+    let mut group = end_location.0
+    while true {
+      groups.push(group)
+      if group <= start.0 {
+        break
+      }
+      let step = fixture.group_step
+      if step == 0UL || group - start.0 < step {
+        break
+      }
+      group = group - step
+    }
+  } else {
+    let mut group = start.0
+    while true {
+      groups.push(group)
+      if group >= end_location.0 {
+        break
+      }
+      let step = fixture.group_step
+      if step == 0UL {
+        break
+      }
+      group = group + step
+    }
+  }
+  for group_id in groups {
+    let group_first = if group_id == start.0 && start.1 > fixture.first_object {
+      start.1
+    } else {
+      fixture.first_object
+    }
+    let group_last = if group_id == end_location.0 &&
+      end_location.1 < fixture.last_object {
+      end_location.1
+    } else {
+      fixture.last_object
+    }
+    let mut object_id = group_first
+    while object_id <= group_last {
+      locations.push((group_id, object_id))
+      if object_id == group_last {
+        break
+      }
+      let step = fixture.object_step
+      if step == 0UL {
+        break
+      }
+      object_id = object_id + step
+    }
+  }
+  locations
+}
+
+///|
 fn HistoryPublisher::fill_pending(self : HistoryPublisher) -> Bool {
   for job in self.fill_jobs {
     if !job.finished {
@@ -165,6 +279,26 @@ fn history_fill_indices() -> Array[Int32] {
 }
 
 ///|
+fn fetch_request_gone(error : @session.SessionError) -> Bool {
+  match error {
+    UnknownRequest | UnknownStream | SubscriptionNotAccepted => true
+    _ => false
+  }
+}
+
+///|
+fn HistoryPublisher::mark_fill_finished(
+  self : HistoryPublisher,
+  request_id : UInt64,
+) -> Unit {
+  for job in self.fill_jobs {
+    if job.request_id == request_id {
+      job.finished = true
+    }
+  }
+}
+
+///|
 fn HistoryPublisher::send_fill_objects(
   self : HistoryPublisher,
   peer : LifecyclePeer,
@@ -192,7 +326,13 @@ fn HistoryPublisher::send_fill_objects(
           let (notices, _) = take_driver_events(peer.driver)
           self.observe_publisher_notices(peer, notices)
         }
-        Err(Session(_)) => return
+        Err(Session(error)) => {
+          if fetch_request_gone(error) {
+            job.finished = true
+            return
+          }
+          fail("could not send fill FETCH Object: \{error.message()}")
+        }
         Err(Driver(error)) =>
           fail("could not send fill FETCH Object: \{error.to_repr()}")
       }
@@ -205,7 +345,13 @@ fn HistoryPublisher::send_fill_objects(
         self.observe_publisher_notices(peer, notices)
         job.finished = true
       }
-      Err(Session(_)) => return
+      Err(Session(error)) => {
+        if fetch_request_gone(error) {
+          job.finished = true
+          return
+        }
+        fail("could not finish fill FETCH: \{error.message()}")
+      }
       Err(Driver(error)) =>
         fail("could not finish fill FETCH: \{error.to_repr()}")
     }
@@ -223,75 +369,34 @@ fn HistoryPublisher::serve_fetch(
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit raise {
   guard track == self.track else { fail("FETCH requested an unexpected track") }
+  let end_location = match
+    history_fetch_end_location(
+      self.fixture,
+      self.items_sent,
+      (start.group, start.object),
+      (end.group, end.object),
+    ) {
+    Some(location) => location
+    None => {
+      let (_, notices, _) = drive_session_result_with_context(
+        peer.operations.reject_fetch(request, {
+          code: 0x11UL,
+          retry_interval: 0UL,
+          reason: b"",
+          redirect: b"",
+        }),
+        peer.driver,
+        "could not reject FETCH",
+      )
+      self.observe_publisher_notices(peer, notices)
+      return
+    }
+  }
   let request_id = request.request_id()
-  let available = if self.items_sent > 0 { self.items_sent - 1 } else { 0 }
-  let (largest_group, largest_object) = self.fixture.item_at(available)
-  let start_after_largest = !interop_location_le(
-      start.group,
-      start.object,
-      largest_group,
-      largest_object,
-    ) ||
-    start.group > self.fixture.last_group ||
-    start.object > self.fixture.last_object
-  let end_after_start = end.group < start.group ||
-    (
-      end.group == start.group &&
-      end.object != 0UL &&
-      start.object >= end.object
-    )
-  if self.items_sent == 0 || start_after_largest || end_after_start {
-    let (_, notices, _) = drive_session_result_with_context(
-      peer.operations.reject_fetch(request, {
-        code: 0x11UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }),
-      peer.driver,
-      "could not reject FETCH",
-    )
-    self.observe_publisher_notices(peer, notices)
-    return
-  }
-  let requested_last = if end.object > 0UL {
-    (end.group, end.object - 1UL)
-  } else if end.group > 0UL {
-    (end.group - 1UL, self.fixture.last_object)
-  } else {
-    (start.group, start.object)
-  }
-  let last_group = if interop_location_le(
-      requested_last.0,
-      requested_last.1,
-      largest_group,
-      largest_object,
-    ) {
-    requested_last.0
-  } else {
-    largest_group
-  }
-  let last_object = if requested_last.0 == last_group &&
-    interop_location_le(
-      requested_last.0,
-      requested_last.1,
-      largest_group,
-      largest_object,
-    ) {
-    requested_last.1
-  } else if last_group == largest_group {
-    largest_object
-  } else {
-    self.fixture.last_object
-  }
-  let end_location = @protocol.FetchLocation::{
-    group: last_group,
-    object: last_object,
-  }
   let (_, accept_notices, _) = drive_session_result_with_context(
     peer.operations.accept_fetch(request, {
       end_of_track: 0,
-      end_location,
+      end_location: { group: end_location.0, object: end_location.1, },
       parameters: [],
       track_properties: b"",
     }),
@@ -312,60 +417,28 @@ fn HistoryPublisher::serve_fetch(
       value
     }
   }
-  let ascending_groups : Array[UInt64] = []
-  let mut group = start.group
-  while group <= last_group {
-    ascending_groups.push(group)
-    if group == last_group {
-      break
+  for
+    location in history_fetch_locations(
+      self.fixture,
+      (start.group, start.object),
+      end_location,
+      descending,
+    ) {
+    let object = @protocol.FetchObject::{
+      group_id: location.0,
+      subgroup_id: Some(0UL),
+      object_id: location.1,
+      publisher_priority: 128,
+      datagram_forwarding: false,
+      properties: b"",
+      payload: self.fixture.payload(location.1),
     }
-    group = group + self.fixture.group_step
-  }
-  let ordered_groups : Array[UInt64] = []
-  if descending {
-    let mut position = ascending_groups.length()
-    while position > 0 {
-      position -= 1
-      ordered_groups.push(ascending_groups[position])
-    }
-  } else {
-    for value in ascending_groups {
-      ordered_groups.push(value)
-    }
-  }
-  for group_id in ordered_groups {
-    let first_object = if group_id == start.group {
-      start.object
-    } else {
-      self.fixture.first_object
-    }
-    let group_last = if group_id == last_group {
-      last_object
-    } else {
-      self.fixture.last_object
-    }
-    let mut object_id = first_object
-    while object_id <= group_last {
-      let object = @protocol.FetchObject::{
-        group_id,
-        subgroup_id: Some(0UL),
-        object_id,
-        publisher_priority: 128,
-        datagram_forwarding: false,
-        properties: b"",
-        payload: self.fixture.payload(object_id),
-      }
-      let (_, notices, _) = drive_session_result_with_context(
-        peer.operations.send_fetch_object(request_id, object),
-        peer.driver,
-        "could not send FETCH Object",
-      )
-      self.observe_publisher_notices(peer, notices)
-      if object_id == group_last {
-        break
-      }
-      object_id = object_id + self.fixture.object_step
-    }
+    let (_, notices, _) = drive_session_result_with_context(
+      peer.operations.send_fetch_object(request_id, object),
+      peer.driver,
+      "could not send FETCH Object",
+    )
+    self.observe_publisher_notices(peer, notices)
   }
   let (_, finish_notices, _) = drive_session_result_with_context(
     peer.operations.finish_fetch(request_id),
@@ -468,6 +541,10 @@ fn HistoryPublisher::observe_publisher_notices(
         fail("PUBLISH rejected: \{error.to_repr()}")
       Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
         fail("PUBLISH_NAMESPACE rejected: \{error.to_repr()}")
+      Fetch(PeerFetchResetNotice(request_id, _, _)) =>
+        self.mark_fill_finished(request_id.to_uint64())
+      Fetch(PeerFetchCancelledNotice(request, _)) =>
+        self.mark_fill_finished(request.request_id().to_uint64())
       Lifecycle(SessionEndedNotice(end)) =>
         fail("history publisher session ended: \{end.to_repr()}")
       _ => ()
@@ -528,8 +605,12 @@ priv struct HistoryFetchReader {
   track : @protocol.TrackName
   expected : Array[(UInt64, UInt64)]
   expected_end : (UInt64, UInt64)
+  range_start : (UInt64, UInt64)
+  range_end : (UInt64, UInt64)
+  descending_groups : Bool
   mut active_request : UInt64
   mut expected_position : Int32
+  mut range_ends : Int32
   mut invalid_phase : Bool
   mut invalid_rejected : Bool
   mut accepted : Bool
@@ -561,18 +642,37 @@ fn HistoryFetchReader::new(
     expected.push((1UL, 3UL))
     expected.push((1UL, 4UL))
   }
+  let descending_groups = kind == "fetch-descending"
+  let range_start = if descending_groups { (0UL, 0UL) } else { (1UL, 0UL) }
   {
     fixture,
     kind,
     track,
     expected,
     expected_end: (1UL, 4UL),
+    range_start,
+    range_end: (1UL, 4UL),
+    descending_groups,
     active_request: 0UL,
     expected_position: 0,
+    range_ends: 0,
     invalid_phase: kind == "fetch-error-recovery",
     invalid_rejected: false,
     accepted: false,
     finished: false,
+  }
+}
+
+///|
+fn HistoryFetchReader::order_key(
+  self : HistoryFetchReader,
+  group : UInt64,
+  object : UInt64,
+) -> (UInt64, UInt64) {
+  if self.descending_groups {
+    (self.range_end.0 - group, object)
+  } else {
+    (group, object)
   }
 }
 
@@ -662,6 +762,71 @@ fn HistoryFetchReader::observe(
         }
         self.finished = true
       }
+      Fetch(LocalFetchResetNotice(id, _, code)) if id.to_uint64() ==
+        self.active_request =>
+        if self.finished {
+          ()
+        } else {
+          fail("FETCH data stream was reset with code \{code}")
+        }
+      Fetch(LocalFetchCancelledNotice(id, code)) if id.to_uint64() ==
+        self.active_request =>
+        if self.finished {
+          ()
+        } else {
+          fail("FETCH was cancelled with code \{code}")
+        }
+      Fetch(FetchRangeEndedNotice(id, range_end)) if id.to_uint64() ==
+        self.active_request => {
+        guard self.accepted else {
+          fail("FETCH range end arrived before FETCH_OK")
+        }
+        let location = (range_end.group_id, range_end.object_id)
+        guard interop_location_le(
+            self.range_start.0,
+            self.range_start.1,
+            location.0,
+            location.1,
+          ) &&
+          interop_location_le(
+            location.0,
+            location.1,
+            self.range_end.0,
+            self.range_end.1,
+          ) else {
+          fail(
+            "FETCH returned a range end outside the requested range at group \{range_end.group_id} object \{range_end.object_id} kind \{range_end.kind.to_repr()}",
+          )
+        }
+        let key = self.order_key(location.0, location.1)
+        if self.expected_position < self.expected.length() {
+          let next = self.expected[self.expected_position]
+          guard history_order_before(key, self.order_key(next.0, next.1)) else {
+            fail(
+              "FETCH range end at group \{range_end.group_id} object \{range_end.object_id} covers expected Object group \{next.0} object \{next.1}",
+            )
+          }
+          if self.expected_position > 0 {
+            let previous = self.expected[self.expected_position - 1]
+            guard history_order_before(
+              self.order_key(previous.0, previous.1),
+              key,
+            ) else {
+              fail(
+                "FETCH range end at group \{range_end.group_id} object \{range_end.object_id} does not advance past the last delivered Object",
+              )
+            }
+          }
+        } else {
+          let last = self.expected[self.expected.length() - 1]
+          guard history_order_before(self.order_key(last.0, last.1), key) else {
+            fail(
+              "FETCH range end at group \{range_end.group_id} object \{range_end.object_id} does not advance past the last delivered Object",
+            )
+          }
+        }
+        self.range_ends += 1
+      }
       Fetch(LocalFetchFailedNotice(id, error)) if id.to_uint64() ==
         self.active_request =>
         if self.invalid_phase && !self.invalid_rejected {
@@ -687,9 +852,14 @@ fn HistoryFetchReader::observe(
 priv struct HistoryJoinReader {
   fixture : InteropFixture
   subscription : UInt64
+  fill_expected : Array[(UInt64, UInt64)]
+  fill_start : (UInt64, UInt64)
+  fill_end : (UInt64, UInt64)
   mut established : Bool
   mut fill_finished : Bool
   mut fill_objects : Int32
+  mut fill_position : Int32
+  mut fill_range_ends : Int32
   mut live_objects : Int32
   mut done : Bool
   fill_seen : Map[UInt64, Bool]
@@ -701,12 +871,23 @@ fn HistoryJoinReader::new(
   fixture : InteropFixture,
   subscription : UInt64,
 ) -> HistoryJoinReader {
+  let fill_expected : Array[(UInt64, UInt64)] = []
+  for index in history_fill_indices() {
+    fill_expected.push(fixture.item_at(index))
+  }
+  let fill_start = fill_expected[0]
+  let fill_end = fill_expected[fill_expected.length() - 1]
   {
     fixture,
     subscription,
+    fill_expected,
+    fill_start,
+    fill_end,
     established: false,
     fill_finished: false,
     fill_objects: 0,
+    fill_position: 0,
+    fill_range_ends: 0,
     live_objects: 0,
     done: false,
     fill_seen: {},
@@ -727,6 +908,15 @@ fn HistoryJoinReader::observe(
         self.subscription => fail("join SUBSCRIBE rejected: \{error.to_repr()}")
       Fetch(FetchObjectReceivedNotice(id, object)) if id.to_uint64() ==
         self.subscription => {
+        guard self.fill_position < self.fill_expected.length() else {
+          fail("join fill returned an unexpected extra Object")
+        }
+        let expected = self.fill_expected[self.fill_position]
+        guard object.group_id == expected.0 && object.object_id == expected.1 else {
+          fail(
+            "join fill Object order mismatch: got group \{object.group_id} object \{object.object_id}, expected group \{expected.0} object \{expected.1}",
+          )
+        }
         let index = match
           self.fixture.location_index(object.group_id, object.object_id) {
           Some(value) => value
@@ -743,10 +933,67 @@ fn HistoryJoinReader::observe(
           fail("join fill Object payload or properties did not match")
         }
         self.fill_seen[index] = true
+        self.fill_position += 1
         self.fill_objects += 1
       }
       Fetch(LocalFetchFinishedNotice(id)) if id.to_uint64() == self.subscription =>
         self.fill_finished = true
+      Fetch(LocalFetchResetNotice(id, _, code)) if id.to_uint64() ==
+        self.subscription =>
+        if self.fill_finished {
+          ()
+        } else {
+          fail("join fill fetch was reset with code \{code}")
+        }
+      Fetch(LocalFetchCancelledNotice(id, code)) if id.to_uint64() ==
+        self.subscription =>
+        if self.fill_finished {
+          ()
+        } else {
+          fail("join fill fetch was cancelled with code \{code}")
+        }
+      Fetch(LocalFetchFailedNotice(id, error)) if id.to_uint64() ==
+        self.subscription => fail("join fill fetch failed: \{error.to_repr()}")
+      Fetch(FetchRangeEndedNotice(id, range_end)) if id.to_uint64() ==
+        self.subscription => {
+        let location = (range_end.group_id, range_end.object_id)
+        guard interop_location_le(
+            self.fill_start.0,
+            self.fill_start.1,
+            location.0,
+            location.1,
+          ) &&
+          interop_location_le(
+            location.0,
+            location.1,
+            self.fill_end.0,
+            self.fill_end.1,
+          ) else {
+          fail(
+            "join fill returned a range end outside the fill range at group \{range_end.group_id} object \{range_end.object_id} kind \{range_end.kind.to_repr()}",
+          )
+        }
+        guard self.fill_position < self.fill_expected.length() else {
+          fail(
+            "join fill returned a range end after the fill range at group \{range_end.group_id} object \{range_end.object_id}",
+          )
+        }
+        let next = self.fill_expected[self.fill_position]
+        guard history_order_before(location, next) else {
+          fail(
+            "join fill range end at group \{range_end.group_id} object \{range_end.object_id} covers expected Object group \{next.0} object \{next.1}",
+          )
+        }
+        if self.fill_position > 0 {
+          let previous = self.fill_expected[self.fill_position - 1]
+          guard history_order_before(previous, location) else {
+            fail(
+              "join fill range end at group \{range_end.group_id} object \{range_end.object_id} does not advance past the last delivered Object",
+            )
+          }
+        }
+        self.fill_range_ends += 1
+      }
       Object(ObjectReceivedNotice(id, _, _, header, frames)) if id.to_uint64() ==
         self.subscription =>
         for frame_index in 0..<frames.length() {
@@ -897,7 +1144,7 @@ fn interop_run_history_scenario(
       join_reader.live_objects == 19 &&
       join_reader.done else {
       fail(
-        "join result incomplete: established=\{join_reader.established} fill_finished=\{join_reader.fill_finished} fill_objects=\{join_reader.fill_objects} live_objects=\{join_reader.live_objects} done=\{join_reader.done}",
+        "join result incomplete: established=\{join_reader.established} fill_finished=\{join_reader.fill_finished} fill_objects=\{join_reader.fill_objects} fill_range_ends=\{join_reader.fill_range_ends} live_objects=\{join_reader.live_objects} done=\{join_reader.done}",
       )
     }
     observer.check_complete()
@@ -949,7 +1196,9 @@ fn interop_run_history_scenario(
       }
     }
     guard fetch_reader.finished && unpaused else {
-      fail("FETCH did not finish")
+      fail(
+        "FETCH did not finish: accepted=\{fetch_reader.accepted} finished=\{fetch_reader.finished} objects=\{fetch_reader.expected_position}/\{fetch_reader.expected.length()} range_ends=\{fetch_reader.range_ends} unpaused=\{unpaused} invalid_rejected=\{fetch_reader.invalid_rejected}",
+      )
     }
     if test_case == "fetch-error-recovery" {
       guard fetch_reader.invalid_rejected else {

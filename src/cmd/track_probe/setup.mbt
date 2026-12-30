@@ -9,6 +9,20 @@ fn probe_properties() -> Bytes {
 }
 
 ///|
+/// Return a copy of `setup` without the Native-only PATH and AUTHORITY
+/// options. WebTransport carries them in the CONNECT URL instead.
+fn setup_for_webtransport(setup : @protocol.Setup) -> @protocol.Setup {
+  let options : Array[@protocol.SetupOption] = []
+  for option in setup.options {
+    if option.kind != @protocol.setup_option_path &&
+      option.kind != @protocol.setup_option_authority {
+      options.push(option)
+    }
+  }
+  { options, }
+}
+
+///|
 fn probe_object_payload(
   group_id : UInt64,
   object_id : UInt64,
@@ -19,7 +33,7 @@ fn probe_object_payload(
 
 ///|
 fn take_driver_events(
-  driver : @transport.QuicSessionDriver[@transport.Connection],
+  driver : @transport.QuicSessionDriver[ProbeClient],
 ) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) {
   (
     driver.take_notices(),
@@ -31,7 +45,7 @@ fn take_driver_events(
 
 ///|
 fn drive_probe_transport_event(
-  driver : @transport.QuicSessionDriver[@transport.Connection],
+  driver : @transport.QuicSessionDriver[ProbeClient],
   event : @transport.Event,
 ) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) {
   let notices : Array[@session.SessionNotice] = []
@@ -68,7 +82,7 @@ fn drive_probe_transport_event(
 ///|
 fn[A] drive_session_result_with_context(
   result : Result[A, @driver.SessionOperationError],
-  driver : @transport.QuicSessionDriver[@transport.Connection],
+  driver : @transport.QuicSessionDriver[ProbeClient],
   context : String,
 ) -> (A, Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise {
   match result {
@@ -83,7 +97,7 @@ fn[A] drive_session_result_with_context(
 ///|
 fn[A] drive_session_result(
   result : Result[A, @driver.SessionOperationError],
-  driver : @transport.QuicSessionDriver[@transport.Connection],
+  driver : @transport.QuicSessionDriver[ProbeClient],
 ) -> (A, Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise {
   drive_session_result_with_context(result, driver, "session operation failed")
 }
@@ -95,16 +109,25 @@ fn setup_client(
   path : String,
   trust : @transport.Trust,
   timeout_ms~ : UInt64 = 10000UL,
-) -> (
-  @transport.Connection,
-  @transport.QuicSessionDriver[@transport.Connection],
-) raise {
+  webtransport~ : Bool = false,
+) -> (ProbeClient, @transport.QuicSessionDriver[ProbeClient]) raise {
   let authority = if host.contains(":") {
     "[\{host}]:\{port}"
   } else {
     "\{host}:\{port}"
   }
-  let client = @transport.Connection::connect_with_trust(host, port, trust~)
+  let client = if webtransport {
+    WebTransport(
+      @transport.WebTransportConnection::connect_with_trust(
+        host,
+        port,
+        path~,
+        trust~,
+      ),
+    )
+  } else {
+    Raw(@transport.Connection::connect_with_trust(host, port, trust~))
+  }
   let mut handed_off = false
   defer (if !handed_off { client.close() })
   let connect_deadline = @env.now() + timeout_ms
@@ -129,26 +152,42 @@ fn setup_client(
   }
   let version = match negotiated {
     Some(alpn) =>
-      match @protocol.version_from_alpn_bytes(alpn) {
-        Some(value) => value
-        None => fail("unsupported MoQT ALPN: \{@utf8.decode_lossy(alpn)}")
+      if webtransport {
+        match client.negotiated_protocol() {
+          Some(protocol) =>
+            match @protocol.version_from_alpn(protocol) {
+              Some(value) => value
+              None => fail("unsupported WebTransport protocol: \{protocol}")
+            }
+          None => fail("WebTransport did not negotiate a MoQT protocol")
+        }
+      } else {
+        match @protocol.version_from_alpn_bytes(alpn) {
+          Some(value) => value
+          None => fail("unsupported MoQT ALPN: \{@utf8.decode_lossy(alpn)}")
+        }
       }
     None => fail("transport did not report a negotiated ALPN")
   }
-  let session = match
-    @session.Session::new(Client, version, {
-      options: [
-        { kind: @protocol.setup_option_path, value: Data(@utf8.encode(path)), },
-        {
-          kind: @protocol.setup_option_authority,
-          value: Data(@utf8.encode(authority)),
-        },
-        {
-          kind: @protocol.setup_option_moqt_implementation,
-          value: Data(@protocol.implementation_name_bytes("moq-mbt")),
-        },
-      ],
-    }) {
+  let setup = @protocol.Setup::{
+    options: [
+      { kind: @protocol.setup_option_path, value: Data(@utf8.encode(path)), },
+      {
+        kind: @protocol.setup_option_authority,
+        value: Data(@utf8.encode(authority)),
+      },
+      {
+        kind: @protocol.setup_option_moqt_implementation,
+        value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+      },
+    ],
+  }
+  let session_setup = if webtransport {
+    setup_for_webtransport(setup)
+  } else {
+    setup
+  }
+  let session = match @session.Session::new(Client, version, session_setup) {
     Ok(session) => session
     Err(error) => fail("failed to create client session: \{error.to_repr()}")
   }

@@ -529,10 +529,14 @@ fn Session::finish_routed_object_stream(
     self.emit_notice(Object(GroupFinishedNotice(request_id, group_id)))
   }
   self.emit_notice(Object(ObjectStreamFinishedNotice(request_id, stream)))
-  if self.take_ready_publish_done(request_id) is Some(done) {
-    self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+  let actions : Array[SessionAction] = []
+  let (done, stop_actions) = self.take_ready_publish_done(request_id)
+  actions.append(stop_actions)
+  match done {
+    Some(done) => self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+    None => ()
   }
-  Ok([])
+  Ok(actions)
 }
 
 ///|
@@ -656,6 +660,9 @@ fn Session::send_object(
     Some(value) => value
     None => return Err(SubscriptionNotAccepted)
   }
+  if !subscription.forward {
+    return Err(SubscriptionNotAccepted)
+  }
   if outgoing.finishing || outgoing.partial_object is Some(_) {
     return Err(UnexpectedMessage)
   }
@@ -746,6 +753,9 @@ fn Session::send_object_datagram(
     self.requests.published_subscription(subscription_stream) {
     Some(value) => value
     None => return Err(SubscriptionNotAccepted)
+  }
+  if !subscription.forward {
+    return Err(SubscriptionNotAccepted)
   }
   if !subscription_allows_object(
       subscription.resolved_filter,

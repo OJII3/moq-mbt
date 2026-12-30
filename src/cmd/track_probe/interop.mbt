@@ -18,6 +18,7 @@ priv struct InteropEndpoint {
   host : String
   port : Int32
   path : String
+  webtransport : Bool
 }
 
 ///|
@@ -35,6 +36,9 @@ priv struct InteropSession {
   role : String
   initial_dcid : String?
   alpn : String?
+  transport : String
+  moqt_version : String
+  webtransport_protocol : String?
 }
 
 ///|
@@ -81,14 +85,41 @@ fn InteropContext::connect(
   } catch {
     _ => None
   }
+  let webtransport_protocol = peer.client.negotiated_protocol()
+  let transport = if self.endpoint.webtransport {
+    "webtransport-h3"
+  } else {
+    "quic"
+  }
+  let moqt_version = match webtransport_protocol {
+    Some(protocol) => protocol
+    None =>
+      match alpn {
+        Some(value) =>
+          match @protocol.version_from_alpn(value) {
+            Some(version) => @protocol.alpn_for(version)
+            None => @protocol.alpn_for(Draft22)
+          }
+        None => @protocol.alpn_for(Draft22)
+      }
+  }
   if self.verbose {
     let alpn_text = match alpn {
       Some(value) => value
       None => "unavailable"
     }
-    eprintln("\{role}: connected (ALPN \{alpn_text})")
+    eprintln(
+      "\{role}: connected (transport \{transport}, ALPN \{alpn_text}, MoQT \{moqt_version})",
+    )
   }
-  self.sessions.push({ role, initial_dcid: dcid, alpn, })
+  self.sessions.push({
+    role,
+    initial_dcid: dcid,
+    alpn,
+    transport,
+    moqt_version,
+    webtransport_protocol,
+  })
   peer
 }
 
@@ -200,15 +231,33 @@ fn parse_interop_options(
 }
 
 ///|
-fn parse_interop_endpoint(url : String) -> InteropEndpoint raise {
-  guard url.has_prefix("moqt://") else {
-    fail("the native interop client requires a moqt:// raw QUIC relay URL")
+fn interop_string_slice(text : String, start : Int32, end : Int32) -> String {
+  let bytes = @utf8.encode(text)
+  let out : Array[Byte] = []
+  let mut index = if start < 0 { 0 } else { start }
+  let limit = if end < bytes.length() { end } else { bytes.length() }
+  while index < limit {
+    out.push(bytes[index])
+    index += 1
   }
-  let pieces = url[7:].split("/").map(fn(piece) { piece.to_owned() }).collect()
-  guard !pieces.is_empty() && !pieces[0].is_empty() else {
-    fail("relay URL is missing its host")
+  @utf8.decode_lossy(Bytes::from_array(out))
+}
+
+///|
+fn parse_interop_port(text : String) -> Int32 raise {
+  guard !text.is_empty() else { fail("relay URL is missing its port") }
+  let value = @string.parse_int(text) catch {
+    _ => fail("relay URL has an invalid port")
   }
-  let authority = pieces[0]
+  guard value > 0 && value <= 65535 else {
+    fail("relay URL has an invalid host or port")
+  }
+  value
+}
+
+///|
+fn parse_interop_authority(authority : String) -> (String, Int32) raise {
+  guard !authority.is_empty() else { fail("relay URL is missing its host") }
   let mut host = ""
   let mut port = 443
   if authority.has_prefix("[") {
@@ -216,11 +265,17 @@ fn parse_interop_endpoint(url : String) -> InteropEndpoint raise {
       .split("]:")
       .map(fn(part) { part.to_owned() })
       .collect()
-    guard ipv6_parts.length() == 2 && !ipv6_parts[0].is_empty() else {
-      fail("IPv6 relay URLs must include a port, for example moqt://[::1]:443")
+    if ipv6_parts.length() == 1 {
+      guard authority.has_suffix("]") else {
+        fail("IPv6 relay URLs must enclose the host in brackets")
+      }
+      host = interop_string_slice(authority, 1, authority.length() - 1)
+    } else if ipv6_parts.length() == 2 && !ipv6_parts[0].is_empty() {
+      host = ipv6_parts[0]
+      port = parse_interop_port(ipv6_parts[1])
+    } else {
+      fail("IPv6 relay URLs must enclose the host in brackets")
     }
-    host = ipv6_parts[0]
-    port = @string.parse_int(ipv6_parts[1])
   } else {
     let host_parts = authority
       .split(":")
@@ -231,14 +286,87 @@ fn parse_interop_endpoint(url : String) -> InteropEndpoint raise {
     }
     host = host_parts[0]
     if host_parts.length() == 2 {
-      port = @string.parse_int(host_parts[1])
+      port = parse_interop_port(host_parts[1])
     }
   }
-  guard !host.is_empty() && port > 0 && port <= 65535 else {
-    fail("relay URL has an invalid host or port")
+  guard !host.is_empty() else { fail("relay URL is missing its host") }
+  (host, port)
+}
+
+///|
+fn interop_scheme_separator(url : String) -> Int32 {
+  let bytes = @utf8.encode(url)
+  let mut index = 0
+  while index + 2 < bytes.length() {
+    if bytes[index].to_int() == 0x3a &&
+      bytes[index + 1].to_int() == 0x2f &&
+      bytes[index + 2].to_int() == 0x2f {
+      return index
+    }
+    index += 1
   }
-  let path = if pieces.length() == 1 { "" } else { "/" + pieces[1:].join("/") }
-  { host, port, path, }
+  -1
+}
+
+///|
+fn interop_first_path_delimiter(text : String) -> Int32 {
+  let bytes = @utf8.encode(text)
+  let mut index = 0
+  while index < bytes.length() {
+    let code = bytes[index].to_int()
+    if code == 0x2f || code == 0x3f || code == 0x23 {
+      return index
+    }
+    index += 1
+  }
+  -1
+}
+
+///|
+fn parse_interop_endpoint(url : String) -> InteropEndpoint raise {
+  let separator = interop_scheme_separator(url)
+  guard separator > 0 else {
+    fail("the native interop client requires a moqt:// or https:// relay URL")
+  }
+  let scheme = interop_string_slice(url, 0, separator).to_lower()
+  let webtransport = if scheme == "moqt" {
+    false
+  } else if scheme == "https" {
+    true
+  } else {
+    fail("the native interop client requires a moqt:// or https:// relay URL")
+  }
+  let rest = interop_string_slice(url, separator + 3, url.length())
+  let split_index = interop_first_path_delimiter(rest)
+  let authority = if split_index < 0 {
+    rest
+  } else {
+    interop_string_slice(rest, 0, split_index)
+  }
+  if authority.contains("@") {
+    fail("relay URLs must not include userinfo")
+  }
+  let raw_path = if split_index < 0 {
+    ""
+  } else {
+    rest[split_index:].to_owned()
+  }
+  if raw_path.contains("#") {
+    fail("relay URLs must not include a fragment")
+  }
+  let (host, port) = parse_interop_authority(authority)
+  let path = if raw_path.is_empty() {
+    if webtransport {
+      "/"
+    } else {
+      ""
+    }
+  } else if raw_path.has_prefix("?") {
+    "/" + raw_path
+  } else {
+    raw_path
+  }
+  { host, port, path, webtransport, }
 }
 
 ///|
@@ -252,6 +380,7 @@ fn interop_peer(
     endpoint.path,
     trust,
     timeout_ms=2000UL,
+    webtransport=endpoint.webtransport,
   )
   let operations = driver.operations()
   { client, operations, driver, closed_streams: {}, }
@@ -371,10 +500,14 @@ fn print_interop_tap_point(
     println("  sessions:")
     for session in sessions {
       println("    \{session.role}:")
-      println("      moqt_version: \"\{@protocol.alpn_for(Draft22)}\"")
-      println("      transport: \"quic\"")
+      println("      moqt_version: \"\{session.moqt_version}\"")
+      println("      transport: \"\{session.transport}\"")
       match session.alpn {
         Some(value) => println("      alpn: \{interop_yaml_quote(value)}")
+        None => ()
+      }
+      match session.webtransport_protocol {
+        Some(value) => println("      webtransport_protocol: \"\{value}\"")
         None => ()
       }
       match session.initial_dcid {
@@ -438,7 +571,12 @@ fn run_interop_client(args : Array[String]) -> Unit {
     "# moq-mbt \{@protocol.implementation_version} Draft 22 native client",
   )
   println("# Relay: \{relay_url}")
-  println("# Offered: \{@protocol.alpn_for(Draft22)}")
+  if endpoint.webtransport {
+    println("# Offered: h3")
+    println("# WebTransport protocol: \{@protocol.alpn_for(Draft22)}")
+  } else {
+    println("# Offered: \{@protocol.alpn_for(Draft22)}")
+  }
   println("1..\{test_cases.length()}")
   let mut failures = 0
   let mut unsupported = false

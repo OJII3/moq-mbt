@@ -34,7 +34,7 @@ extern "C" fn ffi_wait_for_start() -> Int32 = "getchar"
 ///|
 fn start_probe_group(
   operations : @driver.SessionOperations,
-  driver : @transport.QuicSessionDriver[@transport.Connection],
+  driver : @transport.QuicSessionDriver[ProbeClient],
   state : PublisherProbeState,
   group_index : Int32,
 ) -> Array[@session.SessionNotice] raise {
@@ -202,7 +202,7 @@ fn update_enables_forwarding(notice : @session.SessionNotice) -> Bool {
 ///|
 fn serve_publisher_fetch(
   operations : @driver.SessionOperations,
-  driver : @transport.QuicSessionDriver[@transport.Connection],
+  driver : @transport.QuicSessionDriver[ProbeClient],
   state : PublisherProbeState,
   request : @session.InboundRequest,
   track : @protocol.TrackName,
@@ -288,7 +288,7 @@ fn serve_publisher_fetch(
 fn handle_publisher_notices(
   operations : @driver.SessionOperations,
   notices : Array[@session.SessionNotice],
-  driver : @transport.QuicSessionDriver[@transport.Connection],
+  driver : @transport.QuicSessionDriver[ProbeClient],
   state : PublisherProbeState,
 ) -> Unit raise {
   for notice in notices {
@@ -401,8 +401,8 @@ fn handle_publisher_notices(
 
 ///|
 fn apply_queued_events_before_publishing(
-  client : @transport.Connection,
-  driver : @transport.QuicSessionDriver[@transport.Connection],
+  client : ProbeClient,
+  driver : @transport.QuicSessionDriver[ProbeClient],
   operations : @driver.SessionOperations,
   state : PublisherProbeState,
 ) -> Unit raise {

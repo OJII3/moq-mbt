@@ -382,6 +382,77 @@ test "unknown datagrams are held while malformed and post-cancel datagrams do no
 }
 
 ///|
+test "paused subscription rejects Object sends until forwarding resumes" {
+  let publisher = publisher_started()
+  let token = publisher
+    .open_object_stream(StreamId(40), publisher_header(0, false))
+    .unwrap().0
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
+  ignore(publisher.take_notices())
+  assert_true(
+    publisher.send_object(StreamId(50), publisher_frame(0, b"before")) is Ok(_),
+  )
+  ignore(publisher.take_notices())
+
+  let forward_off = [forward_parameter(0)]
+  assert_eq(
+    publisher.receive(
+      StreamData(StreamId(40), request_update_bytes(3, forward_off)),
+    ),
+    Ok([]),
+  )
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      InboundRequestUpdate::new(1UL, 3UL, 40),
+      update_ok(),
+    )
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.send_object(StreamId(50), publisher_frame(1, b"paused")),
+    Err(SubscriptionNotAccepted),
+  )
+  assert_eq(
+    publisher.send_object_datagram(
+      StreamId(40),
+      update_datagram(1, 2, b"paused"),
+    ),
+    Err(SubscriptionNotAccepted),
+  )
+
+  let forward_on = [forward_parameter(1)]
+  assert_eq(
+    publisher.receive(
+      StreamData(StreamId(40), request_update_bytes(5, forward_on)),
+    ),
+    Ok([]),
+  )
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .accept_subscription_update(
+      InboundRequestUpdate::new(1UL, 5UL, 40),
+      update_ok(),
+    )
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  assert_true(
+    publisher.send_object(StreamId(50), publisher_frame(1, b"resumed")) is Ok(_),
+  )
+  assert_true(
+    publisher.send_object_datagram(
+      StreamId(40),
+      update_datagram(1, 3, b"resumed"),
+    )
+    is Ok(_),
+  )
+}
+
+///|
 test "publisher accepts incremental queued updates and preserves omitted parameters" {
   let publisher = publisher_started()
   let token = publisher

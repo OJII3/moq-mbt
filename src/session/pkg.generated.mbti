@@ -370,6 +370,7 @@ pub(all) struct SessionConfig {
   max_early_datagram_count : UInt64
   max_early_datagram_bytes : UInt64
   max_early_object_streams : UInt64
+  publish_done_drain_timeout_ms : UInt64
   max_closed_request_stream_routes : UInt64
   max_completed_requests : UInt64
   max_peer_update_ids : UInt64

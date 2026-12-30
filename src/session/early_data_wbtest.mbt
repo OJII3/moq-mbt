@@ -877,3 +877,250 @@ test "alias release and request removal clear early buffers for the alias" {
   assert_true(other.objects.early.datagrams.is_empty())
   assert_eq(other.buffer_counter.bytes, 0UL)
 }
+
+///|
+test "PUBLISH_DONE after an early object stream before SUBSCRIBE_OK" {
+  let subscriber = subscriber_pending()
+  let header : @protocol.SubgroupHeader = {
+    ..subscriber_header(0UL, true),
+    track_alias: 1,
+  }
+  let frames = [subscriber_frame(0UL, b"early")]
+  subscriber_start_stream(subscriber, 40)
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subgroup_stream(header, frames).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
+  assert_eq(
+    subscriber.receive(StreamData(StreamId(30), early_subscribe_ok(1))),
+    Ok([]),
+  )
+  let done = @protocol.PublishDoneMessage::{
+    code: 2UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(30), @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    Subscribe(LocalSubscribeEstablishedNotice(0UL, 1UL)),
+    Object(ObjectReceivedNotice(0UL, 40, subscriber_track(), header, frames)),
+    Object(GroupFinishedNotice(0UL, 0UL)),
+    Object(ObjectStreamFinishedNotice(0UL, 40)),
+    Publish(PublishDoneNotice(0UL, done)),
+  ])
+}
+
+///|
+test "PUBLISH_DONE maximum Stream Count releases with no active streams" {
+  let subscriber = subscriber_started()
+  let done = @protocol.PublishDoneMessage::{
+    code: 2UL,
+    stream_count: 0xffffffffffffffffUL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(30), @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [Publish(PublishDoneNotice(0UL, done))])
+}
+
+///|
+test "PUBLISH_DONE maximum Stream Count waits for active streams to close" {
+  let subscriber = subscriber_started()
+  subscriber_start_stream(subscriber, 40)
+  let header = subscriber_header(0UL, true)
+  let frames = [subscriber_frame(0UL, b"late")]
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subgroup_stream(header, frames).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  let done = @protocol.PublishDoneMessage::{
+    code: 2UL,
+    stream_count: 0xffffffffffffffffUL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(30), @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    Object(ObjectReceivedNotice(0UL, 40, subscriber_track(), header, frames)),
+  ])
+  assert_eq(subscriber.receive(InboundStreamFinished(StreamId(40))), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    Object(GroupFinishedNotice(0UL, 0UL)),
+    Object(ObjectStreamFinishedNotice(0UL, 40)),
+    Publish(PublishDoneNotice(0UL, done)),
+  ])
+}
+
+///|
+test "PUBLISH_DONE drain timer releases a mismatched Stream Count" {
+  let subscriber = early_subscriber_pending({
+    ..SessionConfig::default(),
+    publish_done_drain_timeout_ms: 100UL,
+  })
+  ignore(subscriber.receive(Clock(0UL)))
+  ignore(subscriber.receive(StreamData(StreamId(30), early_subscribe_ok(1))))
+  ignore(subscriber.take_notices())
+  let done = @protocol.PublishDoneMessage::{
+    code: 2UL,
+    stream_count: 2UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(30), @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [])
+  assert_eq(subscriber.next_deadline_ms(), Some(100UL))
+  assert_eq(subscriber.receive(Clock(99UL)), Ok([]))
+  assert_eq(subscriber.take_notices(), [])
+  assert_eq(subscriber.receive(Clock(100UL)), Ok([]))
+  assert_eq(subscriber.take_notices(), [Publish(PublishDoneNotice(0UL, done))])
+  assert_eq(subscriber.next_deadline_ms(), None)
+}
+
+///|
+test "PUBLISH_DONE drain timer uses subscription delivery timeouts over the fallback" {
+  let subscriber = early_subscriber_pending({
+    ..SessionConfig::default(),
+    publish_done_drain_timeout_ms: 100UL,
+  })
+  ignore(subscriber.receive(Clock(0UL)))
+  let response = @protocol.encode_subscribe_ok({
+    track_alias: 1UL,
+    parameters: [],
+    properties: track_timeout_properties(0UL, 500UL),
+  }).unwrap()
+  ignore(subscriber.receive(StreamData(StreamId(30), response)))
+  ignore(subscriber.take_notices())
+  let done = @protocol.PublishDoneMessage::{
+    code: 2UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(30), @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
+  assert_eq(subscriber.next_deadline_ms(), Some(500UL))
+  assert_eq(subscriber.receive(Clock(499UL)), Ok([]))
+  assert_eq(subscriber.take_notices(), [])
+  assert_eq(subscriber.receive(Clock(500UL)), Ok([]))
+  assert_eq(subscriber.take_notices(), [Publish(PublishDoneNotice(0UL, done))])
+}
+
+///|
+test "PUBLISH_DONE drain timer stops remaining streams after expiry" {
+  let subscriber = early_subscriber_pending({
+    ..SessionConfig::default(),
+    publish_done_drain_timeout_ms: 100UL,
+  })
+  ignore(subscriber.receive(Clock(0UL)))
+  ignore(subscriber.receive(StreamData(StreamId(30), early_subscribe_ok(1))))
+  ignore(subscriber.take_notices())
+  subscriber_start_stream(subscriber, 40)
+  let header = subscriber_header(0UL, true)
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(40), @protocol.encode_subgroup_header(header)),
+    ),
+    Ok([]),
+  )
+  let done = @protocol.PublishDoneMessage::{
+    code: 2UL,
+    stream_count: 2UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(30), @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
+  assert_eq(subscriber.take_notices(), [])
+  assert_eq(
+    subscriber.receive(Clock(100UL)),
+    Ok([StopReceiving(StreamId(40), 2UL)]),
+  )
+  assert_eq(subscriber.take_notices(), [Publish(PublishDoneNotice(0UL, done))])
+}
+
+///|
+test "zero PUBLISH_DONE drain timeout disables the fallback timer" {
+  let subscriber = early_subscriber_pending({
+    ..SessionConfig::default(),
+    publish_done_drain_timeout_ms: 0UL,
+  })
+  ignore(subscriber.receive(Clock(0UL)))
+  ignore(subscriber.receive(StreamData(StreamId(30), early_subscribe_ok(1))))
+  ignore(subscriber.take_notices())
+  let done = @protocol.PublishDoneMessage::{
+    code: 2UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(30), @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
+  assert_eq(subscriber.next_deadline_ms(), None)
+  assert_eq(subscriber.receive(Clock(100000UL)), Ok([]))
+  assert_eq(subscriber.take_notices(), [])
+}
+
+///|
+test "PUBLISH_DONE drain timer arms on the first Clock event" {
+  let subscriber = early_subscriber_pending({
+    ..SessionConfig::default(),
+    publish_done_drain_timeout_ms: 100UL,
+  })
+  ignore(subscriber.receive(StreamData(StreamId(30), early_subscribe_ok(1))))
+  ignore(subscriber.take_notices())
+  let done = @protocol.PublishDoneMessage::{
+    code: 2UL,
+    stream_count: 1UL,
+    reason: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(30), @protocol.encode_publish_done(done).unwrap()),
+    ),
+    Ok([SendFin(StreamId(30), b"")]),
+  )
+  assert_eq(subscriber.next_deadline_ms(), None)
+  assert_eq(subscriber.receive(Clock(40UL)), Ok([]))
+  assert_eq(subscriber.next_deadline_ms(), Some(140UL))
+  assert_eq(subscriber.receive(Clock(139UL)), Ok([]))
+  assert_eq(subscriber.take_notices(), [])
+  assert_eq(subscriber.receive(Clock(140UL)), Ok([]))
+  assert_eq(subscriber.take_notices(), [Publish(PublishDoneNotice(0UL, done))])
+}

@@ -20,7 +20,13 @@ pub fn http3_error_to_webtransport(UInt64) -> UInt32?
 
 pub fn http_datagram_prefix(Int64) -> Bytes
 
+pub fn moq_code_application_error_code(Int64) -> UInt32
+
+pub fn moq_code_to_webtransport_error_code(Int64) -> Int64
+
 pub fn webtransport_bidi_preamble(Int64) -> Bytes
+
+pub fn webtransport_error_code_to_moq_code(UInt64) -> Int64
 
 pub fn webtransport_error_to_http3(UInt32) -> UInt64
 
@@ -36,6 +42,25 @@ pub(all) enum Action {
   StopSending(stream_id~ : Int64, code~ : UInt64)
   CloseConnection(code~ : UInt64)
 }
+
+pub struct Client {
+  // private fields
+}
+pub fn Client::close_webtransport_session(Self, UInt32, String) -> Unit
+pub fn Client::datagrams_enabled(Self) -> Bool
+pub fn Client::negotiated_protocol(Self) -> String?
+pub fn Client::new(Int64, Int64, String, String, String) -> Self
+pub fn Client::on_datagram(Self, Bytes) -> Unit
+pub fn Client::on_stream_closed(Self, Int64) -> Unit
+pub fn Client::on_stream_data(Self, Int64, Bytes) -> Unit
+pub fn Client::on_stream_finished(Self, Int64) -> Unit
+pub fn Client::on_stream_reset(Self, Int64, UInt64) -> Unit
+pub fn Client::on_stream_started(Self, Int64, StreamDirection) -> Unit
+pub fn Client::on_stream_stopped(Self, Int64, UInt64) -> Unit
+pub fn Client::session_established(Self) -> Bool
+pub fn Client::session_id(Self) -> Int64?
+pub fn Client::take_actions(Self) -> Array[Action]
+pub fn Client::take_events(Self) -> Array[Event]
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Event {

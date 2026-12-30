@@ -137,6 +137,23 @@ fi
 cat "$task_tmp/raw.log" "$task_tmp/webtransport.log"
 echo "ok - raw QUIC setup_probe and browser WebTransport setup ran concurrently"
 
+for test_case in setup-only moq-test-datagram; do
+  wt_log="$task_tmp/track-probe-wt-$test_case.log"
+  if ! RELAY_URL="https://127.0.0.1:$port/" TLS_DISABLE_VERIFY=1 \
+    timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
+    "$track_probe" --test "$test_case" >"$wt_log" 2>&1; then
+    fail "native relay track_probe WebTransport $test_case" "$wt_log"
+  fi
+  if ! grep -Fxq "ok 1 - $test_case" "$wt_log" ||
+    ! grep -Fxq '      transport: "webtransport-h3"' "$wt_log" ||
+    ! grep -Fxq '      alpn: "h3"' "$wt_log" ||
+    ! grep -Fxq '      webtransport_protocol: "moqt-22"' "$wt_log"; then
+    fail "native relay track_probe WebTransport metadata $test_case" "$wt_log"
+  fi
+  cat "$wt_log"
+done
+echo "ok - native relay track_probe WebTransport scenarios"
+
 run_browser_case() {
   local label=$1
   local log_name=$2

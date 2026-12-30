@@ -99,7 +99,12 @@ pub fn ObjectDrainCounters::can_begin(
 }
 
 ///|
-#warnings("-missing_doc")
+/// Whether a PUBLISH_DONE with `done_stream_count` can release subscription
+/// state. Exact counts require every observed stream to match and no stream to
+/// remain active. `2^64-1` (the publisher could not compute Stream Count)
+/// releases as soon as `active_streams` is 0 because waiting for the maximum
+/// is impossible; Draft 22 §9.9 allows a timer or other mechanism, and the
+/// tradeoff is that streams opened after release are discarded.
 pub fn ObjectDrainCounters::ready(
   self : ObjectDrainCounters,
   done_stream_count : UInt64,
@@ -108,7 +113,11 @@ pub fn ObjectDrainCounters::ready(
     result == object_drain_ready_pred(self, done_stream_count)
   },
 } {
-  self.observed_streams == done_stream_count && self.active_streams == 0UL
+  (
+    done_stream_count == 0xffffffffffffffffUL ||
+    self.observed_streams == done_stream_count
+  ) &&
+  self.active_streams == 0UL
 }
 
 ///|

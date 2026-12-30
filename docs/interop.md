@@ -15,7 +15,7 @@ interop の relay は Draft 22 対応の aiomoqt を Docker image digest で固�
 
 このため `publish-namespace-multi-publisher-retention` と `rendezvous-timeout` を含む、対応する moq-interop-runner client scenario をすべて CI で実行する。
 
-この repo の native `moq_relay` は raw QUIC と WebTransport (HTTP/3) 向けに Draft 22 リレー機能（upstream FETCH を含む）を提供する。protocol / session の interop は引き続き固定 aiomoqt relay で確認し、native relay 単体は `scripts/check-relay.sh`（raw QUIC）と `scripts/check-relay-webtransport.sh`（Playwright Chromium の WebTransport）で確認する。対応範囲は [relay notes](relay.md) を参照する。
+この repo の native `moq_relay` は raw QUIC と WebTransport (HTTP/3) 向けに Draft 22 リレー機能（upstream FETCH を含む）を提供する。protocol / session の interop は引き続き固定 aiomoqt relay で確認し、native relay 単体は `scripts/check-relay.sh`（raw QUIC）と `scripts/check-relay-webtransport.sh`（Playwright Chromium の WebTransport と native `track_probe` の WebTransport）で確認する。対応範囲は [relay notes](relay.md) を参照する。
 
 ## シナリオ
 
@@ -25,7 +25,7 @@ runner interface と CLI/TAP の詳細、手動確認手順は [interop-local.md
 
 ## moq-interop-runner クライアント
 
-`scripts/check-interop.sh` は固定 relay に対して、対応する scenario をすべて実行し、各 log の TAP header、test point、metadata、revisioned test の `test_spec_revision` を確認する。
+`scripts/check-interop.sh` は固定 relay に対して、対応する scenario をすべて raw QUIC (`RELAY_URL=moqt://...`) と WebTransport over HTTP/3 (`RELAY_URL=https://...`) の両方で実行し、各 log の TAP header、test point、metadata、revisioned test の `test_spec_revision` を確認する。raw QUIC の loop は `moqt_version`、`transport`（`quic`）、`alpn`（`moqt-22`）を、WebTransport の loop は `moqt_version`、`transport`（`webtransport-h3`）、`alpn`（`h3`）、`webtransport_protocol`（`moqt-22`）、Initial Destination Connection ID を確認する。`track_probe` の interop client は `https://` URL を受け付けると ALPN `h3` で接続し、`WT-Protocol` で `moqt-22` を交渉し、SETUP から PATH / AUTHORITY を除く。`moqt://` は従来どおり raw QUIC を使う。
 
 Runner 互換の Docker image は repository root から build する。
 

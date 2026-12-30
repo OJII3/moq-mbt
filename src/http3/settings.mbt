@@ -85,3 +85,13 @@ fn server_control_stream_bytes() -> Bytes {
   append_bytes_into(output, frame)
   Bytes::from_array(output)
 }
+
+///|
+/// Client control stream (type 0x00) carrying the HTTP/3 SETTINGS frame.
+fn client_control_stream_bytes() -> Bytes {
+  let output : Array[Byte] = []
+  append_varint_into(output, h3_stream_control)
+  let frame = http3_frame_bytes(h3_frame_settings, server_settings_payload())
+  append_bytes_into(output, frame)
+  Bytes::from_array(output)
+}

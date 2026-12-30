@@ -34,6 +34,8 @@ moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint=HEX
 moon run src/cmd/track_probe -- --list
 RELAY_URL=moqt://127.0.0.1:4443/interop TLS_DISABLE_VERIFY=1 \
   moon run src/cmd/track_probe -- --test setup-only
+RELAY_URL=https://127.0.0.1:4443/ TLS_DISABLE_VERIFY=1 \
+  moon run src/cmd/track_probe -- --test setup-only
 ```
 
 See [interop notes](docs/interop.md) for the relay setup, Docker image, and CI checks, and [local interop notes](docs/interop-local.md) for the runner interface, probe commands, and manual verification.
@@ -61,7 +63,7 @@ FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint="$FP"
 ```
 
-The relay offers both the raw QUIC ALPN (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port, so browser WebTransport clients can connect with an `https://` URL. Use the publish/subscribe commands above with `--tls-disable-verify` (loopback only) when TLS verification is not configured. See [relay notes](docs/relay.md) for behavior and scope.
+The relay offers both the raw QUIC ALPN (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port, so browser WebTransport clients and the native interop client (`track_probe` with an `https://` relay URL) can connect over WebTransport. Use the publish/subscribe commands above with `--tls-disable-verify` (loopback only) when TLS verification is not configured. See [relay notes](docs/relay.md) for behavior and scope.
 
 ### Browser sample
 
@@ -127,8 +129,8 @@ bash scripts/check-version-sync.sh     # moon.mod vs protocol implementation_ver
 moon bench --target native --release   # protocol / session / driver benchmarks
 bash scripts/check-relay.sh            # native relay server checks (no Docker)
 bash scripts/check-relay-tls.sh        # generated certificate, trust modes, and HTTP fingerprint endpoint
-bash scripts/check-relay-webtransport.sh  # native relay WebTransport checks (Playwright Chromium)
-bash scripts/check-interop.sh          # protocol / relay interop (Docker)
+bash scripts/check-relay-webtransport.sh  # native relay WebTransport checks (Playwright Chromium and track_probe)
+bash scripts/check-interop.sh          # protocol / relay interop, raw QUIC and WebTransport (Docker)
 bash scripts/check-interop-dual.sh     # Native ↔ Browser dual interop
 bash scripts/check-native-leaks.sh     # Valgrind leak check (Linux)
 bash scripts/check-browser-leaks.sh    # Playwright Chromium leak check

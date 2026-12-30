@@ -106,7 +106,7 @@ fn Session::terminate_fetch(
     Some(_) | None => ()
   }
   if fetch.fill && fetch.locally_initiated {
-    self.complete_fill_owner_publish_done(fetch.drain_owner())
+    actions.append(self.complete_fill_owner_publish_done(fetch.drain_owner()))
   }
   match fetch.core.stream {
     Some(stream) => self.refresh_request_stream_route(stream)
@@ -422,11 +422,10 @@ fn Session::accept_fetch(
     return Err(UnknownStream)
   }
   let effective_end = exclusive_end_from_inclusive(response.end_location)
-  if effective_end.group < fetch.start.group ||
+  if response.end_location.group < fetch.start.group ||
     (
-      effective_end.group == fetch.start.group &&
-      effective_end.object != 0UL &&
-      effective_end.object < fetch.start.object
+      response.end_location.group == fetch.start.group &&
+      response.end_location.object < fetch.start.object
     ) ||
     !fetch_location_not_after(effective_end, fetch.end) {
     return Err(InvalidFetchRange)
@@ -751,12 +750,19 @@ fn Session::start_inbound_fetch_data(
     Some(value) if value.locally_initiated => value
     Some(_) => return Err(UnknownRequest)
     None =>
-      match self.find_evicted_fetch(request_id) {
-        Some(_) => {
-          self.router.set_stream_kind(stream, Discarded)
-          return Ok([])
+      if self.restore_fill_fetch(request_id) {
+        match self.requests.fetch_record(request_id) {
+          Some(value) if value.locally_initiated => value
+          _ => return Err(UnknownRequest)
         }
-        None => return Err(UnknownRequest)
+      } else {
+        match self.find_evicted_fetch(request_id) {
+          Some(_) => {
+            self.router.set_stream_kind(stream, Discarded)
+            return Ok([])
+          }
+          None => return Err(UnknownRequest)
+        }
       }
   }
   if fetch.core.lifetime.cancelled || fetch.core.state.is_terminal() {
@@ -1208,11 +1214,10 @@ fn Session::receive_fetch_response(
             let end_location = exclusive_end_from_inclusive(
               response.end_location,
             )
-            if end_location.group < fetch.start.group ||
+            if response.end_location.group < fetch.start.group ||
               (
-                end_location.group == fetch.start.group &&
-                end_location.object != 0UL &&
-                end_location.object < fetch.start.object
+                response.end_location.group == fetch.start.group &&
+                response.end_location.object < fetch.start.object
               ) {
               return Err(InvalidFetchRange)
             }
@@ -1579,6 +1584,12 @@ fn Session::update_local_fill_range(
   }
   let filter = fill_location_filter(fill.parameters, subscription_parameters)
   let largest = subscription_largest_location(subscription_parameters)
+  if largest is None {
+    if fill_filter_has_no_range(filter) {
+      return self.remove_fill_fetches(request_id, 0UL)
+    }
+    return []
+  }
   match resolve_fill_range(filter, largest) {
     Some((start, end)) => {
       if fill.data_stream is None {
@@ -1592,17 +1603,88 @@ fn Session::update_local_fill_range(
 }
 
 ///|
-fn Session::complete_fill_owner_publish_done(
-  self : Session,
-  request_id : RequestId,
-) -> Unit {
-  guard self.requests.track_request(request_id) is Some(_) else { return }
-  if self.take_ready_publish_done(request_id) is Some(done) {
-    self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+/// A fill fetch range that cannot cover any Location without knowing the
+/// Largest Object.
+fn fill_filter_has_no_range(filter : @protocol.LocationFilter) -> Bool {
+  match filter {
+    NextObject => true
+    AbsoluteRange(start_group, start_object, end_group, end_object) =>
+      end_group < start_group ||
+      (end_group == start_group && end_object < start_object)
+    AbsoluteGroupRange(start_group, _, end_group) => end_group < start_group
+    _ => false
   }
 }
 
 ///|
+/// Rebuilds a local subscription's initial fill fetch when a fill data stream
+/// arrives for a subscription whose fill fetch was discarded before the peer
+/// reported a Largest Object. Only the initial fill fetch (whose Request ID is
+/// the subscription Request ID) is restored; fill fetches created by a
+/// REQUEST_UPDATE carry the update's Request ID and are not restored after
+/// eviction.
+fn Session::restore_fill_fetch(self : Session, request_id : RequestId) -> Bool {
+  let request = match self.requests.track_request(request_id) {
+    Some(value) if value.kind == Subscribing &&
+      value.locally_initiated &&
+      value.is_accepted() &&
+      value.track_alias is Some(_) => value
+    _ => return false
+  }
+  let fill = match request.fill_parameters {
+    Some(value) => value
+    None => return false
+  }
+  let parameters = without_fill_parameters(
+    merge_subscription_parameters(request.parameters, fill),
+  )
+  self.register_fill_fetch(
+    request_id,
+    request_id,
+    request.track,
+    fetch_location(0UL, 0UL),
+    fetch_location(0xffffffffffffffffUL, 0UL),
+    true,
+    parameters,
+  )
+  let filter = fill_location_filter(parameters, request.parameters)
+  match
+    resolve_fill_range(
+      filter,
+      subscription_largest_location(request.parameters),
+    ) {
+    Some((start, end)) =>
+      match self.requests.fetch_record(request_id) {
+        Some(fetch) => {
+          fetch.start = start
+          fetch.end = end
+        }
+        None => ()
+      }
+    None => ()
+  }
+  true
+}
+
+///|
+fn Session::complete_fill_owner_publish_done(
+  self : Session,
+  request_id : RequestId,
+) -> Array[SessionAction] {
+  guard self.requests.track_request(request_id) is Some(_) else { return [] }
+  let (done, actions) = self.take_ready_publish_done(request_id)
+  match done {
+    Some(done) => self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+    None => ()
+  }
+  actions
+}
+
+///|
+/// Stop fill fetches that are still open for a subscription when its
+/// PUBLISH_DONE is released. This runs only after the PUBLISH_DONE drain
+/// completes or its timer expires, so in-flight fill Objects are delivered
+/// before the stream is cancelled.
 fn Session::stop_open_fill_fetches_on_publish_done(
   self : Session,
   subscription_request_id : RequestId,
@@ -1729,6 +1811,14 @@ fn Session::apply_update_fill_range(
     _ => return []
   }
   let filter = fill_location_filter(fill, subscription_parameters)
+  if largest is None {
+    if fill_filter_has_no_range(filter) {
+      return self.remove_update_fill_fetch(
+        subscription_request_id, request_id, 0UL,
+      )
+    }
+    return []
+  }
   match resolve_fill_range(filter, largest) {
     Some((start, end)) => {
       if fetch.data_stream is None {

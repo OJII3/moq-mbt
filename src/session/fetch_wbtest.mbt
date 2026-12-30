@@ -953,3 +953,63 @@ test "peer standalone FETCH sends a range end marker and finishes" {
     Err(UnknownStream),
   )
 }
+
+///|
+test "FETCH_OK End Location must not precede the Start Location" {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 2UL, }
+  let end_location = @protocol.FetchLocation::{ group: 0UL, object: 4UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  ignore(server.receive(InboundStreamStarted(StreamId(20), Bidirectional)))
+  ignore(server.take_notices())
+  ignore(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+  )
+  ignore(server.take_notices())
+  assert_eq(
+    server.accept_fetch(InboundRequest::new(1UL, 20), {
+      end_of_track: 0,
+      end_location: { group: 0UL, object: 1UL, },
+      parameters: [],
+      track_properties: b"",
+    }),
+    Err(InvalidFetchRange),
+  )
+  assert_true(
+    server.accept_fetch(InboundRequest::new(1UL, 20), {
+      end_of_track: 0,
+      end_location: { group: 0UL, object: 2UL, },
+      parameters: [],
+      track_properties: b"",
+    })
+    is Ok(_),
+  )
+}
+
+///|
+test "client rejects a FETCH_OK End Location smaller than the Start Location" {
+  let client = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 2UL, }
+  let end_location = @protocol.FetchLocation::{ group: 0UL, object: 4UL, }
+  let (request_id, _) = client
+    .fetch_track(track, start, end_location, [])
+    .unwrap()
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(20))))
+  ignore(client.take_notices())
+  let response = @protocol.FetchOkMessage::{
+    end_of_track: 0,
+    end_location: { group: 0UL, object: 1UL, },
+    parameters: [],
+    track_properties: b"",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch_ok(response).unwrap()),
+    ),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+}

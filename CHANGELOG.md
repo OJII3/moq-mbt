@@ -1,5 +1,108 @@
 # Changelog
 
+## Unreleased
+
+### Breaking changes
+
+- **Added `SessionConfig::publish_done_drain_timeout_ms`**
+  - Affected package: `session`.
+  - Old API: `SessionConfig` had no `publish_done_drain_timeout_ms` field, so
+    exhaustive struct literals did not include it.
+  - New API: `SessionConfig::publish_done_drain_timeout_ms : UInt64` (default
+    `10000`, milliseconds) bounds how long a received `PUBLISH_DONE` waits
+    for matching Object Streams before the subscriber releases the notice and
+    stops the remaining streams. `0` disables the fallback timer when the
+    subscription has no delivery timeout; a nonzero subscription delivery
+    timeout still arms the timer. See `docs/architecture.md`.
+  - Migration: add `publish_done_drain_timeout_ms: 10000UL` to explicit
+    `SessionConfig` literals, or construct with
+    `{ ..SessionConfig::default(), ... }`.
+- **Added `NativeConnectionOps::negotiated_version`**
+  - Affected package: `transport`.
+  - Old API: `NativeConnectionOps` required `negotiated_alpn`, and
+    `NativeClient` derived the MoQ version from the TLS ALPN.
+  - New API: `NativeConnectionOps` requires
+    `negotiated_version(Self) -> @protocol.Version? raise TransportError`.
+    Raw `Connection` derives it from the ALPN; `WebTransportConnection`
+    returns the version negotiated through `WT-Protocol` while its TLS ALPN
+    stays `h3`.
+  - Migration: implement `negotiated_version` on custom
+    `NativeConnectionOps` types (for raw QUIC return
+    `@protocol.version_from_alpn_bytes` of `negotiated_alpn()`; for
+    WebTransport return the negotiated `WT-Protocol` version).
+
+### Behavior changes
+
+- `session`: sending Objects or Object Datagrams on a paused subscription
+  (`FORWARD=0`) is rejected with `SubscriptionNotAccepted` instead of being
+  sent.
+- `session`: a subscription's fill fetch is preserved and restored when its
+  data stream arrives after the fill fetch was discarded or before the Largest
+  Object is known, so historical Objects are delivered instead of being
+  dropped.
+- `session`: a received `PUBLISH_DONE` drains using
+  `publish_done_drain_timeout_ms` and Stream Count. Open fill fetches are
+  stopped only when the notice is released (drain complete or timer expired),
+  so in-flight fill Objects are delivered first. A Stream Count of
+  `2^64-1` releases once the currently open streams close; later streams are
+  discarded.
+- `lifecycle`: `ObjectDrainCounters::ready` returns true for
+  `Stream Count = 2^64-1` once `active_streams` is 0 instead of requiring
+  `observed_streams` to equal the maximum, while exact counts still require
+  `observed_streams == Stream Count`.
+- `http3`, `transport`, `relay`: WebTransport responses accept any 2xx
+  `:status` (draft-02), and WebTransport stream error-code conversion is
+  shared in `http3` with MoQ codes outside the 32-bit range mapping to
+  application code 0.
+- `session`: a `FETCH_OK` End Location that precedes the FETCH Start
+  Location is rejected with `InvalidFetchRange` (PROTOCOL_VIOLATION), including
+  when the inclusive End Location is one Object before a nonzero Start Object.
+- `cmd/track_probe`: the history interop publisher resolves group-end
+  `LOCATION_FILTER` bounds and descending group traversal per draft-22, and
+  the fetch/join readers accept and validate End-of-Range gap markers inside
+  the requested range instead of rejecting them.
+
+### Features
+
+- **Native WebTransport-over-HTTP/3 client support**
+  - `transport`: `Connection::connect_with_alpn` offers an ordered ALPN list
+    (with an optional extra ALPN, mirroring the server listener), and
+    `Connection::connect_h3_with_trust` connects with ALPN `h3`. The existing
+    `Connection::connect_with_trust` behavior is unchanged.
+  - `http3`: new Sans-I/O `Client` state machine for WebTransport over HTTP/3
+    draft-02: client control stream and SETTINGS, deferred extended CONNECT
+    after server SETTINGS enable WebTransport, response validation
+    (`:status=2xx`, `wt-protocol`), server stream classification and
+    preamble stripping, datagrams with Quarter Stream ID prefix, close
+    capsules, reset/stop error-code mapping, and pre-session buffering.
+  - `transport`: new `WebTransportConnection` adapter over `Connection` and
+    `http3.Client` implementing `ConnectionOps` and `NativeConnectionOps`
+    (stream preambles, datagram prefix and capability, close capsule + FIN,
+    local/remote close code translation, initial DCID, negotiated ALPN and
+    WT protocol, and `negotiated_version` from WT-Protocol).
+  - `cmd/track_probe`: the interop client accepts `https://` relay URLs in
+    addition to `moqt://`. WebTransport connections negotiate the MoQ version
+    through `WT-Protocol`, omit PATH/AUTHORITY from SETUP, and report
+    `transport: webtransport-h3`, `alpn: h3`, `webtransport_protocol`, and
+    `moqt_version` in TAP metadata. `moqt://` remains raw QUIC.
+  - `scripts/check-interop.sh` runs all 37 interop scenarios over both raw
+    QUIC and WebTransport; `scripts/check-relay-webtransport.sh` also checks
+    native `track_probe` WebTransport scenarios against the native relay.
+
+### Notes
+
+- WebTransport over HTTP/3 draft-02 support intentionally follows Chromium
+  159 where it differs from the older draft text: HTTP Datagrams use the
+  RFC 9297 Quarter Stream ID prefix, and WebTransport application error codes
+  use the 32-bit `0x52e4a40fa8db..0x52e5ac983162` range. A missing
+  `Sec-Webtransport-Http3-Draft` response header is accepted for
+  compatibility with peers that omit it; a present unsupported value is
+  rejected.
+- WebTransport over HTTP/3 draft-02 requires the server's
+  SETTINGS_ENABLE_WEBTRANSPORT before the client sends the extended CONNECT
+  request; the native client enforces this ordering and requires the response
+  `wt-protocol` to match the offered MoQ protocol.
+
 ## draft22-v0.12.0
 
 ### Features

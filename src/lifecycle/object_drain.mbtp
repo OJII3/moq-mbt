@@ -54,7 +54,10 @@ predicate object_drain_ready_pred(
   c : ObjectDrainCounters,
   done_stream_count : UInt64,
 ) {
-  c.observed_streams() == done_stream_count &&
+  (
+    done_stream_count == 0xffffffffffffffffUL ||
+    c.observed_streams() == done_stream_count
+  ) &&
   c.active_streams() == 0UL
 }
 

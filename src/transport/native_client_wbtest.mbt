@@ -21,6 +21,18 @@ impl NativeConnectionOps for FakeConnection with fn negotiated_alpn(self) {
 }
 
 ///|
+impl NativeConnectionOps for FakeConnection with fn negotiated_version(self) {
+  match self.negotiated_version {
+    Some(value) => Some(value)
+    None =>
+      match self.negotiated_alpn {
+        Some(alpn) => @protocol.version_from_alpn_bytes(alpn)
+        None => None
+      }
+  }
+}
+
+///|
 impl NativeConnectionOps for FakeConnection with fn datagram_send_capability(
   self,
 ) {
@@ -92,6 +104,26 @@ test "native client rejects an unsupported negotiated ALPN" {
     Err(error) => fail("unexpected error: \{error.to_repr()}")
   }
   assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+test "native client selects a WebTransport version from negotiated_version" {
+  let connection = FakeConnection::new()
+  connection.negotiated_alpn = Some(@protocol.http3_alpn_bytes())
+  connection.negotiated_version = Some(Draft22)
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("WebTransport client did not open: \{error.to_repr()}")
+  }
+  assert_eq(client.version(), Draft22)
+  client.close()
 }
 
 ///|

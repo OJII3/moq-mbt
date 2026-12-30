@@ -7,6 +7,10 @@ pub(open) trait NativeConnectionOps: ConnectionOps {
   fn offered_version(Self) -> @protocol.Version
   /// The ALPN selected by TLS, or `None` before the handshake completes.
   fn negotiated_alpn(Self) -> Bytes? raise TransportError
+  /// The MoQ version selected by negotiation, or `None` before negotiation
+  /// completes or when the negotiated protocol is unsupported. Raw QUIC derives
+  /// it from the TLS ALPN; WebTransport derives it from `WT-Protocol`.
+  fn negotiated_version(Self) -> @protocol.Version? raise TransportError
   fn datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
   /// Close the connection, waiting at most two transport close timeouts
   /// (normal shutdown, then forced shutdown).
@@ -26,6 +30,11 @@ pub impl NativeConnectionOps for Connection with fn offered_version(self) {
 ///|
 pub impl NativeConnectionOps for Connection with fn negotiated_alpn(self) {
   self.negotiated_alpn()
+}
+
+///|
+pub impl NativeConnectionOps for Connection with fn negotiated_version(self) {
+  self.negotiated_version()
 }
 
 ///|
@@ -191,26 +200,31 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
       _ => ()
     }
   }
-  let negotiated : Bytes? = connection.negotiated_alpn() catch {
+  let negotiated_version : @protocol.Version? = connection.negotiated_version() catch {
     error => {
       connection.close_connection_now(0)
       return Err(Connection(error))
     }
   }
-  let version = match negotiated {
-    Some(alpn) =>
-      match @protocol.version_from_alpn_bytes(alpn) {
-        Some(value) => value
-        None => {
+  let version = match negotiated_version {
+    Some(value) => value
+    None => {
+      let negotiated : Bytes? = connection.negotiated_alpn() catch {
+        error => {
           connection.close_connection_now(0)
-          return Err(UnsupportedAlpn(@utf8.decode_lossy(alpn)))
+          return Err(Connection(error))
         }
       }
-    None => {
       connection.close_connection_now(0)
-      return Err(
-        Connection(TransportError("transport did not report a negotiated ALPN")),
-      )
+      return match negotiated {
+        Some(alpn) => Err(UnsupportedAlpn(@utf8.decode_lossy(alpn)))
+        None =>
+          Err(
+            Connection(
+              TransportError("transport did not report a negotiated ALPN"),
+            ),
+          )
+      }
     }
   }
   let session = match
