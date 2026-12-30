@@ -360,32 +360,19 @@ fn Session::stream_finished(
   }
   match self.objects.incoming(stream) {
     Some(state) => {
-      if state.route is None {
-        self.release_incoming_object_stream(stream)
-        self.router.clear_stream_kind(stream)
-        return Err(Track(IncompleteObjectStream))
+      match state.route {
+        None =>
+          if state.early {
+            state.peer_finished = true
+            return Ok([])
+          } else {
+            self.release_incoming_object_stream(stream)
+            self.router.clear_stream_kind(stream)
+            return Err(Track(IncompleteObjectStream))
+          }
+        Some(_) => ()
       }
-      if !state.buffer.is_empty() {
-        return Err(Track(IncompleteObjectStream))
-      }
-      let route = match state.route {
-        Some(route) => route
-        None => return Err(Track(IncompleteObjectStream))
-      }
-      let request_id = route.request_id
-      let group_id = route.header.group_id
-      let group_finished = route.header.end_of_group
-      self.note_request_object_stream_closed(request_id)
-      self.release_incoming_object_stream(stream)
-      self.router.clear_stream_kind(stream)
-      if group_finished {
-        self.emit_notice(Object(GroupFinishedNotice(request_id, group_id)))
-      }
-      self.emit_notice(Object(ObjectStreamFinishedNotice(request_id, stream)))
-      if self.take_ready_publish_done(request_id) is Some(done) {
-        self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
-      }
-      Ok([])
+      self.finish_routed_object_stream(stream, state)
     }
     None => {
       if self.finish_non_fetch_request_stream(stream) is Some(result) {

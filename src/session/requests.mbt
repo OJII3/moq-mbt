@@ -527,7 +527,14 @@ fn Session::receive_response(
                     ),
                   ),
                 )
-                fill_actions
+                let track_alias = TrackAlias(response.track_alias)
+                self.drain_early_datagrams_for_alias(track_alias)
+                let early_actions = match
+                  self.drain_early_object_streams_for_alias(track_alias) {
+                  Ok(value) => value
+                  Err(error) => return Err(error)
+                }
+                fill_actions + early_actions
               }
             }
           (Publishing, RequestError(error)) if !request.is_accepted() => {
@@ -542,10 +549,15 @@ fn Session::receive_response(
             request.mark_terminal()
             let fill_actions = self.remove_fill_fetches(request_id, error.code)
             let fin_actions = self.request_local_fin_actions(stream)
+            let early_actions = self.cleanup_early_data_for_request(
+              request_id,
+              request,
+              Some(1UL),
+            )
             self.emit_notice(
               Subscribe(LocalSubscribeRejectedNotice(request_id, error)),
             )
-            fill_actions + fin_actions
+            fill_actions + fin_actions + early_actions
           }
           (Publishing, RequestUpdate(update)) if request.is_accepted() =>
             match self.receive_peer_subscription_update(stream, update) {
@@ -713,8 +725,17 @@ fn Session::remember_cancelled_subscribe_alias(
     Complete(SubscribeOk(response), _) => {
       if self.requests.track_alias_request(TrackAlias(response.track_alias))
         is None {
-        self.requests.track_requests.aliases[TrackAlias(response.track_alias)] = request_id
-        request.track_alias = Some(TrackAlias(response.track_alias))
+        let track_alias = TrackAlias(response.track_alias)
+        self.requests.track_requests.aliases[track_alias] = request_id
+        request.track_alias = Some(track_alias)
+        self.drop_early_datagrams_for_alias(track_alias)
+        ignore(
+          self.stop_early_object_streams_for_alias(
+            track_alias,
+            request_id,
+            None,
+          ),
+        )
       }
       request.core.response_buffer.clear()
     }
@@ -805,8 +826,17 @@ fn Session::take_ready_publish_done(
         Some(track_alias_value) if self.requests.track_alias_request(
             track_alias_value,
           ) ==
-          Some(request_id) =>
+          Some(request_id) => {
           self.requests.track_requests.aliases.remove(track_alias_value)
+          self.drop_early_datagrams_for_alias(track_alias_value)
+          ignore(
+            self.stop_early_object_streams_for_alias(
+              track_alias_value,
+              request_id,
+              None,
+            ),
+          )
+        }
         _ => ()
       }
       request.track_alias = None
@@ -1091,7 +1121,12 @@ fn Session::cancel_track_request(
       request.core.lifetime = request.core.lifetime.advance(Cancel(1UL), false)
       request.core.response_buffer.clear()
       request.pending_local_update = None
-      Ok(self.finish_actions(fill_actions))
+      let early_actions = self.cleanup_early_data_for_request(
+        request_id,
+        request,
+        Some(1UL),
+      )
+      Ok(self.finish_actions(fill_actions + early_actions))
     }
   }
 }
@@ -1331,6 +1366,9 @@ fn Session::end_track_request_stream(
   actions.append(self.remove_fill_fetches(request_id, error_code))
   if request.kind == Subscribing {
     actions.append(self.cancel_incoming_object_streams(request_id, error_code))
+    actions.append(
+      self.cleanup_early_data_for_request(request_id, request, Some(error_code)),
+    )
   }
   if request.kind == Publishing {
     let child_streams = self.requests.track_requests.inbound_subscriptions

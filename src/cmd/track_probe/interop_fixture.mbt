@@ -595,6 +595,7 @@ priv struct InteropFixtureSender {
   mut stopped : Bool
   mut started : Bool
   mut finished_generation : Bool
+  mut done_allowed : Bool
   mut next_group : UInt64
   mut next_object : UInt64
   mut next_send_at : UInt64
@@ -633,6 +634,7 @@ fn InteropFixtureSender::new(
     stopped: false,
     started: false,
     finished_generation: false,
+    done_allowed: fixture.mode != 3,
     next_group: fixture.first_group,
     next_object: fixture.first_object,
     next_send_at: 0UL,
@@ -1064,6 +1066,7 @@ fn InteropFixtureSender::step(
   if self.finished_generation &&
     !self.done_sent &&
     !self.stopped &&
+    self.done_allowed &&
     self.finished_streams == self.opened_streams &&
     (self.fixture.mode != 3 || @env.now() >= self.done_ready_at) &&
     @env.now() >= self.done_ready_at {

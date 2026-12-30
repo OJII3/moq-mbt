@@ -136,14 +136,15 @@ fn interop_run_direct_fixture(
       publisher_peer,
       lifecycle_poll(publisher_peer, 2),
     )
-    if allow_done || !sender_state.finished_generation {
-      sender_state.step(publisher_peer)
-    }
     if !allow_done &&
       sender_state.finished_generation &&
       observer_state.objects == fixture.normal_count() &&
       observer_state.markers == fixture.marker_count() {
       allow_done = true
+    }
+    sender_state.done_allowed = allow_done
+    if allow_done || !sender_state.finished_generation {
+      sender_state.step(publisher_peer)
     }
     if observer_state.complete() && sender_state.done_observed {
       match settled_at {
@@ -328,7 +329,9 @@ fn interop_subscribe_cancel_live(context : InteropContext) -> Unit raise {
       settle_deadline = Some(@env.now() + 300UL)
     }
     sender.observe_publisher_notices(publisher, lifecycle_poll(publisher, 2))
-    sender.step(publisher)
+    if observer.track_alias is Some(_) {
+      sender.step(publisher)
+    }
     if observer.canceled &&
       !early_settle &&
       (

@@ -424,6 +424,9 @@ fn Session::finish_track_request_stream(
     request.object_drain.cancel()
     let actions : Array[SessionAction] = []
     actions.append(self.cancel_incoming_object_streams(request_id, error_code))
+    actions.append(
+      self.cleanup_early_data_for_request(request_id, request, Some(error_code)),
+    )
     actions.append(self.remove_fill_fetches(request_id, error_code))
     actions.append(self.request_local_fin_actions(stream))
     self.emit_notice(
