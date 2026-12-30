@@ -397,7 +397,7 @@ priv struct InteropNamespaceWatch {
   mut shared_done : Bool
   mut sync_done : Bool
   mut expect_shared_done : Bool
-  mut forbid_sync : Bool
+  forbid_sync : Bool
 }
 
 ///|
@@ -454,6 +454,7 @@ fn interop_open_namespace_watch(
   prefix : @protocol.TrackNamespace,
   shared : @protocol.TrackNamespace,
   sync : @protocol.TrackNamespace,
+  forbid_sync~ : Bool = false,
 ) -> (LifecyclePeer, InteropNamespaceWatch) raise {
   let peer = context.connect(role)
   let (request_id, notices, _) = drive_session_result(
@@ -471,7 +472,7 @@ fn interop_open_namespace_watch(
     shared_done: false,
     sync_done: false,
     expect_shared_done: false,
-    forbid_sync: false,
+    forbid_sync,
   }
   watch.observe(notices)
   (peer, watch)
@@ -547,15 +548,23 @@ fn interop_publish_namespace_multi_publisher_retention(
   }
 
   let (subscriber_1, subscriber_1_state) = interop_open_namespace_watch(
-    context, "subscriber_1", run_prefix, shared, sync,
+    context,
+    "subscriber_1",
+    run_prefix,
+    shared,
+    sync,
+    forbid_sync=true,
   )
   defer subscriber_1.client.close()
   let (subscriber_2, subscriber_2_state) = interop_open_namespace_watch(
-    context, "subscriber_2", run_prefix, shared, sync,
+    context,
+    "subscriber_2",
+    run_prefix,
+    shared,
+    sync,
+    forbid_sync=true,
   )
   defer subscriber_2.client.close()
-  subscriber_1_state.forbid_sync = true
-  subscriber_2_state.forbid_sync = true
   while (!subscriber_1_state.established || !subscriber_2_state.established) &&
         @env.now() < deadline {
     subscriber_1_state.observe(lifecycle_poll(subscriber_1, 20))

@@ -294,54 +294,79 @@ fn parse_interop_authority(authority : String) -> (String, Int32) raise {
 }
 
 ///|
+fn interop_scheme_separator(url : String) -> Int32 {
+  let bytes = @utf8.encode(url)
+  let mut index = 0
+  while index + 2 < bytes.length() {
+    if bytes[index].to_int() == 0x3a &&
+      bytes[index + 1].to_int() == 0x2f &&
+      bytes[index + 2].to_int() == 0x2f {
+      return index
+    }
+    index += 1
+  }
+  -1
+}
+
+///|
+fn interop_first_path_delimiter(text : String) -> Int32 {
+  let bytes = @utf8.encode(text)
+  let mut index = 0
+  while index < bytes.length() {
+    let code = bytes[index].to_int()
+    if code == 0x2f || code == 0x3f || code == 0x23 {
+      return index
+    }
+    index += 1
+  }
+  -1
+}
+
+///|
 fn parse_interop_endpoint(url : String) -> InteropEndpoint raise {
-  let webtransport = if url.has_prefix("moqt://") {
+  let separator = interop_scheme_separator(url)
+  guard separator > 0 else {
+    fail("the native interop client requires a moqt:// or https:// relay URL")
+  }
+  let scheme = interop_string_slice(url, 0, separator).to_lower()
+  let webtransport = if scheme == "moqt" {
     false
-  } else if url.has_prefix("https://") {
+  } else if scheme == "https" {
     true
   } else {
     fail("the native interop client requires a moqt:// or https:// relay URL")
   }
-  let rest = if webtransport { url[8:].to_owned() } else { url[7:].to_owned() }
-  if webtransport {
-    let mut split_index = -1
-    for index in 0..<rest.length() {
-      let code = rest[index].to_int()
-      if code == 0x2f || code == 0x3f {
-        split_index = index
-        break
-      }
-    }
-    let authority = if split_index < 0 {
-      rest
-    } else {
-      interop_string_slice(rest, 0, split_index)
-    }
-    let (host, port) = parse_interop_authority(authority)
-    let raw_path = if split_index < 0 {
-      ""
-    } else {
-      rest[split_index:].to_owned()
-    }
-    let path = if raw_path.is_empty() || raw_path.has_prefix("?") {
-      "/" + raw_path
-    } else {
-      raw_path
-    }
-    { host, port, path, webtransport, }
+  let rest = interop_string_slice(url, separator + 3, url.length())
+  let split_index = interop_first_path_delimiter(rest)
+  let authority = if split_index < 0 {
+    rest
   } else {
-    let pieces = rest.split("/").map(fn(piece) { piece.to_owned() }).collect()
-    guard !pieces.is_empty() && !pieces[0].is_empty() else {
-      fail("relay URL is missing its host")
-    }
-    let (host, port) = parse_interop_authority(pieces[0])
-    let path = if pieces.length() == 1 {
-      ""
-    } else {
-      "/" + pieces[1:].join("/")
-    }
-    { host, port, path, webtransport, }
+    interop_string_slice(rest, 0, split_index)
   }
+  if authority.contains("@") {
+    fail("relay URLs must not include userinfo")
+  }
+  let raw_path = if split_index < 0 {
+    ""
+  } else {
+    rest[split_index:].to_owned()
+  }
+  if raw_path.contains("#") {
+    fail("relay URLs must not include a fragment")
+  }
+  let (host, port) = parse_interop_authority(authority)
+  let path = if raw_path.is_empty() {
+    if webtransport {
+      "/"
+    } else {
+      ""
+    }
+  } else if raw_path.has_prefix("?") {
+    "/" + raw_path
+  } else {
+    raw_path
+  }
+  { host, port, path, webtransport, }
 }
 
 ///|

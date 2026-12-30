@@ -250,6 +250,7 @@ for test_case in "${runner_tests[@]}"; do
   runner_log="$task_tmp/runner-$test_case.log"
   runner_err="$task_tmp/runner-$test_case.err"
   if ! RELAY_URL="moqt://127.0.0.1:$port/interop" TLS_DISABLE_VERIFY=1 \
+    timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$runner_client" --test "$test_case" >"$runner_log" 2>"$runner_err"; then
     cat "$runner_log" "$runner_err" >&2
     cat "$task_tmp/relay.log" >&2
@@ -292,6 +293,7 @@ for test_case in "${runner_tests[@]}"; do
   runner_log="$task_tmp/wt-runner-$test_case.log"
   runner_err="$task_tmp/wt-runner-$test_case.err"
   if ! RELAY_URL="https://127.0.0.1:$port/" TLS_DISABLE_VERIFY=1 \
+    timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$runner_client" --test "$test_case" >"$runner_log" 2>"$runner_err"; then
     cat "$runner_log" "$runner_err" >&2
     cat "$task_tmp/relay.log" >&2

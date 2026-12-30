@@ -658,6 +658,12 @@ fn InteropFixtureSender::new(
 let relay_forward_zero_match_wait_ms : UInt64 = 50UL
 
 ///|
+/// Wall-clock fallback before publishing when the relay never sends a
+/// REQUEST_UPDATE that reveals the forwarding state. Some relays (for example
+/// the native relay) never send an upstream REQUEST_UPDATE, so the interop
+/// fixture cannot wait for an event forever; after this fallback it assumes
+/// forwarding is enabled. Tests that need exact forwarding semantics should
+/// drive the state from the REQUEST_UPDATE notice instead.
 let relay_forward_wait_ms : UInt64 = 100UL
 
 ///|

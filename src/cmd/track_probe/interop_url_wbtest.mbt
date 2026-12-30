@@ -51,6 +51,36 @@ test "interop endpoint rejects unsupported schemes and invalid ports" {
 }
 
 ///|
+test "interop endpoint rejects userinfo and fragments" {
+  assert_true(interop_url_parse("https://user@relay.example/") is None)
+  assert_true(interop_url_parse("https://relay.example/#frag") is None)
+  assert_true(interop_url_parse("moqt://relay.example/#frag") is None)
+  assert_true(interop_url_parse("moqt://relay.example/path#frag") is None)
+}
+
+///|
+test "interop endpoint scheme matching is case-insensitive" {
+  let wt = interop_url_parse("HTTPS://relay.example:4443/interop").unwrap()
+  assert_eq(wt.host, "relay.example")
+  assert_eq(wt.port, 4443)
+  assert_eq(wt.path, "/interop")
+  assert_eq(wt.webtransport, true)
+  let raw = interop_url_parse("MoQt://relay.example/interop").unwrap()
+  assert_eq(raw.host, "relay.example")
+  assert_eq(raw.path, "/interop")
+  assert_eq(raw.webtransport, false)
+}
+
+///|
+test "interop endpoint splits a query from the raw authority" {
+  let raw = interop_url_parse("moqt://relay.example?x=1").unwrap()
+  assert_eq(raw.host, "relay.example")
+  assert_eq(raw.port, 443)
+  assert_eq(raw.path, "/?x=1")
+  assert_eq(raw.webtransport, false)
+}
+
+///|
 test "setup_for_webtransport removes path and authority options" {
   let setup = @protocol.Setup::{
     options: [
