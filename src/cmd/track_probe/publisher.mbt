@@ -12,7 +12,9 @@ priv struct PublisherProbeState {
   mut publish_accepted : Bool
   mut peer_ready : Bool
   mut forward_enabled : Bool
+  mut forward_state_known : Bool
   wait_for_start : Bool
+  wait_for_forward : Bool
   wait_for_fetch : Bool
   fetch_after_groups : Int32
   mut fetch_served : Bool
@@ -305,6 +307,7 @@ fn handle_publisher_notices(
           "PUBLISH update requested (request \{request_id}, update \{update_id}, stream \{stream})",
         )
         let forwarding = update_enables_forwarding(notice)
+        state.forward_state_known = true
         state.forward_enabled = forwarding
         state.peer_ready = forwarding
         eprintln(
@@ -446,6 +449,7 @@ fn run_publisher(
   trust : @transport.Trust,
   hold_open : Bool,
   wait_for_start : Bool,
+  no_wait_forward : Bool,
   wait_for_fetch : Bool,
   fetch_after_groups : Int32,
   fetch_wait_ms : UInt64,
@@ -457,6 +461,7 @@ fn run_publisher(
   let (client, driver) = setup_client(host, port, path, trust)
   defer client.close()
   let operations = driver.operations()
+  let wait_for_forward = !wait_for_start && !no_wait_forward
   let (request_id, notices, opened) = drive_session_result(
     operations.publish_track(track, 1),
     driver,
@@ -484,7 +489,9 @@ fn run_publisher(
     publish_accepted: false,
     peer_ready: !wait_for_start,
     forward_enabled: true,
+    forward_state_known: false,
     wait_for_start,
+    wait_for_forward,
     wait_for_fetch,
     fetch_after_groups,
     fetch_served: false,
@@ -558,6 +565,7 @@ fn run_publisher(
     }
     if state.publish_accepted &&
       state.peer_ready &&
+      (!state.wait_for_forward || state.forward_state_known) &&
       state.datagrams &&
       state.datagram_send_count < datagram_count {
       while state.peer_ready && state.datagram_send_count < datagram_count {
@@ -602,6 +610,7 @@ fn run_publisher(
     }
     if state.publish_accepted &&
       state.peer_ready &&
+      (!state.wait_for_forward || state.forward_state_known) &&
       state.next_group_index < state.group_count.to_int() &&
       !fetch_gate &&
       client.has_stream_capacity() {
@@ -614,6 +623,7 @@ fn run_publisher(
       handle_publisher_notices(operations, notices, driver, state)
     } else if state.publish_accepted &&
       state.peer_ready &&
+      (!state.wait_for_forward || state.forward_state_known) &&
       state.next_group_index < state.group_count.to_int() &&
       !fetch_gate {
       eprintln("Waiting for capacity to open the next object stream")

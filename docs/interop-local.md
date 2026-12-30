@@ -30,7 +30,7 @@ nix develop -c moon run --release --target native src/cmd/track_probe -- \
   subscribe 127.0.0.1 4443 /interop interop multi-object 2 2 --tls-disable-verify
 ~~~
 
-`check-interop.sh` は一時証明書を生成し、relay を `MOQ_INTEROP_PORT`（既定値 `4443`）の UDP port に loopback で公開する。自己署名証明書が既定の Native 証明書検証で拒否されることを確認した後、loopback probe に限って `--tls-disable-verify` を使う。終了時に publisher、relay container、一時ファイルを削除する。publisher は PUBLISH 受理と `peer_ready` がそろった時点で Object stream を開く。`--wait-for-start` を付けると PUBLISH 受理後に stdin の改行を待って開始し、転送を開始してよい状態になったら改行を送る。relay が `REQUEST_UPDATE` の forwarding 更新を送る場合は `forward=0` で一時停止し `forward=1` で再開する。native relay は upstream `REQUEST_UPDATE` を送らないが、`--wait-for-start` は stdin リリースで開始する。固定 aiomoqt relay では subscriber を先に起動するか、`--wait-for-start` で開始を待つ。
+`check-interop.sh` は一時証明書を生成し、relay を `MOQ_INTEROP_PORT`（既定値 `4443`）の UDP port に loopback で公開する。自己署名証明書が既定の Native 証明書検証で拒否されることを確認した後、loopback probe に限って `--tls-disable-verify` を使う。終了時に publisher、relay container、一時ファイルを削除する。`track_probe publish` は既定で PUBLISH 受理後に peer の最初の forwarding 更新（`REQUEST_UPDATE`）を待ってから Object と Datagram を送る。forwarding 更新は `forward=0` で一時停止し `forward=1` で再開する。`--wait-for-start` を付けると PUBLISH 受理後に stdin の改行を待って開始し、転送を開始してよい状態になったら改行を送る。`--no-wait-forward` を付けると forwarding 更新を待たずに PUBLISH 受理後すぐ送信を始める。native relay は upstream `REQUEST_UPDATE` を送らないため、native relay に対しては `--no-wait-forward` を付ける（または `--wait-for-start` で stdin リリースする）。固定 aiomoqt relay では既定の待機で forwarding 更新を待つか、subscriber を先に起動するか、`--wait-for-start` / `--no-wait-forward` で開始を制御する。
 
 loopback の自己署名 relay を検証するときは、relay の HTTP エンドポイントから fingerprint を取得して pin できる。`--web-http-listen` は `src/cmd/moq_relay` のオプションで、平文 `GET /certificate.sha256` が 64 文字の小文字 hex を返す（[relay notes](relay.md)）。同じ値は PEM 証明書ファイルの DER から `openssl x509 -in cert.pem -outform DER | sha256sum` でも得られる。例えば `--tls-disable-verify` の代わりに次を渡す。
 
@@ -46,7 +46,7 @@ TLS_FINGERPRINT="$FP" RELAY_URL=moqt://127.0.0.1:4443/interop \
 
 ## track_probe のコマンド
 
-`HOST PORT PATH` の後ろに operation ごとの引数を続ける。publish / subscribe は `NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP` を取り、`--datagrams` で Object Datagram、`--object-bytes=BYTES` で incremental writer による指定長 payload を送る。publish はさらに `--hold-open`、`--wait-for-start`、`--wait-for-fetch`、`--fetch-after-groups=N`、`--fetch-wait-ms=N` を受け付ける。`--wait-for-start` は PUBLISH 受理後に stdin の改行を待ってから送信を始める。`--wait-for-fetch` は relay FETCH を待つ間 group を止め、`--fetch-wait-ms` は relay が FETCH の残りをローカル cache から返す場合に、publisher が残りの group を送り始めるまでの猶予で、既定値は 10000 ms。
+`HOST PORT PATH` の後ろに operation ごとの引数を続ける。publish / subscribe は `NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP` を取り、`--datagrams` で Object Datagram、`--object-bytes=BYTES` で incremental writer による指定長 payload を送る。publish はさらに `--hold-open`、`--wait-for-start`、`--no-wait-forward`、`--wait-for-fetch`、`--fetch-after-groups=N`、`--fetch-wait-ms=N` を受け付ける。既定では PUBLISH 受理後に peer の最初の forwarding 更新を待ち、forwarding 更新で一時停止・再開する。`--wait-for-start` は PUBLISH 受理後に stdin の改行を待ってから送信を始める（forwarding 更新を待たず、現在の forwarding 状態を使う）。`--no-wait-forward` は forwarding 更新を待たずに PUBLISH 受理後すぐ送信を始める（`REQUEST_UPDATE` を送らない relay 用）。`--wait-for-fetch` は relay FETCH を待つ間 group を止め、`--fetch-wait-ms` は relay が FETCH の残りをローカル cache から返す場合に、publisher が残りの group を送り始めるまでの猶予で、既定値は 10000 ms。
 
 ~~~sh
 moon run src/cmd/track_probe -- publish 127.0.0.1 4443 /interop my-namespace track0 2 5 --tls-disable-verify

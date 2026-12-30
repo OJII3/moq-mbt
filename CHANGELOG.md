@@ -67,27 +67,29 @@
     event itself instead of peeking.
   - Migration: replace `peek_event` followed by `next_event` with a single
     `next_event` and keep the event in adapter state until it is delivered.
-- **Removed the `track_probe` 100 ms publish-start fallback**
+- **Changed `track_probe publish` start to wait for the first forwarding update**
   - Affected package: `cmd/track_probe`.
   - Old behavior: after PUBLISH acceptance, every publish mode waited out a
     100 ms `forward_grace_deadline` timer before sending Objects or
     Datagrams unless a forwarding update arrived. `--wait-for-start`
     additionally blocked on stdin release and still expected a peer
     `REQUEST_UPDATE` forwarding update.
-  - New behavior: publishing starts when `publish_accepted && peer_ready`,
-    with no time-based bypass. Without `--wait-for-start`, `peer_ready` starts
-    true and publishing starts as soon as PUBLISH is accepted. With
-    `--wait-for-start`, `peer_ready` starts false; the probe blocks on stdin
-    release and then sets `peer_ready` to the current forwarding state
-    (default true). Received `REQUEST_UPDATE` forwarding updates still set
-    `peer_ready` and `forward_enabled`, so `forward=0` pauses and `forward=1`
-    resumes publishing. `--wait-for-start` no longer requires a peer
-    forwarding update to start, so relays that do not send upstream
-    `REQUEST_UPDATE` (including the native relay) work.
-  - Migration: remove reliance on the former 100 ms delayed start. Release
-    `--wait-for-start` stdin when subscriber readiness is confirmed, and let
-    forwarding updates pause/resume publishing; omit `--wait-for-start` to
-    start immediately after PUBLISH acceptance.
+  - New behavior: the 100 ms grace timer is removed. By default `publish`
+    waits for the peer's first forwarding update (`REQUEST_UPDATE` /
+    `PeerSubscriptionUpdateRequestedNotice`) after PUBLISH acceptance before
+    sending Objects or Datagrams, then sends only when the forwarding state
+    allows it; forwarding updates continue to pause (`forward=0`) and resume
+    (`forward=1`) publishing. `--wait-for-start` is an explicit stdin gate:
+    after stdin release it uses the current forwarding state (default
+    enabled) and does not require a forwarding update. The new publish-only
+    `--no-wait-forward` flag starts sending immediately after PUBLISH
+    acceptance without waiting for a forwarding update; forwarding updates
+    still pause/resume when they arrive.
+  - Migration: relay implementations that send `REQUEST_UPDATE` can use the
+    default behavior. For relays that never send `REQUEST_UPDATE` (including
+    the native relay), add `--no-wait-forward` to `track_probe publish`, or
+    use `--wait-for-start` and release stdin when subscriber readiness is
+    confirmed. Remove any reliance on the former 100 ms delayed start.
 - **ALPN negotiation now fails closed**
   - Affected packages: `transport`, `relay`, `cmd/setup_probe`,
     `cmd/track_probe`, `cmd/moq_relay`.

@@ -22,9 +22,11 @@ moon build --target native src/cmd/track_probe
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-disable-verify
 
 # Publish / subscribe (HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP)
-moon run src/cmd/track_probe -- publish 127.0.0.1 4443 /interop my-namespace track0 2 5 --tls-disable-verify
+moon run src/cmd/track_probe -- publish 127.0.0.1 4443 /interop my-namespace track0 2 5 --tls-disable-verify --no-wait-forward
 moon run src/cmd/track_probe -- subscribe 127.0.0.1 4443 /interop my-namespace track0 2 5 --tls-disable-verify
 ```
+
+`track_probe publish` waits for the peer's first forwarding update (`REQUEST_UPDATE`) before sending Objects or Datagrams by default; forwarding updates pause and resume publishing. `--wait-for-start` instead blocks on stdin readiness before sending, and `--no-wait-forward` starts immediately after PUBLISH acceptance for relays that never send updates (including the native relay).
 
 Native clients verify the server against system roots by default. `setup_probe`, `track_probe` (normal subcommands and interop client), and `src/examples/native` accept `--tls-root=PATH` (repeatable PEM root files), `--tls-fingerprint=HEX` (repeatable lowercase or uppercase SHA-256 leaf pins), and `--tls-system-roots=true|false`, which is only valid together with at least one `--tls-root`. `--tls-disable-verify` selects `Trust::Insecure` and must not be combined with any trust option; pins must not be combined with roots. Invalid trust options exit with status 2 and a formatted error message; unknown options, including the removed `--insecure`, exit with status 2. Custom roots (`--tls-root`) are supported on Linux with the MsQuic OpenSSL backend only; other platforms fail closed. A self-signed relay's leaf fingerprint is available from the relay's HTTP endpoint (see below), for example:
 

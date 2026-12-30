@@ -247,7 +247,7 @@ run_fetch_live() {
   local pub_log="$task_tmp/fetch-publisher.log"
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$track_probe" publish 127.0.0.1 "$port" /interop interop \
-    "$track" 2 2 --tls-disable-verify --wait-for-fetch --fetch-after-groups=1 \
+    "$track" 2 2 --tls-disable-verify --no-wait-forward --wait-for-fetch --fetch-after-groups=1 \
     >"$pub_log" 2>&1 &
   local pub_pid=$!
   background_pids+=("$pub_pid")
@@ -266,7 +266,7 @@ run_late_join() {
   local pub_log="$task_tmp/late-join-publisher.log"
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$track_probe" publish 127.0.0.1 "$port" /interop interop \
-    "$track" 2 2 --tls-disable-verify --wait-for-fetch --fetch-after-groups=1 \
+    "$track" 2 2 --tls-disable-verify --no-wait-forward --wait-for-fetch --fetch-after-groups=1 \
     >"$pub_log" 2>&1 &
   local pub_pid=$!
   background_pids+=("$pub_pid")
