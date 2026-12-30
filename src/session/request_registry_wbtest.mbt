@@ -126,3 +126,24 @@ test "request removal releases tracked response buffers across families" {
     assert_true(session.buffer_counter.bytes == before)
   }
 }
+
+///|
+test "release_all_response_buffers clears every retained response buffer" {
+  let session = registry_session_ready()
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let (request_id, _) = session.track_status(track).unwrap()
+  let stream = StreamId(20)
+  ignore(session.receive(StreamOpened(Request(request_id), stream)).unwrap())
+  ignore(session.take_notices())
+  ignore(session.receive(StreamData(stream, b"\x07")).unwrap())
+  ignore(session.take_notices())
+  let core = session.request_core(TrackStatusRequestRecord(request_id)).unwrap()
+  assert_eq(core.response_buffer.retained_bytes(), 1)
+  assert_eq(session.buffer_counter.bytes, 1UL)
+  session.requests.release_all_response_buffers()
+  assert_eq(core.response_buffer.retained_bytes(), 0)
+  assert_eq(session.buffer_counter.bytes, 0UL)
+}

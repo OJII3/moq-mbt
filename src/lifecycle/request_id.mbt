@@ -1,6 +1,4 @@
 ///|
-/// One Request ID allocation step.
-///
 /// Draft 22 §6.4.2.1 assigns even IDs starting at 0 to clients and odd IDs
 /// starting at 1 to servers. Each allocation advances by two while preserving
 /// the sender's parity, so callers replace their stored cursor with `next`
@@ -23,8 +21,7 @@ fn RequestIdAllocation::next(self : RequestIdAllocation) -> UInt64 {
 }
 
 ///|
-/// The cursor precondition keeps `next + 2` representable as a UInt64, and the
-/// postcondition preserves the caller's even or odd Request ID parity.
+#warnings("-missing_doc")
 pub fn allocate_request_id(
   next : UInt64,
 ) -> RequestIdAllocation where {

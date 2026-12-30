@@ -21,7 +21,6 @@ fn ByteQueue::new() -> ByteQueue {
 }
 
 ///|
-/// A queue whose retained bytes are added to `counter` at every mutation.
 fn ByteQueue::tracked(counter : BufferCounter) -> ByteQueue {
   {
     chunks: [],
@@ -251,7 +250,6 @@ fn ByteQueue::take_remainder(self : ByteQueue) -> ByteQueue {
     retained_total: self.retained_total,
     counter: self.counter,
   }
-  // The remainder owns the bytes now; the shared counter total is unchanged.
   self.chunks = []
   self.head = 0
   self.head_offset = 0
@@ -281,9 +279,6 @@ fn ByteQueue::replace_with(self : ByteQueue, other : ByteQueue) -> Unit {
 }
 
 ///|
-/// Return the whole buffered suffix as one contiguous view, coalescing chunks
-/// when a frame spans them. Wire parsing never happens here; callers pass the
-/// view to the protocol scanners and decoders.
 fn ByteQueue::view(self : ByteQueue) -> BytesView {
   if self.total_length == 0 || self.head >= self.chunks.length() {
     return b"".exact_view()

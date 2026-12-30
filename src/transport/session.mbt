@@ -1,7 +1,4 @@
 ///|
-/// Pending completion callbacks for one wrapped connection. The connection's
-/// close observer shares this object so waiters are abandoned even when the
-/// connection is closed directly instead of through the transport.
 priv struct QuicSessionWaiters {
   mut send_waiters : Map[
     @session.StreamId,
@@ -156,7 +153,6 @@ impl[T : ConnectionOps] @driver.SessionTransport for QuicSessionTransport[T] wit
   // Connection shutdown stops MsQuic from delivering further completion
   // events, so pending sends and datagrams are abandoned immediately:
   // https://microsoft.github.io/msquic/msquicdocs/docs/api/ConnectionShutdown.html
-  // The close observer installed in `new` also covers direct closes.
   abandon_all_sends(self.waiters)
   abandon_datagrams(self.waiters)
 }
@@ -398,8 +394,6 @@ pub fn[T : ConnectionOps] QuicSessionPump::begin_close(
   self : QuicSessionPump[T],
   error_code~ : Int64 = 0,
 ) -> Unit {
-  // Go through the transport so pending send and datagram waiters are
-  // abandoned exactly like a driver-issued CloseConnection action.
   @driver.SessionTransport::close_connection(
     self.transport,
     error_code.reinterpret_as_uint64(),
@@ -596,7 +590,7 @@ pub fn[T : ConnectionOps] QuicSessionDriver::new(
 }
 
 ///|
-#warnings("-missing_doc")
+/// The driver's session operation handle; see `QuicSessionPump::operations`.
 pub fn[T : ConnectionOps] QuicSessionDriver::operations(
   self : QuicSessionDriver[T],
 ) -> @driver.SessionOperations {
@@ -663,7 +657,7 @@ pub fn[T] QuicSessionDriver::failure(
 }
 
 ///|
-#warnings("-missing_doc")
+/// Whether the driver has entered its terminal failure state.
 pub fn[T] QuicSessionDriver::failed(self : QuicSessionDriver[T]) -> Bool {
   self.pump.failed()
 }
@@ -695,7 +689,7 @@ pub fn[T] QuicSessionDriver::input_backpressured(
 }
 
 ///|
-#warnings("-missing_doc")
+/// Whether the driver has reached its terminal closed state.
 pub fn[T] QuicSessionDriver::is_closed(self : QuicSessionDriver[T]) -> Bool {
   self.pump.is_closed()
 }

@@ -453,9 +453,6 @@ fn RelayCore::retire_subscription_link(
 }
 
 ///|
-/// Start stopping a link that has an outgoing `PUBLISH_DONE` to send. The link
-/// stops accepting new targets immediately and gets `max_request_wait_ms` to
-/// drain its active targets and fill responses before it is retired forcibly.
 fn RelayCore::begin_link_stop(
   self : RelayCore,
   conn : RelayConnection,

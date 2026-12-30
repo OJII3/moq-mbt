@@ -271,8 +271,6 @@ fn Session::receive_peer_subscribe_tracks_update(
 }
 
 ///|
-/// The peer responds with PUBLISH messages for matching tracks or with
-/// PUBLISH_SKIPPED.
 #warnings("-unused_default_value")
 /// @effects-api
 fn Session::subscribe_tracks(
@@ -590,7 +588,6 @@ fn Session::accept_subscribe_tracks(
 }
 
 ///|
-/// FINs the request stream.
 /// @effects-api
 fn Session::reject_subscribe_tracks(
   self : Session,
@@ -627,7 +624,6 @@ fn Session::reject_subscribe_tracks(
 }
 
 ///|
-/// Applies the pending prefix.
 /// @effects-api
 fn Session::accept_subscribe_tracks_update(
   self : Session,
@@ -685,7 +681,6 @@ fn Session::accept_subscribe_tracks_update(
 }
 
 ///|
-/// Ends the subscription's request stream.
 /// @effects-api
 fn Session::reject_subscribe_tracks_update(
   self : Session,

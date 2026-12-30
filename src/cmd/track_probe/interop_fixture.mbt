@@ -649,6 +649,9 @@ fn InteropFixtureSender::new(
 }
 
 ///|
+let relay_forward_zero_match_wait_ms : UInt64 = 50UL
+
+///|
 fn InteropFixtureSender::start(
   self : InteropFixtureSender,
   sub_stream : Int64,
@@ -661,9 +664,7 @@ fn InteropFixtureSender::start(
   self.next_send_at = @env.now() + 25UL
   if self.forward_zero {
     self.finished_generation = true
-    // The relay needs to match the held FORWARD=0 subscription to the
-    // publishing track before it can answer the subscriber.
-    self.done_ready_at = @env.now() + 50UL
+    self.done_ready_at = @env.now() + relay_forward_zero_match_wait_ms
   }
 }
 

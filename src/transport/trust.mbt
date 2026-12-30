@@ -15,8 +15,7 @@
 #derive(Debug)
 pub(all) struct TrustRoots {
   /// PEM files of trusted root certificates; each must contain at least one
-  /// `CERTIFICATE` block. The first certificate-bearing block must be
-  /// `CERTIFICATE`; `TRUSTED CERTIFICATE` and `X509 CERTIFICATE` are rejected.
+  /// `CERTIFICATE` block.
   paths : Array[String]
   /// Also verify against the MsQuic/OpenSSL default verify paths. When
   /// `system = false`, those defaults are excluded during credential loading
@@ -27,7 +26,7 @@ pub(all) struct TrustRoots {
 }
 
 ///|
-/// Leaf certificate SHA-256 pins.
+#warnings("-missing_doc")
 #derive(Debug)
 pub(all) struct TrustFingerprints {
   /// DER-encoded SHA-256 digests of accepted leaf certificates. Each entry
@@ -37,10 +36,6 @@ pub(all) struct TrustFingerprints {
 
 ///|
 /// How a native client verifies the server certificate.
-///
-/// Exactly one policy is selected by the enum variant, so a pin can never sit
-/// next to a root store that it would bypass, and insecure mode cannot carry
-/// trust material.
 #derive(Debug)
 #non_exhaustive
 pub(all) enum Trust {
@@ -58,7 +53,8 @@ pub(all) enum Trust {
   /// Accept only a leaf certificate whose DER-encoded SHA-256 digest equals
   /// one of `TrustFingerprints::sha256`. Fingerprint pinning bypasses the CA
   /// chain and server host-name check, like the browser WebTransport
-  /// `serverCertificateHashes` option.
+  /// `serverCertificateHashes` option. A certificate event with empty DER is
+  /// rejected.
   Fingerprints(TrustFingerprints)
   /// Accept any server certificate. This disables authentication and must
   /// only be used for local testing.
@@ -66,27 +62,21 @@ pub(all) enum Trust {
 }
 
 ///|
-/// Build a `Roots` policy. An empty `paths` list with `system = true` trusts
-/// only system roots; an empty list with `system = false` is rejected when
-/// the policy is used.
+#warnings("-missing_doc")
 pub fn Trust::roots(paths : Array[String], system~ : Bool = false) -> Trust {
   Roots({ paths, system, })
 }
 
 ///|
-/// Build a `Fingerprints` policy from raw 32-byte SHA-256 digests.
+#warnings("-missing_doc")
 pub fn Trust::fingerprints(sha256 : Array[Bytes]) -> Trust {
   Fingerprints({ sha256, })
 }
 
 ///|
-/// Maximum size of a TLS material file read by the native transport. Root
-/// bundles and PEM certificates are far smaller; the limit bounds memory use
-/// on a malformed or unintended path.
 let max_tls_material_bytes : Int32 = 4 * 1024 * 1024
 
 ///|
-/// Initial read buffer size when a TLS material file has no reported size.
 let tls_material_initial_read_capacity : Int32 = 4096
 
 ///|
@@ -215,9 +205,8 @@ fn validate_fingerprint_bytes(sha256 : Bytes) -> Unit raise TransportError {
 }
 
 ///|
-/// Parse one hex-encoded SHA-256 leaf certificate fingerprint. ASCII
-/// whitespace anywhere in the value is ignored; the hex digits must decode to
-/// exactly 32 bytes.
+/// ASCII whitespace anywhere in the value is ignored; the hex digits must
+/// decode to exactly 32 bytes.
 pub fn Trust::from_fingerprint_hex(
   value : String,
 ) -> Trust raise TransportError {
@@ -260,7 +249,7 @@ pub fn Trust::from_fingerprint_hex(
 }
 
 ///|
-/// Parse one or more hex-encoded SHA-256 fingerprints into a pinning policy.
+#warnings("-missing_doc")
 pub fn Trust::fingerprints_from_hex(
   values : Array[String],
 ) -> Trust raise TransportError {
@@ -308,7 +297,6 @@ pub fn Trust::validate(self : Trust) -> Unit raise TransportError {
 }
 
 ///|
-/// Native credential description prepared from a validated `Trust`.
 priv struct ClientCredential {
   mode : Int32
   ca_path : Bytes

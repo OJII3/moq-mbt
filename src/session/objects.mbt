@@ -1062,7 +1062,6 @@ fn Session::finish_object_stream(
 }
 
 ///|
-/// Aborts an outgoing Object stream, closing it and releasing its stream state.
 /// If the owning subscription has a pending failure and no Object streams
 /// remain, the subscription finishes with PUBLISH_DONE.
 /// @effects-api

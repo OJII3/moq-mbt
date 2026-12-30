@@ -1,12 +1,8 @@
 ///|
-/// How a link whose opened Object stream cannot keep up with a slow subscriber
-/// is handled when its queued frame bytes exceed `max_link_queued_bytes`.
-/// `DropFrames` discards new frames and counts them in `RelayStats`, keeping
-/// the connection and link alive. `AbortTarget` retires the outgoing target
-/// stream instead. The policy applies only to the send queue of an opened
-/// Object stream; buffers held before the stream opens (and relayed upstream
-/// FETCH job buffers) always retire or abort the target/job on overflow,
-/// regardless of this setting.
+/// Applies only to the send queue of an opened Object stream that exceeds
+/// `max_link_queued_bytes`; buffers held before the stream opens and relayed
+/// upstream FETCH job buffers always retire or abort on overflow regardless of
+/// this setting. `DropFrames` counts discarded frames in `RelayStats`.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum RelayLinkOverflowPolicy {
@@ -17,14 +13,13 @@ pub(all) enum RelayLinkOverflowPolicy {
 ///|
 /// Limits and component configuration for one relay server. Cache byte/object
 /// limits apply per track; `max_cache_bytes_total` bounds all track caches.
-/// `max_buffered_bytes_total` is the single aggregate limit for every
-/// relay-owned retained byte: outgoing target send queues, pending-open target
-/// buffers, relayed upstream FETCH job buffers, peer-FETCH response emissions,
-/// and track cache bytes. A cache Object is rejected (and counted in
-/// `cache_rejected_objects`) when it would exceed either this aggregate limit
-/// or `max_cache_bytes_total`; send buffers are retired or rejected when they
-/// would exceed it. Zero allows no relay-owned retained bytes at all (no cache,
-/// no send buffering).
+/// `max_buffered_bytes_total` bounds every relay-owned retained byte: outgoing
+/// target send queues, pending-open target buffers, relayed upstream FETCH job
+/// buffers, peer-FETCH response emissions, and track cache bytes. A cache
+/// Object is rejected (and counted in `cache_rejected_objects`) when it would
+/// exceed either this aggregate limit or `max_cache_bytes_total`; send buffers
+/// are retired or rejected when they would exceed it. Zero allows no
+/// relay-owned retained bytes at all.
 /// `max_buffered_bytes_per_destination` caps frames buffered for one outgoing
 /// target or relayed upstream FETCH job, and `max_buffered_bytes_per_connection`
 /// bounds the relay send buffers held for one connection (opened target
@@ -33,7 +28,7 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// per-connection budget allows no relay send buffering on that connection.
 /// `max_link_queued_bytes` bounds one opened target's send queue before
 /// `link_overflow_policy` applies.
-/// `max_fetch_response_bytes` is a per-connection sub-budget for the peer-FETCH
+/// `max_fetch_response_bytes` is a per-connection sub-budget for peer-FETCH
 /// response emissions (standalone FETCH and fill fetch) queued while the driver
 /// is backpressured; a standalone FETCH whose response would exceed it is
 /// rejected with `EXCESSIVE_LOAD`, and a fill response is finished early. Zero
@@ -46,17 +41,17 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// `max_pending_subscriptions` bounds pending rendezvous subscriptions (0
 /// rejects every pending rendezvous subscription); `max_rendezvous_timeout_ms`
 /// caps the rendezvous wait (0 caps it to 0);
-/// `max_request_wait_ms` caps how long a relayed upstream FETCH job or an
-/// outgoing PUBLISH waits for progress before timing out (0 disables the wait
-/// deadline). Timeouts are in milliseconds.
+/// `max_request_wait_ms` bounds four waits: relayed upstream FETCH jobs
+/// (refreshed by upstream progress), outgoing PUBLISH requests until their
+/// link is created, link-stop drain deadlines, and peer-FETCH response streams
+/// that have not opened yet (0 disables all four wait deadlines). Timeouts are
+/// in milliseconds.
 ///
 /// `session_config` and `driver_config` are passed to every connection created
 /// by the adapter; the relay's per-connection receive budget is
-/// `session_config.max_session_buffered_bytes`. Transport configuration belongs
-/// to the native adapter (`relay.RelayServerConfig`) so this core stays
-/// transport-independent. `goaway_timeout_ms`
-/// is both the timeout advertised in a relay-sent GOAWAY and the core drain
-/// deadline (0 advertises no timeout and relies on session drain only).
+/// `session_config.max_session_buffered_bytes`. `goaway_timeout_ms` is both the
+/// timeout advertised in a relay-sent GOAWAY and the core drain deadline (0
+/// advertises no timeout and relies on session drain only).
 /// `publish_done_retry_ms` is the initial retry delay for a PUBLISH_DONE that
 /// is temporarily rejected with `ObjectStreamsStillOpen` (0 is treated as
 /// 1 ms), doubling up to `publish_done_retry_max_ms`. `max_filter_ranges` is
@@ -209,10 +204,10 @@ struct RelayCore {
 }
 
 ///|
-/// Transport-facing callbacks for one relay connection. The relay core owns
-/// the clock and calls `set_time` before invoking any callback that may observe
-/// time (`receive`, `tick`, and connection operations), so the adapter must
-/// apply the delivered time to its driver before that callback runs.
+/// The relay core owns the clock and calls `set_time` before invoking any
+/// callback that may observe time (`receive`, `tick`, and connection
+/// operations); the adapter must apply the delivered time to its driver before
+/// that callback runs.
 struct RelayConnectionPort {
   operations : @driver.SessionOperations
   failed : () -> Bool
@@ -263,7 +258,6 @@ pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(
 }
 
 ///|
-/// `close` is a no-op because a standalone driver does not own the connection.
 pub impl[T : @driver.SessionTransport] RelayConnectionDriver for @driver.SessionDriver[
   T,
 ] with fn operations(self) {
@@ -553,9 +547,6 @@ priv struct SubscriberLink {
   active_targets : Map[Int64, Bool]
   mut fill_pending : Int32
   mut pending_done : PendingDone?
-  /// Deadline for a stopping link to finish draining active targets and fill
-  /// responses before it is retired forcibly. `None` when not stopping or when
-  /// `max_request_wait_ms` disables the deadline.
   mut drain_deadline_ms : UInt64?
 }
 

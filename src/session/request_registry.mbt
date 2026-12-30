@@ -1,7 +1,4 @@
 ///|
-/// One variant per request family. Every family owns exactly one family map in
-/// the session state; the metadata returned by `RequestFamily::meta()` describes
-/// how the shared `RequestCore` operations treat that map.
 #derive(Eq)
 priv enum RequestFamily {
   TrackRequestFamily
@@ -35,14 +32,9 @@ fn RequestFamily::all() -> Array[RequestFamily] {
 }
 
 ///|
-/// How a family derives the shared part of its retention predicate.
 priv enum RequestEvictBase {
-  /// Terminal phase plus a fully closed request stream.
   OwnCore
-  /// Like `OwnCore`, but a record that never opened a stream (a streamless
-  /// fill fetch) is also closed.
   OwnCoreOrStreamless
-  /// The record has no lifecycle of its own; a paired record decides.
   Paired
 }
 
@@ -138,8 +130,6 @@ fn RequestFamily::meta(self : RequestFamily) -> RequestFamilyMeta {
 }
 
 ///|
-/// The single key used to address any request family record in retention,
-/// routing, and removal. Variant names are stable across the family maps.
 priv enum RequestKey {
   TrackRequestRecord(RequestId)
   InboundSubscriptionRecord(StreamId)
@@ -172,8 +162,6 @@ fn RequestKey::family(self : RequestKey) -> RequestFamily {
 }
 
 ///|
-/// Build the family's key from its two possible identifiers. Stream-keyed
-/// families ignore `request_id`; request-id-keyed families ignore `stream`.
 fn RequestKey::from_family(
   family : RequestFamily,
   request_id : RequestId,
@@ -196,9 +184,6 @@ fn RequestKey::from_family(
 }
 
 ///|
-/// The shared core of a family record, or `None` when the record was already
-/// evicted. The returned value is the record's own core (not a copy), so
-/// mutating it updates the retained record.
 fn RequestTable::core(self : RequestTable, key : RequestKey) -> RequestCore? {
   match key {
     TrackRequestRecord(request_id) =>
@@ -260,7 +245,6 @@ fn RequestTable::core(self : RequestTable, key : RequestKey) -> RequestCore? {
 }
 
 ///|
-/// Every key in one family map, in map iteration order.
 fn RequestTable::keys_in_family(
   self : RequestTable,
   family : RequestFamily,
@@ -316,7 +300,6 @@ fn RequestTable::keys_in_family(
 }
 
 ///|
-/// The number of retained records in one family map.
 fn RequestTable::record_count_in_family(
   self : RequestTable,
   family : RequestFamily,
@@ -346,7 +329,6 @@ fn RequestTable::record_count_in_family(
 }
 
 ///|
-/// The total number of retained request records across every family.
 fn RequestTable::retained_record_count(self : RequestTable) -> UInt64 {
   let mut total = 0UL
   for family in RequestFamily::all() {
@@ -356,12 +338,6 @@ fn RequestTable::retained_record_count(self : RequestTable) -> UInt64 {
 }
 
 ///|
-/// Whether one family still holds request work that keeps the session
-/// draining. Most families are active until their core phase is terminal;
-/// `TrackRequest` also counts object drain and pending local updates, and a
-/// namespace subscription stays active until its peer send direction closes or
-/// it is cancelled. `PublishedSubscription` is derived state and never keeps
-/// the session draining on its own.
 fn RequestTable::family_has_active_work(
   self : RequestTable,
   family : RequestFamily,
@@ -453,7 +429,6 @@ fn RequestTable::family_has_active_work(
 }
 
 ///|
-/// Whether any request family still has active work.
 fn RequestTable::has_active_work(self : RequestTable) -> Bool {
   for family in RequestFamily::all() {
     if self.family_has_active_work(family) {
@@ -464,40 +439,6 @@ fn RequestTable::has_active_work(self : RequestTable) -> Bool {
 }
 
 ///|
-/// Drop one family map entry. Callers must use `remove_request_record` so the
-/// tracked response buffer is released before the entry disappears.
-fn RequestTable::remove_entry(self : RequestTable, key : RequestKey) -> Unit {
-  match key {
-    TrackRequestRecord(request_id) =>
-      self.track_requests.requests.remove(request_id)
-    InboundSubscriptionRecord(stream) =>
-      self.track_requests.inbound_subscriptions.remove(stream)
-    PublishedSubscriptionRecord(stream) =>
-      self.track_requests.published_subscriptions.remove(stream)
-    FetchRecord(request_id) => self.fetch.fetches.remove(request_id)
-    NamespaceRequestRecord(request_id) =>
-      self.namespaces.namespace_requests.remove(request_id)
-    NamespaceSubscriptionRecord(request_id) =>
-      self.namespaces.namespace_subscriptions.remove(request_id)
-    InboundNamespaceSubscriptionRecord(stream) =>
-      self.namespaces.inbound_namespace_subscriptions.remove(stream)
-    SubscribeTracksRequestRecord(request_id) =>
-      self.subscription_tracks.subscribe_tracks_requests.remove(request_id)
-    InboundSubscribeTracksRecord(stream) =>
-      self.subscription_tracks.inbound_subscribe_tracks.remove(stream)
-    TrackStatusRequestRecord(request_id) =>
-      self.track_status.track_status_requests.remove(request_id)
-    InboundTrackStatusRecord(stream) =>
-      self.track_status.inbound_track_status.remove(stream)
-  }
-}
-
-///|
-/// The only individual-record deletion path for request families. It releases
-/// the tracked response buffer before removing the map entry (so buffer
-/// accounting cannot leak), runs the family's companion cleanup, and returns
-/// the request stream the record was attached to so the session can clear the
-/// stream-scoped routing companions for families that own their route.
 fn RequestTable::remove_record(
   self : RequestTable,
   key : RequestKey,
@@ -554,15 +495,33 @@ fn RequestTable::remove_record(
       }
     _ => ()
   }
-  self.remove_entry(key)
+  match key {
+    TrackRequestRecord(request_id) =>
+      self.track_requests.requests.remove(request_id)
+    InboundSubscriptionRecord(stream) =>
+      self.track_requests.inbound_subscriptions.remove(stream)
+    PublishedSubscriptionRecord(stream) =>
+      self.track_requests.published_subscriptions.remove(stream)
+    FetchRecord(request_id) => self.fetch.fetches.remove(request_id)
+    NamespaceRequestRecord(request_id) =>
+      self.namespaces.namespace_requests.remove(request_id)
+    NamespaceSubscriptionRecord(request_id) =>
+      self.namespaces.namespace_subscriptions.remove(request_id)
+    InboundNamespaceSubscriptionRecord(stream) =>
+      self.namespaces.inbound_namespace_subscriptions.remove(stream)
+    SubscribeTracksRequestRecord(request_id) =>
+      self.subscription_tracks.subscribe_tracks_requests.remove(request_id)
+    InboundSubscribeTracksRecord(stream) =>
+      self.subscription_tracks.inbound_subscribe_tracks.remove(stream)
+    TrackStatusRequestRecord(request_id) =>
+      self.track_status.track_status_requests.remove(request_id)
+    InboundTrackStatusRecord(stream) =>
+      self.track_status.inbound_track_status.remove(stream)
+  }
   stream
 }
 
 ///|
-/// Release every tracked request response buffer before a connection-scoped
-/// reset clears the family maps. The counter is reset as part of the same
-/// teardown, so zeroing each queue's retained bytes keeps any stale reference
-/// from subtracting from a later connection's counter.
 fn RequestTable::release_all_response_buffers(self : RequestTable) -> Unit {
   for family in RequestFamily::all() {
     for key in self.keys_in_family(family) {
@@ -575,9 +534,6 @@ fn RequestTable::release_all_response_buffers(self : RequestTable) -> Unit {
 }
 
 ///|
-/// Session-facing accessors over the request table. The table owns the family
-/// maps and the invariants; the session only orchestrates stream-scoped
-/// companion cleanup around a removal.
 fn Session::request_core(self : Session, key : RequestKey) -> RequestCore? {
   self.requests.core(key)
 }

@@ -195,7 +195,6 @@ fn Session::receive_peer_namespace_subscription(
 }
 
 ///|
-/// Request namespace discovery on a new bidirectional stream.
 /// @effects-api
 fn Session::subscribe_namespace(
   self : Session,
@@ -224,7 +223,6 @@ fn Session::subscribe_namespace(
 }
 
 ///|
-/// Update the prefix of an established SUBSCRIBE_NAMESPACE request.
 /// @effects-api
 fn Session::update_namespace_subscription(
   self : Session,
@@ -374,7 +372,6 @@ fn Session::accept_namespace_subscription(
 }
 
 ///|
-/// Accept the next peer prefix update on an active namespace subscription.
 /// @effects-api
 fn Session::accept_namespace_subscription_update(
   self : Session,
@@ -607,8 +604,6 @@ fn Session::reject_namespace_subscription(
 }
 
 ///|
-/// Tell active peer subscriptions that an application-owned namespace is
-/// available.
 /// @effects-api
 fn Session::publish_application_namespace(
   self : Session,
@@ -631,8 +626,6 @@ fn Session::publish_application_namespace(
 }
 
 ///|
-/// Tell active peer subscriptions that an application-owned namespace is
-/// withdrawn.
 /// @effects-api
 fn Session::withdraw_application_namespace(
   self : Session,

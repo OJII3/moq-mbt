@@ -400,10 +400,7 @@ fn handle_publisher_notices(
 }
 
 ///|
-/// Apply transport events already queued while the probe waited for its start
-/// signal, so pending subscription updates decide the forwarding state before
-/// the publisher sends anything.
-fn drain_publisher_events(
+fn apply_queued_events_before_publishing(
   client : @transport.Connection,
   driver : @transport.QuicSessionDriver[@transport.Connection],
   operations : @driver.SessionOperations,
@@ -559,7 +556,7 @@ fn run_publisher(
       eprintln("PUBLISH accepted; waiting for subscriber readiness")
       ignore(ffi_wait_for_start())
       eprintln("Publisher released by subscriber readiness")
-      drain_publisher_events(client, driver, operations, state)
+      apply_queued_events_before_publishing(client, driver, operations, state)
       state.peer_ready = state.forward_enabled
       continue
     }

@@ -142,7 +142,7 @@ extern "C" fn native_force_close(
 ) -> Unit = "moq_connection_force_close"
 
 ///|
-extern "C" fn native_abandon(connection : RawConnection) -> Unit = "moq_connection_abandon"
+extern "C" fn native_abandon_keep_context(connection : RawConnection) -> Unit = "moq_connection_abandon_keep_context"
 
 ///|
 extern "C" fn native_free(connection : RawConnection) -> Unit = "moq_connection_free"

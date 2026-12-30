@@ -7,7 +7,6 @@ pub(open) trait NativeConnectionOps: ConnectionOps {
   fn offered_version(Self) -> @protocol.Version
   /// The ALPN selected by TLS, or `None` before the handshake completes.
   fn negotiated_alpn(Self) -> Bytes? raise TransportError
-  /// Maximum size of one datagram in bytes.
   fn datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
   /// Close the connection, waiting at most two transport close timeouts
   /// (normal shutdown, then forced shutdown).
@@ -88,7 +87,7 @@ pub fn NativeClientError::message(self : NativeClientError) -> String {
 }
 
 ///|
-/// Result of waiting for the next native client item.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum NativeClientWait[T] {
@@ -361,8 +360,6 @@ pub fn[C : NativeConnectionOps] NativeClient::close(
   self : NativeClient[C],
   error_code~ : Int64 = 0,
 ) -> Unit {
-  // Begin through the pump so pending driver waiters are abandoned, then wait
-  // for shutdown through the connection facade.
   self.driver.pump.begin_close(error_code~)
   self.connection.close_connection_now(error_code)
 }
@@ -411,14 +408,8 @@ pub fn[C : NativeConnectionOps] NativeClient::next_notice(
 }
 
 ///|
-/// Wait for the next stream opened by a session action, pumping transport
-/// events internally. `timeout_ms < 0` waits until an item arrives or the
-/// session ends; `Timeout` means the deadline expired or input backpressure
-/// prevented progress until the caller drains notices and retries; `Ended`
-/// means the session ended.
-/// Like `next_notice`, it does not read a transport event while the driver
-/// needs notices drained, but keeps reading events while only output is
-/// staged.
+/// Wait for the next stream opened by a session action; timeout and
+/// backpressure semantics match `next_notice`.
 pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(
   self : NativeClient[C],
   timeout_ms~ : Int32 = -1,
@@ -430,7 +421,6 @@ pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(
 }
 
 ///|
-/// Shared wait loop for `next_notice` and `next_opened_stream`.
 fn[C : NativeConnectionOps, T] NativeClient::wait_for(
   self : NativeClient[C],
   timeout_ms : Int32,
@@ -458,8 +448,6 @@ fn[C : NativeConnectionOps, T] NativeClient::wait_for(
       Some(end) => {
         let now = (self.clock)()
         if now >= end {
-          // Perform one non-blocking poll before reporting the timeout so a
-          // zero timeout still processes already available transport events.
           0
         } else {
           let remaining = end - now

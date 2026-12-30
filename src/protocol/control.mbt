@@ -80,7 +80,7 @@ pub(all) struct GoAwayMessage {
 }
 
 ///|
-/// Selects the permitted parameter scope for a REQUEST_OK.
+/// Selects the parameter scope permitted in a REQUEST_OK.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum RequestOkContext {

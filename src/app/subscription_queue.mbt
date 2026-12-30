@@ -4,7 +4,6 @@
 pub(all) struct SubscriptionQueueConfig {
   /// Delay in milliseconds before a request deferred by backpressure or a
   /// pending update is retried. Zero retries on the next poll without waiting.
-  /// Default 100 ms.
   retry_interval_ms : UInt64
 }
 

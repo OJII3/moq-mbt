@@ -1,5 +1,5 @@
 ///|
-/// The transport selects the version before constructing a handshake.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum Version {
@@ -7,7 +7,7 @@ pub(all) enum Version {
 }
 
 ///|
-/// WebTransport uses this string for protocol negotiation.
+#warnings("-missing_doc")
 pub fn alpn_for(version : Version) -> String {
   match version {
     Draft22 => "moqt-22"
@@ -27,33 +27,30 @@ pub fn alpn_bytes_for(version : Version) -> Bytes {
 pub let http3_alpn : String = "h3"
 
 ///|
-/// UTF-8 bytes of `http3_alpn` for the transport ALPN list.
+#warnings("-missing_doc")
 pub fn http3_alpn_bytes() -> Bytes {
   @utf8.encode(http3_alpn)
 }
 
 ///|
-/// The implementation version reported in the MOQT_IMPLEMENTATION setup
-/// option. Keep in sync with the `version` field in `moon.mod`.
+#warnings("-missing_doc")
 pub let implementation_version : String = "0.11.0"
 
 ///|
-/// Build the `product/version` value for the MOQT_IMPLEMENTATION setup option.
+#warnings("-missing_doc")
 pub fn implementation_name(product : String) -> String {
   "\{product}/\{implementation_version}"
 }
 
 ///|
-/// Build the UTF-8 bytes for the MOQT_IMPLEMENTATION setup option value.
+#warnings("-missing_doc")
 pub fn implementation_name_bytes(product : String) -> Bytes {
   @utf8.encode(implementation_name(product))
 }
 
 ///|
-/// Map an ALPN protocol identifier negotiated by the transport back to the MoQ
-/// version this build implements. Returns `None` for an identifier that does
-/// not name a supported version; callers must treat that as a fatal
-/// negotiation failure.
+/// Returns `None` for an identifier that does not name a supported version;
+/// callers must treat that as a fatal negotiation failure.
 pub fn version_from_alpn(alpn : String) -> Version? {
   match alpn {
     "moqt-22" => Some(Draft22)

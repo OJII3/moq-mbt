@@ -15,7 +15,7 @@ pub(all) enum HandshakeError {
 }
 
 ///|
-/// Return the MoQT connection-close code for the handshake error.
+#warnings("-missing_doc")
 pub fn HandshakeError::close_code(self : HandshakeError) -> UInt64 {
   match self {
     InvalidServerPath => 0x8

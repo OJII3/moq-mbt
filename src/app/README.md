@@ -42,11 +42,6 @@ them through a `SessionOperations` only when the driver can accept more work.
   entries with unsent parameters, or `None` when stopped or when no such entry
   exists (for example, while only in-flight updates remain). Call `poll` again
   when the deadline is reached.
-- `on_notice(notice)` applies the notices drained from the driver: update
-  accepted/rejected notices release the in-flight update, the subscribe
-  established notice releases a deferred update, subscribe-ended and
-  subscribe-rejected notices drop the update entry for that request, and peer
-  GOAWAY or session end stops the queue.
 - `clear()` drops all entries and clears the stopped state. Call it when
   reconnecting a new session before queueing requests for it.
 

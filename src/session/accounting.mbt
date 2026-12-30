@@ -1,8 +1,4 @@
 ///|
-/// Shared incrementally maintained byte total for every receive buffer of one
-/// session. Each `ByteQueue` created with `ByteQueue::tracked` adds its
-/// retained bytes to this counter at every mutation, so the aggregate session
-/// budget check is O(1) instead of scanning the retained request maps.
 priv struct BufferCounter {
   mut bytes : UInt64
 }

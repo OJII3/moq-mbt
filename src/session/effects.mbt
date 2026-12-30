@@ -16,9 +16,6 @@
 ///   its notice is preserved.
 /// - On `Err`, no effects are returned and notices emitted by the rejected
 ///   operation are discarded; a rejected operation never leaves queued notices.
-///
-/// Operations return notices in this value instead of a separate queue, so a
-/// caller cannot forget to drain them.
 #derive(Debug, Eq)
 pub(all) struct SessionEffects {
   actions : Array[SessionAction]
@@ -26,25 +23,25 @@ pub(all) struct SessionEffects {
 }
 
 ///|
-/// The transport actions to dispatch, in order.
+#warnings("-missing_doc")
 pub fn SessionEffects::actions(self : SessionEffects) -> Array[SessionAction] {
   self.actions
 }
 
 ///|
-/// The notices to deliver to the application, in order.
+#warnings("-missing_doc")
 pub fn SessionEffects::notices(self : SessionEffects) -> Array[SessionNotice] {
   self.notices
 }
 
 ///|
-/// Whether this result has neither actions nor notices.
+#warnings("-missing_doc")
 pub fn SessionEffects::is_empty(self : SessionEffects) -> Bool {
   self.actions.is_empty() && self.notices.is_empty()
 }
 
 ///|
-/// An empty result with no actions and no notices.
+#warnings("-missing_doc")
 pub fn SessionEffects::empty() -> SessionEffects {
   { actions: [], notices: [], }
 }

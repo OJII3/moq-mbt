@@ -405,7 +405,6 @@ fn Session::fetch_track(
 }
 
 ///|
-/// Accept a peer's standalone FETCH and open its single Object stream.
 /// @effects-api
 fn Session::accept_fetch(
   self : Session,
@@ -500,7 +499,6 @@ fn Session::reject_fetch(
 }
 
 ///|
-/// Send an Object on an accepted peer FETCH.
 /// @effects-api
 fn Session::send_fetch_object(
   self : Session,
@@ -543,7 +541,6 @@ fn Session::send_fetch_object(
 }
 
 ///|
-/// Send an explicit unknown or nonexistent range marker on a peer FETCH.
 /// @effects-api
 fn Session::send_fetch_range_end(
   self : Session,
@@ -580,7 +577,6 @@ fn Session::send_fetch_range_end(
 }
 
 ///|
-/// The receiver reports success only after this FIN.
 /// @effects-api
 fn Session::finish_fetch(
   self : Session,
@@ -603,7 +599,6 @@ fn Session::finish_fetch(
 }
 
 ///|
-/// Cancel a local standalone FETCH.
 /// @effects-api
 fn Session::cancel_fetch(
   self : Session,
@@ -691,7 +686,6 @@ fn Session::abort_fetch(
 }
 
 ///|
-/// Send a permitted REQUEST_UPDATE on an active Fetch request.
 /// @effects-api
 fn Session::update_fetch(
   self : Session,
@@ -1366,7 +1360,6 @@ fn Session::receive_fetch_response(
 }
 
 ///|
-/// Accept a pending FETCH_UPDATE and send REQUEST_OK on the request stream.
 /// @effects-api
 fn Session::accept_fetch_update(
   self : Session,
@@ -1407,7 +1400,6 @@ fn Session::accept_fetch_update(
 }
 
 ///|
-/// Reject a pending FETCH_UPDATE, send REQUEST_ERROR, and end the FETCH.
 /// @effects-api
 fn Session::reject_fetch_update(
   self : Session,

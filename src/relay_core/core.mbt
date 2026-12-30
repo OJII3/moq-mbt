@@ -15,8 +15,8 @@ fn relay_setup(config : RelayConfig) -> @protocol.Setup {
 }
 
 ///|
-/// The session keeps `version` fixed for its whole lifetime and never infers
-/// it from received data.
+/// Create the server-side MoQ session for a relay connection with the relay
+/// SETUP options and `config.session_config`.
 pub fn relay_session(
   config~ : RelayConfig = RelayConfig::default(),
   version~ : @protocol.Version = Draft22,
@@ -71,8 +71,7 @@ pub fn RelayCore::closed(self : RelayCore) -> Bool {
 }
 
 ///|
-/// A draining core refuses new connections and closes once every connection
-/// has ended or its drain deadline expired.
+/// Whether `drain` has started.
 pub fn RelayCore::draining(self : RelayCore) -> Bool {
   self.draining
 }
@@ -188,8 +187,7 @@ pub fn RelayCore::add_connection(
 }
 
 ///|
-/// Whether the connection exists, is not closing, and its driver has not
-/// failed.
+/// Whether connection `id` exists and is neither closing nor failed.
 pub fn RelayCore::connection_active(self : RelayCore, id : Int64) -> Bool {
   match self.connections.get(id) {
     Some(conn) => !conn.closing && !conn.failed()
@@ -254,14 +252,10 @@ pub fn RelayCore::connected(
 }
 
 ///|
-/// Run one relay cycle using `now_ms` as the core's monotonic time. The
-/// effective time is clamped and stored through `advance_time`. The transport
-/// adapter must deliver accepted connections and raw transport events with
-/// that effective time before calling this method. Closing connections whose
-/// driver has not failed receive one final tick and drain queued notices
-/// before cleanup. Failed drivers have their remaining driver output
-/// discarded without invoking notice handlers, then the connection is cleaned
-/// up. A draining core closes once no connections remain.
+/// Run one relay cycle at `now_ms`. The effective (clamped) time is stored
+/// through `advance_time`; the transport adapter must deliver accepted
+/// connections and raw transport events with that time before calling this
+/// method. A draining core closes once no connections remain.
 pub fn RelayCore::cycle(self : RelayCore, now_ms : UInt64) -> Unit {
   if self.closed {
     return
@@ -539,9 +533,6 @@ fn relay_session_error_is_expected(error : @session.SessionError) -> Bool {
     | UnexpectedMessage
     | ObjectStreamNotReady
     | AliasInUse => true
-    // `UnexpectedStream` is a local adapter contract violation: the transport
-    // reported a stream the session never opened or accepted. It is not a
-    // protocol race with the peer, so it stays in the unexpected bucket.
     UnexpectedStream => false
     _ => false
   }
@@ -953,12 +944,8 @@ fn RelayCore::request_wait_deadline(self : RelayCore) -> UInt64? {
 ///|
 /// Earliest absolute deadline across pending subscriptions, relayed upstream
 /// FETCH jobs, outgoing publishes, drain deadlines, retry work, and drivers.
-/// When cleanup is queued, any connection is closing, or the drain is ready to
-/// finish, the core asks to run again immediately at the current time so
-/// cleanup is not delayed. Queued output that cannot be sent because the
-/// driver is backpressured is not reported as an immediate deadline: the
-/// adapter waits for transport activity or the driver deadline instead of
-/// spinning.
+/// Cleanup, closing connections, or a drain ready to finish return the current
+/// time; output blocked by driver backpressure is not reported as immediate.
 pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
   if self.closed {
     return None

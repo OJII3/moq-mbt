@@ -2,12 +2,6 @@
 
 Media over QUIC (MoQ) Transport implementation in [MoonBit](https://www.moonbitlang.com/), targeting [draft-ietf-moq-transport-22](https://datatracker.ietf.org/doc/draft-ietf-moq-transport/22/).
 
-- **Native**: raw QUIC via [`libmsquic`](https://github.com/microsoft/msquic)
-- **Browser**: JavaScript / WebAssembly via WebTransport
-- **Relay**: native Draft 22 relay server for raw QUIC and WebTransport (HTTP/3) clients
-- **Sans-I/O**: protocol codec and session state machine are decoupled from network I/O, timers, and platform runtimes
-- **Interop**: verified against a pinned aiomoqt relay, including Native ↔ relay ↔ Browser paths
-
 ## Quick Start
 
 Run `nix develop` for the full toolchain. Without Nix, install the [MoonBit CLI](https://www.moonbitlang.com/download/), `libmsquic` (native), Node.js 20+ with Chromium (browser), and Docker (interop scripts).
@@ -28,21 +22,19 @@ moon run src/cmd/track_probe -- subscribe 127.0.0.1 4443 /interop my-namespace t
 
 `track_probe publish` waits for the peer's first forwarding update (`REQUEST_UPDATE`) before sending Objects or Datagrams by default; forwarding updates pause and resume publishing. `--wait-for-start` instead blocks on stdin readiness before sending, and `--no-wait-forward` starts immediately after PUBLISH acceptance for relays that never send updates (including the native relay).
 
-Native clients verify the server against system roots by default. `setup_probe`, `track_probe` (normal subcommands and interop client), and `src/examples/native` accept `--tls-root=PATH` (repeatable PEM root files), `--tls-fingerprint=HEX` (repeatable lowercase or uppercase SHA-256 leaf pins), and `--tls-system-roots=true|false`, which is only valid together with at least one `--tls-root`. `--tls-disable-verify` selects `Trust::Insecure` and must not be combined with any trust option; pins must not be combined with roots. Invalid trust options exit with status 2 and a formatted error message; unknown options, including the removed `--insecure`, exit with status 2. Custom roots (`--tls-root`) are supported on Linux with the MsQuic OpenSSL backend only; other platforms fail closed. A self-signed relay's leaf fingerprint is available from the relay's HTTP endpoint (see below), for example:
+Native clients verify the server against system roots by default. `setup_probe`, `track_probe` (normal subcommands and interop client), and `src/examples/native` accept `--tls-root=PATH` (repeatable PEM root files), `--tls-fingerprint=HEX` (repeatable lowercase or uppercase SHA-256 leaf pins), and `--tls-system-roots=true|false`, which is only valid together with at least one `--tls-root`. Specifying `--tls-root` excludes system roots unless `--tls-system-roots=true` is also given. `--tls-disable-verify` selects `Trust::Insecure` and must not be combined with any trust option; pins must not be combined with roots. Invalid trust options exit with status 2 and a formatted error message; unknown options exit with status 2. Custom roots (`--tls-root`) are supported on Linux with the MsQuic OpenSSL backend only; other platforms fail closed. A self-signed relay's leaf fingerprint is available from the relay's HTTP endpoint (see below), for example:
 
 ```sh
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint=HEX
 ```
 
-`track_probe` also implements the Draft 22 `moq-interop-runner` test-client interface, covering 37 test points with TAP 14 output:
+`track_probe` also implements the Draft 22 `moq-interop-runner` test-client interface with TAP 14 output:
 
 ```sh
 moon run src/cmd/track_probe -- --list
 RELAY_URL=moqt://127.0.0.1:4443/interop TLS_DISABLE_VERIFY=1 \
   moon run src/cmd/track_probe -- --test setup-only
 ```
-
-The interop client also reads `TLS_ROOT` and `TLS_FINGERPRINT` (comma-separated lists), `TLS_SYSTEM_ROOTS=true|false` (only with `TLS_ROOT`), and the existing `TLS_DISABLE_VERIFY`. `TLS_ROOT` and `TLS_FINGERPRINT` can be combined with the corresponding CLI flags; conflicting trust settings fail with a formatted error and exit status 2 instead of silently ignoring one.
 
 See [interop notes](docs/interop.md) for the relay setup, Docker image, and CI checks, and [local interop notes](docs/interop-local.md) for the runner interface, probe commands, and manual verification.
 
@@ -62,7 +54,7 @@ moon run --release --target native src/cmd/moq_relay -- \
   --bind=127.0.0.1 --port=4443
 ```
 
-`--listen-tls-generate` creates a fresh ECDSA P-256 self-signed certificate with SAN entries for the listed hosts, valid from one day before startup for 14 days, matching WebTransport's certificate-hash rules. With `--web-http-listen=HOST:PORT`, a plain HTTP/1.1 listener serves the served leaf certificate's lowercase SHA-256 hex at `GET /certificate.sha256` (64 bytes, no trailing newline). Pass that value to `--tls-fingerprint=` / `TLS_FINGERPRINT`, or to the browser WebTransport `serverCertificateHashes` option:
+`--listen-tls-generate` creates a fresh ECDSA P-256 self-signed certificate with SAN entries for the listed hosts. With `--web-http-listen=HOST:PORT`, a plain HTTP/1.1 listener serves the served leaf certificate's lowercase SHA-256 hex at `GET /certificate.sha256`. Pass that value to `--tls-fingerprint=` / `TLS_FINGERPRINT`, or to the browser WebTransport `serverCertificateHashes` option:
 
 ```sh
 FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
@@ -104,7 +96,7 @@ moon run --target native src/examples/native -- \
   publish 127.0.0.1 4443 /interop my-namespace track0 --tls-disable-verify
 ```
 
-The example is compiled by the native `moon check` in CI. Use `src/cmd/track_probe` for the full probe suite.
+Use `src/cmd/track_probe` for the full probe suite.
 
 ### Browser client
 
@@ -121,16 +113,6 @@ let client_result = @js_adapter.BrowserClient::connect(
 ### Application helpers
 
 `app` and `replay` are optional packages built on the session notices and driver operations: `app.SubscriptionQueue` queues `SUBSCRIBE` and `REQUEST_UPDATE` requests, and `replay.TrackHistory` / `replay.ReplayResponder` answer peer `SUBSCRIBE`, subscription updates, `FETCH`, and fill fetch requests from a bounded in-memory history. See [`src/app/README.md`](src/app/README.md) and [`src/replay/README.md`](src/replay/README.md) for their contracts and examples.
-
-The `session` package exposes the underlying helpers: `@session.fill_latest_parameters` with `Session::subscribe_latest_effects` / `update_subscription_latest_effects`, `Session::goaway_received()` / `goaway_deadline_ms()`, `Session::datagram_track(token)`, `Session::track_request_pending(request_id)`, and `Session::abort_fetch_effects`. See [architecture notes](docs/architecture.md) for their contracts.
-
-### Configuration and errors
-
-- `SessionConfig` owns per-buffer limits, closed route / completed request retention, `max_peer_update_ids`, `max_pending_peer_updates`, `max_active_namespaces`, `max_datagram_token_tracks`, and the aggregate `max_session_buffered_bytes` budget (64 MiB by default; every retained request record, including active ones, is charged 64 bytes and received-chunk retention is charged). Zero means unlimited for the retention and peer-state bounds and zero capacity for byte buffers.
-- `SessionDriverConfig::pending_overflow` defaults to `Backpressure`; `FailSession` turns queue overflow into a terminal `PendingOverflow` failure. Actions that do not fit the pending queue are staged in order up to `max_deferred_actions` (4096) and `max_deferred_bytes` (64 MiB); zero or a negative value disables staging, and a staging overflow terminates the driver with `PendingOverflow`. `SessionDriver::receive` returns `DriverReceiveResult::{Accepted, Backpressure, Closed, DriverFailed}`.
-- `TransportConfig` owns native queue, stream, timeout, execution-profile, and close settings (including `close_timeout_ms`). `Event` carries typed `@session.StreamId` and `DatagramSendId` values.
-- `RelayConfig` owns relay cache, buffer, link-queue, per-connection peer-FETCH response (`max_fetch_response_bytes`), filter, GOAWAY, `PUBLISH_DONE` retry, and component (`session_config`, `driver_config`, `transport_config`) settings.
-- `Trust` selects client certificate verification: `System`, `Roots(TrustRoots { paths, system })`, `Fingerprints(TrustFingerprints { sha256 })`, or `Insecure`. `Roots` with `system=true` loads the configured PEM root files through MsQuic's OpenSSL `CaCertificateFile` in addition to OpenSSL's default verify paths (`SSL_CERT_FILE` / system bundle). `Roots` with `system=false` excludes those default paths during the MsQuic credential load by temporarily setting `SSL_CERT_FILE=/dev/null` and `SSL_CERT_DIR=/nonexistent`, restoring the previous values afterward; client and server MsQuic credential loads are serialized by a native mutex. Because this temporarily changes process-wide environment variables, do not combine it with other threads or libraries in the same process that concurrently load OpenSSL's default trust store; MsQuic credential load errors fail the connection, and `system=true` delegates to OpenSSL's default paths without validating whether those paths exist or load. Custom roots are supported on Linux with the MsQuic OpenSSL backend only and fail closed on other platforms. Fingerprint pins are checked in MoonBit against the peer leaf DER received through MsQuic's portable-certificate event; empty DER rejects the handshake. `ServerTls` selects listener credentials (`Files` or `Generate`). `Files` reads the certificate once, serves a private temporary copy of those same bytes, and hashes the same bytes for `/certificate.sha256`; `Generate` writes an ECDSA P-256 self-signed certificate (CA:FALSE, KeyUsage digitalSignature) to private temporary PEM files. Temporary files are removed as soon as MsQuic loads them. TLS material is read once at startup; hot reload is not supported. The portable-certificate event relies on the MsQuic OpenSSL backend; Schannel's credential and certificate ABI is not targeted.
 
 ## Testing
 
@@ -151,6 +133,8 @@ bash scripts/check-interop-dual.sh     # Native ↔ Browser dual interop
 bash scripts/check-native-leaks.sh     # Valgrind leak check (Linux)
 bash scripts/check-browser-leaks.sh    # Playwright Chromium leak check
 ```
+
+Cross-target JavaScript and WebAssembly test suites and the JavaScript adapter build are defined in the `lint` job of [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Documentation
 

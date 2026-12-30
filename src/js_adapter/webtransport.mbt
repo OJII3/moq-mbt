@@ -353,8 +353,6 @@ pub fn WebTransportConnection::has_datagram_send_capacity(
 }
 
 ///|
-/// Classified preflight used by the session transport: `None` when the send
-/// can start, otherwise the typed datagram error that would be returned.
 fn WebTransportConnection::preflight_datagram_send(
   self : WebTransportConnection,
   bytes_len : Int32,

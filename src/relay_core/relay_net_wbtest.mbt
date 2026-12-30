@@ -1660,6 +1660,83 @@ test "relay propagates cache tail to subscriptions and resolves relative FETCH f
 }
 
 ///|
+test "fill FETCH stream-open wait expires without cancelling its subscription" {
+  let config = { ..RelayConfig::default(), max_request_wait_ms: 50UL, }
+  let core = RelayCore::new(config)
+  let sub = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  sub.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 0UL, 0UL, b"a")
+  core.cycle(0UL)
+  ignore(sub.transport.take_calls())
+  sub.subscribe(42, 2UL, track, parameters=[
+    FillParameters([LocationFilter(AbsoluteStart(0UL, 0UL))]),
+  ])
+  core.cycle(0UL)
+  let sub_conn = core.connections.get(sub.id).unwrap()
+  assert_true(sub_conn.fetch_responses.contains(RequestId(2UL)))
+  assert_true(sub_conn.fill_request_links.contains(RequestId(2UL)))
+  let job = sub_conn.fetch_responses.get(RequestId(2UL)).unwrap()
+  assert_false(job.stream_open)
+  assert_eq(job.stream_open_deadline_ms, Some(50UL))
+  core.cycle(49UL)
+  assert_true(sub_conn.fetch_responses.contains(RequestId(2UL)))
+  ignore(sub.transport.take_calls())
+  core.cycle(50UL)
+  assert_true(sub_conn.fetch_responses.is_empty())
+  assert_true(sub_conn.fill_request_links.is_empty())
+  match sub_conn.links_by_stream.get(StreamId(42)) {
+    Some(link) => {
+      assert_true(link.active)
+      assert_eq(link.fill_pending, 0)
+    }
+    None => fail("expected the subscription link to remain")
+  }
+  let calls = sub.transport.take_calls()
+  assert_false(transport_has_abort_on(calls, 42))
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "standalone FETCH stream-open wait expires and cancels the request" {
+  let config = { ..RelayConfig::default(), max_request_wait_ms: 50UL, }
+  let core = RelayCore::new(config)
+  let fetcher = RelayPeer::new(core)
+  let publisher = RelayPeer::new(core)
+  fetcher.connect()
+  publisher.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  publisher.publish(41, 0UL, track)
+  core.cycle(0UL)
+  feed_test_object(publisher, 60, 0UL, 0UL, b"a")
+  core.cycle(0UL)
+  ignore(fetcher.transport.take_calls())
+  fetcher.fetch(50, 2UL, track, { group: 0UL, object: 0UL, }, {
+    group: 0UL,
+    object: 1UL,
+  })
+  core.cycle(0UL)
+  let conn = core.connections.get(fetcher.id).unwrap()
+  assert_true(conn.fetch_responses.contains(RequestId(2UL)))
+  assert_false(conn.fill_request_links.contains(RequestId(2UL)))
+  let job = conn.fetch_responses.get(RequestId(2UL)).unwrap()
+  assert_false(job.stream_open)
+  assert_eq(job.stream_open_deadline_ms, Some(50UL))
+  core.cycle(49UL)
+  assert_true(conn.fetch_responses.contains(RequestId(2UL)))
+  ignore(fetcher.transport.take_calls())
+  core.cycle(50UL)
+  assert_true(conn.fetch_responses.is_empty())
+  let calls = fetcher.transport.take_calls()
+  assert_true(transport_has_abort_on(calls, 50))
+  assert_eq(core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
 test "relay resolves relative FETCH from cache tail for a FETCH-only connection" {
   let core = RelayCore::new(RelayConfig::default())
   let fetcher = RelayPeer::new(core)

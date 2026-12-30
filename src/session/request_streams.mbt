@@ -33,9 +33,6 @@ fn RequestStreamOwner::request_id(self : RequestStreamOwner) -> RequestId {
 }
 
 ///|
-/// The family table for request-stream owners: every owner variant maps to
-/// exactly one family, and `key` turns that family plus the route stream into
-/// the shared `RequestKey`.
 fn RequestStreamOwner::family(self : RequestStreamOwner) -> RequestFamily {
   match self {
     TrackResponse(_) | PublicationResponse(_) => TrackRequestFamily
@@ -61,7 +58,6 @@ fn RequestStreamOwner::key(
 }
 
 ///|
-/// Whether the owner is the local response side of a request stream.
 fn RequestStreamOwner::is_local_response(self : RequestStreamOwner) -> Bool {
   match self {
     TrackResponse(_)
@@ -80,7 +76,6 @@ fn RequestStreamOwner::is_local_response(self : RequestStreamOwner) -> Bool {
 }
 
 ///|
-/// Whether the owner is a peer-initiated PUBLISH whose response side is local.
 fn RequestStreamOwner::is_peer_publication(self : RequestStreamOwner) -> Bool {
   match self {
     PublicationResponse(_) => true
@@ -89,8 +84,6 @@ fn RequestStreamOwner::is_peer_publication(self : RequestStreamOwner) -> Bool {
 }
 
 ///|
-/// Whether the owner is a peer-initiated request stream whose frames are
-/// decoded as peer request messages.
 fn RequestStreamOwner::is_inbound_request(self : RequestStreamOwner) -> Bool {
   match self {
     InboundSubscription(_)

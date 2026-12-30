@@ -47,7 +47,7 @@ pub fn encode_object_datagram(
 }
 
 ///|
-/// Wire size of an Object Datagram, using the same validation as the encoder.
+#warnings("-missing_doc")
 pub fn ObjectDatagram::encoded_size(
   self : ObjectDatagram,
 ) -> Result[Int32, EncodeError] {
@@ -124,7 +124,7 @@ pub fn decode_datagram(input : Bytes) -> DecodeResult[ReceivedDatagram] {
 }
 
 ///|
-/// View-based `decode_datagram`.
+#warnings("-missing_doc")
 pub fn decode_datagram_view(
   input : BytesView,
 ) -> DecodeResult[ReceivedDatagram] {
@@ -246,7 +246,6 @@ pub fn decode_datagram_view(
 }
 
 ///|
-/// Validate a Draft 22 KVP property list and report the failing offset.
 fn validate_object_properties(input : Bytes) -> Result[Unit, DecodeError] {
   let mut next = 0
   let mut previous = 0UL
@@ -291,7 +290,6 @@ fn validate_object_properties(input : Bytes) -> Result[Unit, DecodeError] {
 }
 
 ///|
-/// Boolean form used by encoders that only need to reject malformed values.
 fn valid_object_properties(input : Bytes) -> Bool {
   match validate_object_properties(input) {
     Ok(_) => true
@@ -306,7 +304,7 @@ pub fn decode_object_datagram(input : Bytes) -> DecodeResult[ObjectDatagram] {
 }
 
 ///|
-/// View-based `decode_object_datagram`.
+#warnings("-missing_doc")
 pub fn decode_object_datagram_view(
   input : BytesView,
 ) -> DecodeResult[ObjectDatagram] {

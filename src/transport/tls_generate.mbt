@@ -1,19 +1,14 @@
 ///|
-/// Lifetime of generated self-signed certificates. WebTransport accepts leaf
-/// certificates valid for at most 14 days; backdating by one day absorbs clock
-/// drift between peers that have never agreed on a time source.
 let generated_certificate_backdate_seconds : UInt64 = 24 * 60 * 60
 
 ///|
-/// Validity window of a generated certificate, counted from `notBefore`.
+/// WebTransport accepts leaf certificates valid for at most 14 days.
 let generated_certificate_validity_seconds : UInt64 = 14 * 24 * 60 * 60
 
 ///|
-/// Random serial number length in bytes.
 let generated_certificate_serial_bytes : Int32 = 16
 
 ///|
-/// P-256 private scalar length in bytes.
 let generated_certificate_scalar_bytes : Int32 = 32
 
 ///|
@@ -191,7 +186,6 @@ fn p256_double(c : P256Curve, point : JacPoint) -> JacPoint {
 }
 
 ///|
-/// Add an affine point `(px, py)` to a Jacobian point.
 fn p256_add_affine(
   c : P256Curve,
   point : JacPoint,
@@ -524,9 +518,6 @@ fn parse_ipv6_bytes(text : String) -> Bytes? {
       groups.push(group)
     }
   } else {
-    if left_v4 {
-      // Already validated by the side parser.
-    }
     if left.length() != 8 {
       return None
     }
@@ -598,7 +589,6 @@ fn classify_server_host(host : String) -> ServerHostKind raise TransportError {
 }
 
 ///|
-/// Validate a generated-certificate host list before generation starts.
 fn validate_generated_hosts(hosts : Array[String]) -> Unit raise TransportError {
   if hosts.is_empty() {
     raise TransportError(

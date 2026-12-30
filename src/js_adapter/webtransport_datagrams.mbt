@@ -271,9 +271,6 @@ fn WebTransportDatagramManager::current_max_length(
 }
 
 ///|
-/// Classify whether a datagram of `bytes_len` bytes can be queued now without
-/// starting a browser write. The transport uses `DatagramQueueFull` for
-/// backpressure (`Retry`); other failures map to explicit write outcomes.
 fn WebTransportDatagramManager::preflight_send(
   self : WebTransportDatagramManager,
   bytes_len : Int32,

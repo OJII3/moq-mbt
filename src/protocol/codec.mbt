@@ -1,29 +1,14 @@
 ///|
 /// Early Draft 22 codecs, using vi64 rather than QUIC's 62-bit varint.
 ///
-/// Decode failures keep the offending wire type so callers can report which
-/// control message, parameter, or setup option failed. The handling policy for
-/// unknown wire elements is uniform across the protocol layer:
+/// Unknown control message types fail with `UnsupportedControlMessage` and
+/// unknown Message Parameter types with `UnsupportedParameter` (Draft 22 §9,
+/// §9.20). Unknown SETUP options are retained in `Setup.options` instead of
+/// failing decoding (Draft 22 §9.1).
 ///
-/// - An unknown control message type fails decoding with
-///   `UnsupportedControlMessage(kind)`. The session must close with
-///   PROTOCOL_VIOLATION (Draft 22 §9).
-/// - An unknown Message Parameter type fails decoding with
-///   `UnsupportedParameter(kind)`. The session must close with
-///   PROTOCOL_VIOLATION (Draft 22 §9.20).
-/// - A known parameter in a message that does not allow it fails with
-///   `InvalidParameterScope(kind)`; an invalid value fails with
-///   `InvalidParameterValue(kind)`, matching the encoder's classification.
-/// - An unknown SETUP option is not an error: `decode_setup` retains it in
-///   `Setup.options` and the session/application ignores it. Duplicates of
-///   unknown options are allowed; known unique options are not (Draft 22 §9.1).
-///
-/// Ownership policy: decoders borrow their input (`Bytes` or `BytesView`) only
-/// for the duration of the call. Decoded messages and frames always own their
-/// variable-length `properties` and `payload` bytes, so callers can retain them
-/// after the input buffer is reused. Encoders accept owned message values and
-/// return owned `Bytes`; size measurement uses the same writers with a counting
-/// sink and allocates no output buffer.
+/// Decoders borrow their input only for the duration of the call; decoded
+/// messages and frames always own their variable-length `properties` and
+/// `payload` bytes.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum CodecError {
@@ -52,9 +37,7 @@ pub(all) enum CodecError {
 }
 
 ///|
-/// Coarse classification of a `CodecError` for callers that route failures to
-/// a MoQT connection error or a user-facing message. The original
-/// `CodecError` retains the offending type or kind.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum CodecErrorClass {
@@ -95,8 +78,7 @@ pub fn CodecError::classification(self : CodecError) -> CodecErrorClass {
 }
 
 ///|
-/// The wire type identified by the error, when it carries one, so callers can
-/// report the failing control message, parameter, or setup option.
+/// Returns the wire type carried by the error, or `None` when it carries none.
 pub fn CodecError::offending_type(self : CodecError) -> UInt64? {
   match self {
     UnexpectedMessageType(kind)
@@ -120,31 +102,31 @@ pub(all) struct EncodeError {
 }
 
 ///|
-/// Wrap a cause as an encoding error.
+#warnings("-missing_doc")
 pub fn EncodeError::new(cause : CodecError) -> EncodeError {
   { cause, }
 }
 
 ///|
-/// The underlying cause with the same taxonomy as decoding errors.
+#warnings("-missing_doc")
 pub fn EncodeError::cause(self : EncodeError) -> CodecError {
   self.cause
 }
 
 ///|
-/// Coarse classification of the underlying cause.
+#warnings("-missing_doc")
 pub fn EncodeError::classification(self : EncodeError) -> CodecErrorClass {
   self.cause.classification()
 }
 
 ///|
-/// Wire type carried by the underlying cause, when it has one.
+#warnings("-missing_doc")
 pub fn EncodeError::offending_type(self : EncodeError) -> UInt64? {
   self.cause.offending_type()
 }
 
 ///|
-/// The part of a wire value that a decoder was reading when it failed.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum DecodeField {
@@ -168,9 +150,7 @@ pub(all) enum DecodeField {
 }
 
 ///|
-/// An error found while decoding bytes received from a peer. `field` names the
-/// wire field being read and `offset` is the byte offset in the decoder input
-/// where the failure was detected.
+/// `offset` is the byte offset in the decoder input where the failure was detected.
 #derive(Debug, Eq)
 pub(all) struct DecodeError {
   cause : CodecError
@@ -179,7 +159,7 @@ pub(all) struct DecodeError {
 }
 
 ///|
-/// Build a decode error with the failing field and byte offset.
+#warnings("-missing_doc")
 pub fn DecodeError::new(
   cause : CodecError,
   field : DecodeField,
@@ -189,19 +169,19 @@ pub fn DecodeError::new(
 }
 
 ///|
-/// The underlying cause with the same taxonomy as encoding errors.
+#warnings("-missing_doc")
 pub fn DecodeError::cause(self : DecodeError) -> CodecError {
   self.cause
 }
 
 ///|
-/// Coarse classification of the underlying cause.
+#warnings("-missing_doc")
 pub fn DecodeError::classification(self : DecodeError) -> CodecErrorClass {
   self.cause.classification()
 }
 
 ///|
-/// Wire type carried by the underlying cause, when it has one.
+#warnings("-missing_doc")
 pub fn DecodeError::offending_type(self : DecodeError) -> UInt64? {
   self.cause.offending_type()
 }
@@ -240,8 +220,6 @@ fn ByteWriter::new(capacity~ : Int32) -> ByteWriter {
 }
 
 ///|
-/// A writer that only counts the bytes the same write calls would emit. Size
-/// measurement runs the encoder with this sink so the two cannot drift.
 fn ByteWriter::new_counter() -> ByteWriter {
   { data: [], len: 0, counting: true, }
 }
@@ -448,8 +426,7 @@ pub fn find_track_property_varint(
 }
 
 ///|
-/// `Err` reports a malformed list. Odd property kinds carry bytes and do not
-/// match a varint lookup.
+/// `Err` reports a malformed list.
 pub fn property_varint_values(
   properties : Bytes,
   wanted : UInt64,
@@ -477,8 +454,7 @@ pub fn property_varint_values(
 }
 
 ///|
-/// `Err` reports a malformed list; odd property kinds carry bytes and do not
-/// match a varint lookup.
+/// `Err` reports a malformed list.
 pub fn property_varint_matches_spans(
   properties : Bytes,
   wanted : UInt64,
@@ -519,7 +495,6 @@ pub fn decode_vi64(input : Bytes) -> DecodeResult[UInt64] {
 }
 
 ///|
-/// Minimum total input length needed for a vi64 starting at `offset`.
 fn vi64_required(input : BytesView, offset : Int32) -> Int32 {
   if offset >= input.length() {
     offset + 1
@@ -529,8 +504,7 @@ fn vi64_required(input : BytesView, offset : Int32) -> Int32 {
 }
 
 ///|
-/// Saturating `base + extra` for frame-length arithmetic.
-fn frame_end_offset(base : Int32, extra : UInt64) -> Int32 {
+fn saturating_frame_end_offset(base : Int32, extra : UInt64) -> Int32 {
   let max = 2147483647
   if extra > (max - base).to_uint64() {
     max
@@ -540,8 +514,6 @@ fn frame_end_offset(base : Int32, extra : UInt64) -> Int32 {
 }
 
 ///|
-/// Read a vi64-length-prefixed byte string from a view. `field` names the
-/// enclosing wire field for decode errors.
 fn read_bytes_view(
   input : BytesView,
   offset : Int32,

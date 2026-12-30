@@ -37,11 +37,11 @@ fn ExecutionProfile::code(self : ExecutionProfile) -> Int32 {
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum BindAddressFamily {
-  /// Bind the IPv4 address. This is the default because IPv4 loopback and
-  /// dual-stack peers are the common interop target and MsQuic listeners bind
-  /// one address family per listener.
+  /// Prefer IPv4; fall back to IPv6 when only IPv6 resolves. Default: IPv4
+  /// loopback and dual-stack peers are the common interop target, and MsQuic
+  /// listeners bind one address family per listener.
   PreferIPv4
-  /// Bind the IPv6 address when one exists.
+  /// Prefer IPv6; fall back to IPv4 when only IPv4 resolves.
   PreferIPv6
 }
 
@@ -60,13 +60,10 @@ fn BindAddressFamily::code(self : BindAddressFamily) -> Int32 {
 }
 
 ///|
-/// MsQuic registration application name passed to `msquic.c`. Keeping it here
-/// makes the native stub take the name as an argument instead of duplicating
-/// the literal.
 let native_registration_name : Bytes = b"moq-mbt\x00"
 
 ///|
-/// Operational limits and FFI policy for one native QUIC connection or listener.
+/// Operational limits for one native QUIC connection or listener.
 ///
 /// Exhausting `max_local_streams` or `max_active_outgoing_streams` refuses a
 /// local open; exhausting `max_active_incoming_streams` drops only that peer
@@ -74,19 +71,19 @@ let native_registration_name : Bytes = b"moq-mbt\x00"
 /// receive callbacks until the queue drains to the resume thresholds.
 #derive(Debug, Eq)
 pub(all) struct TransportConfig {
-  /// Maximum bytes queued for receive events and local pending sends.
-  /// Default 1 MiB matches the browser adapter's stream event byte limit and
-  /// bounds one connection's queued data while allowing a large Object chunk.
+  /// Maximum bytes queued for receive events and local pending sends. Default
+  /// 1 MiB matches the browser adapter's stream event byte limit and bounds one
+  /// connection's queued data while allowing a large Object chunk. A receive
+  /// callback already in progress can exceed this by at most its own buffers.
   max_queued_bytes : Int32
   /// Maximum queued receive events and local pending sends. Default 256
   /// matches the browser adapter's stream event count limit.
   max_queued_events : Int32
   /// Queue byte level at which paused receive callbacks resume. Default half of
-  /// `max_queued_bytes` gives draining events time to free capacity before more
-  /// callbacks are enabled.
+  /// `max_queued_bytes` leaves room to drain before callbacks resume.
   resume_queued_bytes : Int32
   /// Queue event count at which paused receive callbacks resume. Default half
-  /// of `max_queued_events` for the same hysteresis reason.
+  /// of `max_queued_events` for the same hysteresis.
   resume_queued_events : Int32
   /// Maximum raw stream handles retained in `Connection`. Exhaustion refuses a
   /// local open or drops one peer stream. Default 64 matches the browser
@@ -105,11 +102,12 @@ pub(all) struct TransportConfig {
   max_peer_bidi_streams : Int32
   /// QUIC peer-initiated unidirectional stream limit. Default 64.
   max_peer_unidi_streams : Int32
-  /// QUIC handshake timeout. Default 10 s bounds a stalled TLS/QUIC handshake
-  /// while leaving room for slower interop peers.
+  /// QUIC handshake timeout in milliseconds. Default 10 s bounds a stalled
+  /// TLS/QUIC handshake while leaving room for slower interop peers.
   handshake_timeout_ms : Int32
-  /// QUIC idle timeout. Default 30 s keeps a quiet but healthy MoQ session
-  /// alive across normal request gaps without holding dead peers forever.
+  /// QUIC idle timeout in milliseconds. Default 30 s keeps a quiet but healthy
+  /// MoQ session alive across normal request gaps without holding dead peers
+  /// forever.
   idle_timeout_ms : Int32
   /// Maximum datagram sends tracked locally. Default 64 bounds per-connection
   /// datagram send buffers; datagrams are best-effort, so a small queue is
@@ -131,14 +129,14 @@ pub(all) struct TransportConfig {
   /// Default 1; the decision itself stays in MoonBit.
   internal_shutdown_code : Int64
   /// Address family selected when a listener host resolves to both families.
-  /// Default `PreferIPv4` preserves the existing IPv4-first bind behavior.
+  /// Default `PreferIPv4` preserves IPv4-first bind behavior.
   bind_address_family : BindAddressFamily
-  /// Per-stage shutdown wait (default 1000 ms) used by `Connection::poll_close`
-  /// and `Connection::close`. After one `close_timeout_ms` without shutdown
-  /// completion the connection requests an immediate silent shutdown, then
-  /// waits up to one more `close_timeout_ms` for `SHUTDOWN_COMPLETE` before
-  /// abandoning the connection context, so a stalled close takes at most twice
-  /// `close_timeout_ms`.
+  /// Per-stage shutdown wait in milliseconds (default 1000) used by
+  /// `Connection::poll_close` and `Connection::close`. After one
+  /// `close_timeout_ms` without shutdown completion the connection requests an
+  /// immediate silent shutdown, then waits up to one more `close_timeout_ms`
+  /// for `SHUTDOWN_COMPLETE` before abandoning the connection context, so a
+  /// stalled close takes at most twice `close_timeout_ms`.
   close_timeout_ms : Int32
 }
 

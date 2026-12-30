@@ -145,18 +145,19 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
 ///|
 /// The consequence the session applies when an error escapes event handling.
 ///
-/// `Session::receive` resolves `ConnectionClose` and `StreamScoped` errors into
-/// actions and notices, and returns every other disposition as `Err`. Methods
-/// other than `receive` always return the error to their caller and leave the
-/// connection unchanged; their disposition describes what would happen if the
-/// same error were produced by a transport event.
+/// `Session::receive_effects` resolves `ConnectionClose` and `StreamScoped`
+/// errors into actions and notices, and returns every other disposition as
+/// `Err`. Methods other than `receive_effects` always return the error to
+/// their caller and leave the connection unchanged; their disposition
+/// describes what would happen if the same error were produced by a transport
+/// event.
 #derive(Debug, Eq)
 pub(all) enum SessionErrorDisposition {
   /// Peer protocol violation that terminates the connection with this code.
   ConnectionClose(UInt64)
-  /// Peer violation confined to the stream that produced it. `receive` aborts
-  /// or stops that stream and closes the connection only when the stream is
-  /// the control stream or has no request route.
+  /// Peer violation confined to the stream that produced it. `receive_effects`
+  /// aborts or stops that stream and closes the connection only when the
+  /// stream is the control stream or has no request route.
   StreamScoped(UInt64)
   /// Local API misuse or an unmet caller precondition.
   LocalMisuse
@@ -167,8 +168,7 @@ pub(all) enum SessionErrorDisposition {
 }
 
 ///|
-/// Classify what the session does with an error. The match is exhaustive so a
-/// new `SessionError` variant must declare its disposition.
+#warnings("-missing_doc")
 pub fn SessionError::disposition(
   self : SessionError,
 ) -> SessionErrorDisposition {

@@ -1,9 +1,4 @@
 ///|
-/// Wire constants shared by the encoders, size measurement, scope tables, and
-/// decoders. Keep each wire value defined here and reference it everywhere so
-/// the two directions cannot drift apart.
-
-///|
 /// Control message types (Draft 22 §16.4).
 let message_setup : UInt64 = 0x2f00
 
@@ -62,7 +57,6 @@ let message_request_ok : UInt64 = 0x07
 let message_request_error : UInt64 = 0x05
 
 ///|
-/// Data stream type carried by the first vi64 on a FETCH data stream.
 let data_fetch_header : UInt64 = 0x05
 
 ///|
@@ -149,8 +143,7 @@ let parameter_track_namespace_prefix : UInt64 = 0x34
 let parameter_include_properties : UInt64 = 0x35
 
 ///|
-/// Track Property types (Draft 22 §16.8). The timeout property types share
-/// their numbers with the corresponding Message Parameter types.
+/// Track Property types (Draft 22 §16.8).
 let track_property_object_delivery_timeout_kind : UInt64 = 0x02
 
 ///|
@@ -166,8 +159,6 @@ let track_property_default_publisher_priority_kind : UInt64 = 0x0e
 let track_property_dynamic_groups_kind : UInt64 = 0x30
 
 ///|
-/// Parameter scope bits. A parameter kind is allowed in a message scope when
-/// its metadata mask contains the scope's bit.
 let scope_subscribe : UInt64 = 1UL << 0
 
 ///|
@@ -222,7 +213,6 @@ let scope_request_ok_namespace : UInt64 = 1UL << 16
 let scope_request_ok_subscribe_tracks : UInt64 = 1UL << 17
 
 ///|
-/// Data stream types and flags.
 let stream_type_subgroup_base : UInt64 = 0x10
 
 ///|
@@ -256,7 +246,6 @@ let subgroup_id_mode_explicit : UInt64 = 2
 let subgroup_id_mode_invalid : UInt64 = 3
 
 ///|
-/// Object status values used by both subgroup streams and datagrams.
 let object_status_normal : UInt64 = 0
 
 ///|
@@ -336,15 +325,12 @@ let fetch_range_end_unknown : UInt64 = 0x100
 let fetch_range_end_timed_out : UInt64 = 0x200
 
 ///|
-/// Largest value a vi64 can represent.
 let max_vi64_value : UInt64 = 0xffffffffffffffffUL
 
 ///|
-/// Largest subgroup stream type value with valid flag bits.
 let subgroup_stream_type_max : UInt64 = 0x7f
 
 ///|
-/// Limits and framing sizes.
 let control_frame_length_bytes : Int32 = 2
 
 ///|

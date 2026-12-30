@@ -17,21 +17,19 @@ pub(all) struct ReplayResponderConfig {
   /// Maximum queued FETCH responses. This limit is used for standalone FETCH
   /// accept decisions and for the fill fetch limit check. A fill fetch whose
   /// response would exceed it is aborted after accept (or queued as an empty
-  /// response if the abort fails). Zero means unlimited. Default 64.
+  /// response if the abort fails). Zero means unlimited.
   max_pending_fetches : Int32
   /// Maximum queued objects across responses that have not been sent yet.
   /// A fill fetch response that would exceed this limit is aborted after accept
   /// (or queued as an empty response if the abort fails). Zero means unlimited.
-  /// Default 4096.
   max_pending_objects : Int32
   /// Maximum queued bytes across responses, counting each queued object's
   /// properties and payload bytes. A fill fetch response that would exceed this
   /// limit is aborted after accept (or queued as an empty response if the abort
-  /// fails). Zero means no response with objects fits. Default 16 MiB.
+  /// fails). Zero means no response with objects fits.
   max_pending_bytes : Int64
   /// Whether peer SUBSCRIBE and REQUEST_UPDATE notices are answered. When
   /// false, `handle_notice` returns false and leaves those requests pending.
-  /// Default true.
   accept_subscriptions : Bool
 }
 

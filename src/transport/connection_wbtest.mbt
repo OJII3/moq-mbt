@@ -334,3 +334,17 @@ test "native event codes are unique and fit the purge mask" {
     seen[value] = true
   }
 }
+
+///|
+test "empty peer certificate DER is rejected" {
+  let rejected = try {
+    reject_empty_peer_certificate(b"")
+    false
+  } catch {
+    TransportError(message) =>
+      message == "server provided an empty TLS certificate"
+    _ => false
+  }
+  assert_true(rejected)
+  reject_empty_peer_certificate(b"\x30")
+}

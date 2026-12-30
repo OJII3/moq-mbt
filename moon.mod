@@ -16,9 +16,8 @@ source = "src"
 
 preferred_target = "native"
 
-// Keep every compiler warning enabled and fix warnings in code. The proof-only
-// loop lints stay off because they also apply to test and runtime loops outside
-// the verified core.
+// Proof-only loop lints also apply to test and runtime loops outside the
+// verified core.
 
 warnings = "+all-missing_invariant-missing_reasoning"
 

@@ -622,11 +622,13 @@ test "web transport stream event outcomes separate accept failure from connectio
 
 ///|
 test "web transport close arguments preserve the code and truncate only the reason" {
-  let (code, reason) = webtransport_close_arguments(7UL, b"done")
+  let (code, reason) = webtransport_close_code_and_truncated_reason(
+    7UL, b"done",
+  )
   assert_eq(code, 7L)
   assert_eq(reason, "done")
   let long = Bytes::make(2000, b'a')
-  let (truncated_code, truncated_reason) = webtransport_close_arguments(
+  let (truncated_code, truncated_reason) = webtransport_close_code_and_truncated_reason(
     0x1_0000_0000UL, long,
   )
   assert_eq(truncated_code, 1L)
@@ -637,7 +639,7 @@ test "web transport close arguments preserve the code and truncate only the reas
   for _ in 0..<500 {
     multibyte = multibyte + @utf8.encode("あ")
   }
-  let (multibyte_code, multibyte_reason) = webtransport_close_arguments(
+  let (multibyte_code, multibyte_reason) = webtransport_close_code_and_truncated_reason(
     3UL, multibyte,
   )
   assert_eq(multibyte_code, 3L)

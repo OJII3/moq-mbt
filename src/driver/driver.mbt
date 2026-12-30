@@ -47,8 +47,7 @@ pub(all) enum SessionDriverFailureReason {
   Transport(@session.TransportFailure)
   PendingOverflow
   /// A facade waiting for the transport handshake gave up before the session
-  /// driver itself failed. The browser facade records this for its
-  /// asynchronous WebTransport handshake wait.
+  /// driver itself failed.
   HandshakeTimeout
 }
 

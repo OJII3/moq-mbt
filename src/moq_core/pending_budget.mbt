@@ -77,8 +77,7 @@ pub fn PendingBudget::from_counts(
 }
 
 ///|
-/// Requires `0 <= size`. Reports whether one more pending write of `size` bytes
-/// fits both count and byte limits.
+/// Requires `0 <= size`.
 pub fn PendingBudget::has_capacity(
   self : PendingBudget,
   size : Int32,
@@ -99,8 +98,7 @@ pub fn PendingBudget::has_capacity(
 }
 
 ///|
-/// Requires `0 <= size` and `has_capacity(size)`. Accounts for one admitted
-/// pending write.
+/// Requires `0 <= size` and `has_capacity(size)`.
 pub fn PendingBudget::acquire(
   self : PendingBudget,
   size : Int32,
@@ -120,7 +118,6 @@ pub fn PendingBudget::acquire(
 
 ///|
 /// Requires `pending_count > 0`, `0 <= size`, and `size <= pending_bytes`.
-/// Releases one pending write after it settles.
 pub fn PendingBudget::release(
   self : PendingBudget,
   size : Int32,

@@ -29,8 +29,6 @@ fn copy_desired_subscriptions(
 }
 
 ///|
-/// Replace the parameters of the existing desired subscription for `track`, or
-/// append a new entry. The first registration position is preserved.
 fn put_desired_subscription(
   desired_subscriptions : Array[DesiredSubscription],
   track : @protocol.TrackName,
@@ -67,9 +65,6 @@ pub fn Session::desired_subscriptions(
 }
 
 ///|
-/// Available while the session is closed, when no request stream remains to
-/// cancel. Desired subscriptions are keyed by track, so every desired
-/// subscription for `track` is removed.
 /// @effects-api
 fn Session::forget_desired_subscriptions(
   self : Session,

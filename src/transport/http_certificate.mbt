@@ -1,31 +1,22 @@
 ///|
-/// Path served by `CertificateHttpServer`.
 let http_certificate_path : String = "/certificate.sha256"
 
 ///|
-/// Maximum request header bytes buffered per connection. A larger request is
-/// answered with 431 and closed.
 let http_certificate_max_header_bytes : Int32 = 8192
 
 ///|
-/// Maximum concurrent HTTP connections retained by one server.
 let http_certificate_max_connections : Int32 = 16
 
 ///|
-/// Socket listen backlog requested for the HTTP listener.
 let http_certificate_listen_backlog : Int32 = 16
 
 ///|
-/// Maximum pending accepts drained in one `poll` call.
 let http_certificate_accept_batch : Int32 = 8
 
 ///|
-/// Buffer size for one nonblocking read.
 let http_certificate_read_chunk_bytes : Int32 = 1024
 
 ///|
-/// Inactivity timeout for a connection that has not completed its request or
-/// response.
 let http_certificate_connection_timeout_ms : UInt64 = 5000
 
 ///|
@@ -39,9 +30,7 @@ priv struct HttpConnection {
 
 ///|
 /// Minimal plain-HTTP/1.1 listener serving the served certificate's SHA-256
-/// fingerprint at `GET /certificate.sha256`. `poll` must be called from the
-/// owner's loop; each `poll` accepts pending connections, advances reads and
-/// writes without blocking, and closes completed or idle connections.
+/// fingerprint at `GET /certificate.sha256`.
 struct CertificateHttpServer {
   mut raw : RawTcpListener?
   fingerprint_body : Bytes

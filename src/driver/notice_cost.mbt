@@ -1,13 +1,11 @@
 ///|
-/// Conservative upper bound used when a notice carries a value that cannot be
-/// encoded. Charging zero here would let an attacker bypass the notice budget.
-let notice_unknown_size_bytes : Int64 = 65536L
+let notice_unencodable_size_charge_bytes : Int64 = 65536L
 
 ///|
 fn notice_encoded_bytes(size : Result[Int32, @protocol.EncodeError]) -> Int64 {
   match size {
     Ok(value) => value.to_int64()
-    Err(_) => notice_unknown_size_bytes
+    Err(_) => notice_unencodable_size_charge_bytes
   }
 }
 
@@ -216,18 +214,23 @@ fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
     | Stream(StreamSendFinishedNotice(_, _))
     | Datagram(DatagramQueuedNotice(_))
     | Datagram(DatagramLocalWriteFailedNotice(_, _)) => 0L
-    Control(@session.ControlNotice::..) => notice_unknown_size_bytes
-    Publish(@session.PublishNotice::..) => notice_unknown_size_bytes
-    Subscribe(@session.SubscribeNotice::..) => notice_unknown_size_bytes
+    Control(@session.ControlNotice::..) => notice_unencodable_size_charge_bytes
+    Publish(@session.PublishNotice::..) => notice_unencodable_size_charge_bytes
+    Subscribe(@session.SubscribeNotice::..) =>
+      notice_unencodable_size_charge_bytes
     SubscribeTracks(@session.SubscribeTracksNotice::..) =>
-      notice_unknown_size_bytes
-    Fetch(@session.FetchNotice::..) => notice_unknown_size_bytes
-    Namespace(@session.NamespaceNotice::..) => notice_unknown_size_bytes
-    TrackStatus(@session.TrackStatusNotice::..) => notice_unknown_size_bytes
-    Object(@session.ObjectNotice::..) => notice_unknown_size_bytes
-    Datagram(@session.DatagramNotice::..) => notice_unknown_size_bytes
-    Stream(@session.StreamNotice::..) => notice_unknown_size_bytes
-    Lifecycle(@session.LifecycleNotice::..) => notice_unknown_size_bytes
-    @session.SessionNotice::.. => notice_unknown_size_bytes
+      notice_unencodable_size_charge_bytes
+    Fetch(@session.FetchNotice::..) => notice_unencodable_size_charge_bytes
+    Namespace(@session.NamespaceNotice::..) =>
+      notice_unencodable_size_charge_bytes
+    TrackStatus(@session.TrackStatusNotice::..) =>
+      notice_unencodable_size_charge_bytes
+    Object(@session.ObjectNotice::..) => notice_unencodable_size_charge_bytes
+    Datagram(@session.DatagramNotice::..) =>
+      notice_unencodable_size_charge_bytes
+    Stream(@session.StreamNotice::..) => notice_unencodable_size_charge_bytes
+    Lifecycle(@session.LifecycleNotice::..) =>
+      notice_unencodable_size_charge_bytes
+    @session.SessionNotice::.. => notice_unencodable_size_charge_bytes
   }
 }

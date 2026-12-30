@@ -69,7 +69,7 @@ fn FilterClauseSpec::range_count(self : FilterClauseSpec) -> Int32 {
 }
 
 ///|
-/// Whether a parameter kind carries a Range Filter (0x25..0x29).
+/// Whether `kind` is one of the Range Filter parameter types (0x25..0x29).
 pub fn range_filter_kind_valid(
   kind : UInt64,
 ) -> Bool where {

@@ -175,7 +175,6 @@ fn Session::receive_track_status_response(
 }
 
 ///|
-/// FINs the request stream.
 /// @effects-api
 fn Session::accept_track_status(
   self : Session,
@@ -209,7 +208,6 @@ fn Session::accept_track_status(
 }
 
 ///|
-/// FINs the request stream.
 /// @effects-api
 fn Session::reject_track_status(
   self : Session,

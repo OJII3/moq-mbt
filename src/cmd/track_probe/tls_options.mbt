@@ -1,7 +1,4 @@
 ///|
-/// TLS trust options shared by the normal probe commands and the interop
-/// client. CLI flags append to environment-provided values; the final trust
-/// policy rejects combinations that would ignore configured material.
 priv struct TrustOptions {
   roots : Array[String]
   fingerprints : Array[String]
@@ -107,7 +104,6 @@ fn TrustOptions::set_disable_verify(self : TrustOptions) -> Unit {
 }
 
 ///|
-/// Parse one trust option. Returns false when `arg` is not a trust option.
 fn TrustOptions::parse_arg(
   self : TrustOptions,
   arg : String,

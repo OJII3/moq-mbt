@@ -1,17 +1,14 @@
 ///|
 /// Decode one complete control message. Bytes after the returned
 /// consumed count belong to the next control message on the same stream.
-///
-/// This entry point assumes `AnyStream`. Use `decode_control_with_context`
-/// when the stream position is known: `REQUEST_OK`/`REQUEST_UPDATE` parameter
-/// scope and message placement differ by context; GOAWAY has one layout and is
-/// not context-validated.
+/// This entry point assumes `AnyStream`; use `decode_control_with_context`
+/// when the stream position is known.
 pub fn decode_control(input : Bytes) -> DecodeResult[ControlMessage] {
   decode_control_view(input)
 }
 
 ///|
-/// View-based `decode_control`.
+#warnings("-missing_doc")
 pub fn decode_control_view(input : BytesView) -> DecodeResult[ControlMessage] {
   decode_control_with_context_view(input, AnyStream)
 }
@@ -35,7 +32,7 @@ pub fn control_frame_length(input : Bytes) -> DecodeResult[Int32] {
 }
 
 ///|
-/// View-based `control_frame_length`.
+#warnings("-missing_doc")
 pub fn control_frame_length_view(input : BytesView) -> DecodeResult[Int32] {
   guard read_vi64_view(input, 0, input.length()) is Some((_, header)) else {
     return Incomplete(vi64_required(input, 0))
@@ -60,7 +57,7 @@ pub fn decode_control_with_context(
 }
 
 ///|
-/// View-based `decode_control_with_context`.
+#warnings("-missing_doc")
 pub fn decode_control_with_context_view(
   input : BytesView,
   context : ControlStreamContext,

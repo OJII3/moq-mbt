@@ -1,7 +1,4 @@
 ///|
-/// Completes a local SUBSCRIBE through SUBSCRIBE_OK, PUBLISH_DONE, and the
-/// peer FIN. The local FIN is emitted as an action, so the send stays pending
-/// transport completion.
 fn late_event_completed_subscription(
   session : Session,
   track : @protocol.TrackName,
@@ -34,10 +31,6 @@ fn late_event_completed_subscription(
 }
 
 ///|
-/// Retention contract: record eviction is driven by protocol lifetime and
-/// terminal state only, never by outstanding transport completions. A late
-/// `SendCompleted` after eviction is still accounted in `pending_sends` and
-/// emits no actions or notices.
 test "retention evicts completed records while their send is pending" {
   let session = retention_session_ready(1UL)
   let track = @protocol.TrackName::{

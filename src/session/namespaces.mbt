@@ -197,7 +197,6 @@ fn Session::open_namespace_stream(
 }
 
 ///|
-/// Advertise a local Track Namespace on a new bidirectional request stream.
 /// @effects-api
 fn Session::publish_namespace(
   self : Session,
@@ -232,7 +231,6 @@ fn Session::publish_namespace(
 }
 
 ///|
-/// Update parameters on an accepted local PUBLISH_NAMESPACE request.
 /// @effects-api
 fn Session::update_published_namespace(
   self : Session,
@@ -273,7 +271,6 @@ fn Session::update_published_namespace(
 }
 
 ///|
-/// Accept a peer PUBLISH_NAMESPACE after application authorization.
 /// @effects-api
 fn Session::accept_namespace_publication(
   self : Session,
@@ -307,7 +304,6 @@ fn Session::accept_namespace_publication(
 }
 
 ///|
-/// Reject a peer PUBLISH_NAMESPACE with REQUEST_ERROR and FIN.
 /// @effects-api
 fn Session::reject_namespace_publication(
   self : Session,
@@ -345,7 +341,6 @@ fn Session::reject_namespace_publication(
 }
 
 ///|
-/// Accept the next peer REQUEST_UPDATE for a namespace publication.
 /// @effects-api
 fn Session::accept_namespace_update(
   self : Session,
@@ -397,7 +392,6 @@ fn Session::accept_namespace_update(
 }
 
 ///|
-/// Reject the next peer REQUEST_UPDATE and end the namespace request.
 /// @effects-api
 fn Session::reject_namespace_update(
   self : Session,
