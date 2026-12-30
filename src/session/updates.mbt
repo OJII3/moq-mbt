@@ -250,14 +250,28 @@ fn Session::update_subscription(
   if range_filters_invalid(effective_parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
+  let fill = fill_parameter_list(parameters)
   request.pending_local_update = Some({
     request_id: update_id,
     effective_parameters,
     location_filter_updated: subscription_filter_parameter(parameters)
     is Some(_),
     range_filter_updated: subscription_has_range_filter_update(parameters),
-    fill: fill_parameter_list(parameters),
+    fill,
   })
+  if fill is Some(inner) {
+    self.register_fill_fetch(
+      request_id,
+      update_id,
+      request.track,
+      fetch_location(0UL, 0UL),
+      fetch_location(0xffffffffffffffffUL, 0UL),
+      true,
+      without_fill_parameters(
+        merge_subscription_parameters(effective_parameters, inner),
+      ),
+    )
+  }
   Ok((update_id, self.finish_actions([SendChunk(stream, bytes)])))
 }
 

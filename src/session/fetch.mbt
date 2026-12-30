@@ -1649,6 +1649,29 @@ fn Session::discard_unopened_fill_fetches(
 }
 
 ///|
+fn Session::stop_fill_fetch(
+  self : Session,
+  fetch : ClientFetch,
+  error_code : UInt64,
+) -> Array[SessionAction] {
+  let actions : Array[SessionAction] = []
+  match fetch.data_stream {
+    Some(stream) => {
+      if fetch.locally_initiated {
+        actions.push(StopReceiving(stream, error_code))
+      } else {
+        actions.push(AbortSend(stream, error_code))
+      }
+      self.clear_fetch_data_stream(fetch, stream, fetch.locally_initiated)
+    }
+    None => ()
+  }
+  fetch.core.state = Terminal
+  fetch.core.lifetime = fetch.core.lifetime.advance(Cancel(error_code), false)
+  actions
+}
+
+///|
 fn Session::remove_fill_fetches(
   self : Session,
   subscription_request_id : RequestId,
@@ -1659,19 +1682,62 @@ fn Session::remove_fill_fetches(
     if !fetch.fill || fetch.fill_owner != Some(subscription_request_id) {
       continue
     }
-    match fetch.data_stream {
-      Some(stream) => {
-        if fetch.locally_initiated {
-          actions.push(StopReceiving(stream, error_code))
-        } else {
-          actions.push(AbortSend(stream, error_code))
-        }
-        self.clear_fetch_data_stream(fetch, stream, fetch.locally_initiated)
-      }
-      None => ()
-    }
-    fetch.core.state = Terminal
-    fetch.core.lifetime = fetch.core.lifetime.advance(Cancel(error_code), false)
+    actions.append(self.stop_fill_fetch(fetch, error_code))
   }
   actions
+}
+
+///|
+/// Removes only the fill fetch opened by a specific subscription update, leaving
+/// other fill fetches owned by the same subscription intact.
+fn Session::remove_update_fill_fetch(
+  self : Session,
+  subscription_request_id : RequestId,
+  request_id : RequestId,
+  error_code : UInt64,
+) -> Array[SessionAction] {
+  match self.requests.fetch.fetches.get(request_id) {
+    Some(fetch) if fetch.fill &&
+      fetch.fill_owner == Some(subscription_request_id) =>
+      self.stop_fill_fetch(fetch, error_code)
+    _ => []
+  }
+}
+
+///|
+/// Applies a successful REQUEST_UPDATE response to the fill fetch registered
+/// when the update was sent. A fill stream opened before REQUEST_OK is
+/// validated against the provisional range, so its range is left unchanged.
+/// Otherwise the range is resolved from the response or the existing joining
+/// location; if it cannot be resolved, only that update's fill fetch is
+/// removed.
+fn Session::apply_update_fill_range(
+  self : Session,
+  subscription_request_id : RequestId,
+  request_id : RequestId,
+  track : @protocol.TrackName,
+  fill : Array[@protocol.MessageParameter],
+  subscription_parameters : Array[@protocol.MessageParameter],
+  largest : (UInt64, UInt64)?,
+) -> Array[SessionAction] {
+  let fetch = match self.requests.fetch_record(request_id) {
+    Some(value) if value.fill &&
+      value.fill_owner == Some(subscription_request_id) &&
+      value.locally_initiated &&
+      value.track == track &&
+      value.core.state.is_accepted() => value
+    _ => return []
+  }
+  let filter = fill_location_filter(fill, subscription_parameters)
+  match resolve_fill_range(filter, largest) {
+    Some((start, end)) => {
+      if fetch.data_stream is None {
+        fetch.start = start
+        fetch.end = end
+      }
+      []
+    }
+    None =>
+      self.remove_update_fill_fetch(subscription_request_id, request_id, 0UL)
+  }
 }

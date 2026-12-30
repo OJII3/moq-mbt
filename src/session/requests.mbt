@@ -593,8 +593,7 @@ fn Session::receive_response(
                 None => request.joining_location
               }
             }
-            if pending.fill is Some(fill) {
-              let filter = fill_location_filter(fill, request.parameters)
+            let fill_actions = if pending.fill is Some(fill) {
               let largest = match
                 subscription_largest_location(response.parameters) {
                 Some(value) => Some(value)
@@ -604,21 +603,16 @@ fn Session::receive_response(
                     None => None
                   }
               }
-              match resolve_fill_range(filter, largest) {
-                Some((start, end)) =>
-                  self.register_fill_fetch(
-                    request_id,
-                    pending.request_id,
-                    request.track,
-                    start,
-                    end,
-                    true,
-                    without_fill_parameters(
-                      merge_subscription_parameters(request.parameters, fill),
-                    ),
-                  )
-                None => ()
-              }
+              self.apply_update_fill_range(
+                request_id,
+                pending.request_id,
+                request.track,
+                fill,
+                request.parameters,
+                largest,
+              )
+            } else {
+              []
             }
             request.pending_local_update = None
             self.emit_notice(
@@ -630,12 +624,21 @@ fn Session::receive_response(
                 ),
               ),
             )
-            []
+            fill_actions
           }
           (Subscribing, RequestError(error)) if request.pending_local_update
             is Some(pending) => {
             request.pending_local_update = None
             request.update_failed = true
+            let fill_actions = if pending.fill is Some(_) {
+              self.remove_update_fill_fetch(
+                request_id,
+                pending.request_id,
+                error.code,
+              )
+            } else {
+              []
+            }
             self.emit_notice(
               Subscribe(
                 LocalSubscriptionUpdateRejectedNotice(
@@ -645,7 +648,7 @@ fn Session::receive_response(
                 ),
               ),
             )
-            []
+            fill_actions
           }
           (Subscribing, PublishDone(message)) if request.is_accepted() =>
             match self.receive_publish_done(request_id, message) {

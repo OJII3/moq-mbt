@@ -148,6 +148,19 @@
   - Affected packages: all (`moon.mod`, `protocol`).
   - `implementation_version` and `moon.mod` `version` are `0.11.0`.
 
+### Fixes
+
+- **Early fill fetch streams are accepted before REQUEST_OK**
+  - Affected package: `session`.
+  - A locally initiated fill fetch is now registered when `REQUEST_UPDATE`
+    carrying `FILL_PARAMETERS` is sent, so a peer that opens the fill stream
+    before `REQUEST_OK` no longer disconnects with `UnknownRequest`.
+    `REQUEST_OK` resolves the fill range from the response's `LARGEST_OBJECT`
+    or an existing `joining_location` when the stream has not opened yet; if
+    the range cannot be resolved, only that update's provisionally registered
+    fill fetch is removed. `REQUEST_ERROR` also removes only the rejected
+    update's fill fetch while keeping existing fill fetches.
+
 ## draft22-v0.10.0
 
 ### Breaking changes
