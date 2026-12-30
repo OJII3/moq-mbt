@@ -160,6 +160,7 @@ fn Session::insert_local_published_track(
     joining_location: None,
     pending_local_update: None,
     update_failed: false,
+    fill_parameters: None,
     namespace_publisher,
   }
   self.requests.track_requests.raise_group_id_cursor(track, initial_group_id)
@@ -278,6 +279,7 @@ fn Session::receive_peer_publication(
     },
     pending_local_update: None,
     update_failed: false,
+    fill_parameters: None,
     namespace_publisher: false,
   }
   self.set_request_stream_owner(stream, PublicationResponse(request_id))

@@ -751,12 +751,19 @@ fn Session::start_inbound_fetch_data(
     Some(value) if value.locally_initiated => value
     Some(_) => return Err(UnknownRequest)
     None =>
-      match self.find_evicted_fetch(request_id) {
-        Some(_) => {
-          self.router.set_stream_kind(stream, Discarded)
-          return Ok([])
+      if self.restore_fill_fetch(request_id) {
+        match self.requests.fetch_record(request_id) {
+          Some(value) if value.locally_initiated => value
+          _ => return Err(UnknownRequest)
         }
-        None => return Err(UnknownRequest)
+      } else {
+        match self.find_evicted_fetch(request_id) {
+          Some(_) => {
+            self.router.set_stream_kind(stream, Discarded)
+            return Ok([])
+          }
+          None => return Err(UnknownRequest)
+        }
       }
   }
   if fetch.core.lifetime.cancelled || fetch.core.state.is_terminal() {
@@ -1579,6 +1586,12 @@ fn Session::update_local_fill_range(
   }
   let filter = fill_location_filter(fill.parameters, subscription_parameters)
   let largest = subscription_largest_location(subscription_parameters)
+  if largest is None {
+    if fill_filter_has_no_range(filter) {
+      return self.remove_fill_fetches(request_id, 0UL)
+    }
+    return []
+  }
   match resolve_fill_range(filter, largest) {
     Some((start, end)) => {
       if fill.data_stream is None {
@@ -1589,6 +1602,67 @@ fn Session::update_local_fill_range(
     }
     None => self.remove_fill_fetches(request_id, 0UL)
   }
+}
+
+///|
+/// A fill fetch range that cannot cover any Location without knowing the
+/// Largest Object.
+fn fill_filter_has_no_range(filter : @protocol.LocationFilter) -> Bool {
+  match filter {
+    NextObject => true
+    AbsoluteRange(start_group, start_object, end_group, end_object) =>
+      end_group < start_group ||
+      (end_group == start_group && end_object < start_object)
+    AbsoluteGroupRange(start_group, _, end_group) => end_group < start_group
+    _ => false
+  }
+}
+
+///|
+/// Rebuilds a local subscription's initial fill fetch when a fill data stream
+/// arrives for a subscription whose fill fetch was discarded before the peer
+/// reported a Largest Object.
+fn Session::restore_fill_fetch(self : Session, request_id : RequestId) -> Bool {
+  let request = match self.requests.track_request(request_id) {
+    Some(value) if value.kind == Subscribing &&
+      value.locally_initiated &&
+      value.is_accepted() &&
+      value.track_alias is Some(_) => value
+    _ => return false
+  }
+  let fill = match request.fill_parameters {
+    Some(value) => value
+    None => return false
+  }
+  let parameters = without_fill_parameters(
+    merge_subscription_parameters(request.parameters, fill),
+  )
+  self.register_fill_fetch(
+    request_id,
+    request_id,
+    request.track,
+    fetch_location(0UL, 0UL),
+    fetch_location(0xffffffffffffffffUL, 0UL),
+    true,
+    parameters,
+  )
+  let filter = fill_location_filter(parameters, request.parameters)
+  match
+    resolve_fill_range(
+      filter,
+      subscription_largest_location(request.parameters),
+    ) {
+    Some((start, end)) =>
+      match self.requests.fetch_record(request_id) {
+        Some(fetch) => {
+          fetch.start = start
+          fetch.end = end
+        }
+        None => ()
+      }
+    None => ()
+  }
+  true
 }
 
 ///|
@@ -1729,6 +1803,14 @@ fn Session::apply_update_fill_range(
     _ => return []
   }
   let filter = fill_location_filter(fill, subscription_parameters)
+  if largest is None {
+    if fill_filter_has_no_range(filter) {
+      return self.remove_update_fill_fetch(
+        subscription_request_id, request_id, 0UL,
+      )
+    }
+    return []
+  }
   match resolve_fill_range(filter, largest) {
     Some((start, end)) => {
       if fetch.data_stream is None {

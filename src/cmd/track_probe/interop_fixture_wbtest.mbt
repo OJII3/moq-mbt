@@ -530,3 +530,48 @@ test "keeps zero counts with expect_none after END_OF_TRACK" {
   assert_true(observer.complete())
   observer.check_complete()
 }
+
+///|
+test "fixture sender waits for a forwarding update before falling back to the initial state" {
+  let fixture = InteropFixture::baseline()
+  let sender = InteropFixtureSender::new(
+    fixture,
+    fixture_test_track(),
+    1UL,
+    1UL,
+    20,
+    false,
+    false,
+  )
+  sender.forward_wait_deadline = @env.now() + 1000UL
+  assert_false(sender.effective_forward())
+  sender.forward_state_known = true
+  sender.forward_enabled = false
+  assert_false(sender.effective_forward())
+  sender.forward_enabled = true
+  assert_true(sender.effective_forward())
+
+  let fallback = InteropFixtureSender::new(
+    fixture,
+    fixture_test_track(),
+    1UL,
+    1UL,
+    20,
+    false,
+    false,
+  )
+  fallback.forward_wait_deadline = @env.now()
+  assert_true(fallback.effective_forward())
+
+  let forward_zero = InteropFixtureSender::new(
+    fixture,
+    fixture_test_track(),
+    1UL,
+    1UL,
+    20,
+    true,
+    false,
+  )
+  forward_zero.forward_wait_deadline = @env.now()
+  assert_false(forward_zero.effective_forward())
+}

@@ -222,7 +222,7 @@ fn interop_rendezvous_timeout(context : InteropContext) -> Unit raise {
   )
   let (request_id, notices, _) = drive_session_result(
     subscriber.operations.subscribe_track(track, parameters=[
-      @protocol.rendezvous_timeout_parameter(200UL),
+      @protocol.rendezvous_timeout_parameter(500UL),
     ]),
     subscriber.driver,
   )
@@ -397,6 +397,7 @@ priv struct InteropNamespaceWatch {
   mut shared_done : Bool
   mut sync_done : Bool
   mut expect_shared_done : Bool
+  mut forbid_sync : Bool
 }
 
 ///|
@@ -413,6 +414,9 @@ fn InteropNamespaceWatch::observe(
         if discovered_namespace == self.shared {
           self.shared_seen = true
         } else if discovered_namespace == self.sync {
+          guard !self.forbid_sync else {
+            fail("relay discovered a namespace that was already withdrawn")
+          }
           self.sync_seen = true
         } else {
           fail("discovered an unexpected namespace")
@@ -427,6 +431,9 @@ fn InteropNamespaceWatch::observe(
           }
           self.shared_done = true
         } else if discovered_namespace == self.sync {
+          guard !self.forbid_sync else {
+            fail("relay withdrew a namespace that was already withdrawn")
+          }
           self.sync_done = true
         } else {
           fail("withdrew an unexpected namespace")
@@ -464,6 +471,7 @@ fn interop_open_namespace_watch(
     shared_done: false,
     sync_done: false,
     expect_shared_done: false,
+    forbid_sync: false,
   }
   watch.observe(notices)
   (peer, watch)
@@ -546,6 +554,8 @@ fn interop_publish_namespace_multi_publisher_retention(
     context, "subscriber_2", run_prefix, shared, sync,
   )
   defer subscriber_2.client.close()
+  subscriber_1_state.forbid_sync = true
+  subscriber_2_state.forbid_sync = true
   while (!subscriber_1_state.established || !subscriber_2_state.established) &&
         @env.now() < deadline {
     subscriber_1_state.observe(lifecycle_poll(subscriber_1, 20))

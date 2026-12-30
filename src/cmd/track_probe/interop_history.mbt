@@ -165,6 +165,26 @@ fn history_fill_indices() -> Array[Int32] {
 }
 
 ///|
+fn fetch_request_gone(error : @session.SessionError) -> Bool {
+  match error {
+    UnknownRequest | UnknownStream | SubscriptionNotAccepted => true
+    _ => false
+  }
+}
+
+///|
+fn HistoryPublisher::mark_fill_finished(
+  self : HistoryPublisher,
+  request_id : UInt64,
+) -> Unit {
+  for job in self.fill_jobs {
+    if job.request_id == request_id {
+      job.finished = true
+    }
+  }
+}
+
+///|
 fn HistoryPublisher::send_fill_objects(
   self : HistoryPublisher,
   peer : LifecyclePeer,
@@ -192,7 +212,13 @@ fn HistoryPublisher::send_fill_objects(
           let (notices, _) = take_driver_events(peer.driver)
           self.observe_publisher_notices(peer, notices)
         }
-        Err(Session(_)) => return
+        Err(Session(error)) => {
+          if fetch_request_gone(error) {
+            job.finished = true
+            return
+          }
+          fail("could not send fill FETCH Object: \{error.message()}")
+        }
         Err(Driver(error)) =>
           fail("could not send fill FETCH Object: \{error.to_repr()}")
       }
@@ -205,7 +231,13 @@ fn HistoryPublisher::send_fill_objects(
         self.observe_publisher_notices(peer, notices)
         job.finished = true
       }
-      Err(Session(_)) => return
+      Err(Session(error)) => {
+        if fetch_request_gone(error) {
+          job.finished = true
+          return
+        }
+        fail("could not finish fill FETCH: \{error.message()}")
+      }
       Err(Driver(error)) =>
         fail("could not finish fill FETCH: \{error.to_repr()}")
     }
@@ -468,6 +500,10 @@ fn HistoryPublisher::observe_publisher_notices(
         fail("PUBLISH rejected: \{error.to_repr()}")
       Namespace(LocalNamespacePublicationRejectedNotice(_, _, error)) =>
         fail("PUBLISH_NAMESPACE rejected: \{error.to_repr()}")
+      Fetch(PeerFetchResetNotice(request_id, _, _)) =>
+        self.mark_fill_finished(request_id.to_uint64())
+      Fetch(PeerFetchCancelledNotice(request, _)) =>
+        self.mark_fill_finished(request.request_id().to_uint64())
       Lifecycle(SessionEndedNotice(end)) =>
         fail("history publisher session ended: \{end.to_repr()}")
       _ => ()
@@ -662,6 +698,25 @@ fn HistoryFetchReader::observe(
         }
         self.finished = true
       }
+      Fetch(LocalFetchResetNotice(id, _, code)) if id.to_uint64() ==
+        self.active_request =>
+        if self.finished {
+          ()
+        } else {
+          fail("FETCH data stream was reset with code \{code}")
+        }
+      Fetch(LocalFetchCancelledNotice(id, code)) if id.to_uint64() ==
+        self.active_request =>
+        if self.finished {
+          ()
+        } else {
+          fail("FETCH was cancelled with code \{code}")
+        }
+      Fetch(FetchRangeEndedNotice(id, range_end)) if id.to_uint64() ==
+        self.active_request =>
+        fail(
+          "FETCH returned an unexpected range end at group \{range_end.group_id} object \{range_end.object_id} kind \{range_end.kind.to_repr()}",
+        )
       Fetch(LocalFetchFailedNotice(id, error)) if id.to_uint64() ==
         self.active_request =>
         if self.invalid_phase && !self.invalid_rejected {
@@ -747,6 +802,27 @@ fn HistoryJoinReader::observe(
       }
       Fetch(LocalFetchFinishedNotice(id)) if id.to_uint64() == self.subscription =>
         self.fill_finished = true
+      Fetch(LocalFetchResetNotice(id, _, code)) if id.to_uint64() ==
+        self.subscription =>
+        if self.fill_finished {
+          ()
+        } else {
+          fail("join fill fetch was reset with code \{code}")
+        }
+      Fetch(LocalFetchCancelledNotice(id, code)) if id.to_uint64() ==
+        self.subscription =>
+        if self.fill_finished {
+          ()
+        } else {
+          fail("join fill fetch was cancelled with code \{code}")
+        }
+      Fetch(LocalFetchFailedNotice(id, error)) if id.to_uint64() ==
+        self.subscription => fail("join fill fetch failed: \{error.to_repr()}")
+      Fetch(FetchRangeEndedNotice(id, range_end)) if id.to_uint64() ==
+        self.subscription =>
+        fail(
+          "join fill returned an unexpected range end at group \{range_end.group_id} object \{range_end.object_id} kind \{range_end.kind.to_repr()}",
+        )
       Object(ObjectReceivedNotice(id, _, _, header, frames)) if id.to_uint64() ==
         self.subscription =>
         for frame_index in 0..<frames.length() {
@@ -949,7 +1025,9 @@ fn interop_run_history_scenario(
       }
     }
     guard fetch_reader.finished && unpaused else {
-      fail("FETCH did not finish")
+      fail(
+        "FETCH did not finish: accepted=\{fetch_reader.accepted} finished=\{fetch_reader.finished} objects=\{fetch_reader.expected_position}/\{fetch_reader.expected.length()} unpaused=\{unpaused} invalid_rejected=\{fetch_reader.invalid_rejected}",
+      )
     }
     if test_case == "fetch-error-recovery" {
       guard fetch_reader.invalid_rejected else {

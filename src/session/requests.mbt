@@ -20,6 +20,7 @@ priv struct ClientRequest {
   mut joining_location : @protocol.FetchLocation?
   mut pending_local_update : PendingSubscriptionUpdate?
   mut update_failed : Bool
+  fill_parameters : Array[@protocol.MessageParameter]?
   namespace_publisher : Bool
 }
 
@@ -927,6 +928,7 @@ fn Session::publish_track(
     joining_location: None,
     pending_local_update: None,
     update_failed: false,
+    fill_parameters: None,
     namespace_publisher: false,
   }
   self.requests.track_requests.raise_group_id_cursor(track, initial_group_id)
@@ -990,6 +992,7 @@ fn Session::start_subscription_request(
     joining_location: None,
     pending_local_update: None,
     update_failed: false,
+    fill_parameters: fill_parameter_list(parameters),
     namespace_publisher: false,
   }
   if fill_parameter_list(parameters) is Some(fill) {

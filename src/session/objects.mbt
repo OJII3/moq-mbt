@@ -656,6 +656,9 @@ fn Session::send_object(
     Some(value) => value
     None => return Err(SubscriptionNotAccepted)
   }
+  if !subscription.forward {
+    return Err(SubscriptionNotAccepted)
+  }
   if outgoing.finishing || outgoing.partial_object is Some(_) {
     return Err(UnexpectedMessage)
   }
@@ -746,6 +749,9 @@ fn Session::send_object_datagram(
     self.requests.published_subscription(subscription_stream) {
     Some(value) => value
     None => return Err(SubscriptionNotAccepted)
+  }
+  if !subscription.forward {
+    return Err(SubscriptionNotAccepted)
   }
   if !subscription_allows_object(
       subscription.resolved_filter,
