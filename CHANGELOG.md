@@ -1,5 +1,140 @@
 # Changelog
 
+## draft22-v0.11.0
+
+### Breaking changes
+
+- **Removed deprecated native transport and relay wrappers**
+  - Affected packages: `transport`, `relay`.
+  - Old APIs: `Connection::connect(host, port, insecure~, config~, version~)`,
+    `Server::listen(cert_path, key_path, bind_host, port, config~, version~,
+    webtransport~)`, and `RelayServer::listen(cert_path, key_path, bind_host,
+    port, config~, clock~)`. The `deprecated.mbt` files that contained them are
+    removed.
+  - New APIs: `Connection::connect_with_trust(host, port, trust~, config~,
+    version~)`, `Server::listen_tls(ServerTls::files(cert, key) |
+    ServerTls::generate(hosts), ...)`, and
+    `RelayServer::listen_tls(@transport.ServerTls::files(cert, key), ...)`.
+  - Migration: pass `trust=Trust::Insecure` (or another `Trust`) explicitly,
+    and wrap certificate files in `ServerTls::files`.
+- **Removed the `insecure~` compatibility flag from `NativeClient::open`**
+  - Affected package: `transport`.
+  - Old API: `NativeClient::open(host, port, setup, insecure~=true)`, plus the
+    internal `resolve_connection_trust` helper.
+  - New API: `NativeClient::open` accepts only `trust~ : Trust = System`.
+  - Migration: replace `insecure=true` with `trust=Trust::Insecure`; conflicting
+    trust material is no longer accepted through a separate flag.
+- **Removed the `--insecure` CLI alias**
+  - Affected packages: `cmd/setup_probe`, `cmd/track_probe`, `examples/native`.
+  - Old API: `--insecure` was accepted as an alias for
+    `--tls-disable-verify` on `setup_probe`, the normal `track_probe`
+    subcommands, and `src/examples/native`.
+  - New API: only `--tls-disable-verify` (and `TLS_DISABLE_VERIFY` for the
+    `track_probe` interop client) selects `Trust::Insecure`. `--insecure` is
+    now rejected as an unknown option with exit code 2.
+  - Migration: replace `--insecure` with `--tls-disable-verify` in scripts and
+    commands.
+- **Removed the positional `CERT KEY` relay CLI alias**
+  - Affected package: `cmd/moq_relay`.
+  - Old API: `moq_relay CERT KEY [options]` started the relay from PEM files.
+  - New API: pass `--listen-tls-cert=PATH --listen-tls-key=PATH` or
+    `--listen-tls-generate=HOSTS`. Any positional argument is rejected with a
+    clear error and exit code 2.
+  - Migration: replace positional `CERT KEY` with the `--listen-tls-cert` and
+    `--listen-tls-key` flags.
+- **Removed `RelayConnectionPort::new`**
+  - Affected packages: `relay_core`, `relay`.
+  - Old API: `RelayConnectionPort::new(operations~, failed~, receive~,
+    set_time~, tick~, next_deadline_ms~, take_notices~, take_opened_streams~,
+    close~)`.
+  - New API: implement `RelayConnectionDriver` and call
+    `RelayConnectionPort::from_driver(driver~)`. The native relay adapter now
+    uses a driver adapter over `QuicSessionPump`.
+  - Migration: move the callbacks into a `RelayConnectionDriver`
+    implementation and pass it to `from_driver`.
+- **Removed the `@session.Version` re-export**
+  - Affected package: `session`.
+  - Old API: `pub using @protocol {type Version}` in `client_handshake.mbt`,
+    which let callers name `@session.Version`.
+  - New API: use `@protocol.Version` directly.
+  - Migration: replace `@session.Version` with `@protocol.Version`.
+- **Removed `Connection::peek_event`**
+  - Affected package: `transport`.
+  - Old API: `Connection::peek_event(timeout_ms)` returned the next event
+    without consuming it and buffered it in `pending_event`.
+  - New API: `Connection::next_event` is the only event-read operation. An
+    adapter that needs to decide before delivering an event must hold the
+    event itself instead of peeking.
+  - Migration: replace `peek_event` followed by `next_event` with a single
+    `next_event` and keep the event in adapter state until it is delivered.
+- **Changed `track_probe publish` start to wait for the first forwarding update**
+  - Affected package: `cmd/track_probe`.
+  - Old behavior: after PUBLISH acceptance, every publish mode waited out a
+    100 ms `forward_grace_deadline` timer before sending Objects or
+    Datagrams unless a forwarding update arrived. `--wait-for-start`
+    additionally blocked on stdin release and still expected a peer
+    `REQUEST_UPDATE` forwarding update.
+  - New behavior: the 100 ms grace timer is removed. By default `publish`
+    waits for the peer's first forwarding update (`REQUEST_UPDATE` /
+    `PeerSubscriptionUpdateRequestedNotice`) after PUBLISH acceptance before
+    sending Objects or Datagrams, then sends only when the forwarding state
+    allows it; forwarding updates continue to pause (`forward=0`) and resume
+    (`forward=1`) publishing. `--wait-for-start` is an explicit stdin gate:
+    after stdin release it uses the current forwarding state (default
+    enabled) and does not require a forwarding update. The new publish-only
+    `--no-wait-forward` flag starts sending immediately after PUBLISH
+    acceptance without waiting for a forwarding update; forwarding updates
+    still pause/resume when they arrive.
+  - Migration: relay implementations that send `REQUEST_UPDATE` can use the
+    default behavior. For relays that never send `REQUEST_UPDATE` (including
+    the native relay), add `--no-wait-forward` to `track_probe publish`, or
+    use `--wait-for-start` and release stdin when subscriber readiness is
+    confirmed. Remove any reliance on the former 100 ms delayed start.
+- **ALPN negotiation now fails closed**
+  - Affected packages: `transport`, `relay`, `cmd/setup_probe`,
+    `cmd/track_probe`, `cmd/moq_relay`.
+  - Old behavior: `NativeClient`, `setup_probe`, and `track_probe` fell back to
+    `offered_version()` when the transport reported no negotiated ALPN; the
+    relay's `Connected` handler treated a missing or failed ALPN lookup as a
+    version match, and acceptance swallowed `negotiated_alpn()` errors.
+  - New behavior: `NativeClient::from_connection` closes the connection and
+    returns `Err(Connection(TransportError("transport did not report a
+    negotiated ALPN")))`; `setup_probe` and `track_probe` fail with an explicit
+    message; the relay closes/fails the connection when `negotiated_alpn()`
+    errors or returns `None` at `Connected`, and closes on a lookup error at
+    accept time. The relay still uses `offered_version()` at accept time
+    before the handshake completes and verifies the negotiated ALPN when
+    `Connected` arrives.
+  - Migration: ensure the transport reports a negotiated ALPN; do not rely on
+    the offered version as a substitute. `version_from_alpn` callers must
+    treat `None` as a negotiation failure.
+- **Unknown enum variants and notices fail closed**
+  - Affected packages: `driver`, `session`, `relay_core`, `relay`.
+  - Old behavior: unknown `SessionNotice` variants and family arms were
+    charged `0` bytes; unknown `LocationFilter` and `SubgroupIdMode` variants
+    used permissive defaults (`AbsoluteStart`-style range, `0UL` or object ID);
+    unknown `StreamDirection` mapped to `Bidirectional`; an unknown
+    `DriverReceiveResult` was treated as `Ok(true)`.
+  - New behavior: unknown notices are charged the conservative
+    `notice_unknown_size_bytes` (65536 bytes). Unknown `LocationFilter::..`
+    resolves to `None`; unknown `SubgroupIdMode::..` resolves to `None` in
+    session encoding and skips the object in the relay; unknown
+    `StreamDirection::..` maps to `Unidirectional`; unknown
+    `DriverReceiveResult::..` returns a transport error.
+  - Migration: add explicit handling for new variants where failing closed is
+    not desired; do not depend on former permissive defaults.
+- **Empty `RELAY_URL`/`TESTCASE` are treated as unset in interop client detection**
+  - Affected package: `cmd/track_probe`.
+  - Old behavior: `interop_client_mode` treated an empty `RELAY_URL` or
+    `TESTCASE` environment variable as set.
+  - New behavior: only non-empty values enable interop client mode, matching
+    option parsing and the documented behavior.
+  - Migration: unset the variables or leave them empty; both now mean the same
+    thing.
+- **Version bumped to 0.11.0**
+  - Affected packages: all (`moon.mod`, `protocol`).
+  - `implementation_version` and `moon.mod` `version` are `0.11.0`.
+
 ## draft22-v0.10.0
 
 ### Breaking changes

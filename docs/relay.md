@@ -4,9 +4,8 @@
 
 ## 起動
 
-起動コマンドと証明書生成例は [README](../README.mbt.md#native-relay-server) を参照する。既定は `--bind=0.0.0.0`、`--port=4443`。起動すると実際の待受アドレスを含む `Listening on HOST:PORT` を stdout に出力する。TLS の供給元は次のいずれか 1 つで、指定がない場合、複数指定、ペア不足、位置引数とフラグの混在は起動せず usage を stderr に出して exit code 2 で終わる。
+起動コマンドと証明書生成例は [README](../README.mbt.md#native-relay-server) を参照する。既定は `--bind=0.0.0.0`、`--port=4443`。起動すると実際の待受アドレスを含む `Listening on HOST:PORT` を stdout に出力する。TLS の供給元は次のいずれか 1 つで、指定がない場合、複数指定、ペア不足は起動せず usage を stderr に出して exit code 2 で終わる。位置引数（以前の `CERT KEY`）は受け付けず、指定すると明確なエラーと usage を出して exit code 2 になる。
 
-- 位置引数 `CERT KEY`: MsQuic が読む PEM 証明書と秘密鍵。旧 CLI の互換エイリアスで、loopback 試験には `scripts/check-relay.sh` と同じ一時 ECDSA P-256 証明書を使える。`--listen-tls-*` とは混在不可。
 - `--listen-tls-cert=PATH` と `--listen-tls-key=PATH`: それぞれちょうど 1 回指定する PEM 証明書鎖と秘密鍵。証明書ファイルは起動時に 1 回だけ読み、同じバイトを 0600 の一時 PEM に書いて MsQuic に渡し、`/certificate.sha256` の値も同じバイトから計算する。空パスやフラグの不足・重複は CLI 検証で exit code 2 になる。
 - `--listen-tls-generate=HOST[,HOST...]`: 起動時に ECDSA P-256 自己署名証明書を生成する。指定したホストは DNS 名または IPv4/IPv6 リテラルとして検証し、DNS は SAN の dNSName、IP は iPAddress として入れる。フラグの繰り返しとカンマ区切りは 1 つの SAN 一覧に結合する。CN は固定の `moq-mbt`、BasicConstraints は CA:FALSE、KeyUsage は digitalSignature のみ。有効期間は `notBefore = 起動時刻 - 1 日`、`notAfter = notBefore + 14 日`（2050 年以降は GeneralizedTime）で、serial は非ゼロの 16 bytes 乱数。WebTransport の 14 日上限と時刻ずれを吸収する値で、定数は `src/transport/tls_generate.mbt` に置く。生成した証明書と PKCS#8 秘密鍵は権限 `0600` の一時 PEM ファイルに書き、MsQuic の `ConfigurationLoadCredential` に渡した直後に削除する。証明書のホットリロードは行わない。
 
@@ -28,7 +27,7 @@ moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint="$FP"
 
 ## 動作
 
-- クライアント接続は ALPN `moqt-22`（`protocol.alpn_for(Draft22)`）の raw QUIC で受け付け、サーバー側 `SETUP`（`MAX_FILTER_RANGES=64`、`MOQT_IMPLEMENTATION` は `protocol.implementation_name_bytes("moq-mbt-relay")` が返す `moq-mbt-relay/0.10.0`）を送る。実装名の version は `protocol.implementation_version` を単一情報源とし、`moon.mod` の `version` と同期する。
+- クライアント接続は ALPN `moqt-22`（`protocol.alpn_for(Draft22)`）の raw QUIC で受け付け、サーバー側 `SETUP`（`MAX_FILTER_RANGES=64`、`MOQT_IMPLEMENTATION` は `protocol.implementation_name_bytes("moq-mbt-relay")` が返す `moq-mbt-relay/0.11.0`）を送る。実装名の version は `protocol.implementation_version` を単一情報源とし、`moon.mod` の `version` と同期する。
 - listener は raw QUIC の ALPN に加えて `h3` を提供する。`h3` を交渉した接続は HTTP/3 サーバーとして振る舞い、WebTransport over HTTP/3 draft-02（Chromium 159 の既定）でセッションを確立し、拡張 CONNECT が `moqt-22` subprotocol を選択した後に MoQ セッションを開始する。ストリームのリセットコードに使う WebTransport のアプリケーションエラーコード範囲は Chromium 159 に合わせて 32-bit の `0x52e4a40fa8db..0x52e5ac983162` を使う（draft-02 の古い 8-bit 範囲は使わない）。WebTransport セッションの close は CONNECT ストリームの終了と `CLOSE_WEBTRANSPORT_SESSION` capsule で扱い、relay から閉じるときも capsule と FIN を送る。`http3` の上限は [architecture notes](architecture.md) を参照する。
 - `PUBLISH` を受理して track を登録し、`SUBSCRIBE` / `REQUEST_UPDATE` を受理して Object stream と Datagram を subscriber ごとの Track Alias に書き換えて転送する。複数 publisher が同じ track を公開している間は track を維持する。
 - 停止処理中の link（`SUBSCRIBE_TRACKS` の終了など）は新しい Object stream target や Datagram を開かず、`REQUEST_UPDATE` を `0x0` で拒否して retire し、既存 target の drain が済んでから `PUBLISH_DONE` を完了する。publisher 終了時も既存の停止 `PUBLISH_DONE` code を上書きしない。停止した link が drain 完了または peer による PUBLISH 終了で片付いたときは、その元の `SUBSCRIBE_TRACKS` registration が残り、現在の prefix が track に再び一致していれば PUBLISH を再評価する。
@@ -73,6 +72,6 @@ bash scripts/check-relay-tls.sh
 bash scripts/check-relay-webtransport.sh
 ~~~
 
-`scripts/check-relay.sh` は Docker を使わずに loopback で `setup_probe`、publish/subscribe、Datagram、2 MiB Object、fan-out、`FETCH`、late-join、namespace 探索と `SUBSCRIBE_TRACKS` シナリオを実行する。`MOQ_RELAY_PORT` で待受 port、`MOQ_RELAY_SCENARIO_TIMEOUT` で各シナリオの期限を変更できる。`scripts/check-relay-tls.sh` は `Files` と `Generate` の両方で `/certificate.sha256` の値と実際の証明書の一致、`--tls-root` / `--tls-fingerprint` / `--tls-system-roots` / `--insecure` の成功と拒否、interop client のコマンドラインと環境変数、TLS 供給元の検証エラーを確認する。
+`scripts/check-relay.sh` は Docker を使わずに loopback で `setup_probe`、publish/subscribe、Datagram、2 MiB Object、fan-out、`FETCH`、late-join、namespace 探索と `SUBSCRIBE_TRACKS` シナリオを実行する。`MOQ_RELAY_PORT` で待受 port、`MOQ_RELAY_SCENARIO_TIMEOUT` で各シナリオの期限を変更できる。`scripts/check-relay-tls.sh` は `Files` と `Generate` の両方で `/certificate.sha256` の値と実際の証明書の一致、`--tls-root` / `--tls-fingerprint` / `--tls-system-roots` / `--tls-disable-verify` の成功と拒否、削除した `--insecure` と位置引数 `CERT KEY` の拒否、interop client のコマンドラインと環境変数、TLS 供給元の検証エラーを確認する。
 
-`scripts/check-relay-webtransport.sh` は `nix develop` 内で Playwright Chromium を使い、ネイティブリレーに対して raw QUIC の `setup_probe` とブラウザ WebTransport の接続を同時に実行し、ブラウザ subscriber の E2E（2 MiB Object と Object Datagram）とブラウザ publisher の E2E（2 MiB Object）を確認する。ネイティブリレーは upstream `REQUEST_UPDATE` を送らないため、ブラウザ publisher は `MOQ_INTEROP_BROWSER_WAIT_FOR_FORWARD=0` で forwarding 有効化を待たずに公開する。`MOQ_RELAY_BROWSER_TIMEOUT` で各ブラウザシナリオの期限を変更できる。
+`scripts/check-relay-webtransport.sh` は `nix develop` 内で Playwright Chromium を使い、ネイティブリレーに対して raw QUIC の `setup_probe` とブラウザ WebTransport の接続を同時に実行し、ブラウザ subscriber の E2E（2 MiB Object と Object Datagram）とブラウザ publisher の E2E（2 MiB Object）を確認する。ネイティブリレーは upstream `REQUEST_UPDATE` を送らないため、ブラウザ publisher は `MOQ_INTEROP_BROWSER_WAIT_FOR_FORWARD=0` で forwarding 有効化を待たずに公開する。native probe の `track_probe publish` は既定で最初の forwarding 更新を待つので、ネイティブリレーに対しては `--no-wait-forward` を付けて PUBLISH 受理後すぐ送信を始める（または `--wait-for-start` で stdin リリースまで待つ）。relay から `REQUEST_UPDATE` を受信した場合は forwarding 状態に従って一時停止・再開する。`MOQ_RELAY_BROWSER_TIMEOUT` で各ブラウザシナリオの期限を変更できる。

@@ -51,8 +51,6 @@ type Connection
 pub fn Connection::abort_send(Self, Int64, Int64) -> Unit raise TransportError
 pub fn Connection::begin_close(Self, error_code? : Int64) -> Unit
 pub fn Connection::close(Self, error_code? : Int64) -> Unit
-#deprecated
-pub fn Connection::connect(String, Int32, insecure? : Bool, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn Connection::connect_with_trust(String, Int32, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn Connection::datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
 pub fn Connection::has_stream_capacity(Self) -> Bool raise TransportError
@@ -63,7 +61,6 @@ pub fn Connection::next_event(Self, Int32) -> Event raise TransportError
 pub fn Connection::offered_version(Self) -> @protocol.Version
 pub fn Connection::open_bidi(Self) -> Int64 raise TransportError
 pub fn Connection::open_uni(Self) -> Int64 raise TransportError
-pub fn Connection::peek_event(Self, Int32) -> Event? raise TransportError
 pub fn Connection::poll_close(Self, UInt64, UInt64) -> Bool
 pub fn Connection::send(Self, Int64, Bytes, fin? : Bool) -> Unit raise TransportError
 pub fn Connection::send_datagram(Self, Bytes) -> DatagramSendId raise TransportError
@@ -148,7 +145,7 @@ pub fn[C] NativeClient::is_closed(Self[C]) -> Bool
 pub fn[C] NativeClient::next_deadline_ms(Self[C]) -> UInt64?
 pub fn[C : NativeConnectionOps] NativeClient::next_notice(Self[C], timeout_ms? : Int32) -> Result[NativeClientWait[@session.SessionNotice], NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(Self[C], timeout_ms? : Int32) -> Result[NativeClientWait[(@session.StreamPurpose, @session.StreamId)], NativeClientError]
-pub fn NativeClient::open(String, Int32, @protocol.Setup, insecure? : Bool, trust? : Trust, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
+pub fn NativeClient::open(String, Int32, @protocol.Setup, trust? : Trust, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::operations(Self[C]) -> @driver.SessionOperations
 pub fn[C : NativeConnectionOps] NativeClient::take_notices(Self[C]) -> Array[@session.SessionNotice]
 pub fn[C : NativeConnectionOps] NativeClient::take_opened_streams(Self[C]) -> Array[(@session.StreamPurpose, @session.StreamId)]
@@ -237,8 +234,6 @@ pub fn Server::accept(Self, Int32) -> Connection? raise TransportError
 pub fn Server::activity(Self) -> UInt64 raise TransportError
 pub fn Server::certificate_sha256(Self) -> Bytes
 pub fn Server::close(Self) -> Unit
-#deprecated
-pub fn Server::listen(String, String, String, Int32, config? : TransportConfig, version? : @protocol.Version, webtransport? : Bool) -> Self raise TransportError
 pub fn Server::listen_tls(ServerTls, String, Int32, config? : TransportConfig, version? : @protocol.Version, webtransport? : Bool) -> Self raise TransportError
 pub fn Server::port(Self) -> Int32 raise TransportError
 pub fn Server::wait(Self, UInt64, Int32) -> UInt64 raise TransportError

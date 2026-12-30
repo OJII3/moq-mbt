@@ -41,7 +41,7 @@ fn probe(
         Some(value) => value
         None => fail("unsupported MoQT ALPN: \{@utf8.decode_lossy(alpn)}")
       }
-    None => client.offered_version()
+    None => fail("transport did not report a negotiated ALPN")
   }
   let handshake = match
     @session.ClientHandshake::new(version, {
@@ -148,7 +148,7 @@ fn parse_trust_bool(text : String) -> Bool raise @transport.TransportError {
 
 ///|
 fn resolve_trust(
-  insecure : Bool,
+  disable_verify : Bool,
   roots : Array[String],
   fingerprints : Array[String],
   system_roots : Bool?,
@@ -156,10 +156,10 @@ fn resolve_trust(
   if system_roots is Some(_) && roots.is_empty() {
     raise TransportError("--tls-system-roots requires at least one --tls-root")
   }
-  if insecure {
+  if disable_verify {
     if !roots.is_empty() || !fingerprints.is_empty() || system_roots is Some(_) {
       raise TransportError(
-        "--insecure/--tls-disable-verify cannot be combined with --tls-root, --tls-fingerprint, or --tls-system-roots",
+        "--tls-disable-verify cannot be combined with --tls-root, --tls-fingerprint, or --tls-system-roots",
       )
     }
     return Insecure
@@ -185,7 +185,7 @@ fn main {
   let args = @env.args()
   if args.length() < 4 {
     eprintln(
-      "usage: setup_probe HOST PORT PATH [--insecure|--tls-disable-verify] [--tls-root=PATH]... [--tls-fingerprint=HEX]... [--tls-system-roots=true|false (requires --tls-root)]",
+      "usage: setup_probe HOST PORT PATH [--tls-disable-verify] [--tls-root=PATH]... [--tls-fingerprint=HEX]... [--tls-system-roots=true|false (requires --tls-root)]",
     )
     exit(2)
     return
@@ -203,14 +203,14 @@ fn main {
     return
   }
   let trust = try {
-    let mut insecure = false
+    let mut disable_verify = false
     let roots : Array[String] = []
     let fingerprints : Array[String] = []
     let mut system_roots : Bool? = None
     for index in 4..<args.length() {
       let arg = args[index]
-      if arg == "--insecure" || arg == "--tls-disable-verify" {
-        insecure = true
+      if arg == "--tls-disable-verify" {
+        disable_verify = true
       } else if arg.has_prefix("--tls-root=") {
         roots.push(arg[11:].to_owned())
       } else if arg.has_prefix("--tls-fingerprint=") {
@@ -221,7 +221,7 @@ fn main {
         raise @transport.TransportError("unknown option: \{arg}")
       }
     }
-    resolve_trust(insecure, roots, fingerprints, system_roots)
+    resolve_trust(disable_verify, roots, fingerprints, system_roots)
   } catch {
     error => {
       match error {

@@ -216,17 +216,18 @@ fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
     | Stream(StreamSendFinishedNotice(_, _))
     | Datagram(DatagramQueuedNotice(_))
     | Datagram(DatagramLocalWriteFailedNotice(_, _)) => 0L
-    Control(@session.ControlNotice::..) => 0L
-    Publish(@session.PublishNotice::..) => 0L
-    Subscribe(@session.SubscribeNotice::..) => 0L
-    SubscribeTracks(@session.SubscribeTracksNotice::..) => 0L
-    Fetch(@session.FetchNotice::..) => 0L
-    Namespace(@session.NamespaceNotice::..) => 0L
-    TrackStatus(@session.TrackStatusNotice::..) => 0L
-    Object(@session.ObjectNotice::..) => 0L
-    Datagram(@session.DatagramNotice::..) => 0L
-    Stream(@session.StreamNotice::..) => 0L
-    Lifecycle(@session.LifecycleNotice::..) => 0L
-    @session.SessionNotice::.. => 0L
+    Control(@session.ControlNotice::..) => notice_unknown_size_bytes
+    Publish(@session.PublishNotice::..) => notice_unknown_size_bytes
+    Subscribe(@session.SubscribeNotice::..) => notice_unknown_size_bytes
+    SubscribeTracks(@session.SubscribeTracksNotice::..) =>
+      notice_unknown_size_bytes
+    Fetch(@session.FetchNotice::..) => notice_unknown_size_bytes
+    Namespace(@session.NamespaceNotice::..) => notice_unknown_size_bytes
+    TrackStatus(@session.TrackStatusNotice::..) => notice_unknown_size_bytes
+    Object(@session.ObjectNotice::..) => notice_unknown_size_bytes
+    Datagram(@session.DatagramNotice::..) => notice_unknown_size_bytes
+    Stream(@session.StreamNotice::..) => notice_unknown_size_bytes
+    Lifecycle(@session.LifecycleNotice::..) => notice_unknown_size_bytes
+    @session.SessionNotice::.. => notice_unknown_size_bytes
   }
 }

@@ -60,12 +60,12 @@ check_scenario() {
 }
 
 check_scenario "connection setup and close" \
-  "$setup_probe" 127.0.0.1 "$port" /interop --insecure
+  "$setup_probe" 127.0.0.1 "$port" /interop --tls-disable-verify
 check_scenario "request lifecycle" \
-  "$track_probe" lifecycle 127.0.0.1 "$port" /interop --insecure
+  "$track_probe" lifecycle 127.0.0.1 "$port" /interop --tls-disable-verify
 check_scenario "datagram send buffers" \
-  "$track_probe" datagram-smoke 127.0.0.1 "$port" /interop --insecure
+  "$track_probe" datagram-smoke 127.0.0.1 "$port" /interop --tls-disable-verify
 check_scenario "namespace lifecycle" \
-  "$track_probe" namespace 127.0.0.1 "$port" /interop --insecure
+  "$track_probe" namespace 127.0.0.1 "$port" /interop --tls-disable-verify
 
 echo "Native memory checks passed: no definite or possible leaks"

@@ -494,7 +494,7 @@ struct Session {
 /// `parameters` replacing the earlier ones.
 pub fn Session::new(
   role : SessionRole,
-  version : Version,
+  version : @protocol.Version,
   setup : @protocol.Setup,
   desired_subscriptions~ : Array[DesiredSubscription] = [],
   config~ : SessionConfig = SessionConfig::default(),

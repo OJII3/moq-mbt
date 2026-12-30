@@ -20,6 +20,74 @@ priv struct RelayConnectionEntry[C] {
 }
 
 ///|
+priv struct RelayPumpDriver[C] {
+  pump : @transport.QuicSessionPump[C]
+}
+
+///|
+impl[C : @transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
+  C,
+] with fn operations(self) {
+  @transport.QuicSessionPump::operations(self.pump)
+}
+
+///|
+impl[C : @transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
+  C,
+] with fn failed(self) {
+  @transport.QuicSessionPump::failed(self.pump)
+}
+
+///|
+impl[C : @transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
+  C,
+] with fn receive(self, event) {
+  @transport.QuicSessionPump::receive(self.pump, event)
+}
+
+///|
+impl[C : @transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
+  C,
+] with fn set_time(self, now_ms) {
+  @transport.QuicSessionPump::set_now_ms(self.pump, now_ms)
+}
+
+///|
+impl[C : @transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
+  C,
+] with fn tick(self) {
+  @transport.QuicSessionPump::tick(self.pump)
+}
+
+///|
+impl[C : @transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
+  C,
+] with fn next_deadline_ms(self) {
+  @transport.QuicSessionPump::next_deadline_ms(self.pump)
+}
+
+///|
+impl[C : @transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
+  C,
+] with fn take_notices(self) {
+  @transport.QuicSessionPump::take_notices(self.pump)
+}
+
+///|
+impl[C : @transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
+  C,
+] with fn take_opened_streams(self) {
+  @transport.QuicSessionPump::take_opened_streams(self.pump)
+}
+
+///|
+impl[C : @transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
+  C,
+] with fn close(self) {
+  @transport.QuicSessionPump::begin_close(self.pump)
+}
+
+///|
 priv struct RelayListener[C] {
   activity : () -> UInt64 raise @transport.TransportError
   accept : (Int32) -> C? raise @transport.TransportError
@@ -459,7 +527,13 @@ fn[C : RelayConnectionOps] RelayEngine::add_connection(
   connection : C,
   now_ms : UInt64,
 ) -> Unit {
-  let negotiated : Bytes? = connection.negotiated_alpn() catch { _ => None }
+  let negotiated : Bytes? = connection.negotiated_alpn() catch {
+    _ => {
+      @transport.ConnectionOps::close_connection(connection, 0)
+      self.closing_connections.push(connection)
+      return
+    }
+  }
   let version = match negotiated {
     Some(alpn) =>
       match @protocol.version_from_alpn_bytes(alpn) {
@@ -487,21 +561,9 @@ fn[C : RelayConnectionOps] RelayEngine::add_connection(
     driver_config=self.config.relay.driver_config,
   )
   driver.set_now_ms(now_ms)
-  let port = @relay_core.RelayConnectionPort::new(
-    operations=@transport.QuicSessionPump::operations(driver),
-    failed=fn() { @transport.QuicSessionPump::failed(driver) },
-    receive=fn(event) { @transport.QuicSessionPump::receive(driver, event) },
-    set_time=fn(now) { @transport.QuicSessionPump::set_now_ms(driver, now) },
-    tick=fn() { @transport.QuicSessionPump::tick(driver) },
-    next_deadline_ms=fn() {
-      @transport.QuicSessionPump::next_deadline_ms(driver)
-    },
-    take_notices=fn() { @transport.QuicSessionPump::take_notices(driver) },
-    take_opened_streams=fn() {
-      @transport.QuicSessionPump::take_opened_streams(driver)
-    },
-    close=fn() { @transport.QuicSessionPump::begin_close(driver) },
-  )
+  let port = @relay_core.RelayConnectionPort::from_driver(driver=RelayPumpDriver::{
+    pump: driver,
+  })
   match self.core.add_connection(port) {
     Some(id) => self.connections[id] = { connection, driver, version, }
     None => self.closing_connections.push(connection)
@@ -546,6 +608,45 @@ fn[C : RelayConnectionOps] RelayEngine::pull_connection_event(
 }
 
 ///|
+fn[C : RelayConnectionOps] RelayEngine::handle_connected(
+  self : RelayEngine[C],
+  conn : RelayConnectionEntry[C],
+  id : Int64,
+) -> Bool {
+  let negotiated : Bytes? = conn.connection.negotiated_alpn() catch {
+    _ => {
+      @transport.ConnectionOps::close_connection(conn.connection, 0)
+      self.core.transport_closed(id)
+      return false
+    }
+  }
+  let version_matches = match negotiated {
+    Some(alpn) =>
+      match @protocol.version_from_alpn_bytes(alpn) {
+        Some(value) => value == conn.version
+        None => false
+      }
+    None => false
+  }
+  if !version_matches {
+    @transport.ConnectionOps::close_connection(conn.connection, 0)
+    self.core.transport_closed(id)
+    return false
+  }
+  let raw : @transport.DatagramSendCapability? = Some(
+    conn.connection.datagram_send_capability(),
+  ) catch {
+    _ => None
+  }
+  let capability : @relay_core.RelayDatagramCapability? = match raw {
+    Some(cap) => Some({ enabled: cap.enabled, max_length: cap.max_length, })
+    None => None
+  }
+  self.core.connected(id, capability)
+  self.core.connection_active(id)
+}
+
+///|
 fn[C : RelayConnectionOps] RelayEngine::drain_transport_events(
   self : RelayEngine[C],
 ) -> Unit {
@@ -564,39 +665,10 @@ fn[C : RelayConnectionOps] RelayEngine::drain_transport_events(
         }
         Blocked => running = false
         Event(Timeout) => running = false
-        Event(Connected) => {
-          let negotiated : Bytes? = conn.connection.negotiated_alpn() catch {
-            _ => None
-          }
-          let version_matches = match negotiated {
-            Some(alpn) =>
-              match @protocol.version_from_alpn_bytes(alpn) {
-                Some(value) => value == conn.version
-                None => false
-              }
-            None => true
-          }
-          if !version_matches {
-            @transport.ConnectionOps::close_connection(conn.connection, 0)
-            self.core.transport_closed(id)
+        Event(Connected) =>
+          if !self.handle_connected(conn, id) {
             running = false
-          } else {
-            let raw : @transport.DatagramSendCapability? = Some(
-              conn.connection.datagram_send_capability(),
-            ) catch {
-              _ => None
-            }
-            let capability : @relay_core.RelayDatagramCapability? = match raw {
-              Some(cap) =>
-                Some({ enabled: cap.enabled, max_length: cap.max_length, })
-              None => None
-            }
-            self.core.connected(id, capability)
-            if !self.core.connection_active(id) {
-              running = false
-            }
           }
-        }
         Event(event) => {
           let terminal = match event {
             Closed(_) | TransportClosed(_) | AllocationFailed => true

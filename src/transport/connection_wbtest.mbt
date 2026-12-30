@@ -253,7 +253,7 @@ test "stream close purge mask selects only stream-scoped native events" {
 }
 
 ///|
-fn closed_connection_with_pending_event(event : Event) -> Connection {
+fn closed_connection() -> Connection {
   {
     raw: None,
     config: TransportConfig::default(),
@@ -263,7 +263,6 @@ fn closed_connection_with_pending_event(event : Event) -> Connection {
     force_shutdown_requested: false,
     force_shutdown_ms: None,
     event_queue_failed: false,
-    pending_event: Some(event),
     negotiated_alpn: None,
     datagram_capability: { enabled: false, max_length: 0, },
     close_observers: [],
@@ -283,8 +282,8 @@ fn closed_connection_with_pending_event(event : Event) -> Connection {
 }
 
 ///|
-test "closed connection discards stale peeked events consistently" {
-  let connection = closed_connection_with_pending_event(Closed(0L))
+test "closed connection reports ConnectionClosed from next_event" {
+  let connection = closed_connection()
   let next_raised = try {
     ignore(connection.next_event(0))
     false
@@ -293,17 +292,6 @@ test "closed connection discards stale peeked events consistently" {
     _ => false
   }
   assert_true(next_raised)
-  assert_true(connection.pending_event is None)
-  let peeked = closed_connection_with_pending_event(Closed(0L))
-  let peek_raised = try {
-    ignore(peeked.peek_event(0))
-    false
-  } catch {
-    ConnectionClosed => true
-    _ => false
-  }
-  assert_true(peek_raised)
-  assert_true(peeked.pending_event is None)
 }
 
 ///|

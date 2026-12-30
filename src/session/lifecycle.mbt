@@ -224,9 +224,9 @@ pub fn Session::state(self : Session) -> SessionState {
 /// Whether the session reached its terminal `Closed` state.
 ///
 /// The transition to `Closed` emits exactly one `SessionEndedNotice`, returned
-/// by the effects of the call that closed the session (or left in the
-/// compatibility queue for action-only methods). Adapters and drivers can poll
-/// `is_closed()` to observe termination without depending on notice delivery.
+/// with the effects of the call that closed the session. Adapters and drivers
+/// can poll `is_closed()` to observe termination without depending on notice
+/// delivery.
 /// Once closed, `receive` returns `Ok([])` without emitting actions or notices,
 /// and `close` returns no actions.
 pub fn Session::is_closed(self : Session) -> Bool {

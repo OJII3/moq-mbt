@@ -182,7 +182,7 @@ openssl x509 -req -in "$task_tmp/server2.csr" -CA "$task_tmp/ca2.pem" \
   -days 1 -sha256 -extfile "$task_tmp/server2.ext" \
   >>"$task_tmp/openssl.log" 2>&1
 
-"$relay_bin" "$task_tmp/cert.pem" "$task_tmp/key.pem" \
+"$relay_bin" --listen-tls-cert="$task_tmp/cert.pem" --listen-tls-key="$task_tmp/key.pem" \
   --bind=127.0.0.1 --port=0 --web-http-listen=127.0.0.1:0 \
   >"$task_tmp/files-relay.log" 2>&1 &
 relay_pid=$!
@@ -211,7 +211,6 @@ run_setup "files pinned setup" "--tls-fingerprint=$expected_fingerprint"
 run_setup "files root setup" "--tls-root=$task_tmp/cert.pem"
 run_setup "files multiple roots setup" "--tls-root=$task_tmp/cert.pem" "--tls-root=$task_tmp/cert.pem"
 run_setup "files root plus system setup" "--tls-root=$task_tmp/cert.pem" "--tls-system-roots=true"
-run_setup "files insecure setup" "--insecure"
 run_setup "files tls-disable-verify setup" "--tls-disable-verify"
 run_setup_fail "wrong fingerprint" "does not match" "--tls-fingerprint=0000000000000000000000000000000000000000000000000000000000000000"
 run_setup_fail "default system trust rejects self-signed" "QUIC failed while connecting"
@@ -228,8 +227,10 @@ run_expect_exit "invalid fingerprint length exit 2" 2 "32 bytes" \
   "$setup_probe" 127.0.0.1 "$port" /interop "--tls-fingerprint=00"
 run_expect_exit "unknown setup option exit 2" 2 "unknown option" \
   "$setup_probe" 127.0.0.1 "$port" /interop "--bogus"
-run_expect_exit "insecure with root exit 2" 2 "cannot be combined" \
-  "$setup_probe" 127.0.0.1 "$port" /interop "--insecure" "--tls-root=$task_tmp/cert.pem"
+run_expect_exit "tls-disable-verify with root exit 2" 2 "cannot be combined" \
+  "$setup_probe" 127.0.0.1 "$port" /interop "--tls-disable-verify" "--tls-root=$task_tmp/cert.pem"
+run_expect_exit "insecure alias rejected exit 2" 2 "unknown option" \
+  "$setup_probe" 127.0.0.1 "$port" /interop "--insecure"
 run_interop "interop fingerprint" "--test=setup-only" "--tls-fingerprint=$expected_fingerprint"
 if ! RELAY_URL="moqt://127.0.0.1:$port/interop" TLS_FINGERPRINT="$expected_fingerprint" \
   timeout --signal=TERM --kill-after=5s 15s "$track_probe" --test=setup-only \
@@ -331,7 +332,9 @@ run_expect_exit "relay empty key path exit 2" 2 "requires a non-empty path" \
 run_expect_exit "relay generate plus files exit 2" 2 "cannot be combined" \
   "$relay_bin" --listen-tls-cert="$task_tmp/cert.pem" --listen-tls-key="$task_tmp/key.pem" \
   --listen-tls-generate=localhost --bind=127.0.0.1 --port=0
-run_expect_exit "relay positional plus flags exit 2" 2 "cannot combine positional CERT KEY" \
+run_expect_exit "relay positional CERT KEY exit 2" 2 "positional CERT KEY is not supported" \
+  "$relay_bin" "$task_tmp/cert.pem" "$task_tmp/key.pem" --bind=127.0.0.1 --port=0
+run_expect_exit "relay positional plus flags exit 2" 2 "positional CERT KEY is not supported" \
   "$relay_bin" "$task_tmp/cert.pem" "$task_tmp/key.pem" --listen-tls-generate=localhost
 run_expect_exit "relay invalid generate host exit 2" 2 "invalid TLS host name" \
   "$relay_bin" --listen-tls-generate="bad host" --bind=127.0.0.1 --port=0

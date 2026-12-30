@@ -147,8 +147,8 @@ fn interop_client_mode(args : Array[String]) -> Bool {
   }
   args.length() == 1 &&
   (
-    @env.get_env_var("RELAY_URL") is Some(_) ||
-    @env.get_env_var("TESTCASE") is Some(_)
+    interop_env_nonempty("RELAY_URL") is Some(_) ||
+    interop_env_nonempty("TESTCASE") is Some(_)
   )
 }
 
@@ -167,7 +167,7 @@ fn parse_interop_options(
     let arg = args[index]
     match arg {
       "--list" | "-l" => list = true
-      "--tls-disable-verify" => trust_options.set_insecure()
+      "--tls-disable-verify" => trust_options.set_disable_verify()
       "--verbose" | "-v" => verbose = true
       "--help" | "-h" => help = true
       "-r" | "--relay" => {

@@ -39,7 +39,7 @@ docker run --rm \
   moq-mbt-interop-client:latest
 ~~~
 
-image は `ghcr.io/ojii3/moq-mbt-interop-client` として `main` への push で `:latest`、release tag では対応する MOQT draft を接頭辞にした tag（例: `draft22-v0.10.0`）で公開される。relay の hostname は container の Docker network から到達できる必要がある。Native image は `docker/openssl.cnf` で TLS key share を `secp384r1` 優先にし、X25519 のみの ClientHello を拒否する relay（`cdn.moq.dev`）とも接続できるようにする。
+image は `ghcr.io/ojii3/moq-mbt-interop-client` として `main` への push で `:latest`、release tag では対応する MOQT draft を接頭辞にした tag（例: `draft22-v0.11.0`）で公開される。relay の hostname は container の Docker network から到達できる必要がある。Native image は `docker/openssl.cnf` で TLS key share を `secp384r1` 優先にし、X25519 のみの ClientHello を拒否する relay（`cdn.moq.dev`）とも接続できるようにする。
 
 ## ローカルで再現する
 
@@ -67,4 +67,4 @@ nix develop -c moon run --release --target native src/cmd/setup_probe -- \
   relay.example.com 443 /moq
 ~~~
 
-引数はホスト、ポート、MoQ URI の path と query。クライアントは `protocol.alpn_for(Draft22)` が返す ALPN `moqt-22` だけを提示し、QUIC DATAGRAM の交渉を確認してから SETUP を送る。Native QUIC 用の PATH、AUTHORITY、MOQT_IMPLEMENTATION を含める。MOQT_IMPLEMENTATION は `protocol.implementation_name_bytes` が `moon.mod` の version と同期した `protocol.implementation_version` から組み立てる。接続から相手の SETUP 受信までの期限は 10 秒。相手の SETUP 受信と自分の SETUP の ACK を待ってから接続を終了する。証明書検証は既定で有効で、`--tls-root=PATH`、`--tls-fingerprint=HEX`、`--tls-system-roots=true|false`、`--insecure` / `--tls-disable-verify` で切り替える。カスタムルートは Linux の MsQuic OpenSSL backend でのみ対応する。自己署名 relay の fingerprint を HTTP で配布する場合は [local interop notes](interop-local.md) と [relay notes](relay.md) を参照する。
+引数はホスト、ポート、MoQ URI の path と query。クライアントは `protocol.alpn_for(Draft22)` が返す ALPN `moqt-22` だけを提示し、QUIC DATAGRAM の交渉を確認してから SETUP を送る。Native QUIC 用の PATH、AUTHORITY、MOQT_IMPLEMENTATION を含める。MOQT_IMPLEMENTATION は `protocol.implementation_name_bytes` が `moon.mod` の version と同期した `protocol.implementation_version` から組み立てる。接続から相手の SETUP 受信までの期限は 10 秒。相手の SETUP 受信と自分の SETUP の ACK を待ってから接続を終了する。証明書検証は既定で有効で、`--tls-root=PATH`、`--tls-fingerprint=HEX`、`--tls-system-roots=true|false`、`--tls-disable-verify` で切り替える。`--insecure` は削除済みで、指定すると未知のオプションとして exit code 2 で拒否する。カスタムルートは Linux の MsQuic OpenSSL backend でのみ対応する。自己署名 relay の fingerprint を HTTP で配布する場合は [local interop notes](interop-local.md) と [relay notes](relay.md) を参照する。

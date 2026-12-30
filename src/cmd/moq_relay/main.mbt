@@ -6,11 +6,10 @@ extern "C" fn flush_stdout() -> Unit = "moq_relay_flush_stdout"
 
 ///|
 fn usage() -> String {
-  "usage: moq_relay CERT KEY [--bind=HOST] [--port=PORT]\n" +
-  "       moq_relay --listen-tls-cert=PATH --listen-tls-key=PATH [--bind=HOST] [--port=PORT]\n" +
+  "usage: moq_relay --listen-tls-cert=PATH --listen-tls-key=PATH [--bind=HOST] [--port=PORT]\n" +
   "       moq_relay --listen-tls-generate=HOST[,HOST...] [--bind=HOST] [--port=PORT]\n" +
-  "  TLS source (exactly one): positional CERT KEY, --listen-tls-cert with\n" +
-  "    --listen-tls-key, or --listen-tls-generate (repeatable, comma-separated IP/DNS hosts)\n" +
+  "  TLS source (exactly one): --listen-tls-cert with --listen-tls-key, or\n" +
+  "    --listen-tls-generate (repeatable, comma-separated IP/DNS hosts)\n" +
   "  certificate fingerprint HTTP endpoint: --web-http-listen=HOST:PORT\n" +
   "  relay limits: --max-connections=N --max-tracks=N --max-namespaces=N\n" +
   "    --max-cache-bytes-per-track=N --max-cache-bytes-total=N\n" +
@@ -130,7 +129,6 @@ fn main {
   let mut port_text = "4443"
   let mut config = @relay.RelayServerConfig::default()
   let mut valid = true
-  let positionals : Array[String] = []
   let tls_certs : Array[String] = []
   let tls_keys : Array[String] = []
   let tls_generate_hosts : Array[String] = []
@@ -140,7 +138,10 @@ fn main {
   while index < args.length() {
     let arg = args[index]
     if !arg.has_prefix("--") {
-      positionals.push(arg)
+      eprintln(
+        "moq_relay: positional CERT KEY is not supported; use --listen-tls-cert=PATH --listen-tls-key=PATH or --listen-tls-generate=HOSTS",
+      )
+      valid = false
     } else if arg.has_prefix("--bind=") {
       bind_host = arg[7:].to_owned()
     } else if arg.has_prefix("--port=") {
@@ -481,18 +482,7 @@ fn main {
   }
   let mut tls_source : @transport.ServerTls? = None
   if valid {
-    let positional_tls = positionals.length() == 2
-    if positionals.length() != 0 && positionals.length() != 2 {
-      eprintln(
-        "moq_relay: pass CERT KEY as two positional arguments or use --listen-tls-* options",
-      )
-      valid = false
-    } else if positional_tls && listen_tls_flag_seen {
-      eprintln(
-        "moq_relay: cannot combine positional CERT KEY with --listen-tls-* options",
-      )
-      valid = false
-    } else if listen_tls_flag_seen {
+    if listen_tls_flag_seen {
       if !tls_certs.is_empty() || !tls_keys.is_empty() {
         if tls_certs.length() != 1 || tls_keys.length() != 1 {
           eprintln(
@@ -517,13 +507,9 @@ fn main {
         )
         valid = false
       }
-    } else if positional_tls {
-      tls_source = Some(
-        @transport.ServerTls::files(positionals[0], positionals[1]),
-      )
     } else {
       eprintln(
-        "moq_relay: no TLS certificate source; pass CERT KEY, --listen-tls-cert/--listen-tls-key, or --listen-tls-generate=HOSTS",
+        "moq_relay: no TLS certificate source; use --listen-tls-cert with --listen-tls-key, or --listen-tls-generate=HOSTS",
       )
       valid = false
     }

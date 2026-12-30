@@ -1,8 +1,4 @@
 ///|
-#warnings("-missing_doc")
-pub using @protocol {type Version}
-
-///|
 struct ClientHandshake {
   state : SetupHandshakeState
 }
@@ -12,7 +8,7 @@ struct ClientHandshake {
 /// default matches `SessionConfig::control_stream_buffer_limit`. Construct
 /// before opening the transport control stream.
 pub fn ClientHandshake::new(
-  version : Version,
+  version : @protocol.Version,
   setup : @protocol.Setup,
   buffer_limit~ : UInt64 = default_handshake_buffer_limit,
 ) -> Result[ClientHandshake, HandshakeError] {
@@ -25,7 +21,7 @@ pub fn ClientHandshake::new(
 ///|
 /// The version fixed when the handshake was constructed, not inferred from
 /// received bytes.
-pub fn ClientHandshake::version(self : ClientHandshake) -> Version {
+pub fn ClientHandshake::version(self : ClientHandshake) -> @protocol.Version {
   self.state.version()
 }
 

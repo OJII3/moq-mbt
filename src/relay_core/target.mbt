@@ -54,11 +54,14 @@ fn RelayCore::handle_object_received(
     Some(existing) => existing
     None => {
       let subgroup_id = match header.subgroup_id_mode {
-        Zero => 0UL
-        Explicit(value) => value
-        FirstObject => if frames.is_empty() { 0UL } else { frames[0].object_id }
-        @protocol.SubgroupIdMode::.. => 0UL
+        Zero => Some(0UL)
+        Explicit(value) => Some(value)
+        FirstObject =>
+          Some(if frames.is_empty() { 0UL } else { frames[0].object_id })
+        @protocol.SubgroupIdMode::.. => None
       }
+      guard subgroup_id is Some(value) else { return }
+      let subgroup_id = value
       let targets : Array[Int64] = []
       for link_id in sorted_int64_keys(hub.links) {
         guard hub.links.get(link_id) is Some(link) else { continue }

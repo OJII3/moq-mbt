@@ -3,6 +3,11 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 source scripts/interop-relay.sh
+implementation_version=$(sed -n 's/^pub let implementation_version : String = "\([^"]*\)"$/\1/p' src/protocol/version.mbt | head -n 1)
+if [[ -z "$implementation_version" ]]; then
+  echo "could not read implementation_version from src/protocol/version.mbt" >&2
+  exit 1
+fi
 task_tmp=$(mktemp -d)
 publisher_pid=
 subscriber_pid=
@@ -59,7 +64,7 @@ if "$setup_probe" \
 fi
 
 if ! "$setup_probe" \
-  127.0.0.1 "$port" /interop --insecure >"$task_tmp/probe.log" 2>&1; then
+  127.0.0.1 "$port" /interop --tls-disable-verify >"$task_tmp/probe.log" 2>&1; then
   cat "$task_tmp/probe.log" >&2
   cat "$task_tmp/relay.log" >&2
   exit 1
@@ -150,7 +155,7 @@ run_publish_fanout() {
   exec 3<>"$fifo"
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$runner_client" publish 127.0.0.1 "$port" /interop interop \
-    "$name" "$groups" "$objects" --insecure --wait-for-start \
+    "$name" "$groups" "$objects" --tls-disable-verify --wait-for-start \
     <&3 >"$publisher_log" 2>&1 &
   publisher_pid=$!
   wait_for_log 'PUBLISH request accepted' "$publisher_log" "$publisher_pid" \
@@ -160,7 +165,7 @@ run_publish_fanout() {
   for ((index = 1; index <= subscribers; index++)); do
     timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
       "$runner_client" subscribe 127.0.0.1 "$port" /interop interop \
-      "$name" "$groups" "$objects" --insecure \
+      "$name" "$groups" "$objects" --tls-disable-verify \
       >"$task_tmp/$name-subscriber-$index.log" 2>&1 &
     sub_pids+=("$!")
     extra_pids+=("$!")
@@ -197,10 +202,10 @@ run_publish_fanout() {
   done
 }
 
-run_scaled_publish_subscribe multi-object 3 2 --insecure
-run_scaled_publish_subscribe large-object 1 1 --object-bytes=2097152 --insecure
+run_scaled_publish_subscribe multi-object 3 2 --tls-disable-verify
+run_scaled_publish_subscribe large-object 1 1 --object-bytes=2097152 --tls-disable-verify
 run_publish_fanout fanout 3 2 3
-run_scaled_publish_subscribe bulk-objects 32 8 --insecure
+run_scaled_publish_subscribe bulk-objects 32 8 --tls-disable-verify
 
 runner_tests=(
   setup-only
@@ -254,7 +259,7 @@ for test_case in "${runner_tests[@]}"; do
   if [[ "$(head -n 1 "$runner_log")" != "TAP version 14" ]] ||
     ! grep -Fxq "ok 1 - $test_case" "$runner_log" ||
     ! grep -Eq '^  duration_ms: [0-9]+$' "$runner_log" ||
-    ! grep -Fxq '  implementation_version: "0.10.0"' "$runner_log" ||
+    ! grep -Fxq "  implementation_version: \"$implementation_version\"" "$runner_log" ||
     ! grep -Fxq '      moqt_version: "moqt-22"' "$runner_log" ||
     ! grep -Fxq '      transport: "quic"' "$runner_log" ||
     ! grep -Fxq '      alpn: "moqt-22"' "$runner_log"; then
