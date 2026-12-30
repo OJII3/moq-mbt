@@ -59,7 +59,11 @@ pub(all) struct SessionConfig {
   /// value and the subscription's nonzero delivery timeouts. Zero disables
   /// the fallback timer when the subscription has no delivery timeout; a
   /// nonzero subscription delivery timeout still arms the timer. Default
-  /// 10000 ms.
+  /// 10000 ms. A Stream Count of 2^64-1 (the publisher could not count its
+  /// streams) releases the notice as soon as the currently open streams close
+  /// instead of waiting for the timer; streams that open later are discarded
+  /// because waiting for 2^64-1 observed streams is impossible. Draft 22 §9.9
+  /// allows a timer or another mechanism for this case.
   publish_done_drain_timeout_ms : UInt64
   /// Maximum number of retained closed request-stream route tombstones, and
   /// maximum number of lightweight discarded markers retained for evicted

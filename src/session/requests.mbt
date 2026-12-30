@@ -830,12 +830,12 @@ fn Session::receive_publish_done(
     None
   }
   request.object_drain.begin(message, drain_timeout, now_ms)
-  let fill_actions = self.stop_open_fill_fetches_on_publish_done(request_id)
   let fin_actions = match request.core.stream {
     Some(stream) => self.request_local_fin_actions(stream)
     None => []
   }
-  match self.take_ready_publish_done(request_id) {
+  let (ready_done, fill_actions) = self.take_ready_publish_done(request_id)
+  match ready_done {
     Some(done) => {
       self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
       Ok(fill_actions + fin_actions)
@@ -882,10 +882,10 @@ fn Session::note_request_object_stream_closed(
 fn Session::take_ready_publish_done(
   self : Session,
   request_id : RequestId,
-) -> @protocol.PublishDoneMessage? {
+) -> (@protocol.PublishDoneMessage?, Array[SessionAction]) {
   let request = match self.requests.track_request(request_id) {
     Some(value) => value
-    None => return None
+    None => return (None, [])
   }
   match request.object_drain.take_ready_done() {
     Some(message) => {
@@ -907,10 +907,11 @@ fn Session::take_ready_publish_done(
         _ => ()
       }
       request.track_alias = None
+      let stop_actions = self.stop_open_fill_fetches_on_publish_done(request_id)
       self.discard_unopened_fill_fetches(request_id)
-      Some(message)
+      (Some(message), stop_actions)
     }
-    None => None
+    None => (None, [])
   }
 }
 
@@ -968,13 +969,18 @@ fn Session::expire_publish_done_drains(self : Session) -> Array[SessionAction] {
       Some(request) =>
         if request.object_drain.pending_done is Some(_) {
           request.object_drain.pending_done_expired = true
-          if self.take_ready_publish_done(request_id) is Some(done) {
-            actions.append(
-              self.cancel_incoming_object_streams(
-                request_id, delivery_timeout_error_code,
-              ),
-            )
-            self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+          let (done, stop_actions) = self.take_ready_publish_done(request_id)
+          match done {
+            Some(done) => {
+              actions.append(stop_actions)
+              actions.append(
+                self.cancel_incoming_object_streams(
+                  request_id, delivery_timeout_error_code,
+                ),
+              )
+              self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+            }
+            None => ()
           }
         }
       None => ()

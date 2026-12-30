@@ -106,7 +106,7 @@ fn Session::terminate_fetch(
     Some(_) | None => ()
   }
   if fetch.fill && fetch.locally_initiated {
-    self.complete_fill_owner_publish_done(fetch.drain_owner())
+    actions.append(self.complete_fill_owner_publish_done(fetch.drain_owner()))
   }
   match fetch.core.stream {
     Some(stream) => self.refresh_request_stream_route(stream)
@@ -1621,7 +1621,10 @@ fn fill_filter_has_no_range(filter : @protocol.LocationFilter) -> Bool {
 ///|
 /// Rebuilds a local subscription's initial fill fetch when a fill data stream
 /// arrives for a subscription whose fill fetch was discarded before the peer
-/// reported a Largest Object.
+/// reported a Largest Object. Only the initial fill fetch (whose Request ID is
+/// the subscription Request ID) is restored; fill fetches created by a
+/// REQUEST_UPDATE carry the update's Request ID and are not restored after
+/// eviction.
 fn Session::restore_fill_fetch(self : Session, request_id : RequestId) -> Bool {
   let request = match self.requests.track_request(request_id) {
     Some(value) if value.kind == Subscribing &&
@@ -1669,14 +1672,21 @@ fn Session::restore_fill_fetch(self : Session, request_id : RequestId) -> Bool {
 fn Session::complete_fill_owner_publish_done(
   self : Session,
   request_id : RequestId,
-) -> Unit {
-  guard self.requests.track_request(request_id) is Some(_) else { return }
-  if self.take_ready_publish_done(request_id) is Some(done) {
-    self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+) -> Array[SessionAction] {
+  guard self.requests.track_request(request_id) is Some(_) else { return [] }
+  let (done, actions) = self.take_ready_publish_done(request_id)
+  match done {
+    Some(done) => self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+    None => ()
   }
+  actions
 }
 
 ///|
+/// Stop fill fetches that are still open for a subscription when its
+/// PUBLISH_DONE is released. This runs only after the PUBLISH_DONE drain
+/// completes or its timer expires, so in-flight fill Objects are delivered
+/// before the stream is cancelled.
 fn Session::stop_open_fill_fetches_on_publish_done(
   self : Session,
   subscription_request_id : RequestId,
