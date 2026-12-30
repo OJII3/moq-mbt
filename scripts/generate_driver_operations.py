@@ -25,6 +25,7 @@ SESSION_SPECIAL_CASES = {
     "close": "close",
     "forget_desired_subscriptions": "forget_unit",
     "open_object_group": "wrap_group_writer",
+    "open_next_object_group": "wrap_group_writer",
     "state": "direct",
     "is_closed": "driver_closed",
     "desired_subscriptions": "direct",
@@ -38,6 +39,7 @@ SESSION_SPECIAL_CASES = {
     "goaway_received": "direct",
     "goaway_deadline_ms": "direct",
     "datagram_track": "direct",
+    "next_group_id": "direct",
     "register_published_track": "query",
 }
 
@@ -45,12 +47,18 @@ WRITER_EXCLUSIONS: dict[tuple[str, str], str] = {}
 
 WRITER_SPECIAL_CASES = {
     ("ObjectGroupWriter", "token"): "direct",
+    ("ObjectGroupWriter", "group_id"): "direct",
     ("ObjectGroupWriter", "begin_object"): "wrap_object_writer",
 }
 
 RECEIVER_WRAPPERS = {
     "ObjectGroupWriter": ("SessionObjectGroupWriter", "@session.ObjectGroupWriter"),
     "ObjectWriter": ("SessionObjectWriter", "@session.ObjectWriter"),
+}
+
+WRITER_DIRECT_DOCS = {
+    ("ObjectGroupWriter", "token"): "/// Return the current Object stream token without routing actions.",
+    ("ObjectGroupWriter", "group_id"): "/// Return the writer's current Group ID without routing actions.",
 }
 
 # moon fmt keeps single-line wrapper calls up to 81 columns in this shape.
@@ -621,7 +629,10 @@ def generate_writer_method(
     call_name = name + "_effects" if use_effects else name
 
     if kind == "direct":
-        doc = "/// Return the current Object stream token without routing actions."
+        doc = WRITER_DIRECT_DOCS.get(
+            (method.receiver, method.name),
+            f"/// Forward `{method.receiver}::{method.name}` to the underlying writer.",
+        )
     else:
         doc = (
             f"/// Run `{wrapper}::{name}` through the owning driver and route emitted actions."

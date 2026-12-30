@@ -70,6 +70,7 @@ pub fn SessionError::message(self : SessionError) -> String {
       "Transport does not support committed delivery and abort after FIN"
     ClockNotInitialized =>
       "Supply a monotonic Clock event before timed publisher operations"
+    GroupIdExhausted => "No Group ID remains for this track"
     ObjectStreamNotReady =>
       "Object stream is still opening; retry after StreamOpened"
     ObjectPayloadLengthMismatch =>
@@ -136,6 +137,7 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | PrefixOverlap
     | InvalidFilter => Request
     BufferLimitExceeded
+    | GroupIdExhausted
     | ObjectPayloadLengthMismatch
     | DatagramSendUnavailable
     | DatagramTooLarge(_, _) => Limit
@@ -205,6 +207,7 @@ pub fn SessionError::disposition(
     ObjectStreamNotReady => LocalMisuse
     DeliveryTimeoutUnsupported => LocalMisuse
     ClockNotInitialized => LocalMisuse
+    GroupIdExhausted => LocalMisuse
     ObjectPayloadLengthMismatch => LocalMisuse
     BufferLimitExceeded => StreamScoped(close_protocol_violation)
     DatagramSendUnavailable => LocalMisuse

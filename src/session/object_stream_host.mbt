@@ -17,6 +17,7 @@ priv struct ObjectStreamHost {
     (ObjectStreamToken, Array[SessionAction]),
     SessionError,
   ]
+  allocate_group_op : (StreamId) -> Result[UInt64?, SessionError]
   begin_object_op : (ObjectStreamToken, UInt64, UInt64, Bytes) -> Result[
     (StreamId, Array[SessionAction]),
     SessionError,
@@ -45,6 +46,9 @@ fn Session::object_stream_host(self : Session) -> ObjectStreamHost {
     },
     open_group_op: fn(subscription_stream, group_id, has_properties) {
       self.open_group(subscription_stream, group_id, false, has_properties)
+    },
+    allocate_group_op: fn(subscription_stream) {
+      self.allocate_group_id_for_subscription_stream(subscription_stream)
     },
     begin_object_op: fn(token, object_id, payload_length, properties) {
       self.begin_object_on_token(token, object_id, payload_length, properties)

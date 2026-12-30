@@ -105,6 +105,7 @@ type SessionObjectGroupWriter
 pub fn SessionObjectGroupWriter::abort(Self, UInt64) -> Result[Unit, SessionOperationError]
 pub fn SessionObjectGroupWriter::begin_object(Self, UInt64, properties? : Bytes) -> Result[SessionObjectWriter, SessionOperationError]
 pub fn SessionObjectGroupWriter::finish(Self) -> Result[Unit, SessionOperationError]
+pub fn SessionObjectGroupWriter::group_id(Self) -> UInt64
 pub fn SessionObjectGroupWriter::rotate(Self) -> Result[Unit, SessionOperationError]
 pub fn SessionObjectGroupWriter::send(Self, Bytes) -> Result[Unit, SessionOperationError]
 pub fn SessionObjectGroupWriter::send_frame(Self, @protocol.SubgroupFrame) -> Result[Unit, SessionOperationError]
@@ -139,6 +140,7 @@ pub fn SessionOperations::accept_subscribe_tracks_update(Self, @session.InboundR
 pub fn SessionOperations::accept_subscription(Self, @session.InboundRequest, publisher? : @session.RequestId?) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::accept_subscription_update(Self, @session.InboundRequestUpdate, @protocol.RequestOkMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::accept_track_status(Self, @session.InboundRequest, @protocol.RequestOkMessage) -> Result[Unit, SessionOperationError]
+pub fn SessionOperations::allocate_group_id(Self, @protocol.TrackName) -> Result[UInt64, SessionOperationError]
 pub fn SessionOperations::allocate_track_alias(Self) -> Result[@session.TrackAlias, SessionOperationError]
 pub fn SessionOperations::backpressured(Self) -> Bool
 pub fn SessionOperations::cancel_fetch(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
@@ -157,14 +159,16 @@ pub fn SessionOperations::goaway_deadline_ms(Self) -> UInt64?
 pub fn SessionOperations::goaway_received(Self) -> Bool
 pub fn SessionOperations::is_closed(Self) -> Bool
 pub fn SessionOperations::max_datagram_length(Self) -> Int32
+pub fn SessionOperations::next_group_id(Self, @protocol.TrackName) -> UInt64?
+pub fn SessionOperations::open_next_object_group(Self, @session.StreamId, end_of_group? : Bool, has_properties? : Bool) -> Result[SessionObjectGroupWriter, SessionOperationError]
 pub fn SessionOperations::open_object_group(Self, @session.StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[SessionObjectGroupWriter, SessionOperationError]
 pub fn SessionOperations::open_object_stream(Self, @session.StreamId, @protocol.SubgroupHeader) -> Result[@session.ObjectStreamToken, SessionOperationError]
 pub fn SessionOperations::publish_application_namespace(Self, @protocol.TrackNamespace) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::publish_done(Self, @session.StreamId, UInt64, Bytes) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::publish_namespace(Self, @protocol.TrackNamespace, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::publish_skipped(Self, @session.RequestId, @protocol.TrackName) -> Result[Unit, SessionOperationError]
-pub fn SessionOperations::publish_track(Self, @protocol.TrackName, @session.TrackAlias, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
-pub fn SessionOperations::register_published_track(Self, @protocol.TrackName, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(@session.RequestId, @session.TrackAlias), SessionOperationError]
+pub fn SessionOperations::publish_track(Self, @protocol.TrackName, @session.TrackAlias, initial_group_id? : UInt64, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
+pub fn SessionOperations::register_published_track(Self, @protocol.TrackName, initial_group_id? : UInt64, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(@session.RequestId, @session.TrackAlias), SessionOperationError]
 pub fn SessionOperations::reject_fetch(Self, @session.InboundRequest, @protocol.RequestErrorMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::reject_fetch_update(Self, @session.InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::reject_namespace_publication(Self, @session.InboundRequest, @protocol.RequestErrorMessage) -> Result[Unit, SessionOperationError]

@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Session-owned Group ID allocation for local publications**
+  - `publish_track` and `register_published_track` accept an
+    `initial_group_id` (default `0`), and `Session::next_group_id` returns the
+    session cursor for a track, which survives the end of a publication so it
+    can be carried across a publisher reconnect.
+  - `Session::allocate_group_id` and `Session::open_next_object_group`
+    allocate from the cursor. Explicit `open_object_group`,
+    `open_object_stream`, object sends, and datagram sends advance it, and
+    `ObjectGroupWriter::rotate` continues the same cursor for local
+    publications. `ObjectGroupWriter::group_id()` reports the writer's current
+    Group ID.
+  - `initial_group_id_from_epoch_ms` derives an initial Group ID from an epoch
+    timestamp, reserving 1024 Group IDs per millisecond. It mitigates reuse
+    across restarts when the clock does not move backwards and the track
+    allocates at most 1024 Group IDs per millisecond; it is not a guarantee.
+  - `SessionError::GroupIdExhausted` reports that the cursor reached
+    `UInt64::MAX`.
+
+### Notes
+
+- The default `initial_group_id` is `0`, which reuses Group IDs when a track is
+  published again against a relay that retains track locations. Callers that
+  republish a track must pass the saved `Session::next_group_id` cursor or an
+  epoch-derived seed. Group ID uniqueness across sessions is not guaranteed by
+  the session.
+
 ## draft22-v0.11.0
 
 ### Breaking changes

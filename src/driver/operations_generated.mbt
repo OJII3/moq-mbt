@@ -179,6 +179,16 @@ pub fn SessionOperations::accept_track_status(
 
 ///|
 /// Run the session operation through the driver without routing emitted actions.
+pub fn SessionOperations::allocate_group_id(
+  self : SessionOperations,
+  track : @protocol.TrackName,
+) -> Result[UInt64, SessionOperationError] {
+  let session = self.session
+  self.run_query(fn() { session.allocate_group_id(track) })
+}
+
+///|
+/// Run the session operation through the driver without routing emitted actions.
 pub fn SessionOperations::allocate_track_alias(
   self : SessionOperations,
 ) -> Result[@session.TrackAlias, SessionOperationError] {
@@ -336,6 +346,37 @@ pub fn SessionOperations::max_datagram_length(
 }
 
 ///|
+/// Forward `Session::next_group_id` to the underlying session state.
+pub fn SessionOperations::next_group_id(
+  self : SessionOperations,
+  track : @protocol.TrackName,
+) -> UInt64? {
+  self.session.next_group_id(track)
+}
+
+///|
+/// Run `Session::open_next_object_group` through the driver, routing emitted actions and draining notices.
+pub fn SessionOperations::open_next_object_group(
+  self : SessionOperations,
+  subscription_stream : @session.StreamId,
+  end_of_group~ : Bool = false,
+  has_properties~ : Bool = false,
+) -> Result[SessionObjectGroupWriter, SessionOperationError] {
+  let session = self.session
+  match
+    self.run_with_effects(fn() {
+      session.open_next_object_group_effects(
+        subscription_stream,
+        end_of_group~,
+        has_properties~,
+      )
+    }) {
+    Ok(writer) => Ok({ writer, operations: self, })
+    Err(error) => Err(error)
+  }
+}
+
+///|
 /// Run `Session::open_object_group` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::open_object_group(
   self : SessionOperations,
@@ -426,12 +467,19 @@ pub fn SessionOperations::publish_track(
   self : SessionOperations,
   track : @protocol.TrackName,
   track_alias : @session.TrackAlias,
+  initial_group_id~ : UInt64 = 0UL,
   properties~ : Bytes = b"",
   parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
   self.run_with_effects(fn() {
-    session.publish_track_effects(track, track_alias, properties~, parameters~)
+    session.publish_track_effects(
+      track,
+      track_alias,
+      initial_group_id~,
+      properties~,
+      parameters~,
+    )
   })
 }
 
@@ -440,12 +488,18 @@ pub fn SessionOperations::publish_track(
 pub fn SessionOperations::register_published_track(
   self : SessionOperations,
   track : @protocol.TrackName,
+  initial_group_id~ : UInt64 = 0UL,
   properties~ : Bytes = b"",
   parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(@session.RequestId, @session.TrackAlias), SessionOperationError] {
   let session = self.session
   self.run_query(fn() {
-    session.register_published_track(track, properties~, parameters~)
+    session.register_published_track(
+      track,
+      initial_group_id~,
+      properties~,
+      parameters~,
+    )
   })
 }
 
@@ -951,6 +1005,14 @@ pub fn SessionObjectGroupWriter::finish(
 ) -> Result[Unit, SessionOperationError] {
   let writer = self.writer
   self.operations.run_effects(fn() { writer.finish_effects() })
+}
+
+///|
+/// Return the writer's current Group ID without routing actions.
+pub fn SessionObjectGroupWriter::group_id(
+  self : SessionObjectGroupWriter,
+) -> UInt64 {
+  self.writer.group_id()
 }
 
 ///|

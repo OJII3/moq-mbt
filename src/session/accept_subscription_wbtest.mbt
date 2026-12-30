@@ -36,6 +36,7 @@ test "accept_subscription leaves state unchanged when SUBSCRIBE_OK encoding fail
   }
   let (bad_publisher, _) = server.insert_local_published_track(
     track,
+    0UL,
     b"\xff",
     [],
     false,

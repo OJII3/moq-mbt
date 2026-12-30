@@ -722,11 +722,19 @@ pub fn Session::publish_track_effects(
   self : Session,
   track : @protocol.TrackName,
   track_alias : TrackAlias,
+  initial_group_id~ : UInt64 = 0UL,
   properties~ : Bytes = b"",
   parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(RequestId, SessionEffects), SessionError] {
   let notice_start = self.notices.length()
-  match self.publish_track(track, track_alias, properties~, parameters~) {
+  match
+    self.publish_track(
+      track,
+      track_alias,
+      initial_group_id~,
+      properties~,
+      parameters~,
+    ) {
     Ok((value, actions)) =>
       Ok((value, self.effects_since(notice_start, actions)))
     Err(error) => {
@@ -1079,6 +1087,30 @@ pub fn Session::open_object_group_effects(
     self.open_object_group(
       subscription_stream,
       group_id,
+      end_of_group~,
+      has_properties~,
+    ) {
+    Ok((value, actions)) =>
+      Ok((value, self.effects_since(notice_start, actions)))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `Session::open_next_object_group`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::open_next_object_group_effects(
+  self : Session,
+  subscription_stream : StreamId,
+  end_of_group~ : Bool = false,
+  has_properties~ : Bool = false,
+) -> Result[(ObjectGroupWriter, SessionEffects), SessionError] {
+  let notice_start = self.notices.length()
+  match
+    self.open_next_object_group(
+      subscription_stream,
       end_of_group~,
       has_properties~,
     ) {

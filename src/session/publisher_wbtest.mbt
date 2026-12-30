@@ -30,9 +30,14 @@ fn publisher_frame(
 ///|
 fn publisher_announced(
   config~ : SessionConfig = SessionConfig::default(),
+  initial_group_id~ : UInt64 = 0UL,
 ) -> Session raise {
   let publisher = client_session_ready(config~)
-  ignore(publisher.publish_track(publisher_track(), TrackAlias(1)).unwrap())
+  ignore(
+    publisher
+    .publish_track(publisher_track(), TrackAlias(1), initial_group_id~)
+    .unwrap(),
+  )
   ignore(publisher.take_notices())
   ignore(publisher.receive(StreamOpened(Request(0), StreamId(20))).unwrap())
   ignore(publisher.take_notices())
@@ -120,8 +125,9 @@ test "inbound SUBSCRIBE under an accepted PUBLISH_NAMESPACE is published" {
 ///|
 fn publisher_started(
   config~ : SessionConfig = SessionConfig::default(),
+  initial_group_id~ : UInt64 = 0UL,
 ) -> Session raise {
-  let publisher = publisher_announced(config~)
+  let publisher = publisher_announced(config~, initial_group_id~)
   ignore(
     publisher
     .receive(InboundStreamStarted(StreamId(40), Bidirectional))
