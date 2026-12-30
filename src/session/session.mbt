@@ -1,17 +1,17 @@
 ///|
-/// Identifies a request. Request IDs, Stream IDs, and Track Aliases are
-/// separate namespaces even when their numeric values happen to coincide.
+/// Request IDs, Stream IDs, and Track Aliases are separate namespaces even when
+/// their numeric values happen to coincide.
 #derive(Debug, Eq, Hash)
 pub(all) struct RequestId(UInt64)
 
 ///|
-/// The numeric request ID used on the wire.
+#warnings("-missing_doc")
 pub fn RequestId::to_uint64(self : RequestId) -> UInt64 {
   self.0
 }
 
 ///|
-/// Identifies a transport stream owned by the session.
+#warnings("-missing_doc")
 #derive(Debug, Eq, Hash)
 pub(all) struct StreamId(Int64)
 
@@ -22,7 +22,7 @@ pub fn StreamId::to_int64(self : StreamId) -> Int64 {
 }
 
 ///|
-/// Identifies a track within a session's Track Alias namespace.
+#warnings("-missing_doc")
 #derive(Debug, Eq, Hash)
 pub(all) struct TrackAlias(UInt64)
 
@@ -384,9 +384,6 @@ priv enum InboundStreamKind {
 }
 
 ///|
-/// Session lifecycle. The handshake completion and the GOAWAY/close state are
-/// one value so the session cannot be both ready and closed, or draining
-/// before the handshake completed.
 priv enum SessionLifecycle {
   Handshaking
   Ready
@@ -419,7 +416,6 @@ fn SessionLifecycle::is_closed(self : SessionLifecycle) -> Bool {
 }
 
 ///|
-/// Transport capabilities reported by the adapter.
 priv struct SessionCapabilities {
   mut datagram_send_enabled : Bool
   mut max_datagram_length : Int32
@@ -446,7 +442,6 @@ fn SessionCapabilities::reset(self : SessionCapabilities) -> Unit {
 }
 
 ///|
-/// Monotonic clock state supplied by the `Clock` event.
 priv struct SessionClock {
   mut now_ms : UInt64
   mut initialized : Bool
@@ -575,7 +570,6 @@ fn Session::peer_request_id_valid(self : Session, request_id : UInt64) -> Bool {
 }
 
 ///|
-/// Ask the adapter to open the local unidirectional control stream.
 /// @effects-api
 fn Session::start(self : Session) -> Result[Array[SessionAction], SessionError] {
   if self.lifecycle.is_closed() {
@@ -746,10 +740,6 @@ fn event_stream(event : SessionEvent) -> StreamId? {
 }
 
 ///|
-/// Resolve an error produced while handling `event`. `receive` returns `Err`
-/// exactly when the error's disposition is `LocalMisuse`, `RequestRejected`,
-/// or `EncodeFailure`; `ConnectionClose` and `StreamScoped` errors become
-/// terminal or stream-scoped actions.
 fn Session::resolve_error_actions(
   self : Session,
   event : SessionEvent,
@@ -809,7 +799,6 @@ fn Session::handle_stream_error(
 }
 
 ///|
-/// Request a transport-level connection close.
 /// @effects-api
 fn Session::close(
   self : Session,

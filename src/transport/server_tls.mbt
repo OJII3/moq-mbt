@@ -1,5 +1,5 @@
 ///|
-/// PEM certificate chain and private key files served by a listener.
+#warnings("-missing_doc")
 #derive(Debug)
 pub(all) struct ServerTlsFiles {
   /// PEM certificate chain, leaf first.
@@ -9,7 +9,7 @@ pub(all) struct ServerTlsFiles {
 }
 
 ///|
-/// Host names and IP addresses for a generated self-signed certificate.
+#warnings("-missing_doc")
 #derive(Debug)
 pub(all) struct ServerTlsGenerate {
   /// DNS names or IP literals placed in the Subject Alternative Name
@@ -28,28 +28,24 @@ pub(all) struct ServerTlsGenerate {
 #derive(Debug)
 #non_exhaustive
 pub(all) enum ServerTls {
-  /// Serve the certificate chain and private key from PEM files.
   Files(ServerTlsFiles)
-  /// Generate a self-signed ECDSA P-256 certificate for the hosts.
   Generate(ServerTlsGenerate)
 }
 
 ///|
-/// Serve the given PEM certificate and key files. Empty paths are rejected
-/// when the listener is created.
+/// Empty paths are rejected when the listener is created.
 pub fn ServerTls::files(cert : String, key : String) -> ServerTls {
   Files({ cert, key, })
 }
 
 ///|
-/// Generate a self-signed certificate for the given DNS names or IP
-/// addresses. An empty host list is rejected when the listener is created.
+/// An empty host list is rejected when the listener is created.
 pub fn ServerTls::generate(hosts : Array[String]) -> ServerTls {
   Generate({ hosts, })
 }
 
 ///|
-/// Validate a server TLS source before any listener or certificate work.
+#warnings("-missing_doc")
 pub fn ServerTls::validate(self : ServerTls) -> Unit raise TransportError {
   match self {
     Files({ cert, key, }) => {

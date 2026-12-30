@@ -377,9 +377,8 @@ fn write_control_message(
 }
 
 ///|
-/// Encode one control message. `context` selects message placement and the
-/// parameter scope for REQUEST_OK and REQUEST_UPDATE, mirroring
-/// `decode_control_with_context`.
+/// `context` selects message placement and the parameter scope for REQUEST_OK and
+/// REQUEST_UPDATE, mirroring `decode_control_with_context`.
 pub fn encode_control(
   message : ControlMessage,
   context : ControlStreamContext,
@@ -404,7 +403,6 @@ fn control_message_encoded_size(
 }
 
 ///|
-/// Convenience wrapper for SUBSCRIBE, which is only sent on request streams.
 #warnings("-missing_doc")
 pub fn encode_subscribe(
   message : SubscribeMessage,
@@ -422,14 +420,12 @@ pub fn encode_track_status(
 }
 
 ///|
-/// Convenience wrapper for PUBLISH, which is only sent on request streams.
 #warnings("-missing_doc")
 pub fn encode_publish(message : PublishMessage) -> Result[Bytes, EncodeError] {
   encode_control(Publish(message), RequestStream)
 }
 
 ///|
-/// Convenience wrapper for SUBSCRIBE_OK, which is only sent on request streams.
 #warnings("-missing_doc")
 pub fn encode_subscribe_ok(
   message : SubscribeOkMessage,
@@ -438,7 +434,7 @@ pub fn encode_subscribe_ok(
 }
 
 ///|
-/// Encode REQUEST_OK for the request type that produced the response.
+#warnings("-missing_doc")
 pub fn encode_request_ok(
   message : RequestOkMessage,
   context : RequestOkContext,
@@ -462,30 +458,24 @@ pub fn encode_request_update(
 }
 
 ///|
-/// Convenience wrapper for FETCH, which is only sent on request streams.
 #warnings("-missing_doc")
 pub fn encode_fetch(message : FetchMessage) -> Result[Bytes, EncodeError] {
   encode_control(Fetch(message), RequestStream)
 }
 
 ///|
-/// Convenience wrapper for FETCH_OK, which is only sent on FETCH request
-/// streams.
 #warnings("-missing_doc")
 pub fn encode_fetch_ok(message : FetchOkMessage) -> Result[Bytes, EncodeError] {
   encode_control(FetchOk(message), FetchRequestStream)
 }
 
 ///|
-/// Convenience wrapper for GOAWAY, which may appear on any control or request
-/// stream.
 #warnings("-missing_doc")
 pub fn encode_goaway(message : GoAwayMessage) -> Result[Bytes, EncodeError] {
   encode_control(GoAway(message), AnyStream)
 }
 
 ///|
-/// Convenience wrapper for PUBLISH_NAMESPACE.
 #warnings("-missing_doc")
 pub fn encode_publish_namespace(
   message : NamespaceRequestMessage,
@@ -494,7 +484,6 @@ pub fn encode_publish_namespace(
 }
 
 ///|
-/// Convenience wrapper for SUBSCRIBE_NAMESPACE.
 #warnings("-missing_doc")
 pub fn encode_subscribe_namespace(
   message : NamespaceRequestMessage,
@@ -503,7 +492,6 @@ pub fn encode_subscribe_namespace(
 }
 
 ///|
-/// Convenience wrapper for SUBSCRIBE_TRACKS.
 #warnings("-missing_doc")
 pub fn encode_subscribe_tracks(
   message : NamespaceRequestMessage,
@@ -512,7 +500,6 @@ pub fn encode_subscribe_tracks(
 }
 
 ///|
-/// Convenience wrapper for NAMESPACE.
 #warnings("-missing_doc")
 pub fn encode_namespace(
   message : NamespaceSuffixMessage,
@@ -521,7 +508,6 @@ pub fn encode_namespace(
 }
 
 ///|
-/// Convenience wrapper for NAMESPACE_DONE.
 #warnings("-missing_doc")
 pub fn encode_namespace_done(
   message : NamespaceSuffixMessage,
@@ -530,7 +516,6 @@ pub fn encode_namespace_done(
 }
 
 ///|
-/// Convenience wrapper for PUBLISH_SKIPPED.
 #warnings("-missing_doc")
 pub fn encode_publish_skipped(
   message : PublishSkippedMessage,
@@ -539,7 +524,6 @@ pub fn encode_publish_skipped(
 }
 
 ///|
-/// Convenience wrapper for PUBLISH_STATE_NOTIFY.
 #warnings("-missing_doc")
 pub fn encode_publish_state_notify(
   message : PublishStateNotifyMessage,
@@ -548,7 +532,6 @@ pub fn encode_publish_state_notify(
 }
 
 ///|
-/// Convenience wrapper for REQUEST_ERROR.
 #warnings("-missing_doc")
 pub fn encode_request_error(
   message : RequestErrorMessage,
@@ -557,7 +540,6 @@ pub fn encode_request_error(
 }
 
 ///|
-/// Convenience wrapper for PUBLISH_DONE.
 #warnings("-missing_doc")
 pub fn encode_publish_done(
   message : PublishDoneMessage,

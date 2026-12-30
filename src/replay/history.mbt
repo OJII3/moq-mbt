@@ -2,15 +2,15 @@
 /// Count limits treat zero as unlimited. Byte limits treat zero as a capacity
 /// of zero, so no object fits.
 pub(all) struct TrackHistoryConfig {
-  /// Maximum stored objects per track. Zero means unlimited. Default 1024.
+  /// Maximum stored objects per track. Zero means unlimited.
   max_objects_per_track : Int32
   /// Maximum stored bytes per track, counting each object's properties and
-  /// payload bytes. Zero means no object fits. Default 4 MiB.
+  /// payload bytes. Zero means no object fits.
   max_bytes_per_track : Int64
-  /// Maximum number of tracks. Zero means unlimited. Default 64.
+  /// Maximum number of tracks. Zero means unlimited.
   max_tracks : Int32
   /// Maximum stored bytes across all tracks with the same size accounting as
-  /// `max_bytes_per_track`. Zero means no object fits. Default 32 MiB.
+  /// `max_bytes_per_track`. Zero means no object fits.
   max_bytes_total : Int64
 }
 

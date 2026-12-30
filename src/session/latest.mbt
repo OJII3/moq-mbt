@@ -1,7 +1,4 @@
 ///|
-/// Build the `FILL_PARAMETERS` value that requests the largest group and the
-/// `previous_groups` groups before it.
-///
 /// Draft 22 §9.20.9 resolves `RelativeStart(n)` to `largest_group + 1 - n`, so
 /// the largest group is `n = 1`. `previous_groups = 0` asks for the largest
 /// group only, `previous_groups = 1` adds the group before it, and the encoded
@@ -30,9 +27,7 @@ fn with_latest_fill(
 }
 
 ///|
-/// Subscribe to `track` and ask for the largest group plus `previous_groups`
-/// earlier groups in the same message. A caller-supplied `FILL_PARAMETERS` is
-/// replaced by the latest-fill value.
+/// A caller-supplied `FILL_PARAMETERS` is replaced by the latest-fill value.
 pub fn Session::subscribe_latest_effects(
   self : Session,
   track : @protocol.TrackName,
@@ -46,9 +41,7 @@ pub fn Session::subscribe_latest_effects(
 }
 
 ///|
-/// Send a subscription update that asks for the largest group plus
-/// `previous_groups` earlier groups. A caller-supplied `FILL_PARAMETERS` is
-/// replaced by the latest-fill value.
+/// A caller-supplied `FILL_PARAMETERS` is replaced by the latest-fill value.
 pub fn Session::update_subscription_latest_effects(
   self : Session,
   request_id : RequestId,

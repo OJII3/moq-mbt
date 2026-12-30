@@ -1,6 +1,4 @@
 ///|
-/// Sends REQUEST_OK for a peer-initiated PUBLISH and starts delivering the
-/// subscription's Objects.
 #warnings("-unused_default_value")
 /// @effects-api
 fn Session::accept_publication(
@@ -37,7 +35,6 @@ fn Session::accept_publication(
 }
 
 ///|
-/// FINs the request stream.
 /// @effects-api
 fn Session::reject_publication(
   self : Session,

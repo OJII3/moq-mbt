@@ -129,10 +129,6 @@ fn TrackStatusState::clear(self : TrackStatusState) -> Unit {
 }
 
 ///|
-/// Owns the eleven request-family maps grouped by protocol area and the shared
-/// record bookkeeping. Every record exposes a `RequestCore`, so admission,
-/// retention, and response-buffer release are handled here instead of by the
-/// session touching each family map.
 priv struct RequestTable {
   track_requests : TrackRequestsState
   fetch : FetchState
@@ -162,9 +158,6 @@ fn RequestTable::clear(self : RequestTable) -> Unit {
 }
 
 ///|
-/// Read accessors for the family maps. Family-specific code still owns the
-/// writes and iteration, but lookups go through the table so the map layout
-/// stays a detail of this file.
 fn RequestTable::track_request(
   self : RequestTable,
   request_id : RequestId,
@@ -293,9 +286,6 @@ fn RequestTable::inbound_track_status(
 }
 
 ///|
-/// Record the largest published location for a publisher, advancing the pending
-/// joining subscriptions attached to it. Family-local helper on the track
-/// request group.
 fn RequestTable::add_pending_joining_location(
   self : RequestTable,
   publisher_request_id : RequestId,

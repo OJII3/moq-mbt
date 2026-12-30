@@ -972,3 +972,28 @@ test "local PUBLISH encodes Publish-scope parameters" {
     _ => fail("expected PUBLISH")
   }
 }
+
+///|
+test "dynamic groups track property accepts only 0 or 1" {
+  let kind = @protocol.track_property_dynamic_groups
+  assert_eq(track_supports_dynamic_groups(b""), Some(false))
+  assert_eq(
+    track_supports_dynamic_groups(
+      @protocol.encode_vi64(kind) + @protocol.encode_vi64(0UL),
+    ),
+    Some(false),
+  )
+  assert_eq(
+    track_supports_dynamic_groups(
+      @protocol.encode_vi64(kind) + @protocol.encode_vi64(1UL),
+    ),
+    Some(true),
+  )
+  assert_eq(
+    track_supports_dynamic_groups(
+      @protocol.encode_vi64(kind) + @protocol.encode_vi64(2UL),
+    ),
+    None,
+  )
+  assert_eq(track_supports_dynamic_groups(b"\x01"), None)
+}

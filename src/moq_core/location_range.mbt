@@ -121,7 +121,7 @@ pub fn exclusive_end_point(
 }
 
 ///|
-/// Decrement a positive inclusive end object without underflow.
+/// Decrements a positive object ID without underflow.
 pub fn previous_object(
   value : UInt64,
 ) -> UInt64 where {
@@ -182,7 +182,7 @@ fn fetch_location_after_start_impl(
 }
 
 ///|
-/// Membership in the internal half-open range `[start, end)`.
+/// Reports membership in the half-open range `[start, end)`.
 pub fn fetch_location_in_range(
   start : FetchPoint,
   end_point : FetchPoint,

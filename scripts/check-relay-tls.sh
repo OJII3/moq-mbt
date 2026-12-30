@@ -257,7 +257,6 @@ run_expect_exit "interop cli empty root exit 2" 2 "invalid TLS root certificate 
   "$track_probe" --relay="moqt://127.0.0.1:$port/interop" --test=setup-only --tls-root=
 stop_relay
 
-# Files flags CLI starts a normal listener and serves the same certificate hash.
 "$relay_bin" --listen-tls-cert="$task_tmp/cert.pem" --listen-tls-key="$task_tmp/key.pem" \
   --bind=127.0.0.1 --port=0 --web-http-listen=127.0.0.1:0 \
   >"$task_tmp/files-flags-relay.log" 2>&1 &
@@ -290,8 +289,6 @@ run_setup_fail "generated wrong pin" "does not match" \
   "--tls-fingerprint=0000000000000000000000000000000000000000000000000000000000000000"
 stop_relay
 
-# Roots(system=false) must exclude the OpenSSL default verify paths, while
-# system=true includes them alongside custom roots.
 "$relay_bin" --listen-tls-cert="$task_tmp/server2.pem" --listen-tls-key="$task_tmp/server2.key" \
   --bind=127.0.0.1 --port=0 >"$task_tmp/ca-relay.log" 2>&1 &
 relay_pid=$!

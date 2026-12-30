@@ -60,9 +60,6 @@ fn parse_client_settings(payload : Bytes) -> ClientSettings? {
 }
 
 ///|
-/// The dynamic QPACK table and blocked streams are disabled; extended CONNECT,
-/// HTTP Datagrams, and WebTransport draft-02 are enabled. Draft-07/draft-17
-/// WebTransport settings are intentionally not sent.
 fn server_settings_payload() -> Bytes {
   let output : Array[Byte] = []
   let entries : Array[(UInt64, UInt64)] = [

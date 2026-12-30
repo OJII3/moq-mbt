@@ -43,14 +43,7 @@ Close-argument failures are also `WebTransportError` values (`InvalidCloseCode`,
 The adapter's public surface is `WebTransportConnection`,
 `WebTransportSessionDriver`, the `BrowserClient` facade, and
 `setup_for_webtransport`. Internal JS handles and adapter state are not exposed
-as fields. `WebTransportConnection` exposes read-only transport state through
-methods such as `protocol()`, `datagram_capability()`, `stream_statistics()`,
-`negotiated_version()`, `offered_version()`, and `was_closed_locally()`. The
-facades (`WebTransportSessionDriver` and `BrowserClient`) expose the operations
-and session state applications need: `negotiated_version()`, `offered_version()`,
-`stream_statistics()`, `was_closed_locally()`, `receiving_paused()`,
-`backpressured()`, `input_backpressured()`, and `is_closed()`, along with their
-operations, notice, and stream methods. Low-level transport handles (stream writes, datagrams, and
+as fields. Low-level transport handles (stream writes, datagrams, and
 `next_stream_event`) are intentionally reachable only through a
 `WebTransportConnection` obtained directly from `WebTransportConnection::connect`,
 not through the facades. See

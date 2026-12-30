@@ -757,7 +757,6 @@ fn Session::receive_publish_done(
 }
 
 ///|
-/// Scan Draft 22 Track Properties, ignoring unknown properties safely.
 fn track_supports_dynamic_groups(properties : Bytes) -> Bool? {
   match
     @protocol.find_track_property_varint(
@@ -1098,9 +1097,6 @@ fn Session::cancel_track_request(
 }
 
 ///|
-/// Desired subscriptions are keyed by track, so cancelling one request must
-/// keep the desired entry while another local subscription for the same track
-/// remains active.
 fn Session::has_other_local_subscription_for_track(
   self : Session,
   excluded : RequestId,

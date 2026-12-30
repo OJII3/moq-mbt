@@ -1,7 +1,4 @@
 ///|
-/// The narrow set of session operations an object writer needs. Writers hold
-/// this handle (and their token or stream) instead of the whole `Session`, so
-/// writer code cannot read or mutate unrelated session state.
 priv struct ObjectStreamHost {
   send_frame_op : (ObjectStreamToken, @protocol.SubgroupFrame) -> Result[
     Array[SessionAction],

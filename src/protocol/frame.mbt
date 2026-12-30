@@ -10,8 +10,6 @@ pub(all) struct FrameExtent {
 }
 
 ///|
-/// Scan one subgroup Object frame from a contiguous view.
-///
 /// `Incomplete` carries the minimum total input length needed to make progress.
 pub fn scan_subgroup_frame_view(
   input : BytesView,
@@ -29,7 +27,7 @@ pub fn scan_subgroup_frame_view(
     offset = properties_start
     let available = input.length().to_uint64() - offset.to_uint64()
     if properties_length > available {
-      return Incomplete(frame_end_offset(offset, properties_length))
+      return Incomplete(saturating_frame_end_offset(offset, properties_length))
     }
     offset += properties_length.to_int()
   }
@@ -44,7 +42,7 @@ pub fn scan_subgroup_frame_view(
     }
     Complete({ header_validation_length: total, total_length: total, }, total)
   } else {
-    let total = frame_end_offset(payload_start, payload_length)
+    let total = saturating_frame_end_offset(payload_start, payload_length)
     Complete(
       { header_validation_length: payload_start, total_length: total, },
       total,
@@ -53,8 +51,6 @@ pub fn scan_subgroup_frame_view(
 }
 
 ///|
-/// Scan one FETCH data frame from a contiguous view.
-///
 /// `Incomplete` carries the minimum total input length needed to make progress.
 pub fn scan_fetch_data_frame_view(
   input : BytesView,
@@ -110,7 +106,9 @@ pub fn scan_fetch_data_frame_view(
     }
     let available = input.length().to_uint64() - properties_start.to_uint64()
     if properties_length > available {
-      return Incomplete(frame_end_offset(properties_start, properties_length))
+      return Incomplete(
+        saturating_frame_end_offset(properties_start, properties_length),
+      )
     }
     offset = properties_start + properties_length.to_int()
   }
@@ -124,7 +122,7 @@ pub fn scan_fetch_data_frame_view(
     is Some((payload_length, payload_start)) else {
     return Incomplete(vi64_required(input, offset))
   }
-  let total = frame_end_offset(payload_start, payload_length)
+  let total = saturating_frame_end_offset(payload_start, payload_length)
   Complete(
     { header_validation_length: payload_start, total_length: total, },
     total,

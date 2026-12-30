@@ -12,7 +12,6 @@ fn[T] assert_decode_cause(
 }
 
 ///|
-/// Assert that an encode result failed with the given cause.
 fn[T] assert_encode_cause(
   result : Result[T, @protocol.EncodeError],
   cause : @protocol.CodecError,
@@ -24,7 +23,6 @@ fn[T] assert_encode_cause(
 }
 
 ///|
-/// Assert that a parsing helper returned a decode error with the given cause.
 fn[T] assert_decode_result_cause(
   result : Result[T, @protocol.DecodeError],
   cause : @protocol.CodecError,

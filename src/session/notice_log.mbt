@@ -1,8 +1,4 @@
 ///|
-/// Staging buffer for notices emitted during one session operation. Operations
-/// mark the log before mutating state, return the notices emitted since the
-/// mark through `SessionEffects`, and roll the log back on rejection so a
-/// failed call never leaves a notice queued.
 priv struct NoticeLog {
   mut items : Array[SessionNotice]
 }
@@ -30,7 +26,6 @@ fn NoticeLog::rollback(self : NoticeLog, start : Int32) -> Unit {
 }
 
 ///|
-/// Remove and return every notice emitted after `start`.
 fn NoticeLog::take_since(
   self : NoticeLog,
   start : Int32,

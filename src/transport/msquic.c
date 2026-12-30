@@ -39,10 +39,6 @@ typedef struct paused_stream {
     HQUIC stream;
 } paused_stream;
 
-/* Event kind codes supplied by MoonBit (`NativeEventCodes` in
- * native_events.mbt). Field order must match that type and its byte packing.
- * The stub only tags forwarded MsQuic events with these caller-defined kinds;
- * all semantic interpretation stays in MoonBit. */
 typedef struct event_codes {
     int32_t stream_data;
     int32_t stream_peer_send_shutdown;
@@ -72,8 +68,7 @@ static int32_t read_event_code(const uint8_t *p, int32_t offset) {
 }
 
 static int valid_event_code(int32_t code) {
-    /* Event codes index the 32-bit stream event purge mask in MoonBit. */
-    return code > 0 && code < 32;
+    return code > 0 && code < (int32_t)(sizeof(int32_t) * 8);
 }
 
 static int read_event_codes(moonbit_bytes_t buf, int32_t len, event_codes *out) {
@@ -183,10 +178,6 @@ static void connection_notify_server(connection *c) {
     pthread_mutex_unlock(&s->mutex);
 }
 
-/* Serialize MsQuic credential loading because excluding system roots during a
- * client credential load temporarily changes the process environment that
- * OpenSSL reads for its default verify paths. Server credential loads take the
- * same lock so a concurrent load never observes the temporary values. */
 static pthread_mutex_t credential_load_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct saved_cert_env {
@@ -416,11 +407,6 @@ static int push_receive_batch(connection *c, uint64_t id, const QUIC_BUFFER *buf
     return over;
 }
 
-/* Stop receive callbacks on one stream until the application drains the
- * shared event queue. The current receive callback still copies its buffers,
- * so the queue may exceed max_queued_bytes by at most that callback. The
- * pause and resume thresholds are supplied from MoonBit `TransportConfig`;
- * the stub only enforces the queue bounds it owns. */
 static void pause_stream(connection *c, HQUIC s) {
     if (!s) return;
     pthread_mutex_lock(&c->mutex);
@@ -505,8 +491,6 @@ static QUIC_STATUS QUIC_API stream_cb(HQUIC s, void *ctx, QUIC_STREAM_EVENT *e) 
         push(c, c->codes.stream_send_complete, id, e->SEND_COMPLETE.Canceled ? 1 : 0, NULL, NULL, 0);
         break;
     case QUIC_STREAM_EVENT_SEND_SHUTDOWN_COMPLETE:
-        /* Forward the graceful flag; MoonBit decides whether to report the
-         * stream as committed. */
         push(c, c->codes.stream_send_shutdown_complete, id,
              e->SEND_SHUTDOWN_COMPLETE.Graceful ? 1 : 0, NULL, NULL, 0);
         break;
@@ -566,10 +550,9 @@ static QUIC_STATUS QUIC_API conn_cb(HQUIC conn, void *ctx, QUIC_CONNECTION_EVENT
              e->SHUTDOWN_INITIATED_BY_PEER.ErrorCode, NULL, NULL, 0);
         break;
     case QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE: {
-        /* MsQuic will not report final states for sends still owned here.
-         * This callback is the last one for the connection, so buffers can be
-         * freed safely; MoonBit abandons the matching datagram waiters when it
-         * observes the connection-close event. */
+        /* MsQuic does not report final states for sends still owned here;
+         * this callback is the last one for the connection, so the buffers
+         * can be freed. */
         pthread_mutex_lock(&c->mutex);
         datagram_send *pending = c->pending_datagrams;
         c->pending_datagrams = NULL;
@@ -590,9 +573,8 @@ static QUIC_STATUS QUIC_API conn_cb(HQUIC conn, void *ctx, QUIC_CONNECTION_EVENT
     }
     case QUIC_CONNECTION_EVENT_PEER_CERTIFICATE_RECEIVED: {
         /* With USE_PORTABLE_CERTIFICATES the OpenSSL backend passes the
-         * portable leaf DER as a QUIC_BUFFER in the Certificate field. MoonBit
-         * computes the fingerprint and decides whether to accept it. Returning
-         * PENDING keeps the handshake open until
+         * portable leaf DER as a QUIC_BUFFER in the Certificate field;
+         * returning PENDING keeps the handshake open until
          * QUIC_PARAM_CONN_PEER_CERTIFICATE_VALID reports the decision. */
         const QUIC_BUFFER* portable =
             (const QUIC_BUFFER*)e->PEER_CERTIFICATE_RECEIVED.Certificate;
@@ -648,9 +630,6 @@ uint64_t moq_monotonic_now_ms(void) {
 
 int32_t moq_connection_valid(connection *c) { return c != NULL; }
 
-/* Drop queued events on stream id whose event type bit is set in purge_mask.
- * The mask is computed in MoonBit; this helper only applies the caller's
- * stream-event classification to the event queue it owns. */
 static void purge_stream_events(connection *c, uint64_t id, int32_t purge_mask) {
     pthread_mutex_lock(&c->mutex);
     event **link = &c->head;
@@ -712,9 +691,8 @@ int32_t moq_connection_shutdown_complete(connection *c) {
     return complete;
 }
 
-/* Request an immediate local shutdown without waiting for a graceful close.
- * This only asks MsQuic to finish the shutdown promptly; the SHUTDOWN_COMPLETE
- * callback still runs and the handle/context stay alive until then. */
+/* MsQuic still delivers SHUTDOWN_COMPLETE asynchronously; the handle and
+ * context stay alive until then. */
 void moq_connection_force_close(connection *c, int64_t code) {
     if (!c) return;
     if (c->connection)
@@ -722,12 +700,7 @@ void moq_connection_force_close(connection *c, int64_t code) {
                                    (uint64_t)code & QUIC_UINT62_MAX);
 }
 
-/* Last-resort disposal when SHUTDOWN_COMPLETE never arrives. Closes the
- * MsQuic handle (its resources are freed by ConnectionClose) but intentionally
- * keeps the context allocation alive: callbacks may still reference it, so
- * freeing it here could be a use-after-free. Leaking this small context is
- * the safe choice after an unresponsive shutdown. */
-void moq_connection_abandon(connection *c) {
+void moq_connection_abandon_keep_context(connection *c) {
     if (!c) return;
     HQUIC handle = c->connection;
     c->connection = NULL;
@@ -781,6 +754,13 @@ void moq_connection_free(connection *c) {
     connection_free(c);
 }
 
+enum credential_mode {
+    CREDENTIAL_MODE_SYSTEM = 0,
+    CREDENTIAL_MODE_ROOTS = 1,
+    CREDENTIAL_MODE_FINGERPRINTS = 2,
+    CREDENTIAL_MODE_INSECURE = 3,
+};
+
 connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_bytes_t alpn, int32_t alpn_len,
                            int32_t credential_mode, moonbit_bytes_t ca_path, int32_t ca_path_len,
                            int32_t exclude_system_roots,
@@ -826,9 +806,9 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
     cred.Type = QUIC_CREDENTIAL_TYPE_NONE;
     QUIC_CREDENTIAL_FLAGS credential_flags = QUIC_CREDENTIAL_FLAG_CLIENT;
     switch (credential_mode) {
-    case 0: /* System roots */
+    case CREDENTIAL_MODE_SYSTEM:
         break;
-    case 1: /* Custom root certificates */
+    case CREDENTIAL_MODE_ROOTS:
         if (!ca_path || ca_path_len <= 0) {
             connection_free(c);
             return NULL;
@@ -836,12 +816,12 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
         credential_flags |= QUIC_CREDENTIAL_FLAG_SET_CA_CERTIFICATE_FILE;
         cred.CaCertificateFile = (const char *)ca_path;
         break;
-    case 2: /* Leaf certificate fingerprint pins */
+    case CREDENTIAL_MODE_FINGERPRINTS:
         credential_flags |= QUIC_CREDENTIAL_FLAG_INDICATE_CERTIFICATE_RECEIVED |
                             QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION |
                             QUIC_CREDENTIAL_FLAG_USE_PORTABLE_CERTIFICATES;
         break;
-    case 3: /* Insecure: no certificate validation */
+    case CREDENTIAL_MODE_INSECURE:
         credential_flags |= QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION;
         break;
     default:
@@ -900,8 +880,6 @@ int64_t moq_connection_stream_id(connection *c, HQUIC s) {
     return (!c || !s || !get_stream_id(c, s, &id)) ? -1 : (int64_t)id;
 }
 
-/* Portable sentinel for StreamSend on a stream whose send side is already
- * aborted or closed (for example after the peer sent STOP_SENDING). */
 #define MOQ_SEND_ABORTED (-2147483647 - 1)
 
 int32_t moq_connection_send(connection *c, HQUIC s, moonbit_bytes_t data, int32_t len, int32_t fin) {
@@ -940,9 +918,6 @@ static void write_i32_le(moonbit_bytes_t out, int32_t value) {
     p[3] = (uint8_t)((v >> 24) & 0xff);
 }
 
-/* Report a datagram send result through `result_out`: the first 4 bytes are
- * the backend status (0 for success) and the next 4 bytes are a separate
- * allocation-failure flag. MoonBit owns the mapping to its error taxonomy. */
 static void write_datagram_send_result(moonbit_bytes_t out, int32_t status,
                                        int32_t allocation_failed) {
     if (!out) return;
@@ -1038,10 +1013,6 @@ moonbit_bytes_t moq_connection_event_data(connection *c) {
     return data;
 }
 
-/* Server listen status codes supplied by MoonBit (`ServerStatusCodes` in
- * server_status.mbt). Field order must match that type and its byte packing.
- * The stub reports which primitive failed with the caller-defined code and a
- * numeric detail; MoonBit owns the codes and user-facing messages. */
 typedef struct server_status_codes {
     int32_t ok;
     int32_t cert_missing;
@@ -1156,9 +1127,6 @@ static int32_t resolve_bind_address(const char *host, uint16_t port,
             ipv6 = ai;
         }
     }
-    /* A listener binds one address family. The preference comes from
-     * TransportConfig::bind_address_family; the other family is the fallback
-     * when the host only resolves to one. */
     const struct addrinfo *chosen = prefer_ipv6 ? (ipv6 ? ipv6 : ipv4)
                                                 : (ipv4 ? ipv4 : ipv6);
     if (!chosen) {

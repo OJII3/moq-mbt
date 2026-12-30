@@ -88,7 +88,6 @@ fn ControlState::goaway_received(self : ControlState) -> Bool {
 }
 
 ///|
-/// Record that a control GOAWAY was sent with the given absolute deadline.
 fn ControlState::mark_goaway_sent(
   self : ControlState,
   deadline : UInt64?,
@@ -104,8 +103,6 @@ fn ControlState::mark_goaway_received(self : ControlState) -> Unit {
 }
 
 ///|
-/// Whether the peer sent a control GOAWAY and new requests are therefore
-/// forbidden.
 fn ControlState::peer_goaway_received(self : ControlState) -> Bool {
   self.peer_goaway_boundary is Some(_)
 }

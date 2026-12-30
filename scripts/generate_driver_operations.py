@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Generate src/driver/operations_generated.mbt from the public Session API.
-
-Signatures are derived from src/session/pkg.generated.mbti (types and return
-types) and the public declarations in src/session/*.mbt (parameter names and
-defaults).
-"""
+"""Generate src/driver/operations_generated.mbt from the public Session API."""
 
 from __future__ import annotations
 

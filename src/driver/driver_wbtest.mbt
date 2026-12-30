@@ -2328,18 +2328,25 @@ test "notice size charges a conservative bound for unencodable protocol values" 
   assert_true(bad_track.encoded_size() is Err(_))
   assert_eq(
     notice_encoded_bytes(bad_track.encoded_size()),
-    notice_unknown_size_bytes,
+    notice_unencodable_size_charge_bytes,
   )
-  assert_eq(notice_track_name_bytes(bad_track), notice_unknown_size_bytes)
+  assert_eq(
+    notice_track_name_bytes(bad_track),
+    notice_unencodable_size_charge_bytes,
+  )
   let notice : @session.SessionNotice = Publish(
     LocalPublishAcceptedNotice(RequestId(0UL), bad_track, TrackAlias(1UL)),
   )
-  assert_eq(notice_size_bytes(notice), notice_unknown_size_bytes)
+  assert_eq(notice_size_bytes(notice), notice_unencodable_size_charge_bytes)
+  assert_true(notice_size_bytes(notice) > 0L)
   let out_of_order : Array[@protocol.MessageParameter] = [
     SubscriberPriority(1),
     Forward(true),
   ]
-  assert_eq(notice_parameters_bytes(out_of_order), notice_unknown_size_bytes)
+  assert_eq(
+    notice_parameters_bytes(out_of_order),
+    notice_unencodable_size_charge_bytes,
+  )
 }
 
 ///|
@@ -2563,8 +2570,6 @@ test "driver advance_session_clock reports session expiry actions" {
 }
 
 ///|
-/// Test-only stand-in for the old session notice queue: stages notices emitted
-/// by a direct session call so the next driver entry point drains them.
 fn route_session_notices(
   driver : SessionDriver[FakeTransport],
   effects : @session.SessionEffects,

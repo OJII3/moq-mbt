@@ -47,7 +47,6 @@ fn request_offers_protocol(req : Request, protocol : String) -> Bool {
 }
 
 ///|
-/// `protocol` is the selected subprotocol, quoted as a Structured Fields String.
 fn response_header_fields(
   status : String,
   protocol : String?,

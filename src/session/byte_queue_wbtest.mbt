@@ -42,6 +42,20 @@ test "ByteQueue keeps compaction and chunk handoff consistent" {
 }
 
 ///|
+test "ByteQueue take_remainder keeps the shared counter total unchanged" {
+  let counter = BufferCounter::new()
+  let queue = ByteQueue::tracked(counter)
+  queue.append(b"abc")
+  assert_eq(counter.bytes, 3UL)
+  let remainder = queue.take_remainder()
+  assert_true(queue.is_empty())
+  assert_eq(counter.bytes, 3UL)
+  assert_eq(remainder.retained_bytes(), 3)
+  remainder.clear()
+  assert_eq(counter.bytes, 0UL)
+}
+
+///|
 test "ByteQueue peek_vi64 decodes across chunks and rejects truncation" {
   let values = [
     0UL, 127UL, 128UL, 16384UL, 72057594037927936UL, 18446744073709551615UL,

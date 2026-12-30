@@ -8,7 +8,6 @@ struct Server {
 }
 
 ///|
-/// Single source of the server listen status codes passed to `msquic.c`.
 let server_status_codes : ServerStatusCodes = ServerStatusCodes::new()
 
 ///|

@@ -31,7 +31,6 @@ pub fn TrackName::from_utf8_fields(
 }
 
 ///|
-/// Render the track name as `namespace/field/.../track` for logs and display.
 /// This is not a canonical identifier: distinct namespace field splits can
 /// render to the same string. Byte fields that are not valid UTF-8 are decoded
 /// lossily; use the struct fields when exact bytes matter.
@@ -49,22 +48,21 @@ pub(all) struct TrackNamespace {
 }
 
 ///|
-/// Draft 22 carries an explicit type that determines which fields follow the
-/// parameter type.
+/// Draft 22 §9.20 Location Filter.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum LocationFilter {
   /// No filter (type 0x00).
   Unfiltered
-  /// Start `StartGroup` groups before the Next Group (type 0x01).
+  /// Starts `start_group` groups before the Next Group (type 0x01).
   RelativeStart(UInt64)
-  /// Start at an absolute Location (type 0x02).
+  /// Starts at an absolute Location (type 0x02).
   AbsoluteStart(UInt64, UInt64)
-  /// Start at an absolute Location and end with StartGroup's group (type 0x03).
+  /// Starts at an absolute Location and ends with `end_group` (type 0x03).
   AbsoluteGroupRange(UInt64, UInt64, UInt64)
-  /// Start and end at absolute Locations, both inclusive (type 0x04).
+  /// Starts and ends at absolute Locations, both inclusive (type 0x04).
   AbsoluteRange(UInt64, UInt64, UInt64, UInt64)
-  /// Start at the Next Object (type 0x05).
+  /// Starts at the Next Object (type 0x05).
   NextObject
 }
 
@@ -88,14 +86,12 @@ pub(all) struct RangeFilter {
 }
 
 ///|
-/// The zero-length form that removes an existing range filter.
+#warnings("-missing_doc")
 pub fn RangeFilter::removal() -> RangeFilter {
   { set_id: None, property_type: None, ranges: [], }
 }
 
 ///|
-/// A known Draft 22 Message Parameter. The variant fixes the wire type and the
-/// parameter type number; invalid kind/value combinations cannot be built.
 /// Unknown parameter types are rejected while decoding with
 /// `UnsupportedParameter(kind)`.
 #derive(Debug, Eq)
@@ -124,7 +120,6 @@ pub(all) enum MessageParameter {
 }
 
 ///|
-/// Wire encoding of a parameter value, used to decode by metadata lookup.
 priv enum ParameterWire {
   VarInt
   Byte
@@ -137,8 +132,6 @@ priv enum ParameterWire {
 }
 
 ///|
-/// Metadata for one known parameter type: wire shape, repeatability, and the
-/// message scopes that allow it. This is the single table for those rules.
 priv struct ParameterMeta {
   kind : UInt64
   wire : ParameterWire
@@ -354,7 +347,7 @@ fn parameter_repeatable(kind : UInt64) -> Bool {
 }
 
 ///|
-/// Return the wire type number of a parameter.
+/// Returns the wire type number of the parameter.
 pub fn MessageParameter::kind(self : MessageParameter) -> UInt64 {
   match self {
     ObjectDeliveryTimeout(_) => parameter_object_delivery_timeout
@@ -381,7 +374,7 @@ pub fn MessageParameter::kind(self : MessageParameter) -> UInt64 {
 }
 
 ///|
-/// The FORWARD parameter defaults to true when it is absent.
+/// Returns `true` when no FORWARD parameter is present.
 pub fn forward_requested(parameters : Array[MessageParameter]) -> Bool {
   for parameter in parameters {
     if parameter is Forward(enabled) {
@@ -392,9 +385,8 @@ pub fn forward_requested(parameters : Array[MessageParameter]) -> Bool {
 }
 
 ///|
-/// The INCLUDE_PROPERTIES parameter defaults to 1 when absent; a value of 0
-/// requests an empty Properties field while still applying filters against the
-/// publisher's real properties.
+/// Defaults to `true` when absent. A value of 0 requests an empty Properties
+/// field while still applying filters against the publisher's real properties.
 pub fn include_properties_requested(
   parameters : Array[MessageParameter],
 ) -> Bool {
@@ -486,7 +478,7 @@ fn encode_track_namespace(
 }
 
 ///|
-/// Join a namespace prefix and suffix while enforcing full namespace limits.
+#warnings("-missing_doc")
 pub fn join_track_namespace(
   prefix : TrackNamespace,
   suffix : TrackNamespace,

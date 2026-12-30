@@ -1,4 +1,7 @@
 ///|
+let relay_subscribe_propagation_wait_ms : UInt64 = 10UL
+
+///|
 fn interop_subscription_parameters(
   rendezvous_ms : UInt64?,
   forward_zero : Bool,
@@ -103,9 +106,7 @@ fn interop_run_direct_fixture(
     let (subscriber_peer, _, observer_state) = interop_start_subscription(
       context, "subscriber", fixture, track, parameters,
     )
-    // The request stream send completing locally does not guarantee the relay
-    // has processed SUBSCRIBE before the publisher announces the track.
-    let ordering_deadline = @env.now() + 10UL
+    let ordering_deadline = @env.now() + relay_subscribe_propagation_wait_ms
     while @env.now() < ordering_deadline {
       observer_state.observe_notices(lifecycle_poll(subscriber_peer, 2))
     }

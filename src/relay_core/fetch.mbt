@@ -798,11 +798,6 @@ fn RelayCore::finish_fill_for_request(
 }
 
 ///|
-/// A peer may accept a FETCH response and then never open the FETCH_DATA
-/// stream. The queued response holds cached Objects and send-buffer budget, so
-/// it is discarded when `max_request_wait_ms` elapses without the stream
-/// opening. A standalone FETCH is cancelled; a fill fetch is dropped without
-/// cancelling the subscription that owns it.
 fn RelayCore::expire_fetch_response_waits(self : RelayCore) -> Unit {
   let now = self.now_ms
   for id in self.connection_ids() {

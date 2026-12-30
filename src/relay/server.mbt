@@ -3,11 +3,12 @@ let closing_connection_poll_interval_ms : Int32 = 5
 
 ///|
 priv trait RelayConnectionOps: @transport.ConnectionOps {
-  /// Non-blocking: returns `Timeout` when no event is queued.
+  /// Returns `Timeout` immediately when no event is queued.
   fn next_event(Self) -> @transport.Event raise @transport.TransportError
   fn datagram_send_capability(Self) -> @transport.DatagramSendCapability raise @transport.TransportError
-  /// The negotiated ALPN, or `None` until the connection is ready for MoQ
-  /// (for `h3`, after the WebTransport session is established).
+  /// Returns `None` until the MoQ session is ready; a raw QUIC connection
+  /// reports its negotiated ALPN, and a WebTransport connection reports the
+  /// MoQ ALPN of the session version.
   fn negotiated_alpn(Self) -> Bytes? raise @transport.TransportError
   fn offered_version(Self) -> @protocol.Version
 }
@@ -96,11 +97,9 @@ priv struct RelayListener[C] {
 }
 
 ///|
-/// Configuration for one native relay server: the transport-independent relay
-/// limits and the native QUIC listener/connection limits. `relay` is passed to
-/// `RelayCore`, `relay.session_config`/`relay.driver_config` to each
-/// connection's session and driver, and `transport` to the listener and every
-/// accepted connection.
+/// `relay` is passed to `RelayCore`, `relay.session_config` and
+/// `relay.driver_config` to each connection's session and driver, and
+/// `transport` to the listener and every accepted connection.
 #derive(Debug, Eq)
 pub(all) struct RelayServerConfig {
   relay : @relay_core.RelayConfig
@@ -157,11 +156,7 @@ pub type RelayConfig = @relay_core.RelayConfig
 ///|
 /// Start a native Draft 22 MoQ relay listener from a TLS certificate source.
 /// `clock` is the monotonic millisecond source shared by the core and every
-/// connection driver. It defaults to the platform monotonic clock
-/// (`@transport.monotonic_now_ms`). `config.transport` configures the listener
-/// and every accepted connection, `config.relay.session_config` configures each
-/// relay session, and `config.relay.driver_config` configures each session
-/// driver.
+/// connection driver; it defaults to the platform monotonic clock.
 pub fn RelayServer::listen_tls(
   tls : @transport.ServerTls,
   bind_host : String,
@@ -217,10 +212,8 @@ pub fn RelayServer::certificate_sha256(self : RelayServer) -> Bytes {
 ///|
 /// Drive one relay cycle. `timeout_ms >= 0` caps the wait for new activity;
 /// `timeout_ms < 0` waits until server activity or the next relay deadline.
-/// The wait is computed from the core's effective (clamped) time, so the
-/// adapter samples its clock only once per cycle. After the core closes this
-/// keeps polling pending connection shutdowns until they complete, then closes
-/// the listener.
+/// After the core closes this keeps polling pending connection shutdowns until
+/// they complete, then closes the listener.
 pub fn RelayServer::poll(
   self : RelayServer,
   timeout_ms : Int32,
@@ -231,11 +224,9 @@ pub fn RelayServer::poll(
 ///|
 /// Block until the relay core closes and every pending connection shutdown
 /// completes, while driving acceptance, timers, and IO; listener failures are
-/// raised. Per-connection transport failures are converted to
-/// `transport_closed`/cleanup by the cycle instead of escaping. `on_failures`
-/// receives the relay failures drained after each cycle (the same records as
-/// `take_failures`), so a long-running server can log or export them without
-/// letting the bounded failure queue overflow.
+/// raised. Per-connection transport failures are converted to cleanup by the
+/// cycle instead of escaping. `on_failures` receives the failures drained
+/// after each cycle (the same records as `take_failures`).
 pub fn RelayServer::run(
   self : RelayServer,
   on_failures~ : (Array[@relay_core.RelayFailure]) -> Unit = fn(_) { () },
@@ -251,9 +242,7 @@ pub fn RelayServer::stats(self : RelayServer) -> @relay_core.RelayStats {
 }
 
 ///|
-/// Drain recorded unexpected failures in FIFO order. The core bounds the queue
-/// by `RelayConfig::max_failures`; overflow increments
-/// `RelayStats::failure_overflows`.
+/// Drain recorded unexpected failures in FIFO order.
 pub fn RelayServer::take_failures(
   self : RelayServer,
 ) -> Array[@relay_core.RelayFailure] {
@@ -279,8 +268,7 @@ pub fn RelayServer::draining(self : RelayServer) -> Bool {
 ///|
 /// Close the listener and every active connection immediately. Connection
 /// shutdown waits are bounded by two `config.transport.close_timeout_ms`
-/// stages (normal and forced shutdown); they happen outside the event loop.
-/// Idempotent.
+/// stages (normal and forced shutdown). Idempotent.
 pub fn RelayServer::close(self : RelayServer) -> Unit {
   self.engine.close(fn(connection) { connection.close_now() })
 }

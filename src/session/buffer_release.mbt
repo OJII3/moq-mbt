@@ -1,8 +1,4 @@
 ///|
-/// Release the retained bytes of a tracked receive buffer before its owning map
-/// entry is dropped. Every map removal of a tracked `ByteQueue` goes through
-/// one of these helpers so the incremental `BufferCounter` never keeps bytes
-/// for a buffer that is no longer reachable.
 fn Session::release_inbound_buffer(self : Session, stream : StreamId) -> Unit {
   self.router.release_inbound_buffer(stream)
 }

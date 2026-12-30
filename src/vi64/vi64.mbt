@@ -25,7 +25,7 @@ fn pow128(n : Int32) -> UInt64 {
 }
 
 ///|
-/// Number of bytes the Draft 22 vi64 width loop assigns to `value`.
+/// Returns the number of bytes needed to encode `value` as a Draft 22 vi64.
 pub fn encoded_width(
   value : UInt64,
 ) -> Int32 where {
@@ -45,7 +45,8 @@ pub fn encoded_width(
 }
 
 ///|
-/// Number of bytes the Draft 22 vi64 decoder consumes for a first byte.
+/// Returns the number of bytes consumed by a Draft 22 vi64 whose first byte is
+/// `first`.
 pub fn decoded_width(
   first : Int32,
 ) -> Int32 where {
@@ -81,27 +82,25 @@ pub(all) struct Vi64Width {
 }
 
 ///|
-/// Number of bytes as a plain Int32.
+/// Returns the width in bytes.
 pub fn Vi64Width::to_int(self : Vi64Width) -> Int32 {
   self.value
 }
 
 ///|
-/// Width of the shortest encoding of `value` as a validated width.
+#warnings("-missing_doc")
 pub fn encoded_width_of(value : UInt64) -> Vi64Width {
   { value: encoded_width(value), }
 }
 
 ///|
-/// Decoded width selected by `first` as a validated width.
+#warnings("-missing_doc")
 pub fn decoded_width_of(first : Int32) -> Vi64Width {
   { value: decoded_width(first), }
 }
 
 ///|
-/// Write the shortest encoding of `value` into `data` at `offset` and return
-/// the number of bytes written. The caller must provide room for
-/// `encoded_width(value)` bytes.
+/// The caller must provide room for `encoded_width(value)` bytes.
 pub fn write_vi64_at(
   data : FixedArray[Byte],
   offset : Int32,
@@ -152,7 +151,6 @@ pub fn encode_vi64(value : UInt64) -> Bytes {
 }
 
 ///|
-/// Decode one vi64 from `input` starting at `offset` and stopping at `end`.
 /// Returns the value and the offset just past the integer, or `None` when the
 /// integer is truncated.
 ///
@@ -179,8 +177,7 @@ pub fn decode_vi64_view(
 }
 
 ///|
-/// Decode one vi64 from `input` starting at `offset` and stopping at `end`.
-/// See `decode_vi64_view` for the overlong-encoding rule.
+/// See `decode_vi64_view` for the truncation and overlong-encoding rules.
 pub fn decode_vi64(
   input : Bytes,
   offset : Int32,

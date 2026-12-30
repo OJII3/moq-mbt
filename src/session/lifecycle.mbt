@@ -29,10 +29,6 @@ fn Session::ensure_open(self : Session) -> Result[Unit, SessionError] {
 fn Session::ensure_new_request_allowed(
   self : Session,
 ) -> Result[Unit, SessionError] {
-  // Draft 22 §9.2 only forbids initiating new requests after receiving a
-  // GOAWAY. Sending a GOAWAY does not prevent the sender from initiating new
-  // requests, though the sender SHOULD avoid doing so unless required by
-  // migration.
   if self.lifecycle.is_closed() {
     Err(SessionClosed)
   } else if self.control.peer_goaway_received() {
@@ -125,10 +121,6 @@ fn Session::end_session(
 }
 
 ///|
-/// Release every connection-scoped field. `end_session` is the only caller so
-/// a new field cannot be forgotten when the connection terminates; fields that
-/// outlive a connection (`desired_subscriptions`, `config`, `notices`) are
-/// intentionally not touched.
 fn Session::reset_connection_state(self : Session) -> Unit {
   self.control.clear()
   self.handshake.clear_buffer()
@@ -221,8 +213,6 @@ pub fn Session::state(self : Session) -> SessionState {
 }
 
 ///|
-/// Whether the session reached its terminal `Closed` state.
-///
 /// The transition to `Closed` emits exactly one `SessionEndedNotice`, returned
 /// with the effects of the call that closed the session. Adapters and drivers
 /// can poll `is_closed()` to observe termination without depending on notice
@@ -234,9 +224,8 @@ pub fn Session::is_closed(self : Session) -> Bool {
 }
 
 ///|
-/// Whether the peer sent a control GOAWAY. While true, new requests are
-/// rejected with `SessionDraining` and applications should stop issuing or
-/// retrying requests until they reconnect.
+/// While true, new requests are rejected with `SessionDraining` and
+/// applications should stop issuing or retrying requests until they reconnect.
 pub fn Session::goaway_received(self : Session) -> Bool {
   self.control.peer_goaway_received()
 }
@@ -250,7 +239,6 @@ pub fn Session::goaway_deadline_ms(self : Session) -> UInt64? {
 }
 
 ///|
-/// Send a control GOAWAY with an empty New Session URI.
 /// @effects-api
 fn Session::send_goaway(
   self : Session,
@@ -307,8 +295,6 @@ fn Session::receive_control_goaway(
       b"",
     )
   }
-  // Draft 22 removes the Request ID boundary: a received control GOAWAY stops
-  // new requests while in-flight requests continue to their normal responses.
   self.control.mark_goaway_received()
   self.lifecycle = DrainingPhase
   self.emit_notice(

@@ -1,12 +1,4 @@
 ///|
-/// Owns the inbound stream map: which stream is a control, request, subgroup,
-/// fetch-data, padding, or discarded stream, and the byte buffers retained
-/// while an inbound stream is still unclassified.
-///
-/// Request-stream routes pair each request stream with its owner and keep the
-/// closed-route tombstones that let late transport events resolve to no-ops.
-/// Peer request and update IDs are tracked here so duplicate IDs are rejected
-/// and a route eviction releases every mapping that pointed at the stream.
 priv struct StreamRouter {
   request_stream_routes : Map[StreamId, RequestStreamOwner]
   closed_request_stream_routes : Array[StreamId]
@@ -123,8 +115,6 @@ fn StreamRouter::set_inbound_buffer(
 }
 
 ///|
-/// Clear the retained bytes before dropping the tracked queue so the session
-/// buffer counter never keeps bytes for an unreachable buffer.
 fn StreamRouter::release_inbound_buffer(
   self : StreamRouter,
   stream : StreamId,
@@ -319,8 +309,6 @@ fn StreamRouter::clear_request_goaway(
 }
 
 ///|
-/// Forget a pending GOAWAY deadline while keeping the stream's GOAWAY marker
-/// so a repeated GOAWAY on the same stream is still rejected.
 fn StreamRouter::clear_request_goaway_deadline(
   self : StreamRouter,
   stream : StreamId,
@@ -329,7 +317,6 @@ fn StreamRouter::clear_request_goaway_deadline(
 }
 
 ///|
-/// Remove and return every request stream whose GOAWAY deadline has expired.
 fn StreamRouter::take_expired_request_goaways(
   self : StreamRouter,
   now_ms : UInt64,
@@ -375,10 +362,6 @@ fn StreamRouter::mark_closed_route(
 }
 
 ///|
-/// Enforce the closed-route tombstone limit. Each evicted route loses its
-/// owner, GOAWAY markers, and peer request-ID mappings, and becomes a discarded
-/// stream marker until the discarded marker itself is evicted. Returns the
-/// streams whose buffers and peer update IDs the session must release.
 fn StreamRouter::evict_closed_routes(
   self : StreamRouter,
   limit : UInt64,
@@ -406,8 +389,6 @@ fn StreamRouter::evict_closed_routes(
 }
 
 ///|
-/// Drop every marker for a discarded stream: its stream kind, retained
-/// buffers, and tombstone entry.
 fn StreamRouter::clear_discarded_stream(
   self : StreamRouter,
   stream : StreamId,
@@ -422,8 +403,6 @@ fn StreamRouter::clear_discarded_stream(
 }
 
 ///|
-/// Number of retained metadata entries (closed-route tombstones, discarded
-/// markers, and peer update ID history) counted by the session buffer budget.
 fn StreamRouter::metadata_entry_count(self : StreamRouter) -> UInt64 {
   self.closed_request_stream_routes.length().to_uint64() +
   self.discarded_request_stream_routes.length().to_uint64() +

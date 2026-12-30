@@ -18,7 +18,6 @@ fn RelayCore::handle_object_notice(
 }
 
 ///|
-/// Resolve an outgoing target by its globally unique id across connections.
 fn RelayCore::find_target(
   self : RelayCore,
   target_id : Int64,

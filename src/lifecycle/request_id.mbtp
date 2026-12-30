@@ -6,8 +6,6 @@ predicate odd(value : UInt64) {
   value % 2UL == 1UL
 }
 
-/// Draft 22 §6.4.2.1: clients allocate even Request IDs from 0 and servers
-/// allocate odd Request IDs from 1; each allocation increments by two.
 predicate request_id_cursor(next : UInt64) {
   0UL <= next &&
   next <= 0xfffffffffffffffdUL

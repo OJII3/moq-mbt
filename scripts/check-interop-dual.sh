@@ -199,8 +199,6 @@ if [[ ${MOQ_INTEROP_RUN_LATE_JOIN:-1} == 1 ]]; then
     fi
     sleep 0.01
   done
-  # Publish at least one active subscriber so the relay raises the upstream
-  # Forward State before the late subscriber exists.
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$runner_probe" subscribe 127.0.0.1 "$port" /interop interop late-join 2 2 \
     --tls-disable-verify >"$late_warm_log" 2>&1 &

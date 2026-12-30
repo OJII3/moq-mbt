@@ -101,7 +101,7 @@ pub fn encode_subgroup_header(header : SubgroupHeader) -> Bytes {
 }
 
 ///|
-/// Wire size of a subgroup header.
+#warnings("-missing_doc")
 pub fn SubgroupHeader::encoded_size(self : SubgroupHeader) -> Int32 {
   let writer = ByteWriter::new_counter()
   write_subgroup_header(writer, self)
@@ -109,8 +109,8 @@ pub fn SubgroupHeader::encoded_size(self : SubgroupHeader) -> Int32 {
 }
 
 ///|
-/// Decode a subgroup stream header. `Incomplete` carries the minimum total
-/// input length needed. The returned header owns no bytes from `input`.
+/// `Incomplete` carries the minimum total input length needed. The returned
+/// header owns no bytes from `input`.
 #warnings("-missing_doc")
 pub fn decode_subgroup_header_view(
   input : BytesView,
@@ -179,8 +179,8 @@ pub fn decode_subgroup_header(input : Bytes) -> DecodeResult[SubgroupHeader] {
 }
 
 ///|
-/// Stateful subgroup decoder. Decoded frames own their `properties` and
-/// `payload` bytes; the input view is only borrowed for the call.
+/// Decoded frames own their `properties` and `payload` bytes; the input view is
+/// only borrowed for the call.
 #warnings("-missing_doc")
 pub struct SubgroupDecoder {
   header : SubgroupHeader
@@ -265,7 +265,7 @@ fn SubgroupDecoder::decode_next_inner(
     if properties_length >
       (input.length() - after_properties_length).to_uint64() {
       return Incomplete(
-        frame_end_offset(after_properties_length, properties_length),
+        saturating_frame_end_offset(after_properties_length, properties_length),
       )
     }
     let properties_end = after_properties_length + properties_length.to_int()
@@ -308,7 +308,7 @@ fn SubgroupDecoder::decode_next_inner(
   let payload = match payload_override {
     None => {
       if payload_length > (input.length() - next).to_uint64() {
-        return Incomplete(frame_end_offset(next, payload_length))
+        return Incomplete(saturating_frame_end_offset(next, payload_length))
       }
       let end = next + payload_length.to_int()
       input[next:end].to_owned()
@@ -418,8 +418,6 @@ fn write_subgroup_frame_with_delta(
 }
 
 ///|
-/// Stateful subgroup encoder, symmetric with `FetchDataEncoder`. The encoder
-/// owns the previous Object ID used for Draft 22 delta encoding.
 #warnings("-missing_doc")
 pub struct SubgroupEncoder {
   header : SubgroupHeader
@@ -439,7 +437,7 @@ pub fn SubgroupEncoder::previous_object_id(self : SubgroupEncoder) -> UInt64? {
 }
 
 ///|
-/// Encode one complete Object frame and advance the encoder state.
+#warnings("-missing_doc")
 pub fn SubgroupEncoder::encode(
   self : SubgroupEncoder,
   frame : SubgroupFrame,
@@ -458,8 +456,8 @@ pub fn SubgroupEncoder::encode(
 }
 
 ///|
-/// Encode only the Object header and advance the encoder state. The caller must
-/// append exactly `payload_length` bytes before encoding another Object.
+/// The caller must append exactly `payload_length` bytes before encoding another
+/// Object.
 pub fn SubgroupEncoder::encode_object_header(
   self : SubgroupEncoder,
   object_header : SubgroupObjectHeader,
@@ -511,7 +509,7 @@ pub fn encode_subgroup_frame(
 }
 
 ///|
-/// Size of one subgroup frame with the supplied previous Object ID.
+#warnings("-missing_doc")
 pub fn subgroup_frame_encoded_size(
   header : SubgroupHeader,
   previous_object_id : UInt64?,
@@ -545,7 +543,7 @@ pub fn encode_subgroup_object_header(
 
 ///|
 /// Object IDs are absolute in `frames` and encoded as Draft 22 deltas on the
-/// wire. Frames are validated and written in one pass.
+/// wire.
 pub fn encode_subgroup_stream(
   header : SubgroupHeader,
   frames : Array[SubgroupFrame],

@@ -14,11 +14,6 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Small POSIX primitives for TLS material files, secure randomness, and the
- * certificate fingerprint HTTP listener. Policy and protocol handling stay in
- * MoonBit; these helpers only perform the system calls and report raw
- * outcomes. */
-
 #define MOQ_FILE_STATUS_OK 0
 #define MOQ_FILE_STATUS_OPEN 1
 #define MOQ_FILE_STATUS_STAT 2
@@ -231,8 +226,6 @@ uint64_t moq_unix_time_seconds(void) {
     time_t now = time(NULL);
     return now > 0 ? (uint64_t)now : 0;
 }
-
-/* Minimal nonblocking TCP listener/stream used by CertificateHttpServer. */
 
 typedef struct moq_tcp_listener {
     int fd;

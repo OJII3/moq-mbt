@@ -74,8 +74,6 @@ fn Session::has_fetch_stream_for(
 }
 
 ///|
-/// Whether a fetch record is a streamless fill fetch (a fill fetch attached to
-/// a subscription stream that never owns its own request stream).
 fn Session::fetch_is_streamless(self : Session, request_id : RequestId) -> Bool {
   match self.requests.fetch_record(request_id) {
     Some(fetch) => fetch.fill && fetch.core.stream is None
@@ -84,10 +82,6 @@ fn Session::fetch_is_streamless(self : Session, request_id : RequestId) -> Bool 
 }
 
 ///|
-/// Family-specific part of the retention predicate. The shared base
-/// (`RequestCore::evictable_base`) is checked by `request_evictable` first;
-/// this function only adds cross-family reference checks and per-family
-/// pending-work checks.
 fn Session::request_extra_evictable(self : Session, key : RequestKey) -> Bool {
   match key {
     TrackRequestRecord(request_id) =>
@@ -208,10 +202,6 @@ fn Session::request_extra_evictable(self : Session, key : RequestKey) -> Bool {
 }
 
 ///|
-/// The single retention predicate for every request family. A missing record is
-/// treated as already evicted. The shared base comes from the family metadata
-/// and `RequestCore`; only the family-specific reference checks live in
-/// `request_extra_evictable`.
 fn Session::request_evictable(self : Session, key : RequestKey) -> Bool {
   let core = match self.request_core(key) {
     Some(core) => core
@@ -275,23 +265,6 @@ fn Session::evict_completed_request(self : Session, key : RequestKey) -> Bool {
 }
 
 ///|
-/// Enforce `max_completed_requests`. This runs after every action batch and
-/// only walks the retained records when the O(1) record count exceeds the
-/// limit, so the common path costs one sum over the family map lengths.
-///
-/// Retention contract (see also `completed_retention_wbtest.mbt`):
-/// - A completed request record becomes evictable from protocol state alone:
-///   its `RequestPhase` is terminal, its request stream is closed in both
-///   send directions (`local_send_closed && peer_send_closed`), and no other
-///   family or object/fetch stream still references it.
-/// - Transport completion is deliberately not part of the predicate. Pending
-///   sends are tracked separately in `pending_sends` and gate session drain
-///   (`has_drain_work`), not record retention. Evicting a record never
-///   releases or forgets a pending send.
-/// - After eviction, late transport events for the stream (`SendCompleted`,
-///   `StreamReset`, `StreamDropped`, `StreamDataCommitted`) are resolved via
-///   the request-stream route tombstone and sink to no-ops; see
-///   `late_transport_event_after_eviction_wbtest`.
 fn Session::evict_completed_requests(self : Session) -> Unit {
   let limit = self.config.max_completed_requests
   if limit == 0UL {

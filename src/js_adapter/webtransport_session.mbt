@@ -4,26 +4,19 @@ priv struct WebTransportTransport {
 }
 
 ///|
-/// Browser WebTransport close codes are unsigned 32-bit integers.
 let webtransport_max_close_code : Int64 = 4294967295L
 
 ///|
-/// Close code used when a MoQ/QUIC close code cannot be represented by the
-/// browser WebTransport API. 1 is the MoQ internal error code, so an
-/// unrepresentable error never becomes a clean close.
-let webtransport_unrepresentable_close_code : Int64 = 1L
-
-///|
-/// Browser WebTransport close reasons are limited to 1024 UTF-8 bytes.
 let webtransport_max_close_reason_bytes : Int32 = 1024
 
 ///|
-/// Internal error close code used when the browser session driver fails.
 let webtransport_internal_error_close_code : Int64 = 1L
 
 ///|
-/// Truncate UTF-8 text to at most `max_bytes` bytes on a character boundary.
-fn truncate_utf8_bytes(text : String, max_bytes : Int32) -> String {
+fn truncate_utf8_bytes_on_char_boundary(
+  text : String,
+  max_bytes : Int32,
+) -> String {
   let bytes = @utf8.encode(text)
   if bytes.length() <= max_bytes {
     return text
@@ -36,11 +29,7 @@ fn truncate_utf8_bytes(text : String, max_bytes : Int32) -> String {
 }
 
 ///|
-/// Normalize a MoQ close code and reason for the browser WebTransport API.
-/// The code is preserved whenever it fits the API's unsigned 32-bit range;
-/// only the reason is truncated to the API's 1024-byte limit. Native QUIC
-/// carries only the code, so preserving the code is the cross-platform rule.
-fn webtransport_close_arguments(
+fn webtransport_close_code_and_truncated_reason(
   code : UInt64,
   reason : Bytes,
 ) -> (Int64, String) {
@@ -48,10 +37,15 @@ fn webtransport_close_arguments(
     webtransport_max_close_code.reinterpret_as_uint64() {
     code.reinterpret_as_int64()
   } else {
-    webtransport_unrepresentable_close_code
+    webtransport_internal_error_close_code
   }
   let text = @utf8.decode_lossy(reason)
-  (close_code, truncate_utf8_bytes(text, webtransport_max_close_reason_bytes))
+  (
+    close_code,
+    truncate_utf8_bytes_on_char_boundary(
+      text, webtransport_max_close_reason_bytes,
+    ),
+  )
 }
 
 ///|
@@ -271,7 +265,9 @@ impl @driver.SessionTransport for WebTransportTransport with fn close_connection
   code,
   reason,
 ) -> Unit {
-  let (close_code, close_reason) = webtransport_close_arguments(code, reason)
+  let (close_code, close_reason) = webtransport_close_code_and_truncated_reason(
+    code, reason,
+  )
   match self.connection.close(close_code, close_reason) {
     Ok(_) => ()
     Err(_) => ignore(self.connection.close(close_code, ""))

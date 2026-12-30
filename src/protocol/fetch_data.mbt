@@ -15,7 +15,7 @@ pub fn encode_fetch_header(header : FetchHeader) -> Bytes {
 }
 
 ///|
-/// Wire size of a FETCH data stream header.
+#warnings("-missing_doc")
 pub fn FetchHeader::encoded_size(self : FetchHeader) -> Int32 {
   let writer = ByteWriter::new_counter()
   writer.write_vi64(data_fetch_header)
@@ -30,7 +30,7 @@ pub fn decode_fetch_header(input : Bytes) -> DecodeResult[FetchHeader] {
 }
 
 ///|
-/// View-based `decode_fetch_header`.
+#warnings("-missing_doc")
 pub fn decode_fetch_header_view(input : BytesView) -> DecodeResult[FetchHeader] {
   guard read_vi64_view(input, 0, input.length()) is Some((kind, after_kind)) else {
     return Incomplete(vi64_required(input, 0))
@@ -117,8 +117,8 @@ fn fetch_range_end_flags(kind : FetchRangeKind) -> UInt64 {
 }
 
 ///|
-/// Return the range-end kind encoded in FETCH frame flags, or `None` when the
-/// flags do not carry a range-end marker.
+/// Returns the range-end kind encoded in the FETCH frame flags, or `None` when
+/// the flags carry no range-end marker.
 pub fn fetch_range_end_kind(flags : UInt64) -> FetchRangeKind? {
   if flags == fetch_range_end_flags(EndOfNonExistentRange) {
     Some(EndOfNonExistentRange)
@@ -409,7 +409,7 @@ fn FetchDataDecoder::decode_next_inner(
   let payload = match payload_override {
     None => {
       if payload_length > (input.length() - next).to_uint64() {
-        return Incomplete(frame_end_offset(next, payload_length))
+        return Incomplete(saturating_frame_end_offset(next, payload_length))
       }
       let end = next + payload_length.to_int()
       input[next:end].to_owned()

@@ -53,13 +53,6 @@ priv struct IgnoredObjectStream {
 }
 
 ///|
-/// Owns every object-stream map and token counter: pending groups waiting for
-/// `StreamOpened`, outgoing streams bound to a token, incoming streams with
-/// their retained buffers, ignored streams, and the count of outgoing streams
-/// with a delivery deadline.
-///
-/// Token allocation, the pending-to-outgoing handoff, and the deadline count
-/// all change together, so they are only updated through these methods.
 priv struct ObjectStreamRegistry {
   incoming_object_streams : Map[StreamId, IncomingObjectStream]
   ignored_object_streams : Map[StreamId, IgnoredObjectStream]
@@ -102,7 +95,6 @@ fn ObjectStreamRegistry::clear(self : ObjectStreamRegistry) -> Unit {
 }
 
 ///|
-/// Allocate the next Object stream token and register a pending group for it.
 fn ObjectStreamRegistry::open_pending(
   self : ObjectStreamRegistry,
   subscription_stream : StreamId,
@@ -200,7 +192,6 @@ fn ObjectStreamRegistry::has_pending_for(
 }
 
 ///|
-/// Cancel every pending group of a subscription that is not cancelled already.
 fn ObjectStreamRegistry::cancel_pending_for_subscription(
   self : ObjectStreamRegistry,
   subscription_stream : StreamId,
@@ -214,9 +205,6 @@ fn ObjectStreamRegistry::cancel_pending_for_subscription(
 }
 
 ///|
-/// Mark pending groups whose Subgroup delivery deadline has passed as
-/// cancelled. `deadline_for` maps a subscription stream and finish time to the
-/// absolute deadline in the session clock domain.
 fn ObjectStreamRegistry::expire_pending_finishes(
   self : ObjectStreamRegistry,
   now_ms : UInt64,
@@ -269,8 +257,6 @@ fn ObjectStreamRegistry::outgoing(
 }
 
 ///|
-/// Bind an opened Object stream to its token and count it as timed when it
-/// already carries a delivery deadline.
 fn ObjectStreamRegistry::register_outgoing(
   self : ObjectStreamRegistry,
   stream : StreamId,
@@ -284,8 +270,6 @@ fn ObjectStreamRegistry::register_outgoing(
 }
 
 ///|
-/// Remove an outgoing stream and its token binding, returning the removed
-/// record so the session can update the owning subscription counters.
 fn ObjectStreamRegistry::close_outgoing(
   self : ObjectStreamRegistry,
   stream : StreamId,
@@ -304,8 +288,6 @@ fn ObjectStreamRegistry::close_outgoing(
 }
 
 ///|
-/// Set the delivery deadline of an outgoing stream, counting the stream as
-/// timed exactly once when it first gains a deadline.
 fn ObjectStreamRegistry::note_outgoing_deadline(
   self : ObjectStreamRegistry,
   outgoing : OutgoingObjectStream,
@@ -351,7 +333,6 @@ fn ObjectStreamRegistry::has_outgoing_for(
 }
 
 ///|
-/// Return every outgoing stream whose delivery deadline has passed.
 fn ObjectStreamRegistry::expire_outgoing_streams(
   self : ObjectStreamRegistry,
   now_ms : UInt64,
@@ -406,8 +387,6 @@ fn ObjectStreamRegistry::incoming_or_init(
 }
 
 ///|
-/// Clear the retained bytes before dropping the tracked queue so the session
-/// buffer counter never keeps bytes for an unreachable stream.
 fn ObjectStreamRegistry::release_incoming(
   self : ObjectStreamRegistry,
   stream : StreamId,
@@ -483,7 +462,6 @@ fn ObjectStreamRegistry::remove_ignored(
 }
 
 ///|
-/// Whether any object stream still holds session-drain work.
 fn ObjectStreamRegistry::has_active_work(self : ObjectStreamRegistry) -> Bool {
   !self.incoming_object_streams.is_empty() ||
   !self.ignored_object_streams.is_empty() ||

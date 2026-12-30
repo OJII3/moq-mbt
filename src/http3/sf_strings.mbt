@@ -13,7 +13,6 @@ fn sf_skip_ows(bytes : Bytes, position : Int32) -> Int32 {
 }
 
 ///|
-/// Parameters are ignored. Returns `None` for malformed input.
 fn parse_sf_string_list(value : String) -> Array[String]? {
   let bytes = @utf8.encode(value)
   let result : Array[String] = []

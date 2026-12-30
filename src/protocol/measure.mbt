@@ -1,9 +1,4 @@
 ///|
-/// Wire-size measurement derived from the encoders. Each size call runs the
-/// same writer with a counting sink, so framing, vi64 widths, validation, and
-/// error reporting cannot drift from the bytes `encode_*` produces.
-
-///|
 #warnings("-missing_doc")
 pub fn TrackName::encoded_size(self : TrackName) -> Result[Int32, EncodeError] {
   let writer = ByteWriter::new_counter()
@@ -63,7 +58,7 @@ pub fn SubscribeMessage::encoded_size(
 }
 
 ///|
-/// Size of the TRACK_STATUS encoding of SUBSCRIBE fields.
+#warnings("-missing_doc")
 pub fn track_status_encoded_size(
   self : SubscribeMessage,
 ) -> Result[Int32, EncodeError] {
@@ -164,7 +159,7 @@ pub fn PublishSkippedMessage::encoded_size(
 }
 
 ///|
-/// Size of the PUBLISH_NAMESPACE encoding of namespace request fields.
+#warnings("-missing_doc")
 pub fn publish_namespace_encoded_size(
   self : NamespaceRequestMessage,
 ) -> Result[Int32, EncodeError] {
@@ -172,7 +167,7 @@ pub fn publish_namespace_encoded_size(
 }
 
 ///|
-/// Size of the SUBSCRIBE_NAMESPACE encoding of namespace request fields.
+#warnings("-missing_doc")
 pub fn subscribe_namespace_encoded_size(
   self : NamespaceRequestMessage,
 ) -> Result[Int32, EncodeError] {
@@ -180,7 +175,7 @@ pub fn subscribe_namespace_encoded_size(
 }
 
 ///|
-/// Size of the SUBSCRIBE_TRACKS encoding of namespace request fields.
+#warnings("-missing_doc")
 pub fn subscribe_tracks_encoded_size(
   self : NamespaceRequestMessage,
 ) -> Result[Int32, EncodeError] {
@@ -188,7 +183,7 @@ pub fn subscribe_tracks_encoded_size(
 }
 
 ///|
-/// Size of the NAMESPACE encoding of namespace suffix fields.
+#warnings("-missing_doc")
 pub fn namespace_encoded_size(
   self : NamespaceSuffixMessage,
 ) -> Result[Int32, EncodeError] {
@@ -196,7 +191,7 @@ pub fn namespace_encoded_size(
 }
 
 ///|
-/// Size of the NAMESPACE_DONE encoding of namespace suffix fields.
+#warnings("-missing_doc")
 pub fn namespace_done_encoded_size(
   self : NamespaceSuffixMessage,
 ) -> Result[Int32, EncodeError] {
@@ -204,9 +199,8 @@ pub fn namespace_done_encoded_size(
 }
 
 ///|
-/// Size of one control message in the given stream context. The context fixes
-/// REQUEST_OK/REQUEST_UPDATE parameter scope and message placement, matching
-/// `encode_control`.
+/// The context fixes REQUEST_OK/REQUEST_UPDATE parameter scope and message
+/// placement, matching `encode_control`.
 pub fn ControlMessage::encoded_size(
   self : ControlMessage,
   context : ControlStreamContext,

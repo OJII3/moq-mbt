@@ -136,7 +136,6 @@ fn validate_datagram_send(
 }
 
 ///|
-/// Map the native datagram send result fields to the transport error taxonomy.
 fn datagram_send_result_error(
   status : Int32,
   allocation_failed : Bool,
@@ -190,9 +189,7 @@ struct Connection {
   mut force_shutdown_requested : Bool
   mut force_shutdown_ms : UInt64?
   mut event_queue_failed : Bool
-  /// Negotiated ALPN carried by the native `Connected` event.
   mut negotiated_alpn : Bytes?
-  /// Latest datagram capability reported by the native event stream.
   mut datagram_capability : DatagramSendCapability
   mut close_observers : Array[() -> Unit]
   streams : Map[Int64, RawStream]
@@ -206,8 +203,6 @@ struct Connection {
   mut pending_send_bytes : Int32
   mut pending_datagram_bytes : Int32
   mut pending_datagrams : Int32
-  /// Leaf SHA-256 pins for a fingerprint-pinned client connection; empty for
-  /// all other trust modes and for accepted server connections.
   fingerprint_pins : Array[Bytes]
 }
 
@@ -336,8 +331,7 @@ pub fn Connection::has_stream_capacity(
 }
 
 ///|
-/// Latest datagram capability reported by the transport event stream. The
-/// native stub forwards the MsQuic event payload and MoonBit keeps the state.
+/// Latest datagram capability reported by the transport event stream.
 pub fn Connection::datagram_send_capability(
   self : Connection,
 ) -> DatagramSendCapability raise TransportError {
@@ -393,8 +387,7 @@ pub fn Connection::negotiated_alpn(
 }
 
 ///|
-/// Register a callback invoked once when the connection begins closing. Used
-/// by `QuicSessionTransport` so every close path abandons pending waiters.
+/// Register a callback invoked once when the connection begins closing.
 fn Connection::add_close_observer(
   self : Connection,
   observer : () -> Unit,
@@ -452,8 +445,6 @@ pub fn Connection::open_bidi(self : Connection) -> Int64 raise TransportError {
 let native_send_aborted_status : Int32 = -2147483647 - 1
 
 ///|
-/// Stable message raised by `Connection::send` when the stream send side is
-/// already closed.
 let stream_send_side_closed_message : String = "stream send side closed"
 
 ///|
@@ -735,8 +726,8 @@ pub fn Connection::next_event(
       let der = native_event_data(raw)
       if der.length() == 0 {
         ignore(native_set_peer_certificate_valid(raw, false))
-        raise TransportError("server provided an empty TLS certificate")
       }
+      reject_empty_peer_certificate(der)
       let digest = @sha256.sum256(der)
       let accepted = fingerprint_pins_match(self.fingerprint_pins, digest)
       let status = native_set_peer_certificate_valid(raw, accepted)
@@ -755,6 +746,13 @@ pub fn Connection::next_event(
     }
   } nobreak {
     Timeout
+  }
+}
+
+///|
+fn reject_empty_peer_certificate(der : Bytes) -> Unit raise TransportError {
+  if der.length() == 0 {
+    raise TransportError("server provided an empty TLS certificate")
   }
 }
 
@@ -884,7 +882,7 @@ pub fn Connection::poll_close(
       true
     }
     Abandon => {
-      native_abandon(raw)
+      native_abandon_keep_context(raw)
       self.streams.clear()
       self.stream_origins.clear()
       self.active_incoming = 0

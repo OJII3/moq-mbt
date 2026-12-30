@@ -13,7 +13,7 @@ interop の relay は Draft 22 対応の aiomoqt を Docker image digest で固�
 - `RENDEZVOUS_TIMEOUT` を解釈し、期限まで publisher を待つ。
 - raw QUIC と WebTransport を同じ UDP port で ALPN により振り分ける。
 
-このため `publish-namespace-multi-publisher-retention` と `rendezvous-timeout` を含む、対応する 37 個の moq-interop-runner client scenario をすべて CI で実行する。
+このため `publish-namespace-multi-publisher-retention` と `rendezvous-timeout` を含む、対応する moq-interop-runner client scenario をすべて CI で実行する。
 
 この repo の native `moq_relay` は raw QUIC と WebTransport (HTTP/3) 向けに Draft 22 リレー機能（upstream FETCH を含む）を提供する。protocol / session の interop は引き続き固定 aiomoqt relay で確認し、native relay 単体は `scripts/check-relay.sh`（raw QUIC）と `scripts/check-relay-webtransport.sh`（Playwright Chromium の WebTransport）で確認する。対応範囲は [relay notes](relay.md) を参照する。
 
@@ -25,7 +25,7 @@ runner interface と CLI/TAP の詳細、手動確認手順は [interop-local.md
 
 ## moq-interop-runner クライアント
 
-`scripts/check-interop.sh` は固定 relay に対して、この 37 個をすべて実行し、各 log の TAP header、test point、metadata、revisioned test の `test_spec_revision` を確認する。
+`scripts/check-interop.sh` は固定 relay に対して、対応する scenario をすべて実行し、各 log の TAP header、test point、metadata、revisioned test の `test_spec_revision` を確認する。
 
 Runner 互換の Docker image は repository root から build する。
 
@@ -41,24 +41,9 @@ docker run --rm \
 
 image は `ghcr.io/ojii3/moq-mbt-interop-client` として `main` への push で `:latest`、release tag では対応する MOQT draft を接頭辞にした tag（例: `draft22-v0.11.0`）で公開される。relay の hostname は container の Docker network から到達できる必要がある。Native image は `docker/openssl.cnf` で TLS key share を `secp384r1` 優先にし、X25519 のみの ClientHello を拒否する relay（`cdn.moq.dev`）とも接続できるようにする。
 
-## ローカルで再現する
+## ローカル実行の前提
 
-~~~sh
-nix develop -c moon test
-nix develop -c moon check --target js --deny-warn src/js_adapter
-nix develop -c moon check --target wasm-gc --deny-warn src/protocol src/session
-nix develop -c moon test --target wasm-gc src/protocol src/session
-nix develop -c moon test --target js src/protocol src/session src/js_adapter
-nix develop -c bash scripts/check-relay.sh
-nix develop -c bash scripts/check-relay-webtransport.sh
-nix develop -c bash scripts/check-interop.sh
-nix develop -c npm ci
-nix develop -c bash scripts/check-interop-dual.sh
-nix develop -c bash scripts/check-native-leaks.sh
-nix develop -c bash scripts/check-browser-leaks.sh
-~~~
-
-interop script は Docker daemon と `docker` CLI を必要とする。relay image は初回に pull する。`MOQ_INTEROP_PORT` で host の UDP port を変更でき、`MOQ_INTEROP_RELAY_IMAGE` で image を差し替えられる。実行中の relay がある場合は終了してから実行する。
+実行コマンドは [README](../README.mbt.md#testing) を参照する。interop script は Docker daemon と `docker` CLI を必要とする。relay image は初回に pull する。`MOQ_INTEROP_PORT` で host の UDP port を変更でき、`MOQ_INTEROP_RELAY_IMAGE` で image を差し替えられる。実行中の relay がある場合は終了してから実行する。
 
 ## 接続先と参照実装
 
@@ -67,4 +52,4 @@ nix develop -c moon run --release --target native src/cmd/setup_probe -- \
   relay.example.com 443 /moq
 ~~~
 
-引数はホスト、ポート、MoQ URI の path と query。クライアントは `protocol.alpn_for(Draft22)` が返す ALPN `moqt-22` だけを提示し、QUIC DATAGRAM の交渉を確認してから SETUP を送る。Native QUIC 用の PATH、AUTHORITY、MOQT_IMPLEMENTATION を含める。MOQT_IMPLEMENTATION は `protocol.implementation_name_bytes` が `moon.mod` の version と同期した `protocol.implementation_version` から組み立てる。接続から相手の SETUP 受信までの期限は 10 秒。相手の SETUP 受信と自分の SETUP の ACK を待ってから接続を終了する。証明書検証は既定で有効で、`--tls-root=PATH`、`--tls-fingerprint=HEX`、`--tls-system-roots=true|false`、`--tls-disable-verify` で切り替える。`--insecure` は削除済みで、指定すると未知のオプションとして exit code 2 で拒否する。カスタムルートは Linux の MsQuic OpenSSL backend でのみ対応する。自己署名 relay の fingerprint を HTTP で配布する場合は [local interop notes](interop-local.md) と [relay notes](relay.md) を参照する。
+引数はホスト、ポート、MoQ URI の path と query。クライアントは `protocol.alpn_for(Draft22)` が返す ALPN `moqt-22` だけを提示し、QUIC DATAGRAM の交渉を確認してから SETUP を送る。Native QUIC 用の PATH、AUTHORITY、MOQT_IMPLEMENTATION を含める。MOQT_IMPLEMENTATION は `protocol.implementation_name_bytes` が `moon.mod` の version と同期した `protocol.implementation_version` から組み立てる。接続から相手の SETUP 受信までの期限は 10 秒。相手の SETUP 受信と自分の SETUP の ACK を待ってから接続を終了する。証明書検証の CLI オプションは [README](../README.mbt.md#native-probes) を参照する。自己署名 relay の fingerprint を HTTP で配布する場合は [local interop notes](interop-local.md) と [relay notes](relay.md) を参照する。

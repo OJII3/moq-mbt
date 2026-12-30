@@ -173,7 +173,7 @@ pub fn setup_frame_length(input : Bytes) -> DecodeResult[Int32] {
 }
 
 ///|
-/// View-based `setup_frame_length`.
+#warnings("-missing_doc")
 pub fn setup_frame_length_view(input : BytesView) -> DecodeResult[Int32] {
   match setup_frame_header(input) {
     Complete((_, end), _) => Complete(end, end)
@@ -191,7 +191,7 @@ pub fn decode_setup(input : Bytes) -> DecodeResult[Setup] {
 }
 
 ///|
-/// View-based `decode_setup`.
+#warnings("-missing_doc")
 pub fn decode_setup_view(input : BytesView) -> DecodeResult[Setup] {
   let (start, end) = match setup_frame_header(input) {
     Complete(bounds, _) => bounds

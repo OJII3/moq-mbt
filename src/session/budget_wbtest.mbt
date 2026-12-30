@@ -136,10 +136,8 @@ test "aggregate budget charges consumed chunk prefixes still retained by ByteQue
 test "aggregate budget releases bytes when an unclassified stream is classified" {
   let session = budget_wbtest_ready(64UL)
   ignore(session.receive(InboundStreamStarted(StreamId(50), Unidirectional)))
-  // An incomplete stream-type varint stays in the unclassified buffer.
   ignore(session.receive(StreamData(StreamId(50), b"\x93")))
   assert_eq(session.session_buffered_bytes(), 1UL)
-  // Completing the padding stream type releases the unclassified buffer.
   ignore(session.receive(StreamData(StreamId(50), b"\x2b\x3e\x28")))
   assert_eq(session.session_buffered_bytes(), 0UL)
 }
@@ -156,7 +154,6 @@ test "aggregate budget rejects a new request record when metadata exhausts it" {
   assert_eq(session.session_buffered_bytes(), 64UL)
   ignore(session.receive(StreamOpened(Request(first_id), StreamId(20))))
   ignore(session.take_notices())
-  // A second retained record would exceed the 64 byte metadata budget.
   let (second_id, _) = session.track_status(track).unwrap()
   ignore(session.take_notices())
   ignore(session.receive(StreamOpened(Request(second_id), StreamId(22))))
