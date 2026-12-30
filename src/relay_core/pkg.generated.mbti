@@ -44,7 +44,6 @@ pub fn RelayConfig::default() -> Self
 
 type RelayConnectionPort
 pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(driver~ : D) -> Self
-pub fn RelayConnectionPort::new(operations~ : @driver.SessionOperations, failed~ : () -> Bool, receive~ : (@session.SessionEvent) -> Unit, set_time~ : (UInt64) -> Unit, tick~ : () -> Unit, next_deadline_ms~ : () -> UInt64?, take_notices~ : () -> Array[@session.SessionNotice], take_opened_streams~ : () -> Array[(@session.StreamPurpose, @session.StreamId)], close~ : () -> Unit) -> Self
 
 type RelayCore
 pub fn RelayCore::add_connection(Self, RelayConnectionPort) -> Int64?

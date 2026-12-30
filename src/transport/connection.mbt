@@ -190,7 +190,6 @@ struct Connection {
   mut force_shutdown_requested : Bool
   mut force_shutdown_ms : UInt64?
   mut event_queue_failed : Bool
-  mut pending_event : Event?
   /// Negotiated ALPN carried by the native `Connected` event.
   mut negotiated_alpn : Bytes?
   /// Latest datagram capability reported by the native event stream.
@@ -289,7 +288,6 @@ fn Connection::from_raw(
     force_shutdown_requested: false,
     force_shutdown_ms: None,
     event_queue_failed: false,
-    pending_event: None,
     negotiated_alpn: None,
     datagram_capability: { enabled: false, max_length: 0, },
     close_observers: [],
@@ -652,22 +650,13 @@ fn remaining_event_wait_ms(deadline_ms : UInt64, now_ms : UInt64) -> Int32 {
 /// chunks. Receive callbacks pause at the configured event/byte limits and
 /// resume after the application drains events; only an internal allocation
 /// failure ends the connection with `AllocationFailed`. Once the connection
-/// has been closed and released, `next_event` and `peek_event` report
-/// `ConnectionClosed` instead of returning stale buffered events.
+/// has been closed and released, `next_event` reports `ConnectionClosed`.
 pub fn Connection::next_event(
   self : Connection,
   timeout_ms : Int32,
 ) -> Event raise TransportError {
   if self.raw is None {
-    self.pending_event = None
     raise ConnectionClosed
-  }
-  match self.pending_event {
-    Some(event) => {
-      self.pending_event = None
-      return event
-    }
-    None => ()
   }
   let codes = NativeEventCodes::new()
   let raw = self.handle()
@@ -770,35 +759,6 @@ pub fn Connection::next_event(
 }
 
 ///|
-/// Return the next event without consuming it, so an adapter can decide
-/// whether to hand it to a backpressured driver. `Timeout` reports that no
-/// event was available and returns `None`. A buffered event is returned
-/// again until it is consumed by `next_event`. The event is still removed
-/// from the native queue (and stream-table bookkeeping is applied) while it
-/// waits here, so adapters must not peek indefinitely without consuming.
-/// Closing the connection discards a buffered peeked event.
-pub fn Connection::peek_event(
-  self : Connection,
-  timeout_ms : Int32,
-) -> Event? raise TransportError {
-  if self.raw is None {
-    self.pending_event = None
-    raise ConnectionClosed
-  }
-  match self.pending_event {
-    Some(event) => Some(event)
-    None =>
-      match self.next_event(timeout_ms) {
-        Timeout => None
-        event => {
-          self.pending_event = Some(event)
-          Some(event)
-        }
-      }
-  }
-}
-
-///|
 /// Start closing the connection without waiting for shutdown to complete.
 /// Calling this method more than once is harmless. Adapters that must not
 /// block their event loop call this and then poll `poll_close` from the loop.
@@ -858,7 +818,6 @@ fn Connection::drain_close_events(
 /// and the native context is leaked rather than freed while callbacks may
 /// still reference it. Passing `timeout_ms = 0` requests forced shutdown on
 /// the first poll and abandons on the next poll if shutdown has not completed.
-/// Releasing or abandoning discards any `peek_event` result.
 pub fn Connection::poll_close(
   self : Connection,
   now_ms : UInt64,
@@ -921,7 +880,6 @@ pub fn Connection::poll_close(
       self.force_shutdown_requested = false
       self.force_shutdown_ms = None
       self.event_queue_failed = false
-      self.pending_event = None
       native_free(raw)
       true
     }
@@ -937,7 +895,6 @@ pub fn Connection::poll_close(
       self.force_shutdown_requested = false
       self.force_shutdown_ms = None
       self.event_queue_failed = false
-      self.pending_event = None
       true
     }
   }

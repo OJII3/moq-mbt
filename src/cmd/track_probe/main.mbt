@@ -3,7 +3,7 @@ extern "C" fn exit(status : Int32) -> Unit = "exit"
 
 ///|
 fn probe_usage() -> String {
-  "usage: track_probe publish HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [TLS] [--object-bytes=BYTES] [--hold-open] [--wait-for-start] [--wait-for-fetch] [--fetch-after-groups=N] [--fetch-wait-ms=N]\n       track_probe subscribe HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [TLS] [--object-bytes=BYTES]\n       track_probe lifecycle HOST PORT PATH [TLS]\n       track_probe namespace HOST PORT PATH [TLS]\n       track_probe datagram-smoke HOST PORT PATH [TLS]\n       track_probe fetch HOST PORT PATH NAMESPACE TRACK START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP [TLS]\n       track_probe late-join HOST PORT PATH NAMESPACE TRACK [TLS]\n       [TLS]: [--insecure|--tls-disable-verify] | [--tls-root=PATH]... [--tls-system-roots=true|false (requires --tls-root)] | [--tls-fingerprint=HEX]..."
+  "usage: track_probe publish HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [TLS] [--object-bytes=BYTES] [--hold-open] [--wait-for-start] [--wait-for-fetch] [--fetch-after-groups=N] [--fetch-wait-ms=N]\n       track_probe subscribe HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP [--datagrams] [TLS] [--object-bytes=BYTES]\n       track_probe lifecycle HOST PORT PATH [TLS]\n       track_probe namespace HOST PORT PATH [TLS]\n       track_probe datagram-smoke HOST PORT PATH [TLS]\n       track_probe fetch HOST PORT PATH NAMESPACE TRACK START_GROUP START_OBJECT END_GROUP END_OBJECT OBJECTS_PER_GROUP [TLS]\n       track_probe late-join HOST PORT PATH NAMESPACE TRACK [TLS]\n       [TLS]: [--tls-disable-verify] | [--tls-root=PATH]... [--tls-system-roots=true|false (requires --tls-root)] | [--tls-fingerprint=HEX]..."
 }
 
 ///|
@@ -28,8 +28,8 @@ fn main {
   let mut fetch_after_groups_text : String? = None
   let mut fetch_wait_ms_text : String? = None
   for arg in args {
-    if arg == "--insecure" || arg == "--tls-disable-verify" {
-      trust_options.set_insecure()
+    if arg == "--tls-disable-verify" {
+      trust_options.set_disable_verify()
       tls_arg_count += 1
     } else {
       let is_trust_option = trust_options.parse_arg(arg) catch {

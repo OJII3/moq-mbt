@@ -227,34 +227,6 @@ struct RelayConnectionPort {
 
 ///|
 #warnings("-missing_doc")
-pub fn RelayConnectionPort::new(
-  operations~ : @driver.SessionOperations,
-  failed~ : () -> Bool,
-  receive~ : (@session.SessionEvent) -> Unit,
-  set_time~ : (UInt64) -> Unit,
-  tick~ : () -> Unit,
-  next_deadline_ms~ : () -> UInt64?,
-  take_notices~ : () -> Array[@session.SessionNotice],
-  take_opened_streams~ : () -> Array[
-    (@session.StreamPurpose, @session.StreamId),
-  ],
-  close~ : () -> Unit,
-) -> RelayConnectionPort {
-  {
-    operations,
-    failed,
-    receive,
-    set_time,
-    tick,
-    next_deadline_ms,
-    take_notices,
-    take_opened_streams,
-    close,
-  }
-}
-
-///|
-#warnings("-missing_doc")
 pub(open) trait RelayConnectionDriver {
   fn operations(Self) -> @driver.SessionOperations
   fn failed(Self) -> Bool

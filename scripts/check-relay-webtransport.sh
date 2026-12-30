@@ -83,7 +83,7 @@ if ! fingerprint=$(openssl x509 -in "$task_tmp/cert.pem" -outform DER \
   fail "certificate fingerprint" "$task_tmp/cert.log"
 fi
 
-"$relay_bin" "$task_tmp/cert.pem" "$task_tmp/key.pem" \
+"$relay_bin" --listen-tls-cert="$task_tmp/cert.pem" --listen-tls-key="$task_tmp/key.pem" \
   --bind=127.0.0.1 --port=0 >"$task_tmp/relay.log" 2>&1 &
 relay_pid=$!
 
@@ -108,7 +108,7 @@ fi
 echo "Native relay listening on 127.0.0.1:$port"
 
 timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
-  "$setup_probe" 127.0.0.1 "$port" /interop --insecure \
+  "$setup_probe" 127.0.0.1 "$port" /interop --tls-disable-verify \
   >"$task_tmp/raw.log" 2>&1 &
 raw_pid=$!
 timeout --signal=TERM --kill-after=5s "$browser_timeout" \

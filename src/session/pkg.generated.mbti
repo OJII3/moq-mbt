@@ -666,6 +666,5 @@ pub fn TransportFailure::not_equal(Self, Self) -> Bool
 pub fn TransportFailure::to_repr(Self) -> @debug.Repr
 
 // Type aliases
-pub using @protocol {type Version}
 
 // Traits

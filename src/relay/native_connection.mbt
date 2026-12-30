@@ -46,7 +46,7 @@ fn h3_direction_from_transport(
   match direction {
     Unidirectional => Unidirectional
     Bidirectional => Bidirectional
-    @transport.StreamDirection::.. => Bidirectional
+    @transport.StreamDirection::.. => Unidirectional
   }
 }
 

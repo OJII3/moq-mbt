@@ -95,22 +95,23 @@ test "native client rejects an unsupported negotiated ALPN" {
 }
 
 ///|
-test "native client falls back to the offered version when ALPN is unavailable" {
+test "native client fails closed when ALPN is unavailable" {
   let connection = FakeConnection::new()
   connection.negotiated_alpn = None
   native_peer_setup_events(connection)
-  let client = match
-    NativeClient::from_connection(
-      connection,
-      native_test_setup(),
-      handshake_timeout_ms=1000UL,
-      clock=fn() { 0UL },
-    ) {
-    Ok(client) => client
-    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  let result = NativeClient::from_connection(
+    connection,
+    native_test_setup(),
+    handshake_timeout_ms=1000UL,
+    clock=fn() { 0UL },
+  )
+  match result {
+    Err(Connection(TransportError(message))) =>
+      assert_true(message.contains("negotiated ALPN"))
+    Ok(_) => fail("a connection without a negotiated ALPN was accepted")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
   }
-  assert_eq(client.version(), Draft22)
-  client.close()
+  assert_eq(connection.closed_code, Some(0L))
 }
 
 ///|

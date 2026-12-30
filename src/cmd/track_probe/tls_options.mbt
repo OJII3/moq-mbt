@@ -102,7 +102,7 @@ fn TrustOptions::from_env() -> TrustOptions raise @transport.TransportError {
 }
 
 ///|
-fn TrustOptions::set_insecure(self : TrustOptions) -> Unit {
+fn TrustOptions::set_disable_verify(self : TrustOptions) -> Unit {
   self.disable_verify = true
 }
 
@@ -139,7 +139,7 @@ fn TrustOptions::resolve(
       !self.fingerprints.is_empty() ||
       self.system_roots is Some(_) {
       raise TransportError(
-        "--tls-disable-verify/--insecure cannot be combined with --tls-root, --tls-fingerprint, or --tls-system-roots",
+        "--tls-disable-verify cannot be combined with --tls-root, --tls-fingerprint, or --tls-system-roots",
       )
     }
     return Insecure

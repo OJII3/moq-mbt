@@ -91,7 +91,7 @@ fn outgoing_subgroup_id(
         Some(value) => Some(value)
         None => Some(object_id)
       }
-    @protocol.SubgroupIdMode::.. => Some(object_id)
+    @protocol.SubgroupIdMode::.. => None
   }
 }
 

@@ -237,7 +237,7 @@ fn fetch_range_from_location_filter(
           ),
         ),
       )
-    @protocol.LocationFilter::.. => Some((fetch_location(0UL, 0UL), open_end))
+    @protocol.LocationFilter::.. => None
   }
 }
 
@@ -1532,11 +1532,7 @@ fn resolve_fill_range(
         group: end_group,
         object: end_object,
       })
-    @protocol.LocationFilter::.. =>
-      @moq_core.fill_range_from_inclusive_bounds(
-        { group: 0UL, object: 0UL, },
-        largest_point,
-      )
+    @protocol.LocationFilter::.. => None
   }
   match window {
     Some(resolved) => {

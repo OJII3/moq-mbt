@@ -422,22 +422,3 @@ fn fingerprint_pins_match(pins : Array[Bytes], digest : Bytes) -> Bool {
   }
   matched
 }
-
-///|
-/// Resolve the compatibility `insecure` flag together with a trust policy.
-fn resolve_connection_trust(
-  insecure : Bool,
-  trust : Trust,
-) -> Trust raise TransportError {
-  if insecure {
-    match trust {
-      System | Insecure => Insecure
-      _ =>
-        raise TransportError(
-          "TLS insecure mode cannot be combined with custom trust roots or fingerprint pins",
-        )
-    }
-  } else {
-    trust
-  }
-}

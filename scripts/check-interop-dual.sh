@@ -56,7 +56,7 @@ interop_relay_start "$task_tmp/cert.pem" "$task_tmp/key.pem" "$port" \
 echo "Checking raw QUIC and WebTransport concurrently on the pinned aiomoqt relay at 127.0.0.1:$port"
 timeout --signal=TERM --kill-after=5s "$setup_timeout" \
   "$setup_probe" \
-  127.0.0.1 "$port" /interop --insecure >"$task_tmp/raw.log" 2>&1 &
+  127.0.0.1 "$port" /interop --tls-disable-verify >"$task_tmp/raw.log" 2>&1 &
 raw_pid=$!
 timeout --signal=TERM --kill-after=5s "$setup_timeout" \
   node scripts/check-interop-webtransport.cjs \
@@ -143,7 +143,7 @@ run_fetch_case() {
   local fetch_log="$task_tmp/$name-fetch.log"
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$runner_probe" publish 127.0.0.1 "$port" /interop interop "$name" 2 2 \
-    --insecure --hold-open --wait-for-fetch >"$publisher_log" 2>&1 &
+    --tls-disable-verify --hold-open --wait-for-fetch >"$publisher_log" 2>&1 &
   fetch_publisher_pid=$!
   for ((attempt = 0; attempt < 1000; attempt++)); do
     if grep -Fq 'PUBLISH request accepted' "$publisher_log"; then break; fi
@@ -158,7 +158,7 @@ run_fetch_case() {
   echo "$name publisher is active; requesting group $start_group object $start_object through group $end_group object $end_object"
   if ! timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$runner_probe" fetch 127.0.0.1 "$port" /interop interop "$name" \
-    "$start_group" "$start_object" "$end_group" "$end_object" 2 --insecure \
+    "$start_group" "$start_object" "$end_group" "$end_object" 2 --tls-disable-verify \
     >"$fetch_log" 2>&1; then
     cat "$fetch_log" >&2
     tail -n 50 "$task_tmp/relay.log" >&2
@@ -183,7 +183,7 @@ if [[ ${MOQ_INTEROP_RUN_LATE_JOIN:-1} == 1 ]]; then
   late_log="$task_tmp/late-join.log"
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$runner_probe" publish 127.0.0.1 "$port" /interop interop late-join 2 2 \
-    --insecure --hold-open --wait-for-fetch --fetch-after-groups=1 \
+    --tls-disable-verify --hold-open --wait-for-fetch --fetch-after-groups=1 \
     --fetch-wait-ms=1000 \
     >"$late_publisher_log" 2>&1 &
   fetch_publisher_pid=$!
@@ -203,7 +203,7 @@ if [[ ${MOQ_INTEROP_RUN_LATE_JOIN:-1} == 1 ]]; then
   # Forward State before the late subscriber exists.
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$runner_probe" subscribe 127.0.0.1 "$port" /interop interop late-join 2 2 \
-    --insecure >"$late_warm_log" 2>&1 &
+    --tls-disable-verify >"$late_warm_log" 2>&1 &
   late_join_warm_pid=$!
   for ((attempt = 0; attempt < 1000; attempt++)); do
     if grep -Fq 'Waiting for relay FETCH before sending the remaining groups' "$late_publisher_log"; then
@@ -220,7 +220,7 @@ if [[ ${MOQ_INTEROP_RUN_LATE_JOIN:-1} == 1 ]]; then
   done
   if ! timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$runner_probe" late-join 127.0.0.1 "$port" /interop interop late-join \
-    --insecure >"$late_log" 2>&1; then
+    --tls-disable-verify >"$late_log" 2>&1; then
     cat "$late_log" >&2
     tail -n 50 "$task_tmp/relay.log" >&2
     tail -n 30 "$late_publisher_log" >&2
@@ -242,18 +242,18 @@ if [[ ${MOQ_INTEROP_RUN_LATE_JOIN:-1} == 1 ]]; then
 else
   echo "Skipping late join; set MOQ_INTEROP_RUN_LATE_JOIN=1 to run it"
 fi
-run_probe lifecycle lifecycle 127.0.0.1 "$port" /interop --insecure
+run_probe lifecycle lifecycle 127.0.0.1 "$port" /interop --tls-disable-verify
 if [[ ${MOQ_INTEROP_RUN_NAMESPACE:-1} == 1 ]]; then
-  run_probe namespace namespace 127.0.0.1 "$port" /interop --insecure
+  run_probe namespace namespace 127.0.0.1 "$port" /interop --tls-disable-verify
 else
   echo "Skipping Namespace withdrawal; set MOQ_INTEROP_RUN_NAMESPACE=1 to run it"
 fi
-run_probe datagram-smoke datagram-smoke 127.0.0.1 "$port" /interop --insecure
+run_probe datagram-smoke datagram-smoke 127.0.0.1 "$port" /interop --tls-disable-verify
 
 mkfifo "$task_tmp/mixed-publisher.stdin"
 exec 3<>"$task_tmp/mixed-publisher.stdin"
 timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
-  "$runner_probe" publish 127.0.0.1 "$port" /interop interop datagram-mixed 3 2 --datagrams --insecure --wait-for-start \
+  "$runner_probe" publish 127.0.0.1 "$port" /interop interop datagram-mixed 3 2 --datagrams --tls-disable-verify --wait-for-start \
   <&3 >"$task_tmp/mixed-publisher.log" 2>&1 &
 scenario_publisher_pid=$!
 for ((attempt = 0; attempt < 1000; attempt++)); do
@@ -268,7 +268,7 @@ for ((attempt = 0; attempt < 1000; attempt++)); do
 done
 
 timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
-  "$runner_probe" subscribe 127.0.0.1 "$port" /interop interop datagram-mixed 3 2 --datagrams --insecure \
+  "$runner_probe" subscribe 127.0.0.1 "$port" /interop interop datagram-mixed 3 2 --datagrams --tls-disable-verify \
   >"$task_tmp/mixed-subscriber.log" 2>&1 &
 scenario_subscriber_pid=$!
 for ((attempt = 0; attempt < 1000; attempt++)); do

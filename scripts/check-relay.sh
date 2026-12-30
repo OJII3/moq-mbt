@@ -59,7 +59,7 @@ openssl req -x509 -new -key "$task_tmp/key.pem" -sha256 -days 1 \
 port_arg=${MOQ_RELAY_PORT:-0}
 port=
 scenario_timeout=${MOQ_RELAY_SCENARIO_TIMEOUT:-60s}
-"$relay_bin" "$task_tmp/cert.pem" "$task_tmp/key.pem" \
+"$relay_bin" --listen-tls-cert="$task_tmp/cert.pem" --listen-tls-key="$task_tmp/key.pem" \
   --bind=127.0.0.1 --port="$port_arg" >"$task_tmp/relay.log" 2>&1 &
 relay_pid=$!
 
@@ -131,7 +131,7 @@ run_retry_probe() {
   done
 }
 
-run_probe "setup" "$setup_probe" 127.0.0.1 "$port" /interop --insecure
+run_probe "setup" "$setup_probe" 127.0.0.1 "$port" /interop --tls-disable-verify
 
 run_publish_subscribe() {
   local name=$1
@@ -172,8 +172,8 @@ run_publish_subscribe() {
   echo "ok - $name"
 }
 
-run_publish_subscribe "basic" 2 2 --insecure
-run_publish_subscribe "datagrams" 2 2 --datagrams --insecure
+run_publish_subscribe "basic" 2 2 --tls-disable-verify
+run_publish_subscribe "datagrams" 2 2 --datagrams --tls-disable-verify
 datagram_sub_log="$task_tmp/datagrams-subscriber.log"
 for pattern in \
   'Received Object Datagram (normal payload)' \
@@ -184,7 +184,7 @@ for pattern in \
     fail "datagrams verification" "$datagram_sub_log"
   fi
 done
-run_publish_subscribe "large-object" 1 1 --object-bytes=2097152 --insecure
+run_publish_subscribe "large-object" 1 1 --object-bytes=2097152 --tls-disable-verify
 
 run_fanout() {
   local name=$1
@@ -197,7 +197,7 @@ run_fanout() {
   local pub_log="$task_tmp/$name-publisher.log"
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$track_probe" publish 127.0.0.1 "$port" /interop interop \
-    "$name" "$groups" "$objects" --insecure --wait-for-start \
+    "$name" "$groups" "$objects" --tls-disable-verify --wait-for-start \
     <&3 >"$pub_log" 2>&1 &
   local pub_pid=$!
   background_pids+=("$pub_pid")
@@ -208,7 +208,7 @@ run_fanout() {
   for ((index = 1; index <= subscribers; index++)); do
     timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
       "$track_probe" subscribe 127.0.0.1 "$port" /interop interop \
-      "$name" "$groups" "$objects" --insecure \
+      "$name" "$groups" "$objects" --tls-disable-verify \
       >"$task_tmp/$name-subscriber-$index.log" 2>&1 &
     local sub_pid=$!
     background_pids+=("$sub_pid")
@@ -247,14 +247,14 @@ run_fetch_live() {
   local pub_log="$task_tmp/fetch-publisher.log"
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$track_probe" publish 127.0.0.1 "$port" /interop interop \
-    "$track" 2 2 --insecure --wait-for-fetch --fetch-after-groups=1 \
+    "$track" 2 2 --tls-disable-verify --wait-for-fetch --fetch-after-groups=1 \
     >"$pub_log" 2>&1 &
   local pub_pid=$!
   background_pids+=("$pub_pid")
   wait_for_log 'Waiting for relay FETCH before sending the remaining groups' \
     "$pub_log" "$pub_pid" "fetch publisher did not cache group 0"
   run_retry_probe "fetch" 10 10s "$track_probe" fetch 127.0.0.1 "$port" \
-    /interop interop "$track" 0 0 0 2 2 --insecure
+    /interop interop "$track" 0 0 0 2 2 --tls-disable-verify
   kill "$pub_pid" 2>/dev/null || true
   wait "$pub_pid" 2>/dev/null || true
 }
@@ -266,14 +266,14 @@ run_late_join() {
   local pub_log="$task_tmp/late-join-publisher.log"
   timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
     "$track_probe" publish 127.0.0.1 "$port" /interop interop \
-    "$track" 2 2 --insecure --wait-for-fetch --fetch-after-groups=1 \
+    "$track" 2 2 --tls-disable-verify --wait-for-fetch --fetch-after-groups=1 \
     >"$pub_log" 2>&1 &
   local pub_pid=$!
   background_pids+=("$pub_pid")
   wait_for_log 'Waiting for relay FETCH before sending the remaining groups' \
     "$pub_log" "$pub_pid" "late-join publisher did not cache group 0"
   run_retry_probe "late-join" 25 20s "$track_probe" late-join 127.0.0.1 "$port" \
-    /interop interop "$track" --insecure
+    /interop interop "$track" --tls-disable-verify
   if ! wait "$pub_pid"; then
     fail "late-join publisher" "$pub_log"
   fi
@@ -284,7 +284,7 @@ run_late_join
 run_namespace_probe() {
   local log="$task_tmp/namespace.log"
   if ! timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
-    "$track_probe" namespace 127.0.0.1 "$port" /interop --insecure \
+    "$track_probe" namespace 127.0.0.1 "$port" /interop --tls-disable-verify \
     >"$log" 2>&1; then
     fail "namespace probe" "$log"
   fi

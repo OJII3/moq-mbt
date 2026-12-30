@@ -117,14 +117,11 @@ struct NativeClient[C] {
 /// wait until the peer's SETUP has been received. `setup` is the local client
 /// SETUP.
 ///
-/// `trust` selects how the server certificate is verified. The `insecure`
-/// flag remains for compatibility and is equivalent to `trust=Trust::Insecure`;
-/// combining it with custom roots or fingerprint pins is rejected.
+/// `trust` selects how the server certificate is verified.
 pub fn NativeClient::open(
   host : String,
   port : Int32,
   setup : @protocol.Setup,
-  insecure~ : Bool = false,
   trust~ : Trust = System,
   transport_config~ : TransportConfig = TransportConfig::default(),
   session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
@@ -132,13 +129,10 @@ pub fn NativeClient::open(
   handshake_timeout_ms~ : UInt64 = 10000UL,
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[Connection], NativeClientError] {
-  let effective_trust = resolve_connection_trust(insecure, trust) catch {
-    error => return Err(Connection(error))
-  }
   let connection = Connection::connect_with_trust(
     host,
     port,
-    trust=effective_trust,
+    trust~,
     config=transport_config,
   ) catch {
     error => return Err(Connection(error))
@@ -213,7 +207,12 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
           return Err(UnsupportedAlpn(@utf8.decode_lossy(alpn)))
         }
       }
-    None => connection.offered_version()
+    None => {
+      connection.close_connection_now(0)
+      return Err(
+        Connection(TransportError("transport did not report a negotiated ALPN")),
+      )
+    }
   }
   let session = match
     @session.Session::new(Client, version, setup, config=session_config) {
@@ -560,7 +559,8 @@ fn[C : ConnectionOps] NativeClient::deliver_event(
         None => Err(Connection(TransportError("driver failed")))
       }
     Accepted | Backpressure | Closed => Ok(true)
-    @driver.DriverReceiveResult::.. => Ok(true)
+    @driver.DriverReceiveResult::.. =>
+      Err(Connection(TransportError("unexpected driver receive result")))
   }
 }
 

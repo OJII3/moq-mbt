@@ -31,7 +31,7 @@ async function runNative(role, trackName, options = {}) {
   const datagrams = options.datagrams ?? false;
   const args = [
     role, "127.0.0.1", nativePort, "/interop", "interop", trackName,
-    String(groups), String(objectsPerGroup), "--insecure",
+    String(groups), String(objectsPerGroup), "--tls-disable-verify",
   ];
   if (objectBytes > 0) args.push(`--object-bytes=${objectBytes}`);
   if (datagrams) args.push("--datagrams");

@@ -19,14 +19,14 @@ moon build --target native src/cmd/setup_probe
 moon build --target native src/cmd/track_probe
 
 # Verify connection and SETUP handshake
-moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --insecure
+moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-disable-verify
 
 # Publish / subscribe (HOST PORT PATH NAMESPACE TRACK GROUPS OBJECTS_PER_GROUP)
-moon run src/cmd/track_probe -- publish 127.0.0.1 4443 /interop my-namespace track0 2 5 --insecure
-moon run src/cmd/track_probe -- subscribe 127.0.0.1 4443 /interop my-namespace track0 2 5 --insecure
+moon run src/cmd/track_probe -- publish 127.0.0.1 4443 /interop my-namespace track0 2 5 --tls-disable-verify
+moon run src/cmd/track_probe -- subscribe 127.0.0.1 4443 /interop my-namespace track0 2 5 --tls-disable-verify
 ```
 
-Native clients verify the server against system roots by default. `setup_probe`, `track_probe` (normal subcommands and interop client), and `src/examples/native` accept `--tls-root=PATH` (repeatable PEM root files), `--tls-fingerprint=HEX` (repeatable lowercase or uppercase SHA-256 leaf pins), and `--tls-system-roots=true|false`, which is only valid together with at least one `--tls-root`. `--tls-disable-verify` (and `--insecure` on the normal probe subcommands, `setup_probe`, and `src/examples/native`) selects `Trust::Insecure` and must not be combined with any trust option; pins must not be combined with roots. The interop client accepts `--tls-disable-verify` but not `--insecure`. Invalid trust options exit with status 2 and a formatted error message. Custom roots (`--tls-root`) are supported on Linux with the MsQuic OpenSSL backend only; other platforms fail closed. A self-signed relay's leaf fingerprint is available from the relay's HTTP endpoint (see below), for example:
+Native clients verify the server against system roots by default. `setup_probe`, `track_probe` (normal subcommands and interop client), and `src/examples/native` accept `--tls-root=PATH` (repeatable PEM root files), `--tls-fingerprint=HEX` (repeatable lowercase or uppercase SHA-256 leaf pins), and `--tls-system-roots=true|false`, which is only valid together with at least one `--tls-root`. `--tls-disable-verify` selects `Trust::Insecure` and must not be combined with any trust option; pins must not be combined with roots. Invalid trust options exit with status 2 and a formatted error message; unknown options, including the removed `--insecure`, exit with status 2. Custom roots (`--tls-root`) are supported on Linux with the MsQuic OpenSSL backend only; other platforms fail closed. A self-signed relay's leaf fingerprint is available from the relay's HTTP endpoint (see below), for example:
 
 ```sh
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint=HEX
@@ -56,8 +56,8 @@ moon run --release --target native src/cmd/moq_relay -- \
 
 # Or serve PEM files
 moon run --release --target native src/cmd/moq_relay -- \
-  cert.pem key.pem --bind=127.0.0.1 --port=4443
-# equivalent: --listen-tls-cert=cert.pem --listen-tls-key=key.pem
+  --listen-tls-cert=cert.pem --listen-tls-key=key.pem \
+  --bind=127.0.0.1 --port=4443
 ```
 
 `--listen-tls-generate` creates a fresh ECDSA P-256 self-signed certificate with SAN entries for the listed hosts, valid from one day before startup for 14 days, matching WebTransport's certificate-hash rules. With `--web-http-listen=HOST:PORT`, a plain HTTP/1.1 listener serves the served leaf certificate's lowercase SHA-256 hex at `GET /certificate.sha256` (64 bytes, no trailing newline). Pass that value to `--tls-fingerprint=` / `TLS_FINGERPRINT`, or to the browser WebTransport `serverCertificateHashes` option:
@@ -67,7 +67,7 @@ FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint="$FP"
 ```
 
-The relay offers both the raw QUIC ALPN (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port, so browser WebTransport clients can connect with an `https://` URL. Use the publish/subscribe commands above with `--insecure` (loopback only) when TLS verification is not configured. See [relay notes](docs/relay.md) for behavior and scope.
+The relay offers both the raw QUIC ALPN (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port, so browser WebTransport clients can connect with an `https://` URL. Use the publish/subscribe commands above with `--tls-disable-verify` (loopback only) when TLS verification is not configured. See [relay notes](docs/relay.md) for behavior and scope.
 
 ### Browser sample
 
@@ -82,14 +82,14 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 ```json
 {
   "import": {
-    "OJII3/moq-mbt": "0.10.0"
+    "OJII3/moq-mbt": "0.11.0"
   }
 }
 ```
 
 ### Native session driver
 
-Applications can use the blocking `NativeClient` facade (`NativeClient::open` and `client.operations()`), as in the [native example](src/examples/native/main.mbt). For direct control, create a `@transport.Connection` with `@transport.Connection::connect_with_trust(host, port, trust=...)` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@transport.QuicSessionDriver::new(...)`. `Server::listen_tls(ServerTls::files(cert, key) | ServerTls::generate(hosts), ...)` selects the listener certificate source. The older `Connection::connect(..., insecure~)` and `Server::listen(cert, key, ...)` remain as deprecated compatibility wrappers. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
+Applications can use the blocking `NativeClient` facade (`NativeClient::open` and `client.operations()`), as in the [native example](src/examples/native/main.mbt). For direct control, create a `@transport.Connection` with `@transport.Connection::connect_with_trust(host, port, trust=...)` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@transport.QuicSessionDriver::new(...)`. `Server::listen_tls(ServerTls::files(cert, key) | ServerTls::generate(hosts), ...)` selects the listener certificate source. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
 
 ### Native publish/subscribe example
 
@@ -97,9 +97,9 @@ Applications can use the blocking `NativeClient` facade (`NativeClient::open` an
 
 ```sh
 moon run --target native src/examples/native -- \
-  subscribe 127.0.0.1 4443 /interop my-namespace track0 --insecure
+  subscribe 127.0.0.1 4443 /interop my-namespace track0 --tls-disable-verify
 moon run --target native src/examples/native -- \
-  publish 127.0.0.1 4443 /interop my-namespace track0 --insecure
+  publish 127.0.0.1 4443 /interop my-namespace track0 --tls-disable-verify
 ```
 
 The example is compiled by the native `moon check` in CI. Use `src/cmd/track_probe` for the full probe suite.

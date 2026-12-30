@@ -8,7 +8,7 @@ struct ServerHandshake {
 /// `buffer_limit` bounds bytes buffered while receiving the SETUP frame; the
 /// default matches `SessionConfig::control_stream_buffer_limit`.
 pub fn ServerHandshake::new(
-  version : Version,
+  version : @protocol.Version,
   setup : @protocol.Setup,
   buffer_limit~ : UInt64 = default_handshake_buffer_limit,
 ) -> Result[ServerHandshake, HandshakeError] {
@@ -25,7 +25,7 @@ pub fn ServerHandshake::new(
 ///|
 /// The version fixed when the handshake was constructed, not inferred from
 /// received bytes.
-pub fn ServerHandshake::version(self : ServerHandshake) -> Version {
+pub fn ServerHandshake::version(self : ServerHandshake) -> @protocol.Version {
   self.state.version()
 }
 

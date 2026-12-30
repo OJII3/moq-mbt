@@ -16,6 +16,7 @@ priv struct FakeRelayConnection {
   mut close_ready : Bool
   close_polls : Array[(UInt64, UInt64)]
   mut negotiated_alpn : Bytes?
+  mut fail_negotiated_alpn : Bool
   offered_version : @protocol.Version
 }
 
@@ -38,6 +39,7 @@ fn FakeRelayConnection::new() -> FakeRelayConnection {
     close_ready: false,
     close_polls: [],
     negotiated_alpn: Some(b"moqt-22"),
+    fail_negotiated_alpn: false,
     offered_version: Draft22,
   }
 }
@@ -167,6 +169,9 @@ impl RelayConnectionOps for FakeRelayConnection with fn datagram_send_capability
 
 ///|
 impl RelayConnectionOps for FakeRelayConnection with fn negotiated_alpn(self) {
+  if self.fail_negotiated_alpn {
+    raise ConnectionClosed
+  }
   self.negotiated_alpn
 }
 
@@ -321,6 +326,50 @@ test "relay engine verifies a deferred ALPN negotiation when Connected arrives" 
   assert_eq(engine.connections.length(), 1)
   assert_eq(engine.connections.get(1L).unwrap().version, Draft22)
   connection.negotiated_alpn = Some(b"moqt-21")
+  connection.push_event(Connected)
+  engine.cycle()
+  assert_eq(engine.connections.length(), 0)
+  assert_eq(connection.close_calls, 1)
+}
+
+///|
+test "relay engine closes when ALPN lookup fails at accept" {
+  let listener = FakeRelayListener::new()
+  let connection = FakeRelayConnection::new()
+  connection.fail_negotiated_alpn = true
+  listener.push(connection)
+  let engine = fake_relay_engine(listener~, fn() { 0UL })
+  engine.cycle()
+  assert_eq(engine.connections.length(), 0)
+  assert_eq(engine.closing_connections.length(), 1)
+  assert_eq(connection.close_calls, 1)
+}
+
+///|
+test "relay engine closes when ALPN lookup fails at Connected" {
+  let listener = FakeRelayListener::new()
+  let connection = FakeRelayConnection::new()
+  connection.negotiated_alpn = None
+  listener.push(connection)
+  let engine = fake_relay_engine(listener~, fn() { 0UL })
+  engine.cycle()
+  assert_eq(engine.connections.length(), 1)
+  connection.fail_negotiated_alpn = true
+  connection.push_event(Connected)
+  engine.cycle()
+  assert_eq(engine.connections.length(), 0)
+  assert_eq(connection.close_calls, 1)
+}
+
+///|
+test "relay engine closes when Connected reports no negotiated ALPN" {
+  let listener = FakeRelayListener::new()
+  let connection = FakeRelayConnection::new()
+  connection.negotiated_alpn = None
+  listener.push(connection)
+  let engine = fake_relay_engine(listener~, fn() { 0UL })
+  engine.cycle()
+  assert_eq(engine.connections.length(), 1)
   connection.push_event(Connected)
   engine.cycle()
   assert_eq(engine.connections.length(), 0)

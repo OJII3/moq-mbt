@@ -45,7 +45,7 @@ let default_handshake_buffer_limit : UInt64 = 1024UL * 1024UL
 
 ///|
 priv struct SetupHandshakeState {
-  version : Version
+  version : @protocol.Version
   outbound : Bytes
   mut peer_stream : StreamId?
   buffer : ByteQueue
@@ -55,7 +55,7 @@ priv struct SetupHandshakeState {
 
 ///|
 fn SetupHandshakeState::new(
-  version : Version,
+  version : @protocol.Version,
   setup : @protocol.Setup,
   buffer_limit : UInt64,
 ) -> Result[SetupHandshakeState, @protocol.EncodeError] {
@@ -74,7 +74,9 @@ fn SetupHandshakeState::new(
 }
 
 ///|
-fn SetupHandshakeState::version(self : SetupHandshakeState) -> Version {
+fn SetupHandshakeState::version(
+  self : SetupHandshakeState,
+) -> @protocol.Version {
   self.version
 }
 

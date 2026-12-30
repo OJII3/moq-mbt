@@ -133,7 +133,7 @@ fn setup_client(
         Some(value) => value
         None => fail("unsupported MoQT ALPN: \{@utf8.decode_lossy(alpn)}")
       }
-    None => client.offered_version()
+    None => fail("transport did not report a negotiated ALPN")
   }
   let session = match
     @session.Session::new(Client, version, {
