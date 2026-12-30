@@ -85,7 +85,7 @@ pub fn Client::take_events(self : Client) -> Array[Event] {
 /// Whether the WebTransport session has been established by a valid response.
 pub fn Client::session_established(self : Client) -> Bool {
   match self.session_state {
-    SessionEstablished => true
+    SessionEstablished => !self.connection_closed
     _ => false
   }
 }
@@ -93,7 +93,11 @@ pub fn Client::session_established(self : Client) -> Bool {
 ///|
 /// Stream ID of the CONNECT stream that identifies this session.
 pub fn Client::session_id(self : Client) -> Int64? {
-  Some(self.request_stream_id)
+  if self.session_established() {
+    Some(self.request_stream_id)
+  } else {
+    None
+  }
 }
 
 ///|
@@ -279,6 +283,10 @@ pub fn Client::on_stream_closed(self : Client, stream_id : Int64) -> Unit {
 /// Report a received QUIC DATAGRAM payload (the HTTP Datagram payload, without
 /// any lower-level packet framing). Only datagrams whose Quarter Stream ID
 /// matches the established session are surfaced as `Event::Datagram`.
+/// Datagrams that arrive before the session is established are dropped rather
+/// than buffered: the draft only permits WebTransport datagrams once the
+/// session and its HTTP Datagram support are negotiated, and an unbounded
+/// pre-session datagram buffer would be a memory-exhaustion vector.
 pub fn Client::on_datagram(self : Client, datagram : Bytes) -> Unit {
   if self.connection_closed || !self.datagrams_enabled() {
     return
@@ -978,7 +986,9 @@ fn Client::apply_server_settings(
     self.fail_session(0U, "server did not enable WebTransport")
     return
   }
-  if !self.request_sent {
+  if !self.request_sent &&
+    !self.connection_closed &&
+    self.session_state == SessionIdle {
     self.request_sent = true
     self.actions.push(
       Send(
@@ -1107,6 +1117,9 @@ fn Client::process_response_fields(
   if entry.request_processed {
     return
   }
+  if self.connection_closed || self.session_state != SessionIdle {
+    return
+  }
   if !self.server_settings_received {
     self.reject_response(
       entry, "WebTransport response arrived before server SETTINGS",
@@ -1125,7 +1138,7 @@ fn Client::process_response_fields(
       return
     }
   }
-  if response.status != "200" {
+  if !http_status_is_success(response.status) {
     self.reject_response(
       entry,
       "WebTransport request rejected with HTTP " + response.status,
@@ -1136,6 +1149,9 @@ fn Client::process_response_fields(
     self.reject_response(entry, "WebTransport protocol negotiation failed")
     return
   }
+  // Draft-02 says the server SHALL echo Sec-Webtransport-Http3-Draft, but
+  // Chromium 159 and aiomoqt do not always send it. Accept a missing header
+  // for compatibility while still rejecting a present unsupported draft.
   match response.draft {
     Some(draft) =>
       if draft != "draft02" {

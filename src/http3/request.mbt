@@ -103,6 +103,24 @@ fn decode_response(fields : Array[(String, String)]) -> Response? {
 }
 
 ///|
+/// Whether a response `:status` value is a 2xx success status.
+fn http_status_is_success(status : String) -> Bool {
+  let bytes = @utf8.encode(status)
+  if bytes.length() != 3 {
+    return false
+  }
+  let mut value = 0
+  for byte in bytes {
+    let code = byte.to_int()
+    if code < 0x30 || code > 0x39 {
+      return false
+    }
+    value = value * 10 + (code - 0x30)
+  }
+  value >= 200 && value <= 299
+}
+
+///|
 fn connect_request_header_fields(
   authority : String,
   path : String,

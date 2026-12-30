@@ -10,28 +10,10 @@ fn wt_disabled_datagram_capability() -> DatagramSendCapability {
 }
 
 ///|
-fn wt_low32_code(code : Int64) -> UInt32 {
-  (code.reinterpret_as_uint64() & 0xffffffffUL).to_uint()
-}
-
-///|
 fn wt_transport_error_message(error : TransportError) -> String {
   match error {
     TransportError(message) => message
     _ => "transport error"
-  }
-}
-
-///|
-fn wt_h3_error_code_from_moq_code(code : Int64) -> Int64 {
-  @http3.webtransport_error_to_http3(wt_low32_code(code)).reinterpret_as_int64()
-}
-
-///|
-fn wt_moq_code_from_h3_wire_code(code : UInt64) -> Int64 {
-  match @http3.http3_error_to_webtransport(code) {
-    Some(application) => application.to_uint64().reinterpret_as_int64()
-    None => 0L
   }
 }
 
@@ -71,6 +53,44 @@ fn wt_h3_stream_cleanup_error(message : String) -> Bool {
   message.has_prefix("unknown stream") ||
   message.has_prefix("stream send abort failed") ||
   message.has_prefix("stream receive stop failed")
+}
+
+///|
+/// Validate a WebTransport CONNECT `:authority` value before it reaches the
+/// HTTP/3 encoder. Empty, whitespace, control characters, userinfo, path, and
+/// query/fragment delimiters are rejected.
+fn wt_valid_authority(authority : String) -> Bool {
+  if authority.is_empty() || authority.length() > 65535 {
+    return false
+  }
+  for byte in @utf8.encode(authority) {
+    let code = byte.to_int()
+    if code <= 0x20 ||
+      code == 0x7f ||
+      code == 0x2f ||
+      code == 0x3f ||
+      code == 0x23 ||
+      code == 0x40 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Validate a WebTransport CONNECT `:path` value: it must be absolute and
+/// contain no control characters or fragment delimiter.
+fn wt_valid_path(path : String) -> Bool {
+  if !path.has_prefix("/") {
+    return false
+  }
+  for byte in @utf8.encode(path) {
+    let code = byte.to_int()
+    if code < 0x20 || code == 0x7f || code == 0x23 {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -142,13 +162,6 @@ pub fn WebTransportConnection::connect_with_trust(
   config~ : TransportConfig = TransportConfig::default(),
   version~ : @protocol.Version = Draft22,
 ) -> WebTransportConnection raise TransportError {
-  let raw = Connection::connect_h3_with_trust(
-    host,
-    port,
-    trust~,
-    config~,
-    version~,
-  )
   let resolved_path = if path.is_empty() || path.has_prefix("?") {
     "/" + path
   } else if !path.has_prefix("/") {
@@ -165,6 +178,19 @@ pub fn WebTransportConnection::connect_with_trust(
         host + ":" + port.to_string()
       }
   }
+  if !wt_valid_authority(resolved_authority) {
+    raise TransportError("invalid WebTransport authority")
+  }
+  if !wt_valid_path(resolved_path) {
+    raise TransportError("invalid WebTransport path")
+  }
+  let raw = Connection::connect_h3_with_trust(
+    host,
+    port,
+    trust~,
+    config~,
+    version~,
+  )
   {
     raw,
     authority: resolved_authority,
@@ -202,6 +228,7 @@ fn WebTransportConnection::emit_terminal(
     return
   }
   self.terminal = true
+  self.session_opened = false
   self.events.push_back(event)
 }
 
@@ -214,6 +241,7 @@ fn WebTransportConnection::fail_handshake(
     self.handshake_error = Some(reason)
   }
   self.terminal = true
+  self.session_opened = false
   self.pending_actions.clear()
   self.raw.begin_close(error_code=0L)
 }
@@ -408,11 +436,17 @@ fn WebTransportConnection::translate_client_event(
       self.queue_event(StreamFinished(StreamId(stream_id)))
     StreamReset(stream_id~, code~) =>
       self.queue_event(
-        StreamReset(StreamId(stream_id), wt_moq_code_from_h3_wire_code(code)),
+        StreamReset(
+          StreamId(stream_id),
+          @http3.webtransport_error_code_to_moq_code(code),
+        ),
       )
     StreamStopped(stream_id~, code~) =>
       self.queue_event(
-        SendStopped(StreamId(stream_id), wt_moq_code_from_h3_wire_code(code)),
+        SendStopped(
+          StreamId(stream_id),
+          @http3.webtransport_error_code_to_moq_code(code),
+        ),
       )
     StreamClosed(stream_id~) =>
       self.queue_event(StreamClosed(StreamId(stream_id)))
@@ -575,7 +609,9 @@ fn WebTransportConnection::handle_raw_event(
         self.queue_event(
           StreamReset(
             stream,
-            wt_moq_code_from_h3_wire_code(code.reinterpret_as_uint64()),
+            @http3.webtransport_error_code_to_moq_code(
+              code.reinterpret_as_uint64(),
+            ),
           ),
         )
       } else {
@@ -595,7 +631,9 @@ fn WebTransportConnection::handle_raw_event(
         self.queue_event(
           SendStopped(
             stream,
-            wt_moq_code_from_h3_wire_code(code.reinterpret_as_uint64()),
+            @http3.webtransport_error_code_to_moq_code(
+              code.reinterpret_as_uint64(),
+            ),
           ),
         )
       } else {
@@ -738,11 +776,25 @@ pub fn WebTransportConnection::offered_version(
 }
 
 ///|
+/// The MoQ version selected by `WT-Protocol` negotiation, or `None` before
+/// the session is established and after it closes. The TLS ALPN stays `h3`;
+/// callers select the MoQ session version from this value, not the ALPN.
+pub fn WebTransportConnection::negotiated_version(
+  self : WebTransportConnection,
+) -> @protocol.Version? {
+  if self.session_established() {
+    Some(self.version)
+  } else {
+    None
+  }
+}
+
+///|
 /// Whether the WebTransport session is established.
 pub fn WebTransportConnection::session_established(
   self : WebTransportConnection,
 ) -> Bool {
-  self.session_opened
+  self.session_opened && !self.terminal
 }
 
 ///|
@@ -776,7 +828,10 @@ fn WebTransportConnection::close_webtransport_session_before_raw(
     return
   }
   self.close_sent = true
-  client.close_webtransport_session(wt_low32_code(code), "")
+  client.close_webtransport_session(
+    @http3.moq_code_application_error_code(code),
+    "",
+  )
   self.flush_actions()
 }
 
@@ -789,6 +844,8 @@ pub fn WebTransportConnection::close(
   error_code~ : Int64 = 0,
 ) -> Unit {
   self.close_webtransport_session_before_raw(error_code)
+  self.session_opened = false
+  self.terminal = true
   self.raw.close(error_code~)
 }
 
@@ -799,12 +856,14 @@ pub fn WebTransportConnection::close_connection_now(
   code : Int64,
 ) -> Unit {
   self.close_webtransport_session_before_raw(code)
+  self.session_opened = false
+  self.terminal = true
   self.raw.close(error_code=code)
 }
 
 ///|
 pub impl ConnectionOps for WebTransportConnection with fn stream_capacity(self) {
-  if !self.session_opened {
+  if !self.session_opened || self.terminal {
     return false
   }
   self.raw.has_stream_capacity()
@@ -872,7 +931,7 @@ pub impl ConnectionOps for WebTransportConnection with fn abort_send_stream(
   code,
 ) {
   ignore(self.require_session_id())
-  self.raw.abort_send(stream, wt_h3_error_code_from_moq_code(code))
+  self.raw.abort_send(stream, @http3.moq_code_to_webtransport_error_code(code))
 }
 
 ///|
@@ -882,7 +941,10 @@ pub impl ConnectionOps for WebTransportConnection with fn stop_receiving_stream(
   code,
 ) {
   ignore(self.require_session_id())
-  self.raw.stop_receiving(stream, wt_h3_error_code_from_moq_code(code))
+  self.raw.stop_receiving(
+    stream,
+    @http3.moq_code_to_webtransport_error_code(code),
+  )
 }
 
 ///|
@@ -891,6 +953,11 @@ pub impl ConnectionOps for WebTransportConnection with fn close_connection(
   code,
 ) {
   self.close_webtransport_session_before_raw(code)
+  self.session_opened = false
+  self.terminal = true
+  // The QUIC application close code mirrors the MoQ close code so native
+  // peers can observe it; the WebTransport CLOSE capsule already carries the
+  // 32-bit application code.
   self.raw.begin_close(error_code=code)
 }
 
@@ -935,6 +1002,13 @@ pub impl NativeConnectionOps for WebTransportConnection with fn negotiated_alpn(
   self,
 ) {
   self.negotiated_alpn()
+}
+
+///|
+pub impl NativeConnectionOps for WebTransportConnection with fn negotiated_version(
+  self,
+) {
+  self.negotiated_version()
 }
 
 ///|

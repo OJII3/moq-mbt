@@ -20,7 +20,13 @@ pub fn http3_error_to_webtransport(UInt64) -> UInt32?
 
 pub fn http_datagram_prefix(Int64) -> Bytes
 
+pub fn moq_code_application_error_code(Int64) -> UInt32
+
+pub fn moq_code_to_webtransport_error_code(Int64) -> Int64
+
 pub fn webtransport_bidi_preamble(Int64) -> Bytes
+
+pub fn webtransport_error_code_to_moq_code(UInt64) -> Int64
 
 pub fn webtransport_error_to_http3(UInt32) -> UInt64
 

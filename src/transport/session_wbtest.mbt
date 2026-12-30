@@ -16,6 +16,7 @@ priv struct FakeConnection {
   datagrams : Array[Bytes]
   events : Array[Event]
   mut negotiated_alpn : Bytes?
+  mut negotiated_version : @protocol.Version?
   offered_version : @protocol.Version
   datagram_capability : DatagramSendCapability
   mut close_observers : Array[() -> Unit]
@@ -40,6 +41,7 @@ fn FakeConnection::new() -> FakeConnection {
     datagrams: [],
     events: [],
     negotiated_alpn: Some(b"moqt-22"),
+    negotiated_version: None,
     offered_version: Draft22,
     datagram_capability: { enabled: true, max_length: 1200, },
     close_observers: [],

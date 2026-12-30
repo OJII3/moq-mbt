@@ -335,6 +335,7 @@ pub fn WebTransportConnection::datagram_send_capability(Self) -> DatagramSendCap
 pub fn WebTransportConnection::initial_destination_connection_id(Self) -> Bytes? raise TransportError
 pub fn WebTransportConnection::negotiated_alpn(Self) -> Bytes? raise TransportError
 pub fn WebTransportConnection::negotiated_protocol(Self) -> String?
+pub fn WebTransportConnection::negotiated_version(Self) -> @protocol.Version?
 pub fn WebTransportConnection::next_event(Self, Int32) -> Event raise TransportError
 pub fn WebTransportConnection::offered_version(Self) -> @protocol.Version
 pub fn WebTransportConnection::session_established(Self) -> Bool
@@ -361,6 +362,7 @@ pub(open) trait NativeConnectionOps : ConnectionOps {
   fn next_event(Self, Int32) -> Event raise TransportError
   fn offered_version(Self) -> @protocol.Version
   fn negotiated_alpn(Self) -> Bytes? raise TransportError
+  fn negotiated_version(Self) -> @protocol.Version? raise TransportError
   fn datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
   fn close_connection_now(Self, Int64) -> Unit
 }

@@ -348,3 +348,15 @@ test "empty peer certificate DER is rejected" {
   assert_true(rejected)
   reject_empty_peer_certificate(b"\x30")
 }
+
+///|
+test "connect_with_alpn rejects an empty primary ALPN before networking" {
+  let rejected = try {
+    ignore(Connection::connect_with_alpn("127.0.0.1", 443, alpn=b""))
+    false
+  } catch {
+    TransportError(message) => message.contains("ALPN")
+    _ => false
+  }
+  assert_true(rejected)
+}

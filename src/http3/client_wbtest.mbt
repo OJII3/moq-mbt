@@ -602,3 +602,178 @@ test "client parses response across single-byte chunks" {
   assert_true(client.session_established())
   assert_eq(client.take_events().length(), 1)
 }
+
+///|
+test "client accepts any 2xx response status" {
+  for status in ["201", "204", "299"] {
+    let client = client_test_new()
+    let _ = client.take_actions()
+    client_test_feed_server_settings(client, client_test_wt_settings())
+    let _ = client.take_actions()
+    client.on_stream_data(
+      0L,
+      client_test_response_frame(
+        client_test_response_fields(status, Some("moqt-22"), Some("draft02")),
+      ),
+    )
+    assert_true(client.session_established())
+    assert_eq(client.take_events().length(), 1)
+  }
+  for status in ["199", "300", "404"] {
+    let client = client_test_new()
+    let _ = client.take_actions()
+    client_test_feed_server_settings(client, client_test_wt_settings())
+    let _ = client.take_actions()
+    client.on_stream_data(
+      0L,
+      client_test_response_frame(
+        client_test_response_fields(status, Some("moqt-22"), Some("draft02")),
+      ),
+    )
+    assert_false(client.session_established())
+    assert_eq(client.take_events().length(), 1)
+  }
+}
+
+///|
+test "client clears session state after connection close" {
+  let client = client_test_handshake()
+  assert_true(client.session_established())
+  assert_eq(client.session_id(), Some(0L))
+  client.on_stream_finished(3L)
+  assert_false(client.session_established())
+  assert_eq(client.session_id(), None)
+  assert_eq(client.negotiated_protocol(), None)
+  assert_false(client.datagrams_enabled())
+}
+
+///|
+test "client session id is unavailable before establishment" {
+  let client = client_test_new()
+  assert_eq(client.session_id(), None)
+  assert_eq(client.negotiated_protocol(), None)
+}
+
+///|
+test "client does not establish after a rejected response" {
+  let client = client_test_new()
+  let _ = client.take_actions()
+  client_test_feed_server_settings(client, client_test_wt_settings())
+  let _ = client.take_actions()
+  client.on_stream_data(
+    0L,
+    client_test_response_frame(
+      client_test_response_fields("400", Some("moqt-22"), Some("draft02")),
+    ),
+  )
+  let _ = client.take_events()
+  let _ = client.take_actions()
+  client.on_stream_data(0L, client_test_ok_response())
+  assert_false(client.session_established())
+  assert_eq(client.session_id(), None)
+  assert_true(client.take_events().is_empty())
+}
+
+///|
+test "client ignores responses after a connection close" {
+  let client = client_test_new()
+  let _ = client.take_actions()
+  client_test_feed_server_settings(client, client_test_wt_settings())
+  let _ = client.take_actions()
+  client.on_stream_finished(3L)
+  let _ = client.take_actions()
+  client.on_stream_data(0L, client_test_ok_response())
+  assert_false(client.session_established())
+  assert_eq(client.session_id(), None)
+  assert_true(client.take_events().is_empty())
+}
+
+///|
+test "client rejects a pre-session stream over the byte limit" {
+  let client = client_test_new()
+  let _ = client.take_actions()
+  client_test_feed_server_settings(client, client_test_wt_settings())
+  let _ = client.take_actions()
+  client.on_stream_started(7L, Unidirectional)
+  client.on_stream_data(
+    7L,
+    client_test_concat([
+      webtransport_uni_preamble(0L),
+      Bytes::make(max_buffered_stream_bytes + 1, 0x61),
+    ]),
+  )
+  let actions = client.take_actions()
+  assert_eq(actions.length(), 1)
+  match actions[0] {
+    StopSending(stream_id~, code~) => {
+      assert_eq(stream_id, 7L)
+      assert_eq(code, 0x3994bd84UL)
+    }
+    _ => assert_true(false)
+  }
+}
+
+///|
+test "client rejects pre-session streams beyond the stream limit" {
+  let client = client_test_new()
+  let _ = client.take_actions()
+  client_test_feed_server_settings(client, client_test_wt_settings())
+  let _ = client.take_actions()
+  let mut index = 0
+  while index < max_buffered_streams {
+    let id = 7L + index.to_int64() * 4L
+    client.on_stream_started(id, Unidirectional)
+    client.on_stream_data(
+      id,
+      client_test_concat([webtransport_uni_preamble(0L), b"x"]),
+    )
+    index += 1
+  }
+  assert_true(client.take_actions().is_empty())
+  let overflow_id = 7L + max_buffered_streams.to_int64() * 4L
+  client.on_stream_started(overflow_id, Unidirectional)
+  client.on_stream_data(
+    overflow_id,
+    client_test_concat([webtransport_uni_preamble(0L), b"x"]),
+  )
+  let actions = client.take_actions()
+  assert_eq(actions.length(), 1)
+  match actions[0] {
+    StopSending(stream_id~, code~) => {
+      assert_eq(stream_id, overflow_id)
+      assert_eq(code, 0x3994bd84UL)
+    }
+    _ => assert_true(false)
+  }
+}
+
+///|
+test "client handles a close capsule split across chunks" {
+  let client = client_test_handshake()
+  let frame = close_webtransport_data_frame(5U, "bye")
+  for index in 0..<(frame.length() - 1) {
+    client.on_stream_data(0L, frame[index:index + 1].to_owned())
+    assert_true(client.take_events().is_empty())
+  }
+  client.on_stream_data(0L, frame[frame.length() - 1:frame.length()].to_owned())
+  assert_eq(client.take_events(), [SessionClosed(error_code=5U, reason="bye")])
+}
+
+///|
+test "client skips unknown capsules before the close capsule" {
+  let client = client_test_handshake()
+  let capsule = client_test_concat([
+    b"\x01\x00",
+    close_webtransport_capsule(9U, "x"),
+  ])
+  client.on_stream_data(0L, http3_data_frame(capsule))
+  assert_eq(client.take_events(), [SessionClosed(error_code=9U, reason="x")])
+}
+
+///|
+test "client drops datagrams before the session opens" {
+  let client = client_test_new()
+  let _ = client.take_actions()
+  client.on_datagram(client_test_concat([http_datagram_prefix(0L), b"early"]))
+  assert_true(client.take_events().is_empty())
+}
