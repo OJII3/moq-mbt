@@ -64,17 +64,17 @@ fn main {
     register_leak_runner()
     return
   }
-  let client_ref : Ref[@js_adapter.BrowserClient?] = Ref(None)
+  let client_ref : Ref[@webtransport_adapter.BrowserClient?] = Ref(None)
   let promise = @js.from_async(async fn() {
     try {
       ffi_set_status("connecting")
       let setup = @protocol.Setup::{ options: [], }
       let client_result = if ffi_has_certificate_hash() {
-        @js_adapter.BrowserClient::connect(ffi_moq_uri(), setup, certificate_hashes=[
+        @webtransport_adapter.BrowserClient::connect(ffi_moq_uri(), setup, certificate_hashes=[
           ffi_certificate_hash(),
         ])
       } else {
-        @js_adapter.BrowserClient::connect(ffi_moq_uri(), setup)
+        @webtransport_adapter.BrowserClient::connect(ffi_moq_uri(), setup)
       }
       match client_result {
         Ok(client) => {
@@ -115,7 +115,7 @@ fn main {
 
 ///|
 async fn run_subscriber(
-  client : @js_adapter.BrowserClient,
+  client : @webtransport_adapter.BrowserClient,
   track : @protocol.TrackName,
 ) -> Unit {
   let groups = ffi_groups()
@@ -326,7 +326,7 @@ async fn run_subscriber(
 
 ///|
 async fn publish_group(
-  client : @js_adapter.BrowserClient,
+  client : @webtransport_adapter.BrowserClient,
   subscription_stream : @session.StreamId,
   group_id : UInt64,
   objects_per_group : Int32,
@@ -405,7 +405,7 @@ async fn publish_group(
 }
 
 ///|
-async fn close_connection(client : @js_adapter.BrowserClient) -> Unit {
+async fn close_connection(client : @webtransport_adapter.BrowserClient) -> Unit {
   match client.close(0L, "interop complete") {
     Err(InvalidCloseCode(code)) =>
       ffi_set_status("failed: invalid close code \{code}")
@@ -423,7 +423,7 @@ async fn close_connection(client : @js_adapter.BrowserClient) -> Unit {
           if !ffi_status_failed() {
             ffi_set_status("failed: connection close failed: \{error.message}")
           }
-        @js_adapter.WebTransportClose::.. =>
+        @webtransport_adapter.WebTransportClose::.. =>
           if !ffi_status_failed() {
             ffi_set_status("failed: connection closed unexpectedly")
           }
@@ -447,7 +447,7 @@ fn report_operation_error(error : @driver.SessionOperationError) -> Unit {
 
 ///|
 async fn run_publisher(
-  client : @js_adapter.BrowserClient,
+  client : @webtransport_adapter.BrowserClient,
   track : @protocol.TrackName,
 ) -> Unit {
   let groups = ffi_groups()

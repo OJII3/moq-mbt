@@ -57,7 +57,7 @@ fn[V] sorted_int64_keys(map : Map[Int64, V]) -> Array[Int64] {
   for (key, _) in map {
     keys.push(key)
   }
-  @moq_core.sorted_int64s(keys)
+  @moq_primitives.sorted_int64s(keys)
 }
 
 ///|

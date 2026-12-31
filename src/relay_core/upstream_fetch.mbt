@@ -834,7 +834,7 @@ fn RelayCore::fail_upstream_fetches_for_publisher(
     reason: b"",
     redirect: b"",
   }
-  for job_id in @moq_core.sorted_int64s(job_ids) {
+  for job_id in @moq_primitives.sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) => self.fail_upstream_fetch_job(job, error)
       None => ()
@@ -864,7 +864,7 @@ fn RelayCore::fail_upstream_fetches_for_publisher_ref(
     reason,
     redirect: b"",
   }
-  for job_id in @moq_core.sorted_int64s(job_ids) {
+  for job_id in @moq_primitives.sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) => self.fail_upstream_fetch_job(job, error)
       None => ()
@@ -881,7 +881,7 @@ fn RelayCore::release_downstream_fetches(
   for (_, job_id) in conn.downstream_fetch_jobs {
     job_ids.push(job_id)
   }
-  for job_id in @moq_core.sorted_int64s(job_ids) {
+  for job_id in @moq_primitives.sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) =>
         if !job.closed {

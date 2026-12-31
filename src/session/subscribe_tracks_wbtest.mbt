@@ -546,3 +546,199 @@ test "peer reset of inbound SUBSCRIBE_TRACKS emits ended notice once" {
   assert_eq(publisher.receive(StreamReset(StreamId(40), 7UL)), Ok([]))
   assert_eq(publisher.take_notices(), [])
 }
+
+///|
+test "local SUBSCRIBE_TRACKS reports establishment and PUBLISH_SKIPPED" {
+  let client = client_session_with_filter_budget()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  let filter = range_filter(0x29, 1, Some(0x0e), [filter_range(1, Some(10))])
+  let (request_id, actions) = client
+    .subscribe_tracks(prefix, parameters=[filter])
+    .unwrap()
+  assert_eq(request_id, RequestId(0))
+  assert_eq(actions, [OpenStream(Bidirectional, Request(0))])
+  let wire = client_send_bytes(
+    client.receive(StreamOpened(Request(0), StreamId(30))).unwrap(),
+  )
+  match @protocol.decode_control_with_context(wire, RequestStream) {
+    Complete(SubscribeTracks(request), _) => {
+      assert_eq(request.request_id, 0UL)
+      assert_eq(request.track_namespace, prefix)
+      assert_eq(request.parameters, [filter])
+    }
+    _ => fail("expected SUBSCRIBE_TRACKS")
+  }
+  let ok = @protocol.RequestOkMessage::{
+    parameters: [Expires(60)],
+    properties: b"",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(30),
+        @protocol.encode_request_ok(ok, SubscribeTracks).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [
+    SubscribeTracks(LocalSubscribeTracksEstablishedNotice(RequestId(0))),
+  ])
+
+  let skipped = @protocol.PublishSkippedMessage::{
+    track_namespace_suffix: { fields: [b"extra"], },
+    track_name: b"cam",
+  }
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(30),
+        @protocol.encode_publish_skipped(skipped).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [
+    Publish(
+      LocalPublishSkippedReceivedNotice(RequestId(0), {
+        namespace_fields: [b"demo", b"extra"],
+        name: b"cam",
+      }),
+    ),
+  ])
+}
+
+///|
+test "publisher accepts SUBSCRIBE_TRACKS, filters tracks, and reports skipped" {
+  let publisher = client_session_with_filter_budget()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  let filter = range_filter(0x29, 4, Some(0x0e), [filter_range(100, Some(200))])
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subscribe_tracks({
+          request_id: 1,
+          track_namespace: prefix,
+          parameters: [filter],
+        }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(publisher.take_notices(), [
+    SubscribeTracks(
+      PeerSubscribeTracksRequestedNotice(InboundRequest::new(1, 40), prefix, [
+        filter,
+      ]),
+    ),
+  ])
+
+  let ok = @protocol.RequestOkMessage::{
+    parameters: [Expires(30)],
+    properties: b"",
+  }
+  let encoded = @protocol.encode_request_ok(ok, SubscribeTracks).unwrap()
+  assert_eq(
+    publisher.accept_subscribe_tracks(InboundRequest::new(1, 40), response=ok),
+    Ok([SendChunk(StreamId(40), encoded)]),
+  )
+  assert_eq(publisher.take_notices(), [
+    SubscribeTracks(
+      PeerSubscribeTracksAcceptedNotice(InboundRequest::new(1, 40)),
+    ),
+  ])
+
+  let tracked = @protocol.TrackName::{
+    namespace_fields: [b"demo", b"news"],
+    name: b"cam",
+  }
+  assert_eq(
+    publisher.publish_skipped(RequestId(1), tracked),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_publish_skipped({
+          track_namespace_suffix: { fields: [b"news"], },
+          track_name: b"cam",
+        }).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(
+    publisher.publish_skipped(RequestId(1), tracked),
+    Err(UnexpectedMessage),
+  )
+}
+
+///|
+test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
+  let publisher = client_session_with_filter_budget()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subscribe_tracks({
+          request_id: 1,
+          track_namespace: prefix,
+          parameters: [],
+        }).unwrap(),
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  ignore(publisher.accept_subscribe_tracks(InboundRequest::new(1, 40)).unwrap())
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(42), Bidirectional))
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  let actions = publisher
+    .receive(
+      StreamData(
+        StreamId(42),
+        @protocol.encode_subscribe_tracks({
+          request_id: 3,
+          track_namespace: { fields: [b"demo", b"nested"], },
+          parameters: [],
+        }).unwrap(),
+      ),
+    )
+    .unwrap()
+  assert_eq(actions.length(), 1)
+  match actions[0] {
+    SendFin(StreamId(42), bytes) =>
+      match @protocol.decode_control(bytes) {
+        Complete(RequestError(error), _) => assert_eq(error.code, 0x30UL)
+        _ => fail("expected PREFIX_OVERLAP")
+      }
+    _ => fail("expected REQUEST_ERROR and FIN")
+  }
+  assert_eq(publisher.take_notices(), [
+    SubscribeTracks(
+      PeerSubscribeTracksRejectedNotice(InboundRequest::new(3, 42), {
+        code: 0x30UL,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      }),
+    ),
+  ])
+}

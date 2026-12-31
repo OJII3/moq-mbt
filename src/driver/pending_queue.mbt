@@ -75,7 +75,8 @@ fn[T] SessionDriver::deferred_min_deadline(self : SessionDriver[T]) -> UInt64? {
   for action in self.deferred_actions {
     let (deadline, _) = action_pending_cache_info(action)
     match deadline {
-      Some(value) => earliest = @moq_core.min_deadline(earliest, Some(value))
+      Some(value) =>
+        earliest = @moq_primitives.min_deadline(earliest, Some(value))
       None => ()
     }
   }
@@ -102,7 +103,7 @@ fn[T] SessionDriver::expire_deferred_actions(self : SessionDriver[T]) -> Unit {
   let mut expired = false
   for action in self.deferred_actions {
     match action {
-      SendObjectChunk(stream, _, deadline) if @moq_core.deadline_reached(
+      SendObjectChunk(stream, _, deadline) if @moq_primitives.deadline_reached(
           now, deadline,
         ) =>
         if !expired_streams.contains(stream) {
@@ -110,7 +111,7 @@ fn[T] SessionDriver::expire_deferred_actions(self : SessionDriver[T]) -> Unit {
           expired = true
           self.note_action_deadline_expired(StreamSend(stream))
         }
-      SendObjectDatagram(token, _, deadline) if @moq_core.deadline_reached(
+      SendObjectDatagram(token, _, deadline) if @moq_primitives.deadline_reached(
           now, deadline,
         ) =>
         if !expired_tokens.contains(token) {
@@ -182,10 +183,10 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
       self.deferred_scratch.push_back(action)
       continue
     }
-    let fits_batch = @moq_core.pending_batch_fits_limits(
+    let fits_batch = @moq_primitives.pending_batch_fits_limits(
       count, bytes, max_actions, max_bytes,
     )
-    let fits_total = @moq_core.pending_totals_fit_limits(
+    let fits_total = @moq_primitives.pending_totals_fit_limits(
       count,
       bytes,
       self.pending_accounted_count,

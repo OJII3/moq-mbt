@@ -34,7 +34,7 @@ extern "C" fn ffi_wait_for_start() -> Int32 = "getchar"
 ///|
 fn start_probe_group(
   operations : @driver.SessionOperations,
-  driver : @transport.QuicSessionDriver[ProbeClient],
+  driver : @native_transport.QuicSessionDriver[@interop_runner.ProbeClient],
   state : PublisherProbeState,
   group_index : Int32,
 ) -> Array[@session.SessionNotice] raise {
@@ -48,7 +48,7 @@ fn start_probe_group(
       has_properties=true,
     ) {
     Ok(writer) => {
-      let (notices, opened) = take_driver_events(driver)
+      let (notices, opened) = @interop_runner.take_driver_events(driver)
       (writer, notices, opened)
     }
     Err(Session(SubscriptionNotAccepted)) => {
@@ -78,7 +78,7 @@ fn start_probe_group(
         properties: probe_properties(),
         payload: probe_payload(group_id, object_index.to_uint64()),
       }
-      let (_, object_notices, _) = drive_session_result(
+      let (_, object_notices, _) = @interop_runner.drive_session_result(
         writer.send_frame(frame),
         driver,
       )
@@ -98,7 +98,7 @@ fn start_probe_group(
           properties=probe_properties(),
         ) {
         Ok(object) => {
-          let (notices, opened) = take_driver_events(driver)
+          let (notices, opened) = @interop_runner.take_driver_events(driver)
           (object, notices, opened)
         }
         Err(error) =>
@@ -117,7 +117,7 @@ fn start_probe_group(
         } else {
           payload.length()
         }
-        let (_, write_notices, _) = drive_session_result(
+        let (_, write_notices, _) = @interop_runner.drive_session_result(
           object.write(payload[offset:end].to_owned()),
           driver,
         )
@@ -126,7 +126,7 @@ fn start_probe_group(
         }
         offset = end
       }
-      let (_, object_finish_notices, _) = drive_session_result(
+      let (_, object_finish_notices, _) = @interop_runner.drive_session_result(
         object.finish(),
         driver,
       )
@@ -135,7 +135,10 @@ fn start_probe_group(
       }
     }
   }
-  let (_, finish_notices, _) = drive_session_result(writer.finish(), driver)
+  let (_, finish_notices, _) = @interop_runner.drive_session_result(
+    writer.finish(),
+    driver,
+  )
   for notice in finish_notices {
     notices.push(notice)
   }
@@ -202,7 +205,7 @@ fn update_enables_forwarding(notice : @session.SessionNotice) -> Bool {
 ///|
 fn serve_publisher_fetch(
   operations : @driver.SessionOperations,
-  driver : @transport.QuicSessionDriver[ProbeClient],
+  driver : @native_transport.QuicSessionDriver[@interop_runner.ProbeClient],
   state : PublisherProbeState,
   request : @session.InboundRequest,
   track : @protocol.TrackName,
@@ -241,7 +244,7 @@ fn serve_publisher_fetch(
     },
   }
   ignore(
-    drive_session_result(
+    @interop_runner.drive_session_result(
       operations.accept_fetch(request, {
         end_of_track: 0,
         end_location: response_end,
@@ -262,7 +265,7 @@ fn serve_publisher_fetch(
     let mut object = first_object
     while object < end_object {
       ignore(
-        drive_session_result(
+        @interop_runner.drive_session_result(
           operations.send_fetch_object(request_id, {
             group_id: group,
             subgroup_id: Some(0UL),
@@ -279,7 +282,12 @@ fn serve_publisher_fetch(
     }
     group = group + 1UL
   }
-  ignore(drive_session_result(operations.finish_fetch(request_id), driver))
+  ignore(
+    @interop_runner.drive_session_result(
+      operations.finish_fetch(request_id),
+      driver,
+    ),
+  )
   state.fetch_served = true
   eprintln("Served relay FETCH request")
 }
@@ -288,7 +296,7 @@ fn serve_publisher_fetch(
 fn handle_publisher_notices(
   operations : @driver.SessionOperations,
   notices : Array[@session.SessionNotice],
-  driver : @transport.QuicSessionDriver[ProbeClient],
+  driver : @native_transport.QuicSessionDriver[@interop_runner.ProbeClient],
   state : PublisherProbeState,
 ) -> Unit raise {
   for notice in notices {
@@ -321,7 +329,7 @@ fn handle_publisher_notices(
           parameters: [],
           properties: [],
         }
-        let (_, update_notices, _) = drive_session_result(
+        let (_, update_notices, _) = @interop_runner.drive_session_result(
           operations.accept_subscription_update(update, response),
           driver,
         )
@@ -354,7 +362,7 @@ fn handle_publisher_notices(
               redirect: b"",
             }
             ignore(
-              drive_session_result(
+              @interop_runner.drive_session_result(
                 operations.reject_fetch(request, error),
                 driver,
               ),
@@ -401,8 +409,8 @@ fn handle_publisher_notices(
 
 ///|
 fn apply_queued_events_before_publishing(
-  client : ProbeClient,
-  driver : @transport.QuicSessionDriver[ProbeClient],
+  client : @interop_runner.ProbeClient,
+  driver : @native_transport.QuicSessionDriver[@interop_runner.ProbeClient],
   operations : @driver.SessionOperations,
   state : PublisherProbeState,
 ) -> Unit raise {
@@ -420,7 +428,9 @@ fn apply_queued_events_before_publishing(
       AllocationFailed => fail("transport allocation failed")
       _ => ()
     }
-    let (notices, _) = drive_probe_transport_event(driver, event)
+    let (notices, _) = @interop_runner.drive_probe_transport_event(
+      driver, event,
+    )
     handle_publisher_notices(operations, notices, driver, state)
     match event {
       SendComplete(_, canceled) =>
@@ -443,7 +453,7 @@ fn run_publisher(
   objects_per_group : Int32,
   object_bytes : Int32,
   datagrams : Bool,
-  trust : @transport.Trust,
+  trust : @native_transport.Trust,
   hold_open : Bool,
   wait_for_start : Bool,
   no_wait_forward : Bool,
@@ -455,11 +465,11 @@ fn run_publisher(
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, driver) = setup_client(host, port, path, trust)
+  let (client, driver) = @interop_runner.setup_client(host, port, path, trust)
   defer client.close()
   let operations = driver.operations()
   let wait_for_forward = !wait_for_start && !no_wait_forward
-  let (request_id, notices, opened) = drive_session_result(
+  let (request_id, notices, opened) = @interop_runner.drive_session_result(
     operations.publish_track(track, 1),
     driver,
   )
@@ -518,7 +528,9 @@ fn run_publisher(
       AllocationFailed => fail("transport allocation failed")
       _ => ()
     }
-    let (notices, _) = drive_probe_transport_event(driver, event)
+    let (notices, _) = @interop_runner.drive_probe_transport_event(
+      driver, event,
+    )
     handle_publisher_notices(operations, notices, driver, state)
     match event {
       SendComplete(stream, canceled) => {
@@ -573,7 +585,7 @@ fn run_publisher(
             datagrams[index],
           ) {
           Ok(_) => {
-            let (notices, _) = take_driver_events(driver)
+            let (notices, _) = @interop_runner.take_driver_events(driver)
             handle_publisher_notices(operations, notices, driver, state)
             state.datagram_send_count = state.datagram_send_count + 1UL
           }
@@ -637,7 +649,7 @@ fn run_publisher(
       ) {
       state.publish_done_sent = true
       state.done_stream = Some(state.publish_stream)
-      let (_, notices, _) = drive_session_result(
+      let (_, notices, _) = @interop_runner.drive_session_result(
         operations.publish_done(StreamId(state.publish_stream), 2, b""),
         driver,
       )

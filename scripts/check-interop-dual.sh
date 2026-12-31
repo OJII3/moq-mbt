@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-source scripts/interop-relay.sh
+source scripts/lib/interop-relay.sh
 task_tmp=$(mktemp -d)
 raw_pid=
 webtransport_pid=
@@ -59,7 +59,7 @@ timeout --signal=TERM --kill-after=5s "$setup_timeout" \
   127.0.0.1 "$port" /interop --tls-disable-verify >"$task_tmp/raw.log" 2>&1 &
 raw_pid=$!
 timeout --signal=TERM --kill-after=5s "$setup_timeout" \
-  node scripts/check-interop-webtransport.cjs \
+  node scripts/lib/interop-webtransport.cjs \
   "https://127.0.0.1:$port/" "$fingerprint" \
   >"$task_tmp/webtransport.log" 2>&1 &
 webtransport_pid=$!
@@ -95,7 +95,7 @@ run_browser_case() {
   local mode=$1
   shift
   timeout --signal=TERM --kill-after=5s "$browser_timeout" \
-    env "$@" node scripts/check-interop-browser-e2e.cjs \
+    env "$@" node scripts/lib/interop-browser-e2e.cjs \
     "$mode" "https://127.0.0.1:$port/" "$fingerprint" "$port" \
     "$browser_e2e_bundle" || {
       echo "Browser E2E ($mode, $*) failed; relay log:" >&2

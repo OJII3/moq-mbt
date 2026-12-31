@@ -7,6 +7,9 @@ without network I/O and works with the real `SessionDriver` on both native and
 JavaScript targets. The helpers in `helpers.mbt` create sessions, drivers, and a
 controllable monotonic clock.
 
+Targets: all supported targets. The package itself depends on `driver`,
+`protocol`, and `session`.
+
 ## Quick start
 
 ```moonbit

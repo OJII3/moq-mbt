@@ -232,8 +232,8 @@ fn Session::update_request_stream_route_lifetime(
   self : Session,
   stream : StreamId,
   owner : RequestStreamOwner,
-  update : (@lifecycle.RequestLifetime) -> @lifecycle.RequestLifetime,
-) -> @lifecycle.RequestLifetime? {
+  update : (@moq_lifecycle.RequestLifetime) -> @moq_lifecycle.RequestLifetime,
+) -> @moq_lifecycle.RequestLifetime? {
   guard self.request_core(owner.key(stream)) is Some(core) else { return None }
   let lifetime = update(core.lifetime)
   core.lifetime = lifetime
@@ -245,7 +245,7 @@ fn Session::request_stream_route_lifetime(
   self : Session,
   stream : StreamId,
   owner : RequestStreamOwner,
-) -> @lifecycle.RequestLifetime? {
+) -> @moq_lifecycle.RequestLifetime? {
   self.update_request_stream_route_lifetime(stream, owner, fn(lifetime) {
     lifetime
   })
@@ -255,8 +255,8 @@ fn Session::request_stream_route_lifetime(
 fn Session::update_request_stream_route_lifetime_for_stream(
   self : Session,
   stream : StreamId,
-  update : (@lifecycle.RequestLifetime) -> @lifecycle.RequestLifetime,
-) -> @lifecycle.RequestLifetime? {
+  update : (@moq_lifecycle.RequestLifetime) -> @moq_lifecycle.RequestLifetime,
+) -> @moq_lifecycle.RequestLifetime? {
   guard self.router.owner(stream) is Some(owner) else { return None }
   let result = self.update_request_stream_route_lifetime(stream, owner, update)
   if result is Some(_) {
@@ -269,9 +269,9 @@ fn Session::update_request_stream_route_lifetime_for_stream(
 fn Session::advance_request_stream_route_lifetime(
   self : Session,
   stream : StreamId,
-  event : @lifecycle.RequestLifetimeEvent,
+  event : @moq_lifecycle.RequestLifetimeEvent,
   stream_open : Bool,
-) -> @lifecycle.RequestLifetime? {
+) -> @moq_lifecycle.RequestLifetime? {
   self.update_request_stream_route_lifetime_for_stream(stream, fn(lifetime) {
     lifetime.advance(event, stream_open)
   })
@@ -281,9 +281,9 @@ fn Session::advance_request_stream_route_lifetime(
 fn Session::transition_request_stream_route_lifetime(
   self : Session,
   stream : StreamId,
-  event : @lifecycle.RequestLifetimeEvent,
+  event : @moq_lifecycle.RequestLifetimeEvent,
   stream_open : Bool,
-) -> @lifecycle.RequestLifetimeUpdate? {
+) -> @moq_lifecycle.RequestLifetimeUpdate? {
   guard self.router.owner(stream) is Some(owner) else { return None }
   guard self.request_stream_route_lifetime(stream, owner) is Some(lifetime) else {
     return None
@@ -503,7 +503,7 @@ fn Session::request_local_fin_actions(
 ///|
 fn lifetime_transition_actions(
   stream : StreamId,
-  update : @lifecycle.RequestLifetimeUpdate,
+  update : @moq_lifecycle.RequestLifetimeUpdate,
 ) -> Array[SessionAction] {
   let actions : Array[SessionAction] = []
   let code = update.state.cancel_error_code.unwrap_or(1UL)

@@ -1,22 +1,27 @@
 ///|
 #warnings("-missing_doc")
-pub fn run_late_join(
+fn run_late_join(
   host : String,
   port : Int32,
   path : String,
   namespace_field : String,
   track_name : String,
-  trust : @transport.Trust,
+  trust : @native_transport.Trust,
 ) -> Unit raise {
   let track = @protocol.TrackName::{
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, driver) = setup_client(host, port, path, trust)
+  let (client, driver) = @interop_runner.setup_client(host, port, path, trust)
   defer client.close()
   let operations = driver.operations()
-  let peer = LifecyclePeer::{ client, operations, driver, closed_streams: {}, }
-  let (subscribe_id, notices, _) = drive_session_result(
+  let peer = @interop_runner.LifecyclePeer::{
+    client,
+    operations,
+    driver,
+    closed_streams: {},
+  }
+  let (subscribe_id, notices, _) = @interop_runner.drive_session_result(
     operations.subscribe_track(track),
     peer.driver,
   )
@@ -43,7 +48,7 @@ pub fn run_late_join(
   }
   let subscribe_deadline = @env.now() + 30000UL
   while !subscribed && @env.now() < subscribe_deadline {
-    for notice in lifecycle_poll(peer, 50) {
+    for notice in @interop_runner.lifecycle_poll(peer, 50) {
       match notice {
         Subscribe(LocalSubscribeEstablishedNotice(id, track_alias_value)) if id ==
           subscribe_id => {
@@ -61,7 +66,7 @@ pub fn run_late_join(
   guard subscribed else { fail("late-join SUBSCRIBE did not complete") }
   println("Late-join SUBSCRIBE established; fetching retained group 0")
 
-  let (fetch_id, fetch_notices, _) = drive_session_result(
+  let (fetch_id, fetch_notices, _) = @interop_runner.drive_session_result(
     operations.fetch_track(
       track,
       { group: 0UL, object: 0UL, },
@@ -78,7 +83,7 @@ pub fn run_late_join(
   let deadline = @env.now() + 30000UL
   let mut complete = false
   while !complete && @env.now() < deadline {
-    let notices = pending + lifecycle_poll(peer, 50)
+    let notices = pending + @interop_runner.lifecycle_poll(peer, 50)
     pending = []
     for notice in notices {
       match notice {
@@ -116,7 +121,7 @@ pub fn run_late_join(
             fail("late-join Object arrived before SUBSCRIBE_OK")
           }
           for index in 0..<frames.length() {
-            if stream_frame_is_end_of_track(
+            if @interop_runner.stream_frame_is_end_of_track(
                 frames,
                 index,
                 header.group_id,

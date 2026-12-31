@@ -1,8 +1,8 @@
 import {
-  "OJII3/moq-mbt/moq_core",
-  "OJII3/moq-mbt/lifecycle",
+  "OJII3/moq-mbt/moq_lifecycle",
+  "OJII3/moq-mbt/moq_primitives",
+  "OJII3/moq-mbt/moq_vi64",
   "OJII3/moq-mbt/protocol",
-  "OJII3/moq-mbt/vi64",
   "moonbitlang/core/debug",
 }
 

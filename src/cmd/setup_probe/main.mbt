@@ -6,14 +6,18 @@ fn probe(
   host : String,
   port : Int32,
   path : String,
-  trust : @transport.Trust,
+  trust : @native_transport.Trust,
 ) -> Unit raise {
   let authority = if host.contains(":") {
     "[\{host}]:\{port}"
   } else {
     "\{host}:\{port}"
   }
-  let client = @transport.Connection::connect_with_trust(host, port, trust~)
+  let client = @native_transport.Connection::connect_with_trust(
+    host,
+    port,
+    trust~,
+  )
   let mut close_code = 0L
   defer client.close(error_code=close_code)
   let connect_deadline = @env.now() + 10000
@@ -122,7 +126,7 @@ fn probe(
       AllocationFailed => fail("transport allocation failed")
       ShutdownComplete => fail("connection shut down before SETUP")
       Timeout => ()
-      @transport.Event::.. => fail("unsupported transport event")
+      @native_transport.Event::.. => fail("unsupported transport event")
     }
     if setup_received && setup_acknowledged {
       println("Client SETUP acknowledged")
@@ -133,7 +137,9 @@ fn probe(
 }
 
 ///|
-fn parse_trust_bool(text : String) -> Bool raise @transport.TransportError {
+fn parse_trust_bool(
+  text : String,
+) -> Bool raise @native_transport.TransportError {
   let lower = text.to_lower()
   if lower == "1" || lower == "true" || lower == "yes" || lower == "on" {
     true
@@ -152,7 +158,7 @@ fn resolve_trust(
   roots : Array[String],
   fingerprints : Array[String],
   system_roots : Bool?,
-) -> @transport.Trust raise @transport.TransportError {
+) -> @native_transport.Trust raise @native_transport.TransportError {
   if system_roots is Some(_) && roots.is_empty() {
     raise TransportError("--tls-system-roots requires at least one --tls-root")
   }
@@ -170,12 +176,15 @@ fn resolve_trust(
         "--tls-fingerprint cannot be combined with --tls-root",
       )
     }
-    return @transport.Trust::fingerprints_from_hex(fingerprints)
+    return @native_transport.Trust::fingerprints_from_hex(fingerprints)
   }
   if roots.is_empty() {
     return System
   }
-  let trust = @transport.Trust::roots(roots, system=system_roots == Some(true))
+  let trust = @native_transport.Trust::roots(
+    roots,
+    system=system_roots == Some(true),
+  )
   trust.validate()
   trust
 }
@@ -218,7 +227,7 @@ fn main {
       } else if arg.has_prefix("--tls-system-roots=") {
         system_roots = Some(parse_trust_bool(arg[19:].to_owned()))
       } else {
-        raise @transport.TransportError("unknown option: \{arg}")
+        raise @native_transport.TransportError("unknown option: \{arg}")
       }
     }
     resolve_trust(disable_verify, roots, fingerprints, system_roots)
@@ -235,7 +244,7 @@ fn main {
   probe(args[1], port, args[3], trust) catch {
     error => {
       match error {
-        @transport.TransportError(message) => eprintln(message)
+        @native_transport.TransportError(message) => eprintln(message)
         _ => eprintln(error.to_string())
       }
       exit(1)

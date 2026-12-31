@@ -2524,3 +2524,74 @@ test "REQUEST_UPDATE_OK without LARGEST_OBJECT keeps its fill fetch" {
     Fetch(FetchObjectReceivedNotice(update_id, object)),
   ])
 }
+
+///|
+fn fill_group_order_publisher(
+  parameters : Array[@protocol.MessageParameter],
+) -> Session raise {
+  let publisher = publisher_announced()
+  ignore(
+    publisher.set_largest_published_location(RequestId(0UL), 1UL, 0UL).unwrap(),
+  )
+  let actions = accept_peer_filter_subscription(publisher, 3UL, 42, parameters)
+  assert_true(
+    actions.contains(OpenStream(Unidirectional, FetchData(RequestId(3UL)))),
+  )
+  ignore(
+    publisher
+    .receive(StreamOpened(FetchData(RequestId(3UL)), StreamId(60)))
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  publisher
+}
+
+///|
+fn fill_fetch_object(group_id : UInt64) -> @protocol.FetchObject {
+  { ..fill_test_object(), group_id, }
+}
+
+///|
+test "fill fetch inherits GroupOrder from its subscription" {
+  let publisher = fill_group_order_publisher([
+    GroupOrder(Descending),
+    FillParameters([LocationFilter(AbsoluteStart(0UL, 0UL))]),
+  ])
+  assert_true(
+    publisher.send_fetch_object(RequestId(3UL), fill_fetch_object(1UL)) is Ok(_),
+  )
+  assert_true(
+    publisher.send_fetch_object(RequestId(3UL), fill_fetch_object(0UL)) is Ok(_),
+  )
+}
+
+///|
+test "fill fetch encodes ascending when the subscription has no GroupOrder" {
+  let publisher = fill_group_order_publisher([
+    FillParameters([LocationFilter(AbsoluteStart(0UL, 0UL))]),
+  ])
+  assert_true(
+    publisher.send_fetch_object(RequestId(3UL), fill_fetch_object(1UL)) is Ok(_),
+  )
+  assert_true(
+    publisher.send_fetch_object(RequestId(3UL), fill_fetch_object(0UL))
+    is Err(Encoding(_)),
+  )
+}
+
+///|
+test "inner FILL_PARAMETERS GroupOrder overrides the subscription order" {
+  let publisher = fill_group_order_publisher([
+    GroupOrder(Ascending),
+    FillParameters([
+      LocationFilter(AbsoluteStart(0UL, 0UL)),
+      GroupOrder(Descending),
+    ]),
+  ])
+  assert_true(
+    publisher.send_fetch_object(RequestId(3UL), fill_fetch_object(1UL)) is Ok(_),
+  )
+  assert_true(
+    publisher.send_fetch_object(RequestId(3UL), fill_fetch_object(0UL)) is Ok(_),
+  )
+}

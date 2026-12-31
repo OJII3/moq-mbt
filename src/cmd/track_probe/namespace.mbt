@@ -34,14 +34,14 @@ priv struct NamespaceProbeState {
 
 ///|
 fn namespace_service_publisher(
-  peer : LifecyclePeer,
+  peer : @interop_runner.LifecyclePeer,
   notices : Array[@session.SessionNotice],
 ) -> Array[@session.SessionNotice] raise {
   let processed : Array[@session.SessionNotice] = []
   for notice in notices {
     match notice {
       Subscribe(PeerSubscriptionRequestedNotice(request, _, _)) => {
-        let (_, more, _) = drive_session_result(
+        let (_, more, _) = @interop_runner.drive_session_result(
           peer.operations.accept_subscription(request),
           peer.driver,
         )
@@ -54,7 +54,7 @@ fn namespace_service_publisher(
           parameters: [],
           properties: [],
         }
-        let (_, more, _) = drive_session_result(
+        let (_, more, _) = @interop_runner.drive_session_result(
           peer.operations.accept_subscription_update(update, response),
           peer.driver,
         )
@@ -70,10 +70,13 @@ fn namespace_service_publisher(
 
 ///|
 fn namespace_poll_publisher(
-  peer : LifecyclePeer,
+  peer : @interop_runner.LifecyclePeer,
   timeout_ms : Int32,
 ) -> Array[@session.SessionNotice] raise {
-  namespace_service_publisher(peer, lifecycle_poll(peer, timeout_ms))
+  namespace_service_publisher(
+    peer,
+    @interop_runner.lifecycle_poll(peer, timeout_ms),
+  )
 }
 
 ///|
@@ -232,8 +235,8 @@ fn NamespaceProbeState::observe(
 ///|
 fn NamespaceProbeState::reached(
   self : NamespaceProbeState,
-  publisher : LifecyclePeer,
-  subscriber : LifecyclePeer,
+  publisher : @interop_runner.LifecyclePeer,
+  subscriber : @interop_runner.LifecyclePeer,
   stage : NamespaceProbeStage,
 ) -> Bool {
   match stage {
@@ -254,15 +257,15 @@ fn NamespaceProbeState::reached(
 
 ///|
 fn wait_namespace_stage(
-  publisher : LifecyclePeer,
-  subscriber : LifecyclePeer,
+  publisher : @interop_runner.LifecyclePeer,
+  subscriber : @interop_runner.LifecyclePeer,
   state : NamespaceProbeState,
   stage : NamespaceProbeStage,
 ) -> Unit raise {
   let deadline = @env.now() + 30000UL
   while !state.reached(publisher, subscriber, stage) && @env.now() < deadline {
     state.observe(namespace_poll_publisher(publisher, 20), true)
-    state.observe(lifecycle_poll(subscriber, 20), false)
+    state.observe(@interop_runner.lifecycle_poll(subscriber, 20), false)
   }
   guard state.reached(publisher, subscriber, stage) else {
     let description = match stage {
@@ -277,29 +280,29 @@ fn wait_namespace_stage(
 
 ///|
 #warnings("-missing_doc")
-pub fn run_namespace(
+fn run_namespace(
   host : String,
   port : Int32,
   path : String,
-  trust : @transport.Trust,
+  trust : @native_transport.Trust,
 ) -> Unit raise {
-  let (subscriber_client, subscriber_driver) = setup_client(
+  let (subscriber_client, subscriber_driver) = @interop_runner.setup_client(
     host, port, path, trust,
   )
   defer subscriber_client.close()
   let subscriber_operations = subscriber_driver.operations()
-  let subscriber = LifecyclePeer::{
+  let subscriber = @interop_runner.LifecyclePeer::{
     client: subscriber_client,
     operations: subscriber_operations,
     driver: subscriber_driver,
     closed_streams: {},
   }
-  let (publisher_client, publisher_driver) = setup_client(
+  let (publisher_client, publisher_driver) = @interop_runner.setup_client(
     host, port, path, trust,
   )
   defer publisher_client.close()
   let publisher_operations = publisher_driver.operations()
-  let publisher = LifecyclePeer::{
+  let publisher = @interop_runner.LifecyclePeer::{
     client: publisher_client,
     operations: publisher_operations,
     driver: publisher_driver,
@@ -312,12 +315,12 @@ pub fn run_namespace(
     fields: prefix.fields + [b"child"],
   }
   let independent_track = lifecycle_track("namespace-independent")
-  let (independent_publish, publish_notices, publish_opened) = drive_session_result(
+  let (independent_publish, publish_notices, publish_opened) = @interop_runner.drive_session_result(
     publisher_operations.publish_track(independent_track, 7UL),
     publisher.driver,
   )
   let independent_publish = independent_publish.to_uint64()
-  let publish_stream = lifecycle_request_stream(
+  let publish_stream = @interop_runner.lifecycle_request_stream(
     publish_opened, independent_publish,
   )
   let publisher_notices = namespace_service_publisher(
@@ -339,19 +342,21 @@ pub fn run_namespace(
   guard independent_published else {
     fail("timed out waiting for independent track PUBLISH acceptance")
   }
-  let (subscription, notices, opened) = drive_session_result(
+  let (subscription, notices, opened) = @interop_runner.drive_session_result(
     subscriber_operations.subscribe_namespace(prefix),
     subscriber.driver,
   )
   let subscription = subscription.to_uint64()
-  let (independent_subscribe, subscribe_notices, _) = drive_session_result(
+  let (independent_subscribe, subscribe_notices, _) = @interop_runner.drive_session_result(
     subscriber_operations.subscribe_track(independent_track),
     subscriber.driver,
   )
   let independent_subscribe = independent_subscribe.to_uint64()
   let state = NamespaceProbeState::{
     subscription,
-    subscription_stream: lifecycle_request_stream(opened, subscription),
+    subscription_stream: @interop_runner.lifecycle_request_stream(
+      opened, subscription,
+    ),
     track_namespace,
     independent_publish,
     independent_subscribe: Some(independent_subscribe),
@@ -381,24 +386,26 @@ pub fn run_namespace(
   while (!state.independent_published || !state.independent_subscribed) &&
         @env.now() < deadline {
     state.observe(namespace_poll_publisher(publisher, 20), true)
-    state.observe(lifecycle_poll(subscriber, 20), false)
+    state.observe(@interop_runner.lifecycle_poll(subscriber, 20), false)
   }
   guard state.independent_published && state.independent_subscribed else {
     fail("independent track publication or subscription was not established")
   }
 
-  let (publication, notices, opened) = drive_session_result(
+  let (publication, notices, opened) = @interop_runner.drive_session_result(
     publisher_operations.publish_namespace(track_namespace, []),
     publisher.driver,
   )
   let publication = publication.to_uint64()
   state.publication = Some(publication)
-  state.publication_stream = Some(lifecycle_request_stream(opened, publication))
+  state.publication_stream = Some(
+    @interop_runner.lifecycle_request_stream(opened, publication),
+  )
   state.observe(notices, true)
   wait_namespace_stage(publisher, subscriber, state, Discovered)
 
   state.cancelling_publication = true
-  let (_, notices, _) = drive_session_result(
+  let (_, notices, _) = @interop_runner.drive_session_result(
     publisher_operations.cancel_request(RequestId(publication)),
     publisher.driver,
   )
@@ -410,7 +417,7 @@ pub fn run_namespace(
   }
 
   state.cancelling_subscription = true
-  let (_, notices, _) = drive_session_result(
+  let (_, notices, _) = @interop_runner.drive_session_result(
     subscriber_operations.cancel_request(RequestId(subscription)),
     subscriber.driver,
   )
@@ -429,7 +436,7 @@ pub fn run_namespace(
       "Namespace cancellation closed the session before independent track continuation",
     )
   }
-  let (_, _, object_streams) = drive_session_result(
+  let (_, _, object_streams) = @interop_runner.drive_session_result(
     publisher.operations.open_object_stream(StreamId(publish_stream), {
       track_alias: 7UL,
       group_id: 0UL,
@@ -450,7 +457,7 @@ pub fn run_namespace(
   }
   let object_stream = object_stream.unwrap()
   ignore(
-    drive_session_result(
+    @interop_runner.drive_session_result(
       publisher.operations.send_object(StreamId(object_stream), {
         object_id: 0UL,
         status: Normal,
@@ -461,7 +468,7 @@ pub fn run_namespace(
     ),
   )
   ignore(
-    drive_session_result(
+    @interop_runner.drive_session_result(
       publisher.operations.finish_object_stream(StreamId(object_stream)),
       publisher.driver,
     ),
@@ -473,7 +480,7 @@ pub fn run_namespace(
         ) &&
         @env.now() < deadline {
     state.observe(namespace_poll_publisher(publisher, 20), true)
-    state.observe(lifecycle_poll(subscriber, 20), false)
+    state.observe(@interop_runner.lifecycle_poll(subscriber, 20), false)
   }
   guard state.independent_object_received && state.independent_group_finished else {
     fail(

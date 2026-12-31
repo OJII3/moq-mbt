@@ -3,6 +3,9 @@
 `src/replay` provides a small application-layer helper for serving MoQ objects
 from memory:
 
+Package `OJII3/moq-mbt/replay` (`@replay`). Targets: all supported targets.
+Depends on `driver`, `moq_primitives`, `protocol`, and `session`.
+
 - `TrackHistory` is a bounded, in-memory object history keyed by track.
 - `ReplayResponder` answers peer `SUBSCRIBE`, `REQUEST_UPDATE` (subscription
   update), standalone `FETCH`, and fill fetch requests from a `TrackHistory`.

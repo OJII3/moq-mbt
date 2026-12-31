@@ -2,4 +2,5 @@
 .direnv
 _build
 .mooncakes
-src/examples/browser/node_modules
+examples/browser/node_modules
+examples/browser/dist

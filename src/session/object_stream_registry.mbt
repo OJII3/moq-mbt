@@ -225,7 +225,7 @@ fn ObjectStreamRegistry::expire_pending_finishes(
       match pending.finish_time_ms {
         Some(time) =>
           if deadline_for(pending.subscription_stream, time) is Some(deadline) &&
-            @moq_core.deadline_reached(now_ms, deadline) {
+            @moq_primitives.deadline_reached(now_ms, deadline) {
             pending.cancelled_error_code = Some(error_code)
           }
         None => ()
@@ -247,7 +247,7 @@ fn ObjectStreamRegistry::earliest_pending_deadline(
         Some(time) =>
           match deadline_for(pending.subscription_stream, time) {
             Some(deadline) =>
-              result = @moq_core.min_deadline(result, Some(deadline))
+              result = @moq_primitives.min_deadline(result, Some(deadline))
             None => ()
           }
         None => ()
@@ -350,7 +350,7 @@ fn ObjectStreamRegistry::expire_outgoing_streams(
   if self.timed_outgoing_streams > 0 {
     for (stream, outgoing) in self.outgoing_object_streams {
       if outgoing.delivery_deadline_ms is Some(deadline) &&
-        @moq_core.deadline_reached(now_ms, deadline) {
+        @moq_primitives.deadline_reached(now_ms, deadline) {
         streams.push(stream)
       }
     }
@@ -368,7 +368,7 @@ fn ObjectStreamRegistry::earliest_outgoing_deadline(
     for (_, outgoing) in self.outgoing_object_streams {
       match outgoing.delivery_deadline_ms {
         Some(deadline) =>
-          result = @moq_core.min_deadline(result, Some(deadline))
+          result = @moq_primitives.min_deadline(result, Some(deadline))
         None => ()
       }
     }

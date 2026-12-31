@@ -2,7 +2,7 @@
 package "OJII3/moq-mbt/protocol"
 
 import {
-  "OJII3/moq-mbt/moq_core",
+  "OJII3/moq-mbt/moq_primitives",
   "moonbitlang/core/debug",
 }
 
@@ -133,7 +133,7 @@ pub fn namespace_encoded_size(NamespaceSuffixMessage) -> Result[Int32, EncodeErr
 
 pub fn parameters_encoded_size(Array[MessageParameter]) -> Result[Int32, EncodeError]
 
-pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[@moq_core.FilterSpan]) -> Result[Bool, DecodeError]
+pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[@moq_primitives.FilterSpan]) -> Result[Bool, DecodeError]
 
 pub fn property_varint_values(Bytes, UInt64) -> Result[Array[UInt64], DecodeError]
 

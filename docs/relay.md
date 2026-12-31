@@ -1,29 +1,29 @@
 # ネイティブリレーサーバー
 
-`src/cmd/moq_relay` は Draft 22 リレーサーバーであり、raw QUIC と WebTransport (HTTP/3) のクライアントを同じ UDP port で受け付ける。`src/relay` パッケージの `RelayServer` を使う。プロトコル状態と配信ロジックは Sans-I/O の `src/relay_core` パッケージ（`RelayCore`）にあり、`src/relay` は QUIC listener、接続、`QuicSessionPump`、時計を供給するネイティブアダプターに留まる。設計全体と driver/transport 契約、`RelayConfig` の既定値と 0 の意味は [architecture notes](architecture.md) を正本とする。`RelayServer::listen_tls` は単調ミリ秒の時刻源を `clock~` で差し替えられる（既定は `@transport.monotonic_now_ms()`）。
+`src/cmd/relay_server` は Draft 22 リレーサーバーであり、raw QUIC と WebTransport (HTTP/3) のクライアントを同じ UDP port で受け付ける。`src/native_relay` パッケージの `RelayServer` を使う。プロトコル状態と配信ロジックは Sans-I/O の `src/relay_core` パッケージ（`RelayCore`）にあり、`src/native_relay` は QUIC listener、接続、`QuicSessionPump`、時計を供給するネイティブアダプターに留まる。設計全体と driver/transport 契約、`RelayConfig` の既定値と 0 の意味は [architecture notes](architecture.md) を正本とする。`RelayServer::listen_tls` は単調ミリ秒の時刻源を `clock~` で差し替えられる（既定は `@native_transport.monotonic_now_ms()`）。
 
 ## 起動
 
-起動コマンドと証明書生成例は [README](../README.mbt.md#native-relay-server) を参照する。既定は `--bind=0.0.0.0`、`--port=4443`。起動すると実際の待受アドレスを含む `Listening on HOST:PORT` を stdout に出力する。TLS の供給元は次のいずれか 1 つで、指定がない場合、複数指定、ペア不足は起動せず usage を stderr に出して exit code 2 で終わる。位置引数は受け付けず、指定すると明確なエラーと usage を出して exit code 2 になる。
+起動コマンドと証明書生成例は [README](../README.md#native-relay-server) を参照する。既定は `--bind=0.0.0.0`、`--port=4443`。起動すると実際の待受アドレスを含む `Listening on HOST:PORT` を stdout に出力する。TLS の供給元は次のいずれか 1 つで、指定がない場合、複数指定、ペア不足は起動せず usage を stderr に出して exit code 2 で終わる。位置引数は受け付けず、指定すると明確なエラーと usage を出して exit code 2 になる。
 
 - `--listen-tls-cert=PATH` と `--listen-tls-key=PATH`: それぞれちょうど 1 回指定する PEM 証明書鎖と秘密鍵。証明書ファイルは起動時に 1 回だけ読み、同じバイトを 0600 の一時 PEM に書いて MsQuic に渡し、`/certificate.sha256` の値も同じバイトから計算する。空パスやフラグの不足・重複は CLI 検証で exit code 2 になる。
-- `--listen-tls-generate=HOST[,HOST...]`: 起動時に ECDSA P-256 自己署名証明書を生成する。指定したホストは DNS 名または IPv4/IPv6 リテラルとして検証し、DNS は SAN の dNSName、IP は iPAddress として入れる。フラグの繰り返しとカンマ区切りは 1 つの SAN 一覧に結合する。CN は固定の `moq-mbt`、BasicConstraints は CA:FALSE、KeyUsage は digitalSignature のみ。有効期間は `notBefore = 起動時刻 - 1 日`、`notAfter = notBefore + 14 日`（2050 年以降は GeneralizedTime）で、serial は非ゼロの 16 bytes 乱数。WebTransport の 14 日上限と時刻ずれを吸収する値で、定数は `src/transport/tls_generate.mbt` に置く。生成した証明書と PKCS#8 秘密鍵は権限 `0600` の一時 PEM ファイルに書き、MsQuic の `ConfigurationLoadCredential` に渡した直後に削除する。証明書のホットリロードは行わない。
+- `--listen-tls-generate=HOST[,HOST...]`: 起動時に ECDSA P-256 自己署名証明書を生成する。指定したホストは DNS 名または IPv4/IPv6 リテラルとして検証し、DNS は SAN の dNSName、IP は iPAddress として入れる。フラグの繰り返しとカンマ区切りは 1 つの SAN 一覧に結合する。CN は固定の `moq-mbt`、BasicConstraints は CA:FALSE、KeyUsage は digitalSignature のみ。有効期間は `notBefore = 起動時刻 - 1 日`、`notAfter = notBefore + 14 日`（2050 年以降は GeneralizedTime）で、serial は非ゼロの 16 bytes 乱数。WebTransport の 14 日上限と時刻ずれを吸収する値で、定数は `src/native_transport/tls_generate.mbt` に置く。生成した証明書と PKCS#8 秘密鍵は権限 `0600` の一時 PEM ファイルに書き、MsQuic の `ConfigurationLoadCredential` に渡した直後に削除する。証明書のホットリロードは行わない。
 
-`--web-http-listen=HOST:PORT`（IPv6 は `[::1]:PORT`）を指定すると、平文 HTTP/1.1 listener も起動し、実際の待受アドレスを `Serving certificate SHA-256 at http://HOST:PORT/certificate.sha256` として stdout に出力する。主要な上限とタイムアウトは `--max-connections=`, `--max-tracks=`, `--max-namespaces=`, `--max-cache-bytes-per-track=`, `--max-cache-bytes-total=`, `--max-buffered-bytes-per-destination=`, `--max-buffered-bytes-total=`, `--max-buffered-bytes-per-connection=`, `--max-link-queued-bytes=`, `--max-request-wait-ms=`, `--max-pending-subscriptions=`, `--max-rendezvous-timeout-ms=`, `--max-upstream-fetch-jobs=`, `--max-filter-ranges=`, `--goaway-timeout-ms=`, `--publish-done-retry-ms=`, `--publish-done-retry-max-ms=`, `--max-session-buffered-bytes=`, `--pending-overflow=backpressure|fail-session`, `--max-fetch-response-bytes=`, および transport 側の `--max-queued-bytes=`, `--max-queued-events=`, `--max-local-streams=`, `--max-active-incoming-streams=`, `--max-active-outgoing-streams=`, `--max-peer-bidi-streams=`, `--max-peer-unidi-streams=`, `--handshake-timeout-ms=`, `--idle-timeout-ms=`, `--close-timeout-ms=` で指定できる。`session_config` / `driver_config` の上記以外の個別項目は CLI には出さず、`RelayConfig` を組み立てて `RelayServer::listen_tls(tls, config~)` を呼ぶ埋め込み利用で設定する。
+`--web-http-listen=HOST:PORT`（IPv6 は `[::1]:PORT`）を指定すると、平文 HTTP/1.1 listener も起動し、実際の待受アドレスを `Serving certificate SHA-256 at http://HOST:PORT/certificate.sha256` として stdout に出力する。主要な上限とタイムアウトは `--max-connections=`, `--max-tracks=`, `--max-namespaces=`, `--max-cache-bytes-per-track=`, `--max-cache-bytes-total=`, `--max-buffered-bytes-per-destination=`, `--max-buffered-bytes-total=`, `--max-buffered-bytes-per-connection=`, `--max-link-queued-bytes=`, `--max-request-wait-ms=`, `--max-pending-subscriptions=`, `--max-rendezvous-timeout-ms=`, `--max-upstream-fetch-jobs=`, `--max-filter-ranges=`, `--goaway-timeout-ms=`, `--publish-done-retry-ms=`, `--publish-done-retry-max-ms=`, `--max-session-buffered-bytes=`, `--pending-overflow=backpressure|fail-session`, `--max-fetch-response-bytes=`, および transport 側の `--max-queued-bytes=`, `--max-queued-events=`, `--max-local-streams=`, `--max-active-incoming-streams=`, `--max-active-outgoing-streams=`, `--max-peer-bidi-streams=`, `--max-peer-unidi-streams=`, `--handshake-timeout-ms=`, `--idle-timeout-ms=`, `--close-timeout-ms=` で指定できる。`session_config` / `driver_config` の上記以外の個別項目は CLI には出さず、`RelayConfig` を組み立てて `RelayServer::listen_tls(tls, bind_host, port, config~, clock~)` を呼ぶ埋め込み利用で設定する。
 
 ## 証明書フィンガープリントの HTTP エンドポイント
 
 `--web-http-listen` で起動する平文 HTTP listener は `GET /certificate.sha256` に、サービス中の葉証明書 DER の SHA-256 を小文字 hex 64 文字で返す（改行なし、`Content-Type: text/plain; charset=utf-8`）。値は TLS 供給元が `Files` でも `Generate` でも、実際に MsQuic に渡した証明書から計算する。`Server::certificate_sha256` / `RelayServer::certificate_sha256` でも同じ 32 bytes を取得できる。クエリ文字列は無視し、存在しないパスは 404、非 `GET` は 405 (`Allow: GET`)、不正なリクエスト行は 400、8192 bytes を超えるヘッダは 431 を返して接続を閉じる。レスポンスは常に `Connection: close` で、接続は非ブロッキングで最大 16 件、5 秒応答が進まない接続は閉じる。CLI は `RelayServer::poll(10)` と HTTP listener の `poll()` を同じループで回す。
 
 ~~~sh
-moon run --release --target native src/cmd/moq_relay -- \
+moon run --release --target native src/cmd/relay_server -- \
   --listen-tls-generate=localhost,127.0.0.1 \
   --bind=127.0.0.1 --port=4443 --web-http-listen=127.0.0.1:8080
 FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint="$FP"
 ~~~
 
-ブラウザでは同じ値を WebTransport の `serverCertificateHashes` に渡す。クライアント側の信頼設定（`Trust::System` / `Roots` / `Fingerprints` / `Insecure`）と CLI の排他規則は [README](../README.mbt.md#native-probes)、環境変数固有の詳細は [local interop notes](interop-local.md) を参照する。
+ブラウザでは同じ値を WebTransport の `serverCertificateHashes` に渡す。クライアント側の信頼設定（`Trust::System` / `Roots` / `Fingerprints` / `Insecure`）と CLI の排他規則は [README](../README.md#native-probes)、環境変数固有の詳細は [interop runner notes](interop-runner.md) を参照する。
 
 ## 動作
 

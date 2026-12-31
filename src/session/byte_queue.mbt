@@ -310,7 +310,7 @@ fn ByteQueue::view(self : ByteQueue) -> BytesView {
 
 ///|
 fn ByteQueue::peek_vi64(self : ByteQueue, offset : Int32) -> (UInt64, Int32)? {
-  match @vi64.decode_vi64_view(self.view(), offset, self.total_length) {
+  match @moq_vi64.decode_vi64_view(self.view(), offset, self.total_length) {
     Some((value, end)) => Some((value, end - offset))
     None => None
   }

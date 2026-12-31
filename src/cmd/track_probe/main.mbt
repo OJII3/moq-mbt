@@ -9,8 +9,8 @@ fn probe_usage() -> String {
 ///|
 fn main {
   let args = @env.args()
-  if interop_client_mode(args) {
-    run_interop_client(args)
+  if @interop_runner.interop_client_mode(args) {
+    @interop_runner.run_interop_client(args)
     return
   }
   guard args.length() >= 2 else {
@@ -18,7 +18,7 @@ fn main {
     exit(2)
     return
   }
-  let trust_options = TrustOptions::new()
+  let trust_options = @interop_runner.TrustOptions::new()
   let mut tls_arg_count = 0
   let mut datagrams = false
   let mut hold_open = false
@@ -201,7 +201,7 @@ fn main {
   } catch {
     error => {
       match error {
-        @transport.TransportError(message) => eprintln(message)
+        @native_transport.TransportError(message) => eprintln(message)
         _ => eprintln(error.to_string())
       }
       exit(1)

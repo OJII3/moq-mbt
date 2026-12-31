@@ -1,12 +1,4 @@
 ///|
-priv struct LifecyclePeer {
-  client : ProbeClient
-  operations : @driver.SessionOperations
-  driver : @transport.QuicSessionDriver[ProbeClient]
-  closed_streams : Map[Int64, Bool]
-}
-
-///|
 priv enum LifecycleStage {
   Subscribed
   ForwardingPaused
@@ -77,48 +69,9 @@ fn lifecycle_track(name : String) -> @protocol.TrackName {
 }
 
 ///|
-fn lifecycle_request_stream(
-  opened : Array[(@session.StreamPurpose, Int64)],
-  request_id : UInt64,
-) -> Int64 raise {
-  for (purpose, stream) in opened {
-    match purpose {
-      Request(opened_id) if opened_id.to_uint64() == request_id => return stream
-      _ => ()
-    }
-  }
-  fail("request stream was not opened")
-}
-
-///|
-fn lifecycle_poll(
-  peer : LifecyclePeer,
-  timeout_ms : Int32,
-) -> Array[@session.SessionNotice] raise {
-  let event = peer.client.next_event(timeout_ms)
-  match event {
-    AllocationFailed => fail("transport allocation failed")
-    Connected => return []
-    StreamClosed(stream) => {
-      peer.closed_streams[stream.to_int64()] = true
-      return []
-    }
-    StreamDropped(stream, _) => {
-      peer.closed_streams[stream.to_int64()] = true
-      return []
-    }
-    DatagramSendStateChanged(_, send_state) if !send_state.is_final() =>
-      return []
-    _ => ()
-  }
-  let (notices, _) = drive_probe_transport_event(peer.driver, event)
-  notices
-}
-
-///|
 fn LifecycleState::observe_publisher(
   self : LifecycleState,
-  peer : LifecyclePeer,
+  peer : @interop_runner.LifecyclePeer,
   notices : Array[@session.SessionNotice],
 ) -> Unit raise {
   for notice in notices {
@@ -134,7 +87,7 @@ fn LifecycleState::observe_publisher(
           parameters: [],
           properties: [],
         }
-        let (_, update_notices, _) = drive_session_result(
+        let (_, update_notices, _) = @interop_runner.drive_session_result(
           peer.operations.accept_subscription_update(update, response),
           peer.driver,
         )
@@ -177,7 +130,7 @@ fn LifecycleState::observe_publisher(
 
 ///|
 fn wait_lifecycle_publishes(
-  publisher : LifecyclePeer,
+  publisher : @interop_runner.LifecyclePeer,
   publish_a : UInt64,
   publish_b : UInt64,
 ) -> Unit raise {
@@ -185,7 +138,7 @@ fn wait_lifecycle_publishes(
   let mut accepted_b = false
   let deadline = @env.now() + 30000UL
   while !(accepted_a && accepted_b) && @env.now() < deadline {
-    for notice in lifecycle_poll(publisher, 20) {
+    for notice in @interop_runner.lifecycle_poll(publisher, 20) {
       match notice {
         Publish(LocalPublishAcceptedNotice(request_id, _, _)) if request_id.to_uint64() ==
           publish_a => accepted_a = true
@@ -197,7 +150,7 @@ fn wait_lifecycle_publishes(
             properties: b"",
           }
           ignore(
-            drive_session_result(
+            @interop_runner.drive_session_result(
               publisher.operations.accept_subscription_update(update, response),
               publisher.driver,
             ),
@@ -264,7 +217,7 @@ fn LifecycleState::observe_subscriber(
         let mut normal_frames = 0
         for index in 0..<frames.length() {
           if !is_a &&
-            stream_frame_is_end_of_track(
+            @interop_runner.stream_frame_is_end_of_track(
               frames,
               index,
               header.group_id,
@@ -348,16 +301,19 @@ fn LifecycleState::observe_subscriber(
 
 ///|
 fn wait_lifecycle_stage(
-  publisher : LifecyclePeer,
-  subscriber : LifecyclePeer,
+  publisher : @interop_runner.LifecyclePeer,
+  subscriber : @interop_runner.LifecyclePeer,
   state : LifecycleState,
   stage : LifecycleStage,
 ) -> Unit raise {
   let deadline = @env.now() + 30000UL
   while !state.reached(stage) && @env.now() < deadline {
-    state.observe_publisher(publisher, lifecycle_poll(publisher, 20))
+    state.observe_publisher(
+      publisher,
+      @interop_runner.lifecycle_poll(publisher, 20),
+    )
     if !state.reached(stage) {
-      state.observe_subscriber(lifecycle_poll(subscriber, 20))
+      state.observe_subscriber(@interop_runner.lifecycle_poll(subscriber, 20))
       if subscriber.closed_streams.get(state.subscribe_stream_a) is Some(_) &&
         !state.cancel_transport_closed {
         state.cancel_transport_closed = true
@@ -372,7 +328,7 @@ fn wait_lifecycle_stage(
 
 ///|
 fn send_lifecycle_group(
-  peer : LifecyclePeer,
+  peer : @interop_runner.LifecyclePeer,
   state : LifecycleState,
   request_id : UInt64,
   publish_stream : Int64,
@@ -389,7 +345,7 @@ fn send_lifecycle_group(
     first_object: true,
     has_properties: false,
   }
-  let (_, _, opened) = drive_session_result(
+  let (_, _, opened) = @interop_runner.drive_session_result(
     peer.operations.open_object_stream(StreamId(publish_stream), header),
     peer.driver,
   )
@@ -409,13 +365,13 @@ fn send_lifecycle_group(
     payload,
   }
   ignore(
-    drive_session_result(
+    @interop_runner.drive_session_result(
       peer.operations.send_object(StreamId(object_stream), frame),
       peer.driver,
     ),
   )
   ignore(
-    drive_session_result(
+    @interop_runner.drive_session_result(
       peer.operations.finish_object_stream(StreamId(object_stream)),
       peer.driver,
     ),
@@ -424,57 +380,61 @@ fn send_lifecycle_group(
 
 ///|
 #warnings("-missing_doc")
-pub fn run_lifecycle(
+fn run_lifecycle(
   host : String,
   port : Int32,
   path : String,
-  trust : @transport.Trust,
+  trust : @native_transport.Trust,
 ) -> Unit raise {
-  let (publisher_client, publisher_driver) = setup_client(
+  let (publisher_client, publisher_driver) = @interop_runner.setup_client(
     host, port, path, trust,
   )
   defer publisher_client.close()
   let publisher_operations = publisher_driver.operations()
-  let publisher = LifecyclePeer::{
+  let publisher = @interop_runner.LifecyclePeer::{
     client: publisher_client,
     operations: publisher_operations,
     driver: publisher_driver,
     closed_streams: {},
   }
-  let (publish_a, _, publish_a_opened) = drive_session_result(
+  let (publish_a, _, publish_a_opened) = @interop_runner.drive_session_result(
     publisher_operations.publish_track(lifecycle_track("lifecycle-a"), 1UL),
     publisher.driver,
   )
   let publish_a = publish_a.to_uint64()
-  let publish_stream_a = lifecycle_request_stream(publish_a_opened, publish_a)
-  let (publish_b, _, publish_b_opened) = drive_session_result(
+  let publish_stream_a = @interop_runner.lifecycle_request_stream(
+    publish_a_opened, publish_a,
+  )
+  let (publish_b, _, publish_b_opened) = @interop_runner.drive_session_result(
     publisher_operations.publish_track(lifecycle_track("lifecycle-b"), 2UL),
     publisher.driver,
   )
   let publish_b = publish_b.to_uint64()
-  let publish_stream_b = lifecycle_request_stream(publish_b_opened, publish_b)
+  let publish_stream_b = @interop_runner.lifecycle_request_stream(
+    publish_b_opened, publish_b,
+  )
   wait_lifecycle_publishes(publisher, publish_a, publish_b)
   println("PUBLISH tracks A and B accepted")
-  let (subscriber_client, subscriber_driver) = setup_client(
+  let (subscriber_client, subscriber_driver) = @interop_runner.setup_client(
     host, port, path, trust,
   )
   defer subscriber_client.close()
   let subscriber_operations = subscriber_driver.operations()
-  let subscriber = LifecyclePeer::{
+  let subscriber = @interop_runner.LifecyclePeer::{
     client: subscriber_client,
     operations: subscriber_operations,
     driver: subscriber_driver,
     closed_streams: {},
   }
-  let (subscribe_a, _, subscribe_a_opened) = drive_session_result(
+  let (subscribe_a, _, subscribe_a_opened) = @interop_runner.drive_session_result(
     subscriber_operations.subscribe_track(lifecycle_track("lifecycle-a")),
     subscriber.driver,
   )
   let subscribe_a = subscribe_a.to_uint64()
-  let subscribe_stream_a = lifecycle_request_stream(
+  let subscribe_stream_a = @interop_runner.lifecycle_request_stream(
     subscribe_a_opened, subscribe_a,
   )
-  let (subscribe_b, _, _) = drive_session_result(
+  let (subscribe_b, _, _) = @interop_runner.drive_session_result(
     subscriber_operations.subscribe_track(lifecycle_track("lifecycle-b")),
     subscriber.driver,
   )
@@ -513,7 +473,7 @@ pub fn run_lifecycle(
   wait_lifecycle_stage(publisher, subscriber, state, Subscribed)
   println("SUBSCRIBE tracks A and B accepted")
 
-  let (update_off, update_off_notices, _) = drive_session_result(
+  let (update_off, update_off_notices, _) = @interop_runner.drive_session_result(
     subscriber_operations.update_subscription(RequestId(subscribe_a), [
       @protocol.forward_parameter(false),
     ]),
@@ -534,7 +494,7 @@ pub fn run_lifecycle(
   )
   wait_lifecycle_stage(publisher, subscriber, state, TrackBGroup0)
 
-  let (update_on, update_on_notices, _) = drive_session_result(
+  let (update_on, update_on_notices, _) = @interop_runner.drive_session_result(
     subscriber_operations.update_subscription(RequestId(subscribe_a), [
       @protocol.forward_parameter(true),
     ]),
@@ -555,7 +515,7 @@ pub fn run_lifecycle(
   )
   wait_lifecycle_stage(publisher, subscriber, state, TrackAGroup0)
 
-  let (_, cancel_notices, _) = drive_session_result_with_context(
+  let (_, cancel_notices, _) = @interop_runner.drive_session_result_with_context(
     subscriber_operations.cancel_request(RequestId(subscribe_a)),
     subscriber.driver,
     "track A cancellation failed",
@@ -573,7 +533,7 @@ pub fn run_lifecycle(
     @utf8.encode("lifecycle-b-group-1"),
   )
   wait_lifecycle_stage(publisher, subscriber, state, TrackBGroup1)
-  let (_, done_notices, _) = drive_session_result_with_context(
+  let (_, done_notices, _) = @interop_runner.drive_session_result_with_context(
     publisher_operations.publish_done(StreamId(publish_stream_b), 2UL, b""),
     publisher.driver,
     "could not send PUBLISH_DONE",

@@ -1,9 +1,71 @@
 # Changelog
 
-## Unreleased
+## draft22-v0.13.0
 
 ### Breaking changes
 
+- **Renamed packages**
+  - Affected packages: `moq_primitives` (was `moq_core`), `moq_lifecycle`
+    (was `lifecycle`), `moq_vi64` (was `vi64`), `subscription_queue` (was
+    `app`), `native_transport` (was `transport`), `native_relay` (was
+    `relay`), and `webtransport_adapter` (was `js_adapter`).
+  - Old API: module imports `OJII3/moq-mbt/{moq_core,lifecycle,vi64,app,transport,relay,js_adapter}`
+    and aliases `@moq_core`, `@lifecycle`, `@vi64`, `@app`, `@transport`,
+    `@relay`, `@js_adapter`.
+  - New API: module imports `OJII3/moq-mbt/{moq_primitives,moq_lifecycle,moq_vi64,subscription_queue,native_transport,native_relay,webtransport_adapter}`
+    and aliases `@moq_primitives`, `@moq_lifecycle`, `@moq_vi64`,
+    `@subscription_queue`, `@native_transport`, `@native_relay`,
+    `@webtransport_adapter`. `protocol`, `session`, `driver`, `http3`,
+    `relay_core`, `replay`, `test_support`, `interop_fixture`, and the
+    command packages keep their names.
+  - Migration: update `moon.pkg` import paths and source aliases; replace
+    `@moq_core.X` with `@moq_primitives.X`, `@lifecycle.X` with
+    `@moq_lifecycle.X`, `@vi64.X` with `@moq_vi64.X`, `@app.X` with
+    `@subscription_queue.X`, `@transport.X` with `@native_transport.X`,
+    `@relay.X` with `@native_relay.X`, and `@js_adapter.X` with
+    `@webtransport_adapter.X`.
+- **Renamed relay command `cmd/moq_relay` to `cmd/relay_server`**
+  - Affected package: `cmd/relay_server` (was `cmd/moq_relay`).
+  - Old API: package path `src/cmd/moq_relay` and executable/usage name
+    `moq_relay`.
+  - New API: package path `src/cmd/relay_server` and executable/usage name
+    `relay_server`.
+  - Migration: run `moon run --release --target native src/cmd/relay_server -- ...`;
+    update scripts, containers, and docs that invoked `moq_relay`.
+- **Moved the browser sample from `src/examples/browser` to `examples/browser`**
+  - Affected path: `examples/browser` (was `src/examples/browser`).
+  - Old path: `src/examples/browser`.
+  - New path: `examples/browser`. The Vite app and its `README.md` now live
+    outside the MoonBit `src` tree; `src/examples/native` is unchanged.
+  - Migration: update scripts, docs, and local commands to use
+    `examples/browser`; run `npm install` and `npm run dev` from that
+    directory.
+  - Impact: references to `src/examples/browser` no longer resolve, and the
+    browser sample is no longer scanned as part of the `src` tree.
+- **Interop client moved to `interop_runner`; `cmd/track_probe` public API
+  removed**
+  - Affected packages: `interop_runner` (new, native-only) and
+    `cmd/track_probe`.
+  - Old API: `cmd/track_probe` exported `run_fetch`, `run_late_join`,
+    `run_lifecycle`, and `run_namespace`; the moq-interop-runner test
+    client and shared probe helpers lived inside `src/cmd/track_probe`.
+  - New API: `src/cmd/track_probe` has no public API and implements the
+    normal probe subcommands (`publish`, `subscribe`, `lifecycle`,
+    `namespace`, `datagram-smoke`, `fetch`, `late-join`). It depends on
+    the native-only `OJII3/moq-mbt/interop_runner` package, which exports the
+    interop client mode and shared probe helpers: `interop_client_mode`,
+    `run_interop_client`, `setup_client`, `take_driver_events`,
+    `drive_probe_transport_event`, `drive_session_result`,
+    `drive_session_result_with_context`, `lifecycle_poll`,
+    `lifecycle_request_stream`, `datagram_is_end_of_track`,
+    `stream_frame_is_end_of_track`, `ProbeClient`, `TrustOptions`, and
+    `LifecyclePeer`.
+  - Migration: use the `track_probe` CLI (`publish`, `subscribe`,
+    `lifecycle`, `namespace`, `datagram-smoke`, `fetch`, `late-join`, and
+    `--list` / `--test` for interop) for command-line use; import
+    `OJII3/moq-mbt/interop_runner` (native target only) for the interop
+    client or probe helpers. The removed `run_*` helpers have no public
+    replacement; move any in-process use behind the CLI or into the caller.
 - **Added `SessionConfig::publish_done_drain_timeout_ms`**
   - Affected package: `session`.
   - Old API: `SessionConfig` had no `publish_done_drain_timeout_ms` field, so
@@ -18,7 +80,7 @@
     `SessionConfig` literals, or construct with
     `{ ..SessionConfig::default(), ... }`.
 - **Added `NativeConnectionOps::negotiated_version`**
-  - Affected package: `transport`.
+  - Affected package: `native_transport`.
   - Old API: `NativeConnectionOps` required `negotiated_alpn`, and
     `NativeClient` derived the MoQ version from the TLS ALPN.
   - New API: `NativeConnectionOps` requires
@@ -46,18 +108,18 @@
   so in-flight fill Objects are delivered first. A Stream Count of
   `2^64-1` releases once the currently open streams close; later streams are
   discarded.
-- `lifecycle`: `ObjectDrainCounters::ready` returns true for
+- `moq_lifecycle`: `ObjectDrainCounters::ready` returns true for
   `Stream Count = 2^64-1` once `active_streams` is 0 instead of requiring
   `observed_streams` to equal the maximum, while exact counts still require
   `observed_streams == Stream Count`.
-- `http3`, `transport`, `relay`: WebTransport responses accept any 2xx
+- `http3`, `native_transport`, `native_relay`: WebTransport responses accept any 2xx
   `:status` (draft-02), and WebTransport stream error-code conversion is
   shared in `http3` with MoQ codes outside the 32-bit range mapping to
   application code 0.
 - `session`: a `FETCH_OK` End Location that precedes the FETCH Start
   Location is rejected with `InvalidFetchRange` (PROTOCOL_VIOLATION), including
   when the inclusive End Location is one Object before a nonzero Start Object.
-- `cmd/track_probe`: the history interop publisher resolves group-end
+- `interop_runner`: the history interop publisher resolves group-end
   `LOCATION_FILTER` bounds and descending group traversal per draft-22, and
   the fetch/join readers accept and validate End-of-Range gap markers inside
   the requested range instead of rejecting them.
@@ -65,7 +127,7 @@
 ### Features
 
 - **Native WebTransport-over-HTTP/3 client support**
-  - `transport`: `Connection::connect_with_alpn` offers an ordered ALPN list
+  - `native_transport`: `Connection::connect_with_alpn` offers an ordered ALPN list
     (with an optional extra ALPN, mirroring the server listener), and
     `Connection::connect_h3_with_trust` connects with ALPN `h3`. The existing
     `Connection::connect_with_trust` behavior is unchanged.
@@ -75,12 +137,13 @@
     (`:status=2xx`, `wt-protocol`), server stream classification and
     preamble stripping, datagrams with Quarter Stream ID prefix, close
     capsules, reset/stop error-code mapping, and pre-session buffering.
-  - `transport`: new `WebTransportConnection` adapter over `Connection` and
+  - `native_transport`: new `WebTransportConnection` adapter over `Connection` and
     `http3.Client` implementing `ConnectionOps` and `NativeConnectionOps`
     (stream preambles, datagram prefix and capability, close capsule + FIN,
     local/remote close code translation, initial DCID, negotiated ALPN and
     WT protocol, and `negotiated_version` from WT-Protocol).
-  - `cmd/track_probe`: the interop client accepts `https://` relay URLs in
+  - `interop_runner`: the interop client (launched by `cmd/track_probe`)
+    accepts `https://` relay URLs in
     addition to `moqt://`. WebTransport connections negotiate the MoQ version
     through `WT-Protocol`, omit PATH/AUTHORITY from SETUP, and report
     `transport: webtransport-h3`, `alpn: h3`, `webtransport_protocol`, and
@@ -102,6 +165,9 @@
   SETTINGS_ENABLE_WEBTRANSPORT before the client sends the extended CONNECT
   request; the native client enforces this ordering and requires the response
   `wt-protocol` to match the offered MoQ protocol.
+- `README.mbt.md` was removed and `README.md` is now a regular file (it was
+  previously a symlink to `README.mbt.md`). Update links or tooling that
+  referenced `README.mbt.md`.
 
 ## draft22-v0.12.0
 

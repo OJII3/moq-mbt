@@ -1,7 +1,7 @@
 ///|
 /// An end object of 0 means the end of the end group, matching the publisher's
 /// group boundary.
-pub fn run_fetch(
+fn run_fetch(
   host : String,
   port : Int32,
   path : String,
@@ -12,7 +12,7 @@ pub fn run_fetch(
   end_group : UInt64,
   end_object : UInt64,
   objects_per_group : Int32,
-  trust : @transport.Trust,
+  trust : @native_transport.Trust,
 ) -> Unit raise {
   guard objects_per_group > 0 else {
     fail("OBJECTS_PER_GROUP must be positive")
@@ -31,11 +31,16 @@ pub fn run_fetch(
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, driver) = setup_client(host, port, path, trust)
+  let (client, driver) = @interop_runner.setup_client(host, port, path, trust)
   defer client.close()
   let operations = driver.operations()
-  let peer = LifecyclePeer::{ client, operations, driver, closed_streams: {}, }
-  let (request_id, _, _) = drive_session_result(
+  let peer = @interop_runner.LifecyclePeer::{
+    client,
+    operations,
+    driver,
+    closed_streams: {},
+  }
+  let (request_id, _, _) = @interop_runner.drive_session_result(
     operations.fetch_track(
       track,
       { group: start_group, object: start_object, },
@@ -68,7 +73,7 @@ pub fn run_fetch(
   let mut finished = false
   let deadline = @env.now() + 30000UL
   while !finished && @env.now() < deadline {
-    let notices = lifecycle_poll(peer, 100)
+    let notices = @interop_runner.lifecycle_poll(peer, 100)
     for notice in notices {
       match notice {
         Fetch(LocalFetchAcceptedNotice(id, _)) if id == request_id => {

@@ -55,3 +55,30 @@ test "unknown request-stream message preserves the codec error detail" {
   )
   assert_eq(session.state(), Active)
 }
+
+///|
+test "unknown control message on a request stream closes the session" {
+  let session = client_session_ready()
+  ignore(session.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
+  assert_eq(
+    session.receive(StreamData(StreamId(40), b"\x7f\x00\x00")),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
+}
+
+///|
+test "unknown parameter on a request stream closes the session" {
+  let session = client_session_ready()
+  ignore(session.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
+  let unknown_param_frame = b"\x03\x00\x0a\x01\x01\x01a\x01v\x01\x7f\x01\x00"
+  assert_eq(
+    session.receive(StreamData(StreamId(40), unknown_param_frame)),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
+}

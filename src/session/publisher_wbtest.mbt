@@ -446,3 +446,18 @@ test "publisher rejects duplicate object stream handles without replacing writer
     reason: b"",
   })
 }
+
+///|
+test "Publish done waits for an Object stream opening callback" {
+  let publisher = publisher_started()
+  ignore(
+    publisher
+    .open_object_stream(StreamId(40), publisher_header(1UL, false))
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.publish_done(StreamId(40), 2UL, b""),
+    Err(Track(ObjectStreamsStillOpen)),
+  )
+}

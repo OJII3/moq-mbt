@@ -129,7 +129,7 @@ fn Session::receive_peer_request(
               )
               continue
             }
-            if @moq_core.fetch_range_invalid(
+            if @moq_primitives.fetch_range_invalid(
                 fetch_core_point(start),
                 fetch_core_point(end),
               ) {
@@ -387,8 +387,8 @@ fn Session::register_namespace_publisher_track(
 fn Session::preview_namespace_publisher(
   self : Session,
 ) -> (RequestId, TrackAlias) {
-  let request_id = @lifecycle.allocate_request_id(self.next_request_id)
-  let track_alias = @lifecycle.allocate_track_alias(
+  let request_id = @moq_lifecycle.allocate_request_id(self.next_request_id)
+  let track_alias = @moq_lifecycle.allocate_track_alias(
     self.requests.track_requests.next_track_alias,
     self.track_aliases_in_use(),
   )
@@ -633,7 +633,7 @@ fn Session::reject_subscription(
 fn Session::end_inbound_subscription(
   self : Session,
   stream : StreamId,
-  event : @lifecycle.RequestLifetimeEvent,
+  event : @moq_lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   self.router.clear_request_goaway_deadline(stream)
   let inbound = match self.requests.inbound_subscription(stream) {

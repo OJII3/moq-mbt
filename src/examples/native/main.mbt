@@ -3,7 +3,7 @@ extern "C" fn exit(status : Int32) -> Unit = "exit"
 
 ///|
 fn usage() -> String {
-  "usage: moq_native_example publish|subscribe HOST PORT PATH NAMESPACE TRACK [--tls-disable-verify] [--tls-root=PATH]... [--tls-fingerprint=HEX]... [--tls-system-roots=true|false (requires --tls-root)]"
+  "usage: native publish|subscribe HOST PORT PATH NAMESPACE TRACK [--tls-disable-verify] [--tls-root=PATH]... [--tls-fingerprint=HEX]... [--tls-system-roots=true|false (requires --tls-root)]"
 }
 
 ///|
@@ -28,15 +28,15 @@ fn open_client(
   host : String,
   port : Int32,
   path : String,
-  trust : @transport.Trust,
-) -> @transport.NativeClient[@transport.Connection] raise {
+  trust : @native_transport.Trust,
+) -> @native_transport.NativeClient[@native_transport.Connection] raise {
   let authority = if host.contains(":") {
     "[\{host}]:\{port}"
   } else {
     "\{host}:\{port}"
   }
   match
-    @transport.NativeClient::open(
+    @native_transport.NativeClient::open(
       host,
       port,
       client_setup(path, authority),
@@ -54,7 +54,7 @@ fn subscribe(
   path : String,
   namespace_field : String,
   track_name : String,
-  trust : @transport.Trust,
+  trust : @native_transport.Trust,
 ) -> Unit raise {
   let track = @protocol.TrackName::{
     namespace_fields: [@utf8.encode(namespace_field)],
@@ -77,7 +77,8 @@ fn subscribe(
       Ok(Value(notice)) => Some(notice)
       Ok(Timeout) => None
       Ok(Ended) => fail("session ended")
-      Ok(@transport.NativeClientWait::..) => fail("unexpected wait result")
+      Ok(@native_transport.NativeClientWait::..) =>
+        fail("unexpected wait result")
       Err(error) => fail(error.message())
     }
     match notice {
@@ -112,7 +113,7 @@ fn publish(
   path : String,
   namespace_field : String,
   track_name : String,
-  trust : @transport.Trust,
+  trust : @native_transport.Trust,
 ) -> Unit raise {
   let track = @protocol.TrackName::{
     namespace_fields: [@utf8.encode(namespace_field)],
@@ -133,7 +134,8 @@ fn publish(
       Ok(Value(notice)) => Some(notice)
       Ok(Timeout) => None
       Ok(Ended) => fail("session ended")
-      Ok(@transport.NativeClientWait::..) => fail("unexpected wait result")
+      Ok(@native_transport.NativeClientWait::..) =>
+        fail("unexpected wait result")
       Err(error) => fail(error.message())
     }
     for (purpose, stream) in client.take_opened_streams() {
@@ -171,7 +173,8 @@ fn publish(
       Ok(Value(notice)) => Some(notice)
       Ok(Timeout) => None
       Ok(Ended) => fail("session ended")
-      Ok(@transport.NativeClientWait::..) => fail("unexpected wait result")
+      Ok(@native_transport.NativeClientWait::..) =>
+        fail("unexpected wait result")
       Err(error) => fail(error.message())
     }
     for (purpose, opened_stream) in client.take_opened_streams() {
@@ -204,7 +207,8 @@ fn publish(
       Ok(Value(notice)) => Some(notice)
       Ok(Timeout) => None
       Ok(Ended) => fail("session ended")
-      Ok(@transport.NativeClientWait::..) => fail("unexpected wait result")
+      Ok(@native_transport.NativeClientWait::..) =>
+        fail("unexpected wait result")
       Err(error) => fail(error.message())
     }
     match notice {
@@ -229,7 +233,8 @@ fn publish(
       Ok(Value(notice)) => Some(notice)
       Ok(Timeout) => None
       Ok(Ended) => fail("session ended")
-      Ok(@transport.NativeClientWait::..) => fail("unexpected wait result")
+      Ok(@native_transport.NativeClientWait::..) =>
+        fail("unexpected wait result")
       Err(error) => fail(error.message())
     }
     match notice {
@@ -246,7 +251,9 @@ fn publish(
 }
 
 ///|
-fn parse_trust_bool(text : String) -> Bool raise @transport.TransportError {
+fn parse_trust_bool(
+  text : String,
+) -> Bool raise @native_transport.TransportError {
   let lower = text.to_lower()
   if lower == "1" || lower == "true" || lower == "yes" || lower == "on" {
     true
@@ -265,7 +272,7 @@ fn resolve_trust(
   roots : Array[String],
   fingerprints : Array[String],
   system_roots : Bool?,
-) -> @transport.Trust raise @transport.TransportError {
+) -> @native_transport.Trust raise @native_transport.TransportError {
   if system_roots is Some(_) && roots.is_empty() {
     raise TransportError("--tls-system-roots requires at least one --tls-root")
   }
@@ -283,12 +290,15 @@ fn resolve_trust(
         "--tls-fingerprint cannot be combined with --tls-root",
       )
     }
-    return @transport.Trust::fingerprints_from_hex(fingerprints)
+    return @native_transport.Trust::fingerprints_from_hex(fingerprints)
   }
   if roots.is_empty() {
     return System
   }
-  let trust = @transport.Trust::roots(roots, system=system_roots == Some(true))
+  let trust = @native_transport.Trust::roots(
+    roots,
+    system=system_roots == Some(true),
+  )
   trust.validate()
   trust
 }
@@ -324,7 +334,7 @@ fn main {
       } else if arg.has_prefix("--tls-system-roots=") {
         system_roots = Some(parse_trust_bool(arg[19:].to_owned()))
       } else {
-        raise @transport.TransportError("unknown option: \{arg}")
+        raise @native_transport.TransportError("unknown option: \{arg}")
       }
     }
     resolve_trust(disable_verify, roots, fingerprints, system_roots)
@@ -343,7 +353,7 @@ fn main {
       publish(args[2], port, args[4], args[5], args[6], trust) catch {
         error => {
           match error {
-            @transport.TransportError(message) => eprintln(message)
+            @native_transport.TransportError(message) => eprintln(message)
             _ => eprintln(error.to_string())
           }
           exit(1)
@@ -353,7 +363,7 @@ fn main {
       subscribe(args[2], port, args[4], args[5], args[6], trust) catch {
         error => {
           match error {
-            @transport.TransportError(message) => eprintln(message)
+            @native_transport.TransportError(message) => eprintln(message)
             _ => eprintln(error.to_string())
           }
           exit(1)
