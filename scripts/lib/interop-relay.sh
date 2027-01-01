@@ -26,13 +26,15 @@ interop_relay_start() {
     fi
   fi
 
+  # Host networking avoids Docker container network-namespace and port-publish
+  # churn, which Chromium can report as ERR_NETWORK_CHANGED during browser E2E.
   docker run --rm --name "$name" \
+    --network host \
     -e MOQT_ROLE=relay \
-    -e MOQT_PORT=4443 \
+    -e MOQT_PORT="$port" \
     -e MOQT_DUAL=1 \
-    -e MOQT_BIND=0.0.0.0 \
+    -e MOQT_BIND=127.0.0.1 \
     -e DRAFT=22 \
-    -p "127.0.0.1:$port:4443/udp" \
     -v "$cert:/certs/cert.pem:ro" \
     -v "$key:/certs/priv.key:ro" \
     "$MOQ_INTEROP_RELAY_IMAGE" \
