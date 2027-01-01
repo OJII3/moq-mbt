@@ -15,6 +15,7 @@ priv struct ClientRequest {
   mut dynamic_groups : Bool
   object_drain : ObjectDrain
   mut parameters : Array[@protocol.MessageParameter]
+  mut desired_parameters : Array[@protocol.MessageParameter]
   mut forward : Bool
   mut properties : Bytes
   mut object_timeout : UInt64
@@ -180,6 +181,7 @@ fn ObjectDrain::take_ready_done(
 priv struct PendingSubscriptionUpdate {
   request_id : RequestId
   effective_parameters : Array[@protocol.MessageParameter]
+  desired_parameters : Array[@protocol.MessageParameter]
   location_filter_updated : Bool
   range_filter_updated : Bool
   fill : Array[@protocol.MessageParameter]?
@@ -437,7 +439,9 @@ fn Session::receive_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
-        self.acknowledge_outbound_auth_tokens(stream)
+        if control_message_acknowledges_auth_tokens(message) {
+          self.acknowledge_outbound_auth_tokens(stream)
+        }
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match (request.kind, message) {
           (Publishing, RequestOk(response)) if !request.is_accepted() => {
@@ -542,7 +546,7 @@ fn Session::receive_response(
                 )
                 self.update_desired_subscription_parameters(
                   request.track,
-                  request.parameters,
+                  request.desired_parameters,
                 )
                 request.joining_location = match
                   subscription_largest_location(response.parameters) {
@@ -629,6 +633,7 @@ fn Session::receive_response(
             let was_forwarding = request.forward
             let forwarding = subscription_forward(pending.effective_parameters)
             request.parameters = pending.effective_parameters
+            request.desired_parameters = pending.desired_parameters
             request.forward = forwarding
             request.object_timeout = update_delivery_timeout(
               request.object_timeout,
@@ -644,7 +649,7 @@ fn Session::receive_response(
             )
             self.update_desired_subscription_parameters(
               request.track,
-              request.parameters,
+              request.desired_parameters,
             )
             if !was_forwarding && forwarding {
               request.joining_location = match
@@ -1050,6 +1055,10 @@ fn Session::publish_track(
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
+  match self.validate_outbound_parameters(parameters) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let request_id = self.allocate_request_id()
   self.requests.track_requests.requests[request_id] = {
     kind: Publishing,
@@ -1068,6 +1077,7 @@ fn Session::publish_track(
       pending_done_timeout_ms: 0UL,
     },
     parameters,
+    desired_parameters: [],
     forward: subscription_forward(parameters),
     object_timeout: resolve_delivery_timeout(
       properties, parameters, @protocol.track_property_object_delivery_timeout,
@@ -1123,6 +1133,10 @@ fn Session::start_subscription_request(
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
+  match self.validate_outbound_parameters(parameters) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let request_id = self.allocate_request_id()
   self.requests.track_requests.requests[request_id] = {
     kind: Subscribing,
@@ -1141,6 +1155,7 @@ fn Session::start_subscription_request(
       pending_done_timeout_ms: 0UL,
     },
     parameters,
+    desired_parameters: parameters.copy(),
     forward: subscription_forward(parameters),
     object_timeout: resolve_delivery_timeout(
       b"", parameters, @protocol.track_property_object_delivery_timeout,
@@ -1376,6 +1391,7 @@ fn Session::end_request_stream(
   stream : StreamId,
   event : @moq_lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
+  self.release_outbound_auth_tokens_on_stream(stream)
   let actions = match self.router.owner(stream) {
     Some(owner) =>
       match owner.family() {

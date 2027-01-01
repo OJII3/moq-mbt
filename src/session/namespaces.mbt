@@ -131,12 +131,12 @@ fn Session::open_namespace_stream(
 ) -> Result[Array[SessionAction], SessionError]? {
   match self.requests.namespace_subscription(request_id) {
     Some(request) if request.core.stream is None => {
-      request.core.stream = Some(stream)
-      self.set_request_stream_owner(
-        stream,
-        NamespaceSubscriptionResponse(request_id),
-      )
       if request.core.lifetime.cancelled {
+        request.core.stream = Some(stream)
+        self.set_request_stream_owner(
+          stream,
+          NamespaceSubscriptionResponse(request_id),
+        )
         let error_code = request.core.lifetime.cancel_error_code.unwrap_or(1UL)
         ignore(
           self.advance_request_stream_route_lifetime(
@@ -165,25 +165,30 @@ fn Session::open_namespace_stream(
         Err(error) => return Some(Err(Encoding(error)))
       }
       self.commit_outbound_parameters(prepared)
+      request.core.stream = Some(stream)
+      self.set_request_stream_owner(
+        stream,
+        NamespaceSubscriptionResponse(request_id),
+      )
       Some(Ok([SendChunk(stream, bytes)]))
     }
     Some(_) => Some(Err(DuplicateStream))
     None =>
       match self.requests.namespace_request(request_id) {
         Some(request) if request.core.stream is None => {
-          request.core.stream = Some(stream)
-          if request.locally_initiated {
-            self.set_request_stream_owner(
-              stream,
-              NamespacePublicationResponse(request_id),
-            )
-          } else {
-            self.set_request_stream_owner(
-              stream,
-              PeerNamespacePublication(request_id),
-            )
-          }
           if request.core.state.is_terminal() {
+            request.core.stream = Some(stream)
+            if request.locally_initiated {
+              self.set_request_stream_owner(
+                stream,
+                NamespacePublicationResponse(request_id),
+              )
+            } else {
+              self.set_request_stream_owner(
+                stream,
+                PeerNamespacePublication(request_id),
+              )
+            }
             if request.core.lifetime.cancelled {
               let error_code = request.core.lifetime.cancel_error_code.unwrap_or(
                 1UL,
@@ -217,6 +222,18 @@ fn Session::open_namespace_stream(
           self.commit_outbound_parameters(prepared)
           request.parameters = prepared.parameters
           request.announced = true
+          request.core.stream = Some(stream)
+          if request.locally_initiated {
+            self.set_request_stream_owner(
+              stream,
+              NamespacePublicationResponse(request_id),
+            )
+          } else {
+            self.set_request_stream_owner(
+              stream,
+              PeerNamespacePublication(request_id),
+            )
+          }
           Some(Ok([SendChunk(stream, bytes)]))
         }
         Some(_) => Some(Err(DuplicateStream))
@@ -238,6 +255,10 @@ fn Session::publish_namespace(
   }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
+  }
+  match self.validate_outbound_parameters(parameters) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
   }
   let request_id = self.allocate_request_id()
   self.requests.namespaces.namespace_requests[request_id] = {
@@ -544,7 +565,9 @@ fn Session::receive_namespace_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
-        self.acknowledge_outbound_auth_tokens(stream)
+        if control_message_acknowledges_auth_tokens(message) {
+          self.acknowledge_outbound_auth_tokens(stream)
+        }
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match (request.core.state, message) {
           (Pending, RequestOk(_)) => {

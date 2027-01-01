@@ -352,6 +352,7 @@ fn Session::finish_non_fetch_request_stream(
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError]? {
   guard self.router.owner(stream) is Some(owner) else { return None }
+  self.release_outbound_auth_tokens_on_stream(stream)
   let result = match owner.family() {
     TrackStatusRequestFamily =>
       Some(self.finish_track_status_local_stream(stream, owner.request_id()))

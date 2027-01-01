@@ -211,6 +211,24 @@
   `PeerSubscriptionRejectedNotice` keeps its existing payload (no error code);
   rejected REQUEST_UPDATE notices and the `REQUEST_ERROR` send actions carry the
   token error code.
+- `session`: outbound Authorization Token alias acknowledgment covers response
+  messages only (`RequestOk` / `RequestError` / `SubscribeOk` / `FetchOk`),
+  including REQUEST_UPDATE responses on a peer PUBLISH stream; data messages
+  such as `PublishStateNotify` / `PublishDone` do not acknowledge. Pending
+  alias state is released when a request stream ends, resets, or is cancelled
+  before a response: pending `USE_ALIAS` entries are removed and an
+  unacknowledged `REGISTER` mapping is purged (a later `USE_ALIAS` returns
+  `OutboundUnknownAuthTokenAlias`; the peer may retain a stale cache entry).
+  Outbound token parameters are validated synchronously at the API call and
+  `open_*` registers the stream/route only after prepare and encode succeed.
+  Local SETUP with duplicate resolved Token Type/Value pairs is rejected at
+  `Session::new`; a peer SETUP REGISTER downgraded to USE_VALUE still resolves a
+  later USE_ALIAS in the same SETUP from the stored type/value (duplicate
+  values still close 0x16). `desired_subscriptions` preserves the original
+  outbound SUBSCRIBE parameters (including Authorization Tokens) instead of
+  response parameters. FETCH auth-token rejection rejects all pending peer
+  updates, releases their IDs, and terminates the fetch like
+  `reject_fetch_update`. Local outbound token errors are State / LocalMisuse.
 - `session`: peer `REQUEST_UPDATE` overflow now closes the session with
   `TOO_MANY_REQUEST_UPDATES` (0x1B) instead of rejecting the update with
   `REQUEST_ERROR` `EXCESSIVE_LOAD` (0x9). Inbound FETCH updates are queued

@@ -318,6 +318,10 @@ fn Session::subscribe_tracks(
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
+  match self.validate_outbound_parameters(parameters) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let request_id = self.allocate_request_id()
   self.requests.subscription_tracks.subscribe_tracks_requests[request_id] = {
     prefix,
@@ -345,9 +349,9 @@ fn Session::open_subscribe_tracks_stream(
   if request.core.stream is Some(_) {
     return Some(Err(DuplicateStream))
   }
-  request.core.stream = Some(stream)
-  self.set_request_stream_owner(stream, SubscribeTracksResponse(request_id))
   if request.core.state.is_terminal() {
+    request.core.stream = Some(stream)
+    self.set_request_stream_owner(stream, SubscribeTracksResponse(request_id))
     if request.core.lifetime.cancelled {
       let code = request.core.lifetime.cancel_error_code.unwrap_or(1UL)
       ignore(
@@ -374,6 +378,8 @@ fn Session::open_subscribe_tracks_stream(
   }
   self.commit_outbound_parameters(prepared)
   request.parameters = prepared.parameters
+  request.core.stream = Some(stream)
+  self.set_request_stream_owner(stream, SubscribeTracksResponse(request_id))
   Some(Ok([SendChunk(stream, bytes)]))
 }
 
@@ -427,7 +433,9 @@ fn Session::receive_subscribe_tracks_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
-        self.acknowledge_outbound_auth_tokens(stream)
+        if control_message_acknowledges_auth_tokens(message) {
+          self.acknowledge_outbound_auth_tokens(stream)
+        }
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match (request.core.state, message) {
           (Pending, RequestOk(_)) => {

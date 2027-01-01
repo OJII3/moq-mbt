@@ -163,6 +163,7 @@ fn Session::insert_local_published_track(
       pending_done_timeout_ms: 0UL,
     },
     parameters,
+    desired_parameters: [],
     forward: subscription_forward(parameters),
     object_timeout: resolve_delivery_timeout(
       properties, parameters, @protocol.track_property_object_delivery_timeout,
@@ -297,6 +298,7 @@ fn Session::receive_peer_publication(
       pending_done_timeout_ms: 0UL,
     },
     parameters,
+    desired_parameters: [],
     forward,
     object_timeout: resolve_delivery_timeout(
       message.properties,
@@ -384,6 +386,9 @@ fn Session::receive_publication_message(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
+        if control_message_acknowledges_auth_tokens(message) {
+          self.acknowledge_outbound_auth_tokens(stream)
+        }
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match message {
           PublishStateNotify(notify) if request.is_accepted() => {

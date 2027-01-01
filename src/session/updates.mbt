@@ -190,6 +190,7 @@ fn Session::receive_peer_subscription_update(
   let pending = PendingSubscriptionUpdate::{
     request_id: update_id,
     effective_parameters,
+    desired_parameters: [],
     location_filter_updated: subscription_filter_parameter(parameters)
     is Some(_),
     range_filter_updated: subscription_has_range_filter_update(parameters),
@@ -271,10 +272,14 @@ fn Session::update_subscription(
     return Err(InvalidFilter)
   }
   let fill = fill_parameter_list(prepared.parameters)
+  let desired_parameters = without_fill_parameters(
+    merge_subscription_parameters(request.desired_parameters, parameters),
+  )
   self.commit_outbound_parameters(prepared)
   request.pending_local_update = Some({
     request_id: update_id,
     effective_parameters,
+    desired_parameters,
     location_filter_updated: subscription_filter_parameter(prepared.parameters)
     is Some(_),
     range_filter_updated: subscription_has_range_filter_update(

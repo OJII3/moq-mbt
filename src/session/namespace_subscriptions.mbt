@@ -245,6 +245,10 @@ fn Session::subscribe_namespace(
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
+  match self.validate_outbound_parameters(parameters) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let request_id = self.allocate_request_id()
   self.requests.namespaces.namespace_subscriptions[request_id] = {
     prefix,
@@ -940,7 +944,9 @@ fn Session::receive_namespace_subscription_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
-        self.acknowledge_outbound_auth_tokens(stream)
+        if control_message_acknowledges_auth_tokens(message) {
+          self.acknowledge_outbound_auth_tokens(stream)
+        }
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match (request.core.state, message) {
           (Pending, RequestOk(_)) => {
@@ -1170,6 +1176,7 @@ fn Session::cancel_namespace_subscription(
   let actions : Array[SessionAction] = []
   match request.core.stream {
     Some(stream) => {
+      self.release_outbound_auth_tokens_on_stream(stream)
       actions.push(SendFin(stream, b""))
       actions.push(StopReceiving(stream, 1UL))
       self.refresh_request_stream_route(stream)

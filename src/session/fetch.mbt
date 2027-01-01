@@ -124,6 +124,10 @@ fn Session::terminate_fetch(
     Some(stream) => self.refresh_request_stream_route(stream)
     None => ()
   }
+  match fetch.core.stream {
+    Some(stream) => self.release_outbound_auth_tokens_on_stream(stream)
+    None => ()
+  }
   actions
 }
 
@@ -391,6 +395,10 @@ fn Session::fetch_track(
   let parameters = with_fetch_range(parameters, filter)
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
+  }
+  match self.validate_outbound_parameters(parameters) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
   }
   match
     @protocol.encode_fetch({
@@ -1231,7 +1239,9 @@ fn Session::receive_fetch_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
-        self.acknowledge_outbound_auth_tokens(stream)
+        if control_message_acknowledges_auth_tokens(message) {
+          self.acknowledge_outbound_auth_tokens(stream)
+        }
         let remainder = fetch.core.response_buffer.take_remainder()
         let frame_actions : Array[SessionAction] = match message {
           FetchOk(response) if fetch.core.state.is_pending() => {
@@ -1311,20 +1321,22 @@ fn Session::receive_fetch_response(
                 Ok(_) => ()
                 Err(error) => return Err(error)
               }
-              self.release_peer_update_id(update_request_id)
-              self.emit_notice(
-                Fetch(
-                  PeerFetchUpdateRejectedNotice(
-                    InboundRequestUpdate::new(
-                      request_id, update_request_id, stream,
-                    ),
-                    error,
-                  ),
-                ),
+              let rejected_ids = fetch.pending_peer_updates.map(fn(pending) {
+                pending.request_id
+              })
+              rejected_ids.push(update_request_id)
+              fetch.pending_peer_updates = []
+              self.release_peer_update_ids(rejected_ids)
+              let rejected = InboundRequestUpdate::new(
+                request_id, update_request_id, stream,
               )
-              return Ok(
-                self.finish_actions(actions + [SendChunk(stream, error_bytes)]),
+              let termination = self.terminate_fetch(
+                fetch,
+                [SendChunk(stream, error_bytes)],
+                Some(Fetch(PeerFetchUpdateRejectedNotice(rejected, error))),
+                AbortFetchData(error.code),
               )
+              return Ok(self.finish_actions(actions + termination))
             }
             if self.control.goaway_sent() {
               let error = @protocol.RequestErrorMessage::{

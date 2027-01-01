@@ -52,8 +52,17 @@ test "session error category covers every variant" {
   expect_category(SubscriptionNotAccepted, Request)
   expect_category(PrefixOverlap, Request)
   expect_category(InvalidFilter, Request)
+  expect_category(DuplicateAuthTokenAlias, Request)
+  expect_category(MalformedAuthToken, Request)
+  expect_category(UnknownAuthTokenAlias, Request)
+  expect_category(ExpiredAuthToken, Request)
+  expect_category(AuthTokenAliasUnacknowledged, State)
+  expect_category(OutboundDuplicateAuthTokenAlias, State)
+  expect_category(OutboundUnknownAuthTokenAlias, State)
+  expect_category(OutboundMalformedAuthToken, State)
   expect_category(BufferLimitExceeded, Limit)
   expect_category(TooManyRequestUpdates, Limit)
+  expect_category(AuthTokenCacheOverflow, Limit)
   expect_category(GroupIdExhausted, Limit)
   expect_category(ObjectPayloadLengthMismatch, Limit)
   expect_category(DatagramSendUnavailable, Limit)
@@ -66,6 +75,11 @@ test "connection-level errors carry the connection close code" {
   expect_disposition(Handshake(InvalidServerAuthority), ConnectionClose(0x19UL))
   expect_disposition(Handshake(MalformedPath), ConnectionClose(0x9UL))
   expect_disposition(Handshake(MalformedAuthority), ConnectionClose(0x1aUL))
+  expect_disposition(
+    Handshake(InvalidAuthTokenStructure),
+    ConnectionClose(0x6UL),
+  )
+  expect_disposition(Handshake(InvalidAuthTokenAlias), ConnectionClose(0x3UL))
   expect_disposition(InvalidRequestId, ConnectionClose(4UL))
   expect_disposition(DuplicateRequestId, ConnectionClose(4UL))
   expect_disposition(decode_err(MalformedOptions), ConnectionClose(3UL))
@@ -84,6 +98,15 @@ test "connection-level errors carry the connection close code" {
   expect_disposition(AliasInUse, ConnectionClose(3UL))
   expect_disposition(DuplicatePeerStream, ConnectionClose(3UL))
   expect_disposition(TooManyRequestUpdates, ConnectionClose(0x1BUL))
+  expect_disposition(
+    decode_err(InvalidAuthTokenStructure),
+    ConnectionClose(0x6UL),
+  )
+  expect_disposition(AuthTokenCacheOverflow, ConnectionClose(0x13UL))
+  expect_disposition(DuplicateAuthTokenAlias, ConnectionClose(0x14UL))
+  expect_disposition(MalformedAuthToken, ConnectionClose(0x16UL))
+  expect_disposition(UnknownAuthTokenAlias, ConnectionClose(0x17UL))
+  expect_disposition(ExpiredAuthToken, ConnectionClose(0x18UL))
 }
 
 ///|
@@ -118,6 +141,10 @@ test "local errors reject the operation without a connection close" {
   expect_disposition(Track(ObjectIdNotIncreasing), LocalMisuse)
   expect_disposition(Track(ObjectStreamsStillOpen), RequestRejected)
   expect_disposition(ObjectPayloadLengthMismatch, LocalMisuse)
+  expect_disposition(AuthTokenAliasUnacknowledged, LocalMisuse)
+  expect_disposition(OutboundDuplicateAuthTokenAlias, LocalMisuse)
+  expect_disposition(OutboundUnknownAuthTokenAlias, LocalMisuse)
+  expect_disposition(OutboundMalformedAuthToken, LocalMisuse)
   expect_disposition(DatagramSendUnavailable, LocalMisuse)
   expect_disposition(DatagramTooLarge(1024, 512), LocalMisuse)
   expect_disposition(encode_err(MalformedOptions), EncodeFailure)

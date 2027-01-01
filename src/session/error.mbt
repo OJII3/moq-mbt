@@ -143,7 +143,11 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | UnexpectedMessage
     | UnexpectedPeerMessage
     | DuplicatePeerStream
-    | UnexpectedStream => State
+    | UnexpectedStream
+    | AuthTokenAliasUnacknowledged
+    | OutboundDuplicateAuthTokenAlias
+    | OutboundUnknownAuthTokenAlias
+    | OutboundMalformedAuthToken => State
     InvalidRequestId
     | DuplicateRequestId
     | DuplicateStream
@@ -153,16 +157,12 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | TrackNotPublished
     | AliasInUse
     | SubscriptionNotAccepted
-    | PrefixOverlap
-    | InvalidFilter
     | DuplicateAuthTokenAlias
     | MalformedAuthToken
     | UnknownAuthTokenAlias
     | ExpiredAuthToken
-    | AuthTokenAliasUnacknowledged
-    | OutboundDuplicateAuthTokenAlias
-    | OutboundUnknownAuthTokenAlias
-    | OutboundMalformedAuthToken => Request
+    | PrefixOverlap
+    | InvalidFilter => Request
     BufferLimitExceeded
     | TooManyRequestUpdates
     | AuthTokenCacheOverflow
@@ -250,10 +250,10 @@ pub fn SessionError::disposition(
     MalformedAuthToken => ConnectionClose(close_malformed_auth_token)
     UnknownAuthTokenAlias => ConnectionClose(close_unknown_auth_token_alias)
     ExpiredAuthToken => ConnectionClose(close_expired_auth_token)
-    AuthTokenAliasUnacknowledged => RequestRejected
-    OutboundDuplicateAuthTokenAlias => RequestRejected
-    OutboundUnknownAuthTokenAlias => RequestRejected
-    OutboundMalformedAuthToken => RequestRejected
+    AuthTokenAliasUnacknowledged => LocalMisuse
+    OutboundDuplicateAuthTokenAlias => LocalMisuse
+    OutboundUnknownAuthTokenAlias => LocalMisuse
+    OutboundMalformedAuthToken => LocalMisuse
     DatagramSendUnavailable => LocalMisuse
     DatagramTooLarge(_, _) => LocalMisuse
   }

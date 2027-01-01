@@ -30,6 +30,10 @@ fn Session::track_status(
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
+  match self.validate_outbound_parameters(parameters) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let request_id = self.allocate_request_id()
   self.requests.track_status.track_status_requests[request_id] = {
     track,
@@ -56,9 +60,9 @@ fn Session::open_track_status_stream(
   if request.core.stream is Some(_) {
     return Some(Err(DuplicateStream))
   }
-  request.core.stream = Some(stream)
-  self.set_request_stream_owner(stream, TrackStatusResponse(request_id))
   if request.core.state.is_terminal() {
+    request.core.stream = Some(stream)
+    self.set_request_stream_owner(stream, TrackStatusResponse(request_id))
     if request.core.lifetime.cancelled {
       let code = request.core.lifetime.cancel_error_code.unwrap_or(1UL)
       ignore(
@@ -85,6 +89,8 @@ fn Session::open_track_status_stream(
   }
   self.commit_outbound_parameters(prepared)
   request.parameters = prepared.parameters
+  request.core.stream = Some(stream)
+  self.set_request_stream_owner(stream, TrackStatusResponse(request_id))
   Some(Ok([SendChunk(stream, bytes)]))
 }
 
@@ -133,7 +139,9 @@ fn Session::receive_track_status_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
-        self.acknowledge_outbound_auth_tokens(stream)
+        if control_message_acknowledges_auth_tokens(message) {
+          self.acknowledge_outbound_auth_tokens(stream)
+        }
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match message {
           RequestOk(response) => {

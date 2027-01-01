@@ -130,6 +130,7 @@ fn AuthTokenCache::from_local_setup(
   }
   let cache = AuthTokenCache::new(local_limit)
   cache.local_setup_tokens = tokens.copy()
+  let seen : Array[(UInt64, Bytes)] = []
   for token in tokens {
     match token {
       Register(token_alias, token_type, value) => {
@@ -144,6 +145,10 @@ fn AuthTokenCache::from_local_setup(
           pending_register_stream: None,
           pending_use_streams: [],
         }
+        if auth_token_seen(seen, token_type, value) {
+          return Err(MalformedAuthToken)
+        }
+        seen.push((token_type, value))
       }
       Delete(token_alias) => {
         if !role_is_server(role) {
@@ -158,11 +163,22 @@ fn AuthTokenCache::from_local_setup(
         if !role_is_server(role) {
           return Err(Handshake(InvalidAuthTokenAlias))
         }
-        if !cache.outbound.contains(token_alias) {
-          return Err(UnknownAuthTokenAlias)
+        match cache.outbound.get(token_alias) {
+          Some(entry) =>
+            if auth_token_seen(seen, entry.token_type, entry.value) {
+              return Err(MalformedAuthToken)
+            } else {
+              seen.push((entry.token_type, entry.value))
+            }
+          None => return Err(UnknownAuthTokenAlias)
         }
       }
-      UseValue(_, _) => ()
+      UseValue(token_type, value) => {
+        if auth_token_seen(seen, token_type, value) {
+          return Err(MalformedAuthToken)
+        }
+        seen.push((token_type, value))
+      }
       @protocol.AuthToken::.. =>
         return Err(Handshake(InvalidAuthTokenStructure))
     }
@@ -180,6 +196,7 @@ fn Session::apply_peer_setup_auth_tokens(
 ) -> Result[Unit, SessionError] {
   let limit = self.auth_token_cache.local_limit_bytes
   let seen : Array[(UInt64, Bytes)] = []
+  let downgraded : Map[UInt64, (UInt64, Bytes)] = Map([])
   for token in tokens {
     match token {
       Register(token_alias, token_type, value) => {
@@ -199,6 +216,8 @@ fn Session::apply_peer_setup_auth_tokens(
           }
           self.auth_token_cache.inbound_size_bytes = self.auth_token_cache.inbound_size_bytes +
             size
+        } else {
+          downgraded[token_alias] = (token_type, value)
         }
         if auth_token_seen(seen, token_type, value) {
           return Err(MalformedAuthToken)
@@ -216,7 +235,11 @@ fn Session::apply_peer_setup_auth_tokens(
               self.auth_token_cache.inbound_size_bytes = 0UL
             }
           }
-          None => return Err(UnknownAuthTokenAlias)
+          None =>
+            match downgraded.remove_and_get(token_alias) {
+              Some(_) => ()
+              None => return Err(UnknownAuthTokenAlias)
+            }
         }
       UseAlias(token_alias) =>
         match self.auth_token_cache.inbound.get(token_alias) {
@@ -224,11 +247,20 @@ fn Session::apply_peer_setup_auth_tokens(
             if entry.expired {
               return Err(ExpiredAuthToken)
             } else if auth_token_seen(seen, entry.token_type, entry.value) {
-              return Err(OutboundMalformedAuthToken)
+              return Err(MalformedAuthToken)
             } else {
               seen.push((entry.token_type, entry.value))
             }
-          None => return Err(UnknownAuthTokenAlias)
+          None =>
+            match downgraded.get(token_alias) {
+              Some((token_type, value)) =>
+                if auth_token_seen(seen, token_type, value) {
+                  return Err(MalformedAuthToken)
+                } else {
+                  seen.push((token_type, value))
+                }
+              None => return Err(UnknownAuthTokenAlias)
+            }
         }
       UseValue(token_type, value) => {
         if auth_token_seen(seen, token_type, value) {
@@ -556,6 +588,20 @@ fn Session::commit_outbound_parameters(
 }
 
 ///|
+/// Synchronously validate outbound Authorization Token parameters without
+/// committing alias state. The actual prepare/commit happens at message encode
+/// time; this keeps local Outbound* errors synchronous at the API call.
+fn Session::validate_outbound_parameters(
+  self : Session,
+  parameters : Array[@protocol.MessageParameter],
+) -> Result[Unit, SessionError] {
+  match self.prepare_outbound_parameters(StreamId(-1L), parameters) {
+    Ok(_) => Ok(())
+    Err(error) => Err(error)
+  }
+}
+
+///|
 /// Acknowledge pending outbound alias operations when a response for a message
 /// sent on `stream` arrives. SETUP-registered aliases are treated as
 /// acknowledged once the handshake completes (peer SETUP received).
@@ -596,6 +642,71 @@ fn Session::acknowledge_outbound_auth_tokens(
           self.auth_token_cache.outbound[token_alias] = entry
         }
       }
+      None => ()
+    }
+  }
+}
+
+///|
+/// Response messages that acknowledge an outbound request/update. Data-stream
+/// messages such as PUBLISH_STATE_NOTIFY, PUBLISH_DONE, or REQUEST_UPDATE do
+/// not acknowledge an alias REGISTER/USE_ALIAS.
+fn control_message_acknowledges_auth_tokens(
+  message : @protocol.ControlMessage,
+) -> Bool {
+  match message {
+    SubscribeOk(_) | RequestOk(_) | RequestError(_) | FetchOk(_) => true
+    _ => false
+  }
+}
+
+///|
+/// Release pending outbound alias state when a request stream ends, resets, or
+/// is cancelled before a response. Pending USE_ALIAS entries for the stream are
+/// removed. An unacknowledged REGISTER sent on the terminated stream is purged
+/// from the local mapping (subsequent USE_ALIAS returns
+/// OutboundUnknownAuthTokenAlias) because the peer may or may not have
+/// registered it and no response can arrive on the terminated stream; the peer
+/// may retain a stale cache entry until session end.
+fn Session::release_outbound_auth_tokens_on_stream(
+  self : Session,
+  stream : StreamId,
+) -> Unit {
+  let aliases : Array[UInt64] = []
+  for (token_alias, _) in self.auth_token_cache.outbound {
+    aliases.push(token_alias)
+  }
+  for token_alias in aliases {
+    match self.auth_token_cache.outbound.get(token_alias) {
+      Some(entry) =>
+        if !entry.acknowledged && entry.pending_register_stream == Some(stream) {
+          ignore(self.auth_token_cache.outbound.remove_and_get(token_alias))
+          let size = 16UL + entry.value.length().to_uint64()
+          if self.auth_token_cache.outbound_size_bytes >= size {
+            self.auth_token_cache.outbound_size_bytes = self.auth_token_cache.outbound_size_bytes -
+              size
+          } else {
+            self.auth_token_cache.outbound_size_bytes = 0UL
+          }
+        } else {
+          let remaining : Array[StreamId] = []
+          let mut changed = false
+          for pending in entry.pending_use_streams {
+            if pending == stream {
+              changed = true
+            } else {
+              remaining.push(pending)
+            }
+          }
+          if entry.pending_register_stream == Some(stream) {
+            entry.pending_register_stream = None
+            changed = true
+          }
+          if changed {
+            entry.pending_use_streams = remaining
+            self.auth_token_cache.outbound[token_alias] = entry
+          }
+        }
       None => ()
     }
   }

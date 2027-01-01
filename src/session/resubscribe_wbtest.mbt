@@ -214,9 +214,7 @@ test "SUBSCRIBE_OK and accepted updates synchronize desired parameters" {
     Ok([]),
   )
   ignore(session.take_notices())
-  assert_eq(session.desired_subscriptions(), [
-    { track, parameters: response_parameters, },
-  ])
+  assert_eq(session.desired_subscriptions(), [{ track, parameters: initial, }])
 
   let update_parameter = @protocol.SubscriberPriority(2)
   let (update_id, _) = session
@@ -234,7 +232,7 @@ test "SUBSCRIBE_OK and accepted updates synchronize desired parameters" {
     ),
   )
   ignore(session.take_notices())
-  let effective = [response_parameters[0], update_parameter]
+  let effective : Array[@protocol.MessageParameter] = [update_parameter]
   assert_eq(session.desired_subscriptions(), [{ track, parameters: effective, }])
   assert_eq(update_id, RequestId(2UL))
 
