@@ -16,7 +16,7 @@ fn Session::namespace_request_id_for_stream(
   self : Session,
   stream : StreamId,
 ) -> RequestId? {
-  match self.router.owner(stream) {
+  match self.streams.owner(stream) {
     Some(owner) if owner.family() == NamespaceRequestFamily =>
       Some(owner.request_id())
     _ => None
@@ -51,7 +51,8 @@ fn Session::receive_peer_namespace_publication(
     Rejected(actions) => return Ok(actions)
   }
   let request_id = token.request_id()
-  self.requests.namespaces.namespace_requests[request_id] = {
+  self.requests.map_peer_request(request_id, stream)
+  self.requests.insert_namespace_request(request_id, {
     track_namespace: message.track_namespace,
     parameters,
     locally_initiated: false,
@@ -61,7 +62,7 @@ fn Session::receive_peer_namespace_publication(
     pending_updates: [],
     pending_local_update_id: None,
     pending_local_update_parameters: [],
-  }
+  })
   self.set_request_stream_owner(stream, PeerNamespacePublication(request_id))
   self.emit_notice(
     Namespace(
@@ -80,7 +81,7 @@ fn Session::ignore_late_namespace_peer_request(
   self : Session,
   stream : StreamId,
 ) -> Bool {
-  match self.router.owner(stream) {
+  match self.streams.owner(stream) {
     Some(owner) =>
       match owner.family() {
         NamespaceRequestFamily =>
@@ -249,7 +250,7 @@ fn Session::publish_namespace(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  self.requests.namespaces.namespace_requests[request_id] = {
+  self.requests.insert_namespace_request(request_id, {
     track_namespace,
     parameters,
     locally_initiated: true,
@@ -259,7 +260,7 @@ fn Session::publish_namespace(
     pending_updates: [],
     pending_local_update_id: None,
     pending_local_update_parameters: [],
-  }
+  })
   Ok(
     (
       request_id,
@@ -815,7 +816,7 @@ fn Session::end_namespace_request(
   request.pending_local_update_id = None
   request.pending_local_update_parameters = []
   self.release_inbound_buffer(stream)
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let actions : Array[SessionAction] = []
   if was_active {
     match self.broadcast_namespace_done(request.track_namespace) {

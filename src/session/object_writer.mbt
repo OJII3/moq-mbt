@@ -58,7 +58,7 @@ fn ObjectWriter::write(
   self : ObjectWriter,
   chunk : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  match self.session.objects.outgoing(self.stream) {
+  match self.session.streams.outgoing(self.stream) {
     Some(outgoing) =>
       match outgoing.partial_object {
         Some(partial) if partial.object_id == self.object_id =>
@@ -77,7 +77,7 @@ fn ObjectWriter::write(
 fn ObjectWriter::finish(
   self : ObjectWriter,
 ) -> Result[Array[SessionAction], SessionError] {
-  match self.session.objects.outgoing(self.stream) {
+  match self.session.streams.outgoing(self.stream) {
     Some(outgoing) =>
       match outgoing.partial_object {
         Some(partial) if partial.object_id == self.object_id =>

@@ -4,7 +4,7 @@ fn Session::receive_peer_request(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  match self.router.owner(stream) {
+  match self.streams.owner(stream) {
     Some(owner) if owner.family() == InboundSubscriptionFamily =>
       match self.requests.inbound_subscription(stream) {
         Some(inbound) =>
@@ -19,7 +19,7 @@ fn Session::receive_peer_request(
   if self.ignore_late_namespace_peer_request(stream) {
     return Ok([])
   }
-  let buffer = match self.router.inbound_buffer(stream) {
+  let buffer = match self.streams.inbound_buffer(stream) {
     Some(value) => value
     None => ByteQueue::tracked(self.buffer_counter)
   }
@@ -39,11 +39,11 @@ fn Session::receive_peer_request(
   while !buffer.is_empty() {
     match self.decode_next_session_frame(buffer, RequestStream) {
       Err(error) => {
-        self.router.set_inbound_buffer(stream, buffer)
+        self.streams.set_inbound_buffer(stream, buffer)
         return Err(error)
       }
       Ok(Incomplete(_)) => {
-        self.router.set_inbound_buffer(stream, buffer)
+        self.streams.set_inbound_buffer(stream, buffer)
         return Ok(actions)
       }
       Ok(Invalid(error)) => {
@@ -52,7 +52,7 @@ fn Session::receive_peer_request(
           InvalidTrackPropertyValue => malformed_properties = false
           _ => ()
         }
-        let stream_unowned = match self.router.owner(stream) {
+        let stream_unowned = match self.streams.owner(stream) {
           None => true
           Some(_) => false
         }
@@ -73,7 +73,7 @@ fn Session::receive_peer_request(
                 actions.push(action)
               }
               self.release_inbound_buffer(stream)
-              self.router.set_stream_kind(stream, Discarded)
+              self.streams.set_stream_kind(stream, Discarded)
               let code = @protocol.stream_reset_malformed_track
               actions.push(AbortSend(stream, code))
               actions.push(StopReceiving(stream, code))
@@ -85,7 +85,7 @@ fn Session::receive_peer_request(
         return Err(Decode(error))
       }
       Ok(Complete(message, _)) => {
-        match (self.router.owner(stream), message) {
+        match (self.streams.owner(stream), message) {
           (None, Fetch(request)) => {
             if !self.peer_request_id_valid(request.request_id) {
               return Err(InvalidRequestId)
@@ -94,7 +94,6 @@ fn Session::receive_peer_request(
             if self.peer_request_id_seen(request_id) {
               return Err(DuplicateRequestId)
             }
-            self.router.map_peer_request(request_id, stream)
             let inbound_request = InboundRequest::new(request_id, stream)
             let parameters = match
               self.resolve_inbound_auth_tokens(request.parameters) {
@@ -106,6 +105,7 @@ fn Session::receive_peer_request(
                   Ok(value) => value
                   Err(codec_error) => return Err(Encoding(codec_error))
                 }
+                self.requests.map_peer_request(request_id, stream)
                 actions.push(SendFin(stream, error_bytes))
                 self.emit_notice(
                   Fetch(PeerFetchRejectedNotice(inbound_request, error)),
@@ -120,6 +120,7 @@ fn Session::receive_peer_request(
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
+              self.requests.map_peer_request(request_id, stream)
               actions.push(SendFin(stream, error_bytes))
               self.emit_notice(
                 Fetch(PeerFetchRejectedNotice(inbound_request, error)),
@@ -161,6 +162,7 @@ fn Session::receive_peer_request(
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
+              self.requests.map_peer_request(request_id, stream)
               actions.push(SendFin(stream, error_bytes))
               self.emit_notice(
                 Fetch(PeerFetchRejectedNotice(inbound_request, error)),
@@ -173,6 +175,7 @@ fn Session::receive_peer_request(
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
+              self.requests.map_peer_request(request_id, stream)
               actions.push(SendFin(stream, error_bytes))
               self.emit_notice(
                 Fetch(PeerFetchRejectedNotice(inbound_request, error)),
@@ -184,6 +187,7 @@ fn Session::receive_peer_request(
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
+              self.requests.map_peer_request(request_id, stream)
               actions.push(SendFin(stream, error_bytes))
               self.emit_notice(
                 Fetch(PeerFetchRejectedNotice(inbound_request, error)),
@@ -197,21 +201,26 @@ fn Session::receive_peer_request(
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
               }
+              self.requests.map_peer_request(request_id, stream)
               actions.push(SendFin(stream, error_bytes))
               self.emit_notice(
                 Fetch(PeerFetchRejectedNotice(inbound_request, error)),
               )
             } else {
+              self.requests.map_peer_request(request_id, stream)
               self.set_request_stream_owner(stream, FetchResponse(request_id))
-              self.requests.fetch.fetches[request_id] = new_client_fetch(
+              self.requests.insert_fetch(
                 request_id,
-                request.track,
-                start,
-                end,
-                false,
-                Some(stream),
-                parameters,
-                self.buffer_counter,
+                new_client_fetch(
+                  request_id,
+                  request.track,
+                  start,
+                  end,
+                  false,
+                  Some(stream),
+                  parameters,
+                  self.buffer_counter,
+                ),
               )
               self.emit_notice(
                 Fetch(
@@ -243,7 +252,6 @@ fn Session::receive_peer_request(
             if self.peer_request_id_seen(request_id) {
               return Err(DuplicateRequestId)
             }
-            self.router.map_peer_request(request_id, stream)
             let inbound_subscription = InboundRequest::new(request_id, stream)
             let parameters = match
               self.resolve_inbound_auth_tokens(request.parameters) {
@@ -255,6 +263,7 @@ fn Session::receive_peer_request(
                   Ok(value) => value
                   Err(error) => return Err(Encoding(error))
                 }
+                self.requests.map_peer_request(request_id, stream)
                 actions.push(SendFin(stream, encoded))
                 self.emit_notice(
                   Subscribe(
@@ -271,6 +280,7 @@ fn Session::receive_peer_request(
                 Ok(value) => value
                 Err(error) => return Err(Encoding(error))
               }
+              self.requests.map_peer_request(request_id, stream)
               actions.push(SendFin(stream, encoded))
               self.emit_notice(
                 Subscribe(PeerSubscriptionRejectedNotice(inbound_subscription)),
@@ -283,6 +293,7 @@ fn Session::receive_peer_request(
                 Ok(value) => value
                 Err(error) => return Err(Encoding(error))
               }
+              self.requests.map_peer_request(request_id, stream)
               actions.push(SendFin(stream, error))
               self.emit_notice(
                 Subscribe(PeerSubscriptionRejectedNotice(inbound_subscription)),
@@ -296,19 +307,21 @@ fn Session::receive_peer_request(
                 Ok(value) => value
                 Err(error) => return Err(Encoding(error))
               }
+              self.requests.map_peer_request(request_id, stream)
               actions.push(SendFin(stream, encoded))
               self.emit_notice(
                 Subscribe(PeerSubscriptionRejectedNotice(inbound_subscription)),
               )
             } else {
-              self.requests.track_requests.inbound_subscriptions[stream] = {
+              self.requests.map_peer_request(request_id, stream)
+              self.requests.insert_inbound_subscription(stream, {
                 request_id,
                 track: request.track,
                 publisher_request_id: None,
                 parameters,
                 core: RequestCore::new(self.buffer_counter, Some(stream)),
                 group_order: Ascending,
-              }
+              })
               self.set_request_stream_owner(
                 stream,
                 InboundSubscription(request_id),
@@ -378,7 +391,7 @@ fn Session::find_publisher(
   self : Session,
   track : @protocol.TrackName,
 ) -> RequestId? {
-  for (request_id, request) in self.requests.track_requests.requests {
+  for (request_id, request) in self.requests.all_track_requests() {
     if request.kind == Publishing &&
       request.track == track &&
       request.is_accepted() &&
@@ -394,7 +407,7 @@ fn Session::find_namespace_publisher(
   self : Session,
   track : @protocol.TrackName,
 ) -> RequestId? {
-  for (request_id, request) in self.requests.namespaces.namespace_requests {
+  for (request_id, request) in self.requests.all_namespace_requests() {
     if request.locally_initiated &&
       request.core.state.is_accepted() &&
       !request.core.lifetime.cancelled &&
@@ -409,7 +422,7 @@ fn Session::find_namespace_publisher(
 ///|
 fn Session::track_aliases_in_use(self : Session) -> FixedArray[UInt64] {
   let used : Array[UInt64] = []
-  for (_, request) in self.requests.track_requests.requests {
+  for (_, request) in self.requests.all_track_requests() {
     match request.track_alias {
       Some(track_alias) => used.push(track_alias.to_uint64())
       None => ()
@@ -439,7 +452,7 @@ fn Session::preview_namespace_publisher(
 ) -> (RequestId, TrackAlias) {
   let request_id = RequestId(self.request_ids.peek())
   let track_alias = @lifecycle.allocate_track_alias(
-    self.requests.track_requests.next_track_alias,
+    self.requests.next_track_alias,
     self.track_aliases_in_use(),
   )
   (request_id, TrackAlias(track_alias.track_alias))
@@ -554,6 +567,7 @@ fn Session::accept_subscription(
     }
   }
   inbound.publisher_request_id = Some(publisher_request_id)
+  self.requests.relink_inbound_subscription(stream, Some(publisher_request_id))
   let publisher_request = match
     self.requests.track_request(publisher_request_id) {
     Some(value) => value
@@ -574,7 +588,7 @@ fn Session::accept_subscription(
   } else {
     None
   }
-  self.requests.track_requests.published_subscriptions[stream] = {
+  self.requests.insert_published_subscription(stream, {
     opened_stream_count: 0UL,
     open_stream_count: 0UL,
     parameters: inbound.parameters,
@@ -603,7 +617,7 @@ fn Session::accept_subscription(
       inbound.parameters,
       @protocol.track_property_subgroup_delivery_timeout,
     ),
-  }
+  })
   if forward && joining_location is None {
     self.add_pending_joining_location(publisher_request_id, stream)
   }
@@ -638,9 +652,12 @@ fn Session::accept_subscription(
             @protocol.merge_parameters(inbound.parameters, fill),
           ),
         )
-        self.requests.track_requests.published_subscriptions[stream].opened_stream_count
-        = self.requests.track_requests.published_subscriptions[stream].opened_stream_count +
-          1UL
+        match self.requests.published_subscription(stream) {
+          Some(subscription) =>
+            subscription.opened_stream_count = subscription.opened_stream_count +
+              1UL
+          None => ()
+        }
         actions.push(OpenStream(Unidirectional, FetchData(inbound.request_id)))
       }
       None => ()
@@ -678,6 +695,7 @@ fn Session::reject_subscription(
     Err(error) => return Err(Encoding(error))
   }
   inbound.core.state = Terminal
+  self.requests.relink_inbound_subscription(stream, None)
   let fill_actions = self.remove_fill_fetches(inbound.request_id, error.code)
   self.note_request_local_fin(stream)
   self.finish_idle_namespace_publisher(inbound.publisher_request_id)
@@ -691,7 +709,7 @@ fn Session::end_inbound_subscription(
   stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let inbound = match self.requests.inbound_subscription(stream) {
     Some(value) => value
     None => return []
@@ -719,6 +737,10 @@ fn Session::end_inbound_subscription(
   }
   let error_code = inbound.core.lifetime.cancel_error_code.unwrap_or(1UL)
   inbound.core.state = Terminal
+  self.requests.relink_inbound_subscription(
+    stream,
+    inbound.publisher_request_id,
+  )
   self.release_inbound_buffer(stream)
   let actions : Array[SessionAction] = self.remove_fill_fetches(
     inbound.request_id,
@@ -755,7 +777,7 @@ fn Session::finish_idle_namespace_publisher(
     request.namespace_publisher else {
     return
   }
-  for (_, inbound) in self.requests.track_requests.inbound_subscriptions {
+  for (_, inbound) in self.requests.all_inbound_subscriptions() {
     if inbound.publisher_request_id == Some(request_id) &&
       !inbound.core.state.is_terminal() {
       return
@@ -781,7 +803,8 @@ priv enum InboundRequestCheck {
 }
 
 ///|
-fn reject_inbound_request(
+fn Session::reject_inbound_request(
+  self : Session,
   stream : StreamId,
   token : InboundRequest,
   error : @protocol.RequestErrorMessage,
@@ -791,17 +814,20 @@ fn reject_inbound_request(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  self.requests.map_peer_request(token.request_id(), stream)
   reject(token, error)
   Ok([SendFin(stream, bytes)])
 }
 
 ///|
 /// Shared admission path for peer-initiated requests in every family. The
-/// order is fixed in one place: Request ID parity and duplicate detection, the
-/// peer-request map, Authorization Token resolution, reserved-namespace
-/// rejection, family early validation, and finally GOAWAY rejection.
-/// Rejections encode the REQUEST_ERROR before emitting the family notice and
-/// return the stream FIN action; protocol errors are returned as `Err`.
+/// order is fixed in one place: Request ID parity and duplicate detection,
+/// Authorization Token resolution, reserved-namespace rejection, family early
+/// validation, and finally GOAWAY rejection. The peer-request map is updated
+/// only after every check and the rejection encode succeed, so an `Err`
+/// leaves no request state behind. Rejections encode the REQUEST_ERROR before
+/// emitting the family notice and return the stream FIN action; protocol
+/// errors are returned as `Err`.
 fn Session::begin_inbound_request(
   self : Session,
   stream : StreamId,
@@ -822,14 +848,13 @@ fn Session::begin_inbound_request(
   if self.peer_request_id_seen(request_id) {
     return Err(DuplicateRequestId)
   }
-  self.router.map_peer_request(request_id, stream)
   let token = InboundRequest::new(request_id, stream)
   let parameters = match self.resolve_inbound_auth_tokens(parameters) {
     Ok(value) => value
     Err(Close(error)) => return Err(error)
     Err(Reject(code)) => {
       let error = auth_token_request_error(code)
-      return match reject_inbound_request(stream, token, error, reject) {
+      return match self.reject_inbound_request(stream, token, error, reject) {
         Ok(actions) => Ok(Rejected(actions))
         Err(error) => Err(error)
       }
@@ -838,7 +863,7 @@ fn Session::begin_inbound_request(
   if namespace_reserved ||
     @protocol.parameters_reference_reserved_namespace(parameters) {
     let error = @protocol.RequestErrorMessage::does_not_exist()
-    return match reject_inbound_request(stream, token, error, reject) {
+    return match self.reject_inbound_request(stream, token, error, reject) {
       Ok(actions) => Ok(Rejected(actions))
       Err(error) => Err(error)
     }
@@ -846,7 +871,7 @@ fn Session::begin_inbound_request(
   match validate(parameters) {
     Proceed => ()
     Reject(error) =>
-      return match reject_inbound_request(stream, token, error, reject) {
+      return match self.reject_inbound_request(stream, token, error, reject) {
         Ok(actions) => Ok(Rejected(actions))
         Err(error) => Err(error)
       }
@@ -854,7 +879,7 @@ fn Session::begin_inbound_request(
   }
   if self.control.goaway_sent() || self.control.goaway_received() {
     let error = @protocol.RequestErrorMessage::going_away()
-    return match reject_inbound_request(stream, token, error, reject) {
+    return match self.reject_inbound_request(stream, token, error, reject) {
       Ok(actions) => Ok(Rejected(actions))
       Err(error) => Err(error)
     }

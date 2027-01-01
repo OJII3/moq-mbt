@@ -511,7 +511,9 @@ struct Session {
   notices : NoticeLog
   completed_requests : Array[RequestKey]
   control : ControlState
-  router : StreamRouter
+  deadlines : DeadlineRegistry
+  streams : StreamTable
+  goaways : RequestGoAwayState
   requests : RequestTable
   objects : ObjectStreamRegistry
   track_validations : Map[String, TrackValidationState]
@@ -589,7 +591,9 @@ pub fn Session::new(
     pending_datagram_sends: {},
     buffer_counter,
     control: ControlState::new(),
-    router: StreamRouter::new(),
+    deadlines: DeadlineRegistry::new(),
+    streams: StreamTable::new(),
+    goaways: RequestGoAwayState::new(),
     requests: RequestTable::new(),
     objects: ObjectStreamRegistry::new(),
     track_validations: {},
@@ -644,9 +648,9 @@ fn Session::start(self : Session) -> Result[Array[SessionAction], SessionError] 
 /// `receive` returns `Err` exactly when `error.disposition()` is `LocalMisuse`,
 /// `RequestRejected`, or `EncodeFailure`. Errors with `ConnectionClose` or
 /// `StreamScoped` dispositions are resolved by the session into terminal or
-/// stream-scoped actions and notices and are not returned. A timed GOAWAY with
-/// an uninitialized clock returns `ClockNotInitialized` and keeps the buffered
-/// frame for a later `Clock` event.
+/// stream-scoped actions and notices and are not returned. Peer input never
+/// returns `ClockNotInitialized`; timed local operations such as `send_goaway`
+/// do.
 /// @effects-api
 fn Session::receive(
   self : Session,
@@ -658,24 +662,19 @@ fn Session::receive(
   let notice_start = self.notices.length()
   let result = match event {
     InboundStreamStarted(stream, direction) =>
-      if self.router.stream_kind(stream) is Some(_) ||
-        self.router.has_unclassified_buffer(stream) ||
-        self.router.inbound_buffer(stream) is Some(_) ||
-        self.requests.inbound_fetch_stream(stream) is Some(_) ||
-        self.request_stream_exists(stream) ||
-        self.objects.incoming(stream) is Some(_) {
+      if self.streams.is_known(stream) {
         Err(DuplicatePeerStream)
       } else {
         match direction {
           Bidirectional => {
-            self.router.set_stream_kind(stream, Request)
-            self.router.set_inbound_buffer(
+            self.streams.set_stream_kind(stream, Request)
+            self.streams.set_inbound_buffer(
               stream,
               ByteQueue::tracked(self.buffer_counter),
             )
           }
           Unidirectional =>
-            self.router.set_unclassified_buffer(
+            self.streams.set_unclassified_buffer(
               stream,
               ByteQueue::tracked(self.buffer_counter),
             )
@@ -740,13 +739,13 @@ fn Session::apply_local_send_stopped(
   if self.control.is_outbound_stream(stream) {
     Err(Handshake(self.handshake.control_closed()))
   } else {
-    match self.requests.outgoing_fetch_stream(stream) {
+    match self.streams.outgoing_fetch(stream) {
       Some(outgoing) => {
         let request_id = outgoing.request_id
         let fetch = match self.requests.fetch_record(request_id) {
           Some(value) => value
           None => {
-            self.requests.fetch.outgoing_fetch_streams.remove(stream)
+            self.streams.remove_outgoing_fetch(stream)
             return Ok([AbortSend(stream, code)])
           }
         }
@@ -760,7 +759,7 @@ fn Session::apply_local_send_stopped(
         )
       }
       None =>
-        match self.objects.outgoing(stream) {
+        match self.streams.outgoing(stream) {
           Some(outgoing) => {
             let subscription_stream = outgoing.subscription_stream
             self.close_outgoing_object_stream(stream)
@@ -817,7 +816,7 @@ fn Session::handle_stream_error(
   stream : StreamId,
   code : UInt64,
 ) -> Array[SessionAction] {
-  let kind = self.router.stream_kind(stream)
+  let kind = self.streams.stream_kind(stream)
   if self.control.is_peer_stream(stream) || kind is Some(Control) {
     return self.end_session(Local(code, b""), Some(code), b"")
   }
@@ -832,7 +831,7 @@ fn Session::handle_stream_error(
   }
   if kind is Some(Subgroup) {
     let actions : Array[SessionAction] = []
-    if self.objects.incoming(stream) is Some(state) {
+    if self.streams.incoming(stream) is Some(state) {
       match state.route {
         Some(route) => {
           let request_id = route.request_id
@@ -849,7 +848,7 @@ fn Session::handle_stream_error(
       }
       self.release_incoming_object_stream(stream)
     }
-    self.router.set_stream_kind(stream, Discarded)
+    self.streams.set_stream_kind(stream, Discarded)
     actions.push(StopReceiving(stream, code))
     return actions
   }
@@ -1157,5 +1156,5 @@ pub extend TrackAlias with Show::{to_string, output}
 
 ///|
 fn Session::has_inbound_buffer(self : Session, stream : StreamId) -> Bool {
-  self.router.has_inbound_buffer(stream)
+  self.streams.has_inbound_buffer(stream)
 }

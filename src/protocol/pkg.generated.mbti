@@ -228,6 +228,8 @@ pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[FilterSpan], limi
 
 pub fn property_varint_values(Bytes, UInt64, limits? : CodecLimits) -> Result[Array[UInt64], DecodeError]
 
+pub fn property_varint_values_match(Bytes, UInt64, FixedArray[FilterSpan]) -> Bool
+
 pub let publish_done_excessive_load : UInt64
 
 pub let publish_done_expired : UInt64
@@ -249,6 +251,12 @@ pub let publish_done_update_failed : UInt64
 pub fn publish_namespace_encoded_size(NamespaceRequestMessage, limits? : CodecLimits) -> Result[Int32, EncodeError]
 
 pub fn range_filter_kind_valid(UInt64) -> Bool
+
+pub fn range_filter_sets_allow_object(Array[RangeFilterSet], UInt64?, UInt64, UInt64, Bytes) -> Bool
+
+pub fn range_filter_sets_allow_track(Array[RangeFilterSet], Bytes) -> Bool
+
+pub fn range_filter_sets_from_parameters(Array[MessageParameter], Bool) -> Array[RangeFilterSet]
 
 pub fn range_filter_spec_invalid(FixedArray[FilterClauseSpec], FixedArray[FilterSpan], Int32) -> Bool
 
@@ -968,6 +976,25 @@ pub fn RangeFilter::equal(Self, Self) -> Bool
 pub fn RangeFilter::not_equal(Self, Self) -> Bool
 pub fn RangeFilter::removal() -> Self
 pub fn RangeFilter::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RangeFilterClause {
+  kind : UInt64
+  property_type : UInt64?
+  ranges : FixedArray[FilterSpan]
+}
+pub fn RangeFilterClause::equal(Self, Self) -> Bool
+pub fn RangeFilterClause::not_equal(Self, Self) -> Bool
+pub fn RangeFilterClause::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RangeFilterSet {
+  set_id : Byte
+  clauses : Array[RangeFilterClause]
+}
+pub fn RangeFilterSet::equal(Self, Self) -> Bool
+pub fn RangeFilterSet::not_equal(Self, Self) -> Bool
+pub fn RangeFilterSet::to_repr(Self) -> @debug.Repr
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)

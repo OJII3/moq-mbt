@@ -546,7 +546,7 @@ fn Session::track_validation_in_use(
   self : Session,
   track : @protocol.TrackName,
 ) -> Bool {
-  for (_, request) in self.requests.track_requests.requests {
+  for (_, request) in self.requests.all_track_requests() {
     if request.kind == Subscribing &&
       request.track == track &&
       !request.core.lifetime.cancelled &&
@@ -554,7 +554,7 @@ fn Session::track_validation_in_use(
       return true
     }
   }
-  for (_, fetch) in self.requests.fetch.fetches {
+  for (_, fetch) in self.requests.all_fetches() {
     if fetch.track == track &&
       fetch.locally_initiated &&
       !fetch.core.lifetime.cancelled &&

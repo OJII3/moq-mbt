@@ -174,7 +174,7 @@ test "early data is cleared on pending subscription rejection and alias reuse" {
     Ok([]),
   )
   assert_eq(subscriber.objects.early.datagram_count, 1UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 1UL)
+  assert_eq(subscriber.streams.early_stream_count(), 1UL)
 
   let error = @protocol.RequestErrorMessage::{
     code: 1UL,
@@ -193,8 +193,8 @@ test "early data is cleared on pending subscription rejection and alias reuse" {
   ])
   assert_true(subscriber.objects.early.datagrams.is_empty())
   assert_eq(subscriber.objects.early.datagram_count, 0UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 0UL)
-  assert_true(subscriber.objects.incoming_object_streams.is_empty())
+  assert_eq(subscriber.streams.early_stream_count(), 0UL)
+  assert_true(test_incoming_object_stream_count(subscriber) == 0)
   assert_eq(subscriber.buffer_counter.bytes, 0UL)
 
   let (next_id, _) = subscriber.subscribe_track(subscriber_track()).unwrap()
@@ -253,8 +253,8 @@ test "early data is cleared on pending subscription cancellation and alias reuse
     ),
   ])
   assert_true(subscriber.objects.early.datagrams.is_empty())
-  assert_eq(subscriber.objects.early.early_stream_count, 0UL)
-  assert_true(subscriber.objects.incoming_object_streams.is_empty())
+  assert_eq(subscriber.streams.early_stream_count(), 0UL)
+  assert_true(test_incoming_object_stream_count(subscriber) == 0)
 
   let (next_id, _) = subscriber.subscribe_track(subscriber_track()).unwrap()
   ignore(
@@ -308,7 +308,7 @@ test "early object streams are held and delivered in order after SUBSCRIBE_OK" {
   )
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(41))), Ok([]))
   assert_eq(subscriber.take_notices(), [])
-  assert_eq(subscriber.objects.early.early_stream_count, 2UL)
+  assert_eq(subscriber.streams.early_stream_count(), 2UL)
 
   assert_eq(
     subscriber.receive(StreamData(StreamId(30), early_subscribe_ok(7))),
@@ -321,8 +321,8 @@ test "early object streams are held and delivered in order after SUBSCRIBE_OK" {
     Object(GroupFinishedNotice(0, 7)),
     Object(ObjectStreamFinishedNotice(0, 41)),
   ])
-  assert_eq(subscriber.objects.early.early_stream_count, 0UL)
-  assert_true(subscriber.objects.incoming(StreamId(40)) is Some(_))
+  assert_eq(subscriber.streams.early_stream_count(), 0UL)
+  assert_true(subscriber.streams.incoming(StreamId(40)) is Some(_))
 }
 
 ///|
@@ -432,7 +432,7 @@ test "inbound PUBLISH pending acceptance holds early datagram and object stream"
     Ok([]),
   )
   assert_eq(subscriber.take_notices(), [])
-  assert_eq(subscriber.objects.early.early_stream_count, 1UL)
+  assert_eq(subscriber.streams.early_stream_count(), 1UL)
 
   let ok = @protocol.RequestOkMessage::{ parameters: [], properties: b"", }
   assert_eq(
@@ -447,7 +447,7 @@ test "inbound PUBLISH pending acceptance holds early datagram and object stream"
     Object(ObjectReceivedNotice(1, 50, track, header, frames)),
   ])
   assert_true(subscriber.objects.early.datagrams.is_empty())
-  assert_eq(subscriber.objects.early.early_stream_count, 0UL)
+  assert_eq(subscriber.streams.early_stream_count(), 0UL)
 }
 
 ///|
@@ -497,14 +497,14 @@ test "accept_publication encode failure leaves request state and early data unch
     Ok([]),
   )
   assert_eq(subscriber.objects.early.datagram_count, 1UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 1UL)
+  assert_eq(subscriber.streams.early_stream_count(), 1UL)
   let bad = @protocol.RequestOkMessage::{ parameters: [], properties: b"\xff", }
   assert_true(
     subscriber.accept_publication(InboundRequest::new(1, 40), response=bad)
     is Err(_),
   )
   assert_eq(subscriber.objects.early.datagram_count, 1UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 1UL)
+  assert_eq(subscriber.streams.early_stream_count(), 1UL)
   assert_eq(subscriber.take_notices(), [])
   let request = subscriber.requests.track_request(RequestId(1)).unwrap()
   assert_false(request.is_accepted())
@@ -554,7 +554,7 @@ test "rejecting a pending inbound PUBLISH clears its early data" {
     Ok([]),
   )
   assert_eq(subscriber.objects.early.datagram_count, 1UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 1UL)
+  assert_eq(subscriber.streams.early_stream_count(), 1UL)
 
   let error = @protocol.RequestErrorMessage::{
     code: 0x20UL,
@@ -573,8 +573,8 @@ test "rejecting a pending inbound PUBLISH clears its early data" {
     Publish(PeerPublicationRejectedNotice(InboundRequest::new(1, 40), error)),
   ])
   assert_true(subscriber.objects.early.datagrams.is_empty())
-  assert_eq(subscriber.objects.early.early_stream_count, 0UL)
-  assert_true(subscriber.objects.incoming_object_streams.is_empty())
+  assert_eq(subscriber.streams.early_stream_count(), 0UL)
+  assert_true(test_incoming_object_stream_count(subscriber) == 0)
 }
 
 ///|
@@ -598,12 +598,12 @@ test "closing a session clears early datagram and object stream buffers" {
     Ok([]),
   )
   assert_eq(subscriber.objects.early.datagram_count, 1UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 1UL)
+  assert_eq(subscriber.streams.early_stream_count(), 1UL)
   assert_eq(subscriber.receive(PeerClosed(0UL)), Ok([]))
   assert_true(subscriber.objects.early.datagrams.is_empty())
   assert_eq(subscriber.objects.early.datagram_count, 0UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 0UL)
-  assert_true(subscriber.objects.incoming_object_streams.is_empty())
+  assert_eq(subscriber.streams.early_stream_count(), 0UL)
+  assert_true(test_incoming_object_stream_count(subscriber) == 0)
   assert_eq(subscriber.buffer_counter.bytes, 0UL)
 }
 
@@ -673,7 +673,7 @@ test "pending inbound PUBLISH request FIN clears early data and stops held strea
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(51))), Ok([]))
   assert_eq(subscriber.take_notices(), [])
   assert_eq(subscriber.objects.early.datagram_count, 1UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 2UL)
+  assert_eq(subscriber.streams.early_stream_count(), 2UL)
 
   assert_eq(
     subscriber.receive(InboundStreamFinished(StreamId(40))),
@@ -684,8 +684,8 @@ test "pending inbound PUBLISH request FIN clears early data and stops held strea
   ])
   assert_true(subscriber.objects.early.datagrams.is_empty())
   assert_eq(subscriber.objects.early.datagram_count, 0UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 0UL)
-  assert_true(subscriber.objects.incoming_object_streams.is_empty())
+  assert_eq(subscriber.streams.early_stream_count(), 0UL)
+  assert_true(test_incoming_object_stream_count(subscriber) == 0)
   assert_eq(subscriber.buffer_counter.bytes, 0UL)
   assert_eq(subscriber.receive(StreamData(StreamId(50), b"late")), Ok([]))
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(50))), Ok([]))
@@ -769,7 +769,7 @@ test "rejecting one pending subscription preserves mapped early data for another
   )
   assert_eq(subscriber.take_notices(), [])
   assert_eq(subscriber.objects.early.datagram_count, 2UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 2UL)
+  assert_eq(subscriber.streams.early_stream_count(), 2UL)
 
   let error = @protocol.RequestErrorMessage::{
     code: 1UL,
@@ -787,9 +787,9 @@ test "rejecting one pending subscription preserves mapped early data for another
     Subscribe(LocalSubscribeRejectedNotice(0, error)),
   ])
   assert_eq(subscriber.objects.early.datagram_count, 1UL)
-  assert_eq(subscriber.objects.early.early_stream_count, 1UL)
-  assert_true(subscriber.objects.incoming(StreamId(50)) is Some(_))
-  assert_true(subscriber.objects.incoming(StreamId(51)) is None)
+  assert_eq(subscriber.streams.early_stream_count(), 1UL)
+  assert_true(subscriber.streams.incoming(StreamId(50)) is Some(_))
+  assert_true(subscriber.streams.incoming(StreamId(51)) is None)
 
   let ok = @protocol.RequestOkMessage::{ parameters: [], properties: b"", }
   assert_eq(
@@ -804,7 +804,7 @@ test "rejecting one pending subscription preserves mapped early data for another
     Object(ObjectReceivedNotice(1, 50, track, header_mapped, frames_mapped)),
   ])
   assert_true(subscriber.objects.early.datagrams.is_empty())
-  assert_eq(subscriber.objects.early.early_stream_count, 0UL)
+  assert_eq(subscriber.streams.early_stream_count(), 0UL)
   assert_eq(
     subscriber.buffer_counter.bytes,
     subscriber.track_validation_entries() * session_retained_entry_cost,
@@ -905,7 +905,7 @@ test "inbound PUBLISH early stream FIN before acceptance is delivered after acce
   )
   assert_eq(subscriber.receive(InboundStreamFinished(StreamId(50))), Ok([]))
   assert_eq(subscriber.take_notices(), [])
-  assert_eq(subscriber.objects.early.early_stream_count, 1UL)
+  assert_eq(subscriber.streams.early_stream_count(), 1UL)
   let ok = @protocol.RequestOkMessage::{ parameters: [], properties: b"", }
   assert_eq(
     subscriber.accept_publication(InboundRequest::new(1, 40), response=ok),
@@ -919,8 +919,8 @@ test "inbound PUBLISH early stream FIN before acceptance is delivered after acce
     Object(GroupFinishedNotice(1, 0)),
     Object(ObjectStreamFinishedNotice(1, 50)),
   ])
-  assert_eq(subscriber.objects.early.early_stream_count, 0UL)
-  assert_true(subscriber.objects.incoming(StreamId(50)) is None)
+  assert_eq(subscriber.streams.early_stream_count(), 0UL)
+  assert_true(subscriber.streams.incoming(StreamId(50)) is None)
 }
 
 ///|

@@ -84,7 +84,10 @@ test "completed request records evict past bound while active requests remain" {
       session.requests.track_status_request(completed_ids[index]) is Some(_),
     )
   }
-  assert_eq(session.requests.track_status.track_status_requests.length(), 3)
+  assert_eq(
+    session.requests.record_count_in_family(TrackStatusRequestFamily),
+    3UL,
+  )
   assert_eq(session.completed_requests.length(), 2)
 
   let evicted_stream = completed_streams[0]
@@ -117,13 +120,19 @@ test "zero completed request bound retains records until close" {
     ignore(session.cancel_request(request_id))
     ignore(session.take_notices())
   }
-  assert_eq(session.requests.track_status.track_status_requests.length(), 3)
+  assert_eq(
+    session.requests.record_count_in_family(TrackStatusRequestFamily),
+    3UL,
+  )
   assert_eq(session.completed_requests.length(), 0)
   for id in ids {
     assert_true(session.requests.track_status_request(id) is Some(_))
   }
   ignore(session.receive(PeerClosed(0UL)))
-  assert_true(session.requests.track_status.track_status_requests.is_empty())
+  assert_eq(
+    session.requests.record_count_in_family(TrackStatusRequestFamily),
+    0UL,
+  )
   assert_eq(session.completed_requests.length(), 0)
 }
 
@@ -186,11 +195,11 @@ test "completed records across families stay bounded and clean companions" {
   ignore(session.take_notices())
 
   assert_true(session.requests.fetch_record(fetch_id) is None)
-  assert_true(session.requests.namespaces.namespace_subscriptions.is_empty())
+  assert_true(session.requests.all_namespace_subscriptions().is_empty())
   assert_true(
-    session.requests.subscription_tracks.subscribe_tracks_requests.is_empty(),
+    session.requests.record_count_in_family(SubscribeTracksRequestFamily) == 0UL,
   )
-  assert_eq(session.requests.track_requests.requests.length(), 1)
+  assert_eq(session.requests.all_track_requests().length(), 1)
   assert_true(session.requests.track_request(publish_id) is Some(_))
   assert_eq(session.completed_requests.length(), 1)
   match session.completed_requests[0] {
@@ -264,7 +273,7 @@ test "cancelling streamless fill fetches triggers retention collection" {
   ignore(session.cancel_fetch(second_id))
   assert_true(session.requests.fetch_record(first_id) is None)
   assert_true(session.requests.fetch_record(second_id) is Some(_))
-  assert_eq(session.requests.fetch.evicted_fetches.length(), 1)
+  assert_eq(session.requests.evicted_fetches.length(), 1)
   assert_eq(session.completed_requests.length(), 1)
   assert_eq(session.state(), Active)
 }
@@ -298,17 +307,14 @@ test "evicting publisher record removes published subscription and largest locat
     request_id
   }
   let first_id = finish_publish(20L)
-  session.requests.track_requests.largest_published_locations[first_id] = (
-    3UL, 4UL,
-  )
+  session.requests.set_largest_published_location(first_id, (3UL, 4UL))
   let second_id = finish_publish(22L)
   assert_true(session.requests.track_request(first_id) is None)
   assert_true(session.requests.largest_published_location(first_id) is None)
   assert_true(session.requests.published_subscription(StreamId(20)) is None)
   assert_true(session.requests.track_request(second_id) is Some(_))
   assert_true(
-    session.requests.track_requests.published_subscriptions.length().to_uint64() <=
-    1UL,
+    session.requests.all_published_subscriptions().length().to_uint64() <= 1UL,
   )
 }
 
@@ -420,12 +426,8 @@ test "evicted cancelled subscriptions release aliases and stop late object strea
     ignore(session.cancel_request(request_id))
     ignore(session.take_notices())
   }
-  assert_true(
-    session.requests.track_requests.aliases.length().to_uint64() <= 1UL,
-  )
-  assert_true(
-    session.requests.track_requests.requests.length().to_uint64() <= 1UL,
-  )
+  assert_true(session.requests.aliases.length().to_uint64() <= 1UL)
+  assert_true(session.requests.all_track_requests().length().to_uint64() <= 1UL)
   assert_true(session.requests.track_alias_request(TrackAlias(1UL)) is None)
 
   ignore(session.receive(InboundStreamStarted(StreamId(60), Unidirectional)))
@@ -491,12 +493,10 @@ test "fetch data streams accept only explicit evicted tombstones, not ID parity"
   ignore(session.cancel_fetch(second_id))
   ignore(session.take_notices())
   assert_true(session.requests.fetch_record(first_id) is None)
-  assert_eq(session.requests.fetch.evicted_fetches.length(), 1)
+  assert_eq(session.requests.evicted_fetches.length(), 1)
 
   assert_eq(session.start_inbound_fetch_data(StreamId(74), first_id), Ok([]))
-  assert_true(
-    session.router.inbound_stream_kinds.get(StreamId(74)) is Some(Discarded),
-  )
+  assert_true(session.streams.stream_kind(StreamId(74)) is Some(Discarded))
   assert_eq(
     session.start_outbound_fetch_data(StreamId(75), first_id),
     Ok([StopReceiving(StreamId(75), 1UL)]),
@@ -509,7 +509,7 @@ test "fetch data streams accept only explicit evicted tombstones, not ID parity"
   ignore(session.take_notices())
   ignore(session.cancel_fetch(third_id))
   ignore(session.take_notices())
-  assert_eq(session.requests.fetch.evicted_fetches.length(), 1)
+  assert_eq(session.requests.evicted_fetches.length(), 1)
   assert_eq(
     session.start_inbound_fetch_data(StreamId(76), first_id),
     Err(UnknownRequest),

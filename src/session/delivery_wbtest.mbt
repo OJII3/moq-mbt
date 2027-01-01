@@ -238,6 +238,20 @@ test "default transport capability refuses outgoing subgroups" {
 }
 
 ///|
+test "zero timeout object streams need no committed delivery capability" {
+  let publisher = publisher_started()
+  publisher.set_stream_delivery_capability(
+    committed=false,
+    abort_after_fin=false,
+  )
+  let (group, token) = writer_group_open(publisher, 0UL)
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
+  ignore(publisher.take_notices())
+  ignore(group.send(b"payload").unwrap())
+  assert_eq(group.finish(), Ok([SendFin(StreamId(50), b"")]))
+}
+
+///|
 test "local FIN completion without timeout still permits abort" {
   let publisher = publisher_started()
   let (group, token) = writer_group_open(publisher, 0UL)
@@ -585,4 +599,20 @@ test "writer sends are accounted once in session pending sends" {
   assert_eq(publisher.pending_sends.get(StreamId(50)), None)
   assert_eq(publisher.receive(SendCompleted(StreamId(50), Sent)), Ok([]))
   assert_eq(publisher.pending_sends.get(StreamId(50)), None)
+}
+
+///|
+test "object stream opens without committed delivery capability when timeout is zero" {
+  let publisher = publisher_started()
+  publisher.set_stream_delivery_capability(
+    committed=false,
+    abort_after_fin=false,
+  )
+  let (group, token) = writer_group_open(publisher, 0UL)
+  let actions = publisher
+    .receive(StreamOpened(Object(token), StreamId(50)))
+    .unwrap()
+  assert_eq(actions.length(), 1)
+  assert_true(actions[0] is SendChunk(StreamId(50), _))
+  assert_true(group.send(b"payload") is Ok(_))
 }

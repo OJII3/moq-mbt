@@ -436,7 +436,7 @@ test "outbound encode failure does not commit alias registration" {
     client.receive(StreamOpened(Request(request_id), StreamId(30))),
     Err(Encoding(@protocol.EncodeError::new(DuplicateParameter(0x20)))),
   )
-  assert_false(client.router.has_route(StreamId(30)))
+  assert_false(client.streams.has_route(StreamId(30)))
   match client.requests.track_request(request_id) {
     Some(request) => assert_true(request.core.stream is None)
     None => fail("expected SUBSCRIBE request record")
@@ -1779,5 +1779,5 @@ test "resubscribe rejects unresolved desired authorization token alias" {
   ).unwrap()
   session.lifecycle = Ready
   assert_eq(session.resubscribe_desired(), Err(OutboundUnknownAuthTokenAlias))
-  assert_true(session.requests.track_requests.requests.is_empty())
+  assert_true(session.requests.records.is_empty())
 }

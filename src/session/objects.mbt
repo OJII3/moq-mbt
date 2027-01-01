@@ -227,13 +227,18 @@ fn Session::close_outgoing_object_stream(
   self : Session,
   stream : StreamId,
 ) -> Unit {
-  match self.objects.close_outgoing(stream) {
-    Some(outgoing) =>
+  self.requests.unlink_child_stream(stream)
+  self.deadlines.clear_key(OutgoingObjectDelivery(stream))
+  match self.streams.close_outgoing(stream) {
+    Some(outgoing) => {
+      self.objects.group_states.remove(outgoing.token)
+      self.objects.release_group_stream(outgoing.token)
       match self.requests.published_subscription(outgoing.subscription_stream) {
         Some(subscription) =>
           subscription.open_stream_count = subscription.open_stream_count - 1UL
         None => ()
       }
+    }
     None => ()
   }
 }
@@ -244,48 +249,21 @@ fn Session::receive_subgroup(
   stream : StreamId,
   bytes : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.objects.is_ignored(stream) {
+  if self.streams.is_ignored(stream) {
     return Ok([])
   }
-  let state = self.objects.incoming_or_init(stream, self.buffer_counter)
-  if state.buffer.length().to_uint64() > self.config.max_object_buffer_bytes ||
+  let state = self.streams.incoming_or_init(stream, self.buffer_counter)
+  let buffer = self.streams.ensure_buffer(stream, self.buffer_counter)
+  if buffer.length().to_uint64() > self.config.max_object_buffer_bytes ||
     bytes.length().to_uint64() >
-    self.config.max_object_buffer_bytes - state.buffer.length().to_uint64() {
+    self.config.max_object_buffer_bytes - buffer.length().to_uint64() {
     return Err(BufferLimitExceeded)
   }
   match self.ensure_session_buffer_budget(bytes.length()) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  state.buffer.append(bytes)
-  self.process_incoming_object_stream(stream, state)
-}
-
-///|
-fn Session::receive_subgroup_buffer(
-  self : Session,
-  stream : StreamId,
-  incoming : ByteQueue,
-) -> Result[Array[SessionAction], SessionError] {
-  if self.objects.is_ignored(stream) {
-    incoming.clear()
-    return Ok([])
-  }
-  let state = self.objects.incoming_or_init(stream, self.buffer_counter)
-  if state.buffer.length().to_uint64() > self.config.max_object_buffer_bytes ||
-    incoming.length().to_uint64() >
-    self.config.max_object_buffer_bytes - state.buffer.length().to_uint64() {
-    incoming.clear()
-    return Err(BufferLimitExceeded)
-  }
-  match self.ensure_session_buffer_budget(incoming.length()) {
-    Ok(_) => ()
-    Err(error) => {
-      incoming.clear()
-      return Err(error)
-    }
-  }
-  state.buffer.append_queue(incoming)
+  buffer.append(bytes)
   self.process_incoming_object_stream(stream, state)
 }
 
@@ -295,10 +273,11 @@ fn Session::process_incoming_object_stream(
   stream : StreamId,
   state : IncomingObjectStream,
 ) -> Result[Array[SessionAction], SessionError] {
+  let buffer = self.streams.ensure_buffer(stream, self.buffer_counter)
   match state.route {
     None => {
-      let header_bytes = state.buffer.peek_prefix_view(
-        Int32::min(state.buffer.length(), 40),
+      let header_bytes = buffer.peek_prefix_view(
+        Int32::min(buffer.length(), 40),
       )
       match @protocol.decode_subgroup_header_view(header_bytes) {
         Incomplete(_) => return Ok([])
@@ -314,7 +293,7 @@ fn Session::process_incoming_object_stream(
                 Some(request) =>
                   if request.core.lifetime.cancelled {
                     self.release_incoming_object_stream(stream)
-                    self.objects.ignore_stream(stream, id, false)
+                    self.streams.ignore_stream(stream, id, false)
                     return Ok([StopReceiving(stream, 1UL)])
                   } else if request.kind == Subscribing &&
                     !request.is_accepted() &&
@@ -329,13 +308,13 @@ fn Session::process_incoming_object_stream(
               return Ok([])
             }
             if self.config.max_early_object_streams == 0UL ||
-              self.objects.early.early_stream_count >=
+              self.streams.early_stream_count() >=
               self.config.max_early_object_streams {
               return Err(UnknownRequest)
             }
             state.early = true
             state.early_alias = Some(track_alias)
-            self.objects.early.add_stream(stream)
+            self.streams.add_early_stream(stream)
             return Ok([])
           }
           let request_id = match request_id {
@@ -346,13 +325,13 @@ fn Session::process_incoming_object_stream(
             Some(value) => value
             None => {
               self.release_incoming_object_stream(stream)
-              self.objects.ignore_stream(stream, request_id, false)
+              self.streams.ignore_stream(stream, request_id, false)
               return Ok([StopReceiving(stream, 1UL)])
             }
           }
           if request.core.lifetime.cancelled {
             self.release_incoming_object_stream(stream)
-            self.objects.ignore_stream(stream, request_id, false)
+            self.streams.ignore_stream(stream, request_id, false)
             return Ok([StopReceiving(stream, 1UL)])
           }
           if !request.object_drain.can_observe_stream() {
@@ -360,7 +339,7 @@ fn Session::process_incoming_object_stream(
           }
           if state.early {
             state.early = false
-            self.objects.early.remove_stream(stream)
+            self.streams.remove_early_stream(stream)
           }
           state.route = Some({
             request_id,
@@ -368,7 +347,8 @@ fn Session::process_incoming_object_stream(
             decoder: @protocol.SubgroupDecoder::new(header),
             last_object_id: None,
           })
-          state.buffer.consume(consumed)
+          self.requests.link_child_stream_for_request(request_id, stream)
+          buffer.consume(consumed)
           state.pending_frame_length = None
           state.pending_header_validation_length = None
           match self.note_request_object_stream_opened(request_id) {
@@ -390,26 +370,26 @@ fn Session::process_incoming_object_stream(
   let mut frames : Array[@protocol.SubgroupFrame]? = None
   let actions : Array[SessionAction] = []
   while true {
-    if state.buffer.is_empty() {
+    if buffer.is_empty() {
       break
     }
     let (frame_length, frame_header_validation_length) : (Int32, Int32) = match
       state.pending_frame_length {
       Some(length) =>
-        if state.buffer.length() < length {
+        if buffer.length() < length {
           break
         } else {
           (length, state.pending_header_validation_length.unwrap_or(length))
         }
       None =>
-        match scan_subgroup_frame(state.buffer, header.has_properties) {
+        match scan_subgroup_frame(buffer, header.has_properties) {
           FrameScanReady(scan) =>
-            if state.buffer.length() >= scan.total_length {
+            if buffer.length() >= scan.total_length {
               (scan.total_length, scan.header_validation_length)
             } else {
               match
                 decoder.decode_next_view(
-                  state.buffer.peek_prefix_view(scan.header_validation_length),
+                  buffer.peek_prefix_view(scan.header_validation_length),
                 ) {
                 Invalid(error) =>
                   match
@@ -445,7 +425,7 @@ fn Session::process_incoming_object_stream(
             if validation_length > 0 {
               match
                 decoder.decode_next_view(
-                  state.buffer.peek_prefix_view(validation_length),
+                  buffer.peek_prefix_view(validation_length),
                 ) {
                 Invalid(error) =>
                   match
@@ -486,20 +466,20 @@ fn Session::process_incoming_object_stream(
             }
         }
     }
-    let decoded = match state.buffer.peek_contiguous_view(0, frame_length) {
+    let decoded = match buffer.peek_contiguous_view(0, frame_length) {
       Some(view) => decoder.decode_next_view(view)
       None =>
         if frame_header_validation_length < frame_length {
-          let header_view = state.buffer.peek_prefix_view(
+          let header_view = buffer.peek_prefix_view(
             frame_header_validation_length,
           )
-          let payload = state.buffer.peek_range(
+          let payload = buffer.peek_range(
             frame_header_validation_length,
             frame_length - frame_header_validation_length,
           )
           decoder.decode_next_with_payload(header_view, payload)
         } else {
-          decoder.decode_next_view(state.buffer.peek_prefix_view(frame_length))
+          decoder.decode_next_view(buffer.peek_prefix_view(frame_length))
         }
     }
     match decoded {
@@ -516,7 +496,7 @@ fn Session::process_incoming_object_stream(
           Err(failure) => return Err(failure)
         }
       Complete(frame, consumed) => {
-        state.buffer.consume(consumed)
+        buffer.consume(consumed)
         state.pending_frame_length = None
         state.pending_header_validation_length = None
         route.last_object_id = Some(frame.object_id)
@@ -600,7 +580,7 @@ fn Session::finish_routed_object_stream(
   stream : StreamId,
   state : IncomingObjectStream,
 ) -> Result[Array[SessionAction], SessionError] {
-  if !state.buffer.is_empty() {
+  if self.streams.has_inbound_buffer(stream) {
     return Err(Track(IncompleteObjectStream))
   }
   let route = match state.route {
@@ -614,7 +594,7 @@ fn Session::finish_routed_object_stream(
   let subgroup_id = route.decoder.subgroup_id()
   self.note_request_object_stream_closed(request_id)
   self.release_incoming_object_stream(stream)
-  self.router.clear_stream_kind(stream)
+  self.streams.clear_stream_kind(stream)
   if group_finished {
     self.emit_notice(Object(GroupFinishedNotice(request_id, group_id)))
   }
@@ -663,756 +643,4 @@ fn Session::finish_routed_object_stream(
     None => ()
   }
   Ok(actions)
-}
-
-///|
-fn Session::receive_object_datagram(
-  self : Session,
-  bytes : Bytes,
-) -> Result[Array[SessionAction], SessionError] {
-  let datagram = match @protocol.decode_datagram(bytes) {
-    Complete(Object(value), consumed) =>
-      if consumed == bytes.length() {
-        value
-      } else {
-        return Err(UnexpectedPeerMessage)
-      }
-    Complete(Padding, consumed) =>
-      if consumed == bytes.length() {
-        return Ok([])
-      } else {
-        return Err(UnexpectedPeerMessage)
-      }
-    Invalid(error) => {
-      if error.field == ObjectPropertiesField {
-        match @protocol.peek_object_datagram_track_alias(bytes) {
-          Some(datagram_alias) =>
-            match
-              self.requests.track_alias_request(TrackAlias(datagram_alias)) {
-              Some(request_id) =>
-                match self.requests.track_request(request_id) {
-                  Some(request) if request.kind == Subscribing &&
-                    !request.core.lifetime.cancelled =>
-                    if !request.is_accepted() && !request.is_terminal() {
-                      self.hold_early_datagram(
-                        TrackAlias(datagram_alias),
-                        bytes,
-                      )
-                    } else {
-                      let reason = malformed_reason_for_object_property_cause(
-                        error.cause(),
-                      )
-                      return Ok(
-                        self.handle_malformed_track(
-                          request.track,
-                          reason,
-                          Some(request_id),
-                          false,
-                        ),
-                      )
-                    }
-                  _ => ()
-                }
-              None =>
-                self.hold_early_datagram(TrackAlias(datagram_alias), bytes)
-            }
-          None => ()
-        }
-        return Ok([])
-      }
-      return Err(UnexpectedPeerMessage)
-    }
-    _ => return Err(UnexpectedPeerMessage)
-  }
-  let track_alias = TrackAlias(datagram.track_alias)
-  match self.requests.track_alias_request(track_alias) {
-    Some(request_id) =>
-      match self.requests.track_request(request_id) {
-        Some(request) =>
-          if request.can_receive_object_data() {
-            let priority = match datagram.publisher_priority {
-              Some(value) => value
-              None => request_default_priority(request)
-            }
-            match
-              self.validate_received_object(
-                request.track,
-                datagram.group_id,
-                datagram.object_id,
-                None,
-                priority,
-                datagram.status,
-                datagram.properties,
-                datagram.payload,
-                object_delivery_mode_datagram(),
-              ) {
-              Valid =>
-                self.emit_notice(
-                  Datagram(
-                    ObjectDatagramReceivedNotice(
-                      request_id,
-                      request.track,
-                      datagram,
-                    ),
-                  ),
-                )
-              Malformed(reason) =>
-                return Ok(
-                  self.handle_malformed_track(
-                    request.track,
-                    reason,
-                    Some(request_id),
-                    false,
-                  ),
-                )
-              AlreadyMalformed =>
-                return Ok(self.enforce_malformed_track(request.track))
-            }
-          } else if request.kind == Subscribing &&
-            !request.is_accepted() &&
-            !request.is_terminal() &&
-            !request.core.lifetime.cancelled {
-            self.hold_early_datagram(track_alias, bytes)
-          }
-        None => ()
-      }
-    None => self.hold_early_datagram(track_alias, bytes)
-  }
-  Ok([])
-}
-
-///|
-/// The subscription may come from an accepted inbound SUBSCRIBE or a local
-/// PUBLISH.
-/// @effects-api
-fn Session::open_object_stream(
-  self : Session,
-  subscription_stream : StreamId,
-  header : @protocol.SubgroupHeader,
-) -> Result[(ObjectStreamToken, Array[SessionAction]), SessionError] {
-  match self.ensure_open() {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  let publisher_request_id = match
-    self.active_subscription_publisher(subscription_stream) {
-    Ok(publisher) => publisher.publisher_request_id
-    Err(error) => return Err(error)
-  }
-  let publisher_request = match
-    self.requests.track_request(publisher_request_id) {
-    Some(value) => value
-    None => return Err(UnknownRequest)
-  }
-  if !self.subscription_is_active(subscription_stream) {
-    return Err(SubscriptionNotAccepted)
-  }
-  let publisher_alias = match publisher_request.track_alias {
-    Some(value) => value
-    None => return Err(UnknownRequest)
-  }
-  if TrackAlias(header.track_alias) != publisher_alias {
-    return Err(Track(AliasMismatch))
-  }
-  match
-    self.require_delivery_timeout_capability(
-      subscription_stream, @protocol.track_property_subgroup_delivery_timeout,
-    ) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  let token = self.objects.open_pending(subscription_stream, header)
-  let actions = self.finish_actions([OpenStream(Unidirectional, Object(token))])
-  self.observe_group_id(publisher_request_id, header.group_id)
-  Ok((token, actions))
-}
-
-///|
-/// Timed operations use the latest `Clock` event; raw Sans-I/O sessions need a
-/// fresh `Clock` event immediately before this operation.
-/// @effects-api
-fn Session::send_object(
-  self : Session,
-  stream : StreamId,
-  frame : @protocol.SubgroupFrame,
-) -> Result[Array[SessionAction], SessionError] {
-  match self.ensure_open() {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  guard self.objects.outgoing(stream) is Some(outgoing) else {
-    return Err(UnknownStream)
-  }
-  let subscription = match
-    self.active_published_subscription(outgoing.subscription_stream) {
-    Some(value) => value
-    None => return Err(SubscriptionNotAccepted)
-  }
-  if !subscription.forward {
-    return Err(SubscriptionNotAccepted)
-  }
-  if outgoing.finishing || outgoing.partial_object is Some(_) {
-    return Err(UnexpectedMessage)
-  }
-  let subgroup_id = outgoing_subgroup_id(
-    outgoing.header,
-    outgoing.resolved_subgroup_id,
-    frame.object_id,
-  )
-  if !subscription_allows_object(
-      subscription.resolved_filter,
-      subscription.resolved_range_filters,
-      outgoing.header.group_id,
-      frame.object_id,
-      subgroup_id,
-      outgoing.header.publisher_priority,
-      frame.properties,
-    ) {
-    return Err(SubscriptionNotAccepted)
-  }
-  if outgoing.resolved_subgroup_id is None {
-    outgoing.resolved_subgroup_id = subgroup_id
-  }
-  match
-    self.ensure_delivery_clock_timeouts(
-      subscription.object_timeout,
-      subscription.subgroup_timeout,
-    ) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  let now_ms = self.current_time()
-  let bytes = match encode_outgoing_object(outgoing, frame) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  self.note_published_location(
-    subscription.publisher_request_id,
-    outgoing.header.group_id,
-    frame.object_id,
-  )
-  Ok(
-    self.finish_actions([
-      object_chunk_action_with_timeout(
-        stream,
-        bytes,
-        now_ms,
-        subscription.object_timeout,
-      ),
-    ]),
-  )
-}
-
-///|
-/// Send one Object Datagram for an active local or peer subscription. The
-/// `DatagramQueued` and `DatagramLocalWriteFailed` notices refer to the returned
-/// token.
-/// @effects-api
-fn Session::send_object_datagram(
-  self : Session,
-  subscription_stream : StreamId,
-  datagram : @protocol.ObjectDatagram,
-) -> Result[(DatagramToken, Array[SessionAction]), SessionError] {
-  match self.ensure_open() {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  if !self.subscription_is_active(subscription_stream) {
-    return Err(SubscriptionNotAccepted)
-  }
-  let publisher_request_id = match
-    self.active_subscription_publisher(subscription_stream) {
-    Ok(publisher) => publisher.publisher_request_id
-    Err(error) => return Err(error)
-  }
-  let publisher = match self.requests.track_request(publisher_request_id) {
-    Some(value) => value
-    None => return Err(UnknownStream)
-  }
-  let publisher_alias = match publisher.track_alias {
-    Some(value) => value
-    None => return Err(UnknownRequest)
-  }
-  if TrackAlias(datagram.track_alias) != publisher_alias {
-    return Err(Track(AliasMismatch))
-  }
-  let subscription = match
-    self.requests.published_subscription(subscription_stream) {
-    Some(value) => value
-    None => return Err(SubscriptionNotAccepted)
-  }
-  if !subscription.forward {
-    return Err(SubscriptionNotAccepted)
-  }
-  if !subscription_allows_object(
-      subscription.resolved_filter,
-      subscription.resolved_range_filters,
-      datagram.group_id,
-      datagram.object_id,
-      None,
-      datagram.publisher_priority,
-      datagram.properties,
-    ) {
-    return Err(SubscriptionNotAccepted)
-  }
-  let bytes = match @protocol.encode_object_datagram(datagram) {
-    Ok(value) => value
-    Err(error) => return Err(Encoding(error))
-  }
-  if !self.capabilities.datagram_send_enabled {
-    return Err(DatagramSendUnavailable)
-  }
-  if bytes.length() > self.capabilities.max_datagram_length {
-    return Err(
-      DatagramTooLarge(bytes.length(), self.capabilities.max_datagram_length),
-    )
-  }
-  match
-    self.ensure_delivery_clock_timeouts(
-      subscription.object_timeout,
-      subscription.subgroup_timeout,
-    ) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  let now_ms = self.current_time()
-  self.note_published_location(
-    publisher_request_id,
-    datagram.group_id,
-    datagram.object_id,
-  )
-  let token = self.objects.allocate_datagram_token()
-  self.objects.record_datagram_track(
-    token,
-    publisher.track,
-    self.config.max_datagram_token_tracks,
-  )
-  self.emit_notice(Datagram(DatagramQueuedNotice(token)))
-  Ok(
-    (
-      token,
-      self.finish_actions([
-        object_datagram_action_with_timeout(
-          token,
-          bytes,
-          now_ms,
-          subscription.object_timeout,
-          subscription.subgroup_timeout,
-        ),
-      ]),
-    ),
-  )
-}
-
-///|
-/// Sends one Object Datagram to every active forwarding subscription of every
-/// active local Publishing request for `track`. Subscriptions whose filter
-/// excludes the Object are skipped; returns the tokens of the queued Datagrams.
-/// @effects-api
-fn Session::send_object_datagram_for_track(
-  self : Session,
-  track : @protocol.TrackName,
-  datagram : @protocol.ObjectDatagram,
-) -> Result[(Array[DatagramToken], Array[SessionAction]), SessionError] {
-  match self.ensure_open() {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  let publishers : Map[RequestId, TrackAlias] = Map([])
-  let mut base_alias : TrackAlias? = None
-  for (request_id, request) in self.requests.track_requests.requests {
-    if request.locally_initiated &&
-      request.kind == Publishing &&
-      request.is_accepted() &&
-      !request.is_terminal() &&
-      request.track == track {
-      match request.track_alias {
-        Some(track_alias_value) => {
-          publishers[request_id] = track_alias_value
-          if base_alias is None {
-            base_alias = Some(track_alias_value)
-          }
-        }
-        None => ()
-      }
-    }
-  }
-  guard base_alias is Some(base_alias) else { return Err(UnknownRequest) }
-  if !self.capabilities.datagram_send_enabled {
-    return Err(DatagramSendUnavailable)
-  }
-  let probe = match
-    @protocol.encode_object_datagram({
-      ..datagram,
-      track_alias: base_alias.to_uint64(),
-    }) {
-    Ok(value) => value
-    Err(error) => return Err(Encoding(error))
-  }
-  if probe.length() > self.capabilities.max_datagram_length {
-    return Err(
-      DatagramTooLarge(probe.length(), self.capabilities.max_datagram_length),
-    )
-  }
-  let tokens : Array[DatagramToken] = []
-  let actions : Array[SessionAction] = []
-  let queued_notices : Array[SessionNotice] = []
-  let now_ms = self.current_time()
-  for
-    (subscription_stream, subscription) in self.requests.track_requests.published_subscriptions {
-    let inbound = match
-      self.inbound_subscription_for_stream(subscription_stream) {
-      Some(value) => value
-      None => continue
-    }
-    let publisher_request_id = match inbound.publisher_request_id {
-      Some(value) => value
-      None => continue
-    }
-    let track_alias = match publishers.get(publisher_request_id) {
-      Some(value) => value
-      None => continue
-    }
-    if !inbound.core.state.is_accepted() || !subscription.forward {
-      continue
-    }
-    if !subscription_allows_object(
-        subscription.resolved_filter,
-        subscription.resolved_range_filters,
-        datagram.group_id,
-        datagram.object_id,
-        None,
-        datagram.publisher_priority,
-        datagram.properties,
-      ) {
-      continue
-    }
-    match
-      self.ensure_delivery_clock_timeouts(
-        subscription.object_timeout,
-        subscription.subgroup_timeout,
-      ) {
-      Ok(_) => ()
-      Err(error) => return Err(error)
-    }
-    let bytes = if track_alias == base_alias {
-      probe
-    } else {
-      match
-        @protocol.encode_object_datagram({
-          ..datagram,
-          track_alias: track_alias.to_uint64(),
-        }) {
-        Ok(value) => value
-        Err(error) => return Err(Encoding(error))
-      }
-    }
-    if bytes.length() > self.capabilities.max_datagram_length {
-      return Err(
-        DatagramTooLarge(bytes.length(), self.capabilities.max_datagram_length),
-      )
-    }
-    let token = self.objects.allocate_datagram_token()
-    self.objects.record_datagram_track(
-      token,
-      track,
-      self.config.max_datagram_token_tracks,
-    )
-    tokens.push(token)
-    actions.push(
-      object_datagram_action_with_timeout(
-        token,
-        bytes,
-        now_ms,
-        subscription.object_timeout,
-        subscription.subgroup_timeout,
-      ),
-    )
-    queued_notices.push(Datagram(DatagramQueuedNotice(token)))
-  }
-  for (publisher_request_id, _) in publishers {
-    self.note_published_location(
-      publisher_request_id,
-      datagram.group_id,
-      datagram.object_id,
-    )
-  }
-  for notice in queued_notices {
-    self.emit_notice(notice)
-  }
-  Ok((tokens, self.finish_actions(actions)))
-}
-
-///|
-/// Return the track a Datagram token was sent for, or `None` when the token is
-/// unknown or its record was evicted by `max_datagram_token_tracks`.
-pub fn Session::datagram_track(
-  self : Session,
-  token : DatagramToken,
-) -> @protocol.TrackName? {
-  self.objects.datagram_track(token)
-}
-
-///|
-fn Session::add_pending_joining_location(
-  self : Session,
-  publisher_request_id : RequestId,
-  stream : StreamId,
-) -> Unit {
-  self.requests.add_pending_joining_location(publisher_request_id, stream)
-}
-
-///|
-fn Session::remove_pending_joining_location(
-  self : Session,
-  publisher_request_id : RequestId,
-  stream : StreamId,
-) -> Unit {
-  self.requests.remove_pending_joining_location(publisher_request_id, stream)
-}
-
-///|
-fn Session::subscription_matches_publisher(
-  self : Session,
-  stream : StreamId,
-  subscription : PublishedSubscription,
-  publisher_request_id : RequestId,
-) -> Bool {
-  match self.subscription_stream_publisher(stream) {
-    Some(publisher) if !publisher.local_publish() =>
-      publisher.publisher_request_id == publisher_request_id
-    _ => subscription.request_id == publisher_request_id
-  }
-}
-
-///|
-fn Session::inbound_subscription_for_stream(
-  self : Session,
-  stream : StreamId,
-) -> InboundSubscription? {
-  match self.router.owner(stream) {
-    Some(owner) if owner.family() == InboundSubscriptionFamily =>
-      self.requests.inbound_subscription(stream)
-    _ => None
-  }
-}
-
-///|
-fn Session::note_published_location(
-  self : Session,
-  publisher_request_id : RequestId,
-  group_id : UInt64,
-  object_id : UInt64,
-) -> Unit {
-  match self.requests.largest_published_location(publisher_request_id) {
-    Some((previous_group, previous_object)) if previous_group > group_id ||
-      (previous_group == group_id && previous_object >= object_id) => ()
-    _ =>
-      self.requests.track_requests.largest_published_locations[publisher_request_id] = (
-        group_id, object_id,
-      )
-  }
-  self.observe_group_id(publisher_request_id, group_id)
-  match
-    self.requests.track_requests.pending_joining_locations.get(
-      publisher_request_id,
-    ) {
-    Some(streams) => {
-      let mut index = 0
-      while index < streams.length() {
-        let stream = streams[index]
-        let mut remove = false
-        match self.requests.published_subscription(stream) {
-          Some(subscription) =>
-            if subscription.joining_location is None && subscription.forward {
-              if self.subscription_matches_publisher(
-                  stream, subscription, publisher_request_id,
-                ) {
-                subscription.joining_location = Some({
-                  group: group_id,
-                  object: object_id,
-                })
-                remove = true
-              }
-            } else {
-              remove = true
-            }
-          None => remove = true
-        }
-        if remove {
-          ignore(streams.remove(index))
-        } else {
-          index = index + 1
-        }
-      }
-      if streams.is_empty() {
-        self.requests.track_requests.pending_joining_locations.remove(
-          publisher_request_id,
-        )
-      }
-    }
-    None => ()
-  }
-}
-
-///|
-/// Advances the largest published location of a locally initiated, accepted,
-/// nonterminal publishing request monotonically and resolves pending joining
-/// subscriptions from the new tail. A location at or before the existing tail
-/// leaves all state unchanged.
-/// @effects-api
-fn Session::set_largest_published_location(
-  self : Session,
-  request_id : RequestId,
-  group_id : UInt64,
-  object_id : UInt64,
-) -> Result[Unit, SessionError] {
-  match self.ensure_open() {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  let request = match self.requests.track_request(request_id) {
-    Some(value) => value
-    None => return Err(UnknownRequest)
-  }
-  if request.kind != Publishing ||
-    !request.locally_initiated ||
-    !request.is_accepted() ||
-    request.is_terminal() {
-    return Err(UnexpectedMessage)
-  }
-  let advances = match self.requests.largest_published_location(request_id) {
-    None => true
-    Some((group, object)) =>
-      group_id > group || (group_id == group && object_id > object)
-  }
-  if advances {
-    self.note_published_location(request_id, group_id, object_id)
-  }
-  Ok(())
-}
-
-///|
-/// The Subgroup timer starts at the latest `Clock` event; raw Sans-I/O sessions
-/// need a fresh `Clock` immediately beforehand.
-/// @effects-api
-fn Session::finish_object_stream(
-  self : Session,
-  stream : StreamId,
-) -> Result[Array[SessionAction], SessionError] {
-  match self.ensure_open() {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  guard self.objects.outgoing(stream) is Some(outgoing) else {
-    return Err(UnknownStream)
-  }
-  if outgoing.finishing || outgoing.partial_object is Some(_) {
-    return Err(UnexpectedMessage)
-  }
-  match
-    self.require_delivery_timeout_capability(
-      outgoing.subscription_stream,
-      @protocol.track_property_subgroup_delivery_timeout,
-    ) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  match self.ensure_delivery_clock(outgoing.subscription_stream) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  let now_ms = self.current_time()
-  outgoing.finishing = true
-  let delivery_deadline_ms = self.subgroup_deadline(
-    outgoing.subscription_stream,
-    now_ms,
-  )
-  self.objects.note_outgoing_deadline(outgoing, delivery_deadline_ms)
-  Ok(self.finish_actions([SendFin(stream, b"")]))
-}
-
-///|
-/// If the owning subscription has a pending failure and no Object streams
-/// remain, the subscription finishes with PUBLISH_DONE.
-/// @effects-api
-fn Session::abort_object_stream(
-  self : Session,
-  stream : StreamId,
-  code : UInt64,
-) -> Result[Array[SessionAction], SessionError] {
-  match self.ensure_open() {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  self.abort_outgoing_object_stream(stream, code)
-}
-
-///|
-/// Requires all object streams for this subscription to be finished.
-/// @effects-api
-fn Session::publish_done(
-  self : Session,
-  subscription_stream : StreamId,
-  code : UInt64,
-  reason : Bytes,
-) -> Result[Array[SessionAction], SessionError] {
-  match self.ensure_open() {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  let publisher = match
-    self.active_subscription_publisher(subscription_stream) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let request_id = publisher.subscription_request_id
-  let local_publish = publisher.local_publish()
-  guard self.requests.published_subscription(subscription_stream)
-    is Some(subscription) else {
-    return Err(UnexpectedMessage)
-  }
-  if !subscription.pending_updates.is_empty() {
-    return Err(RequestUpdatePending)
-  }
-  let mut fill_open = false
-  for (_, fetch) in self.requests.fetch.fetches {
-    if fetch.fill &&
-      fetch.fill_owner == Some(subscription.request_id) &&
-      !fetch.core.state.is_terminal() {
-      fill_open = true
-    }
-  }
-  if subscription.open_stream_count != 0UL ||
-    fill_open ||
-    self.has_pending_object_streams(subscription_stream) {
-    return Err(Track(ObjectStreamsStillOpen))
-  }
-  let message = @protocol.PublishDoneMessage::{
-    code,
-    stream_count: subscription.opened_stream_count,
-    reason,
-  }
-  let bytes = match @protocol.encode_publish_done(message) {
-    Ok(value) => value
-    Err(error) => return Err(Encoding(error))
-  }
-  if local_publish {
-    let request = match self.requests.track_request(request_id) {
-      Some(value) => value
-      None => return Err(UnknownRequest)
-    }
-    request.mark_terminal()
-  } else {
-    let inbound = match
-      self.requests.inbound_subscription(subscription_stream) {
-      Some(value) => value
-      None => return Err(UnknownRequest)
-    }
-    inbound.core.state = Terminal
-  }
-  self.note_request_local_fin(subscription_stream)
-  self.emit_notice(Publish(PublishDoneNotice(request_id, message)))
-  let fill_actions = self.remove_fill_fetches(subscription.request_id, 0UL)
-  Ok(self.finish_actions(fill_actions + [SendFin(subscription_stream, bytes)]))
 }

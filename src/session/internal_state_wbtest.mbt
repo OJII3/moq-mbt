@@ -1,70 +1,84 @@
 ///|
-test "stream router owns route, tombstone, and peer-id invariants" {
-  let router = StreamRouter::new()
+test "stream table owns route, tombstone, and discarded invariants" {
+  let streams = StreamTable::new()
   let first = StreamId(4)
-  router.set_owner(first, TrackResponse(RequestId(2UL)))
-  assert_true(router.owner(first) is Some(TrackResponse(RequestId(2UL))))
-  router.map_peer_request(RequestId(2UL), first)
-  assert_true(router.peer_request_stream(RequestId(2UL)) == Some(first))
-  router.register_peer_update(RequestId(9UL), first)
-  router.mark_request_goaway(first, { uri: b"", timeout_ms: 5UL, }, Some(50UL))
-  assert_true(router.has_request_goaway(first))
-  assert_true(router.is_closed_route(first) == false)
-  router.mark_closed_route(first)
-  assert_true(router.is_closed_route(first))
-  assert_eq(router.evict_closed_routes(1UL).length(), 0)
+  streams.set_owner(first, TrackResponse(RequestId(2UL)))
+  assert_true(streams.owner(first) is Some(TrackResponse(RequestId(2UL))))
+  assert_true(streams.has_route(first))
+  assert_true(streams.is_closed_route(first) == false)
+  streams.mark_closed_route(first)
+  assert_true(streams.is_closed_route(first))
+  assert_eq(streams.evict_closed_routes(1UL).length(), 0)
   let second = StreamId(6)
-  router.set_owner(second, TrackResponse(RequestId(3UL)))
-  router.mark_closed_route(second)
-  let evicted = router.evict_closed_routes(1UL)
+  streams.set_owner(second, TrackResponse(RequestId(3UL)))
+  streams.mark_closed_route(second)
+  let evicted = streams.evict_closed_routes(1UL)
   assert_eq(evicted.length(), 1)
   assert_true(evicted[0] == first)
-  assert_true(router.owner(first) is None)
-  assert_true(router.peer_request_stream(RequestId(2UL)) is None)
-  assert_true(!router.has_request_goaway(first))
-  assert_true(router.stream_kind(first) is Some(Discarded))
-  assert_eq(router.metadata_entry_count(), 2UL)
+  assert_true(streams.owner(first) is None)
+  assert_true(streams.stream_kind(first) is Some(Discarded))
+  assert_eq(streams.metadata_entry_count(), 2UL)
   let third = StreamId(8)
-  router.set_owner(third, TrackResponse(RequestId(4UL)))
-  router.mark_closed_route(third)
-  ignore(router.evict_closed_routes(1UL))
-  assert_true(router.owner(second) is None)
-  assert_true(router.stream_kind(first) is None)
-  assert_eq(router.metadata_entry_count(), 2UL)
-  router.release_peer_update(RequestId(9UL), 0UL)
-  assert_true(router.peer_request_id_seen(RequestId(9UL)))
-  router.clear()
-  assert_true(router.owner(third) is None)
-  assert_eq(router.metadata_entry_count(), 0UL)
+  streams.set_owner(third, TrackResponse(RequestId(4UL)))
+  streams.mark_closed_route(third)
+  ignore(streams.evict_closed_routes(1UL))
+  assert_true(streams.owner(second) is None)
+  assert_true(streams.stream_kind(first) is None)
+  assert_eq(streams.metadata_entry_count(), 2UL)
+  streams.clear()
+  assert_true(streams.owner(third) is None)
+  assert_eq(streams.metadata_entry_count(), 0UL)
 }
 
 ///|
-test "stream router releases buffers and classification through methods" {
-  let router = StreamRouter::new()
+test "request table owns peer request and update id invariants" {
+  let table = RequestTable::new()
+  let first = StreamId(4)
+  table.map_peer_request(RequestId(2UL), first)
+  assert_true(table.peer_request_stream(RequestId(2UL)) == Some(first))
+  table.register_peer_update(RequestId(9UL), first)
+  assert_true(table.peer_request_id_seen(RequestId(9UL)))
+  table.release_peer_update(RequestId(9UL), 0UL)
+  assert_true(table.peer_request_id_seen(RequestId(9UL)))
+  assert_eq(table.metadata_entry_count(), 1UL)
+  table.release_peer_request_ids_for_stream(first)
+  assert_true(table.peer_request_stream(RequestId(2UL)) is None)
+  let goaways = RequestGoAwayState::new()
+  goaways.mark_request_goaway(first, { uri: b"", timeout_ms: 5UL, })
+  assert_true(goaways.has_request_goaway(first))
+  goaways.clear_request_goaway(first)
+  assert_true(!goaways.has_request_goaway(first))
+  goaways.clear()
+  table.clear()
+}
+
+///|
+test "stream table releases buffers and classification through methods" {
+  let table = StreamTable::new()
   let counter = BufferCounter::new()
   let stream = StreamId(10)
-  router.set_unclassified_buffer(stream, ByteQueue::tracked(counter))
+  table.set_unclassified_buffer(stream, ByteQueue::tracked(counter))
   let inbound = ByteQueue::tracked(counter)
   inbound.append(b"\x01")
-  router.set_inbound_buffer(stream, inbound)
-  assert_true(router.has_unclassified_buffer(stream))
-  assert_true(router.unclassified_buffer(stream) is Some(_))
-  assert_true(router.inbound_buffer(stream) is Some(_))
+  table.set_inbound_buffer(stream, inbound)
+  assert_true(table.unclassified_buffer(stream) is Some(_))
+  assert_true(table.inbound_buffer(stream) is Some(_))
   assert_eq(counter.bytes, 1UL)
-  router.set_stream_kind(stream, Request)
-  assert_true(router.stream_kind(stream) is Some(Request))
-  router.release_unclassified_buffer(stream)
-  assert_true(!router.has_unclassified_buffer(stream))
-  router.release_inbound_buffer(stream)
-  assert_true(router.inbound_buffer(stream) is None)
-  assert_true(router.has_inbound_buffer(stream) == false)
+  table.set_stream_kind(stream, Request)
+  assert_true(table.stream_kind(stream) is Some(Request))
+  assert_true(table.unclassified_buffer(stream) is None)
+  table.release_unclassified_buffer(stream)
+  assert_true(table.unclassified_buffer(stream) is None)
+  assert_true(table.inbound_buffer(stream) is None)
+  assert_true(table.has_inbound_buffer(stream) == false)
   assert_eq(counter.bytes, 0UL)
-  router.clear_discarded_stream(stream)
-  assert_true(router.stream_kind(stream) is None)
+  table.set_stream_kind(stream, Discarded)
+  table.clear_discarded_stream(stream)
+  assert_true(table.stream_kind(stream) is None)
 }
 
 ///|
-test "object stream registry owns token and deadline invariants" {
+test "object stream registry owns token and pending invariants" {
   let registry = ObjectStreamRegistry::new()
   let header = @protocol.SubgroupHeader::{
     track_alias: 1UL,
@@ -83,6 +97,15 @@ test "object stream registry owns token and deadline invariants" {
   assert_true(registry.stream_for_token(token) is None)
   assert_eq(registry.allocate_datagram_token().to_uint64(), 0UL)
   assert_eq(registry.allocate_datagram_token().to_uint64(), 1UL)
+  assert_true(registry.has_pending_work())
+  ignore(registry.cancel_pending_for_subscription(StreamId(4), 7UL))
+  assert_true(
+    registry.pending(token).unwrap().cancelled_error_code == Some(7UL),
+  )
+  ignore(registry.remove_pending(token))
+  ignore(registry.remove_pending(second_token))
+  assert_true(!registry.has_pending_work())
+  let streams = StreamTable::new()
   let outgoing = OutgoingObjectStream::{
     subscription_stream: StreamId(4),
     header,
@@ -91,38 +114,25 @@ test "object stream registry owns token and deadline invariants" {
     resolved_subgroup_id: None,
     finishing: false,
     abort_sent: false,
-    delivery_deadline_ms: Some(100UL),
     partial_object: None,
   }
-  registry.register_outgoing(StreamId(8), outgoing)
-  assert_eq(registry.timed_outgoing_streams, 1)
-  assert_true(registry.stream_for_token(token) == Some(StreamId(8)))
-  assert_true(registry.outgoing(StreamId(8)) is Some(_))
-  assert_true(registry.expire_outgoing_streams(99UL).is_empty())
-  assert_eq(registry.expire_outgoing_streams(1000UL).length(), 1)
-  registry.note_outgoing_deadline(outgoing, None)
-  assert_eq(registry.timed_outgoing_streams, 0)
-  ignore(registry.close_outgoing(StreamId(8)))
-  assert_true(registry.stream_for_token(token) is None)
-  assert_true(registry.has_active_work())
-  registry.cancel_pending_for_subscription(StreamId(4), 7UL)
-  assert_true(
-    registry.pending(token).unwrap().cancelled_error_code == Some(7UL),
-  )
-  ignore(registry.remove_pending(token))
-  ignore(registry.remove_pending(second_token))
-  assert_true(!registry.has_active_work())
+  streams.register_outgoing(StreamId(8), outgoing)
+  assert_true(streams.outgoing(StreamId(8)) is Some(_))
+  assert_true(streams.outgoing_streams_for(StreamId(4)) == [StreamId(8)])
+  assert_true(streams.close_outgoing(StreamId(8)) is Some(_))
+  assert_true(streams.outgoing(StreamId(8)) is None)
 }
 
 ///|
-test "object stream registry ignores and releases incoming streams" {
-  let registry = ObjectStreamRegistry::new()
+test "stream table ignores and releases incoming streams" {
+  let table = StreamTable::new()
   let counter = BufferCounter::new()
   let stream = StreamId(12)
-  let incoming = registry.incoming_or_init(stream, counter)
-  incoming.buffer.append(b"ab")
-  assert_true(registry.incoming(stream) is Some(_))
-  assert_true(registry.has_incoming_for(RequestId(1UL)) == false)
+  let incoming = table.incoming_or_init(stream, counter)
+  let buffer = table.ensure_buffer(stream, counter)
+  buffer.append(b"ab")
+  assert_true(table.incoming(stream) is Some(_))
+  assert_true(table.incoming_streams_for(RequestId(1UL)).is_empty())
   incoming.route = Some({
     request_id: RequestId(1UL),
     header: {
@@ -145,15 +155,15 @@ test "object stream registry ignores and releases incoming streams" {
     }),
     last_object_id: None,
   })
-  assert_true(registry.has_incoming_for(RequestId(1UL)))
-  assert_eq(registry.incoming_streams_for(RequestId(1UL)).length(), 1)
-  registry.release_incoming(stream)
-  assert_true(registry.incoming(stream) is None)
+  assert_true(!table.incoming_streams_for(RequestId(1UL)).is_empty())
+  assert_eq(table.incoming_streams_for(RequestId(1UL)).length(), 1)
+  table.release_incoming(stream)
+  assert_true(table.incoming(stream) is None)
   assert_eq(counter.bytes, 0UL)
-  registry.ignore_stream(stream, RequestId(1UL), false)
-  assert_true(registry.is_ignored(stream))
-  assert_true(registry.remove_ignored(stream) is Some(_))
-  assert_true(!registry.is_ignored(stream))
+  table.ignore_stream(stream, RequestId(1UL), false)
+  assert_true(table.is_ignored(stream))
+  assert_true(table.remove_ignored(stream) is Some(_))
+  assert_true(!table.is_ignored(stream))
 }
 
 ///|
@@ -173,6 +183,36 @@ test "notice log stages, rolls back, and drains emitted notices" {
 }
 
 ///|
+fn internal_test_track_request() -> ClientRequest {
+  {
+    kind: Subscribing,
+    properties: b"",
+    track: { namespace_fields: [], name: b"t", },
+    locally_initiated: true,
+    track_alias: None,
+    core: RequestCore::new(BufferCounter::new(), None),
+    dynamic_groups: false,
+    object_drain: {
+      state: @lifecycle.ObjectDrainState::new(),
+      pending_done: None,
+      pending_done_expired: false,
+      pending_done_timeout_ms: 0UL,
+    },
+    parameters: [],
+    desired_parameters: [],
+    forward: true,
+    group_order: Ascending,
+    object_timeout: 0UL,
+    subgroup_timeout: 0UL,
+    joining_location: None,
+    pending_local_update: None,
+    update_failed: false,
+    fill_parameters: None,
+    namespace_publisher: false,
+  }
+}
+
+///|
 test "request table owns joining-location and lookup invariants" {
   let table = RequestTable::new()
   assert_true(table.track_request(RequestId(1UL)) is None)
@@ -180,24 +220,16 @@ test "request table owns joining-location and lookup invariants" {
   assert_true(table.fetch_record(RequestId(1UL)) is None)
   assert_true(table.namespace_request(RequestId(1UL)) is None)
   assert_true(table.track_status_request(RequestId(1UL)) is None)
+  let request = internal_test_track_request()
+  request.mark_terminal()
+  table.insert_track_request(RequestId(2UL), request)
   table.add_pending_joining_location(RequestId(2UL), StreamId(4))
-  assert_true(
-    table.track_requests.pending_joining_locations.get(RequestId(2UL))
-    is Some(_),
-  )
+  assert_eq(table.pending_joining_locations(RequestId(2UL)).length(), 1)
   table.add_pending_joining_location(RequestId(2UL), StreamId(4))
-  assert_eq(
-    table.track_requests.pending_joining_locations
-    .get(RequestId(2UL))
-    .unwrap()
-    .length(),
-    1,
-  )
+  assert_eq(table.pending_joining_locations(RequestId(2UL)).length(), 1)
   table.remove_pending_joining_location(RequestId(2UL), StreamId(4))
-  assert_true(
-    table.track_requests.pending_joining_locations.get(RequestId(2UL)) is None,
-  )
-  assert_eq(table.retained_record_count(), 0UL)
+  assert_true(table.pending_joining_locations(RequestId(2UL)).is_empty())
+  assert_eq(table.retained_record_count(), 1UL)
   assert_true(!table.has_active_work())
   table.clear()
 }
@@ -214,9 +246,8 @@ test "control state exposes transition methods" {
   control.bind_peer_stream(StreamId(6))
   assert_true(control.is_peer_stream(StreamId(6)))
   assert_true(!control.goaway_sent())
-  control.mark_goaway_sent(Some(100UL))
+  control.mark_goaway_sent()
   assert_true(control.goaway_sent())
-  assert_true(control.goaway_deadline() == Some(100UL))
   assert_true(!control.goaway_received())
   assert_true(!control.peer_goaway_received())
   control.mark_goaway_received()

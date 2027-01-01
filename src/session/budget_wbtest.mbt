@@ -83,9 +83,7 @@ test "session aggregate budget charges active request records" {
   let stream = StreamId(40)
   ignore(session.receive(InboundStreamStarted(stream, Bidirectional)))
   assert_eq(session.receive(StreamData(stream, frame)), Ok([]))
-  let inbound = session.requests.track_requests.inbound_subscriptions
-    .get(stream)
-    .unwrap()
+  let inbound = session.requests.inbound_subscription(stream).unwrap()
   assert_true(inbound.core.state.is_pending())
   assert_eq(session.session_buffered_bytes(), 64UL)
   assert_eq(

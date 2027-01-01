@@ -62,7 +62,7 @@ fn Session::check_finish_group(
 ) -> Result[Unit, SessionError] {
   match self.objects.stream_for_token(token) {
     Some(stream) =>
-      match self.objects.outgoing(stream) {
+      match self.streams.outgoing(stream) {
         Some(outgoing) => {
           match self.ensure_open() {
             Ok(_) => ()
@@ -105,7 +105,7 @@ fn Session::check_abort_group(
 ) -> Result[Unit, SessionError] {
   match self.objects.stream_for_token(token) {
     Some(stream) =>
-      match self.objects.outgoing(stream) {
+      match self.streams.outgoing(stream) {
         Some(outgoing) =>
           if outgoing.finishing && !self.capabilities.abort_after_fin_supported {
             Err(DeliveryTimeoutUnsupported)
@@ -151,7 +151,7 @@ fn Session::begin_object_on_token(
   guard self.objects.stream_for_token(token) is Some(stream) else {
     return Err(ObjectStreamNotReady)
   }
-  let outgoing = match self.objects.outgoing(stream) {
+  let outgoing = match self.streams.outgoing(stream) {
     Some(outgoing) => outgoing
     None => return Err(UnknownStream)
   }
@@ -214,7 +214,7 @@ fn Session::write_object_chunk(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.objects.outgoing(stream) is Some(outgoing) else {
+  guard self.streams.outgoing(stream) is Some(outgoing) else {
     return Err(UnknownStream)
   }
   let subscription = match
@@ -271,7 +271,7 @@ fn Session::finish_object_chunk(
   stream : StreamId,
   object_id : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  guard self.objects.outgoing(stream) is Some(outgoing) else {
+  guard self.streams.outgoing(stream) is Some(outgoing) else {
     return Err(UnknownStream)
   }
   let partial = match outgoing.partial_object {

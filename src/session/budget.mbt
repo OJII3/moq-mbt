@@ -1,6 +1,7 @@
 ///|
 fn Session::session_buffered_bytes(self : Session) -> UInt64 {
-  let metadata_entries = self.router.metadata_entry_count() +
+  let metadata_entries = self.streams.metadata_entry_count() +
+    self.requests.metadata_entry_count() +
     self.retained_request_record_count()
   self.buffer_counter.bytes +
   self.control.buffered_bytes().to_uint64() +

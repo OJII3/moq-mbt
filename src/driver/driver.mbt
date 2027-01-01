@@ -125,6 +125,9 @@ pub(all) enum SessionDriverOverflowPolicy {
 ///   staging overflow is always terminal (`PendingOverflow`).
 ///
 /// Stream writes are divided into chunks of at most `max_send_chunk_bytes`.
+/// Zero (including a negative value normalized to zero) is clamped to one
+/// byte so writes still make progress one byte at a time; an empty FIN stays
+/// empty.
 #derive(Debug, Eq)
 pub(all) struct SessionDriverConfig {
   max_in_flight_opens : Int32
@@ -132,6 +135,8 @@ pub(all) struct SessionDriverConfig {
   max_in_flight_datagrams : Int32
   max_pending_actions : Int32
   max_pending_bytes : Int64
+  /// Maximum stream write chunk size in bytes. Default 65536. Zero or a
+  /// negative value (normalized to zero) is clamped to one byte.
   max_send_chunk_bytes : Int32
   max_pending_notices : Int32
   max_pending_notice_bytes : Int64
@@ -237,9 +242,8 @@ pub(all) enum DriverDispatchResult {
 /// `Closed` means the session reached its terminal closed state (the event was
 /// ignored). `DriverFailed` means the driver entered its terminal failure
 /// state (the event was ignored).
-/// A local `ClockNotInitialized` condition is not fatal: the session keeps
-/// the event's frames buffered and reports `Accepted`; install a clock with
-/// `set_clock` / `set_now_ms` and call `tick` or `pump` to resume them.
+/// Peer input never returns `ClockNotInitialized`; the driver installs its
+/// shared clock before feeding transport events.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum DriverReceiveResult {
@@ -1304,10 +1308,7 @@ fn[T : SessionTransport] SessionDriver::deliver_events(
           Err(error) => {
             self.drain_session_notices()
             if !self.failed {
-              match error {
-                ClockNotInitialized => self.mark_update()
-                _ => self.fail_session(error)
-              }
+              self.fail_session(error)
             }
           }
         }

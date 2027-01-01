@@ -1,4 +1,48 @@
 ///|
+fn test_route_count(session : Session) -> Int32 {
+  let mut count = 0
+  for (_, entry) in session.streams.entries {
+    if entry.route is Some(_) {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
+fn test_unclassified_buffer_count(session : Session) -> Int32 {
+  let mut count = 0
+  for (_, entry) in session.streams.entries {
+    if entry.kind is None && entry.buffer is Some(_) {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
+fn test_incoming_object_stream_count(session : Session) -> Int32 {
+  let mut count = 0
+  for (_, entry) in session.streams.entries {
+    if entry.incoming is Some(_) {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
+fn test_discarded_kind_count(session : Session) -> Int32 {
+  let mut count = 0
+  for (_, entry) in session.streams.entries {
+    if entry.kind is Some(Discarded) {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
 fn tombstone_session_config(
   max_closed_request_stream_routes : UInt64,
 ) -> SessionConfig {
@@ -76,19 +120,13 @@ test "closed request-stream routes evict oldest tombstones but keep active route
   let first_stream = StreamId(22)
   let second_stream = StreamId(24)
   let third_stream = StreamId(26)
-  assert_true(session.router.request_stream_routes.get(StreamId(20)) is Some(_))
-  assert_true(session.router.request_stream_routes.get(first_stream) is None)
-  assert_true(
-    session.router.request_stream_routes.get(second_stream) is Some(_),
-  )
-  assert_true(session.router.request_stream_routes.get(third_stream) is Some(_))
-  assert_eq(session.router.request_stream_routes.length(), 3)
-  assert_eq(session.router.closed_request_stream_routes, [
-    second_stream, third_stream,
-  ])
-  assert_true(
-    !session.router.closed_request_stream_routes.contains(StreamId(20)),
-  )
+  assert_true(session.streams.has_route(StreamId(20)))
+  assert_true(!session.streams.has_route(first_stream))
+  assert_true(session.streams.has_route(second_stream))
+  assert_true(session.streams.has_route(third_stream))
+  assert_eq(test_route_count(session), 3)
+  assert_eq(session.streams.closed_routes, [second_stream, third_stream])
+  assert_true(!session.streams.closed_routes.contains(StreamId(20)))
 
   assert_eq(session.receive(StreamData(first_stream, b"late")), Ok([]))
   assert_eq(session.receive(SendCompleted(first_stream, Sent)), Ok([]))
@@ -103,8 +141,8 @@ test "closed request-stream routes evict oldest tombstones but keep active route
 
   ignore(session.receive(PeerClosed(0UL)))
   ignore(session.take_notices())
-  assert_true(session.router.request_stream_routes.is_empty())
-  assert_true(session.router.closed_request_stream_routes.is_empty())
+  assert_true(test_route_count(session) == 0)
+  assert_true(session.streams.closed_routes.is_empty())
 }
 
 ///|
@@ -136,14 +174,14 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
   let pruned = StreamId(40)
   let evicted = StreamId(42)
   let newest = StreamId(44)
-  assert_true(session.router.request_stream_routes.get(evicted) is None)
-  assert_true(session.router.request_stream_routes.get(newest) is Some(_))
-  assert_true(session.router.inbound_stream_kinds.get(pruned) is None)
-  assert_eq(session.router.request_stream_routes.length(), 1)
-  assert_eq(session.router.closed_request_stream_routes, [newest])
-  assert_true(session.router.peer_request_ids.get(RequestId(1UL)) is None)
-  assert_true(session.router.peer_request_ids.get(RequestId(3UL)) is None)
-  assert_eq(session.router.peer_request_ids.get(RequestId(5UL)), Some(newest))
+  assert_true(!session.streams.has_route(evicted))
+  assert_true(session.streams.has_route(newest))
+  assert_true(session.streams.stream_kind(pruned) is None)
+  assert_eq(test_route_count(session), 1)
+  assert_eq(session.streams.closed_routes, [newest])
+  assert_true(session.requests.peer_request_ids.get(RequestId(1UL)) is None)
+  assert_true(session.requests.peer_request_ids.get(RequestId(3UL)) is None)
+  assert_eq(session.requests.peer_request_ids.get(RequestId(5UL)), Some(newest))
 
   let late_new_request = @protocol.encode_subscribe({
     request_id: 7UL,
@@ -152,8 +190,8 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
   }).unwrap()
   assert_eq(session.receive(StreamData(evicted, late_new_request)), Ok([]))
   assert_eq(session.take_notices(), [])
-  assert_true(session.router.request_stream_routes.get(evicted) is None)
-  assert_true(session.router.peer_request_ids.get(RequestId(7UL)) is None)
+  assert_true(!session.streams.has_route(evicted))
+  assert_true(session.requests.peer_request_ids.get(RequestId(7UL)) is None)
 
   let late_newest_request = @protocol.encode_subscribe({
     request_id: 9UL,
@@ -162,7 +200,7 @@ test "evicted peer request stream cannot be misdelivered as a new peer request" 
   }).unwrap()
   assert_eq(session.receive(StreamData(newest, late_newest_request)), Ok([]))
   assert_eq(session.take_notices(), [])
-  assert_true(session.router.peer_request_ids.get(RequestId(9UL)) is None)
+  assert_true(session.requests.peer_request_ids.get(RequestId(9UL)) is None)
 }
 
 ///|
@@ -182,21 +220,13 @@ test "many evictions keep discarded markers bounded and newest tombstones absorb
     ignore(session.cancel_request(request_id))
     ignore(session.take_notices())
   }
-  assert_eq(session.router.closed_request_stream_routes.length(), 2)
-  assert_eq(session.router.discarded_request_stream_routes.length(), 2)
-  assert_eq(session.router.request_stream_routes.length(), 2)
-  let mut discarded_count = 0
-  for (_, kind) in session.router.inbound_stream_kinds {
-    if kind is Discarded {
-      discarded_count += 1
-    }
-  }
-  assert_eq(discarded_count, 2)
-  assert_true(session.router.inbound_stream_kinds.get(streams[0]) is None)
-  assert_true(session.router.inbound_stream_kinds.get(streams[3]) is None)
-  assert_true(
-    !session.router.discarded_request_stream_routes.contains(streams[0]),
-  )
+  assert_eq(session.streams.closed_routes.length(), 2)
+  assert_eq(session.streams.discarded_routes.length(), 2)
+  assert_eq(test_route_count(session), 2)
+  assert_eq(test_discarded_kind_count(session), 2)
+  assert_true(session.streams.stream_kind(streams[0]) is None)
+  assert_true(session.streams.stream_kind(streams[3]) is None)
+  assert_true(!session.streams.discarded_routes.contains(streams[0]))
 
   for index = 8; index < 12; index = index + 1 {
     assert_eq(session.receive(StreamData(streams[index], b"late")), Ok([]))
@@ -231,19 +261,19 @@ test "evicting a peer request stream clears request GOAWAY indexes" {
     ignore(session.take_notices())
     assert_eq(session.receive(StreamData(stream, goaway)), Ok([]))
     ignore(session.take_notices())
-    assert_true(session.router.request_goaway_messages.get(stream) is Some(_))
-    assert_true(session.router.request_goaway_deadlines.get(stream) is Some(_))
+    assert_true(session.goaways.has_request_goaway(stream))
+    assert_true(session.deadlines.has(ReceivedRequestGoAway(stream)))
     ignore(session.cancel_request(RequestId(request_id)).unwrap())
     ignore(session.take_notices())
   }
   let evicted = StreamId(50)
   let newest = StreamId(52)
-  assert_true(session.router.request_stream_routes.get(evicted) is None)
-  assert_true(session.router.request_goaway_messages.get(evicted) is None)
-  assert_true(session.router.request_goaway_deadlines.get(evicted) is None)
-  assert_true(session.router.peer_request_ids.get(RequestId(1UL)) is None)
-  assert_eq(session.router.peer_request_ids.get(RequestId(3UL)), Some(newest))
-  assert_true(session.router.request_goaway_messages.get(newest) is Some(_))
+  assert_true(!session.streams.has_route(evicted))
+  assert_true(!session.goaways.has_request_goaway(evicted))
+  assert_true(!session.deadlines.has(ReceivedRequestGoAway(evicted)))
+  assert_true(session.requests.peer_request_ids.get(RequestId(1UL)) is None)
+  assert_eq(session.requests.peer_request_ids.get(RequestId(3UL)), Some(newest))
+  assert_true(session.goaways.has_request_goaway(newest))
 }
 
 ///|
@@ -271,9 +301,9 @@ test "evicted peer request IDs can no longer be cancelled" {
     ignore(session.cancel_request(RequestId(request_id)).unwrap())
     ignore(session.take_notices())
   }
-  assert_true(session.router.peer_request_ids.get(RequestId(1UL)) is None)
+  assert_true(session.requests.peer_request_ids.get(RequestId(1UL)) is None)
   assert_eq(
-    session.router.peer_request_ids.get(RequestId(3UL)),
+    session.requests.peer_request_ids.get(RequestId(3UL)),
     Some(StreamId(62)),
   )
   assert_eq(session.cancel_request(RequestId(1UL)), Err(UnknownRequest))
@@ -297,6 +327,6 @@ test "zero closed request route bound keeps all tombstones for the session" {
     ignore(session.cancel_request(request_id))
     ignore(session.take_notices())
   }
-  assert_eq(session.router.request_stream_routes.length(), 3)
-  assert_eq(session.router.closed_request_stream_routes.length(), 3)
+  assert_eq(test_route_count(session), 3)
+  assert_eq(session.streams.closed_routes.length(), 3)
 }

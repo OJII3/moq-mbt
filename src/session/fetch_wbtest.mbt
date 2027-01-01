@@ -1400,8 +1400,8 @@ test "rejecting a queued FETCH update clears all pending peer update IDs" {
   )
   assert_true(actions.contains(AbortSend(StreamId(30), error.code)))
   assert_eq(server.state(), Active)
-  assert_true(server.router.peer_update_ids.is_empty())
-  assert_eq(server.router.peer_update_id_history, [
+  assert_true(server.requests.peer_update_ids.is_empty())
+  assert_eq(server.requests.peer_update_id_history, [
     RequestId(3UL),
     RequestId(5UL),
   ])
