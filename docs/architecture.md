@@ -34,7 +34,8 @@ WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時に
 | `replay` | 有界メモリ履歴と peer `SUBSCRIBE` / `FETCH` / fill fetch 応答 | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false |
 | `interop_fixture` | interop client と probe が共有する payload fixture | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | false |
 | `interop_runner` | `moq-interop-runner` test client と probe 用ヘルパー | native | `driver`, `primitives`, `native_transport`, `protocol`, `session` | false |
-| `test_support` | `ScriptedTransport` と `FakeClock` などの公開テストサポート | 全ターゲット（既定） | `driver`, `protocol`, `session` | false |
+| `test_fakes` | 依存なしのテスト用フェイク（`FakeClock`） | 全ターゲット（既定） | なし | false |
+| `test_support` | `ScriptedTransport` とセッションヘルパーなどの公開テストサポート（`FakeClock` を再公開） | 全ターゲット（既定） | `driver`, `protocol`, `session`, `test_fakes` | false |
 | `cmd/relay_server` | ネイティブリレーサーバー CLI | native | `native_relay`, `native_transport`, `relay_core` | false |
 | `cmd/setup_probe` | SETUP handshake probe CLI | native | `native_transport`, `protocol`, `session` | false |
 | `cmd/track_probe` | publish/subscribe などの probe CLI と interop client の入口 | native | `driver`, `interop_fixture`, `interop_runner`, `native_transport`, `protocol`, `session` | false |
@@ -57,7 +58,7 @@ target の「全ターゲット（既定）」は `moon.pkg` に `supported_targ
 
 - ライブラリパッケージは `src/` 直下に役割名で置き、`moq_` などの実装名 prefix を付けない。
 - プラットフォームアダプターは `native_transport`、`browser_transport`、`native_relay` とし、対応プラットフォームを名前で示す。
-- テスト・計測・probe 用の support パッケージは `test_support`、`interop_fixture`、`interop_runner` とする。`test_support` の依存なしフェイクを葉パッケージへ分ける計画は [test-support-leaf-package.md](test-support-leaf-package.md) を参照する（未実装）。
+- テスト・計測・probe 用の support パッケージは `test_support`、`interop_fixture`、`interop_runner` とする。依存を持たないテスト用フェイクは葉パッケージ `test_fakes` に置き、`test_support` は `FakeClock` を再公開する。`session` や `driver` のテストは `test_support` を import すると循環するため `test_fakes` を直接 import する。
 - 実行ファイルは `src/cmd/<binary_name>` に置く。
 - MoonBit の example は `src/examples/<name>` に置く。`moon.mod` の `source = "src"` のため、MoonBit パッケージでないブラウザアプリなどは top-level の `examples/<name>` に置く。
 - blackbox test は `*_test.mbt`、whitebox test は `*_wbtest.mbt` とする。

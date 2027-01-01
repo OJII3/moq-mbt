@@ -7,5 +7,6 @@ import {
 }
 
 import {
+  "OJII3/moq-mbt/test_fakes",
   "moonbitlang/core/bench",
 } for "wbtest"

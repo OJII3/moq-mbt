@@ -16,3 +16,9 @@ Abort and close calls are recorded without automatically settling pending
 operations; complete pending operations explicitly with outcomes from `driver`.
 Completion callbacks run synchronously and may immediately produce more driver
 calls through the pump.
+
+The dependency-free fakes live in the leaf package
+`OJII3/moq-mbt/test_fakes`. `test_support` re-exports `FakeClock`, so existing
+`@test_support.FakeClock` callers do not change. Tests inside `session` and
+`driver` cannot import `test_support` (it depends on them) and import
+`OJII3/moq-mbt/test_fakes` directly instead.
