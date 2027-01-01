@@ -119,13 +119,15 @@ fn Session::resubscribe_desired(
   self : Session,
 ) -> Result[Array[SessionAction], SessionError] {
   for desired in self.desired_subscriptions {
-    if range_filters_invalid(desired.parameters, self.peer_max_filter_ranges) {
+    let parameters = self.desired_subscription_parameters(desired.parameters)
+    if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
       return Err(InvalidFilter)
     }
   }
   let actions : Array[SessionAction] = []
   for desired in self.desired_subscriptions {
-    match self.start_subscription_request(desired.track, desired.parameters) {
+    let parameters = self.desired_subscription_parameters(desired.parameters)
+    match self.start_subscription_request(desired.track, parameters) {
       Ok((_, request_actions)) => actions.append(request_actions)
       Err(error) => return Err(error)
     }

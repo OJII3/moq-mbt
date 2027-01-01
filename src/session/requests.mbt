@@ -1110,7 +1110,11 @@ fn Session::subscribe_track(
 ) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   match self.start_subscription_request(track, parameters) {
     Ok((request_id, actions)) => {
-      self.remember_desired_subscription(track, parameters)
+      match self.requests.track_request(request_id) {
+        Some(request) =>
+          self.remember_desired_subscription(track, request.desired_parameters)
+        None => ()
+      }
       Ok((request_id, actions))
     }
     Err(error) => Err(error)
@@ -1137,6 +1141,7 @@ fn Session::start_subscription_request(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  let desired_parameters = self.desired_subscription_parameters(parameters)
   let request_id = self.allocate_request_id()
   self.requests.track_requests.requests[request_id] = {
     kind: Subscribing,
@@ -1155,7 +1160,7 @@ fn Session::start_subscription_request(
       pending_done_timeout_ms: 0UL,
     },
     parameters,
-    desired_parameters: parameters.copy(),
+    desired_parameters,
     forward: subscription_forward(parameters),
     object_timeout: resolve_delivery_timeout(
       b"", parameters, @protocol.track_property_object_delivery_timeout,

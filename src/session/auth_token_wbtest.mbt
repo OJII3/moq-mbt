@@ -450,7 +450,7 @@ test "outbound encode failure does not commit alias registration" {
 }
 
 ///|
-test "desired subscriptions retain original authorization token parameters" {
+test "desired subscriptions normalize authorization token parameters to UseValue" {
   let client = token_test_client_ready([], Some(100UL))
   let (request_id, _) = client
     .subscribe_track(token_test_track(), parameters=[
@@ -459,7 +459,7 @@ test "desired subscriptions retain original authorization token parameters" {
     .unwrap()
   let desired = client.desired_subscriptions()
   assert_eq(desired.length(), 1)
-  assert_eq(desired[0].parameters, [AuthorizationToken(Register(1, 7, b"x"))])
+  assert_eq(desired[0].parameters, [AuthorizationToken(UseValue(7, b"x"))])
   ignore(
     client.receive(StreamOpened(Request(request_id), StreamId(30))).unwrap(),
   )
@@ -1229,13 +1229,17 @@ test "SETUP Register plus UseAlias duplicate closes 0x16 including downgraded Re
 
 ///|
 test "local SETUP with duplicate resolved token values is rejected at Session::new" {
-  let setup = token_test_setup(
+  let cases : Array[Array[@protocol.AuthToken]] = [
     [Register(1, 7, b"x"), Register(2, 7, b"x")],
-    None,
-  )
-  match Session::new(Server, Draft22, setup) {
-    Ok(_) => fail("expected duplicate local SETUP token error")
-    Err(error) => assert_eq(error, MalformedAuthToken)
+    [UseValue(7, b"x"), UseValue(7, b"x")],
+    [Register(1, 7, b"x"), UseAlias(1)],
+  ]
+  for tokens in cases {
+    let setup = token_test_setup(tokens, None)
+    match Session::new(Server, Draft22, setup) {
+      Ok(_) => fail("expected duplicate local SETUP token error")
+      Err(error) => assert_eq(error, MalformedAuthToken)
+    }
   }
 }
 
@@ -1299,16 +1303,18 @@ test "FETCH auth token rejection rejects all pending updates and terminates the 
   )
   assert_true(actions.contains(AbortSend(StreamId(42), 0x4UL)))
   let notices = server.take_notices()
-  assert_true(
-    notices.contains(
-      Fetch(
-        PeerFetchUpdateRejectedNotice(
-          InboundRequestUpdate::new(2UL, 8UL, 40),
-          auth_token_request_error(0x4UL),
+  for rejected_id in [4UL, 6UL, 8UL] {
+    assert_true(
+      notices.contains(
+        Fetch(
+          PeerFetchUpdateRejectedNotice(
+            InboundRequestUpdate::new(2UL, rejected_id, 40),
+            auth_token_request_error(0x4UL),
+          ),
         ),
       ),
-    ),
-  )
+    )
+  }
   assert_eq(server.auth_tokens().length(), 1)
   ignore(server.receive(InboundStreamStarted(StreamId(44), Bidirectional)))
   let reuse = @protocol.encode_fetch({ request_id: 4UL, track, parameters: [], }).unwrap()
@@ -1390,6 +1396,7 @@ test "resubscribe resends original authorization token parameters" {
   let track = token_test_track()
   let original : Array[@protocol.MessageParameter] = [
     AuthorizationToken(Register(1, 7, b"x")),
+    AuthorizationToken(UseAlias(1)),
   ]
   let (request_id, _) = client
     .subscribe_track(track, parameters=original)
@@ -1411,7 +1418,10 @@ test "resubscribe resends original authorization token parameters" {
   )
   ignore(client.take_notices())
   let desired = client.desired_subscriptions()
-  assert_eq(desired, [{ track, parameters: original, }])
+  let resolved : Array[@protocol.MessageParameter] = [
+    AuthorizationToken(UseValue(7, b"x")),
+  ]
+  assert_eq(desired, [{ track, parameters: resolved, }])
   let reconnected = Session::new(
     Client,
     Draft22,
@@ -1434,7 +1444,7 @@ test "resubscribe resends original authorization token parameters" {
   ignore(
     reconnected.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
   )
-  let frame = @protocol.encode_setup(token_test_setup([], Some(100UL))).unwrap()
+  let frame = @protocol.encode_setup(token_test_setup([], None)).unwrap()
   let actions = reconnected.receive(StreamData(StreamId(11), frame)).unwrap()
   assert_true(
     actions.contains(OpenStream(Bidirectional, Request(RequestId(0UL)))),
@@ -1449,7 +1459,7 @@ test "resubscribe resends original authorization token parameters" {
   assert_eq(
     @protocol.decode_control(bytes),
     Complete(
-      Subscribe({ request_id: 0UL, track, parameters: original, }),
+      Subscribe({ request_id: 0UL, track, parameters: resolved, }),
       bytes.length(),
     ),
   )
@@ -1468,5 +1478,217 @@ test "register_published_track normalizes local authorization token metadata" {
     Some(request) =>
       assert_eq(request.parameters, [AuthorizationToken(UseValue(7, b"x"))])
     None => fail("expected published track record")
+  }
+}
+
+///|
+test "peer SETUP downgraded alias DELETE removes the temporary mapping" {
+  let client = Session::new(Client, Draft22, token_test_setup([], Some(0UL))).unwrap()
+  client.set_stream_delivery_capability(committed=true, abort_after_fin=true)
+  ignore(
+    client.receive(
+      DatagramSendCapabilityChanged(enabled=true, max_length=65535),
+    ),
+  )
+  ignore(client.start())
+  ignore(client.take_notices())
+  ignore(client.receive(StreamOpened(Control, StreamId(10))))
+  ignore(client.take_notices())
+  ignore(client.receive(InboundStreamStarted(StreamId(11), Unidirectional)))
+  let frame = @protocol.encode_setup(
+    token_test_setup([Register(1, 7, b"x"), Delete(1)], None),
+  ).unwrap()
+  assert_eq(client.receive(StreamData(StreamId(11), frame)), Ok([]))
+  ignore(client.take_notices())
+  assert_eq(client.state(), Active)
+  assert_eq(client.auth_tokens(), [])
+}
+
+///|
+test "only response control messages acknowledge outbound auth tokens" {
+  assert_true(
+    control_message_acknowledges_auth_tokens(
+      RequestOk({ parameters: [], properties: b"", }),
+    ),
+  )
+  assert_true(
+    control_message_acknowledges_auth_tokens(
+      RequestError({
+        code: 0UL,
+        retry_interval: 0UL,
+        reason: b"",
+        redirect: b"",
+      }),
+    ),
+  )
+  assert_true(
+    control_message_acknowledges_auth_tokens(
+      SubscribeOk({ track_alias: 1UL, parameters: [], properties: b"", }),
+    ),
+  )
+  assert_true(
+    control_message_acknowledges_auth_tokens(
+      FetchOk({
+        end_of_track: 0,
+        end_location: { group: 0UL, object: 0UL, },
+        parameters: [],
+        track_properties: b"",
+      }),
+    ),
+  )
+  assert_false(
+    control_message_acknowledges_auth_tokens(
+      RequestUpdate({ request_id: 0UL, parameters: [], }),
+    ),
+  )
+  assert_false(
+    control_message_acknowledges_auth_tokens(
+      GoAway({ uri: b"", timeout_ms: 0UL, }),
+    ),
+  )
+  assert_false(
+    control_message_acknowledges_auth_tokens(
+      PublishDone({ code: 0UL, stream_count: 0UL, reason: b"", }),
+    ),
+  )
+  assert_false(
+    control_message_acknowledges_auth_tokens(
+      PublishStateNotify({ parameters: [], }),
+    ),
+  )
+}
+
+///|
+test "pending alias state is released on peer FIN, STOP_SENDING, fetch cancel, and namespace cancel" {
+  let track = token_test_track()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"demo"], }
+  let fin_client = token_test_client_ready([], Some(100UL))
+  let (fin_id, _) = fin_client
+    .subscribe_track(track, parameters=[
+      AuthorizationToken(Register(1, 7, b"x")),
+    ])
+    .unwrap()
+  ignore(
+    fin_client.receive(StreamOpened(Request(fin_id), StreamId(30))).unwrap(),
+  )
+  ignore(fin_client.receive(InboundStreamFinished(StreamId(30))))
+  assert_eq(
+    fin_client.subscribe_track(track, parameters=[
+      AuthorizationToken(UseAlias(1)),
+    ]),
+    Err(OutboundUnknownAuthTokenAlias),
+  )
+  let stop_client = token_test_client_ready([], Some(100UL))
+  let (stop_id, _) = stop_client
+    .subscribe_track(track, parameters=[
+      AuthorizationToken(Register(1, 7, b"x")),
+    ])
+    .unwrap()
+  ignore(
+    stop_client.receive(StreamOpened(Request(stop_id), StreamId(30))).unwrap(),
+  )
+  ignore(stop_client.receive(SendStopped(StreamId(30), 1UL)))
+  assert_eq(
+    stop_client.subscribe_track(track, parameters=[
+      AuthorizationToken(UseAlias(1)),
+    ]),
+    Err(OutboundUnknownAuthTokenAlias),
+  )
+  let fetch_client = token_test_client_ready([], Some(100UL))
+  let (fetch_id, _) = fetch_client
+    .fetch_track(
+      track,
+      { group: 0UL, object: 0UL, },
+      { group: 0UL, object: 4UL, },
+      [AuthorizationToken(Register(1, 7, b"x"))],
+    )
+    .unwrap()
+  ignore(
+    fetch_client.receive(StreamOpened(Request(fetch_id), StreamId(30))).unwrap(),
+  )
+  ignore(fetch_client.cancel_request(fetch_id))
+  assert_eq(
+    fetch_client.subscribe_track(track, parameters=[
+      AuthorizationToken(UseAlias(1)),
+    ]),
+    Err(OutboundUnknownAuthTokenAlias),
+  )
+  let namespace_client = token_test_client_ready([], Some(100UL))
+  let (namespace_id, _) = namespace_client
+    .subscribe_namespace(prefix, parameters=[
+      AuthorizationToken(Register(1, 7, b"x")),
+    ])
+    .unwrap()
+  ignore(
+    namespace_client
+    .receive(StreamOpened(Request(namespace_id), StreamId(30)))
+    .unwrap(),
+  )
+  ignore(namespace_client.cancel_request(namespace_id))
+  assert_eq(
+    namespace_client.subscribe_track(track, parameters=[
+      AuthorizationToken(UseAlias(1)),
+    ]),
+    Err(OutboundUnknownAuthTokenAlias),
+  )
+}
+
+///|
+test "reject_fetch_update emits a rejection notice for every pending update" {
+  let server = token_test_server_ready(100UL, token_test_setup([], None))
+  let track = token_test_track()
+  ignore(server.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
+  assert_eq(
+    server.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_fetch({ request_id: 2UL, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(server.take_notices())
+  ignore(
+    server
+    .accept_fetch(InboundRequest::new(2UL, 40), {
+      end_of_track: 0,
+      end_location: { group: 0UL, object: 3UL, },
+      parameters: [],
+      track_properties: b"",
+    })
+    .unwrap(),
+  )
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(FetchData(2UL), StreamId(42))))
+  ignore(server.take_notices())
+  let first = @protocol.encode_request_update(
+    { request_id: 4UL, parameters: [SubscriberPriority(1)], },
+    FetchRequestStream,
+  ).unwrap()
+  let second = @protocol.encode_request_update(
+    { request_id: 6UL, parameters: [SubscriberPriority(2)], },
+    FetchRequestStream,
+  ).unwrap()
+  assert_eq(server.receive(StreamData(StreamId(40), first)), Ok([]))
+  assert_eq(server.receive(StreamData(StreamId(40), second)), Ok([]))
+  ignore(server.take_notices())
+  let error = auth_token_request_error(0x11UL)
+  ignore(
+    server
+    .reject_fetch_update(InboundRequestUpdate::new(2UL, 4UL, 40), error)
+    .unwrap(),
+  )
+  let notices = server.take_notices()
+  for rejected_id in [4UL, 6UL] {
+    assert_true(
+      notices.contains(
+        Fetch(
+          PeerFetchUpdateRejectedNotice(
+            InboundRequestUpdate::new(2UL, rejected_id, 40),
+            error,
+          ),
+        ),
+      ),
+    )
   }
 }

@@ -435,7 +435,7 @@ fn Session::finish_track_request_stream(
         PeerPublicationEndedNotice(InboundRequest::new(request_id, stream)),
       ),
     )
-    Ok(self.finish_actions(actions))
+    Ok(actions)
   } else {
     Ok([])
   }

@@ -1327,16 +1327,23 @@ fn Session::receive_fetch_response(
               rejected_ids.push(update_request_id)
               fetch.pending_peer_updates = []
               self.release_peer_update_ids(rejected_ids)
-              let rejected = InboundRequestUpdate::new(
-                request_id, update_request_id, stream,
-              )
+              for rejected_id in rejected_ids {
+                self.emit_notice(
+                  Fetch(
+                    PeerFetchUpdateRejectedNotice(
+                      InboundRequestUpdate::new(request_id, rejected_id, stream),
+                      error,
+                    ),
+                  ),
+                )
+              }
               let termination = self.terminate_fetch(
                 fetch,
                 [SendChunk(stream, error_bytes)],
-                Some(Fetch(PeerFetchUpdateRejectedNotice(rejected, error))),
+                None,
                 AbortFetchData(error.code),
               )
-              return Ok(self.finish_actions(actions + termination))
+              return Ok(actions + termination)
             }
             if self.control.goaway_sent() {
               let error = @protocol.RequestErrorMessage::{
@@ -1514,14 +1521,19 @@ fn Session::reject_fetch_update(
   })
   fetch.pending_peer_updates = []
   self.release_peer_update_ids(rejected_ids)
+  for rejected_id in rejected_ids {
+    self.emit_notice(
+      Fetch(
+        PeerFetchUpdateRejectedNotice(
+          InboundRequestUpdate::new(request_id, rejected_id, stream),
+          error,
+        ),
+      ),
+    )
+  }
   Ok(
     self.finish_actions(
-      self.terminate_fetch(
-        fetch,
-        actions,
-        Some(Fetch(PeerFetchUpdateRejectedNotice(update, error))),
-        AbortFetchData(error.code),
-      ),
+      self.terminate_fetch(fetch, actions, None, AbortFetchData(error.code)),
     ),
   )
 }
