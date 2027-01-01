@@ -5,6 +5,7 @@ import {
   "OJII3/moq-mbt/driver",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
+  "OJII3/moq-mbt/test_fakes",
   "moonbitlang/core/debug",
 }
 
@@ -22,13 +23,6 @@ pub fn test_setup() -> @protocol.Setup
 // Errors
 
 // Types and methods
-type FakeClock
-pub fn FakeClock::advance(Self, UInt64) -> UInt64
-pub fn FakeClock::clock(Self) -> () -> UInt64
-pub fn FakeClock::new(now_ms? : UInt64) -> Self
-pub fn FakeClock::now(Self) -> UInt64
-pub fn FakeClock::set(Self, UInt64) -> UInt64
-
 type ScriptedTransport
 pub fn ScriptedTransport::abort_send(Self, @session.StreamId, UInt64) -> Unit
 pub fn ScriptedTransport::close_connection(Self, UInt64, Bytes) -> Unit
@@ -64,5 +58,6 @@ pub fn TransportCall::not_equal(Self, Self) -> Bool
 pub fn TransportCall::to_repr(Self) -> @debug.Repr
 
 // Type aliases
+pub using @test_fakes {type FakeClock}
 
 // Traits
