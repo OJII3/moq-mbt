@@ -112,29 +112,6 @@ let client_result = @browser_transport.BrowserClient::connect(
 
 See [`src/browser_transport/README.md`](src/browser_transport/README.md) for configuration, certificate pinning, subscription restoration, and adapter details.
 
-## Testing
-
-```sh
-moon test                              # unit tests
-moon check --target native --deny-warn # native type check (includes examples)
-moon info && moon fmt                  # refresh interfaces and formatting
-moon fmt --check
-moon build --target js --deny-warn src/browser_transport src/cmd/browser_probe  # JavaScript adapter and probe
-python3 scripts/generate-driver-operations.py --check
-python3 scripts/generate-session-effects.py --check
-bash scripts/check-interfaces.sh       # moon info / JS-only .mbti drift (native|js|all)
-bash scripts/check-version-sync.sh     # moon.mod vs protocol implementation_version
-moon prove                             # proof checks for proof_enabled packages
-moon bench --target native --release   # protocol / session / driver benchmarks
-bash scripts/check-relay.sh            # native relay server checks (no Docker)
-bash scripts/check-relay-tls.sh        # generated certificate, trust modes, and HTTP fingerprint endpoint
-bash scripts/check-relay-webtransport.sh  # native relay WebTransport checks (Playwright Chromium and track_probe)
-bash scripts/check-interop.sh          # protocol / relay interop, raw QUIC and WebTransport (Docker)
-bash scripts/check-interop-dual.sh     # Native ↔ Browser dual interop
-bash scripts/check-native-leaks.sh     # Valgrind leak check (Linux)
-bash scripts/check-browser-leaks.sh    # Playwright Chromium leak check
-```
-
 ## Documentation
 
 - [CHANGELOG](CHANGELOG.md)
