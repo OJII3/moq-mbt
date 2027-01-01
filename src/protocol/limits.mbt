@@ -1,9 +1,5 @@
 ///|
-/// Local codec limits. Every default equals the Draft 22 protocol maximum
-/// (see the `draft22_max_*` constants in `constants.mbt`): control message
-/// body 65,535 bytes, SETUP option data 65,535 bytes, GOAWAY New Session URI
-/// 8,192 bytes, Reason Phrase 1,024 bytes, Track Namespace 32 fields, Full
-/// Track Name 4,096 bytes, and KVP byte value 65,535 bytes.
+/// Local codec limits. Defaults equal the Draft 22 protocol maxima.
 ///
 /// An implementation may lower a field to enforce a stricter local policy;
 /// values above the Draft 22 maximum are clamped to the protocol maximum, so
@@ -38,8 +34,6 @@ pub fn CodecLimits::default() -> CodecLimits {
 ///|
 /// Maximum encoded size of one control message with the given limits: the
 /// widest vi64 message type, the 16-bit Length field, and the maximum payload.
-/// Request-stream receive buffers size themselves from this bound so a valid
-/// maximum-size control message always fits.
 pub fn max_control_message_bytes(
   limits~ : CodecLimits = CodecLimits::default(),
 ) -> UInt64 {

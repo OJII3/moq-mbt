@@ -582,11 +582,6 @@ fn hub_any_downstream_unpaused(hub : HubTrack) -> Bool {
 }
 
 ///|
-/// How a source reacts when the session rejects its REQUEST_UPDATE because the
-/// request is no longer accepted. An upstream SUBSCRIBE that disappeared drops
-/// the relay's source (and ends downstream links); an inbound PUBLISH source
-/// stays owned by the peer publication until PUBLISH_DONE, so only its pending
-/// optimistic state is cleared.
 priv enum SourceNotAcceptedBehavior {
   RemoveSource
   ClearPending
@@ -608,9 +603,6 @@ fn publisher_source_state(
 }
 
 ///|
-/// Single REQUEST_UPDATE path for both source kinds. `source` holds the
-/// positive `forward` state and optimistic rollback/pending fields; only the
-/// session request handle and the not-accepted behavior differ.
 fn RelayCore::send_source_update(
   self : RelayCore,
   conn : RelayConnection,

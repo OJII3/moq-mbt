@@ -7,10 +7,6 @@ pub(all) enum Version {
 }
 
 ///|
-/// Single source of truth for the supported Draft versions and their ALPN /
-/// WebTransport subprotocol identifiers. Adding a version means adding one
-/// entry here; `alpn_for`, `version_from_alpn`, and `supported_versions` all
-/// derive from this table.
 priv struct VersionInfo {
   version : Version
   alpn : String
@@ -22,24 +18,19 @@ let version_infos : Array[VersionInfo] = [
 ]
 
 ///|
-/// All supported versions in table order. Transports use this to build the
-/// offered ALPN / WebTransport subprotocol lists and to validate negotiated
-/// identifiers.
+/// All supported versions in table order.
 pub fn supported_versions() -> Array[Version] {
   version_infos.map(fn(info) { info.version })
 }
 
 ///|
-/// The ALPN / WebTransport subprotocol identifier for `version`.
+#warnings("-missing_doc")
 pub fn alpn_for(version : Version) -> String {
   for info in version_infos {
     if info.version == version {
       return info.alpn
     }
   }
-  // Every Version variant must have an entry in version_infos. Fail closed with
-  // an empty identifier rather than inventing a new one if a variant is added
-  // without a table entry.
   ""
 }
 
@@ -104,7 +95,7 @@ pub fn version_from_alpn(alpn : String) -> Version? {
 }
 
 ///|
-/// Whether `alpn` names a supported MoQ version identifier.
+#warnings("-missing_doc")
 pub fn is_supported_version_alpn(alpn : String) -> Bool {
   version_from_alpn(alpn) is Some(_)
 }

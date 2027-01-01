@@ -133,13 +133,13 @@ pub(all) struct EncodeError {
 }
 
 ///|
-/// An encoding error without a structural location.
+#warnings("-missing_doc")
 pub fn EncodeError::new(cause : CodecError) -> EncodeError {
   { cause, field: None, offset: 0, }
 }
 
 ///|
-/// An encoding error located at a field and byte offset of the encoded content.
+#warnings("-missing_doc")
 pub fn EncodeError::at(
   cause : CodecError,
   field : DecodeField,
@@ -149,8 +149,7 @@ pub fn EncodeError::at(
 }
 
 ///|
-/// Wraps a decode-time validation error without losing its cause, field, or
-/// offset.
+#warnings("-missing_doc")
 pub fn EncodeError::from_decode(error : DecodeError) -> EncodeError {
   { cause: error.cause, field: Some(error.field), offset: error.offset, }
 }

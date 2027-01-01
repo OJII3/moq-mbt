@@ -29,10 +29,6 @@ fn control_error(
 }
 
 ///|
-/// Parses the common control frame header shared by control message decoding,
-/// frame length queries, SETUP, and PUBLISH identity peeking. `end` is the
-/// offset just past the payload and may exceed `input.length()` until the
-/// payload arrives.
 fn read_control_frame_header_view(
   input : BytesView,
 ) -> DecodeResult[(UInt64, Int32, Int32)] {
@@ -49,8 +45,6 @@ fn read_control_frame_header_view(
 }
 
 ///|
-/// Parses the Request ID and Track Name shared by PUBLISH decoding and
-/// `peek_publish_identity_view`.
 fn read_publish_identity_at(
   input : BytesView,
   start : Int32,

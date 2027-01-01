@@ -246,19 +246,14 @@ struct RelayCore {
 }
 
 ///|
-/// Result of pulling and delivering one transport event through a connection
-/// port. The adapter owns transport I/O and the driver; the relay engine only
-/// sees this outcome.
+#warnings("-missing_doc")
 pub(all) enum RelayTransportPoll {
-  /// One transport event was delivered to the driver.
   Progressed
-  /// No transport event is ready.
   Idle
   /// Input backpressure blocks pulling until notices are drained.
   Blocked
   /// The transport completed its handshake with this datagram capability.
   Connected(RelayDatagramCapability?)
-  /// The transport closed or the driver failed.
   Closed
 }
 
@@ -321,9 +316,7 @@ pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(
 }
 
 ///|
-/// Build a connection port that also exposes the adapter's transport event
-/// pump. The relay engine pulls transport events only through this callback, so
-/// the port stays the single interface to the connection driver.
+#warnings("-missing_doc")
 pub fn[D : RelayConnectionDriver] RelayConnectionPort::with_transport_poll(
   driver~ : D,
   poll_transport~ : () -> RelayTransportPoll,
@@ -346,7 +339,7 @@ pub fn[D : RelayConnectionDriver] RelayConnectionPort::with_transport_poll(
 }
 
 ///|
-/// Pull and deliver one transport event through the connection port.
+#warnings("-missing_doc")
 pub fn RelayConnectionPort::poll_transport(
   self : RelayConnectionPort,
 ) -> RelayTransportPoll {
@@ -354,7 +347,7 @@ pub fn RelayConnectionPort::poll_transport(
 }
 
 ///|
-/// Apply the core's current monotonic time to the connection driver.
+#warnings("-missing_doc")
 pub fn RelayConnectionPort::set_time(
   self : RelayConnectionPort,
   now_ms : UInt64,
@@ -369,7 +362,7 @@ pub fn RelayConnectionPort::close(self : RelayConnectionPort) -> Unit {
 }
 
 ///|
-/// The driver's session operation handle.
+#warnings("-missing_doc")
 pub fn RelayConnectionPort::operations(
   self : RelayConnectionPort,
 ) -> @driver.SessionOperations {
@@ -392,7 +385,7 @@ pub fn RelayConnectionPort::input_backpressured(
 }
 
 ///|
-/// Whether the driver entered its terminal failure state.
+#warnings("-missing_doc")
 pub fn RelayConnectionPort::failed(self : RelayConnectionPort) -> Bool {
   (self.failed)()
 }
@@ -540,9 +533,6 @@ fn HubTrack::advance_largest_object(
 }
 
 ///|
-/// Parameters a relay copies into a PUBLISH it emits. The permitted set comes
-/// from the protocol's Publish parameter scope; Range Filters are excluded
-/// because a relay forwards them as subscription state, not track metadata.
 fn publish_scope_parameter(parameter : @protocol.MessageParameter) -> Bool {
   let kind = parameter.kind()
   @protocol.parameter_allowed_in_scope(kind, ScopePublish) &&
@@ -722,9 +712,6 @@ priv struct PublisherSource {
 }
 
 ///|
-/// Shared state for one publisher source: either an inbound peer PUBLISH or an
-/// upstream SUBSCRIBE the relay sent. `forward` is positive (true forwards);
-/// an upstream subscription is paused when `forward` is false.
 priv struct SourceState {
   mut forward : Bool
   mut dynamic_groups : Bool

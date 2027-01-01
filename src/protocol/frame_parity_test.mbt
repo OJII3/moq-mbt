@@ -112,7 +112,6 @@ test "publish identity peek agrees with PUBLISH decoding" {
     properties: b"",
   }).unwrap()
   assert_eq(@protocol.peek_publish_identity_view(publish), Some((7UL, track)))
-  // Malformed Track Properties still leave the identity prefix peekable.
   let malformed_payload = @protocol.encode_vi64(7UL) +
     @protocol.encode_vi64(1UL) +
     @protocol.encode_vi64(4UL) +

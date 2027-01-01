@@ -30,7 +30,7 @@ pub(all) enum RequestIdRole {
 }
 
 ///|
-/// Failure of a Request ID allocation.
+#warnings("-missing_doc")
 #non_exhaustive
 pub(all) enum RequestIdError {
   /// The supplied cursor does not have the role's parity.
@@ -126,8 +126,6 @@ fn allocate_request_id_for_role_outcome(
 }
 
 ///|
-/// Allocates a Request ID for `role` from `next`.
-///
 /// The cursor must already have the role's parity; otherwise the allocation is
 /// rejected with `Err(ParityMismatch)` and the caller's cursor is not advanced.
 /// The returned `request_id` and `next` always have the role's parity.

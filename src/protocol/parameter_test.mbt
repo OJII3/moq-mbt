@@ -61,7 +61,6 @@ test "sort_parameters orders by type stably and keeps repeated types" {
   ])
   assert_eq(sorted[0], AuthorizationToken(UseValue(7, b"a")))
   assert_eq(sorted[1], AuthorizationToken(UseValue(7, b"b")))
-  // The input array is not modified.
   assert_eq(parameters[0].kind(), 0x03UL)
   assert_eq(parameters[1].kind(), 0x10UL)
 }
@@ -82,8 +81,6 @@ test "merge_parameters replaces by type and normalizes order" {
     Forward(false),
     SubscriberPriority(3),
   ])
-  // Repeated update types replace all current entries of that type and keep
-  // their relative order.
   let tokens : Array[@protocol.MessageParameter] = [
     AuthorizationToken(UseValue(7, b"old")),
   ]

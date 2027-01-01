@@ -24,7 +24,6 @@ test "Range Filter validation covers clause, duplicate, and budget rules" {
   assert_false(@protocol.range_filter_spec_invalid(valid, valid_spans, 2))
   assert_true(@protocol.range_filter_spec_invalid(valid, valid_spans, 1))
 
-  // Unknown kind is not a Range Filter kind.
   assert_true(
     @protocol.range_filter_spec_invalid(
       FixedArray::from_array([filter_clause(0x24UL, 2)]),

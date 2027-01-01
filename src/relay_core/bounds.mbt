@@ -10,20 +10,12 @@ fn buffer_would_exceed(current : UInt64, added : UInt64, cap : UInt64) -> Bool {
 }
 
 ///|
-/// Accounting scope for `BufferBudget`: send-buffer bytes belong to one
-/// connection and to the aggregate, track-cache bytes belong to the cache
-/// budget and the aggregate retained total.
 priv enum BufferScope {
   Connection(Int64)
   Cache
 }
 
 ///|
-/// Single accounting owner for the relay's aggregate send-buffer bytes, its
-/// per-connection send-buffer bytes, and its track-cache bytes. Owners keep
-/// their per-destination sub-budget fields and update them together with this
-/// budget through `add` / `release`. Per-connection entries exist only while
-/// that connection holds a non-zero send-buffer charge.
 priv struct BufferBudget {
   mut buffered : UInt64
   mut cached : UInt64
@@ -85,9 +77,6 @@ fn BufferBudget::release(
 }
 
 ///|
-/// Releases any send-buffer bytes still recorded for `connection_id` and drops
-/// its entry. Connection cleanup calls this after releasing the connection's
-/// own buffers so no per-connection accounting entry survives the connection.
 fn BufferBudget::remove_connection(
   self : BufferBudget,
   connection_id : Int64,

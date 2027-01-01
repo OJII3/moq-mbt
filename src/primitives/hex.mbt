@@ -12,9 +12,7 @@ pub fn hex_encode(bytes : Bytes) -> String {
 }
 
 ///|
-/// Order-preserving, unambiguous key for a Track Namespace and Name. Each
-/// namespace field is length-prefixed and hex-encoded, fields are separated by
-/// `/`, and the track name is length-prefixed and hex-encoded after `|`.
+/// Order-preserving, unambiguous key for a Track Namespace and Name.
 pub fn track_name_key(namespace_fields : Array[Bytes], name : Bytes) -> String {
   let fields : Array[String] = []
   for field in namespace_fields {

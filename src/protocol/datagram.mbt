@@ -132,8 +132,6 @@ fn write_object_datagram(
 }
 
 ///|
-/// Shared Object Datagram header parser used by both datagram decoding and
-/// track-alias peeking. Returns None for a padding datagram.
 priv struct DatagramHeader {
   kind : UInt64
   track_alias : UInt64
