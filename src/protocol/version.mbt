@@ -78,6 +78,20 @@ pub fn implementation_name_bytes(product : String) -> Bytes {
 }
 
 ///|
+/// Product name advertised in `MOQT_IMPLEMENTATION` by the native probes
+/// (`setup_probe`, `track_probe`) and the interop client. It is also the
+/// generated certificate common name and the MsQuic registration name.
+pub let native_probe_product_name : String = "moq-mbt"
+
+///|
+/// Product name advertised in `MOQT_IMPLEMENTATION` by the relay server.
+pub let relay_product_name : String = "moq-mbt-relay"
+
+///|
+/// Product name advertised in `MOQT_IMPLEMENTATION` by the native example.
+pub let native_example_product_name : String = "moq-mbt-example"
+
+///|
 /// Returns `None` for an identifier that does not name a supported version;
 /// callers must treat that as a fatal negotiation failure.
 pub fn version_from_alpn(alpn : String) -> Version? {

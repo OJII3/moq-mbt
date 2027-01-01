@@ -5,12 +5,15 @@ test "Draft 22 version table maps ALPN and implementation names" {
   assert_eq(@protocol.http3_alpn, "h3")
   assert_eq(@protocol.http3_alpn_bytes(), b"h3")
   assert_true(@protocol.implementation_version.length() > 0)
+  assert_eq(@protocol.native_probe_product_name, "moq-mbt")
+  assert_eq(@protocol.relay_product_name, "moq-mbt-relay")
+  assert_eq(@protocol.native_example_product_name, "moq-mbt-example")
   assert_eq(
-    @protocol.implementation_name("moq-mbt"),
+    @protocol.implementation_name(@protocol.native_probe_product_name),
     "moq-mbt/\{@protocol.implementation_version}",
   )
   assert_eq(
-    @protocol.implementation_name_bytes("moq-mbt-relay"),
+    @protocol.implementation_name_bytes(@protocol.relay_product_name),
     @utf8.encode("moq-mbt-relay/\{@protocol.implementation_version}"),
   )
 }

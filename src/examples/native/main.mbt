@@ -17,7 +17,11 @@ fn client_setup(path : String, authority : String) -> @protocol.Setup {
       },
       {
         kind: @protocol.setup_option_moqt_implementation,
-        value: Data(@protocol.implementation_name_bytes("moq-mbt-example")),
+        value: Data(
+          @protocol.implementation_name_bytes(
+            @protocol.native_example_product_name,
+          ),
+        ),
       },
     ],
   }

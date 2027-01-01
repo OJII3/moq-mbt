@@ -188,7 +188,7 @@ test "generated certificate carries SAN, validity, ECDSA P-256 and a valid signa
     test_node_bytes(cert, attribute_children[1]),
   )
   assert_true(common_name.length() <= 64)
-  assert_eq(common_name, "moq-mbt")
+  assert_eq(common_name, @protocol.native_probe_product_name)
   let validity = tbs_children[4]
   let validity_children = test_der_children(cert, validity)
   assert_eq(

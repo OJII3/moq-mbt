@@ -11,7 +11,9 @@ fn relay_setup(config : RelayConfig) -> @protocol.Setup {
     },
     {
       kind: @protocol.setup_option_moqt_implementation,
-      value: Data(@protocol.implementation_name_bytes("moq-mbt-relay")),
+      value: Data(
+        @protocol.implementation_name_bytes(@protocol.relay_product_name),
+      ),
     },
   ]
   if config.session_config.max_request_updates > 0UL {

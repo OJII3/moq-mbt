@@ -121,7 +121,14 @@ test "Setup::encoded_size matches encode_setup for known and unknown options" {
       { kind: 4, value: Integer(100), },
       { kind: 5, value: Data(b"example.test:443"), },
       { kind: 6, value: Integer(64), },
-      { kind: 7, value: Data(@protocol.implementation_name_bytes("moq-mbt")), },
+      {
+        kind: 7,
+        value: Data(
+          @protocol.implementation_name_bytes(
+            @protocol.native_probe_product_name,
+          ),
+        ),
+      },
       { kind: 8, value: Integer(0), },
       { kind: 0x0a, value: Integer(7), },
       { kind: 0x0a, value: Integer(9), },

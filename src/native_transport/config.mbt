@@ -60,7 +60,10 @@ fn BindAddressFamily::code(self : BindAddressFamily) -> Int32 {
 }
 
 ///|
-let native_registration_name : Bytes = b"moq-mbt\x00"
+let native_registration_name : Bytes = @utf8.encode(
+    @protocol.native_probe_product_name,
+  ) +
+  b"\x00"
 
 ///|
 /// Operational limits for one native QUIC connection or listener.

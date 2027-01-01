@@ -1,6 +1,7 @@
 pkgtype(kind: "library")
 
 import {
+  "OJII3/moq-mbt/protocol",
   "moonbitlang/core/bigint",
   "moonbitlang/core/crypto/sha256",
   "moonbitlang/core/debug",

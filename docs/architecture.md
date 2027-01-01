@@ -6,7 +6,7 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 
 ## バージョンと実装情報
 
-Draft 22 のバージョン表、ALPN、実装名の単一情報源は `protocol` の `version.mbt` に置く。対応バージョンと ALPN / WebTransport subprotocol は `version_infos` の 1 表だけに記述し、`alpn_for`、`alpn_bytes_for`、`version_from_alpn`、`version_from_alpn_bytes`、`supported_versions`、`is_supported_version_alpn` はすべてその表から導出する。`implementation_version` は `moon.mod` の `version` と手動同期し、`scripts/check-version-sync.sh` が一致と実装名のハードコード不在を検証する。relay は `moq-mbt-relay`、native probe は `moq-mbt` を product 名として使う。
+Draft 22 のバージョン表、ALPN、実装名の単一情報源は `protocol` の `version.mbt` に置く。対応バージョンと ALPN / WebTransport subprotocol は `version_infos` の 1 表だけに記述し、`alpn_for`、`alpn_bytes_for`、`version_from_alpn`、`version_from_alpn_bytes`、`supported_versions`、`is_supported_version_alpn` はすべてその表から導出する。`implementation_version` は `moon.mod` の `version` と手動同期する。product 名は `native_probe_product_name` (`moq-mbt`)、`relay_product_name` (`moq-mbt-relay`)、`native_example_product_name` (`moq-mbt-example`) を定数として置き、relay・probe・interop client・example・生成証明書の CN・MsQuic の registration 名はこれらと `implementation_name` / `implementation_name_bytes` から導出する。`scripts/check-version-sync.sh` は version の一致に加え、`src` 配下の全ソース種別（`*.mbt`、`*.mbtp`、`*.c`、`*.h`、`*.js` など）で product 名・実装名/version・ALPN のハードコードを検査する。`docs/` と `scripts/` は対象外である。
 
 ネイティブの `Connection` は offering した `Version` と交渉結果を保持する。`Connection::connect_with_trust` / `Server::listen_tls` は `version~`（既定 `Draft22`）を受け取り、`Server::accept` は listener の offering を引き継ぐ。`Server::listen_tls(..., webtransport=true)` は raw QUIC の ALPN と `h3` を同じ listener で提供する。クライアントは `Connection::connect_with_trust` で単一の MoQ ALPN を提示し、`Connection::connect_with_alpn` で `extra_alpn` を含む順序付き ALPN を提示できる。`Connection::connect_h3_with_trust` は `h3` のみを提示して WebTransport 接続を開始する。交渉 ALPN が `h3` の場合は `WebTransportConnection` が HTTP/3 / WebTransport セッションを扱う。未対応の ALPN を交渉した接続はセッションを作らず閉じる。relay は handshake 中の接続を listener の offering でセッション化し、`Connected` 到着時に交渉 ALPN と照合する。`Connected` 時に `negotiated_alpn()` が失敗した場合や `None` の場合は交渉結果がないため接続を閉じる。`NativeClient` と native probe も handshake 後に交渉結果を取得できない場合は offering にフォールバックせず fail closed で失敗する。`NativeClient` は `NativeConnectionOps::negotiated_version` を使い、raw QUIC では ALPN、`WebTransportConnection` では `WT-Protocol` から選んだ MoQ `Version` を得る（WebTransport の TLS ALPN は `h3` のまま）。
 
@@ -28,7 +28,7 @@ WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時に
 | `relay_core` | Sans-I/O のリレー状態機械（track/namespace、キャッシュ、転送、FETCH、GOAWAY） | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false |
 | `native_transport` | MsQuic の QUIC 接続・サーバー、TLS、共有 WebTransport アダプター、MoQ エラーコード変換、`QuicSessionDriver`、`NativeClient` | native | `driver`, `http3`, `protocol`, `session`, `tls_generate` | false |
 | `native_relay` | `RelayCore` に QUIC listener・接続・時計を供給するリレーサーバーアダプター | native | `driver`, `primitives`, `native_transport`, `protocol`, `relay_core` | false |
-| `tls_generate` | ECDSA P-256 の自己署名証明書と PKCS#8 秘密鍵の生成（乱数は注入） | 全ターゲット（既定） | `moonbitlang/core/bigint`, `moonbitlang/core/crypto/sha256`, `moonbitlang/core/encoding/{hex,pem,utf8}` | false |
+| `tls_generate` | ECDSA P-256 の自己署名証明書と PKCS#8 秘密鍵の生成（乱数は注入） | 全ターゲット（既定） | `protocol`, `moonbitlang/core/bigint`, `moonbitlang/core/crypto/sha256`, `moonbitlang/core/encoding/{hex,pem,utf8}` | false |
 | `browser_transport` | ブラウザ WebTransport の接続・transport アダプターと `BrowserClient` facade | js | `driver`, `primitives`, `protocol`, `session`, `mizchi/js_*` | false |
 | `subscription_queue` | `SUBSCRIBE` / `REQUEST_UPDATE` のキューイングと再試行 | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false |
 | `replay` | 有界メモリ履歴と peer `SUBSCRIBE` / `FETCH` / fill fetch 応答 | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false |
@@ -57,7 +57,7 @@ target の「全ターゲット（既定）」は `moon.pkg` に `supported_targ
 
 - ライブラリパッケージは `src/` 直下に役割名で置き、`moq_` などの実装名 prefix を付けない。
 - プラットフォームアダプターは `native_transport`、`browser_transport`、`native_relay` とし、対応プラットフォームを名前で示す。
-- テスト・計測・probe 用の support パッケージは `test_support`、`interop_fixture`、`interop_runner` とする。
+- テスト・計測・probe 用の support パッケージは `test_support`、`interop_fixture`、`interop_runner` とする。`test_support` の依存なしフェイクを葉パッケージへ分ける計画は [test-support-leaf-package.md](test-support-leaf-package.md) を参照する（未実装）。
 - 実行ファイルは `src/cmd/<binary_name>` に置く。
 - MoonBit の example は `src/examples/<name>` に置く。`moon.mod` の `source = "src"` のため、MoonBit パッケージでないブラウザアプリなどは top-level の `examples/<name>` に置く。
 - blackbox test は `*_test.mbt`、whitebox test は `*_wbtest.mbt` とする。

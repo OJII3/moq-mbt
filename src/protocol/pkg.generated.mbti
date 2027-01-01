@@ -190,6 +190,10 @@ pub fn namespace_done_encoded_size(NamespaceSuffixMessage, limits? : CodecLimits
 
 pub fn namespace_encoded_size(NamespaceSuffixMessage, limits? : CodecLimits) -> Result[Int32, EncodeError]
 
+pub let native_example_product_name : String
+
+pub let native_probe_product_name : String
+
 pub fn next_object_start(FetchLocation?) -> NextObjectStart
 
 pub let object_property_prior_group_id_gap : UInt64
@@ -254,6 +258,8 @@ pub fn range_filters_allow_track(Array[MessageParameter], Bytes) -> Bool
 pub fn range_filters_invalid_spec(FixedArray[FilterClauseSpec], FixedArray[FilterSpan], Int32) -> Bool
 
 pub fn relative_start_group(UInt64, UInt64) -> UInt64
+
+pub let relay_product_name : String
 
 pub fn rendezvous_timeout_parameter(UInt64) -> MessageParameter
 

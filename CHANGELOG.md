@@ -163,6 +163,9 @@
   - `driver`: `SessionOperations::fill_fetch_timeout_ms`, `SessionOperations::subscription_parameters`, and `SessionOperations::subscription_properties`.
   - `relay_core`: upstream SUBSCRIBE/REQUEST_UPDATE support (`src/relay_core/upstream_subscription.mbt`), malformed Track handling (`src/relay_core/malformed.mbt`), Draft 22 property helpers (`src/relay_core/draft22.mbt`), `MAX_CACHE_DURATION`, `FILL_TIMEOUT` / Timed-Out gaps, `LARGEST_OBJECT` tracking, and the cache duplicate guard.
   - Docs: `docs/architecture.md` and `docs/native-relay.md` document the new behavior, configuration default, and remaining out-of-scope items.
+- **`protocol` product-name constants and version-sync source coverage**
+  - `protocol`: `native_probe_product_name` (`moq-mbt`), `relay_product_name` (`moq-mbt-relay`), and `native_example_product_name` (`moq-mbt-example`). Relay SETUP, probes, interop client TAP header, native example, generated certificate CN, and the MsQuic registration name use these constants with `implementation_name` / `implementation_name_bytes` instead of string literals.
+  - `scripts/check-version-sync.sh`: scans every source kind under `src/` (`*.mbt`, `*.mbtp`, `*.c`, `*.h`, `*.js`, `*.cjs`, `*.mjs`, `*.ts`) for hardcoded product names, implementation name/version, and ALPN, while documenting `docs/` and standalone `scripts/` as exclusions.
 
 ### Deprecations
 
@@ -178,6 +181,7 @@
 ### Documentation
 
 - Documented package and file naming rules in `docs/architecture.md`; fixed the `browser_transport` and `test_support` README headings; updated package READMEs and docs for the renamed packages, APIs, and paths. The package READMEs for `browser_transport`, `replay`, `subscription_queue`, and `test_support` are the only ones kept; the command and example READMEs added for this release were later removed.
+- Added `docs/test-support-leaf-package.md` with the plan for splitting dependency-free test fakes (`FakeClock`) into a leaf package so `session` / `driver` tests can use them without a dependency cycle.
 
 ### Other changes
 
