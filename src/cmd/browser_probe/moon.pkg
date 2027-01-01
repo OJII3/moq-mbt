@@ -1,0 +1,14 @@
+supported_targets = "js"
+
+import {
+  "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/interop_fixture",
+  "OJII3/moq-mbt/protocol",
+  "OJII3/moq-mbt/session",
+  "OJII3/moq-mbt/browser_transport",
+  "moonbitlang/core/encoding/utf8",
+  "mizchi/js_builtin/arraybuffer",
+  "mizchi/js_core" @js,
+}
+
+pkgtype(kind: "executable")

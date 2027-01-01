@@ -28,7 +28,7 @@ port=${MOQ_INTEROP_PORT:-4443}
 setup_timeout=${MOQ_INTEROP_SETUP_TIMEOUT:-45}s
 scenario_timeout=${MOQ_INTEROP_SCENARIO_TIMEOUT:-60}s
 browser_timeout=${MOQ_INTEROP_BROWSER_TIMEOUT:-120}s
-browser_e2e_bundle=_build/js/release/build/cmd/web_interop_probe/web_interop_probe.js
+browser_e2e_bundle=_build/js/release/build/cmd/browser_probe/browser_probe.js
 runner_probe=_build/native/debug/build/cmd/track_probe/track_probe.exe
 setup_probe=_build/native/debug/build/cmd/setup_probe/setup_probe.exe
 if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
@@ -39,7 +39,7 @@ if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
     fi
   done
 else
-  moon build --release --target js src/cmd/web_interop_probe
+  moon build --release --target js src/cmd/browser_probe
   moon build --target native src/cmd/setup_probe src/cmd/track_probe
 fi
 openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \

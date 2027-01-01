@@ -99,10 +99,8 @@ fn ClientRequest::can_receive_object_data(self : ClientRequest) -> Bool {
 }
 
 ///|
-fn ObjectDrain::counters(
-  self : ObjectDrain,
-) -> @moq_lifecycle.ObjectDrainCounters {
-  @moq_lifecycle.ObjectDrainCounters::from_counts(
+fn ObjectDrain::counters(self : ObjectDrain) -> @lifecycle.ObjectDrainCounters {
+  @lifecycle.ObjectDrainCounters::from_counts(
     self.observed_streams,
     self.active_streams,
   )
@@ -137,7 +135,7 @@ fn ObjectDrain::begin(
   self.pending_done_timeout_ms = timeout_ms
   self.pending_done_deadline = match (now_ms, timeout_ms) {
     (Some(now), duration) if duration > 0UL =>
-      Some(@moq_primitives.deadline_after(now, duration))
+      Some(@primitives.deadline_after(now, duration))
     _ => None
   }
 }
@@ -211,7 +209,7 @@ priv struct InboundSubscription {
 
 ///|
 fn Session::allocate_request_id(self : Session) -> RequestId {
-  let allocation = @moq_lifecycle.allocate_request_id(self.next_request_id)
+  let allocation = @lifecycle.allocate_request_id(self.next_request_id)
   self.next_request_id = allocation.next
   RequestId(allocation.request_id)
 }
@@ -1001,14 +999,14 @@ fn Session::expire_publish_done_drains(self : Session) -> Array[SessionAction] {
       if request.object_drain.pending_done_deadline is None &&
         request.object_drain.pending_done_timeout_ms > 0UL {
         request.object_drain.pending_done_deadline = Some(
-          @moq_primitives.deadline_after(
+          @primitives.deadline_after(
             now_ms,
             request.object_drain.pending_done_timeout_ms,
           ),
         )
       }
       match request.object_drain.pending_done_deadline {
-        Some(deadline) if @moq_primitives.deadline_reached(now_ms, deadline) =>
+        Some(deadline) if @primitives.deadline_reached(now_ms, deadline) =>
           expired.push(request_id)
         _ => ()
       }
@@ -1053,7 +1051,7 @@ pub fn Session::allocate_track_alias(
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
-  let allocation = @moq_lifecycle.allocate_track_alias(
+  let allocation = @lifecycle.allocate_track_alias(
     self.requests.track_requests.next_track_alias,
     self.track_aliases_in_use(),
   )
@@ -1458,7 +1456,7 @@ fn Session::cancel_subscribe_tracks_request(
 fn Session::end_request_stream(
   self : Session,
   stream : StreamId,
-  event : @moq_lifecycle.RequestLifetimeEvent,
+  event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   self.release_outbound_auth_tokens_on_stream(stream)
   let actions = match self.router.owner(stream) {
@@ -1526,7 +1524,7 @@ fn Session::end_request_stream(
 fn Session::clear_namespace_goaway_deadline_unless_peer_reset(
   self : Session,
   stream : StreamId,
-  event : @moq_lifecycle.RequestLifetimeEvent,
+  event : @lifecycle.RequestLifetimeEvent,
 ) -> Unit {
   match event {
     PeerReset(_) => ()
@@ -1539,7 +1537,7 @@ fn Session::end_fetch_request_stream(
   self : Session,
   stream : StreamId,
   request_id : RequestId,
-  event : @moq_lifecycle.RequestLifetimeEvent,
+  event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   let fetch = match self.requests.fetch_record(request_id) {
     Some(value) => value
@@ -1580,7 +1578,7 @@ fn Session::end_track_request_stream(
   self : Session,
   stream : StreamId,
   request_id : RequestId,
-  event : @moq_lifecycle.RequestLifetimeEvent,
+  event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   let request = match self.requests.track_request(request_id) {
     Some(value) => value

@@ -9,4 +9,4 @@ Sans-I/O Draft 22 relay state machine; network I/O and clocks are injected.
 - `RelayConfig::max_auth_token_cache_size` advertises Draft 22 `MAX_AUTH_TOKEN_CACHE_SIZE` (default 0, bytes; 0 prohibits token aliases). Forwarded Authorization Tokens are normalized to `UseValue` (`Register` becomes `UseValue`, `UseAlias`/`Delete` are dropped) because aliases are session-specific.
 
 Package `OJII3/moq-mbt/relay_core` (`@relay_core`). Targets: all supported targets.
-Depends on `driver`, `moq_primitives`, `protocol`, and `session`.
+Depends on `driver`, `primitives`, `protocol`, and `session`.

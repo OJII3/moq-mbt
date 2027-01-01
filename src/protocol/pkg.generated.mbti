@@ -2,7 +2,7 @@
 package "OJII3/moq-mbt/protocol"
 
 import {
-  "OJII3/moq-mbt/moq_primitives",
+  "OJII3/moq-mbt/primitives",
   "moonbitlang/core/debug",
 }
 
@@ -163,7 +163,7 @@ pub fn parameters_encoded_size(Array[MessageParameter]) -> Result[Int32, EncodeE
 
 pub fn parameters_reference_reserved_namespace(Array[MessageParameter]) -> Bool
 
-pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[@moq_primitives.FilterSpan]) -> Result[Bool, DecodeError]
+pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[@primitives.FilterSpan]) -> Result[Bool, DecodeError]
 
 pub fn property_varint_values(Bytes, UInt64) -> Result[Array[UInt64], DecodeError]
 
@@ -199,7 +199,10 @@ pub let request_error_expired_auth_token : UInt64
 
 pub let request_error_going_away : UInt64
 
+#deprecated
 pub let request_error_internal : UInt64
+
+pub let request_error_internal_error : UInt64
 
 pub let request_error_invalid_filter : UInt64
 
@@ -545,15 +548,6 @@ pub fn FetchHeader::not_equal(Self, Self) -> Bool
 pub fn FetchHeader::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, @debug.Debug)
-pub(all) struct FetchLocation {
-  group : UInt64
-  object : UInt64
-}
-pub fn FetchLocation::equal(Self, Self) -> Bool
-pub fn FetchLocation::not_equal(Self, Self) -> Bool
-pub fn FetchLocation::to_repr(Self) -> @debug.Repr
-
-#derive(Eq, @debug.Debug)
 pub(all) struct FetchMessage {
   request_id : UInt64
   track : TrackName
@@ -581,7 +575,7 @@ pub fn FetchObject::to_repr(Self) -> @debug.Repr
 #derive(Eq, @debug.Debug)
 pub(all) struct FetchOkMessage {
   end_of_track : Byte
-  end_location : FetchLocation
+  end_location : @primitives.FetchLocation
   parameters : Array[MessageParameter]
   track_properties : Bytes
 }
@@ -994,5 +988,6 @@ pub(all) enum Version {
 }
 
 // Type aliases
+pub using @primitives {type FetchLocation}
 
 // Traits

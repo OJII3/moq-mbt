@@ -2,6 +2,7 @@
 package "OJII3/moq-mbt/driver"
 
 import {
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "moonbitlang/core/debug",
@@ -151,8 +152,8 @@ pub fn SessionOperations::datagram_track(Self, @session.DatagramToken) -> @proto
 pub fn SessionOperations::desired_subscriptions(Self) -> Array[@session.DesiredSubscription]
 pub fn SessionOperations::expire_auth_token_alias(Self, UInt64) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::failed(Self) -> Bool
-pub fn SessionOperations::fetch_track(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
-pub fn SessionOperations::fill_fetch_bounds(Self, @session.RequestId) -> (@protocol.FetchLocation, @protocol.FetchLocation)?
+pub fn SessionOperations::fetch_track(Self, @protocol.TrackName, @primitives.FetchLocation, @primitives.FetchLocation, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
+pub fn SessionOperations::fill_fetch_bounds(Self, @session.RequestId) -> (@primitives.FetchLocation, @primitives.FetchLocation)?
 pub fn SessionOperations::finish_fetch(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::finish_object_stream(Self, @session.StreamId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::finish_subscription_updates(Self, @session.RequestId) -> Result[Unit, SessionOperationError]

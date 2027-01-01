@@ -63,11 +63,11 @@ FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint="$FP"
 ```
 
-The relay offers both the raw QUIC ALPN (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port, so browser WebTransport clients and the native interop client (`track_probe` with an `https://` relay URL) can connect over WebTransport. Use the publish/subscribe commands above with `--tls-disable-verify` (loopback only) when TLS verification is not configured. See [relay notes](docs/relay.md) for behavior and scope.
+The relay offers both the raw QUIC ALPN (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port, so browser WebTransport clients and the native interop client (`track_probe` with an `https://` relay URL) can connect over WebTransport. Use the publish/subscribe commands above with `--tls-disable-verify` (loopback only) when TLS verification is not configured. See [relay notes](docs/native-relay.md) for behavior and scope.
 
 ### Browser sample
 
-See the [browser sample guide](examples/browser/README.md) for the local relay, Vite server, and publish/subscribe steps.
+See the [browser sample guide](examples/browser/README.md) for the local relay, Vite server, and publish/subscribe steps. The page imports the probe with `mbt:OJII3/moq-mbt/cmd/browser_probe`.
 
 ## Usage
 
@@ -78,18 +78,18 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 ```json
 {
   "import": {
-    "OJII3/moq-mbt": "0.14.0"
+    "OJII3/moq-mbt": "0.15.0"
   }
 }
 ```
 
 ### Native session driver
 
-Applications can use the blocking `NativeClient` facade (`@native_transport.NativeClient::open` and `client.operations()`), as in the [native example](src/examples/native/main.mbt). For direct control, create a `@native_transport.Connection` with `@native_transport.Connection::connect_with_trust(host, port, trust=...)` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@native_transport.QuicSessionDriver::new(...)`. `@native_transport.Server::listen_tls(@native_transport.ServerTls::files(cert, key) | @native_transport.ServerTls::generate(hosts), ...)` selects the listener certificate source. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
+Applications can use the blocking `NativeClient` facade (`@native_transport.NativeClient::connect` and `client.operations()`), as in the [native example](src/examples/native/main.mbt). For direct control, create a `@native_transport.Connection` with `@native_transport.Connection::connect_with_trust(host, port, trust=...)` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@native_transport.QuicSessionDriver::new(...)`. `@native_transport.Server::listen_tls(@native_transport.ServerTls::files(cert, key) | @native_transport.ServerTls::generate(hosts), ...)` selects the listener certificate source. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
 
 ### Native publish/subscribe example
 
-[`src/examples/native`](src/examples/native/main.mbt) is a minimal compile-checked Draft 22 client built on the blocking `NativeClient` facade (`NativeClient::open` and `client.operations()`). It publishes one Object and one `PUBLISH_DONE`, or subscribes and prints received Objects:
+[`src/examples/native`](src/examples/native/main.mbt) is a minimal compile-checked Draft 22 client built on the blocking `NativeClient` facade (`NativeClient::connect` and `client.operations()`). It publishes one Object and one `PUBLISH_DONE`, or subscribes and prints received Objects:
 
 ```sh
 moon run --target native src/examples/native -- \
@@ -104,13 +104,13 @@ Use `src/cmd/track_probe` for the full probe suite.
 
 ```moonbit
 let setup : @protocol.Setup = { options: [] }
-let client_result = @webtransport_adapter.BrowserClient::connect(
+let client_result = @browser_transport.BrowserClient::connect(
   "https://relay.example/interop",
   setup,
 )
 ```
 
-`BrowserClient::connect` returns `Result[BrowserClient, BrowserClientError]`. Call `start()`, wait for the `HandshakeCompleteNotice`, then use `operations()`, `next_notice()`, and `next_opened_stream()`. See [`src/webtransport_adapter/README.md`](src/webtransport_adapter/README.md) for configuration, certificate pinning, subscription restoration, and adapter details.
+`BrowserClient::connect` returns `Result[BrowserClient, BrowserClientError]`. Call `start()`, wait for the `HandshakeCompleteNotice`, then use `operations()`, `next_notice()`, and `next_opened_stream()`. See [`src/browser_transport/README.md`](src/browser_transport/README.md) for configuration, certificate pinning, subscription restoration, and adapter details.
 
 ### Application helpers
 
@@ -123,6 +123,7 @@ moon test                              # unit tests
 moon check --target native --deny-warn # native type check (includes examples)
 moon info && moon fmt                  # refresh interfaces and formatting
 moon fmt --check
+moon build --target js --deny-warn src/browser_transport src/cmd/browser_probe  # JavaScript adapter and probe
 python3 scripts/generate-driver-operations.py --check
 python3 scripts/generate-session-effects.py --check
 bash scripts/check-interfaces.sh       # moon info / JS-only .mbti drift (native|js|all)
@@ -138,7 +139,7 @@ bash scripts/check-native-leaks.sh     # Valgrind leak check (Linux)
 bash scripts/check-browser-leaks.sh    # Playwright Chromium leak check
 ```
 
-`scripts/lib/interop-relay.sh`, `scripts/lib/interop-webtransport.cjs`, and `scripts/lib/interop-browser-e2e.cjs` are helper libraries sourced or invoked by the check scripts, not standalone entry points; `scripts/serve-interop-relay.sh` starts the local interop relay for manual checks.
+`scripts/lib/interop-relay.sh`, `scripts/lib/interop-webtransport.cjs`, `scripts/lib/interop-browser-e2e.cjs`, and `scripts/lib/check-browser-leaks.cjs` are helper libraries sourced or invoked by the check scripts, not standalone entry points; `scripts/serve-interop-relay.sh` starts the local interop relay for manual checks.
 
 Cross-target JavaScript and WebAssembly test suites and the JavaScript adapter build are defined in the `lint` job of [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
@@ -146,29 +147,31 @@ Cross-target JavaScript and WebAssembly test suites and the JavaScript adapter b
 
 - [CHANGELOG](CHANGELOG.md)
 - [Architecture notes](docs/architecture.md)
-- [Relay notes](docs/relay.md)
+- [Relay notes](docs/native-relay.md)
 - [Interop CI notes](docs/interop-ci.md)
 - [Interop runner notes](docs/interop-runner.md)
 - Package READMEs:
   - [protocol](src/protocol/README.md)
-  - [moq_primitives](src/moq_primitives/README.md)
-  - [moq_lifecycle](src/moq_lifecycle/README.md)
-  - [moq_vi64](src/moq_vi64/README.md)
+  - [primitives](src/primitives/README.md)
+  - [lifecycle](src/lifecycle/README.md)
+  - [vi64](src/vi64/README.md)
   - [session](src/session/README.md)
   - [driver](src/driver/README.md)
   - [http3](src/http3/README.md)
   - [relay_core](src/relay_core/README.md)
   - [native_transport](src/native_transport/README.md)
   - [native_relay](src/native_relay/README.md)
-  - [webtransport_adapter](src/webtransport_adapter/README.md)
+  - [browser_transport](src/browser_transport/README.md)
   - [subscription_queue](src/subscription_queue/README.md)
   - [replay](src/replay/README.md)
   - [interop_fixture](src/interop_fixture/README.md)
   - [interop_runner](src/interop_runner/README.md)
   - [test_support](src/test_support/README.md)
   - [cmd/relay_server](src/cmd/relay_server/README.md)
+  - [cmd/setup_probe](src/cmd/setup_probe/README.md)
   - [cmd/track_probe](src/cmd/track_probe/README.md)
-- [Native publish/subscribe example](src/examples/native/main.mbt)
+  - [cmd/browser_probe](src/cmd/browser_probe/README.md)
+  - [examples/native](src/examples/native/README.md)
 - [Browser sample guide](examples/browser/README.md)
 
 ## References

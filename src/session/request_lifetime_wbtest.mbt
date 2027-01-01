@@ -1,6 +1,6 @@
 ///|
 fn assert_request_lifetime_actions(
-  actual : @moq_lifecycle.RequestLifetimeActions,
+  actual : @lifecycle.RequestLifetimeActions,
   expected : (Bool, Bool, Bool),
 ) -> Unit raise {
   assert_eq(actual.abort_send, expected.0)
@@ -17,7 +17,7 @@ test "request lifetime applies crossed terminal events once" {
   let peer_stop = (true, true, true)
   let notify_only = (false, false, true)
   let cases : Array[
-    (Array[@moq_lifecycle.RequestLifetimeEvent], Array[(Bool, Bool, Bool)]),
+    (Array[@lifecycle.RequestLifetimeEvent], Array[(Bool, Bool, Bool)]),
   ] = [
     (
       [Cancel(1UL), PeerReset(1UL), PeerStop(1UL), PeerFin],
@@ -41,7 +41,7 @@ test "request lifetime applies crossed terminal events once" {
     ([LocalFin, PeerFin, Cancel(8UL)], [none, none, notify_only]),
   ]
   for (events, expected) in cases {
-    let mut lifetime = @moq_lifecycle.RequestLifetime::new()
+    let mut lifetime = @lifecycle.RequestLifetime::new()
     for index in 0..<events.length() {
       let update = lifetime.transition(events[index], true)
       lifetime = update.state
@@ -52,7 +52,7 @@ test "request lifetime applies crossed terminal events once" {
 
 ///|
 test "request lifetime defers transport actions until a canceled stream opens" {
-  let mut lifetime = @moq_lifecycle.RequestLifetime::new()
+  let mut lifetime = @lifecycle.RequestLifetime::new()
   let first = lifetime.transition(Cancel(1UL), false)
   lifetime = first.state
   assert_request_lifetime_actions(first.actions, (false, false, false))

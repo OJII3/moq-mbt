@@ -85,7 +85,7 @@ test "webtransport session closed event clears established state" {
   assert_eq(connection.negotiated_version(), None)
   assert_eq(connection.events.length(), 1)
   match connection.events.pop_front() {
-    Some(Closed(code)) => assert_eq(code, 5L)
+    Some(PeerClosed(code)) => assert_eq(code, 5L)
     _ => assert_true(false)
   }
 }

@@ -1,0 +1,44 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/vi64"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn decode_quic_varint(Bytes, Int32) -> (UInt64, Int32)?
+
+pub fn decode_vi64(Bytes, Int32, Int32) -> (UInt64, Int32)?
+
+pub fn decode_vi64_view(BytesView, Int32, Int32) -> (UInt64, Int32)?
+
+pub fn decoded_width(Int32) -> Int32
+
+#deprecated
+pub fn decoded_width_of(Int32) -> Vi64Width
+
+pub fn encode_quic_varint(UInt64) -> Bytes
+
+pub fn encode_vi64(UInt64) -> Bytes
+
+pub fn encoded_width(UInt64) -> Int32
+
+#deprecated
+pub fn encoded_width_of(UInt64) -> Vi64Width
+
+pub fn write_vi64_at(FixedArray[Byte], Int32, UInt64) -> Int32
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Vi64Width {
+  // private fields
+}
+pub fn Vi64Width::from_decoded(Int32) -> Self
+pub fn Vi64Width::from_encoded(UInt64) -> Self
+pub fn Vi64Width::to_int(Self) -> Int32
+
+// Type aliases
+
+// Traits

@@ -20,7 +20,10 @@ pub fn http3_error_to_webtransport(UInt64) -> UInt32?
 
 pub fn http_datagram_prefix(Int64) -> Bytes
 
+#deprecated
 pub fn moq_code_application_error_code(Int64) -> UInt32
+
+pub fn moq_code_to_application_error_code(Int64) -> UInt32
 
 pub fn moq_code_to_webtransport_error_code(Int64) -> Int64
 
@@ -51,11 +54,13 @@ pub fn Client::datagrams_enabled(Self) -> Bool
 pub fn Client::negotiated_protocol(Self) -> String?
 pub fn Client::new(Int64, Int64, String, String, String) -> Self
 pub fn Client::on_datagram(Self, Bytes) -> Unit
+pub fn Client::on_send_stopped(Self, Int64, UInt64) -> Unit
 pub fn Client::on_stream_closed(Self, Int64) -> Unit
 pub fn Client::on_stream_data(Self, Int64, Bytes) -> Unit
 pub fn Client::on_stream_finished(Self, Int64) -> Unit
 pub fn Client::on_stream_reset(Self, Int64, UInt64) -> Unit
 pub fn Client::on_stream_started(Self, Int64, StreamDirection) -> Unit
+#deprecated
 pub fn Client::on_stream_stopped(Self, Int64, UInt64) -> Unit
 pub fn Client::session_established(Self) -> Bool
 pub fn Client::session_id(Self) -> Int64?
@@ -69,7 +74,7 @@ pub(all) enum Event {
   StreamData(stream_id~ : Int64, data~ : Bytes)
   StreamFinished(stream_id~ : Int64)
   StreamReset(stream_id~ : Int64, code~ : UInt64)
-  StreamStopped(stream_id~ : Int64, code~ : UInt64)
+  SendStopped(stream_id~ : Int64, code~ : UInt64)
   StreamClosed(stream_id~ : Int64)
   Datagram(Bytes)
   SessionClosed(error_code~ : UInt32, reason~ : String)
@@ -82,11 +87,13 @@ pub fn Server::close_webtransport_session(Self, UInt32, String) -> Unit
 pub fn Server::datagrams_enabled(Self) -> Bool
 pub fn Server::new(Int64) -> Self
 pub fn Server::on_datagram(Self, Bytes) -> Unit
+pub fn Server::on_send_stopped(Self, Int64, UInt64) -> Unit
 pub fn Server::on_stream_closed(Self, Int64) -> Unit
 pub fn Server::on_stream_data(Self, Int64, Bytes) -> Unit
 pub fn Server::on_stream_finished(Self, Int64) -> Unit
 pub fn Server::on_stream_reset(Self, Int64, UInt64) -> Unit
 pub fn Server::on_stream_started(Self, Int64, StreamDirection) -> Unit
+#deprecated
 pub fn Server::on_stream_stopped(Self, Int64, UInt64) -> Unit
 pub fn Server::session_established(Self) -> Bool
 pub fn Server::session_id(Self) -> Int64?

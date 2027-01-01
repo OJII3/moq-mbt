@@ -134,7 +134,7 @@ pub fn RelayCore::advance_time(self : RelayCore, now_ms : UInt64) -> UInt64 {
   if self.closed {
     return self.now_ms
   }
-  self.now_ms = @moq_primitives.monotonic_clock_next(self.now_ms, now_ms)
+  self.now_ms = @primitives.monotonic_clock_next(self.now_ms, now_ms)
   self.now_ms
 }
 
@@ -359,7 +359,7 @@ pub fn RelayCore::drain(self : RelayCore) -> Unit {
           None
         } else {
           Some(
-            @moq_primitives.deadline_after(
+            @primitives.deadline_after(
               self.now_ms,
               self.config.goaway_timeout_ms,
             ),
@@ -410,7 +410,7 @@ fn RelayCore::expire_drain_deadlines(self : RelayCore) -> Unit {
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
     let deadline = if self.draining { conn.drain_deadline_ms } else { None }
-    match @moq_primitives.min_deadline(deadline, conn.peer_drain_deadline_ms) {
+    match @primitives.min_deadline(deadline, conn.peer_drain_deadline_ms) {
       Some(deadline) =>
         if deadline <= now && !conn.closing {
           self.queue_cleanup(id)
@@ -426,7 +426,7 @@ fn RelayCore::connection_ids(self : RelayCore) -> Array[Int64] {
   for (id, _) in self.connections {
     ids.push(id)
   }
-  @moq_primitives.sorted_int64s(ids)
+  @primitives.sorted_int64s(ids)
 }
 
 ///|
@@ -985,10 +985,7 @@ fn RelayCore::request_wait_deadline(self : RelayCore) -> UInt64? {
     None
   } else {
     Some(
-      @moq_primitives.deadline_after(
-        self.now_ms,
-        self.config.max_request_wait_ms,
-      ),
+      @primitives.deadline_after(self.now_ms, self.config.max_request_wait_ms),
     )
   }
 }
@@ -1018,41 +1015,35 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
   }
   let mut result = self.retry_deadline_ms
   for pending in self.pending_subscriptions {
-    result = @moq_primitives.min_deadline(result, Some(pending.deadline_ms))
+    result = @primitives.min_deadline(result, Some(pending.deadline_ms))
   }
   for (_, job) in self.upstream_fetches {
     if !job.closed {
-      result = @moq_primitives.min_deadline(result, job.deadline_ms)
+      result = @primitives.min_deadline(result, job.deadline_ms)
     }
   }
   for (_, conn) in self.connections {
     for (_, state) in conn.outgoing_publishes {
-      result = @moq_primitives.min_deadline(result, state.deadline_ms)
+      result = @primitives.min_deadline(result, state.deadline_ms)
     }
     for (_, job) in conn.fetch_responses {
       if !job.stream_open {
-        result = @moq_primitives.min_deadline(
-          result,
-          job.stream_open_deadline_ms,
-        )
+        result = @primitives.min_deadline(result, job.stream_open_deadline_ms)
       }
     }
     for link_id in sorted_int64_keys(conn.stopping_links) {
       match conn.links_by_id.get(link_id) {
         Some(link) =>
-          result = @moq_primitives.min_deadline(result, link.drain_deadline_ms)
+          result = @primitives.min_deadline(result, link.drain_deadline_ms)
         None => ()
       }
     }
-    result = @moq_primitives.min_deadline(result, conn.drain_deadline_ms)
-    result = @moq_primitives.min_deadline(result, conn.peer_drain_deadline_ms)
+    result = @primitives.min_deadline(result, conn.drain_deadline_ms)
+    result = @primitives.min_deadline(result, conn.peer_drain_deadline_ms)
   }
   for (_, conn) in self.connections {
     if !conn.closing {
-      result = @moq_primitives.min_deadline(
-        result,
-        (conn.port.next_deadline_ms)(),
-      )
+      result = @primitives.min_deadline(result, (conn.port.next_deadline_ms)())
     }
   }
   result

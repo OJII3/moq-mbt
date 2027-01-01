@@ -45,11 +45,7 @@ pub(all) struct RequestUpdateMessage {
 
 ///|
 #warnings("-missing_doc")
-#derive(Debug, Eq)
-pub(all) struct FetchLocation {
-  group : UInt64
-  object : UInt64
-}
+pub type FetchLocation = @primitives.FetchLocation
 
 ///|
 /// Draft 22 carries the range in a `LOCATION_FILTER` parameter rather than in
@@ -313,12 +309,6 @@ pub extend RequestUpdateMessage with Debug::{to_repr}
 
 ///|
 pub extend RequestUpdateMessage with Eq::{equal, not_equal}
-
-///|
-pub extend FetchLocation with Debug::{to_repr}
-
-///|
-pub extend FetchLocation with Eq::{equal, not_equal}
 
 ///|
 pub extend FetchMessage with Debug::{to_repr}

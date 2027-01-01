@@ -579,7 +579,7 @@ fn RelayCore::handle_upstream_fetch_response(
       let code = match error {
         InvalidFetchRange | InvalidFilter =>
           @protocol.request_error_invalid_range
-        _ => @protocol.request_error_internal
+        _ => @protocol.request_error_internal_error
       }
       self.reject_fetch(downstream, job.downstream_token, code)
       self.abort_upstream_fetch_job(job, true)
@@ -846,7 +846,7 @@ fn RelayCore::fail_upstream_fetches_for_publisher(
     job_ids.push(job_id)
   }
   let error = @protocol.RequestErrorMessage::internal_error()
-  for job_id in @moq_primitives.sorted_int64s(job_ids) {
+  for job_id in @primitives.sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) => self.fail_upstream_fetch_job(job, error)
       None => ()
@@ -876,7 +876,7 @@ fn RelayCore::fail_upstream_fetches_for_publisher_ref(
     reason,
     redirect: b"",
   }
-  for job_id in @moq_primitives.sorted_int64s(job_ids) {
+  for job_id in @primitives.sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) => self.fail_upstream_fetch_job(job, error)
       None => ()
@@ -893,7 +893,7 @@ fn RelayCore::release_downstream_fetches(
   for (_, job_id) in conn.downstream_fetch_jobs {
     job_ids.push(job_id)
   }
-  for job_id in @moq_primitives.sorted_int64s(job_ids) {
+  for job_id in @primitives.sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) =>
         if !job.closed {

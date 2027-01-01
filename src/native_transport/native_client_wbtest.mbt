@@ -57,7 +57,7 @@ fn native_peer_setup_events(connection : FakeConnection) -> Unit {
   connection.events.push(Connected)
   connection.events.push(StreamStarted(StreamId(11), Unidirectional))
   connection.events.push(
-    Data(StreamId(11), @protocol.encode_setup({ options: [], }).unwrap()),
+    StreamData(StreamId(11), @protocol.encode_setup({ options: [], }).unwrap()),
   )
 }
 
@@ -170,7 +170,7 @@ test "native client reports handshake timeout and closes the connection" {
 ///|
 test "native client reports peer close before Connected and closes the connection" {
   let connection = FakeConnection::new()
-  connection.events.push(Closed(7L))
+  connection.events.push(PeerClosed(7L))
   let result = NativeClient::from_connection(
     connection,
     native_test_setup(),
@@ -178,7 +178,7 @@ test "native client reports peer close before Connected and closes the connectio
     clock=fn() { 0UL },
   )
   match result {
-    Err(Closed(7L)) => ()
+    Err(PeerClosed(7L)) => ()
     Ok(_) => fail("peer close was not reported")
     Err(error) => fail("unexpected error: \{error.to_repr()}")
   }
@@ -232,7 +232,7 @@ test "native client keeps reading transport events while output is backpressured
   assert_true(client.backpressured())
 
   connection.events.push(StreamStarted(StreamId(50), Unidirectional))
-  connection.events.push(Data(StreamId(50), b""))
+  connection.events.push(StreamData(StreamId(50), b""))
   match client.next_notice(timeout_ms=10) {
     Ok(_) => ()
     Err(error) => fail("unexpected error: \{error.to_repr()}")
@@ -252,7 +252,7 @@ test "native client preserves notices received before SETUP in order" {
   connection.events.push(StreamDropped(StreamId(7L), EventQueueCount))
   connection.events.push(StreamStarted(StreamId(11), Unidirectional))
   connection.events.push(
-    Data(StreamId(11), @protocol.encode_setup({ options: [], }).unwrap()),
+    StreamData(StreamId(11), @protocol.encode_setup({ options: [], }).unwrap()),
   )
   let client = match
     NativeClient::from_connection(
@@ -293,12 +293,12 @@ test "native client drains notices before resuming event reads" {
   ignore(client.take_opened_streams())
   let goaway = @protocol.encode_goaway({ uri: b"abc", timeout_ms: 0UL, }).unwrap()
   assert_eq(
-    client.driver.handle_transport_event(Data(StreamId(11), goaway)),
+    client.driver.handle_transport_event(StreamData(StreamId(11), goaway)),
     Backpressure,
   )
   assert_true(client.input_backpressured())
   connection.events.push(StreamStarted(StreamId(50), Unidirectional))
-  connection.events.push(Data(StreamId(50), b""))
+  connection.events.push(StreamData(StreamId(50), b""))
   assert_true(client.pump_once(10) is Ok(Progressed))
   assert_false(client.input_backpressured())
   assert_eq(connection.events.length(), 2)
@@ -363,7 +363,7 @@ test "native client processes send completion while output is backpressured" {
   assert_true(client.backpressured())
   let sent_before = connection.sends.length()
   let in_flight_stream = connection.sends[0].0
-  connection.events.push(SendComplete(StreamId(in_flight_stream), false))
+  connection.events.push(SendCompleted(StreamId(in_flight_stream), false))
   match client.next_notice(timeout_ms=10) {
     Ok(_) => ()
     Err(error) => fail("unexpected error: \{error.to_repr()}")
@@ -392,7 +392,7 @@ test "native client distinguishes timeout, value, and ended wait results" {
   assert_true(client.next_notice(timeout_ms=0) is Ok(Timeout))
   assert_true(client.next_opened_stream(timeout_ms=0) is Ok(Timeout))
   assert_true(client.next_notice() is Ok(Timeout))
-  connection.events.push(Closed(3L))
+  connection.events.push(PeerClosed(3L))
   match client.next_notice(timeout_ms=0) {
     Ok(Value(Lifecycle(SessionEndedNotice(Peer(3UL))))) => ()
     Ok(_) => fail("peer close did not produce the expected notice")

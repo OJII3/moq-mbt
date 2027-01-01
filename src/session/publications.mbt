@@ -152,7 +152,7 @@ fn Session::insert_local_published_track(
   namespace_publisher : Bool,
 ) -> (RequestId, TrackAlias) {
   let request_id = self.allocate_request_id()
-  let allocation = @moq_lifecycle.allocate_track_alias(
+  let allocation = @lifecycle.allocate_track_alias(
     self.requests.track_requests.next_track_alias,
     self.track_aliases_in_use(),
   )

@@ -202,7 +202,7 @@ test "transport events translate to session events" {
     Some(InboundStreamStarted(StreamId(6L), Bidirectional)),
   )
   assert_eq(
-    session_event_from_transport_event(Data(StreamId(4L), b"bytes")),
+    session_event_from_transport_event(StreamData(StreamId(4L), b"bytes")),
     Some(StreamData(StreamId(4L), b"bytes")),
   )
   assert_eq(
@@ -211,7 +211,7 @@ test "transport events translate to session events" {
   )
   assert_eq(
     session_event_from_transport_event(
-      DatagramStateChanged({ enabled: true, max_length: 1200, }),
+      DatagramSendCapabilityChanged({ enabled: true, max_length: 1200, }),
     ),
     Some(DatagramSendCapabilityChanged(enabled=true, max_length=1200)),
   )
@@ -240,7 +240,7 @@ test "transport events translate to session events" {
     Some(SendStopped(StreamId(4L), 8UL)),
   )
   assert_eq(
-    session_event_from_transport_event(Closed(9L)),
+    session_event_from_transport_event(PeerClosed(9L)),
     Some(PeerClosed(9UL)),
   )
   assert_eq(
@@ -261,7 +261,7 @@ test "completion and timeout events are handled by the driver facade" {
     None,
   )
   assert_eq(
-    session_event_from_transport_event(SendComplete(StreamId(4L), true)),
+    session_event_from_transport_event(SendCompleted(StreamId(4L), true)),
     None,
   )
   assert_eq(

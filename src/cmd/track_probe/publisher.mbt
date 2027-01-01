@@ -433,7 +433,7 @@ fn apply_queued_events_before_publishing(
     )
     handle_publisher_notices(operations, notices, driver, state)
     match event {
-      SendComplete(_, canceled) =>
+      SendCompleted(_, canceled) =>
         if canceled {
           fail("publisher send was canceled")
         }
@@ -533,7 +533,7 @@ fn run_publisher(
     )
     handle_publisher_notices(operations, notices, driver, state)
     match event {
-      SendComplete(stream, canceled) => {
+      SendCompleted(stream, canceled) => {
         if canceled {
           fail("publisher send was canceled")
         }
@@ -552,7 +552,7 @@ fn run_publisher(
             let deadline = @env.now() + 120000UL
             while @env.now() < deadline {
               match client.next_event(100) {
-                Closed(_) | TransportClosed(_) | AllocationFailed => return
+                PeerClosed(_) | TransportClosed(_) | AllocationFailed => return
                 _ => ()
               }
             }

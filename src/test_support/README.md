@@ -1,4 +1,4 @@
-# Public session test support
+# test_support
 
 Import `OJII3/moq-mbt/test_support`, `OJII3/moq-mbt/driver`,
 `OJII3/moq-mbt/session`, and `OJII3/moq-mbt/protocol` in the consumer's test

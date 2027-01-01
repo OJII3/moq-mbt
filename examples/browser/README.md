@@ -1,6 +1,6 @@
 # Browser publish / subscribe sample
 
-This page runs the `src/cmd/web_interop_probe` JavaScript build in a browser. It uses
+This page runs the `src/cmd/browser_probe` JavaScript build in a browser. It uses
 the JS adapter to connect over WebTransport and exchange two Groups with two
 Objects each.
 
@@ -37,4 +37,4 @@ select Close publisher after the publisher shows `publishing-done`. Press
 Ctrl+C in the relay terminal to stop and remove it.
 
 See
-[`src/webtransport_adapter/README.md`](../../src/webtransport_adapter/README.md) for the adapter API.
+[`src/browser_transport/README.md`](../../src/browser_transport/README.md) for the adapter API.

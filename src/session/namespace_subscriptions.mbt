@@ -1108,7 +1108,7 @@ fn Session::end_namespace_subscription(
   self : Session,
   stream : StreamId,
   request_id : RequestId,
-  event : @moq_lifecycle.RequestLifetimeEvent,
+  event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   let request = match self.requests.namespace_subscription(request_id) {
     Some(value) => value
@@ -1218,7 +1218,7 @@ fn Session::cancel_namespace_subscription(
 fn Session::end_inbound_namespace_subscription(
   self : Session,
   stream : StreamId,
-  event : @moq_lifecycle.RequestLifetimeEvent,
+  event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   let inbound = match self.requests.inbound_namespace_subscription(stream) {
     Some(value) => value

@@ -10,36 +10,36 @@ Draft 22 のバージョン表、ALPN、実装名の単一情報源は `protocol
 
 ネイティブの `Connection` は offering した `Version` と交渉結果を保持する。`Connection::connect_with_trust` / `Server::listen_tls` は `version~`（既定 `Draft22`）を受け取り、`Server::accept` は listener の offering を引き継ぐ。`Server::listen_tls(..., webtransport=true)` は raw QUIC の ALPN と `h3` を同じ listener で提供する。クライアントは `Connection::connect_with_trust` で単一の MoQ ALPN を提示し、`Connection::connect_with_alpn` で `extra_alpn` を含む順序付き ALPN を提示できる。`Connection::connect_h3_with_trust` は `h3` のみを提示して WebTransport 接続を開始する。交渉 ALPN が `h3` の場合は `WebTransportConnection` が HTTP/3 / WebTransport セッションを扱う。未対応の ALPN を交渉した接続はセッションを作らず閉じる。relay は handshake 中の接続を listener の offering でセッション化し、`Connected` 到着時に交渉 ALPN と照合する。`Connected` 時に `negotiated_alpn()` が失敗した場合や `None` の場合は交渉結果がないため接続を閉じる。`NativeClient` と native probe も handshake 後に交渉結果を取得できない場合は offering にフォールバックせず fail closed で失敗する。`NativeClient` は `NativeConnectionOps::negotiated_version` を使い、raw QUIC では ALPN、`WebTransportConnection` では `WT-Protocol` から選んだ MoQ `Version` を得る（WebTransport の TLS ALPN は `h3` のまま）。
 
-WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時にしか見えないため、`WebTransportConnection` は交渉済み `Version` を `ready` 解決時に記録し、`WebTransportSessionDriver::from_setup` は交渉済みならそれを、解決前なら offering した `Version` を使う。`ready` は offering 以外の subprotocol を `ProtocolError` として拒否する。`setup_for_webtransport` は WebTransport の URL が供給する Native 専用の PATH / AUTHORITY オプションを除いた SETUP を作るため `webtransport_adapter` が提供する。ネイティブの WebTransport 接続は TLS ALPN を `h3` のまま維持し、MoQ の version は WebTransport の subprotocol (`moqt-22`) で決める。ネイティブサーバーは `http3.Server` と `native_relay/native_connection.mbt` の H3 アダプターを使い、MoQ `Session` は WebTransport セッション確立後に `SessionRole::Server` で開始する。ネイティブクライアントは `http3.Client` の Sans-I/O 状態機械を持ち、`native_transport.WebTransportConnection` が `ConnectionOps` / `NativeConnectionOps` を実装して `QuicSessionDriver` から raw QUIC と同じ契約で使えるようにする。クライアントはサーバーの SETTINGS が `SETTINGS_ENABLE_WEBTRANSPORT=1` を示すまで extended CONNECT を送らず、応答の `:status=2xx` と `wt-protocol` を検証する。`Sec-Webtransport-Http3-Draft` 応答ヘッダは draft-02 では必須だが、Chromium 159 や aiomoqt が省略することがあるため欠落を許容し、存在して `draft02` 以外なら拒否する。SETUP からは PATH / AUTHORITY を除き、CLOSE_WEBTRANSPORT_SESSION capsule + FIN、Quarter Stream ID prefix の datagram、WT ストリーム preamble、reset/stop のエラーコード変換をアダプターで行う。datagram の Quarter Stream ID prefix は RFC 9297 の形式、エラーコード範囲は Chromium 159 が使う 32-bit の `0x52e4a40fa8db..0x52e5ac983162` を使う（draft-02 の古い 8-bit 範囲や 16-bit stream ID prefix とは異なる意図的な差分）。セッション確立前の datagram は破棄し、ストリームだけを上限付きで保持する。`http3` の上限は request field section 16 KiB、control frame 16 KiB、CLOSE 理由 1024 bytes、セッション確立前のバッファは 64 streams / 64 KiB per stream / 1 MiB per connection とし、`constants.mbt` の定数で管理する。
+WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時にしか見えないため、`WebTransportConnection` は交渉済み `Version` を `ready` 解決時に記録し、`WebTransportSessionDriver::from_setup` は交渉済みならそれを、解決前なら offering した `Version` を使う。`ready` は offering 以外の subprotocol を `ProtocolError` として拒否する。`setup_for_webtransport` は WebTransport の URL が供給する Native 専用の PATH / AUTHORITY オプションを除いた SETUP を作るため `browser_transport` が提供する。ネイティブの WebTransport 接続は TLS ALPN を `h3` のまま維持し、MoQ の version は WebTransport の subprotocol (`moqt-22`) で決める。ネイティブサーバーは `http3.Server` と `native_relay/connection.mbt` の H3 アダプターを使い、MoQ `Session` は WebTransport セッション確立後に `SessionRole::Server` で開始する。ネイティブクライアントは `http3.Client` の Sans-I/O 状態機械を持ち、`native_transport.WebTransportConnection` が `ConnectionOps` / `NativeConnectionOps` を実装して `QuicSessionDriver` から raw QUIC と同じ契約で使えるようにする。クライアントはサーバーの SETTINGS が `SETTINGS_ENABLE_WEBTRANSPORT=1` を示すまで extended CONNECT を送らず、応答の `:status=2xx` と `wt-protocol` を検証する。`Sec-Webtransport-Http3-Draft` 応答ヘッダは draft-02 では必須だが、Chromium 159 や aiomoqt が省略することがあるため欠落を許容し、存在して `draft02` 以外なら拒否する。SETUP からは PATH / AUTHORITY を除き、CLOSE_WEBTRANSPORT_SESSION capsule + FIN、Quarter Stream ID prefix の datagram、WT ストリーム preamble、reset/stop のエラーコード変換をアダプターで行う。datagram の Quarter Stream ID prefix は RFC 9297 の形式、エラーコード範囲は Chromium 159 が使う 32-bit の `0x52e4a40fa8db..0x52e5ac983162` を使う（draft-02 の古い 8-bit 範囲や 16-bit stream ID prefix とは異なる意図的な差分）。セッション確立前の datagram は破棄し、ストリームだけを上限付きで保持する。`http3` の上限は request field section 16 KiB、control frame 16 KiB、CLOSE 理由 1024 bytes、セッション確立前のバッファは 64 streams / 64 KiB per stream / 1 MiB per connection とし、`constants.mbt` の定数で管理する。
 
 ## パッケージ構成
 
-`session` は MsQuic や WebTransport の API に依存しない Sans-I/O の状態機械とし、`native_transport` と `webtransport_adapter` は共有の `SessionDriver` と `SessionTransport` 契約を使って固有の I/O と facade だけを提供する。`relay_core` は Sans-I/O のリレー状態機械で、`native_relay` は QUIC listener・接続・時計を供給する薄いアダプターに留める。`http3` は MsQuic の raw QUIC ストリームと datagram の上で動く Sans-I/O の HTTP/3・WebTransport のサーバー処理とクライアント処理を持ち、ネイティブの `native_transport.WebTransportConnection` は `Connection` と `http3.Client` を接続するアダプターに留める。probe と relay の実行ファイルは `src/cmd` に置く。
+`session` は MsQuic や WebTransport の API に依存しない Sans-I/O の状態機械とし、`native_transport` と `browser_transport` は共有の `SessionDriver` と `SessionTransport` 契約を使って固有の I/O と facade だけを提供する。`relay_core` は Sans-I/O のリレー状態機械で、`native_relay` は QUIC listener・接続・時計を供給する薄いアダプターに留める。`http3` は MsQuic の raw QUIC ストリームと datagram の上で動く Sans-I/O の HTTP/3・WebTransport のサーバー処理とクライアント処理を持ち、ネイティブの `native_transport.WebTransportConnection` は `Connection` と `http3.Client` を接続するアダプターに留める。probe と relay の実行ファイルは `src/cmd` に置く。
 
 | パッケージ | 責務 | target | 主な依存先 | proof_enabled | README |
 | --- | --- | --- | --- | --- | --- |
-| `protocol` | Draft 22 のワイヤコーデック、制御・データメッセージ、SETUP、バージョン/ALPN、実装名 | 全ターゲット（既定） | `moq_primitives`, `moq_vi64` | false | [protocol](../src/protocol/README.md) |
-| `moq_primitives` | 期限・範囲・フィルター・保留予算などの純粋なプリミティブ | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | true | [moq_primitives](../src/moq_primitives/README.md) |
-| `moq_lifecycle` | Request ID/Track Alias 採番、リクエスト終了、Object drain/write の状態機械 | 全ターゲット（既定） | なし | true | [moq_lifecycle](../src/moq_lifecycle/README.md) |
-| `moq_vi64` | Draft 22 vi64 と QUIC 62-bit varint のコーデック | 全ターゲット（既定） | なし | true | [moq_vi64](../src/moq_vi64/README.md) |
-| `session` | Sans-I/O の MoQ セッション状態機械（SETUP、要求、購読、Object stream、FETCH、Group ID） | 全ターゲット（既定） | `moq_lifecycle`, `moq_primitives`, `moq_vi64`, `protocol` | false | [session](../src/session/README.md) |
-| `driver` | `SessionEffects` の回収、送信アクションのルーティング、単調時計、バックプレッシャ | 全ターゲット（既定） | `moq_primitives`, `protocol`, `session` | false | [driver](../src/driver/README.md) |
-| `http3` | HTTP/3 と WebTransport over HTTP/3 draft-02 の Sans-I/O サーバー/クライアント | 全ターゲット（既定） | `moq_vi64`, `protocol` | false | [http3](../src/http3/README.md) |
-| `relay_core` | Sans-I/O のリレー状態機械（track/namespace、キャッシュ、転送、FETCH、GOAWAY） | 全ターゲット（既定） | `driver`, `moq_primitives`, `protocol`, `session` | false | [relay_core](../src/relay_core/README.md) |
+| `protocol` | Draft 22 のワイヤコーデック、制御・データメッセージ、SETUP、バージョン/ALPN、実装名 | 全ターゲット（既定） | `primitives`, `vi64` | false | [protocol](../src/protocol/README.md) |
+| `primitives` | 期限・範囲・フィルター・保留予算などの純粋なプリミティブ | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | true | [primitives](../src/primitives/README.md) |
+| `lifecycle` | Request ID/Track Alias 採番、リクエスト終了、Object drain/write の状態機械 | 全ターゲット（既定） | なし | true | [lifecycle](../src/lifecycle/README.md) |
+| `vi64` | Draft 22 vi64 と QUIC 62-bit varint のコーデック | 全ターゲット（既定） | なし | true | [vi64](../src/vi64/README.md) |
+| `session` | Sans-I/O の MoQ セッション状態機械（SETUP、要求、購読、Object stream、FETCH、Group ID） | 全ターゲット（既定） | `lifecycle`, `primitives`, `vi64`, `protocol` | false | [session](../src/session/README.md) |
+| `driver` | `SessionEffects` の回収、送信アクションのルーティング、単調時計、バックプレッシャ | 全ターゲット（既定） | `primitives`, `protocol`, `session` | false | [driver](../src/driver/README.md) |
+| `http3` | HTTP/3 と WebTransport over HTTP/3 draft-02 の Sans-I/O サーバー/クライアント | 全ターゲット（既定） | `vi64`, `protocol` | false | [http3](../src/http3/README.md) |
+| `relay_core` | Sans-I/O のリレー状態機械（track/namespace、キャッシュ、転送、FETCH、GOAWAY） | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false | [relay_core](../src/relay_core/README.md) |
 | `native_transport` | MsQuic の QUIC 接続・サーバー、TLS、WebTransport アダプター、`QuicSessionDriver`、`NativeClient` | native | `driver`, `http3`, `protocol`, `session` | false | [native_transport](../src/native_transport/README.md) |
-| `native_relay` | `RelayCore` に QUIC listener・接続・時計を供給するリレーサーバーアダプター | native | `driver`, `http3`, `moq_primitives`, `native_transport`, `protocol`, `relay_core` | false | [native_relay](../src/native_relay/README.md) |
-| `webtransport_adapter` | ブラウザ WebTransport の接続・transport アダプターと `BrowserClient` facade | js | `driver`, `moq_primitives`, `protocol`, `session`, `mizchi/js_*` | false | [webtransport_adapter](../src/webtransport_adapter/README.md) |
-| `subscription_queue` | `SUBSCRIBE` / `REQUEST_UPDATE` のキューイングと再試行 | 全ターゲット（既定） | `driver`, `moq_primitives`, `protocol`, `session` | false | [subscription_queue](../src/subscription_queue/README.md) |
-| `replay` | 有界メモリ履歴と peer `SUBSCRIBE` / `FETCH` / fill fetch 応答 | 全ターゲット（既定） | `driver`, `moq_primitives`, `protocol`, `session` | false | [replay](../src/replay/README.md) |
+| `native_relay` | `RelayCore` に QUIC listener・接続・時計を供給するリレーサーバーアダプター | native | `driver`, `http3`, `primitives`, `native_transport`, `protocol`, `relay_core` | false | [native_relay](../src/native_relay/README.md) |
+| `browser_transport` | ブラウザ WebTransport の接続・transport アダプターと `BrowserClient` facade | js | `driver`, `primitives`, `protocol`, `session`, `mizchi/js_*` | false | [browser_transport](../src/browser_transport/README.md) |
+| `subscription_queue` | `SUBSCRIBE` / `REQUEST_UPDATE` のキューイングと再試行 | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false | [subscription_queue](../src/subscription_queue/README.md) |
+| `replay` | 有界メモリ履歴と peer `SUBSCRIBE` / `FETCH` / fill fetch 応答 | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false | [replay](../src/replay/README.md) |
 | `interop_fixture` | interop client と probe が共有する payload fixture | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | false | [interop_fixture](../src/interop_fixture/README.md) |
-| `interop_runner` | `moq-interop-runner` test client と probe 用ヘルパー | native | `driver`, `moq_primitives`, `native_transport`, `protocol`, `session` | false | [interop_runner](../src/interop_runner/README.md) |
+| `interop_runner` | `moq-interop-runner` test client と probe 用ヘルパー | native | `driver`, `primitives`, `native_transport`, `protocol`, `session` | false | [interop_runner](../src/interop_runner/README.md) |
 | `test_support` | `ScriptedTransport` と `FakeClock` などの公開テストサポート | 全ターゲット（既定） | `driver`, `protocol`, `session` | false | [test_support](../src/test_support/README.md) |
 | `cmd/relay_server` | ネイティブリレーサーバー CLI | native | `native_relay`, `native_transport`, `relay_core` | false | [cmd/relay_server](../src/cmd/relay_server/README.md) |
-| `cmd/setup_probe` | SETUP handshake probe CLI | native | `native_transport`, `protocol`, `session` | false | — |
+| `cmd/setup_probe` | SETUP handshake probe CLI | native | `native_transport`, `protocol`, `session` | false | [cmd/setup_probe](../src/cmd/setup_probe/README.md) |
 | `cmd/track_probe` | publish/subscribe などの probe CLI と interop client の入口 | native | `driver`, `interop_fixture`, `interop_runner`, `native_transport`, `protocol`, `session` | false | [cmd/track_probe](../src/cmd/track_probe/README.md) |
-| `cmd/web_interop_probe` | ブラウザ sample / E2E 用の JavaScript probe | js | `driver`, `interop_fixture`, `protocol`, `session`, `webtransport_adapter` | false | — |
-| `examples/native` | `NativeClient` facade を使う最小の publish/subscribe 例 | native | `native_transport`, `protocol`, `session` | false | — |
-| `examples/browser` | ブラウザ publish/subscribe sample（MoonBit パッケージではなく Vite アプリ） | js（ブラウザ） | `cmd/web_interop_probe` | — | [examples/browser](../examples/browser/README.md) |
+| `cmd/browser_probe` | ブラウザ sample / E2E 用の JavaScript probe | js | `driver`, `interop_fixture`, `protocol`, `session`, `browser_transport` | false | [cmd/browser_probe](../src/cmd/browser_probe/README.md) |
+| `examples/native` | `NativeClient` facade を使う最小の publish/subscribe 例 | native | `native_transport`, `protocol`, `session` | false | [examples/native](../src/examples/native/README.md) |
+| `examples/browser` | ブラウザ publish/subscribe sample（MoonBit パッケージではなく Vite アプリ） | js（ブラウザ） | `cmd/browser_probe` | — | [examples/browser](../examples/browser/README.md) |
 
 target の「全ターゲット（既定）」は `moon.pkg` に `supported_targets` を書かないパッケージを指す。`proof_enabled = true` のパッケージは `*.mbtp` に手書き proof を持ち、`moon prove` で検証する。
 
@@ -47,7 +47,17 @@ target の「全ターゲット（既定）」は `moon.pkg` に `supported_targ
 
 - `src/driver/driver_operations_generated.mbt` と `src/session/session_effects_generated.mbt` は、それぞれ `scripts/generate-driver-operations.py` と `scripts/generate-session-effects.py` が生成する。手で編集せず、`--check` を CI で実行して差分がないことを検証する。
 - `pkg.generated.mbti` は `moon info` の生成物で、手で編集しない。`scripts/check-interfaces.sh` が `moon info` の出力と比較し、JS-only パッケージは `moon.pkg` の `supported_targets = "js"` から自動導出して `moon info --target js` の出力と比較する。
-- `*.mbtp` は `proof_enabled = true` のパッケージ（`moq_primitives`、`moq_lifecycle`、`moq_vi64`）に置く手書き proof で、生成物ではない。`moon prove` が検証する。
+- `*.mbtp` は `proof_enabled = true` のパッケージ（`primitives`、`lifecycle`、`vi64`）に置く手書き proof で、生成物ではない。`moon prove` が検証する。
+
+### パッケージとファイル命名
+
+- ライブラリパッケージは `src/` 直下に役割名で置き、`moq_` などの実装名 prefix を付けない。
+- プラットフォームアダプターは `native_transport`、`browser_transport`、`native_relay` とし、対応プラットフォームを名前で示す。
+- テスト・計測・probe 用の support パッケージは `test_support`、`interop_fixture`、`interop_runner` とする。
+- 実行ファイルは `src/cmd/<binary_name>` に置く。
+- MoonBit の example は `src/examples/<name>` に置く。`moon.mod` の `source = "src"` のため、MoonBit パッケージでないブラウザアプリなどは top-level の `examples/<name>` に置く。
+- blackbox test は `*_test.mbt`、whitebox test は `*_wbtest.mbt` とする。
+- 非推奨 API の alias は各パッケージの `deprecated.mbt` に置く（方針は `AGENTS.md`）。
 
 ## ロール境界
 
@@ -55,7 +65,7 @@ target の「全ターゲット（既定）」は `moon.pkg` に `supported_targ
 
 ## リレーサーバー
 
-`RelayCore` はネットワーク I/O やプラットフォーム時計を持たない Sans-I/O のリレー状態機械で、`driver`、`moq_primitives`、`protocol`、`session` に依存し、`native_transport` には依存しない。datagram 送信可否は `relay_core` 自身の値型 `RelayDatagramCapability` で受け取り、`native_transport` の `DatagramSendCapability` は `native_relay` のアダプターが変換する。各接続は `RelayConnectionPort` のコールバックだけを通じて操作し、`RelayCore::cycle(now_ms)` が注入された単調時刻で期限切れ・driver 出力・cleanup を進める。`RelayCore` は自身の単調時計を所有し、`advance_time(now_ms)` で clamp した実効時刻を保存・返却する。`RelayConnectionPort` は `set_time` で core の現在時刻を受け取り、core は時刻を観測しうるコールバックの前に必ず呼ぶ。`RelayServer` は `native_transport.Server` で raw QUIC と `h3` 接続を受け付け、接続ラッパーが交渉 ALPN で raw MoQ と HTTP/3/WebTransport を振り分け、`SessionRole::Server` の `Session` と `QuicSessionPump` を生成してポートを `RelayCore` に登録する。単一スレッドのイベントループは `RelayEngine[C]` に抽出し、listener と接続の transport 操作を trait で抽象化する。
+`RelayCore` はネットワーク I/O やプラットフォーム時計を持たない Sans-I/O のリレー状態機械で、`driver`、`primitives`、`protocol`、`session` に依存し、`native_transport` には依存しない。datagram 送信可否は `relay_core` 自身の値型 `RelayDatagramCapability` で受け取り、`native_transport` の `DatagramSendCapability` は `native_relay` のアダプターが変換する。各接続は `RelayConnectionPort` のコールバックだけを通じて操作し、`RelayCore::cycle(now_ms)` が注入された単調時刻で期限切れ・driver 出力・cleanup を進める。`RelayCore` は自身の単調時計を所有し、`advance_time(now_ms)` で clamp した実効時刻を保存・返却する。`RelayConnectionPort` は `set_time` で core の現在時刻を受け取り、core は時刻を観測しうるコールバックの前に必ず呼ぶ。`RelayServer` は `native_transport.Server` で raw QUIC と `h3` 接続を受け付け、接続ラッパーが交渉 ALPN で raw MoQ と HTTP/3/WebTransport を振り分け、`SessionRole::Server` の `Session` と `QuicSessionPump` を生成してポートを `RelayCore` に登録する。単一スレッドのイベントループは `RelayEngine[C]` に抽出し、listener と接続の transport 操作を trait で抽象化する。
 
 track と namespace のハブおよび上限付きキャッシュを `Session` の外側に置くことで、各接続のプロトコル状態とリレー全体の状態を分離する。リレーが生成する観測可能なメッセージの順序は決定的にし、connection ID、track key、namespace key、各 map の key 順に走査する。
 
@@ -104,7 +114,7 @@ Native 側は `QuicSessionTransport` が `ConnectionOps` trait 越しに `Sessio
 
 `native_transport.Connection` の操作は単一の呼び出し元から直列に行い、終了時には `close()` を呼ぶ。自動 finalizer はない。イベントループでは `begin_close()` / `poll_close()` を使う。
 
-TLS のクライアント信頼は `Trust::{System, Roots, Fingerprints, Insecure}` の排他的な値で表し、各値の契約は `trust.mbt` の doc コメント、サーバー証明書の供給と生成は [relay notes](relay.md) を正本とする。信頼設定は接続ごとに固定で、TLS ファイルのホットリロードは持たない。`/certificate.sha256` を提供する平文 HTTP listener は C 側ではなく MoonBit の非ブロッキング状態機械でリクエスト行とパスを判定し、socket 操作だけを POSIX FFI に置く。
+TLS のクライアント信頼は `Trust::{System, Roots, Fingerprints, Insecure}` の排他的な値で表し、各値の契約は `trust.mbt` の doc コメント、サーバー証明書の供給と生成は [relay notes](native-relay.md) を正本とする。信頼設定は接続ごとに固定で、TLS ファイルのホットリロードは持たない。`/certificate.sha256` を提供する平文 HTTP listener は C 側ではなく MoonBit の非ブロッキング状態機械でリクエスト行とパスを判定し、socket 操作だけを POSIX FFI に置く。
 
 送信アクションの実行は `driver` の `SessionDriver` に集約し、アダプターは `SessionTransport` の primitive 操作だけを実装する。`SessionDriverConfig` は送信中の操作数や待機キューの上限、`pending_overflow`（既定 `Backpressure`、`FailSession` で終端失敗）を設定する。backpressure 中に pending queue へ入りきらなかったアクションは順序を保った staging に保持し、`max_deferred_actions`（既定 4096）と `max_deferred_bytes`（既定 64 MiB）で上限を設ける。0 または負値は staging を無効にし（負値は 0 に正規化する）、上限を超えた staging は `PendingOverflow` で driver を終端失敗にする。`Backpressure` では session が生成したアクションを順序どおり driver 内に保持し、pending queue に空きができ次第投入する。`receive` が `Backpressure` を返すのは session の notice が drain 待ちの入力側だけで、呼び出し元は transport イベントの供給を止め、notice と opened stream を drain して `pump` した後に再開する。出力側バックプレッシャ（`backpressured()`）は `dispatch` の `QueueFull` と操作供給の停止条件であり、transport イベントの供給は止めない。`dispatch` が `QueueFull` を返した場合、呼び出し元は同じアクションを保持し、空きができた後に再試行する。session 操作自体は繰り返さない。`TooLarge` はバッチまたは単一アクションが上限を超えたことを示し、バッチは順序を保って小さく分割して再ディスパッチできる。単一アクションがバイト上限を超える場合だけは再試行できない。notice はアクションバッチの admission や再試行の対象外であり、`QueueFull` や `TooLarge` でアクションが拒否されてもセッション操作で発生した notice は一度だけ driver の notice queue に届く。
 

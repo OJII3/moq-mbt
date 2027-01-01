@@ -15,7 +15,7 @@ interop の relay は Draft 22 対応の aiomoqt を Docker image digest で固�
 
 このため `publish-namespace-multi-publisher-retention` と `rendezvous-timeout` を含む、対応する moq-interop-runner client scenario をすべて CI で実行する。
 
-この repo の native `relay_server` は raw QUIC と WebTransport (HTTP/3) 向けに Draft 22 リレー機能（upstream FETCH を含む）を提供する。protocol / session の interop は引き続き固定 aiomoqt relay で確認し、native relay 単体は `scripts/check-relay.sh`（raw QUIC）と `scripts/check-relay-webtransport.sh`（Playwright Chromium の WebTransport と native `track_probe` の WebTransport）で確認する。対応範囲は [relay notes](relay.md) を参照する。
+この repo の native `relay_server` は raw QUIC と WebTransport (HTTP/3) 向けに Draft 22 リレー機能（upstream FETCH を含む）を提供する。protocol / session の interop は引き続き固定 aiomoqt relay で確認し、native relay 単体は `scripts/check-relay.sh`（raw QUIC）と `scripts/check-relay-webtransport.sh`（Playwright Chromium の WebTransport と native `track_probe` の WebTransport）で確認する。対応範囲は [relay notes](native-relay.md) を参照する。
 
 ## シナリオ
 
@@ -52,4 +52,4 @@ nix develop -c moon run --release --target native src/cmd/setup_probe -- \
   relay.example.com 443 /moq
 ~~~
 
-引数はホスト、ポート、MoQ URI の path と query。クライアントは `protocol.alpn_for(Draft22)` が返す ALPN `moqt-22` だけを提示し、QUIC DATAGRAM の交渉を確認してから SETUP を送る。Native QUIC 用の PATH、AUTHORITY、MOQT_IMPLEMENTATION を含める。MOQT_IMPLEMENTATION は `protocol.implementation_name_bytes` が `moon.mod` の version と同期した `protocol.implementation_version` から組み立てる。接続から相手の SETUP 受信までの期限は 10 秒。相手の SETUP 受信と自分の SETUP の ACK を待ってから接続を終了する。証明書検証の CLI オプションは [README](../README.md#native-probes) を参照する。自己署名 relay の fingerprint を HTTP で配布する場合は [interop runner notes](interop-runner.md) と [relay notes](relay.md) を参照する。
+引数はホスト、ポート、MoQ URI の path と query。クライアントは `protocol.alpn_for(Draft22)` が返す ALPN `moqt-22` だけを提示し、QUIC DATAGRAM の交渉を確認してから SETUP を送る。Native QUIC 用の PATH、AUTHORITY、MOQT_IMPLEMENTATION を含める。MOQT_IMPLEMENTATION は `protocol.implementation_name_bytes` が `moon.mod` の version と同期した `protocol.implementation_version` から組み立てる。接続から相手の SETUP 受信までの期限は 10 秒。相手の SETUP 受信と自分の SETUP の ACK を待ってから接続を終了する。証明書検証の CLI オプションは [README](../README.md#native-probes) を参照する。自己署名 relay の fingerprint を HTTP で配布する場合は [interop runner notes](interop-runner.md) と [relay notes](native-relay.md) を参照する。

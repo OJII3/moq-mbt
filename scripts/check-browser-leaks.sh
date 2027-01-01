@@ -13,7 +13,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-bundle=_build/js/release/build/cmd/web_interop_probe/web_interop_probe.js
+bundle=_build/js/release/build/cmd/browser_probe/browser_probe.js
 track_probe=_build/native/debug/build/cmd/track_probe/track_probe.exe
 if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
   for required in "$bundle" "$track_probe"; do
@@ -23,7 +23,7 @@ if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
     fi
   done
 else
-  moon build --release --target js src/cmd/web_interop_probe
+  moon build --release --target js src/cmd/browser_probe
   moon build --target native src/cmd/track_probe
 fi
 browser_timeout=${MOQ_BROWSER_LEAK_TIMEOUT:-180}s
@@ -41,7 +41,7 @@ interop_relay_start "$task_tmp/cert.pem" "$task_tmp/key.pem" "$port" \
   "$task_tmp/relay.log"
 
 if ! timeout --signal=TERM --kill-after=5s "$browser_timeout" \
-  node scripts/check-browser-leaks.cjs \
+  node scripts/lib/check-browser-leaks.cjs \
   "https://127.0.0.1:$port/" "$fingerprint" "$port" "$bundle"; then
   cat "$task_tmp/relay.log" >&2 || true
   exit 1

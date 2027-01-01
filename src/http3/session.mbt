@@ -158,9 +158,7 @@ fn Server::start_wt_stream(self : Server, entry : StreamEntry) -> Unit {
   self.release_buffered(entry)
   if entry.peer_stopped && !entry.stop_emitted {
     entry.stop_emitted = true
-    self.events.push(
-      StreamStopped(stream_id=entry.id, code=entry.peer_stop_code),
-    )
+    self.events.push(SendStopped(stream_id=entry.id, code=entry.peer_stop_code))
   }
   if entry.peer_finished && !entry.finish_emitted {
     entry.finish_emitted = true

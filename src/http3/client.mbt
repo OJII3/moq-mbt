@@ -233,7 +233,7 @@ pub fn Client::on_stream_reset(
 
 ///|
 #warnings("-missing_doc")
-pub fn Client::on_stream_stopped(
+pub fn Client::on_send_stopped(
   self : Client,
   stream_id : Int64,
   code : UInt64,
@@ -334,9 +334,7 @@ fn Client::start_wt_stream(self : Client, entry : StreamEntry) -> Unit {
   self.release_buffered(entry)
   if entry.peer_stopped && !entry.stop_emitted {
     entry.stop_emitted = true
-    self.events.push(
-      StreamStopped(stream_id=entry.id, code=entry.peer_stop_code),
-    )
+    self.events.push(SendStopped(stream_id=entry.id, code=entry.peer_stop_code))
   }
   if entry.peer_finished && !entry.finish_emitted {
     entry.finish_emitted = true
@@ -869,7 +867,7 @@ fn Client::handle_stream_stopped(
       if entry.started {
         if !entry.stop_emitted {
           entry.stop_emitted = true
-          self.events.push(StreamStopped(stream_id=entry.id, code~))
+          self.events.push(SendStopped(stream_id=entry.id, code~))
         }
       } else {
         entry.peer_stopped = true

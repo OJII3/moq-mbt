@@ -1,6 +1,6 @@
 import {
   "OJII3/moq-mbt/driver",
-  "OJII3/moq-mbt/moq_primitives",
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
 }

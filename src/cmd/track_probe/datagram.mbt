@@ -16,7 +16,7 @@ fn wait_for_datagram_final(
           return state
         }
       AllocationFailed => fail("transport allocation failed")
-      Closed(code) => fail("relay closed connection (\{code})")
+      PeerClosed(code) => fail("relay closed connection (\{code})")
       TransportClosed(status) => fail("QUIC failed (MsQuic status \{status})")
       _ => ()
     }

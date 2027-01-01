@@ -11,6 +11,6 @@ moon run --release --target native src/cmd/relay_server -- \
 
 Exactly one TLS source is required; `--web-http-listen=HOST:PORT` serves `GET /certificate.sha256`.
 The listener offers raw QUIC (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port.
-Limits and behavior are documented in `docs/relay.md`.
+Limits and behavior are documented in `docs/native-relay.md`.
 
 Target: `native` only. Depends on `native_relay`, `native_transport`, and `relay_core`.

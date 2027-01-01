@@ -816,7 +816,7 @@ fn Session::end_namespace_request(
   self : Session,
   stream : StreamId,
   request_id : RequestId,
-  event : @moq_lifecycle.RequestLifetimeEvent,
+  event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   let request = match self.requests.namespace_request(request_id) {
     Some(value) => value

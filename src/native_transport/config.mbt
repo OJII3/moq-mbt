@@ -117,7 +117,7 @@ pub(all) struct TransportConfig {
   /// Object-chunk latency.
   execution_profile : ExecutionProfile
   /// Whether MsQuic buffers stream sends internally. Default `false` keeps the
-  /// local send-buffer lifetime under MoonBit's control (`SendComplete`
+  /// local send-buffer lifetime under MoonBit's control (`SendCompleted`
   /// releases it).
   send_buffering : Bool
   /// Whether QUIC DATAGRAM receive callbacks are enabled. Default `true` so

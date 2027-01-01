@@ -1,6 +1,6 @@
 ///|
 #warnings("-missing_doc")
-pub let request_error_internal : UInt64 = 0x0
+pub let request_error_internal_error : UInt64 = 0x0
 
 ///|
 #warnings("-missing_doc")
@@ -264,7 +264,7 @@ pub fn RequestErrorMessage::excessive_load() -> RequestErrorMessage {
 ///|
 #warnings("-missing_doc")
 pub fn RequestErrorMessage::internal_error() -> RequestErrorMessage {
-  RequestErrorMessage::new(request_error_internal)
+  RequestErrorMessage::new(request_error_internal_error)
 }
 
 ///|

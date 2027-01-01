@@ -74,7 +74,7 @@ fn InteropContext::connect(
   let peer = interop_peer(self.endpoint, self.trust)
   let dcid : String? = try {
     match peer.client.initial_destination_connection_id() {
-      Some(value) => Some(@moq_primitives.hex_encode(value))
+      Some(value) => Some(@primitives.hex_encode(value))
       None => None
     }
   } catch {
