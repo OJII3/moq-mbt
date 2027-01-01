@@ -2,10 +2,12 @@
 /// Custom root files and whether the MsQuic/OpenSSL default verify paths are
 /// also trusted.
 ///
-/// `system = false` trusts only `paths`: the presented server chain is
-/// verified by MoonBit against a private store built from those PEM bytes, so
-/// no process-wide state is touched and OpenSSL's default verify paths are
-/// never consulted. `system = true` loads `paths` into MsQuic's credential
+/// `system = false` trusts only `paths`: MoonBit owns the verification policy
+/// (roots, host name and DNS/IP mode, hostname matching flags, and verification
+/// time) and the OpenSSL primitive verifies the presented chain, signature,
+/// validity window, and host name against a private store built from those PEM
+/// bytes, so no process-wide state is touched and OpenSSL's default verify
+/// paths are never consulted. `system = true` loads `paths` into MsQuic's credential
 /// together with the OpenSSL default verify paths, which OpenSSL reads from
 /// `SSL_CERT_FILE` / `SSL_CERT_DIR` (or its compiled-in defaults) at
 /// credential load time; the process environment is only read, never changed.
@@ -406,4 +408,34 @@ fn fingerprint_pins_match(pins : Array[Bytes], digest : Bytes) -> Bool {
     }
   }
   matched
+}
+
+///|
+/// Classify a server name for hostname verification. A colon means an IPv6
+/// literal and a dotted string of digits means an IPv4 literal; anything else
+/// is verified as a DNS name. Malformed IP literals fail in the primitive
+/// instead of silently falling back to a DNS-name match.
+fn tls_host_is_ip(host : String) -> Bool {
+  let bytes = @utf8.encode(host)
+  let mut has_colon = false
+  let mut has_dot = false
+  let mut digits_and_dots = true
+  for byte in bytes {
+    let code = byte.to_int()
+    if code == 0x3a {
+      has_colon = true
+    }
+    if code == 0x2e {
+      has_dot = true
+    }
+    if !((code >= 0x30 && code <= 0x39) || code == 0x2e) {
+      digits_and_dots = false
+    }
+  }
+  has_colon || (has_dot && digits_and_dots)
+}
+
+///|
+fn tls_verify_failure_message(status : Int32, detail : Int32) -> String {
+  "server certificate verification failed against configured roots (status \{status}, detail \{detail})"
 }

@@ -18,10 +18,6 @@ extern "C" fn native_connect(
   credential_mode : Int32,
   ca_path : Bytes,
   ca_path_len : Int32,
-  max_queued_bytes : Int32,
-  max_queued_events : Int32,
-  resume_queued_bytes : Int32,
-  resume_queued_events : Int32,
   max_peer_bidi_streams : Int32,
   max_peer_unidi_streams : Int32,
   handshake_timeout_ms : Int32,
@@ -137,6 +133,26 @@ extern "C" fn native_event_data(connection : RawConnection) -> Bytes = "moq_conn
 extern "C" fn native_event_stream(connection : RawConnection) -> RawStream = "moq_connection_event_stream"
 
 ///|
+/// Payload byte size of the event returned by the latest pop.
+extern "C" fn native_event_size(connection : RawConnection) -> Int32 = "moq_connection_event_size"
+
+///|
+/// Raw receive-queue occupancy (bytes, events) after the latest pop.
+#borrow(out)
+extern "C" fn native_event_queue_state(
+  connection : RawConnection,
+  out : Bytes,
+) -> Unit = "moq_connection_event_queue_state"
+
+///|
+/// Primitive receive-callback enable toggle; MoonBit decides when to call it.
+extern "C" fn native_stream_receive_enabled(
+  connection : RawConnection,
+  stream : RawStream,
+  enabled : Bool,
+) -> Int32 = "moq_connection_stream_receive_enabled"
+
+///|
 extern "C" fn native_shutdown(
   connection : RawConnection,
   error_code : Int64,
@@ -184,10 +200,6 @@ extern "C" fn native_server_listen(
   alpn_len : Int32,
   extra_alpn : Bytes,
   extra_alpn_len : Int32,
-  max_queued_bytes : Int32,
-  max_queued_events : Int32,
-  resume_queued_bytes : Int32,
-  resume_queued_events : Int32,
   max_peer_bidi_streams : Int32,
   max_peer_unidi_streams : Int32,
   handshake_timeout_ms : Int32,
@@ -264,8 +276,8 @@ extern "C" fn native_tls_custom_roots_supported() -> Bool = "moq_tls_custom_root
 
 ///|
 /// Verify a presented server certificate chain against the supplied root PEM
-/// bytes and host name. Writes the status code (0 = trusted) and OpenSSL
-/// verify error into `result_out`.
+/// bytes, host name, host-match mode/flags, and verification time. Writes the
+/// status code (0 = trusted) and OpenSSL verify error into `result_out`.
 #borrow(leaf_der, chain_der, roots_pem, host, result_out)
 extern "C" fn native_tls_verify_server_chain(
   leaf_der : Bytes,
@@ -276,6 +288,9 @@ extern "C" fn native_tls_verify_server_chain(
   roots_pem_len : Int32,
   host : Bytes,
   host_len : Int32,
+  host_is_ip : Bool,
+  host_flags : Int32,
+  verify_time_seconds : UInt64,
   result_out : Bytes,
 ) -> Unit = "moq_tls_verify_server_chain"
 

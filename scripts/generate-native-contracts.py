@@ -123,6 +123,26 @@ DATAGRAM_SEND_STATES = [
     ("canceled", 6),
 ]
 
+# Status of the OpenSSL certificate-chain verification primitive. MoonBit
+# decides the trust policy and maps these statuses to user-facing errors.
+TLS_VERIFY_STATUS_CODES = [
+    ("ok", 0),
+    ("invalid_input", 1),
+    ("allocation", 2),
+    ("store_error", 3),
+    ("leaf_parse", 4),
+    ("chain_parse", 5),
+    ("context", 6),
+    ("param", 7),
+    ("verify_failed", 8),
+]
+
+# Hostname matching flags passed from MoonBit; msquic.c asserts they match
+# OpenSSL X509_CHECK_FLAG_* values at compile time.
+TLS_HOST_FLAGS = [
+    ("no_partial_wildcards", 4),
+]
+
 
 def check_tables() -> None:
     event_values = [index + 1 for index in range(len(EVENT_CODES))]
@@ -139,6 +159,8 @@ def check_tables() -> None:
         ("tcp io results", TCP_IO_RESULTS),
         ("send results", SEND_RESULTS),
         ("datagram send states", DATAGRAM_SEND_STATES),
+        ("tls verify status", TLS_VERIFY_STATUS_CODES),
+        ("tls host flags", TLS_HOST_FLAGS),
     ):
         names = [name for name, _ in table]
         values = [value for _, value in table]
@@ -240,6 +262,12 @@ def generate_header() -> str:
     lines.append("")
     for name, value in DATAGRAM_SEND_STATES:
         lines.append(f"#define MOQ_DATAGRAM_SEND_STATE_{name.upper()} {value}")
+    lines.append("")
+    for name, value in TLS_VERIFY_STATUS_CODES:
+        lines.append(f"#define MOQ_TLS_VERIFY_STATUS_{name.upper()} {value}")
+    lines.append("")
+    for name, value in TLS_HOST_FLAGS:
+        lines.append(f"#define MOQ_TLS_HOST_FLAG_{name.upper()} {value}")
     lines.append("")
     lines.append("#endif")
     lines.append("")
@@ -371,6 +399,16 @@ def generate_mbt() -> str:
         lines.append("///|")
         lines.append("#warnings(\"-unused_value\")")
         lines.append(f"let datagram_send_state_{name}_code : Int32 = {value}")
+        lines.append("")
+    for name, value in TLS_VERIFY_STATUS_CODES:
+        lines.append("///|")
+        lines.append("#warnings(\"-unused_value\")")
+        lines.append(f"let tls_verify_status_{name} : Int32 = {value}")
+        lines.append("")
+    for name, value in TLS_HOST_FLAGS:
+        lines.append("///|")
+        lines.append("#warnings(\"-unused_value\")")
+        lines.append(f"let tls_host_flag_{name} : Int32 = {value}")
         lines.append("")
     return "\n".join(lines)
 
