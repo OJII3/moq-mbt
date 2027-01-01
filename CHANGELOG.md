@@ -232,7 +232,7 @@
 ### Documentation
 
 - Documented package and file naming rules in `docs/architecture.md`; fixed the `browser_transport` and `test_support` README headings; updated package READMEs and docs for the renamed packages, APIs, and paths. The package READMEs for `browser_transport`, `replay`, `subscription_queue`, and `test_support` are the only ones kept; the command and example READMEs added for this release were later removed.
-- Added `docs/test-support-leaf-package.md` with the plan for splitting dependency-free test fakes (`FakeClock`) into a leaf package so `session` / `driver` tests can use them without a dependency cycle.
+- Added the dependency-free `test_fakes` leaf package with `FakeClock`; `test_support` re-exports it and `session` / `driver` tests can use it without a dependency cycle.
 
 ### Other changes
 
