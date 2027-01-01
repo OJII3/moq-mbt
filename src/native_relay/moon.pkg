@@ -9,7 +9,7 @@ options(
 import {
   "OJII3/moq-mbt/driver",
   "OJII3/moq-mbt/http3",
-  "OJII3/moq-mbt/moq_primitives",
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/native_transport",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/relay_core",

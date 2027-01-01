@@ -332,7 +332,7 @@ fn Session::end_track_status_local_request(
   self : Session,
   stream : StreamId,
   request_id : RequestId,
-  event : @moq_lifecycle.RequestLifetimeEvent,
+  event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   self.router.clear_request_goaway_deadline(stream)
   let request = match self.requests.track_status_request(request_id) {
@@ -354,7 +354,7 @@ fn Session::end_track_status_local_request(
 fn Session::end_inbound_track_status_request(
   self : Session,
   stream : StreamId,
-  event : @moq_lifecycle.RequestLifetimeEvent,
+  event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
   self.router.clear_request_goaway_deadline(stream)
   let inbound = match self.requests.inbound_track_status(stream) {

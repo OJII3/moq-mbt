@@ -263,9 +263,9 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
   match event {
     StreamStarted(stream, direction) =>
       Some(InboundStreamStarted(stream, connection_stream_direction(direction)))
-    Data(stream, bytes) => Some(StreamData(stream, bytes))
+    StreamData(stream, bytes) => Some(StreamData(stream, bytes))
     Datagram(bytes) => Some(DatagramReceived(bytes))
-    DatagramStateChanged(capability) =>
+    DatagramSendCapabilityChanged(capability) =>
       Some(
         DatagramSendCapabilityChanged(
           enabled=capability.enabled,
@@ -278,13 +278,13 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
       Some(StreamReset(stream, code.reinterpret_as_uint64()))
     SendStopped(stream, code) =>
       Some(SendStopped(stream, code.reinterpret_as_uint64()))
-    Closed(code) => Some(PeerClosed(code.reinterpret_as_uint64()))
+    PeerClosed(code) => Some(PeerClosed(code.reinterpret_as_uint64()))
     TransportClosed(status) => Some(TransportFailed(Backend(status.to_int64())))
     AllocationFailed => Some(TransportFailed(Internal))
     Connected
     | DatagramSendStateChanged(_, _)
     | StreamClosed(_)
-    | SendComplete(_, _)
+    | SendCompleted(_, _)
     | StreamDataCommitted(_)
     | ShutdownComplete
     | Timeout => None
@@ -474,7 +474,7 @@ pub fn[T] QuicSessionPump::is_closed(self : QuicSessionPump[T]) -> Bool {
 }
 
 ///|
-/// Complete the oldest pending stream send with a `SendComplete` event.
+/// Complete the oldest pending stream send with a `SendCompleted` event.
 pub fn[T] QuicSessionPump::complete_send(
   self : QuicSessionPump[T],
   stream : @session.StreamId,
@@ -521,7 +521,7 @@ fn[T] QuicSessionPump::completion_result(
 /// Translate and deliver one raw transport event and report whether the caller
 /// can continue feeding events.
 ///
-/// `SendComplete` and final `DatagramSendStateChanged` events complete the
+/// `SendCompleted` and final `DatagramSendStateChanged` events complete the
 /// matching pending transport operation, `StreamClosed` releases any orphaned
 /// stream waiters, `StreamDataCommitted` reports stream commitment, `Timeout`
 /// ticks the driver clock, and terminal transport events become session events
@@ -545,7 +545,7 @@ pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(
       self.transport.complete_datagram(id, state)
       self.completion_result()
     }
-    SendComplete(stream, canceled) => {
+    SendCompleted(stream, canceled) => {
       self.transport.complete_send(stream, canceled)
       self.completion_result()
     }
@@ -555,7 +555,7 @@ pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(
       self.driver.tick()
       self.completion_result()
     }
-    Closed(_) | TransportClosed(_) | AllocationFailed | ShutdownComplete => {
+    PeerClosed(_) | TransportClosed(_) | AllocationFailed | ShutdownComplete => {
       let result = match session_event_from_transport_event(event) {
         Some(session_event) => self.driver.receive(session_event)
         None => self.completion_result()

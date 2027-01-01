@@ -219,7 +219,7 @@ fn Session::begin_object_on_token(
   outgoing.previous_object_id = Some(object_id)
   outgoing.partial_object = Some({
     object_id,
-    write: @moq_lifecycle.ObjectWriteState::new(payload_length),
+    write: @lifecycle.ObjectWriteState::new(payload_length),
     first_byte_ms: None,
   })
   outgoing.pending_send_count = outgoing.pending_send_count + 1UL

@@ -498,8 +498,8 @@ test "client forwards stream reset and stop codes" {
   let wire_stop = webtransport_error_to_http3(6U)
   client.on_stream_reset(7L, wire_reset)
   assert_eq(client.take_events(), [StreamReset(stream_id=7L, code=wire_reset)])
-  client.on_stream_stopped(7L, wire_stop)
-  assert_eq(client.take_events(), [StreamStopped(stream_id=7L, code=wire_stop)])
+  client.on_send_stopped(7L, wire_stop)
+  assert_eq(client.take_events(), [SendStopped(stream_id=7L, code=wire_stop)])
 }
 
 ///|

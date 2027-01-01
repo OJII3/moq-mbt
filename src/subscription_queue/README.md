@@ -3,7 +3,7 @@
 Application-level helpers built on `driver` and `session`.
 
 Package `OJII3/moq-mbt/subscription_queue` (`@subscription_queue`). Targets: all
-supported targets. Depends on `driver`, `moq_primitives`, `protocol`, and `session`.
+supported targets. Depends on `driver`, `primitives`, `protocol`, and `session`.
 
 ## SubscriptionQueue
 

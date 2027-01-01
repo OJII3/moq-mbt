@@ -37,7 +37,7 @@ pub(all) enum Event {
   StreamData(stream_id~ : Int64, data~ : Bytes)
   StreamFinished(stream_id~ : Int64)
   StreamReset(stream_id~ : Int64, code~ : UInt64)
-  StreamStopped(stream_id~ : Int64, code~ : UInt64)
+  SendStopped(stream_id~ : Int64, code~ : UInt64)
   StreamClosed(stream_id~ : Int64)
   Datagram(Bytes)
   SessionClosed(error_code~ : UInt32, reason~ : String)
@@ -279,7 +279,7 @@ pub fn Server::on_stream_reset(
 
 ///|
 #warnings("-missing_doc")
-pub fn Server::on_stream_stopped(
+pub fn Server::on_send_stopped(
   self : Server,
   stream_id : Int64,
   code : UInt64,

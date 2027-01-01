@@ -8,5 +8,5 @@ Native-only library implementing the Draft 22 `moq-interop-runner` test client a
 - `datagram_is_end_of_track` and `stream_frame_is_end_of_track` are shared end-of-track checks.
 
 Package `OJII3/moq-mbt/interop_runner` (`@interop_runner`). Target: `native` only.
-Depends on `driver`, `moq_primitives`, `native_transport`, `protocol`, and `session`.
+Depends on `driver`, `primitives`, `native_transport`, `protocol`, and `session`.
 `src/cmd/track_probe` depends on this package for interop client mode and shared probe helpers; its normal probe subcommands (`publish`, `subscribe`, `lifecycle`, `namespace`, `datagram-smoke`, `fetch`, `late-join`) are implemented in `src/cmd/track_probe`.

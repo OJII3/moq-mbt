@@ -396,10 +396,10 @@ fn StreamRouter::earliest_request_goaway_deadline(
 ) -> UInt64? {
   let mut result = earliest
   for (_, deadline) in self.request_goaway_deadlines {
-    result = @moq_primitives.min_deadline(result, Some(deadline))
+    result = @primitives.min_deadline(result, Some(deadline))
   }
   for (_, deadline) in self.sent_request_goaway_deadlines {
-    result = @moq_primitives.min_deadline(result, Some(deadline))
+    result = @primitives.min_deadline(result, Some(deadline))
   }
   result
 }

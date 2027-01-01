@@ -53,7 +53,7 @@ pub impl NativeConnectionOps for Connection with fn close_connection_now(
 }
 
 ///|
-/// Why `NativeClient::open` or `NativeClient::from_connection` could not
+/// Why `NativeClient::connect` or `NativeClient::from_connection` could not
 /// produce a ready native client, or why pumping it failed.
 #derive(Debug)
 #non_exhaustive
@@ -71,7 +71,7 @@ pub(all) enum NativeClientError {
   /// The session ended before the operation completed.
   SessionEnded(@session.SessionEnd)
   /// The peer closed the connection.
-  Closed(Int64)
+  PeerClosed(Int64)
   /// No handshake or notice arrived before the timeout.
   Timeout
 }
@@ -90,7 +90,7 @@ pub fn NativeClientError::message(self : NativeClientError) -> String {
     Start(error) => "could not start the session: \{error.message()}"
     DriverFailed(reason) => "session driver failed: \{(reason.to_repr())}"
     SessionEnded(end) => "session ended: \{(end.to_repr())}"
-    Closed(code) => "connection closed by the peer (code \{code})"
+    PeerClosed(code) => "connection closed by the peer (code \{code})"
     Timeout => "timed out waiting for the MoQ SETUP handshake"
   }
 }
@@ -126,7 +126,7 @@ struct NativeClient[C] {
 /// SETUP.
 ///
 /// `trust` selects how the server certificate is verified.
-pub fn NativeClient::open(
+pub fn NativeClient::connect(
   host : String,
   port : Int32,
   setup : @protocol.Setup,
@@ -183,9 +183,9 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
     }
     match event {
       Connected => connected = true
-      Closed(code) => {
+      PeerClosed(code) => {
         connection.close_connection_now(0)
-        return Err(Closed(code))
+        return Err(PeerClosed(code))
       }
       TransportClosed(status) => {
         connection.close_connection_now(0)
@@ -249,7 +249,7 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
   }
   ignore(
     driver.handle_transport_event(
-      DatagramStateChanged({
+      DatagramSendCapabilityChanged({
         enabled: capability.enabled,
         max_length: capability.max_length,
       }),
@@ -300,7 +300,7 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
           Some(value) => value
           None => 0L
         }
-        return Err(Closed(code))
+        return Err(PeerClosed(code))
       }
       Err(error) => {
         client.close()
@@ -525,7 +525,7 @@ fn[C : NativeConnectionOps] NativeClient::pump_once(
   }
   match event {
     Timeout => Ok(TimedOut)
-    Closed(code) => {
+    PeerClosed(code) => {
       self.close_code = Some(code)
       let result = self.deliver_event(event)
       match result {

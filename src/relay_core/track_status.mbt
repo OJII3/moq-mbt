@@ -74,7 +74,7 @@ fn RelayCore::handle_track_status_request(
         Err(Session(error)) => {
           self.record_session_error(conn.id, error)
           self.reject_track_status(
-            conn, token, @protocol.request_error_internal,
+            conn, token, @protocol.request_error_internal_error,
           )
         }
       }

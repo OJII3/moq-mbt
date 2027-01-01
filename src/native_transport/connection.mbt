@@ -508,7 +508,7 @@ pub fn is_stream_send_side_closed(error : TransportError) -> Bool {
 
 ///|
 /// Copy bytes into a send buffer retained until MsQuic completes the send.
-/// `SendComplete(stream, false)` releases the local send buffer; `true` means
+/// `SendCompleted(stream, false)` releases the local send buffer; `true` means
 /// the send was canceled. Only `StreamDataCommitted` confirms QUIC commitment.
 pub fn Connection::send(
   self : Connection,
@@ -727,11 +727,11 @@ pub fn Connection::next_event(
       self.negotiated_alpn = if alpn.is_empty() { None } else { Some(alpn) }
       return Connected
     } else if kind == codes.stream_data {
-      return Data(StreamId(native_event_id(raw)), native_event_data(raw))
+      return StreamData(StreamId(native_event_id(raw)), native_event_data(raw))
     } else if kind == codes.stream_peer_send_shutdown {
       return StreamFinished(StreamId(native_event_id(raw)))
     } else if kind == codes.connection_peer_shutdown {
-      return Closed(native_event_code(raw))
+      return PeerClosed(native_event_code(raw))
     } else if kind == codes.connection_transport_shutdown {
       return TransportClosed(native_event_code(raw).to_int())
     } else if kind == codes.stream_peer_send_aborted {
@@ -739,7 +739,7 @@ pub fn Connection::next_event(
     } else if kind == codes.stream_send_complete {
       let id = native_event_id(raw)
       self.record_send_complete(id)
-      return SendComplete(StreamId(id), native_event_code(raw) != 0L)
+      return SendCompleted(StreamId(id), native_event_code(raw) != 0L)
     } else if kind == codes.stream_peer_receive_aborted {
       return SendStopped(StreamId(native_event_id(raw)), native_event_code(raw))
     } else if kind == codes.stream_shutdown_complete ||
@@ -761,7 +761,7 @@ pub fn Connection::next_event(
         max_length: native_event_code(raw).to_int(),
       }
       self.datagram_capability = capability
-      return DatagramStateChanged(capability)
+      return DatagramSendCapabilityChanged(capability)
     } else if kind == codes.stream_send_shutdown_complete {
       if native_event_code(raw) != 0L {
         return StreamDataCommitted(StreamId(native_event_id(raw)))

@@ -1,5 +1,77 @@
 # Changelog
 
+## draft22-v0.15.0
+
+### Breaking changes
+
+- **Renamed packages and command directory**
+  - Affected packages: `primitives` (was `moq_primitives`), `lifecycle` (was `moq_lifecycle`), `vi64` (was `moq_vi64`), `browser_transport` (was `webtransport_adapter`), and `cmd/browser_probe` (was `cmd/web_interop_probe`).
+  - Old API: module imports `OJII3/moq-mbt/{moq_primitives,moq_lifecycle,moq_vi64,webtransport_adapter}` and aliases `@moq_primitives`, `@moq_lifecycle`, `@moq_vi64`, `@webtransport_adapter`; command package path `src/cmd/web_interop_probe` with import `mbt:OJII3/moq-mbt/cmd/web_interop_probe` and build path `_build/js/release/build/cmd/web_interop_probe/web_interop_probe.js`.
+  - New API: module imports `OJII3/moq-mbt/{primitives,lifecycle,vi64,browser_transport}` and aliases `@primitives`, `@lifecycle`, `@vi64`, `@browser_transport`; command package path `src/cmd/browser_probe` with import `mbt:OJII3/moq-mbt/cmd/browser_probe` and build path `_build/js/release/build/cmd/browser_probe/browser_probe.js`. `protocol`, `session`, `driver`, `http3`, `relay_core`, `subscription_queue`, `replay`, `native_transport`, `native_relay`, `test_support`, `interop_fixture`, `interop_runner`, `cmd/relay_server`, `cmd/setup_probe`, `cmd/track_probe`, and `examples/native` keep their names.
+  - Migration: update `moon.pkg` import paths and source aliases; replace `@moq_primitives.X` with `@primitives.X`, `@moq_lifecycle.X` with `@lifecycle.X`, `@moq_vi64.X` with `@vi64.X`, and `@webtransport_adapter.X` with `@browser_transport.X`; update scripts, CI, docs, and the browser sample import/build paths to `cmd/browser_probe`.
+- **Renamed `native_transport` event and error variants**
+  - Affected packages: `native_transport`, and callers matching the enums (`native_relay`, `interop_runner`, `cmd/setup_probe`, `cmd/track_probe`).
+  - Old API: `Event::Data`, `Event::DatagramStateChanged`, `Event::Closed`, `Event::SendComplete`, and `NativeClientError::Closed`.
+  - New API: `Event::StreamData`, `Event::DatagramSendCapabilityChanged`, `Event::PeerClosed`, `Event::SendCompleted`, and `NativeClientError::PeerClosed`.
+  - Migration: update pattern matches and constructors to the new variant names. Enum variants cannot be aliased; the old names are removed.
+- **Renamed `NativeClient::open` to `NativeClient::connect`**
+  - Affected package: `native_transport`.
+  - Old API: `NativeClient::open(host, port, setup, trust~, transport_config~, session_config~, driver_config~, handshake_timeout_ms~, clock~)`.
+  - New API: `NativeClient::connect` with the same parameters and return type. A deprecated `NativeClient::open` wrapper is kept in `src/native_transport/deprecated.mbt`.
+  - Migration: rename calls to `NativeClient::connect`; `NativeClient::open` remains as a deprecated alias until 0.16.0.
+- **Renamed `http3` stream-stop API**
+  - Affected packages: `http3`, and callers in `native_transport` and `native_relay`.
+  - Old API: `Event::StreamStopped(stream_id~, code~)`, `Client::on_stream_stopped(stream_id, code)`, and `Server::on_stream_stopped(stream_id, code)`.
+  - New API: `Event::SendStopped(stream_id~, code~)`, `Client::on_send_stopped(stream_id, code)`, and `Server::on_send_stopped(stream_id, code)`. Deprecated `on_stream_stopped` wrappers are kept in `src/http3/deprecated.mbt`.
+  - Migration: update matches on `Event::StreamStopped` to `Event::SendStopped` and calls to `on_send_stopped`; the old methods remain as deprecated aliases until 0.16.0.
+- **Renamed `http3` WebTransport error-code helper**
+  - Affected packages: `http3`, and callers in `native_transport` and `native_relay`.
+  - Old API: `moq_code_application_error_code(code : Int64) -> UInt32`.
+  - New API: `moq_code_to_application_error_code(code : Int64) -> UInt32`. A deprecated `moq_code_application_error_code` wrapper is kept in `src/http3/deprecated.mbt`.
+  - Migration: rename calls to `moq_code_to_application_error_code`.
+- **Renamed `browser_transport` stream event and direction type**
+  - Affected package: `browser_transport`.
+  - Old API: `WebTransportStreamEvent::Data` and `WebTransportStreamDirection`.
+  - New API: `WebTransportStreamEvent::StreamData` and `StreamDirection`. A deprecated type alias `WebTransportStreamDirection` is kept in `src/browser_transport/deprecated.mbt`.
+  - Migration: update matches on `WebTransportStreamEvent::Data` to `WebTransportStreamEvent::StreamData` and uses of `WebTransportStreamDirection` to `StreamDirection`; the type alias remains deprecated until 0.16.0.
+- **Renamed `protocol` request error code constant**
+  - Affected packages: `protocol`, and callers in `relay_core` and `replay`.
+  - Old API: `request_error_internal`.
+  - New API: `request_error_internal_error`. A deprecated `request_error_internal` constant alias is kept in `src/protocol/deprecated.mbt`.
+  - Migration: rename uses to `request_error_internal_error`.
+- **Renamed `primitives` location and filter APIs**
+  - Affected packages: `primitives`, `protocol`, and callers in `session`.
+  - Old API: `FetchPoint` and `range_filters_invalid_spec(clauses, spans, max_ranges)`; `protocol.FetchLocation` was a separate struct type from `primitives.FetchLocation`.
+  - New API: `FetchLocation` and `range_filter_spec_invalid(clauses, spans, max_ranges)`. A deprecated `FetchPoint` type alias and `range_filters_invalid_spec` wrapper are kept in `src/primitives/deprecated.mbt`. `protocol.FetchLocation` is now a type alias of `primitives.FetchLocation`, and the `session` conversion helpers between the two types were removed.
+  - Migration: rename `FetchPoint` to `FetchLocation` and `range_filters_invalid_spec` to `range_filter_spec_invalid`. Values of `protocol.FetchLocation` and `primitives.FetchLocation` are interchangeable.
+- **Changed `vi64` width constructors to methods**
+  - Affected packages: `vi64`, and callers in `protocol`.
+  - Old API: `encoded_width_of(value : UInt64) -> Vi64Width` and `decoded_width_of(first : Int32) -> Vi64Width`.
+  - New API: `Vi64Width::from_encoded(value : UInt64) -> Vi64Width` and `Vi64Width::from_decoded(first : Int32) -> Vi64Width`. Deprecated free-function wrappers are kept in `src/vi64/deprecated.mbt`.
+  - Migration: replace `encoded_width_of(x)` with `Vi64Width::from_encoded(x)` and `decoded_width_of(x)` with `Vi64Width::from_decoded(x)`.
+- **Moved scripts, docs, and source files**
+  - Affected paths: `docs/relay.md` -> `docs/native-relay.md`, `scripts/check-browser-leaks.cjs` -> `scripts/lib/check-browser-leaks.cjs`, `src/native_relay/native_connection.mbt` -> `src/native_relay/connection.mbt`, `src/native_relay/native_connection_wbtest.mbt` -> `src/native_relay/connection_wbtest.mbt`, `src/protocol/measure.mbt` -> `src/protocol/encoded_size.mbt`, `src/protocol/measure_test.mbt` -> `src/protocol/encoded_size_test.mbt`, and `src/cmd/relay_server/flush.c` -> `src/cmd/relay_server/stdout_flush.c`.
+  - Migration: update links, script invocations, source paths, and the `moon.pkg` `native-stub` entry to the new paths.
+
+### Deprecations
+
+- The following deprecated aliases are kept for at least one minor release and will be removed in `0.16.0`:
+  - `native_transport`: `NativeClient::open` -> `NativeClient::connect`.
+  - `http3`: `Client::on_stream_stopped` and `Server::on_stream_stopped` -> `on_send_stopped`; `moq_code_application_error_code` -> `moq_code_to_application_error_code`.
+  - `browser_transport`: `WebTransportStreamDirection` -> `StreamDirection`.
+  - `protocol`: `request_error_internal` -> `request_error_internal_error`.
+  - `primitives`: `FetchPoint` -> `FetchLocation`; `range_filters_invalid_spec` -> `range_filter_spec_invalid`.
+  - `vi64`: `encoded_width_of` -> `Vi64Width::from_encoded`; `decoded_width_of` -> `Vi64Width::from_decoded`.
+- `native_transport` event/error variants, `http3` `Event::StreamStopped`, and `browser_transport` event variants cannot be aliased and are removed without wrappers.
+
+### Documentation
+
+- Added READMEs for `cmd/setup_probe`, `cmd/browser_probe`, and `examples/native`; documented package and file naming rules in `docs/architecture.md`; fixed the `browser_transport` and `test_support` README headings; updated package READMEs and docs for the renamed packages, APIs, and paths.
+
+### Other changes
+
+- Version bumped to `0.15.0` (`moon.mod` and `protocol.implementation_version`).
+
 ## draft22-v0.14.0
 
 ### Breaking changes
@@ -12,7 +84,7 @@
 - **Added `RelayConfig::goaway_uri` and `RelayConfig::priority_scheduling`**
   - Affected packages: `relay_core` (including callers with exhaustive `RelayConfig` struct literals).
   - Old API: `RelayConfig` had neither field, so exhaustive struct literals did not include them, relay-sent GOAWAY always used an empty New Session URI, and queued downstream Objects and datagrams drained FIFO.
-  - New API: `RelayConfig::goaway_uri : Bytes` (default `b""`) is the New Session URI advertised in relay-sent GOAWAY messages; empty advertises no migration URI and peers reuse the current connection, a non-empty value is only valid for server-role sessions, and a value longer than 8,192 bytes makes `drain` record `SessionError::InvalidGoAwayUri` and clean up the connection without sending a GOAWAY. `RelayConfig::priority_scheduling : Bool` (default `true`) enables the Draft 22 §5.1.2 priority scheduler for queued downstream subscription Objects, fill fetch emissions, and Object Datagrams; standalone FETCH responses and relayed upstream FETCH buffers remain FIFO, and `false` drains every queue in global arrival order (FIFO). See `docs/architecture.md` and `docs/relay.md`.
+  - New API: `RelayConfig::goaway_uri : Bytes` (default `b""`) is the New Session URI advertised in relay-sent GOAWAY messages; empty advertises no migration URI and peers reuse the current connection, a non-empty value is only valid for server-role sessions, and a value longer than 8,192 bytes makes `drain` record `SessionError::InvalidGoAwayUri` and clean up the connection without sending a GOAWAY. `RelayConfig::priority_scheduling : Bool` (default `true`) enables the Draft 22 §5.1.2 priority scheduler for queued downstream subscription Objects, fill fetch emissions, and Object Datagrams; standalone FETCH responses and relayed upstream FETCH buffers remain FIFO, and `false` drains every queue in global arrival order (FIFO). See `docs/architecture.md` and `docs/native-relay.md`.
   - Migration: add `goaway_uri: b""` and `priority_scheduling: true` to exhaustive `RelayConfig` literals, or construct with `{ ..RelayConfig::default(), ... }`.
 - **New `SessionError` variants for reserved namespaces, Track Properties, and GOAWAY URIs**
   - Affected packages: `session`.
@@ -198,7 +270,7 @@
     bytes) is advertised in SETUP as Draft 22 §9.1.3
     `MAX_AUTH_TOKEN_CACHE_SIZE` (Option 0x04), in ascending option order
     `[4, 6, 7, 8]`. Zero follows the Draft 22 default and prohibits token
-    aliases. See `docs/architecture.md` and `docs/relay.md`.
+    aliases. See `docs/architecture.md` and `docs/native-relay.md`.
   - Migration: add `max_auth_token_cache_size: 0UL` to exhaustive
     `RelayConfig` literals, or construct with `{ ..RelayConfig::default(), ... }`.
 - **Namespace subscription and SUBSCRIBE_TRACKS update notices now carry parameters**

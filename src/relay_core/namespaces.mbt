@@ -57,7 +57,7 @@ fn RelayCore::handle_peer_goaway(
   conn.peer_drain_deadline_ms = if timeout_ms == 0UL {
     None
   } else {
-    Some(@moq_primitives.deadline_after(self.now_ms, timeout_ms))
+    Some(@primitives.deadline_after(self.now_ms, timeout_ms))
   }
 }
 

@@ -252,7 +252,7 @@ fn WebTransportConnection::close_raw_with_terminal(
   code : Int64,
 ) -> Unit {
   self.raw.begin_close(error_code=code)
-  self.emit_terminal(Closed(code))
+  self.emit_terminal(PeerClosed(code))
 }
 
 ///|
@@ -333,7 +333,7 @@ fn WebTransportConnection::publish_datagram_capability(
   }
   if changed {
     self.last_emitted_datagram_capability = Some(adjusted)
-    self.queue_event(DatagramStateChanged(adjusted))
+    self.queue_event(DatagramSendCapabilityChanged(adjusted))
   }
 }
 
@@ -348,7 +348,7 @@ fn WebTransportConnection::handle_action_error(
     WtIgnoreAction => WtApplied
     WtFatalAction => {
       match error {
-        ConnectionClosed | ServerClosed => self.emit_terminal(Closed(0))
+        ConnectionClosed | ServerClosed => self.emit_terminal(PeerClosed(0))
         _ => self.close_raw_with_terminal(0)
       }
       WtApplied
@@ -377,7 +377,7 @@ fn WebTransportConnection::apply_action(
     CloseConnection(code~) => {
       let wire = code.reinterpret_as_int64()
       self.raw.begin_close(error_code=wire)
-      self.emit_terminal(Closed(wire))
+      self.emit_terminal(PeerClosed(wire))
     }
   }
   WtApplied
@@ -431,7 +431,7 @@ fn WebTransportConnection::translate_client_event(
       self.queue_event(StreamStarted(StreamId(stream_id), direction))
     }
     StreamData(stream_id~, data~) =>
-      self.queue_event(Data(StreamId(stream_id), data))
+      self.queue_event(StreamData(StreamId(stream_id), data))
     StreamFinished(stream_id~) =>
       self.queue_event(StreamFinished(StreamId(stream_id)))
     StreamReset(stream_id~, code~) =>
@@ -441,7 +441,7 @@ fn WebTransportConnection::translate_client_event(
           @http3.webtransport_error_code_to_moq_code(code),
         ),
       )
-    StreamStopped(stream_id~, code~) =>
+    SendStopped(stream_id~, code~) =>
       self.queue_event(
         SendStopped(
           StreamId(stream_id),
@@ -462,7 +462,7 @@ fn WebTransportConnection::translate_client_event(
         )
       } else {
         let code = error_code.to_uint64().reinterpret_as_int64()
-        self.emit_terminal(Closed(code))
+        self.emit_terminal(PeerClosed(code))
       }
   }
 }
@@ -548,21 +548,21 @@ fn WebTransportConnection::handle_raw_event(
         }
         None => ()
       }
-    DatagramStateChanged(capability) => {
+    DatagramSendCapabilityChanged(capability) => {
       self.last_raw_datagram_capability = Some(capability)
       self.publish_datagram_capability()
     }
     DatagramSendStateChanged(id, state) =>
       self.queue_event(DatagramSendStateChanged(id, state))
-    SendComplete(stream, canceled) =>
+    SendCompleted(stream, canceled) =>
       if self.local_wt_streams.contains(stream.to_int64()) {
-        self.queue_event(SendComplete(stream, canceled))
+        self.queue_event(SendCompleted(stream, canceled))
       }
     StreamDataCommitted(stream) =>
       if self.local_wt_streams.contains(stream.to_int64()) {
         self.queue_event(StreamDataCommitted(stream))
       }
-    Closed(code) => self.emit_terminal(Closed(code))
+    PeerClosed(code) => self.emit_terminal(PeerClosed(code))
     TransportClosed(status) => self.emit_terminal(TransportClosed(status))
     AllocationFailed => self.emit_terminal(AllocationFailed)
     StreamStarted(stream, direction) =>
@@ -580,9 +580,9 @@ fn WebTransportConnection::handle_raw_event(
           None => ()
         }
       }
-    Data(stream, data) =>
+    StreamData(stream, data) =>
       if self.local_wt_streams.contains(stream.to_int64()) {
-        self.queue_event(Data(stream, data))
+        self.queue_event(StreamData(stream, data))
       } else {
         match self.client {
           Some(client) => {
@@ -639,7 +639,7 @@ fn WebTransportConnection::handle_raw_event(
       } else {
         match self.client {
           Some(client) => {
-            client.on_stream_stopped(
+            client.on_send_stopped(
               stream.to_int64(),
               code.reinterpret_as_uint64(),
             )
@@ -680,7 +680,7 @@ fn WebTransportConnection::process_raw_event(
     _ =>
       if !self.raw_connected {
         match event {
-          Closed(code) => self.emit_terminal(Closed(code))
+          PeerClosed(code) => self.emit_terminal(PeerClosed(code))
           TransportClosed(status) => self.emit_terminal(TransportClosed(status))
           AllocationFailed => self.emit_terminal(AllocationFailed)
           _ => ()
@@ -829,7 +829,7 @@ fn WebTransportConnection::close_webtransport_session_before_raw(
   }
   self.close_sent = true
   client.close_webtransport_session(
-    @http3.moq_code_application_error_code(code),
+    @http3.moq_code_to_application_error_code(code),
     "",
   )
   self.flush_actions()

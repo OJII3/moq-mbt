@@ -41,15 +41,15 @@ jobs:
         run: python3 scripts/generate-session-effects.py --check
 
       - name: Check JavaScript adapter
-        run: moon build --target js --deny-warn src/webtransport_adapter src/cmd/web_interop_probe
+        run: moon build --target js --deny-warn src/browser_transport src/cmd/browser_probe
 
       - name: Check generated interfaces
         run: bash scripts/check-interfaces.sh js
 
       - name: Run protocol and session tests on JavaScript and WebAssembly
         run: |
-          moon test --target js --deny-warn src/protocol src/moq_lifecycle src/moq_vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/webtransport_adapter src/subscription_queue src/replay
-          moon test --target wasm-gc --deny-warn src/protocol src/moq_lifecycle src/moq_vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/subscription_queue src/replay
+          moon test --target js --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/browser_transport src/subscription_queue src/replay
+          moon test --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/subscription_queue src/replay
 
   native:
     runs-on: ubuntu-24.04
@@ -171,7 +171,7 @@ jobs:
       - name: Build probes
         run: |
           nix develop -c moon build --target native src/cmd/setup_probe src/cmd/track_probe
-          nix develop -c moon build --release --target js src/cmd/web_interop_probe
+          nix develop -c moon build --release --target js src/cmd/browser_probe
 
       - name: Pull pinned interop relay image
         run: nix develop -c bash -c 'source scripts/lib/interop-relay.sh; docker pull "$MOQ_INTEROP_RELAY_IMAGE"'
@@ -220,7 +220,7 @@ jobs:
       - name: Build probes
         run: |
           nix develop -c moon build --target native src/cmd/relay_server src/cmd/setup_probe src/cmd/track_probe
-          nix develop -c moon build --release --target js src/cmd/web_interop_probe
+          nix develop -c moon build --release --target js src/cmd/browser_probe
 
       - name: Pull pinned interop relay image
         run: nix develop -c bash -c 'source scripts/lib/interop-relay.sh; docker pull "$MOQ_INTEROP_RELAY_IMAGE"'

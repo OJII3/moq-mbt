@@ -2,6 +2,7 @@
 package "OJII3/moq-mbt/session"
 
 import {
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "moonbitlang/core/debug",
 }
@@ -220,7 +221,7 @@ pub fn ObjectWriter::write_effects(Self, Bytes) -> Result[SessionEffects, Sessio
 #non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum PeerFetchBounds {
-  Resolved(@protocol.FetchLocation, @protocol.FetchLocation)
+  Resolved(@primitives.FetchLocation, @primitives.FetchLocation)
   Unresolved
 }
 
@@ -301,8 +302,8 @@ pub fn Session::close_effects(Self, UInt64, Bytes) -> SessionEffects
 pub fn Session::datagram_track(Self, DatagramToken) -> @protocol.TrackName?
 pub fn Session::desired_subscriptions(Self) -> Array[DesiredSubscription]
 pub fn Session::expire_auth_token_alias(Self, UInt64) -> Result[Unit, SessionError]
-pub fn Session::fetch_track_effects(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
-pub fn Session::fill_fetch_bounds(Self, RequestId) -> (@protocol.FetchLocation, @protocol.FetchLocation)?
+pub fn Session::fetch_track_effects(Self, @protocol.TrackName, @primitives.FetchLocation, @primitives.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
+pub fn Session::fill_fetch_bounds(Self, RequestId) -> (@primitives.FetchLocation, @primitives.FetchLocation)?
 pub fn Session::finish_fetch_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
 pub fn Session::finish_object_stream_effects(Self, StreamId) -> Result[SessionEffects, SessionError]
 pub fn Session::finish_subscription_updates_effects(Self, RequestId) -> Result[SessionEffects, SessionError]

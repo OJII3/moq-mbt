@@ -9,4 +9,4 @@ Draft 22 wire codec and message types shared by the other packages.
 - Decoders borrow input only for the duration of the call; decoded values own their variable-length bytes.
 
 Package `OJII3/moq-mbt/protocol` (`@protocol`). Targets: all supported targets.
-Depends on `moq_primitives` and `moq_vi64`. Tests: `moon test src/protocol`.
+Depends on `primitives` and `vi64`. Tests: `moon test src/protocol`.

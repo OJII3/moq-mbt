@@ -125,7 +125,7 @@ fn Session::reset_connection_state(self : Session) -> Unit {
 
 ///|
 fn Session::update_time(self : Session, now_ms : UInt64) -> Unit {
-  self.clock.now_ms = @moq_primitives.monotonic_clock_next(
+  self.clock.now_ms = @primitives.monotonic_clock_next(
     self.clock.now_ms,
     now_ms,
   )
@@ -351,7 +351,7 @@ fn Session::deadline_after_timeout(
   } else if !self.clock.initialized {
     Err(ClockNotInitialized)
   } else {
-    Ok(Some(@moq_primitives.deadline_after(self.current_time(), timeout_ms)))
+    Ok(Some(@primitives.deadline_after(self.current_time(), timeout_ms)))
   }
 }
 

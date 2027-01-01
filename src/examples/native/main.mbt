@@ -36,7 +36,7 @@ fn open_client(
     "\{host}:\{port}"
   }
   match
-    @native_transport.NativeClient::open(
+    @native_transport.NativeClient::connect(
       host,
       port,
       client_setup(path, authority),

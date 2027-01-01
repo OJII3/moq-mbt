@@ -47,7 +47,7 @@ fi
 relay_bin=_build/native/debug/build/cmd/relay_server/relay_server.exe
 setup_probe=_build/native/debug/build/cmd/setup_probe/setup_probe.exe
 track_probe=_build/native/debug/build/cmd/track_probe/track_probe.exe
-browser_bundle=_build/js/release/build/cmd/web_interop_probe/web_interop_probe.js
+browser_bundle=_build/js/release/build/cmd/browser_probe/browser_probe.js
 if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
   for required in "$relay_bin" "$setup_probe" "$track_probe" "$browser_bundle"; do
     if [[ ! -f "$required" ]]; then
@@ -60,7 +60,7 @@ else
     >"$task_tmp/build-native.log" 2>&1; then
     fail "native build" "$task_tmp/build-native.log"
   fi
-  if ! moon build --release --target js src/cmd/web_interop_probe \
+  if ! moon build --release --target js src/cmd/browser_probe \
     >"$task_tmp/build-js.log" 2>&1; then
     fail "browser probe build" "$task_tmp/build-js.log"
   fi

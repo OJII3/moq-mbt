@@ -35,7 +35,7 @@ test "generated certificate listener completes a pinned handshake" {
         failure = "transport closed (\{status})"
         break
       }
-      Closed(code) => {
+      PeerClosed(code) => {
         failure = "closed (\{code})"
         break
       }
@@ -81,7 +81,7 @@ test "fingerprint-pinned client rejects a mismatched certificate" {
     }
     match event {
       Connected => connected = true
-      TransportClosed(_) | Closed(_) | AllocationFailed => break
+      TransportClosed(_) | PeerClosed(_) | AllocationFailed => break
       _ => ()
     }
   }
@@ -126,7 +126,7 @@ test "connect_with_alpn offers the extra ALPN after the primary" {
         failure = "transport closed"
         break
       }
-      Closed(_) => {
+      PeerClosed(_) => {
         failure = "closed"
         break
       }

@@ -131,7 +131,7 @@ pub fn setup_client(
     let event = client.next_event(100)
     match event {
       Connected => connected = true
-      Closed(code) => fail("peer closed while connecting (code \{code})")
+      PeerClosed(code) => fail("peer closed while connecting (code \{code})")
       TransportClosed(status) =>
         fail("QUIC failed while connecting (status \{status})")
       AllocationFailed => fail("transport allocation failed")
@@ -189,7 +189,7 @@ pub fn setup_client(
   ignore(
     drive_probe_transport_event(
       driver,
-      DatagramStateChanged({
+      DatagramSendCapabilityChanged({
         enabled: capability.enabled,
         max_length: capability.max_length,
       }),
@@ -213,7 +213,7 @@ pub fn setup_client(
     let event = client.next_event(100)
     match event {
       Connected => ()
-      Data(_, _) => {
+      StreamData(_, _) => {
         let (notices, _) = drive_probe_transport_event(driver, event)
         for notice in notices {
           match notice {
@@ -227,7 +227,7 @@ pub fn setup_client(
           }
         }
       }
-      SendComplete(stream, canceled) => {
+      SendCompleted(stream, canceled) => {
         let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)
         if setup_stream == Some(stream.to_int64()) {
@@ -240,7 +240,7 @@ pub fn setup_client(
       StreamStarted(_, _)
       | Datagram(_)
       | StreamDataCommitted(_)
-      | DatagramStateChanged(_)
+      | DatagramSendCapabilityChanged(_)
       | DatagramSendStateChanged(_, _) => {
         let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)
@@ -250,7 +250,7 @@ pub fn setup_client(
       | StreamDropped(_, _)
       | StreamReset(_, _)
       | SendStopped(_, _) => fail("peer control stream ended during SETUP")
-      Closed(code) => {
+      PeerClosed(code) => {
         let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)
         fail("peer closed during SETUP (application code \{code})")

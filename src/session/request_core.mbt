@@ -1,7 +1,7 @@
 ///|
 priv struct RequestCore {
   mut state : RequestPhase
-  mut lifetime : @moq_lifecycle.RequestLifetime
+  mut lifetime : @lifecycle.RequestLifetime
   response_buffer : ByteQueue
   mut completed_queued : Bool
   mut stream : StreamId?
@@ -11,7 +11,7 @@ priv struct RequestCore {
 fn RequestCore::new(counter : BufferCounter, stream : StreamId?) -> RequestCore {
   {
     state: Pending,
-    lifetime: @moq_lifecycle.RequestLifetime::new(),
+    lifetime: @lifecycle.RequestLifetime::new(),
     response_buffer: ByteQueue::tracked(counter),
     completed_queued: false,
     stream,

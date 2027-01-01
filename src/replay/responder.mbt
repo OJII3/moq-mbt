@@ -346,7 +346,7 @@ fn ReplayResponder::handle_subscription_requested(
       ignore(
         ops.reject_subscription(
           inbound,
-          replay_request_error(@protocol.request_error_internal),
+          replay_request_error(@protocol.request_error_internal_error),
         ),
       )
       true
@@ -419,7 +419,7 @@ fn ReplayResponder::handle_subscription_update_requested(
       ignore(
         ops.reject_subscription_update(
           update,
-          replay_request_error(@protocol.request_error_internal),
+          replay_request_error(@protocol.request_error_internal_error),
         ),
       )
       true
@@ -464,7 +464,7 @@ fn ReplayResponder::handle_fetch_requested(
             }
           }
           let resolved_start = @protocol.FetchLocation::{
-            group: @moq_primitives.relative_start_group(latest.0, groups_back),
+            group: @primitives.relative_start_group(latest.0, groups_back),
             object: 0UL,
           }
           if replay_location_after(resolved_start, latest) {
@@ -549,7 +549,7 @@ fn ReplayResponder::handle_fetch_requested(
       ignore(
         ops.reject_fetch(
           inbound,
-          replay_request_error(@protocol.request_error_internal),
+          replay_request_error(@protocol.request_error_internal_error),
         ),
       )
       true

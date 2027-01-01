@@ -329,7 +329,7 @@ fn Server::handle_stream_stopped(
       if entry.started {
         if !entry.stop_emitted {
           entry.stop_emitted = true
-          self.events.push(StreamStopped(stream_id=entry.id, code~))
+          self.events.push(SendStopped(stream_id=entry.id, code~))
         }
       } else {
         entry.peer_stopped = true

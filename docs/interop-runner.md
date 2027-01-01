@@ -32,7 +32,7 @@ nix develop -c moon run --release --target native src/cmd/track_probe -- \
 
 `check-interop.sh` は一時証明書を生成し、relay container を host networking で起動して `MOQ_INTEROP_PORT`（既定値 `4443`）の UDP port を 127.0.0.1 に直接 bind する。自己署名証明書が既定の Native 証明書検証で拒否されることを確認した後、loopback probe に限って `--tls-disable-verify` を使う。終了時に publisher、relay container、一時ファイルを削除する。
 
-loopback の自己署名 relay を検証するときは、relay の HTTP エンドポイントから fingerprint を取得して pin できる。`--web-http-listen` は `src/cmd/relay_server` のオプションで、平文 `GET /certificate.sha256` が 64 文字の小文字 hex を返す（[relay notes](relay.md)）。同じ値は PEM 証明書ファイルの DER から `openssl x509 -in cert.pem -outform DER | sha256sum` でも得られる。例えば `--tls-disable-verify` の代わりに次を渡す。
+loopback の自己署名 relay を検証するときは、relay の HTTP エンドポイントから fingerprint を取得して pin できる。`--web-http-listen` は `src/cmd/relay_server` のオプションで、平文 `GET /certificate.sha256` が 64 文字の小文字 hex を返す（[relay notes](native-relay.md)）。同じ値は PEM 証明書ファイルの DER から `openssl x509 -in cert.pem -outform DER | sha256sum` でも得られる。例えば `--tls-disable-verify` の代わりに次を渡す。
 
 ~~~sh
 FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
@@ -79,7 +79,7 @@ moon run src/cmd/track_probe -- datagram-smoke 127.0.0.1 4443 /interop --tls-dis
 
 `nix develop -c bash scripts/check-interop-dual.sh` は同じ relay process に raw QUIC と WebTransport の接続を同時に開き、両方で Draft 22 SETUP を確認する。さらに一時 ECDSA P-256 証明書の正しい SHA-256 pin で接続し、誤った pin の拒否と Native/Browser 双方向 publish/subscribe を確認する。各接続と E2E に期限を設定し、失敗時は relay / peer log を出力して子プロセスを終了する。Native probe は loopback の一時自己署名証明書に限り `--tls-disable-verify` を使う。ブラウザ検証の補助は `scripts/lib/interop-webtransport.cjs` と `scripts/lib/interop-browser-e2e.cjs` にあり、check script から呼ばれる。
 
-Browser WebTransport の connect timeout、遅延した open/write、方向ごとの FIN、送信失敗、close 後に保留 I/O が解放されることは `src/webtransport_adapter/webtransport_test.mbt` の fake-transport tests で決定的に確認する。`check-interop-dual.sh` は Datagram の単独 probe と、Datagram / Subgroup の混在配送を別々に確認する。Sans-I/O tests は peer-side decode と session routing も確認する。
+Browser WebTransport の connect timeout、遅延した open/write、方向ごとの FIN、送信失敗、close 後に保留 I/O が解放されることは `src/browser_transport/webtransport_test.mbt` の fake-transport tests で決定的に確認する。`check-interop-dual.sh` は Datagram の単独 probe と、Datagram / Subgroup の混在配送を別々に確認する。Sans-I/O tests は peer-side decode と session routing も確認する。
 
 ブラウザだけを手動確認する場合は `nix develop -c scripts/serve-interop-relay.sh` を実行する。表示される URL と証明書 hash を使い、`WebTransport` の `protocols` に `moqt-22` を指定する。
 

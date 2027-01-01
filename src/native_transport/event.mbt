@@ -116,9 +116,9 @@ fn datagram_send_state_from_code(code : Int32) -> DatagramSendState {
 pub(all) enum Event {
   Connected
   StreamStarted(@session.StreamId, StreamDirection)
-  Data(@session.StreamId, Bytes)
+  StreamData(@session.StreamId, Bytes)
   Datagram(Bytes)
-  DatagramStateChanged(DatagramSendCapability)
+  DatagramSendCapabilityChanged(DatagramSendCapability)
   DatagramSendStateChanged(DatagramSendId, DatagramSendState)
   StreamFinished(@session.StreamId)
   /// MsQuic reported QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE for the stream.
@@ -129,11 +129,11 @@ pub(all) enum Event {
   StreamReset(@session.StreamId, Int64)
   SendStopped(@session.StreamId, Int64)
   /// Local send-buffer release; this is not peer acknowledgement.
-  SendComplete(@session.StreamId, Bool)
+  SendCompleted(@session.StreamId, Bool)
   /// The peer acknowledged all stream data and the final offset.
   StreamDataCommitted(@session.StreamId)
   /// The peer initiated connection shutdown with this application error code.
-  Closed(Int64)
+  PeerClosed(Int64)
   /// The QUIC transport failed with this MsQuic status.
   TransportClosed(Int32)
   /// The connection finished shutting down. This is a transport lifecycle

@@ -288,9 +288,9 @@ test "relay engine accepts a connection and drives transport events" {
   let listener = FakeRelayListener::new()
   let connection = FakeRelayConnection::new()
   connection.push_event(Connected)
-  connection.push_event(SendComplete(StreamId(10), false))
+  connection.push_event(SendCompleted(StreamId(10), false))
   connection.push_event(StreamStarted(StreamId(11), Unidirectional))
-  connection.push_event(Data(StreamId(11), fake_setup_bytes()))
+  connection.push_event(StreamData(StreamId(11), fake_setup_bytes()))
   listener.push(connection)
   let engine = fake_relay_engine(listener~, fn() { 0UL })
   engine.cycle()
@@ -409,11 +409,11 @@ fn backpressured_relay_engine() -> (
   let connection = FakeRelayConnection::new()
   connection.push_event(Connected)
   connection.push_event(StreamStarted(StreamId(11), Unidirectional))
-  connection.push_event(Data(StreamId(11), fake_setup_bytes()))
+  connection.push_event(StreamData(StreamId(11), fake_setup_bytes()))
   connection.push_event(StreamStarted(StreamId(20), Bidirectional))
-  connection.push_event(Data(StreamId(20), fake_publish_bytes(0UL, 1UL)))
+  connection.push_event(StreamData(StreamId(20), fake_publish_bytes(0UL, 1UL)))
   connection.push_event(StreamStarted(StreamId(21), Bidirectional))
-  connection.push_event(Data(StreamId(21), fake_publish_bytes(2UL, 2UL)))
+  connection.push_event(StreamData(StreamId(21), fake_publish_bytes(2UL, 2UL)))
   listener.push(connection)
   let engine = fake_relay_engine(listener~, fn() { 0UL }, config~)
   engine.cycle()
@@ -432,7 +432,7 @@ test "relay engine keeps consuming events and completes sends while output is st
     let stream : Int64 = 22L + attempt.to_int64()
     connection.push_event(StreamStarted(StreamId(stream), Bidirectional))
     connection.push_event(
-      Data(
+      StreamData(
         StreamId(stream),
         fake_publish_bytes(
           4UL + 2UL * attempt.to_uint64(),
@@ -448,8 +448,8 @@ test "relay engine keeps consuming events and completes sends while output is st
   assert_eq(connection.sent.length(), sent_before)
   let completion_stream = connection.sent[0].0
   connection.push_event(StreamStarted(StreamId(28), Bidirectional))
-  connection.push_event(Data(StreamId(28), fake_publish_bytes(14UL, 8UL)))
-  connection.push_event(SendComplete(StreamId(completion_stream), false))
+  connection.push_event(StreamData(StreamId(28), fake_publish_bytes(14UL, 8UL)))
+  connection.push_event(SendCompleted(StreamId(completion_stream), false))
   engine.cycle()
   assert_true(connection.events.is_empty())
   assert_true(connection.sent.length() > sent_before)
@@ -615,7 +615,7 @@ test "relay engine refuses new connections while draining" {
   let first = FakeRelayConnection::new()
   first.push_event(Connected)
   first.push_event(StreamStarted(StreamId(11), Unidirectional))
-  first.push_event(Data(StreamId(11), fake_setup_bytes()))
+  first.push_event(StreamData(StreamId(11), fake_setup_bytes()))
   listener.push(first)
   let engine = fake_relay_engine(listener~, fn() { 0UL })
   engine.cycle()

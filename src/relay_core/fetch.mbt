@@ -697,7 +697,7 @@ fn resolve_peer_fetch_bounds(
           }
           match largest {
             Some((group_id, object_id)) => {
-              let start_group = @moq_primitives.relative_start_group(
+              let start_group = @primitives.relative_start_group(
                 group_id, groups_back,
               )
               if start_group > group_id {
@@ -966,7 +966,7 @@ fn RelayCore::handle_fetch_update(
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
       self.reject_fetch_update_request(
-        conn, update, @protocol.request_error_internal,
+        conn, update, @protocol.request_error_internal_error,
       )
       self.handle_downstream_fetch_cancelled(conn, update.request_id())
     }

@@ -135,7 +135,7 @@ test "pre-session FIN and STOP_SENDING are replayed on stream start" {
   server.on_stream_finished(6L)
   server.on_stream_started(8L, Bidirectional)
   server.on_stream_data(8L, b"\x40\x41\x00bid")
-  server.on_stream_stopped(8L, 42UL)
+  server.on_send_stopped(8L, 42UL)
   assert_true(server.take_events().is_empty())
   assert_true(server.take_actions().is_empty())
   server.on_stream_started(2L, Unidirectional)
@@ -149,7 +149,7 @@ test "pre-session FIN and STOP_SENDING are replayed on stream start" {
     _ => assert_true(false)
   }
   match events[6] {
-    StreamStopped(stream_id~, code~) => {
+    SendStopped(stream_id~, code~) => {
       assert_eq(stream_id, 8L)
       assert_eq(code, 42UL)
     }
@@ -527,7 +527,7 @@ test "connect stream reset closes the session with low 32 bits" {
 ///|
 test "connect stream STOP_SENDING closes the session" {
   let server = established_server()
-  server.on_stream_stopped(0L, 5UL)
+  server.on_send_stopped(0L, 5UL)
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
@@ -548,11 +548,11 @@ test "data stream reset and stop pass codes through unchanged" {
     test_concat([webtransport_uni_preamble(0L), b"data"]),
   )
   let _ = server.take_events()
-  server.on_stream_stopped(6L, 42UL)
+  server.on_send_stopped(6L, 42UL)
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    StreamStopped(stream_id~, code~) => {
+    SendStopped(stream_id~, code~) => {
       assert_eq(stream_id, 6L)
       assert_eq(code, 42UL)
     }

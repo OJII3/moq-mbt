@@ -199,7 +199,7 @@ pub fn SubscriptionQueue::poll(
   }
   if ops.backpressured() {
     self.defer_unsent(
-      @moq_primitives.deadline_after(now_ms, self.config.retry_interval_ms),
+      @primitives.deadline_after(now_ms, self.config.retry_interval_ms),
     )
     return events
   }
@@ -216,7 +216,7 @@ pub fn SubscriptionQueue::poll(
     }
     if ops.backpressured() {
       self.defer_unsent(
-        @moq_primitives.deadline_after(now_ms, self.config.retry_interval_ms),
+        @primitives.deadline_after(now_ms, self.config.retry_interval_ms),
       )
       break
     }
@@ -224,7 +224,7 @@ pub fn SubscriptionQueue::poll(
       Request(request_id) =>
         if ops.track_alias_for_request(request_id) is None &&
           ops.track_request_pending(request_id) {
-          entry.ready_at = @moq_primitives.deadline_after(
+          entry.ready_at = @primitives.deadline_after(
             now_ms,
             self.config.retry_interval_ms,
           )
@@ -274,7 +274,7 @@ pub fn SubscriptionQueue::poll(
       Err(error) =>
         match error {
           Session(RequestUpdatePending) => {
-            entry.ready_at = @moq_primitives.deadline_after(
+            entry.ready_at = @primitives.deadline_after(
               now_ms,
               self.config.retry_interval_ms,
             )

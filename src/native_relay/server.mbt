@@ -435,7 +435,7 @@ fn[C] sorted_connection_ids(
   for (id, _) in connections {
     ids.push(id)
   }
-  @moq_primitives.sorted_int64s(ids)
+  @primitives.sorted_int64s(ids)
 }
 
 ///|
@@ -659,7 +659,7 @@ fn[C : RelayConnectionOps] RelayEngine::drain_transport_events(
           }
         Event(event) => {
           let terminal = match event {
-            Closed(_) | TransportClosed(_) | AllocationFailed => true
+            PeerClosed(_) | TransportClosed(_) | AllocationFailed => true
             _ => false
           }
           let result = conn.driver.handle_transport_event(event)

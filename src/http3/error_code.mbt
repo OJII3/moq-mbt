@@ -57,6 +57,6 @@ pub fn webtransport_error_code_to_moq_code(code : UInt64) -> Int64 {
 ///|
 /// Low 32 bits of a MoQ code for the CLOSE_WEBTRANSPORT_SESSION capsule's
 /// 32-bit application error code.
-pub fn moq_code_application_error_code(code : Int64) -> UInt32 {
+pub fn moq_code_to_application_error_code(code : Int64) -> UInt32 {
   (code.reinterpret_as_uint64() & 0xffffffffUL).to_uint()
 }

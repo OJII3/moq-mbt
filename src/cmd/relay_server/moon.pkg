@@ -12,6 +12,6 @@ import {
 pkgtype(kind: "executable")
 
 options(
-  "native-stub": [ "flush.c" ],
+  "native-stub": [ "stdout_flush.c" ],
   link: { "native": { "cc-link-flags": "-lmsquic -lpthread" } },
 )

@@ -267,7 +267,7 @@ fn run_subscriber(
       return
     }
     match event {
-      SendComplete(stream, canceled) =>
+      SendCompleted(stream, canceled) =>
         if canceled && stream.to_int64() == request_stream {
           fail("SUBSCRIBE send was canceled")
         }

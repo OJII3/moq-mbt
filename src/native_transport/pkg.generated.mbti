@@ -107,18 +107,18 @@ pub fn DatagramSendState::to_repr(Self) -> @debug.Repr
 pub(all) enum Event {
   Connected
   StreamStarted(@session.StreamId, StreamDirection)
-  Data(@session.StreamId, Bytes)
+  StreamData(@session.StreamId, Bytes)
   Datagram(Bytes)
-  DatagramStateChanged(DatagramSendCapability)
+  DatagramSendCapabilityChanged(DatagramSendCapability)
   DatagramSendStateChanged(DatagramSendId, DatagramSendState)
   StreamFinished(@session.StreamId)
   StreamClosed(@session.StreamId)
   StreamDropped(@session.StreamId, @session.StreamDropReason)
   StreamReset(@session.StreamId, Int64)
   SendStopped(@session.StreamId, Int64)
-  SendComplete(@session.StreamId, Bool)
+  SendCompleted(@session.StreamId, Bool)
   StreamDataCommitted(@session.StreamId)
-  Closed(Int64)
+  PeerClosed(Int64)
   TransportClosed(Int32)
   ShutdownComplete
   AllocationFailed
@@ -141,12 +141,14 @@ pub fn ExecutionProfile::to_repr(Self) -> @debug.Repr
 type NativeClient[C]
 pub fn[C] NativeClient::backpressured(Self[C]) -> Bool
 pub fn[C : NativeConnectionOps] NativeClient::close(Self[C], error_code? : Int64) -> Unit
+pub fn NativeClient::connect(String, Int32, @protocol.Setup, trust? : Trust, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::from_connection(C, @protocol.Setup, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[C], NativeClientError]
 pub fn[C] NativeClient::input_backpressured(Self[C]) -> Bool
 pub fn[C] NativeClient::is_closed(Self[C]) -> Bool
 pub fn[C] NativeClient::next_deadline_ms(Self[C]) -> UInt64?
 pub fn[C : NativeConnectionOps] NativeClient::next_notice(Self[C], timeout_ms? : Int32) -> Result[NativeClientWait[@session.SessionNotice], NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(Self[C], timeout_ms? : Int32) -> Result[NativeClientWait[(@session.StreamPurpose, @session.StreamId)], NativeClientError]
+#deprecated
 pub fn NativeClient::open(String, Int32, @protocol.Setup, trust? : Trust, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::operations(Self[C]) -> @driver.SessionOperations
 pub fn[C : NativeConnectionOps] NativeClient::take_notices(Self[C]) -> Array[@session.SessionNotice]
@@ -163,7 +165,7 @@ pub(all) enum NativeClientError {
   Start(@driver.SessionOperationError)
   DriverFailed(@driver.SessionDriverFailureReason)
   SessionEnded(@session.SessionEnd)
-  Closed(Int64)
+  PeerClosed(Int64)
   Timeout
 }
 pub fn NativeClientError::message(Self) -> String

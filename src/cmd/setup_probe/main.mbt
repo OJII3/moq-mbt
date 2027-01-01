@@ -28,7 +28,7 @@ fn probe(
     }
     match client.next_event(100) {
       Connected => connected = true
-      Closed(code) => fail("peer closed while connecting (code \{code})")
+      PeerClosed(code) => fail("peer closed while connecting (code \{code})")
       TransportClosed(status) =>
         fail("QUIC failed while connecting (status \{status})")
       AllocationFailed => fail("transport allocation failed")
@@ -80,9 +80,9 @@ fn probe(
       StreamStarted(_, _)
       | StreamDataCommitted(_)
       | Datagram(_)
-      | DatagramStateChanged(_) => ()
+      | DatagramSendCapabilityChanged(_) => ()
       DatagramSendStateChanged(_, _) => ()
-      Data(stream, bytes) if !setup_received =>
+      StreamData(stream, bytes) if !setup_received =>
         match handshake.receive(stream, bytes) {
           Ok(Pending) => ()
           Ok(Ready(setup, trailing)) => {
@@ -100,8 +100,8 @@ fn probe(
           }
           Ok(@session.HandshakeProgress::..) => ()
         }
-      Data(_, _) => ()
-      SendComplete(stream, canceled) =>
+      StreamData(_, _) => ()
+      SendCompleted(stream, canceled) =>
         if outbound_stream == Some(stream) {
           if canceled {
             fail("client SETUP send was canceled")
@@ -119,7 +119,7 @@ fn probe(
           .reinterpret_as_int64()
         fail("peer control stream ended")
       }
-      Closed(code) =>
+      PeerClosed(code) =>
         fail("peer closed before SETUP (application code \{code})")
       TransportClosed(status) =>
         fail("QUIC failed before SETUP (MsQuic status \{status})")
