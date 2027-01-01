@@ -24,7 +24,7 @@ test "session helpers create client and server Draft 22 sessions" {
 }
 
 ///|
-test "README sample compiles and runs against the current API" {
+test "session_driver helper dispatches start effects and reports peer close" {
   let session = @test_support.client_session()
   let transport = @test_support.ScriptedTransport::new()
   let driver = @test_support.session_driver(transport, session)
