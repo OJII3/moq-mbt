@@ -242,8 +242,6 @@
 
 ### Documentation
 
-- Documented that `SessionDriverConfig::max_send_chunk_bytes = 0` (and any negative value normalized to zero) is clamped to one-byte chunks in the `driver` field comments and `docs/architecture.md`, and updated the session module-boundary and state-ownership sections for `StreamTable`, `RequestTable`/`RequestRecord`, `DeadlineRegistry`, and `RequestGoAwayState`.
-- Documented package and file naming rules in `docs/architecture.md`; fixed the `browser_transport` and `test_support` README headings; updated package READMEs and docs for the renamed packages, APIs, and paths. The package READMEs for `browser_transport`, `replay`, `subscription_queue`, and `test_support` are the only ones kept; the command and example READMEs added for this release were later removed.
 - Added the dependency-free `test_fakes` leaf package with `FakeClock`; `test_support` re-exports it and `session` / `driver` tests can use it without a dependency cycle.
 
 ### Other changes
