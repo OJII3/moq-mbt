@@ -29,6 +29,9 @@ fn ControlState::clear(self : ControlState) -> Unit {
   self.outbound_control_stream = None
   self.peer_control_stream = None
   self.start_requested = false
+  self.control_goaway_sent = false
+  self.control_goaway_received = false
+  self.peer_goaway_boundary = None
   self.control_goaway_deadline = None
   self.control_buffer.clear()
 }

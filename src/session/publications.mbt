@@ -34,10 +34,10 @@ fn Session::accept_publication(
   let early_actions = match stored.track_alias {
     Some(track_alias) => {
       let datagram_actions = self.drain_early_datagrams_for_alias(track_alias)
-      match self.drain_early_object_streams_for_alias(track_alias) {
-        Ok(value) => datagram_actions + value
-        Err(error) => return Err(error)
-      }
+      let object_actions = self.drain_early_object_streams_for_alias(
+        track_alias,
+      )
+      datagram_actions + object_actions
     }
     None => []
   }
@@ -134,10 +134,8 @@ pub fn Session::register_published_track(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  Ok(
-    self.insert_local_published_track(
-      track, initial_group_id, properties, parameters, dynamic_groups, false,
-    ),
+  self.insert_local_published_track(
+    track, initial_group_id, properties, parameters, dynamic_groups, false,
   )
 }
 
@@ -150,8 +148,11 @@ fn Session::insert_local_published_track(
   parameters : Array[@protocol.MessageParameter],
   dynamic_groups : Bool,
   namespace_publisher : Bool,
-) -> (RequestId, TrackAlias) {
-  let request_id = self.allocate_request_id()
+) -> Result[(RequestId, TrackAlias), SessionError] {
+  let request_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let allocation = @lifecycle.allocate_track_alias(
     self.requests.track_requests.next_track_alias,
     self.track_aliases_in_use(),
@@ -167,8 +168,7 @@ fn Session::insert_local_published_track(
     core: RequestCore::accepted(self.buffer_counter, None),
     dynamic_groups,
     object_drain: {
-      observed_streams: 0UL,
-      active_streams: 0UL,
+      state: @lifecycle.ObjectDrainState::new(),
       pending_done: None,
       pending_done_deadline: None,
       pending_done_expired: false,
@@ -191,7 +191,7 @@ fn Session::insert_local_published_track(
     namespace_publisher,
   }
   self.requests.track_requests.raise_group_id_cursor(track, initial_group_id)
-  (request_id, track_alias)
+  Ok((request_id, track_alias))
 }
 
 ///|
@@ -249,60 +249,33 @@ fn Session::receive_peer_publication(
   stream : StreamId,
   message : @protocol.PublishMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if !self.peer_request_id_valid(message.request_id) {
-    return Err(InvalidRequestId)
-  }
-  let request_id = RequestId(message.request_id)
-  if self.peer_request_id_seen(request_id) {
-    return Err(DuplicateRequestId)
-  }
-  self.router.map_peer_request(request_id, stream)
-  let token = InboundRequest::new(request_id, stream)
-  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
+  let start = match
+    self.begin_inbound_request(
+      stream,
+      message.request_id,
+      message.parameters,
+      message.track.is_reserved_namespace(),
+      false,
+      fn(token, error) {
+        self.emit_notice(Publish(PeerPublicationRejectedNotice(token, error)))
+      },
+      fn(_parameters) {
+        match @protocol.unknown_mandatory_track_property(message.properties) {
+          Err(_) => Fail(UnexpectedPeerMessage)
+          Ok(Some(_)) =>
+            Reject(@protocol.RequestErrorMessage::unsupported_extension())
+          Ok(None) => Proceed
+        }
+      },
+    ) {
     Ok(value) => value
-    Err(Close(error)) => return Err(error)
-    Err(Reject(code)) => {
-      let error = auth_token_request_error(code)
-      let bytes = match @protocol.encode_request_error(error) {
-        Ok(value) => value
-        Err(error) => return Err(Encoding(error))
-      }
-      self.emit_notice(Publish(PeerPublicationRejectedNotice(token, error)))
-      return Ok([SendFin(stream, bytes)])
-    }
+    Err(error) => return Err(error)
   }
-  if message.track.is_reserved_namespace() ||
-    @protocol.parameters_reference_reserved_namespace(parameters) {
-    let error = @protocol.RequestErrorMessage::does_not_exist()
-    let bytes = match @protocol.encode_request_error(error) {
-      Ok(value) => value
-      Err(error) => return Err(Encoding(error))
-    }
-    self.emit_notice(Publish(PeerPublicationRejectedNotice(token, error)))
-    return Ok([SendFin(stream, bytes)])
+  let (token, parameters) = match start {
+    Started(token, parameters) => (token, parameters)
+    Rejected(actions) => return Ok(actions)
   }
-  match @protocol.unknown_mandatory_track_property(message.properties) {
-    Err(_) => return Err(UnexpectedPeerMessage)
-    Ok(Some(_)) => {
-      let error = @protocol.RequestErrorMessage::unsupported_extension()
-      let bytes = match @protocol.encode_request_error(error) {
-        Ok(value) => value
-        Err(error) => return Err(Encoding(error))
-      }
-      self.emit_notice(Publish(PeerPublicationRejectedNotice(token, error)))
-      return Ok([SendFin(stream, bytes)])
-    }
-    Ok(None) => ()
-  }
-  if self.control.goaway_sent() || self.control.goaway_received() {
-    let error = @protocol.RequestErrorMessage::going_away()
-    let bytes = match @protocol.encode_request_error(error) {
-      Ok(value) => value
-      Err(codec_error) => return Err(Encoding(codec_error))
-    }
-    self.emit_notice(Publish(PeerPublicationRejectedNotice(token, error)))
-    return Ok([SendFin(stream, bytes)])
-  }
+  let request_id = token.request_id()
   let track_alias = TrackAlias(message.track_alias)
   if self.requests.track_alias_request(track_alias) is Some(_) {
     return Err(AliasInUse)
@@ -322,8 +295,7 @@ fn Session::receive_peer_publication(
     core: RequestCore::new(self.buffer_counter, Some(stream)),
     dynamic_groups,
     object_drain: {
-      observed_streams: 0UL,
-      active_streams: 0UL,
+      state: @lifecycle.ObjectDrainState::new(),
       pending_done: None,
       pending_done_deadline: None,
       pending_done_expired: false,
@@ -401,11 +373,6 @@ fn Session::receive_publication_message(
     Err(error) => return Err(error)
   }
   request.core.response_buffer.append(bytes)
-  match
-    self.ensure_clock_for_buffered_frames(stream, request.core.response_buffer) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
   let actions : Array[SessionAction] = []
   while true {
     let context = if request.pending_local_update is Some(_) {

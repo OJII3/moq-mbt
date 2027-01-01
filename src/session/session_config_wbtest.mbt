@@ -1,7 +1,7 @@
 ///|
 fn configured_test_session(
   control_stream_buffer_limit~ : UInt64 = 1024UL * 1024UL,
-  request_stream_buffer_limit~ : UInt64 = 65546UL,
+  request_stream_buffer_limit~ : UInt64 = @protocol.max_control_message_bytes(),
   fetch_data_buffer_limit~ : UInt64 = 1024UL * 1024UL,
   unclassified_stream_buffer_limit~ : UInt64 = 1024UL * 1024UL,
 ) -> Session raise {
@@ -31,7 +31,7 @@ fn configured_test_session(
 fn setup_only_session(control_stream_buffer_limit : UInt64) -> Session {
   Session::new(Client, Draft22, { options: [], }, config={
     control_stream_buffer_limit,
-    request_stream_buffer_limit: 65546UL,
+    request_stream_buffer_limit: @protocol.max_control_message_bytes(),
     fetch_data_buffer_limit: 1024UL * 1024UL,
     unclassified_stream_buffer_limit: 1024UL * 1024UL,
     max_object_buffer_bytes: 16UL * 1024UL * 1024UL,

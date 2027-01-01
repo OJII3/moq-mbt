@@ -371,7 +371,10 @@ fn Session::process_incoming_object_stream(
           state.buffer.consume(consumed)
           state.pending_frame_length = None
           state.pending_header_validation_length = None
-          self.note_request_object_stream_opened(request_id)
+          match self.note_request_object_stream_opened(request_id) {
+            Ok(_) => ()
+            Err(error) => return Err(error)
+          }
         }
       }
     }
@@ -811,18 +814,12 @@ fn Session::open_object_stream(
   if TrackAlias(header.track_alias) != publisher_alias {
     return Err(Track(AliasMismatch))
   }
-  if !self.capabilities.stream_committed_supported {
-    return Err(DeliveryTimeoutUnsupported)
-  }
-  if self.delivery_timeout(
+  match
+    self.require_delivery_timeout_capability(
       subscription_stream, @protocol.track_property_subgroup_delivery_timeout,
-    ) !=
-    0UL &&
-    (
-      !self.capabilities.stream_committed_supported ||
-      !self.capabilities.abort_after_fin_supported
     ) {
-    return Err(DeliveryTimeoutUnsupported)
+    Ok(_) => ()
+    Err(error) => return Err(error)
   }
   let token = self.objects.open_pending(subscription_stream, header)
   let actions = self.finish_actions([OpenStream(Unidirectional, Object(token))])
@@ -894,7 +891,6 @@ fn Session::send_object(
     outgoing.header.group_id,
     frame.object_id,
   )
-  outgoing.pending_send_count = outgoing.pending_send_count + 1UL
   Ok(
     self.finish_actions([
       object_chunk_action_with_timeout(
@@ -1314,16 +1310,13 @@ fn Session::finish_object_stream(
   if outgoing.finishing || outgoing.partial_object is Some(_) {
     return Err(UnexpectedMessage)
   }
-  if self.delivery_timeout(
+  match
+    self.require_delivery_timeout_capability(
       outgoing.subscription_stream,
       @protocol.track_property_subgroup_delivery_timeout,
-    ) !=
-    0UL &&
-    (
-      !self.capabilities.stream_committed_supported ||
-      !self.capabilities.abort_after_fin_supported
     ) {
-    return Err(DeliveryTimeoutUnsupported)
+    Ok(_) => ()
+    Err(error) => return Err(error)
   }
   match self.ensure_delivery_clock(outgoing.subscription_stream) {
     Ok(_) => ()
@@ -1336,7 +1329,6 @@ fn Session::finish_object_stream(
     now_ms,
   )
   self.objects.note_outgoing_deadline(outgoing, delivery_deadline_ms)
-  outgoing.pending_send_count = outgoing.pending_send_count + 1UL
   Ok(self.finish_actions([SendFin(stream, b"")]))
 }
 

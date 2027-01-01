@@ -172,6 +172,8 @@ pub fn is_supported_version_alpn(String) -> Bool
 
 pub fn join_track_namespace(TrackNamespace, TrackNamespace, limits? : CodecLimits) -> Result[TrackNamespace, EncodeError]
 
+pub fn max_control_message_bytes(limits? : CodecLimits) -> UInt64
+
 pub fn merge_parameters(Array[MessageParameter], Array[MessageParameter]) -> Array[MessageParameter]
 
 pub fn namespace_done_encoded_size(NamespaceSuffixMessage, limits? : CodecLimits) -> Result[Int32, EncodeError]

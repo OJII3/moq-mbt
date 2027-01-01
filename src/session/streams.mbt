@@ -6,18 +6,6 @@ fn Session::receive_stream_data(
 ) -> Result[Array[SessionAction], SessionError] {
   let unclassified = self.router.unclassified_buffer(stream)
   let kind = self.router.stream_kind(stream)
-  let may_change_retention = match (unclassified, kind) {
-    (Some(_), _) => true
-    (None, Some(Control))
-    | (None, Some(Subgroup))
-    | (None, Some(Padding))
-    | (None, Some(Discarded)) => false
-    (None, Some(Request)) | (None, Some(FetchData)) => true
-    (None, None) => true
-  }
-  if may_change_retention {
-
-  }
   match unclassified {
     Some(buffer) => {
       if buffer_limit_exceeded(
@@ -192,7 +180,6 @@ fn Session::stream_opened(
         partial_object: None,
         finishing: pending.finish_requested,
         abort_sent: false,
-        pending_send_count: 1UL,
         delivery_deadline_ms,
       }
       let actions : Array[SessionAction] = [
@@ -200,7 +187,6 @@ fn Session::stream_opened(
       ]
       if pending.finish_requested {
         actions.push(SendFin(stream, b""))
-        outgoing.pending_send_count = outgoing.pending_send_count + 1UL
       }
       self.objects.register_outgoing(stream, outgoing)
       Ok(actions)
@@ -553,10 +539,7 @@ fn Session::send_complete(
       self.emit_notice(Stream(StreamSendFinishedNotice(stream, Reset)))
       Ok(self.finish_failed_subscription(subscription_stream))
     }
-    Some(outgoing) => {
-      if outgoing.pending_send_count > 0UL {
-        outgoing.pending_send_count = outgoing.pending_send_count - 1UL
-      }
+    Some(_) => {
       self.emit_notice(Stream(StreamSendFinishedNotice(stream, Sent)))
       Ok([])
     }
@@ -579,11 +562,8 @@ fn Session::send_complete(
             ),
           )
         }
-        Some(outgoing) => {
-          if outgoing.pending_send_count > 0UL {
-            outgoing.pending_send_count = outgoing.pending_send_count - 1UL
-          }
-          if outgoing.finishing && outgoing.pending_send_count == 0UL {
+        Some(outgoing) =>
+          if outgoing.finishing && !self.pending_sends.contains(stream) {
             let fetch = match self.requests.fetch_record(outgoing.request_id) {
               Some(value) => value
               None => {
@@ -607,7 +587,6 @@ fn Session::send_complete(
             self.emit_notice(Stream(StreamSendFinishedNotice(stream, Sent)))
             Ok([])
           }
-        }
         None => {
           if self.router.stream_kind(stream) is Some(Discarded) {
             return Ok([])

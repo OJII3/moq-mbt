@@ -43,13 +43,9 @@ pub(all) struct WebTransportConfig {
   /// Default 1 MiB. Zero stops on the first non-empty datagram.
   max_pending_datagram_receive_bytes : Int32
   /// Maximum wait for the WebTransport `ready` handshake before the session
-  /// driver fails with `HandshakeTimeout`. Default 10000 ms matches the
-  /// native handshake timeout. Zero disables the timeout.
+  /// driver fails with `WebTransportSessionFailure::HandshakeTimeout`. Default
+  /// 10000 ms matches the native handshake timeout. Zero disables the timeout.
   handshake_timeout_ms : Int32
-  /// Fallback timer interval used to advance the shared session clock when no
-  /// session deadline is pending. Default 1000 ms. Values below 1 are treated
-  /// as 1 ms so the timer cannot spin.
-  liveness_clock_poll_interval_ms : Int32
 }
 
 ///|
@@ -75,6 +71,44 @@ pub fn WebTransportConfig::default() -> WebTransportConfig {
     max_pending_datagram_receives: 256,
     max_pending_datagram_receive_bytes: 1024 * 1024,
     handshake_timeout_ms: 10000,
-    liveness_clock_poll_interval_ms: 1000,
+  }
+}
+
+///|
+/// Normalize negative limits to zero so `WebTransportConnection::connect`
+/// validates the configuration before use. Zero means "no capacity" for every
+/// queue and active-stream limit, as documented on each field.
+pub fn WebTransportConfig::sanitized(
+  self : WebTransportConfig,
+) -> WebTransportConfig {
+  fn non_negative(value : Int32) -> Int32 {
+    if value < 0 {
+      0
+    } else {
+      value
+    }
+  }
+
+  {
+    max_stream_events: non_negative(self.max_stream_events),
+    max_stream_event_bytes: non_negative(self.max_stream_event_bytes),
+    max_pending_stream_opens: non_negative(self.max_pending_stream_opens),
+    max_active_incoming_streams: non_negative(self.max_active_incoming_streams),
+    max_active_outgoing_streams: non_negative(self.max_active_outgoing_streams),
+    max_pending_stream_sends: non_negative(self.max_pending_stream_sends),
+    max_pending_stream_send_bytes: non_negative(
+      self.max_pending_stream_send_bytes,
+    ),
+    max_pending_datagram_sends: non_negative(self.max_pending_datagram_sends),
+    max_pending_datagram_send_bytes: non_negative(
+      self.max_pending_datagram_send_bytes,
+    ),
+    max_pending_datagram_receives: non_negative(
+      self.max_pending_datagram_receives,
+    ),
+    max_pending_datagram_receive_bytes: non_negative(
+      self.max_pending_datagram_receive_bytes,
+    ),
+    handshake_timeout_ms: non_negative(self.handshake_timeout_ms),
   }
 }

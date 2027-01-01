@@ -21,6 +21,10 @@ pub fn http3_error_to_webtransport(UInt64) -> UInt32?
 
 pub fn http_datagram_prefix(Int64) -> Bytes
 
+pub let max_close_code : Int64
+
+pub let max_close_reason_bytes : Int32
+
 #deprecated
 pub fn moq_code_application_error_code(Int64) -> UInt32
 

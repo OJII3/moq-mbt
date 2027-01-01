@@ -16,6 +16,11 @@
 ///   its notice is preserved.
 /// - On `Err`, no effects are returned and notices emitted by the rejected
 ///   operation are discarded; a rejected operation never leaves queued notices.
+///   A rejected operation also leaves the session's protocol state unchanged:
+///   precondition checks and encoding happen before any state is committed.
+///   Peer data that fails while processing a successful operation is resolved
+///   into actions (such as closing the session) rather than returning `Err`
+///   after state has changed.
 #derive(Debug, Eq)
 pub(all) struct SessionEffects {
   actions : Array[SessionAction]

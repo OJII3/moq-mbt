@@ -307,6 +307,25 @@ fn StreamRouter::has_request_goaway(
 }
 
 ///|
+/// Arm deadlines for received request-stream GOAWAY messages that arrived
+/// before the session clock was initialized. The GOAWAY message carries the
+/// timeout, so no peer input has to fail with a local clock precondition.
+fn StreamRouter::arm_request_goaway_deadlines(
+  self : StreamRouter,
+  now_ms : UInt64,
+) -> Unit {
+  for (stream, message) in self.request_goaway_messages {
+    if message.timeout_ms > 0UL &&
+      !self.request_goaway_deadlines.contains(stream) {
+      self.request_goaway_deadlines[stream] = @primitives.deadline_after(
+        now_ms,
+        message.timeout_ms,
+      )
+    }
+  }
+}
+
+///|
 fn StreamRouter::request_goaway_message(
   self : StreamRouter,
   stream : StreamId,

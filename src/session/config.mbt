@@ -1,4 +1,21 @@
 ///|
+/// Session limits. The fields form two groups:
+///
+/// - Receive memory budgets (`control_stream_buffer_limit`,
+///   `request_stream_buffer_limit`, `fetch_data_buffer_limit`,
+///   `unclassified_stream_buffer_limit`, `max_object_buffer_bytes`,
+///   `max_early_datagram_count`, `max_early_datagram_bytes`,
+///   `max_early_object_streams`, `max_closed_request_stream_routes`,
+///   `max_completed_requests`, `max_peer_update_ids`,
+///   `max_active_namespaces`, `max_datagram_token_tracks`,
+///   `max_track_validation_entries`, `max_session_buffered_bytes`). Zero
+///   gives the corresponding buffer or table zero capacity unless the field
+///   documents zero as "no limit".
+/// - Wire/protocol policy (`publish_done_drain_timeout_ms`,
+///   `max_request_updates`). These select timing and the advertised
+///   MAX_REQUEST_UPDATES value; zero has the per-field meaning documented
+///   below (no timer fallback / no limit).
+///
 /// A zero byte limit gives the corresponding buffer zero capacity, so incoming
 /// buffered bytes fail with a buffer-limit protocol error.
 #derive(Debug, Eq)
@@ -8,7 +25,9 @@ pub(all) struct SessionConfig {
   control_stream_buffer_limit : UInt64
   /// Maximum buffered bytes for inbound request-stream protocol messages,
   /// including peer requests and local request responses across every request
-  /// family. Default 65546 bytes (the maximum Draft 22 control message).
+  /// family. Default `@protocol.max_control_message_bytes()` (65,545 bytes:
+  /// widest vi64 message type + 16-bit Length field + 65,535-byte payload),
+  /// derived from the protocol limit so a maximum-size control message fits.
   request_stream_buffer_limit : UInt64
   /// Maximum buffered bytes for an inbound FETCH data stream. Default 1 MiB.
   fetch_data_buffer_limit : UInt64
@@ -140,7 +159,7 @@ pub(all) struct SessionConfig {
 pub fn SessionConfig::default() -> SessionConfig {
   {
     control_stream_buffer_limit: 1024UL * 1024UL,
-    request_stream_buffer_limit: 65546UL,
+    request_stream_buffer_limit: @protocol.max_control_message_bytes(),
     fetch_data_buffer_limit: 1024UL * 1024UL,
     unclassified_stream_buffer_limit: 1024UL * 1024UL,
     max_object_buffer_bytes: 16UL * 1024UL * 1024UL,

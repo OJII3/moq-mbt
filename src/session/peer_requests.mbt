@@ -35,13 +35,6 @@ fn Session::receive_peer_request(
     Err(error) => return Err(error)
   }
   buffer.append(bytes)
-  match self.ensure_clock_for_buffered_frames(stream, buffer) {
-    Ok(_) => ()
-    Err(error) => {
-      self.router.set_inbound_buffer(stream, buffer)
-      return Err(error)
-    }
-  }
   let actions : Array[SessionAction] = []
   while !buffer.is_empty() {
     match self.decode_next_session_frame(buffer, RequestStream) {
@@ -433,20 +426,23 @@ fn Session::track_aliases_in_use(self : Session) -> FixedArray[UInt64] {
 fn Session::register_namespace_publisher_track(
   self : Session,
   track : @protocol.TrackName,
-) -> RequestId {
-  self.insert_local_published_track(track, 0UL, b"", [], false, true).0
+) -> Result[RequestId, SessionError] {
+  match self.insert_local_published_track(track, 0UL, b"", [], false, true) {
+    Ok(value) => Ok(value.0)
+    Err(error) => Err(error)
+  }
 }
 
 ///|
 fn Session::preview_namespace_publisher(
   self : Session,
 ) -> (RequestId, TrackAlias) {
-  let request_id = @lifecycle.allocate_request_id(self.next_request_id)
+  let request_id = RequestId(self.request_ids.peek())
   let track_alias = @lifecycle.allocate_track_alias(
     self.requests.track_requests.next_track_alias,
     self.track_aliases_in_use(),
   )
-  (RequestId(request_id.request_id), TrackAlias(track_alias.track_alias))
+  (request_id, TrackAlias(track_alias.track_alias))
 }
 
 ///|
@@ -551,9 +547,11 @@ fn Session::accept_subscription(
     Err(error) => return Err(Encoding(error))
   }
   if namespace_preview is Some(_) {
-    publisher_request_id = self.register_namespace_publisher_track(
-      inbound.track,
-    )
+    publisher_request_id = match
+      self.register_namespace_publisher_track(inbound.track) {
+      Ok(value) => value
+      Err(error) => return Err(error)
+    }
   }
   inbound.publisher_request_id = Some(publisher_request_id)
   let publisher_request = match
@@ -764,4 +762,102 @@ fn Session::finish_idle_namespace_publisher(
     }
   }
   request.mark_terminal()
+}
+
+///|
+/// Outcome of the shared inbound-request admission path.
+priv enum InboundRequestStart {
+  Started(InboundRequest, Array[@protocol.MessageParameter])
+  Rejected(Array[SessionAction])
+}
+
+///|
+/// Family-specific early validation hook run after token resolution and
+/// reserved-namespace checks and before the GOAWAY rejection.
+priv enum InboundRequestCheck {
+  Proceed
+  Reject(@protocol.RequestErrorMessage)
+  Fail(SessionError)
+}
+
+///|
+fn reject_inbound_request(
+  stream : StreamId,
+  token : InboundRequest,
+  error : @protocol.RequestErrorMessage,
+  reject : (InboundRequest, @protocol.RequestErrorMessage) -> Unit,
+) -> Result[Array[SessionAction], SessionError] {
+  let bytes = match @protocol.encode_request_error(error) {
+    Ok(value) => value
+    Err(error) => return Err(Encoding(error))
+  }
+  reject(token, error)
+  Ok([SendFin(stream, bytes)])
+}
+
+///|
+/// Shared admission path for peer-initiated requests in every family. The
+/// order is fixed in one place: Request ID parity and duplicate detection, the
+/// peer-request map, Authorization Token resolution, reserved-namespace
+/// rejection, family early validation, and finally GOAWAY rejection.
+/// Rejections encode the REQUEST_ERROR before emitting the family notice and
+/// return the stream FIN action; protocol errors are returned as `Err`.
+fn Session::begin_inbound_request(
+  self : Session,
+  stream : StreamId,
+  raw_request_id : UInt64,
+  parameters : Array[@protocol.MessageParameter],
+  namespace_reserved : Bool,
+  check_stream_unused : Bool,
+  reject : (InboundRequest, @protocol.RequestErrorMessage) -> Unit,
+  validate : (Array[@protocol.MessageParameter]) -> InboundRequestCheck,
+) -> Result[InboundRequestStart, SessionError] {
+  if check_stream_unused && self.request_stream_exists(stream) {
+    return Err(UnexpectedPeerMessage)
+  }
+  if !self.peer_request_id_valid(raw_request_id) {
+    return Err(InvalidRequestId)
+  }
+  let request_id = RequestId(raw_request_id)
+  if self.peer_request_id_seen(request_id) {
+    return Err(DuplicateRequestId)
+  }
+  self.router.map_peer_request(request_id, stream)
+  let token = InboundRequest::new(request_id, stream)
+  let parameters = match self.resolve_inbound_auth_tokens(parameters) {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) => {
+      let error = auth_token_request_error(code)
+      return match reject_inbound_request(stream, token, error, reject) {
+        Ok(actions) => Ok(Rejected(actions))
+        Err(error) => Err(error)
+      }
+    }
+  }
+  if namespace_reserved ||
+    @protocol.parameters_reference_reserved_namespace(parameters) {
+    let error = @protocol.RequestErrorMessage::does_not_exist()
+    return match reject_inbound_request(stream, token, error, reject) {
+      Ok(actions) => Ok(Rejected(actions))
+      Err(error) => Err(error)
+    }
+  }
+  match validate(parameters) {
+    Proceed => ()
+    Reject(error) =>
+      return match reject_inbound_request(stream, token, error, reject) {
+        Ok(actions) => Ok(Rejected(actions))
+        Err(error) => Err(error)
+      }
+    Fail(error) => return Err(error)
+  }
+  if self.control.goaway_sent() || self.control.goaway_received() {
+    let error = @protocol.RequestErrorMessage::going_away()
+    return match reject_inbound_request(stream, token, error, reject) {
+      Ok(actions) => Ok(Rejected(actions))
+      Err(error) => Err(error)
+    }
+  }
+  Ok(Started(token, parameters))
 }

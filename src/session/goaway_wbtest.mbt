@@ -880,7 +880,7 @@ test "received GOAWAY still allows registering an accepted subscription alias" {
 }
 
 ///|
-test "timed GOAWAY after a rejected FETCH frame keeps the earlier action and notice" {
+test "timed peer GOAWAY before a clock is accepted and armed by the first Clock" {
   let client = client_session_ready()
   let track = client_track(b"video")
   let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
@@ -897,21 +897,19 @@ test "timed GOAWAY after a rejected FETCH frame keeps the earlier action and not
   let error_bytes = @protocol.encode_request_error(error).unwrap()
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
   let chunk = error_bytes + goaway
-  assert_eq(
-    client.receive(StreamData(StreamId(20), chunk)),
-    Err(ClockNotInitialized),
-  )
-  assert_eq(client.take_notices(), [])
-  assert_eq(client.state(), Active)
-  let actions = client.receive(Clock(100UL)).unwrap()
+  let actions = client.receive(StreamData(StreamId(20), chunk)).unwrap()
   assert_true(actions.contains(SendFin(StreamId(20), b"")))
   assert_eq(client.take_notices(), [
     Fetch(LocalFetchFailedNotice(request_id, error)),
   ])
+  assert_eq(client.state(), Active)
+  assert_eq(client.next_deadline_ms(), None)
+  assert_eq(client.receive(Clock(100UL)), Ok([]))
+  assert_eq(client.next_deadline_ms(), None)
 }
 
 ///|
-test "Clock resumes buffered NAMESPACE and timed GOAWAY after an atomic rejection" {
+test "peer NAMESPACE and timed GOAWAY process before the clock and arm on Clock" {
   let client = client_session_ready()
   let prefix = @protocol.TrackNamespace::{ fields: [b"example"], }
   let (request_id, _) = client.subscribe_namespace(prefix).unwrap()
@@ -928,18 +926,14 @@ test "Clock resumes buffered NAMESPACE and timed GOAWAY after an atomic rejectio
   }).unwrap()
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
   let chunk = namespace_frame + goaway
-  assert_eq(
-    client.receive(StreamData(StreamId(30), chunk)),
-    Err(ClockNotInitialized),
-  )
-  assert_eq(client.take_notices(), [])
-  assert_eq(client.next_deadline_ms(), None)
-  assert_eq(client.receive(Clock(100UL)), Ok([]))
+  assert_true(client.receive(StreamData(StreamId(30), chunk)) is Ok(_))
   let full = @protocol.TrackNamespace::{ fields: [b"example", b"a"], }
   assert_eq(client.take_notices(), [
     Namespace(LocalNamespaceDiscoveredNotice(request_id, full)),
     Lifecycle(RequestGoAwayReceivedNotice(request_id, StreamId(30), b"", 5UL)),
   ])
+  assert_eq(client.next_deadline_ms(), None)
+  assert_eq(client.receive(Clock(100UL)), Ok([]))
   assert_eq(client.next_deadline_ms(), Some(105UL))
   assert_eq(client.receive(StreamData(StreamId(30), b"")), Ok([]))
 }

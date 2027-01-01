@@ -76,6 +76,9 @@ pub fn SessionError::message(self : SessionError) -> String {
     ClockNotInitialized =>
       "Supply a monotonic Clock event before timed publisher operations"
     GroupIdExhausted => "No Group ID remains for this track"
+    RequestIdExhausted => "No Request ID remains for this role"
+    ObjectStreamCountExhausted =>
+      "No Object stream count remains for this request"
     ObjectStreamNotReady =>
       "Object stream is still opening; retry after StreamOpened"
     ObjectPayloadLengthMismatch =>
@@ -182,6 +185,8 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | TooManyRequestUpdates
     | AuthTokenCacheOverflow
     | GroupIdExhausted
+    | RequestIdExhausted
+    | ObjectStreamCountExhausted
     | ObjectPayloadLengthMismatch
     | DatagramSendUnavailable
     | DatagramTooLarge(_, _) => Limit
@@ -293,6 +298,8 @@ pub fn SessionError::disposition(
     DeliveryTimeoutUnsupported => LocalMisuse
     ClockNotInitialized => LocalMisuse
     GroupIdExhausted => LocalMisuse
+    RequestIdExhausted => LocalMisuse
+    ObjectStreamCountExhausted => LocalMisuse
     ObjectPayloadLengthMismatch => LocalMisuse
     BufferLimitExceeded =>
       StreamScoped(@protocol.session_error_protocol_violation)

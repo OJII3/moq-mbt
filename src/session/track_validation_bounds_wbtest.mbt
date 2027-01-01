@@ -20,10 +20,10 @@ test "track validation: entries respect max_track_validation_entries and buffer 
       ),
       Ok([]),
     )
-    assert_true(subscriber.track_validation_entries <= 4UL)
+    assert_true(subscriber.track_validation_entries() <= 4UL)
     assert_eq(
       subscriber.buffer_counter.bytes,
-      subscriber.track_validation_entries * session_retained_entry_cost,
+      subscriber.track_validation_entries() * session_retained_entry_cost,
     )
     ignore(subscriber.take_notices())
   }
@@ -41,7 +41,7 @@ test "track validation: duplicate objects and repeated prior gaps keep exact acc
     ),
     Ok([]),
   )
-  assert_eq(subscriber.track_validation_entries, 5UL)
+  assert_eq(subscriber.track_validation_entries(), 5UL)
   assert_eq(subscriber.buffer_counter.bytes, 5UL * session_retained_entry_cost)
   ignore(subscriber.take_notices())
   assert_eq(
@@ -50,7 +50,7 @@ test "track validation: duplicate objects and repeated prior gaps keep exact acc
     ),
     Ok([]),
   )
-  assert_eq(subscriber.track_validation_entries, 5UL)
+  assert_eq(subscriber.track_validation_entries(), 5UL)
   assert_eq(subscriber.buffer_counter.bytes, 5UL * session_retained_entry_cost)
   ignore(subscriber.take_notices())
   let second = mt_datagram(1UL, 5UL, 1UL, gap, b"b")
@@ -60,7 +60,7 @@ test "track validation: duplicate objects and repeated prior gaps keep exact acc
     ),
     Ok([]),
   )
-  assert_eq(subscriber.track_validation_entries, 6UL)
+  assert_eq(subscriber.track_validation_entries(), 6UL)
   assert_eq(subscriber.buffer_counter.bytes, 6UL * session_retained_entry_cost)
 }
 
@@ -172,7 +172,7 @@ test "malformed track: malformed validation state cancels later objects without 
     }
   }
   assert_false(track_notice)
-  assert_eq(subscriber.track_validation_entries, 0UL)
+  assert_eq(subscriber.track_validation_entries(), 0UL)
   assert_eq(subscriber.buffer_counter.bytes, 0UL)
 }
 
@@ -206,7 +206,7 @@ test "malformed track: validation state prunes with a coexisting Publishing requ
   assert_true(actions.contains(AbortSend(StreamId(30), 18UL)))
   assert_true(actions.contains(StopReceiving(StreamId(30), 18UL)))
   assert_eq(session.state(), Active)
-  assert_eq(session.track_validation_entries, 0UL)
+  assert_eq(session.track_validation_entries(), 0UL)
   assert_eq(session.buffer_counter.bytes, 0UL)
   assert_false(session.track_validation_in_use(track))
   assert_true(
@@ -243,4 +243,32 @@ test "malformed track: validation state prunes with a coexisting Publishing requ
   let notices = session.take_notices()
   assert_true(mt_has_datagram_notice(notices))
   assert_eq(session.state(), Active)
+}
+
+///|
+test "track validation FIFO releases budget even when a map entry is already gone" {
+  let session = client_session_ready(config={
+    ..SessionConfig::default(),
+    max_track_validation_entries: 1UL,
+  })
+  let track = subscriber_track()
+  let key = track_validation_key(track)
+  let state = session.track_validation_state(track)
+  let entry1 = ValidationSeenObject(1UL, 2UL)
+  let entry2 = ValidationSeenObject(1UL, 3UL)
+  state.seen_objects.get_or_init(1UL, fn() { new_u64_seen_map() })[2UL] = {
+    payload_len: 0,
+    payload_hash: (0UL, 0UL),
+    immutable_properties: b"",
+    subgroup_id: None,
+    publisher_priority: 0,
+    status: Normal,
+    delivery_mode: object_delivery_mode_datagram(),
+  }
+  session.charge_track_validation_entry(state, key, entry1)
+  assert_eq(session.track_validation_entries(), 1UL)
+  ignore(state.remove_entry(entry1))
+  session.charge_track_validation_entry(state, key, entry2)
+  assert_eq(session.track_validation_entries(), 1UL)
+  assert_eq(session.buffer_counter.bytes, session_retained_entry_cost)
 }

@@ -41,8 +41,7 @@ fn subscription_group_order(
 
 ///|
 priv struct ObjectDrain {
-  mut observed_streams : UInt64
-  mut active_streams : UInt64
+  mut state : @lifecycle.ObjectDrainState
   mut pending_done : @protocol.PublishDoneMessage?
   mut pending_done_deadline : UInt64?
   mut pending_done_expired : Bool
@@ -100,10 +99,7 @@ fn ClientRequest::can_receive_object_data(self : ClientRequest) -> Bool {
 
 ///|
 fn ObjectDrain::counters(self : ObjectDrain) -> @lifecycle.ObjectDrainCounters {
-  @lifecycle.ObjectDrainCounters::from_counts(
-    self.observed_streams,
-    self.active_streams,
-  )
+  self.state.counters()
 }
 
 ///|
@@ -117,10 +113,16 @@ fn ObjectDrain::has_pending_done(self : ObjectDrain) -> Bool {
 }
 
 ///|
-fn ObjectDrain::note_stream_open(self : ObjectDrain) -> Unit {
-  let next = self.counters().note_open()
-  self.observed_streams = next.observed_streams
-  self.active_streams = next.active_streams
+fn ObjectDrain::note_stream_open(
+  self : ObjectDrain,
+) -> Result[Unit, SessionError] {
+  match self.state.note_open() {
+    Ok(next) => {
+      self.state = next
+      Ok(())
+    }
+    Err(_) => Err(ObjectStreamCountExhausted)
+  }
 }
 
 ///|
@@ -150,14 +152,16 @@ fn ObjectDrain::cancel(self : ObjectDrain) -> Unit {
 
 ///|
 fn ObjectDrain::note_stream_closed(self : ObjectDrain) -> Unit {
-  let next = self.counters().note_close()
-  self.active_streams = next.active_streams
+  match self.state.note_close() {
+    Ok(next) => self.state = next
+    Err(_) => ()
+  }
 }
 
 ///|
 fn ObjectDrain::can_observe_stream(self : ObjectDrain) -> Bool {
   match self.pending_done {
-    Some(done) => self.counters().can_observe_stream(done.stream_count)
+    Some(done) => self.state.can_observe_stream(done.stream_count)
     None => true
   }
 }
@@ -167,7 +171,7 @@ fn ObjectDrain::can_begin(
   self : ObjectDrain,
   done : @protocol.PublishDoneMessage,
 ) -> Bool {
-  self.counters().can_begin(done.stream_count)
+  self.state.can_begin(done.stream_count)
 }
 
 ///|
@@ -176,7 +180,7 @@ fn ObjectDrain::take_ready_done(
 ) -> @protocol.PublishDoneMessage? {
   match self.pending_done {
     Some(done) if self.pending_done_expired ||
-      self.counters().ready(done.stream_count) => {
+      self.state.ready(done.stream_count) => {
       self.pending_done = None
       self.pending_done_deadline = None
       self.pending_done_expired = false
@@ -208,10 +212,20 @@ priv struct InboundSubscription {
 }
 
 ///|
-fn Session::allocate_request_id(self : Session) -> RequestId {
-  let allocation = @lifecycle.allocate_request_id(self.next_request_id)
-  self.next_request_id = allocation.next
-  RequestId(allocation.request_id)
+/// Allocate the next Request ID for this session's role. The allocator owns the
+/// cursor and parity, so a parity mismatch cannot occur and exhaustion returns
+/// `RequestIdExhausted` without advancing the cursor.
+fn Session::allocate_request_id(
+  self : Session,
+) -> Result[RequestId, SessionError] {
+  let request_id = RequestId(self.request_ids.peek())
+  match self.request_ids.allocate() {
+    Ok(next) => {
+      self.request_ids = next
+      Ok(request_id)
+    }
+    Err(_) => Err(RequestIdExhausted)
+  }
 }
 
 ///|
@@ -431,11 +445,6 @@ fn Session::receive_response(
     Err(error) => return Err(error)
   }
   request.core.response_buffer.append(bytes)
-  match
-    self.ensure_clock_for_buffered_frames(stream, request.core.response_buffer) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
   let actions : Array[SessionAction] = []
   while true {
     let context = match (request.kind, request.is_accepted()) {
@@ -626,11 +635,9 @@ fn Session::receive_response(
                     let datagram_actions = self.drain_early_datagrams_for_alias(
                       track_alias,
                     )
-                    let early_actions = match
-                      self.drain_early_object_streams_for_alias(track_alias) {
-                      Ok(value) => value
-                      Err(error) => return Err(error)
-                    }
+                    let early_actions = self.drain_early_object_streams_for_alias(
+                      track_alias,
+                    )
                     fill_actions + datagram_actions + early_actions
                   }
                 }
@@ -925,10 +932,10 @@ fn track_supports_dynamic_groups(properties : Bytes) -> Bool? {
 fn Session::note_request_object_stream_opened(
   self : Session,
   request_id : RequestId,
-) -> Unit {
+) -> Result[Unit, SessionError] {
   match self.requests.track_request(request_id) {
     Some(request) => request.object_drain.note_stream_open()
-    None => ()
+    None => Ok(())
   }
 }
 
@@ -1128,7 +1135,10 @@ fn Session::publish_track(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let request_id = self.allocate_request_id()
+  let request_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   self.requests.track_requests.requests[request_id] = {
     kind: Publishing,
     properties,
@@ -1138,8 +1148,7 @@ fn Session::publish_track(
     core: RequestCore::new(self.buffer_counter, None),
     dynamic_groups,
     object_drain: {
-      observed_streams: 0UL,
-      active_streams: 0UL,
+      state: @lifecycle.ObjectDrainState::new(),
       pending_done: None,
       pending_done_deadline: None,
       pending_done_expired: false,
@@ -1219,7 +1228,10 @@ fn Session::start_subscription_request(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let request_id = self.allocate_request_id()
+  let request_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   self.requests.track_requests.requests[request_id] = {
     kind: Subscribing,
     properties: b"",
@@ -1229,8 +1241,7 @@ fn Session::start_subscription_request(
     core: RequestCore::new(self.buffer_counter, None),
     dynamic_groups: false,
     object_drain: {
-      observed_streams: 0UL,
-      active_streams: 0UL,
+      state: @lifecycle.ObjectDrainState::new(),
       pending_done: None,
       pending_done_deadline: None,
       pending_done_expired: false,

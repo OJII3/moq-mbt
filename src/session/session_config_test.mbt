@@ -2,7 +2,10 @@
 test "SessionConfig default keeps documented limits" {
   let config = @session.SessionConfig::default()
   assert_eq(config.control_stream_buffer_limit, 1024UL * 1024UL)
-  assert_eq(config.request_stream_buffer_limit, 65546UL)
+  assert_eq(
+    config.request_stream_buffer_limit,
+    @protocol.max_control_message_bytes(),
+  )
   assert_eq(config.fetch_data_buffer_limit, 1024UL * 1024UL)
   assert_eq(config.unclassified_stream_buffer_limit, 1024UL * 1024UL)
   assert_eq(config.max_object_buffer_bytes, 16UL * 1024UL * 1024UL)

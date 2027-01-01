@@ -3,8 +3,8 @@ test "send budget admits exact byte boundary and does not consume rejected check
   let budget = SendQueueBudget::new(3, 10)
   assert_false(budget.has_capacity(11))
   assert_true(budget.try_acquire(11) is None)
-  assert_eq(budget.pending_count, 0)
-  assert_eq(budget.pending_bytes, 0)
+  assert_eq(budget.state.pending_count(), 0)
+  assert_eq(budget.state.pending_bytes(), 0)
   assert_true(budget.has_capacity(10))
   let six = budget.try_acquire(6).unwrap()
   assert_false(budget.has_capacity(5))
@@ -21,8 +21,8 @@ test "send budget admits exact byte boundary and does not consume rejected check
   assert_false(budget.has_capacity(1))
   four.release()
   six.release()
-  assert_eq(budget.pending_count, 0)
-  assert_eq(budget.pending_bytes, 0)
+  assert_eq(budget.state.pending_count(), 0)
+  assert_eq(budget.state.pending_bytes(), 0)
 }
 
 ///|
@@ -40,8 +40,8 @@ test "send budget enforces count independently and recovers after completion" {
   first.release()
   large.release()
   assert_true(budget.has_capacity(100))
-  assert_eq(budget.pending_count, 0)
-  assert_eq(budget.pending_bytes, 0)
+  assert_eq(budget.state.pending_count(), 0)
+  assert_eq(budget.state.pending_bytes(), 0)
 }
 
 ///|
@@ -57,8 +57,8 @@ test "send budget checks byte and count boundaries independently" {
   zero.release()
   assert_true(budget.has_capacity(0))
   four.release()
-  assert_eq(budget.pending_count, 0)
-  assert_eq(budget.pending_bytes, 0)
+  assert_eq(budget.state.pending_count(), 0)
+  assert_eq(budget.state.pending_bytes(), 0)
 
   let empty = SendQueueBudget::new(2, 100)
   let first = empty.try_acquire(0).unwrap()
@@ -68,7 +68,7 @@ test "send budget checks byte and count boundaries independently" {
   first.release()
   assert_true(empty.has_capacity(0))
   second.release()
-  assert_eq(empty.pending_count, 0)
+  assert_eq(empty.state.pending_count(), 0)
 }
 
 ///|
@@ -78,14 +78,14 @@ test "send budget reservation releases exactly once" {
   let second = budget.try_acquire(4).unwrap()
   first.release()
   first.release()
-  assert_eq(budget.pending_count, 1)
-  assert_eq(budget.pending_bytes, 4)
+  assert_eq(budget.state.pending_count(), 1)
+  assert_eq(budget.state.pending_bytes(), 4)
   assert_true(budget.has_capacity(6))
   assert_false(budget.has_capacity(7))
   second.release()
   second.release()
-  assert_eq(budget.pending_count, 0)
-  assert_eq(budget.pending_bytes, 0)
+  assert_eq(budget.state.pending_count(), 0)
+  assert_eq(budget.state.pending_bytes(), 0)
   assert_true(budget.has_capacity(10))
 }
 
@@ -94,9 +94,9 @@ test "send budget failed try_acquire leaves accounting unchanged" {
   let budget = SendQueueBudget::new(1, 8)
   let held = budget.try_acquire(8).unwrap()
   assert_true(budget.try_acquire(0) is None)
-  assert_eq(budget.pending_count, 1)
-  assert_eq(budget.pending_bytes, 8)
+  assert_eq(budget.state.pending_count(), 1)
+  assert_eq(budget.state.pending_bytes(), 8)
   held.release()
-  assert_eq(budget.pending_count, 0)
-  assert_eq(budget.pending_bytes, 0)
+  assert_eq(budget.state.pending_count(), 0)
+  assert_eq(budget.state.pending_bytes(), 0)
 }

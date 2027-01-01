@@ -91,7 +91,6 @@ test "object stream registry owns token and deadline invariants" {
     resolved_subgroup_id: None,
     finishing: false,
     abort_sent: false,
-    pending_send_count: 0UL,
     delivery_deadline_ms: Some(100UL),
     partial_object: None,
   }

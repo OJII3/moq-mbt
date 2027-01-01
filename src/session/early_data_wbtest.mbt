@@ -62,7 +62,7 @@ test "early datagrams for an unknown alias are delivered in arrival order after 
   assert_eq(subscriber.objects.early.datagram_count, 0UL)
   assert_eq(
     subscriber.buffer_counter.bytes,
-    subscriber.track_validation_entries * session_retained_entry_cost,
+    subscriber.track_validation_entries() * session_retained_entry_cost,
   )
 }
 
@@ -97,7 +97,7 @@ test "early datagram count and byte limits drop excess datagrams" {
   ])
   assert_eq(
     count_limited.buffer_counter.bytes,
-    count_limited.track_validation_entries * session_retained_entry_cost,
+    count_limited.track_validation_entries() * session_retained_entry_cost,
   )
 
   let first_wire = early_datagram(5, 0, b"1234")
@@ -125,7 +125,7 @@ test "early datagram count and byte limits drop excess datagrams" {
   ])
   assert_eq(
     byte_limited.buffer_counter.bytes,
-    byte_limited.track_validation_entries * session_retained_entry_cost,
+    byte_limited.track_validation_entries() * session_retained_entry_cost,
   )
 }
 
@@ -451,6 +451,68 @@ test "inbound PUBLISH pending acceptance holds early datagram and object stream"
 }
 
 ///|
+test "accept_publication encode failure leaves request state and early data unchanged" {
+  let subscriber = client_session_with_filter_budget()
+  let track = client_track(b"video")
+  let publish = @protocol.PublishMessage::{
+    request_id: 1,
+    track,
+    track_alias: 1,
+    parameters: [],
+    properties: b"",
+  }
+  ignore(
+    subscriber
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(40), @protocol.encode_publish(publish).unwrap()),
+    ),
+    Ok([]),
+  )
+  ignore(subscriber.take_notices())
+  let datagram = update_datagram(1, 0, b"early")
+  assert_eq(
+    subscriber.receive(
+      DatagramReceived(@protocol.encode_object_datagram(datagram).unwrap()),
+    ),
+    Ok([]),
+  )
+  let header = client_subgroup_header(1, 0)
+  let frames = [client_object(0, b"early")]
+  ignore(
+    subscriber
+    .receive(InboundStreamStarted(StreamId(50), Unidirectional))
+    .unwrap(),
+  )
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        StreamId(50),
+        @protocol.encode_subgroup_stream(header, frames).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(subscriber.objects.early.datagram_count, 1UL)
+  assert_eq(subscriber.objects.early.early_stream_count, 1UL)
+  let bad = @protocol.RequestOkMessage::{ parameters: [], properties: b"\xff", }
+  assert_true(
+    subscriber.accept_publication(InboundRequest::new(1, 40), response=bad)
+    is Err(_),
+  )
+  assert_eq(subscriber.objects.early.datagram_count, 1UL)
+  assert_eq(subscriber.objects.early.early_stream_count, 1UL)
+  assert_eq(subscriber.take_notices(), [])
+  let request = subscriber.requests.track_request(RequestId(1)).unwrap()
+  assert_false(request.is_accepted())
+  assert_false(request.is_terminal())
+  assert_false(subscriber.is_closed())
+}
+
+///|
 test "rejecting a pending inbound PUBLISH clears its early data" {
   let subscriber = client_session_with_filter_budget()
   let track = client_track(b"video")
@@ -745,7 +807,7 @@ test "rejecting one pending subscription preserves mapped early data for another
   assert_eq(subscriber.objects.early.early_stream_count, 0UL)
   assert_eq(
     subscriber.buffer_counter.bytes,
-    subscriber.track_validation_entries * session_retained_entry_cost,
+    subscriber.track_validation_entries() * session_retained_entry_cost,
   )
 
   let (next_id, _) = subscriber.subscribe_track(track).unwrap()
@@ -796,7 +858,7 @@ test "max_session_buffered_bytes budget drops excess early datagrams" {
   ])
   assert_eq(
     subscriber.session_buffered_bytes(),
-    64UL + subscriber.track_validation_entries * session_retained_entry_cost,
+    64UL + subscriber.track_validation_entries() * session_retained_entry_cost,
   )
 }
 

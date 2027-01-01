@@ -568,3 +568,21 @@ test "deadline expiry removes the pending datagram token" {
   )
   assert_true(session.pending_datagram_sends.is_empty())
 }
+
+///|
+test "writer sends are accounted once in session pending sends" {
+  let publisher = delivery_publisher_without_clock()
+  let (group, token) = writer_group_open(publisher, 0UL)
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
+  ignore(publisher.take_notices())
+  assert_eq(publisher.pending_sends.get(StreamId(50)), Some(1UL))
+  ignore(publisher.receive(Clock(100UL)).unwrap())
+  ignore(group.send(b"payload").unwrap())
+  assert_eq(publisher.pending_sends.get(StreamId(50)), Some(2UL))
+  assert_eq(publisher.receive(SendCompleted(StreamId(50), Sent)), Ok([]))
+  assert_eq(publisher.pending_sends.get(StreamId(50)), Some(1UL))
+  assert_eq(publisher.receive(SendCompleted(StreamId(50), Sent)), Ok([]))
+  assert_eq(publisher.pending_sends.get(StreamId(50)), None)
+  assert_eq(publisher.receive(SendCompleted(StreamId(50), Sent)), Ok([]))
+  assert_eq(publisher.pending_sends.get(StreamId(50)), None)
+}
