@@ -38,6 +38,7 @@ SESSION_SPECIAL_CASES = {
     "fill_fetch_bounds": "direct",
     "goaway_received": "direct",
     "goaway_deadline_ms": "direct",
+    "request_migration": "direct",
     "peer_max_request_updates": "direct",
     "datagram_track": "direct",
     "next_group_id": "direct",

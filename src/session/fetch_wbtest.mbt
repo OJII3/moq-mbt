@@ -379,7 +379,7 @@ test "FETCH response batch keeps rejected update actions and processes leftover 
   ignore(server.take_notices())
   ignore(server.receive(StreamOpened(FetchData(1UL), StreamId(30))))
   ignore(server.take_notices())
-  ignore(server.send_goaway(0UL).unwrap())
+  ignore(server.send_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap())
   ignore(server.take_notices())
 
   let first_update = @protocol.RequestUpdateMessage::{

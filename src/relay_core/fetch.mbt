@@ -11,6 +11,7 @@ priv struct FetchResponseJob {
   mut buffered_bytes : UInt64
   mut stream_open : Bool
   mut stream_open_deadline_ms : UInt64?
+  order : @protocol.FetchGroupOrder
 }
 
 ///|
@@ -39,6 +40,14 @@ fn RelayCore::drop_fetch_response(
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {
+  match conn.fill_request_links.get(request_id) {
+    Some(link_id) =>
+      match conn.links_by_id.get(link_id) {
+        Some(link) => link.scheduler.remove_request(request_id)
+        None => ()
+      }
+    None => ()
+  }
   match conn.fetch_responses.remove_and_get(request_id) {
     Some(job) => {
       let bytes = job.buffered_bytes
@@ -84,6 +93,7 @@ fn RelayCore::enqueue_fetch_response(
   conn : RelayConnection,
   request_id : @session.RequestId,
   emissions : Array[FetchEmission],
+  order : @protocol.FetchGroupOrder,
 ) -> Bool {
   let bytes = fetch_emissions_bytes(emissions)
   self.drop_fetch_response(conn, request_id)
@@ -96,12 +106,196 @@ fn RelayCore::enqueue_fetch_response(
     buffered_bytes: bytes,
     stream_open: false,
     stream_open_deadline_ms: self.request_wait_deadline(),
+    order,
   }
   conn.fetch_response_bytes = conn.fetch_response_bytes + bytes
   conn.buffered_bytes = conn.buffered_bytes + bytes
   self.buffered_bytes = self.buffered_bytes + bytes
-  self.flush_fetch_response(conn, request_id)
+  if conn.fill_request_links.contains(request_id) {
+    self.schedule_fill_emissions(conn, request_id)
+  } else {
+    self.flush_fetch_response(conn, request_id)
+  }
   true
+}
+
+///|
+fn fetch_emission_schedule_keys(
+  emission : FetchEmission,
+) -> (UInt64, UInt64?, UInt64, Byte) {
+  match emission {
+    FetchEmissionObject(object) =>
+      (
+        object.group_id,
+        Some(object.subgroup_id),
+        object.object_id,
+        object.publisher_priority,
+      )
+    FetchEmissionRangeEnd(range_end) =>
+      (
+        range_end.group_id,
+        None,
+        range_end.object_id,
+        @protocol.default_priority,
+      )
+  }
+}
+
+///|
+fn RelayCore::push_next_fill_emission_item(
+  self : RelayCore,
+  conn : RelayConnection,
+  link : SubscriberLink,
+  request_id : @session.RequestId,
+) -> Unit {
+  ignore(self)
+  let job = match conn.fetch_responses.get(request_id) {
+    Some(job) => job
+    None => return
+  }
+  if job.next >= job.emissions.length() {
+    return
+  }
+  let (group_id, subgroup_id, object_id, publisher_priority) = fetch_emission_schedule_keys(
+    job.emissions[job.next],
+  )
+  self.push_schedule_item(link, {
+    kind: FillEmissionItem,
+    link_id: link.id,
+    target_id: 0L,
+    request_id: Some(request_id),
+    source_connection_id: conn.id,
+    subscriber_priority: link.subscriber_priority,
+    publisher_priority,
+    group_id,
+    subgroup_id,
+    object_id,
+    fill: true,
+    fill_order_differs: job.order != link.group_order,
+    order: job.order,
+    frame: None,
+    datagram: None,
+    bytes: 0UL,
+    seq: 0UL,
+    order_seq: 0UL,
+  })
+}
+
+///|
+fn RelayCore::schedule_fill_emissions(
+  self : RelayCore,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+) -> Unit {
+  match conn.fill_request_links.get(request_id) {
+    Some(link_id) =>
+      match conn.links_by_id.get(link_id) {
+        Some(link) => {
+          self.push_next_fill_emission_item(conn, link, request_id)
+          self.flush_connection_links(conn)
+        }
+        None => ()
+      }
+    None => ()
+  }
+}
+
+///|
+priv enum FetchEmissionSendResult {
+  SentMore
+  SentLast
+  Failed
+  Idle
+}
+
+///|
+fn RelayCore::send_next_fetch_emission(
+  self : RelayCore,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+) -> FetchEmissionSendResult {
+  let job = match conn.fetch_responses.get(request_id) {
+    Some(job) => job
+    None => return Failed
+  }
+  if !job.stream_open || job.next >= job.emissions.length() {
+    return Idle
+  }
+  let emission = job.emissions[job.next]
+  job.next = job.next + 1
+  let bytes = fetch_emission_bytes(emission)
+  job.buffered_bytes = if bytes >= job.buffered_bytes {
+    0UL
+  } else {
+    job.buffered_bytes - bytes
+  }
+  conn.fetch_response_bytes = if bytes >= conn.fetch_response_bytes {
+    0UL
+  } else {
+    conn.fetch_response_bytes - bytes
+  }
+  self.subtract_connection_buffered_bytes(conn.id, bytes)
+  self.subtract_buffered_bytes(bytes)
+  let result = match emission {
+    FetchEmissionObject(object) =>
+      conn.operations.send_fetch_object(request_id, {
+        group_id: object.group_id,
+        subgroup_id: Some(object.subgroup_id),
+        object_id: object.object_id,
+        publisher_priority: object.publisher_priority,
+        datagram_forwarding: false,
+        properties: object.properties,
+        payload: object.payload,
+      })
+    FetchEmissionRangeEnd(range_end) =>
+      conn.operations.send_fetch_range_end(request_id, range_end)
+  }
+  match result {
+    Ok(_) => ()
+    Err(Driver(_)) => {
+      self.drop_fetch_response(conn, request_id)
+      self.queue_cleanup(conn.id)
+      return Failed
+    }
+    Err(Session(error)) => self.record_session_error(conn.id, error)
+  }
+  if conn.closing || conn.failed() {
+    return Failed
+  }
+  if job.next < job.emissions.length() {
+    SentMore
+  } else {
+    SentLast
+  }
+}
+
+///|
+fn RelayCore::complete_fill_fetch_response(
+  self : RelayCore,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+) -> Unit {
+  let job = match conn.fetch_responses.get(request_id) {
+    Some(job) => job
+    None => return
+  }
+  if !job.stream_open || job.next < job.emissions.length() {
+    return
+  }
+  if conn.operations.backpressured() {
+    return
+  }
+  match conn.operations.finish_fetch(request_id) {
+    Ok(_) => self.drop_fetch_response(conn, request_id)
+    Err(Driver(_)) => {
+      self.drop_fetch_response(conn, request_id)
+      self.queue_cleanup(conn.id)
+    }
+    Err(Session(error)) => {
+      self.record_session_error(conn.id, error)
+      self.drop_fetch_response(conn, request_id)
+    }
+  }
 }
 
 ///|
@@ -111,6 +305,11 @@ fn RelayCore::flush_fetch_response(
   request_id : @session.RequestId,
 ) -> Unit {
   if conn.closing || conn.failed() {
+    return
+  }
+  if conn.fill_request_links.contains(request_id) {
+    self.flush_connection_links(conn)
+    self.complete_fill_fetch_response(conn, request_id)
     return
   }
   let job = match conn.fetch_responses.get(request_id) {
@@ -208,7 +407,10 @@ fn RelayCore::abort_fill_fetch(
   conn : RelayConnection,
   request_id : @session.RequestId,
 ) -> Unit {
-  match conn.operations.abort_fetch(request_id, 0x9UL) {
+  match
+    conn.operations.abort_fetch(
+      request_id, @protocol.stream_reset_excessive_load,
+    ) {
     Ok(_) => self.finish_fill_for_request(conn, request_id)
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => {
@@ -534,7 +736,7 @@ fn RelayCore::serve_cached_peer_fetch(
     clamp_fetch_end_location(bounds.start, bounds.end, hub.cache.tail) {
     Some(value) => value
     None => {
-      self.reject_fetch(conn, token, 0x11UL)
+      self.reject_fetch(conn, token, @protocol.request_error_invalid_range)
       return
     }
   }
@@ -553,7 +755,7 @@ fn RelayCore::serve_cached_peer_fetch(
   let plan = plan_fetch_range(objects, bounds.start, exclusive_end, descending)
   let plan_bytes = fetch_emissions_bytes(plan)
   if self.fetch_response_would_exceed(conn, plan_bytes) {
-    self.reject_fetch(conn, token, 0x9UL)
+    self.reject_fetch(conn, token, @protocol.request_error_excessive_load)
     return
   }
   let response = @protocol.FetchOkMessage::{
@@ -571,11 +773,22 @@ fn RelayCore::serve_cached_peer_fetch(
     }
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
-      self.reject_fetch(conn, token, 0x11UL)
+      self.reject_fetch(conn, token, @protocol.request_error_invalid_range)
       return
     }
   }
-  ignore(self.enqueue_fetch_response(conn, request_id, plan))
+  ignore(
+    self.enqueue_fetch_response(
+      conn,
+      request_id,
+      plan,
+      if descending {
+        Descending
+      } else {
+        Ascending
+      },
+    ),
+  )
 }
 
 ///|
@@ -587,13 +800,24 @@ fn RelayCore::handle_peer_fetch(
   bounds : @session.PeerFetchBounds,
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
+  if track.is_reserved_namespace() ||
+    @protocol.parameters_reference_reserved_namespace(parameters) {
+    self.reject_fetch(conn, token, @protocol.request_error_does_not_exist)
+    return
+  }
   let key = track_key(track)
   let hub = match self.tracks.get(key) {
     Some(value) => value
     None => {
-      self.reject_fetch(conn, token, 0x11UL)
+      self.reject_fetch(conn, token, @protocol.request_error_invalid_range)
       return
     }
+  }
+  if relay_has_unknown_mandatory_track_property(hub.properties) {
+    self.reject_fetch(
+      conn, token, @protocol.request_error_unsupported_extension,
+    )
+    return
   }
   let resolved = match
     resolve_peer_fetch_bounds(
@@ -604,7 +828,7 @@ fn RelayCore::handle_peer_fetch(
     ) {
     Some(value) => value
     None => {
-      self.reject_fetch(conn, token, 0x11UL)
+      self.reject_fetch(conn, token, @protocol.request_error_invalid_range)
       return
     }
   }
@@ -613,7 +837,7 @@ fn RelayCore::handle_peer_fetch(
     fetch_request_needs_upstream(hub, resolved.start, resolved.end, true) {
     if self.upstream_fetches.length().to_uint64() >=
       self.config.max_upstream_fetch_jobs {
-      self.reject_fetch(conn, token, 0x9UL)
+      self.reject_fetch(conn, token, @protocol.request_error_excessive_load)
       return
     }
     if self.start_upstream_fetch(
@@ -730,7 +954,9 @@ fn RelayCore::handle_fetch_update(
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
   if !fetch_update_parameters_supported(parameters) {
-    self.reject_fetch_update_request(conn, update, 0x3UL)
+    self.reject_fetch_update_request(
+      conn, update, @protocol.request_error_not_supported,
+    )
     self.handle_downstream_fetch_cancelled(conn, update.request_id())
     return
   }
@@ -739,7 +965,9 @@ fn RelayCore::handle_fetch_update(
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
-      self.reject_fetch_update_request(conn, update, 0x0UL)
+      self.reject_fetch_update_request(
+        conn, update, @protocol.request_error_internal,
+      )
       self.handle_downstream_fetch_cancelled(conn, update.request_id())
     }
   }
@@ -766,7 +994,18 @@ fn RelayCore::serve_fill_objects(
     self.abort_fill_fetch(conn, request_id)
     return
   }
-  ignore(self.enqueue_fetch_response(conn, request_id, plan))
+  ignore(
+    self.enqueue_fetch_response(
+      conn,
+      request_id,
+      plan,
+      if descending {
+        Descending
+      } else {
+        Ascending
+      },
+    ),
+  )
 }
 
 ///|

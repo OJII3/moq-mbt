@@ -28,21 +28,29 @@ fn RelayCore::handle_subscription(
   track : @protocol.TrackName,
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
+  if track.is_reserved_namespace() ||
+    @protocol.parameters_reference_reserved_namespace(parameters) {
+    self.reject_subscription(
+      conn, token, @protocol.request_error_does_not_exist,
+    )
+    return
+  }
   let key = track_key(track)
-  let fill_descending = fill_descending_from_parameters(parameters)
   let has_publisher = match self.tracks.get(key) {
     Some(hub) => !hub.publishers.is_empty()
     None => false
   }
   if has_publisher {
-    self.accept_subscription_for(conn, token, track, key, fill_descending)
+    self.accept_subscription_for(conn, token, track, key, parameters)
     return
   }
   match rendezvous_timeout_ms(parameters) {
     Some(milliseconds) if milliseconds > 0UL => {
       if self.pending_subscriptions.length().to_uint64() >=
         self.config.max_pending_subscriptions {
-        self.reject_subscription(conn, token, 0x9UL)
+        self.reject_subscription(
+          conn, token, @protocol.request_error_excessive_load,
+        )
         return
       }
       let capped = if milliseconds > self.config.max_rendezvous_timeout_ms {
@@ -57,10 +65,13 @@ fn RelayCore::handle_subscription(
         track,
         track_key: key,
         deadline_ms: deadline,
-        fill_descending,
+        parameters,
       })
     }
-    _ => self.reject_subscription(conn, token, 0x10UL)
+    _ =>
+      self.reject_subscription(
+        conn, token, @protocol.request_error_does_not_exist,
+      )
   }
 }
 
@@ -107,7 +118,11 @@ fn RelayCore::expire_pending_subscriptions(self : RelayCore) -> Unit {
     match self.connections.get(pending.connection_id) {
       Some(conn) =>
         if !conn.closing && !conn.failed() {
-          self.reject_subscription(conn, pending.token, 0x02UL)
+          self.reject_subscription(
+            conn,
+            pending.token,
+            @protocol.request_error_timeout,
+          )
         }
       None => ()
     }
@@ -121,24 +136,43 @@ fn RelayCore::accept_subscription_for(
   token : @session.InboundRequest,
   track : @protocol.TrackName,
   key : String,
-  fill_descending : Bool,
+  parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
   let hub = match self.tracks.get(key) {
     Some(value) => value
     None => {
-      self.reject_subscription(conn, token, 0x10UL)
+      self.reject_subscription(
+        conn, token, @protocol.request_error_does_not_exist,
+      )
       return
     }
   }
   if hub.publishers.is_empty() {
-    self.reject_subscription(conn, token, 0x10UL)
+    self.reject_subscription(
+      conn, token, @protocol.request_error_does_not_exist,
+    )
     return
   }
+  if relay_has_unknown_mandatory_track_property(hub.properties) {
+    self.reject_subscription(
+      conn, token, @protocol.request_error_unsupported_extension,
+    )
+    return
+  }
+  let subscriber_priority = subscriber_priority_from_parameters(parameters)
+  let group_order = link_group_order(parameters, hub.properties)
+  let publisher_priority = @protocol.default_publisher_priority(hub.properties).unwrap_or(
+    @protocol.default_priority,
+  )
+  let fill_descending = fill_descending_from_parameters(
+    parameters,
+    hub.properties,
+  )
   let reg = match
     conn.operations.register_published_track(
       track,
       properties=hub.properties,
-      parameters=publish_scope_parameters(hub.parameters),
+      parameters=effective_subscription_parameters(hub.parameters, parameters),
     ) {
     Ok(pair) => {
       let created = LocalTrackRegistration::{
@@ -153,7 +187,9 @@ fn RelayCore::accept_subscription_for(
     }
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
-      self.reject_subscription(conn, token, 0x1UL)
+      self.reject_subscription(
+        conn, token, @protocol.request_error_unauthorized,
+      )
       return
     }
   }
@@ -175,7 +211,9 @@ fn RelayCore::accept_subscription_for(
         }
         Err(Session(error)) => {
           self.record_session_error(conn.id, error)
-          self.reject_subscription(conn, token, 0x1UL)
+          self.reject_subscription(
+            conn, token, @protocol.request_error_unauthorized,
+          )
           self.try_remove_registration(conn, link_id)
           return
         }
@@ -191,7 +229,9 @@ fn RelayCore::accept_subscription_for(
     }
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
-      self.reject_subscription(conn, token, 0x1UL)
+      self.reject_subscription(
+        conn, token, @protocol.request_error_unauthorized,
+      )
       self.try_remove_registration(conn, link_id)
       return
     }
@@ -203,12 +243,17 @@ fn RelayCore::accept_subscription_for(
     track_key: key,
     track_alias: reg.track_alias,
     kind: RegisteredSubscription,
+    subscriber_priority,
+    publisher_priority,
+    group_order,
+    scheduler: LinkScheduler::new(link_id),
     stopping: false,
     retry_on_timer: false,
     retry_delay_ms: 0UL,
     retry_due_ms: 0UL,
     active: true,
     done_sent: false,
+    queued_datagram_bytes: 0UL,
     active_targets: {},
     fill_pending: 0,
     pending_done: None,
@@ -261,12 +306,7 @@ fn RelayCore::handle_subscription_update(
     return
   }
   if link.stopping {
-    let error = @protocol.RequestErrorMessage::{
-      code: 0x0UL,
-      retry_interval: 0UL,
-      reason: b"",
-      redirect: b"",
-    }
+    let error = @protocol.RequestErrorMessage::internal_error()
     match conn.operations.reject_subscription_update(update, error) {
       Ok(_) => self.retire_subscription_link(conn, link)
       Err(Driver(_)) => self.queue_cleanup(conn.id)
@@ -281,6 +321,14 @@ fn RelayCore::handle_subscription_update(
     Some(value) => value
     None => return
   }
+  let subscriber_priority = subscriber_priority_from_parameters(new_parameters)
+  let group_order = link_group_order(new_parameters, hub.properties)
+  link.subscriber_priority = subscriber_priority
+  link.group_order = group_order
+  link.publisher_priority = @protocol.default_publisher_priority(hub.properties).unwrap_or(
+    @protocol.default_priority,
+  )
+  link.scheduler.update_priority(subscriber_priority, group_order)
   let response_parameters : Array[@protocol.MessageParameter] = match
     hub.cache.tail {
     Some((group_id, object_id)) => [LargestObject(group_id, object_id)]
@@ -298,12 +346,7 @@ fn RelayCore::handle_subscription_update(
     }
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
-      let error = @protocol.RequestErrorMessage::{
-        code: 0x0UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }
+      let error = @protocol.RequestErrorMessage::internal_error()
       match conn.operations.reject_subscription_update(update, error) {
         Ok(_) => self.retire_subscription_link(conn, link)
         Err(Driver(_)) => self.queue_cleanup(conn.id)
@@ -326,7 +369,7 @@ fn RelayCore::handle_subscription_update(
         update_id,
         start,
         end,
-        fill_descending_from_parameters(new_parameters),
+        fill_descending_from_parameters(new_parameters, hub.properties),
       )
     }
     None => ()
@@ -418,6 +461,7 @@ fn RelayCore::retire_subscription_link(
   conn.stopping_links.remove(link.id)
   self.clear_publish_done_retry(link)
   self.drop_link_targets(conn, link)
+  self.release_link_datagrams(conn, link)
   self.remove_link_from_track_and_conn(conn, link)
   for request_id in remove_fill_mappings_for_link(conn, link.id) {
     self.drop_fetch_response(conn, request_id)
@@ -453,6 +497,22 @@ fn RelayCore::retire_subscription_link(
 }
 
 ///|
+fn RelayCore::release_link_datagrams(
+  self : RelayCore,
+  conn : RelayConnection,
+  link : SubscriberLink,
+) -> Unit {
+  let bytes = link.queued_datagram_bytes
+  link.queued_datagram_bytes = 0UL
+  link.scheduler.remove_datagrams()
+  if bytes == 0UL {
+    return
+  }
+  self.subtract_buffered_bytes(bytes)
+  self.subtract_connection_buffered_bytes(conn.id, bytes)
+}
+
+///|
 fn RelayCore::begin_link_stop(
   self : RelayCore,
   conn : RelayConnection,
@@ -467,7 +527,10 @@ fn RelayCore::begin_link_stop(
     conn.stopping_links[link.id] = true
   }
   if link.pending_done is None {
-    link.pending_done = Some({ code: 2UL, reason: b"", })
+    link.pending_done = Some({
+      code: @protocol.publish_done_track_ended,
+      reason: b"",
+    })
   }
   self.try_complete_link(link)
 }

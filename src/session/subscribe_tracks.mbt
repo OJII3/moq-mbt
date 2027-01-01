@@ -71,38 +71,43 @@ fn Session::receive_peer_subscribe_tracks(
       return Ok([SendFin(stream, bytes)])
     }
   }
-  if self.control.goaway_sent() {
-    let error = match
-      @protocol.encode_request_error({
-        code: request_error_going_away,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }) {
+  if message.track_namespace.is_reserved() ||
+    @protocol.parameters_reference_reserved_namespace(parameters) {
+    let error = @protocol.RequestErrorMessage::does_not_exist()
+    let bytes = match @protocol.encode_request_error(error) {
       Ok(value) => value
       Err(error) => return Err(Encoding(error))
     }
-    return Ok([SendFin(stream, error)])
+    self.emit_notice(
+      SubscribeTracks(PeerSubscribeTracksRejectedNotice(token, error)),
+    )
+    return Ok([SendFin(stream, bytes)])
+  }
+  if self.control.goaway_sent() || self.control.goaway_received() {
+    let error = @protocol.RequestErrorMessage::going_away()
+    let bytes = match @protocol.encode_request_error(error) {
+      Ok(value) => value
+      Err(codec_error) => return Err(Encoding(codec_error))
+    }
+    self.emit_notice(
+      SubscribeTracks(PeerSubscribeTracksRejectedNotice(token, error)),
+    )
+    return Ok([SendFin(stream, bytes)])
   }
   if range_filters_invalid(parameters, self.local_max_filter_ranges) {
     let error = match
-      @protocol.encode_request_error({
-        code: 0x36UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }) {
+      @protocol.encode_request_error(
+        @protocol.RequestErrorMessage::invalid_filter(),
+      ) {
       Ok(value) => value
       Err(error) => return Err(Encoding(error))
     }
     self.emit_notice(
       SubscribeTracks(
-        PeerSubscribeTracksRejectedNotice(token, {
-          code: 0x36UL,
-          retry_interval: 0UL,
-          reason: b"",
-          redirect: b"",
-        }),
+        PeerSubscribeTracksRejectedNotice(
+          token,
+          @protocol.RequestErrorMessage::invalid_filter(),
+        ),
       ),
     )
     return Ok([SendFin(stream, error)])
@@ -111,12 +116,7 @@ fn Session::receive_peer_subscribe_tracks(
     (_, existing) in self.requests.subscription_tracks.inbound_subscribe_tracks {
     if existing.core.state.is_accepted() &&
       namespace_prefixes_overlap(existing.prefix, message.track_namespace) {
-      let error = @protocol.RequestErrorMessage::{
-        code: 0x30UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }
+      let error = @protocol.RequestErrorMessage::prefix_overlap()
       let bytes = match @protocol.encode_request_error(error) {
         Ok(value) => value
         Err(error) => return Err(Encoding(error))
@@ -261,16 +261,19 @@ fn Session::receive_peer_subscribe_tracks_update(
     return Err(UnexpectedPeerMessage)
   }
   let token = InboundRequestUpdate::new(inbound.request_id, update_id, stream)
+  if prefix.is_reserved() {
+    return self.reject_inbound_subscribe_tracks_updates(
+      inbound,
+      stream,
+      Some(update_id),
+      @protocol.RequestErrorMessage::does_not_exist(),
+    )
+  }
   for (_, other) in self.requests.subscription_tracks.inbound_subscribe_tracks {
     if other.request_id != inbound.request_id &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, prefix) {
-      let error = @protocol.RequestErrorMessage::{
-        code: 0x30UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }
+      let error = @protocol.RequestErrorMessage::prefix_overlap()
       return self.reject_inbound_subscribe_tracks_updates(
         inbound,
         stream,
@@ -285,12 +288,12 @@ fn Session::receive_peer_subscribe_tracks_update(
   }
   inbound.pending_updates.push((update_id, prefix))
   if self.control.goaway_sent() {
-    return self.reject_inbound_subscribe_tracks_updates(inbound, stream, None, {
-      code: request_error_going_away,
-      retry_interval: 0UL,
-      reason: b"",
-      redirect: b"",
-    })
+    return self.reject_inbound_subscribe_tracks_updates(
+      inbound,
+      stream,
+      None,
+      @protocol.RequestErrorMessage::going_away(),
+    )
   }
   self.emit_notice(
     SubscribeTracks(
@@ -311,6 +314,9 @@ fn Session::subscribe_tracks(
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
     Err(error) => return Err(error)
+  }
+  if prefix.is_reserved() {
+    return Err(ReservedNamespace)
   }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
@@ -547,6 +553,9 @@ fn Session::update_subscribe_tracks(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  if prefix.is_reserved() {
+    return Err(ReservedNamespace)
+  }
   guard self.requests.subscribe_tracks_request(request_id) is Some(request) else {
     return Err(UnknownRequest)
   }
@@ -612,12 +621,7 @@ fn Session::accept_subscribe_tracks(
     if other_stream != stream &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, inbound.prefix) {
-      let error = @protocol.RequestErrorMessage::{
-        code: 0x30UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }
+      let error = @protocol.RequestErrorMessage::prefix_overlap()
       let encoded = match @protocol.encode_request_error(error) {
         Ok(value) => value
         Err(error) => return Err(Encoding(error))
@@ -711,12 +715,10 @@ fn Session::accept_subscribe_tracks_update(
     if other_stream != stream &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, prefix) {
-      return self.reject_subscribe_tracks_update(update, {
-        code: 0x30UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      })
+      return self.reject_subscribe_tracks_update(
+        update,
+        @protocol.RequestErrorMessage::prefix_overlap(),
+      )
     }
   }
   let bytes = match @protocol.encode_request_ok(response, RequestUpdate) {

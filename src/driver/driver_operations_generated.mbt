@@ -699,6 +699,15 @@ pub fn SessionOperations::remove_published_track(
 }
 
 ///|
+/// Forward `Session::request_migration` to the underlying session state.
+pub fn SessionOperations::request_migration(
+  self : SessionOperations,
+  request_id : @session.RequestId,
+) -> @session.RequestMigration? {
+  self.session.request_migration(request_id)
+}
+
+///|
 /// Run `Session::send_fetch_object` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::send_fetch_object(
   self : SessionOperations,
@@ -728,10 +737,10 @@ pub fn SessionOperations::send_fetch_range_end(
 /// Run `Session::send_goaway` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::send_goaway(
   self : SessionOperations,
-  timeout_ms : UInt64,
+  message : @protocol.GoAwayMessage,
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
-  self.run_effects(fn() { session.send_goaway_effects(timeout_ms) })
+  self.run_effects(fn() { session.send_goaway_effects(message) })
 }
 
 ///|
@@ -769,6 +778,17 @@ pub fn SessionOperations::send_object_datagram_for_track(
   self.run_with_effects(fn() {
     session.send_object_datagram_for_track_effects(track, datagram)
   })
+}
+
+///|
+/// Run `Session::send_request_goaway` through the driver, routing emitted actions and draining notices.
+pub fn SessionOperations::send_request_goaway(
+  self : SessionOperations,
+  stream : @session.StreamId,
+  message : @protocol.GoAwayMessage,
+) -> Result[Unit, SessionOperationError] {
+  let session = self.session
+  self.run_effects(fn() { session.send_request_goaway_effects(stream, message) })
 }
 
 ///|

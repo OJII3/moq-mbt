@@ -74,13 +74,8 @@ test "per-connection buffer budget applies to opened link queues" {
   let conn = harness.core.connections.get(harness.id).unwrap()
   let target = conn.targets.get(1L).unwrap()
   assert_eq(target.buffered_bytes, 36UL)
-  assert_false(
-    harness.core.enqueue_target_frame(
-      target,
-      test_object_frame(1UL, b"x"),
-      true,
-    ),
-  )
+  target.stream = Some(StreamId(60))
+  harness.core.forward_frame_to_target(target, test_object_frame(1UL, b"x"))
   assert_eq(conn.targets.length(), 1)
   assert_eq(target.buffered_bytes, 36UL)
   assert_eq(conn.buffered_bytes, 36UL)

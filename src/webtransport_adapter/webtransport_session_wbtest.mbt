@@ -533,7 +533,10 @@ test "web transport clock timer is rescheduled only when the deadline changes" {
   assert_eq(driver.clock_scheduled_deadline, None)
   driver.schedule_clock()
   assert_eq(driver.clock_timer, Some(fallback_timer))
-  assert_true(driver.driver.operations().send_goaway(5000UL) is Ok(_))
+  assert_true(
+    driver.driver.operations().send_goaway({ uri: b"", timeout_ms: 5000UL, })
+    is Ok(_),
+  )
   assert_true(driver.clock_timer != Some(fallback_timer))
   assert_true(driver.clock_scheduled_deadline is Some(_))
   driver.finish()
@@ -553,7 +556,10 @@ test "web transport timer falls back after expired GOAWAY with only pending send
   )
   let now = Ref(100UL)
   driver.driver.set_clock(fn() { now.val })
-  assert_true(driver.driver.operations().send_goaway(5UL) is Ok(_))
+  assert_true(
+    driver.driver.operations().send_goaway({ uri: b"", timeout_ms: 5UL, })
+    is Ok(_),
+  )
   assert_eq(driver.driver.next_deadline_ms(), Some(105UL))
   now.val = 110UL
   driver.driver.tick()

@@ -99,6 +99,15 @@ pub fn SessionError::message(self : SessionError) -> String {
       "Datagram sending is unavailable on this transport"
     DatagramTooLarge(length, limit) =>
       "Encoded datagram is \{length} bytes, exceeding the transport limit of \{limit} bytes"
+    ReservedNamespace =>
+      "Track Namespace is reserved and cannot be used in a request"
+    UnknownMandatoryTrackProperty(kind) =>
+      "Track properties contain unsupported mandatory property \{kind}"
+    InvalidTrackProperties =>
+      "Track properties are malformed or contain an invalid value"
+    InvalidGoAwayUri => "GOAWAY New Session URI exceeds the 8192-byte limit"
+    ClientGoAwayUriNonEmpty =>
+      "A client must send a zero-length GOAWAY New Session URI"
   }
 }
 
@@ -147,7 +156,9 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | AuthTokenAliasUnacknowledged
     | OutboundDuplicateAuthTokenAlias
     | OutboundUnknownAuthTokenAlias
-    | OutboundMalformedAuthToken => State
+    | OutboundMalformedAuthToken
+    | InvalidGoAwayUri
+    | ClientGoAwayUriNonEmpty => State
     InvalidRequestId
     | DuplicateRequestId
     | DuplicateStream
@@ -162,7 +173,10 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | UnknownAuthTokenAlias
     | ExpiredAuthToken
     | PrefixOverlap
-    | InvalidFilter => Request
+    | InvalidFilter
+    | ReservedNamespace
+    | UnknownMandatoryTrackProperty(_)
+    | InvalidTrackProperties => Request
     BufferLimitExceeded
     | TooManyRequestUpdates
     | AuthTokenCacheOverflow
@@ -208,7 +222,7 @@ pub fn SessionError::disposition(
     Track(error) =>
       match error {
         AliasMismatch | IncompleteObjectStream =>
-          StreamScoped(close_protocol_violation)
+          StreamScoped(@protocol.session_error_protocol_violation)
         UnexpectedMessage | ObjectIdNotIncreasing => LocalMisuse
         ObjectStreamsStillOpen => RequestRejected
       }
@@ -216,40 +230,55 @@ pub fn SessionError::disposition(
     Decode(error) =>
       match error.cause() {
         InvalidAuthTokenStructure =>
-          ConnectionClose(close_key_value_formatting_error)
-        _ => ConnectionClose(close_protocol_violation)
+          ConnectionClose(@protocol.session_error_key_value_formatting_error)
+        _ => ConnectionClose(@protocol.session_error_protocol_violation)
       }
     HandshakeNotComplete => LocalMisuse
     InvalidRequestId | DuplicateRequestId =>
-      ConnectionClose(close_invalid_request_id)
+      ConnectionClose(@protocol.session_error_invalid_request_id)
     DuplicateStream => LocalMisuse
-    DuplicatePeerStream => ConnectionClose(close_protocol_violation)
+    DuplicatePeerStream =>
+      ConnectionClose(@protocol.session_error_protocol_violation)
     UnknownStream
     | UnknownRequest
     | SubscriptionNotAccepted
-    | InvalidFetchRange => StreamScoped(close_protocol_violation)
+    | InvalidFetchRange =>
+      StreamScoped(@protocol.session_error_protocol_violation)
     SessionDraining => RequestRejected
     SessionClosed => LocalMisuse
     TrackNotPublished => RequestRejected
-    AliasInUse => ConnectionClose(close_protocol_violation)
+    AliasInUse => ConnectionClose(@protocol.session_error_protocol_violation)
     RequestUpdatePending => RequestRejected
     PrefixOverlap => RequestRejected
     InvalidFilter => RequestRejected
+    ReservedNamespace => RequestRejected
+    UnknownMandatoryTrackProperty(_) => RequestRejected
+    InvalidTrackProperties => RequestRejected
+    InvalidGoAwayUri => LocalMisuse
+    ClientGoAwayUriNonEmpty => LocalMisuse
     UnexpectedMessage => LocalMisuse
-    UnexpectedPeerMessage => StreamScoped(close_protocol_violation)
+    UnexpectedPeerMessage =>
+      StreamScoped(@protocol.session_error_protocol_violation)
     UnexpectedStream => LocalMisuse
     ObjectStreamNotReady => LocalMisuse
     DeliveryTimeoutUnsupported => LocalMisuse
     ClockNotInitialized => LocalMisuse
     GroupIdExhausted => LocalMisuse
     ObjectPayloadLengthMismatch => LocalMisuse
-    BufferLimitExceeded => StreamScoped(close_protocol_violation)
-    TooManyRequestUpdates => ConnectionClose(close_too_many_request_updates)
-    AuthTokenCacheOverflow => ConnectionClose(close_auth_token_cache_overflow)
-    DuplicateAuthTokenAlias => ConnectionClose(close_duplicate_auth_token_alias)
-    MalformedAuthToken => ConnectionClose(close_malformed_auth_token)
-    UnknownAuthTokenAlias => ConnectionClose(close_unknown_auth_token_alias)
-    ExpiredAuthToken => ConnectionClose(close_expired_auth_token)
+    BufferLimitExceeded =>
+      StreamScoped(@protocol.session_error_protocol_violation)
+    TooManyRequestUpdates =>
+      ConnectionClose(@protocol.session_error_too_many_request_updates)
+    AuthTokenCacheOverflow =>
+      ConnectionClose(@protocol.session_error_auth_token_cache_overflow)
+    DuplicateAuthTokenAlias =>
+      ConnectionClose(@protocol.session_error_duplicate_auth_token_alias)
+    MalformedAuthToken =>
+      ConnectionClose(@protocol.session_error_malformed_auth_token)
+    UnknownAuthTokenAlias =>
+      ConnectionClose(@protocol.session_error_unknown_auth_token_alias)
+    ExpiredAuthToken =>
+      ConnectionClose(@protocol.session_error_expired_auth_token)
     AuthTokenAliasUnacknowledged => LocalMisuse
     OutboundDuplicateAuthTokenAlias => LocalMisuse
     OutboundUnknownAuthTokenAlias => LocalMisuse

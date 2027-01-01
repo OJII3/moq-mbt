@@ -7,7 +7,7 @@ test "stream router owns route, tombstone, and peer-id invariants" {
   router.map_peer_request(RequestId(2UL), first)
   assert_true(router.peer_request_stream(RequestId(2UL)) == Some(first))
   router.register_peer_update(RequestId(9UL), first)
-  router.mark_request_goaway(first, Some(50UL))
+  router.mark_request_goaway(first, { uri: b"", timeout_ms: 5UL, }, Some(50UL))
   assert_true(router.has_request_goaway(first))
   assert_true(router.is_closed_route(first) == false)
   router.mark_closed_route(first)

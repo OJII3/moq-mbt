@@ -386,11 +386,85 @@ fn read_key_value_at(
   if (kind & 1UL) == 0UL {
     Some((kind, VarInt(number), next))
   } else {
-    if number > 65535UL || number > (end - next).to_uint64() {
+    if number > max_track_property_blob || number > (end - next).to_uint64() {
       return None
     }
     let value_end = next + number.to_int()
     Some((kind, Blob, value_end))
+  }
+}
+
+///|
+/// Walks a Track or Object Property list in order, calling `visit(kind, value,
+/// value_offset)`; stops early when `visit` returns true. `Err` reports a
+/// malformed list.
+fn walk_properties(
+  properties : Bytes,
+  visit : (UInt64, KeyValue, Int32) -> Bool,
+) -> Result[Unit, DecodeError] {
+  let mut next = 0
+  let mut previous = 0UL
+  while next < properties.length() {
+    guard read_key_value_at(properties, next, properties.length(), previous)
+      is Some((kind, value, after)) else {
+      return Err(
+        DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
+      )
+    }
+    let value_offset = match read_vi64(properties, next, properties.length()) {
+      Some((_, offset)) => offset
+      None => after
+    }
+    next = after
+    previous = kind
+    if visit(kind, value, value_offset) {
+      return Ok(())
+    }
+  }
+  Ok(())
+}
+
+///|
+/// Returns the first value for `wanted` with the byte offset where its value
+/// starts. `Err` reports a malformed list; `Ok(None)` means the kind is absent.
+fn find_track_property_varint_at(
+  properties : Bytes,
+  wanted : UInt64,
+) -> Result[(UInt64, Int32)?, DecodeError] {
+  let mut found : (UInt64, Int32)? = None
+  let mut blob_offset : Int32 = 0
+  let mut blob_found = false
+  match
+    walk_properties(properties, fn(kind, value, offset) {
+      if kind == wanted {
+        match value {
+          VarInt(number) => {
+            found = Some((number, offset))
+            true
+          }
+          Blob => {
+            blob_found = true
+            blob_offset = offset
+            true
+          }
+        }
+      } else {
+        false
+      }
+    }) {
+    Err(error) => Err(error)
+    Ok(_) =>
+      if blob_found {
+        Err(
+          DecodeError::new(
+            InvalidTrackProperties,
+            ObjectPropertiesField,
+            blob_offset,
+          ),
+        )
+      } else {
+        Ok(found)
+      }
   }
 }
 
@@ -400,32 +474,11 @@ pub fn find_track_property_varint(
   properties : Bytes,
   wanted : UInt64,
 ) -> Result[UInt64?, DecodeError] {
-  let mut next = 0
-  let mut previous = 0UL
-  while next < properties.length() {
-    guard read_key_value_at(properties, next, properties.length(), previous)
-      is Some((kind, value, after)) else {
-      return Err(
-        DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
-      )
-    }
-    next = after
-    previous = kind
-    if kind == wanted {
-      return match value {
-        VarInt(number) => Ok(Some(number))
-        Blob =>
-          Err(
-            DecodeError::new(
-              InvalidTrackProperties,
-              ObjectPropertiesField,
-              next,
-            ),
-          )
-      }
-    }
+  match find_track_property_varint_at(properties, wanted) {
+    Ok(Some((value, _))) => Ok(Some(value))
+    Ok(None) => Ok(None)
+    Err(error) => Err(error)
   }
-  Ok(None)
 }
 
 ///|
@@ -435,25 +488,19 @@ pub fn property_varint_values(
   wanted : UInt64,
 ) -> Result[Array[UInt64], DecodeError] {
   let values : Array[UInt64] = []
-  let mut next = 0
-  let mut previous = 0UL
-  while next < properties.length() {
-    guard read_key_value_at(properties, next, properties.length(), previous)
-      is Some((kind, value, after)) else {
-      return Err(
-        DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
-      )
-    }
-    next = after
-    previous = kind
-    if kind == wanted {
-      match value {
-        VarInt(number) => values.push(number)
-        Blob => ()
+  match
+    walk_properties(properties, fn(kind, value, _offset) {
+      if kind == wanted {
+        match value {
+          VarInt(number) => values.push(number)
+          Blob => ()
+        }
       }
-    }
+      false
+    }) {
+    Err(error) => Err(error)
+    Ok(_) => Ok(values)
   }
-  Ok(values)
 }
 
 ///|
@@ -464,28 +511,90 @@ pub fn property_varint_matches_spans(
   spans : FixedArray[@moq_primitives.FilterSpan],
 ) -> Result[Bool, DecodeError] {
   let mut matched = false
-  let mut next = 0
-  let mut previous = 0UL
-  while next < properties.length() {
-    guard read_key_value_at(properties, next, properties.length(), previous)
-      is Some((kind, value, after)) else {
-      return Err(
-        DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
-      )
-    }
-    next = after
-    previous = kind
-    if kind == wanted {
-      match value {
-        VarInt(number) =>
-          if !matched && @moq_primitives.value_in_filter_spans(number, spans) {
-            matched = true
-          }
-        Blob => ()
+  match
+    walk_properties(properties, fn(kind, value, _offset) {
+      if kind == wanted && !matched {
+        match value {
+          VarInt(number) =>
+            if @moq_primitives.value_in_filter_spans(number, spans) {
+              matched = true
+            }
+          Blob => ()
+        }
       }
+      false
+    }) {
+    Err(error) => Err(error)
+    Ok(_) => Ok(matched)
+  }
+}
+
+///|
+/// Track Property kinds supported at Track scope (all below the Mandatory Track
+/// Property range 0x4000-0x7FFF). A Mandatory Track Property outside this set
+/// is rejected (Draft 22 §3.7).
+pub let supported_track_property_kinds : FixedArray[UInt64] = [
+  track_property_object_delivery_timeout_kind, track_property_max_cache_duration_kind,
+  track_property_subgroup_delivery_timeout_kind, track_property_default_publisher_priority_kind,
+  track_property_default_publisher_group_order_kind, track_property_dynamic_groups_kind,
+]
+
+///|
+/// Whether this implementation supports the Track Property kind.
+pub fn is_supported_track_property(kind : UInt64) -> Bool {
+  for entry in supported_track_property_kinds {
+    if entry == kind {
+      return true
     }
   }
-  Ok(matched)
+  false
+}
+
+///|
+/// Returns the first Mandatory Track Property kind (0x4000-0x7FFF) absent from
+/// the supported set (`supported_track_property_kinds`), or `None` when every
+/// mandatory property is supported. `Err` reports a malformed property list.
+pub fn unknown_mandatory_track_property(
+  properties : Bytes,
+) -> Result[UInt64?, DecodeError] {
+  let mut unknown : UInt64? = None
+  match
+    walk_properties(properties, fn(kind, _value, _offset) {
+      if kind >= track_property_mandatory_min &&
+        kind <= track_property_mandatory_max &&
+        !is_supported_track_property(kind) {
+        unknown = Some(kind)
+        true
+      } else {
+        false
+      }
+    }) {
+    Err(error) => Err(error)
+    Ok(_) => Ok(unknown)
+  }
+}
+
+///|
+/// Whether an Object Property list contains a Mandatory Track Property kind
+/// (0x4000-0x7FFF). Such an object is malformed (Draft 22 §3.7). `Err`
+/// reports a malformed property list.
+pub fn has_mandatory_object_property(
+  properties : Bytes,
+) -> Result[Bool, DecodeError] {
+  let mut mandatory = false
+  match
+    walk_properties(properties, fn(kind, _value, _offset) {
+      if kind >= track_property_mandatory_min &&
+        kind <= track_property_mandatory_max {
+        mandatory = true
+        true
+      } else {
+        false
+      }
+    }) {
+    Err(error) => Err(error)
+    Ok(_) => Ok(mandatory)
+  }
 }
 
 ///|

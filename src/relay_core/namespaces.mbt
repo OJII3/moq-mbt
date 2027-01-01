@@ -23,6 +23,14 @@ fn track_has_namespace_prefix(
 }
 
 ///|
+fn relay_has_unknown_mandatory_track_property(properties : Bytes) -> Bool {
+  match @protocol.unknown_mandatory_track_property(properties) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+///|
 fn RelayCore::handle_control_notice(
   self : RelayCore,
   conn : RelayConnection,
@@ -30,8 +38,8 @@ fn RelayCore::handle_control_notice(
 ) -> Unit {
   match notice {
     HandshakeCompleteNotice(_) => self.sync_namespaces_to_connection(conn)
-    ControlGoAwayReceivedNotice(_uri, _timeout_ms) =>
-      self.handle_peer_goaway(conn)
+    ControlGoAwayReceivedNotice(uri, timeout_ms) =>
+      self.handle_peer_goaway(conn, uri, timeout_ms)
     _ => ()
   }
 }
@@ -42,9 +50,15 @@ fn RelayCore::handle_control_notice(
 fn RelayCore::handle_peer_goaway(
   self : RelayCore,
   conn : RelayConnection,
+  _uri : Bytes,
+  timeout_ms : UInt64,
 ) -> Unit {
-  ignore(self)
   conn.draining = true
+  conn.peer_drain_deadline_ms = if timeout_ms == 0UL {
+    None
+  } else {
+    Some(@moq_primitives.deadline_after(self.now_ms, timeout_ms))
+  }
 }
 
 ///|
@@ -64,12 +78,7 @@ fn RelayCore::handle_request_goaway(
     Some(job_id) =>
       match self.upstream_fetches.get(job_id) {
         Some(job) => {
-          let error = @protocol.RequestErrorMessage::{
-            code: 6UL,
-            retry_interval: 0UL,
-            reason: b"",
-            redirect: b"",
-          }
+          let error = @protocol.RequestErrorMessage::going_away()
           self.cancel_upstream_fetch_request(job)
           self.fail_upstream_fetch_job(job, error)
         }
@@ -204,15 +213,19 @@ fn RelayCore::handle_namespace_publication(
   token : @session.InboundRequest,
   track_namespace : @protocol.TrackNamespace,
 ) -> Unit {
+  if track_namespace.is_reserved() {
+    let error = @protocol.RequestErrorMessage::does_not_exist()
+    match conn.operations.reject_namespace_publication(token, error) {
+      Ok(_) => ()
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(error)) => self.record_session_error(conn.id, error)
+    }
+    return
+  }
   let key = namespace_key(track_namespace)
   if !self.namespaces.contains(key) &&
     self.namespaces.length().to_uint64() >= self.config.max_namespaces {
-    let error = @protocol.RequestErrorMessage::{
-      code: 0x9UL,
-      retry_interval: 0UL,
-      reason: b"",
-      redirect: b"",
-    }
+    let error = @protocol.RequestErrorMessage::excessive_load()
     match conn.operations.reject_namespace_publication(token, error) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
@@ -262,12 +275,7 @@ fn RelayCore::handle_namespace_update(
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
-      let error = @protocol.RequestErrorMessage::{
-        code: 0x0UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }
+      let error = @protocol.RequestErrorMessage::internal_error()
       match conn.operations.reject_namespace_update(update, error) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
@@ -316,6 +324,15 @@ fn RelayCore::handle_namespace_subscription_requested(
   token : @session.InboundRequest,
   prefix : @protocol.TrackNamespace,
 ) -> Unit {
+  if prefix.is_reserved() {
+    let error = @protocol.RequestErrorMessage::does_not_exist()
+    match conn.operations.reject_namespace_subscription(token, error) {
+      Ok(_) => ()
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(error)) => self.record_session_error(conn.id, error)
+    }
+    return
+  }
   let matching : Array[@protocol.TrackNamespace] = []
   for key in sorted_string_keys(self.namespaces) {
     guard self.namespaces.get(key) is Some(hub) else { continue }
@@ -337,6 +354,15 @@ fn RelayCore::handle_namespace_subscription_update(
   update : @session.InboundRequestUpdate,
   prefix : @protocol.TrackNamespace,
 ) -> Unit {
+  if prefix.is_reserved() {
+    let error = @protocol.RequestErrorMessage::does_not_exist()
+    match conn.operations.reject_namespace_subscription_update(update, error) {
+      Ok(_) => ()
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(error)) => self.record_session_error(conn.id, error)
+    }
+    return
+  }
   let response = @protocol.RequestOkMessage::{
     parameters: [],
     properties: b"",
@@ -346,12 +372,7 @@ fn RelayCore::handle_namespace_subscription_update(
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
-      let error = @protocol.RequestErrorMessage::{
-        code: 0x0UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }
+      let error = @protocol.RequestErrorMessage::internal_error()
       match
         conn.operations.reject_namespace_subscription_update(update, error) {
         Ok(_) => ()

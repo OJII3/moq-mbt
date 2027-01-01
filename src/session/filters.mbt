@@ -19,20 +19,6 @@ priv struct ResolvedRangeFilters {
 }
 
 ///|
-let draft22_default_publisher_priority : Byte = 128
-
-///|
-fn default_publisher_priority(track_properties : Bytes) -> Byte {
-  match
-    @protocol.find_track_property_varint(
-      track_properties, @protocol.track_property_default_publisher_priority,
-    ) {
-    Ok(Some(value)) if value <= 255UL => value.to_byte()
-    _ => draft22_default_publisher_priority
-  }
-}
-
-///|
 fn range_filter_parameter(kind : UInt64) -> Bool {
   @moq_primitives.range_filter_kind_valid(kind)
 }
@@ -145,7 +131,9 @@ fn resolve_range_filters(
   Some({
     object_sets,
     track_sets,
-    default_publisher_priority: default_publisher_priority(track_properties),
+    default_publisher_priority: @protocol.default_publisher_priority(
+      track_properties,
+    ).unwrap_or(@protocol.default_priority),
   })
 }
 

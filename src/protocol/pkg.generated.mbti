@@ -57,6 +57,14 @@ pub fn decode_subgroup_header_view(BytesView) -> DecodeResult[SubgroupHeader]
 
 pub fn decode_vi64(Bytes) -> DecodeResult[UInt64]
 
+pub let default_priority : Byte
+
+pub fn default_publisher_group_order(Bytes) -> Result[FetchGroupOrder?, DecodeError]
+
+pub fn default_publisher_priority(Bytes) -> Result[Byte, DecodeError]
+
+pub fn effective_group_order(Array[MessageParameter], Bytes) -> Result[FetchGroupOrder, DecodeError]
+
 pub fn encode_auth_token(AuthToken) -> Bytes
 
 pub fn encode_control(ControlMessage, ControlStreamContext) -> Result[Bytes, EncodeError]
@@ -125,6 +133,10 @@ pub fn forward_parameter(Bool) -> MessageParameter
 
 pub fn forward_requested(Array[MessageParameter]) -> Bool
 
+pub fn goaway_uri_valid(Bytes) -> Bool
+
+pub fn has_mandatory_object_property(Bytes) -> Result[Bool, DecodeError]
+
 pub let http3_alpn : String
 
 pub fn http3_alpn_bytes() -> Bytes
@@ -139,6 +151,8 @@ pub fn include_properties_requested(Array[MessageParameter]) -> Bool
 
 pub fn is_subgroup_stream_type(UInt64) -> Bool
 
+pub fn is_supported_track_property(UInt64) -> Bool
+
 pub fn join_track_namespace(TrackNamespace, TrackNamespace) -> Result[TrackNamespace, EncodeError]
 
 pub fn namespace_done_encoded_size(NamespaceSuffixMessage) -> Result[Int32, EncodeError]
@@ -147,17 +161,109 @@ pub fn namespace_encoded_size(NamespaceSuffixMessage) -> Result[Int32, EncodeErr
 
 pub fn parameters_encoded_size(Array[MessageParameter]) -> Result[Int32, EncodeError]
 
+pub fn parameters_reference_reserved_namespace(Array[MessageParameter]) -> Bool
+
 pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[@moq_primitives.FilterSpan]) -> Result[Bool, DecodeError]
 
 pub fn property_varint_values(Bytes, UInt64) -> Result[Array[UInt64], DecodeError]
+
+pub let publish_done_excessive_load : UInt64
+
+pub let publish_done_expired : UInt64
+
+pub let publish_done_going_away : UInt64
+
+pub let publish_done_internal_error : UInt64
+
+pub let publish_done_malformed_track : UInt64
+
+pub let publish_done_too_far_behind : UInt64
+
+pub let publish_done_track_ended : UInt64
+
+pub let publish_done_unauthorized : UInt64
+
+pub let publish_done_update_failed : UInt64
 
 pub fn publish_namespace_encoded_size(NamespaceRequestMessage) -> Result[Int32, EncodeError]
 
 pub fn rendezvous_timeout_parameter(UInt64) -> MessageParameter
 
+pub let request_error_conflicting_filters : UInt64
+
+pub let request_error_does_not_exist : UInt64
+
+pub let request_error_excessive_load : UInt64
+
+pub let request_error_expired_auth_token : UInt64
+
+pub let request_error_going_away : UInt64
+
+pub let request_error_internal : UInt64
+
+pub let request_error_invalid_filter : UInt64
+
+pub let request_error_invalid_range : UInt64
+
+pub let request_error_malformed_auth_token : UInt64
+
+pub let request_error_malformed_track : UInt64
+
+pub let request_error_namespace_too_large : UInt64
+
+pub let request_error_not_supported : UInt64
+
+pub let request_error_prefix_overlap : UInt64
+
+pub let request_error_redirect : UInt64
+
+pub let request_error_timeout : UInt64
+
+pub let request_error_unauthorized : UInt64
+
+pub let request_error_uninterested : UInt64
+
+pub let request_error_unsupported_extension : UInt64
+
 pub fn scan_fetch_data_frame_view(BytesView) -> DecodeResult[FrameExtent]
 
 pub fn scan_subgroup_frame_view(BytesView, Bool) -> DecodeResult[FrameExtent]
+
+pub let session_error_auth_token_cache_overflow : UInt64
+
+pub let session_error_duplicate_auth_token_alias : UInt64
+
+pub let session_error_duplicate_track_alias : UInt64
+
+pub let session_error_expired_auth_token : UInt64
+
+pub let session_error_goaway_timeout : UInt64
+
+pub let session_error_internal_error : UInt64
+
+pub let session_error_invalid_authority : UInt64
+
+pub let session_error_invalid_path : UInt64
+
+pub let session_error_invalid_request_id : UInt64
+
+pub let session_error_key_value_formatting_error : UInt64
+
+pub let session_error_malformed_auth_token : UInt64
+
+pub let session_error_malformed_authority : UInt64
+
+pub let session_error_malformed_path : UInt64
+
+pub let session_error_no_error : UInt64
+
+pub let session_error_protocol_violation : UInt64
+
+pub let session_error_too_many_request_updates : UInt64
+
+pub let session_error_unauthorized : UInt64
+
+pub let session_error_unknown_auth_token_alias : UInt64
 
 pub fn setup_auth_tokens(Setup) -> Result[Array[AuthToken], DecodeError]
 
@@ -181,6 +287,26 @@ pub let setup_option_moqt_implementation : UInt64
 
 pub let setup_option_path : UInt64
 
+pub let stream_reset_cancelled : UInt64
+
+pub let stream_reset_delivery_timeout : UInt64
+
+pub let stream_reset_excessive_load : UInt64
+
+pub let stream_reset_expired_auth_token : UInt64
+
+pub let stream_reset_going_away : UInt64
+
+pub let stream_reset_internal_error : UInt64
+
+pub let stream_reset_malformed_track : UInt64
+
+pub let stream_reset_session_closed : UInt64
+
+pub let stream_reset_too_far_behind : UInt64
+
+pub let stream_reset_unknown_object_status : UInt64
+
 pub let stream_type_fetch_header : UInt64
 
 pub let stream_type_padding : UInt64
@@ -193,6 +319,10 @@ pub fn subscribe_namespace_encoded_size(NamespaceRequestMessage) -> Result[Int32
 
 pub fn subscribe_tracks_encoded_size(NamespaceRequestMessage) -> Result[Int32, EncodeError]
 
+pub let supported_track_property_kinds : FixedArray[UInt64]
+
+pub let track_property_default_publisher_group_order : UInt64
+
 pub let track_property_default_publisher_priority : UInt64
 
 pub let track_property_dynamic_groups : UInt64
@@ -204,6 +334,8 @@ pub let track_property_object_delivery_timeout : UInt64
 pub let track_property_subgroup_delivery_timeout : UInt64
 
 pub fn track_status_encoded_size(SubscribeMessage) -> Result[Int32, EncodeError]
+
+pub fn unknown_mandatory_track_property(Bytes) -> Result[UInt64?, DecodeError]
 
 pub fn version_from_alpn(String) -> Version?
 
@@ -673,10 +805,19 @@ pub(all) struct RequestErrorMessage {
   reason : Bytes
   redirect : Bytes
 }
+pub fn RequestErrorMessage::does_not_exist() -> Self
 pub fn RequestErrorMessage::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn RequestErrorMessage::equal(Self, Self) -> Bool
+pub fn RequestErrorMessage::excessive_load() -> Self
+pub fn RequestErrorMessage::going_away() -> Self
+pub fn RequestErrorMessage::internal_error() -> Self
+pub fn RequestErrorMessage::invalid_filter() -> Self
+pub fn RequestErrorMessage::invalid_range() -> Self
+pub fn RequestErrorMessage::new(UInt64) -> Self
 pub fn RequestErrorMessage::not_equal(Self, Self) -> Bool
+pub fn RequestErrorMessage::prefix_overlap() -> Self
 pub fn RequestErrorMessage::to_repr(Self) -> @debug.Repr
+pub fn RequestErrorMessage::unsupported_extension() -> Self
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -829,6 +970,7 @@ pub fn TrackName::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn TrackName::equal(Self, Self) -> Bool
 pub fn TrackName::from_utf8_field(String, String) -> Self
 pub fn TrackName::from_utf8_fields(Array[String], String) -> Self
+pub fn TrackName::is_reserved_namespace(Self) -> Bool
 pub fn TrackName::not_equal(Self, Self) -> Bool
 pub fn TrackName::to_display_string(Self) -> String
 pub fn TrackName::to_repr(Self) -> @debug.Repr
@@ -839,6 +981,9 @@ pub(all) struct TrackNamespace {
 }
 pub fn TrackNamespace::encoded_size(Self) -> Result[Int32, EncodeError]
 pub fn TrackNamespace::equal(Self, Self) -> Bool
+pub fn TrackNamespace::first_field_is_dot(Self) -> Bool
+pub fn TrackNamespace::is_reserved(Self) -> Bool
+pub fn TrackNamespace::is_session_namespace(Self) -> Bool
 pub fn TrackNamespace::not_equal(Self, Self) -> Bool
 pub fn TrackNamespace::to_repr(Self) -> @debug.Repr
 

@@ -142,7 +142,7 @@ test "cancelled inbound TRACK_STATUS rejects late answers and releases drain" {
   )
   ignore(publisher.take_notices())
   assert_eq(
-    publisher.send_goaway(0UL),
+    publisher.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([
       SendChunk(
         StreamId(10),
@@ -290,4 +290,21 @@ test "peer FIN alone still lets a publisher answer inbound TRACK_STATUS" {
   assert_eq(publisher.take_notices(), [
     TrackStatus(PeerTrackStatusAcceptedNotice(InboundRequest::new(1, 40))),
   ])
+}
+
+///|
+test "request GOAWAY migrates a pending TRACK_STATUS request" {
+  let client = client_session_with_filter_budget()
+  let track = client_track(b"video")
+  let (request_id, _) = client.track_status(track).unwrap()
+  ignore(
+    client.receive(StreamOpened(Request(request_id), StreamId(30))).unwrap(),
+  )
+  ignore(client.take_notices())
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
+  assert_eq(client.receive(StreamData(StreamId(30), goaway)), Ok([]))
+  assert_eq(client.take_notices(), [
+    Lifecycle(RequestGoAwayReceivedNotice(request_id, StreamId(30), b"", 0UL)),
+  ])
+  assert_eq(client.state(), Active)
 }

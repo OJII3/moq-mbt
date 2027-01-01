@@ -36,8 +36,10 @@ pub(all) struct RelayConfig {
   max_filter_ranges : UInt64
   max_auth_token_cache_size : UInt64
   goaway_timeout_ms : UInt64
+  goaway_uri : Bytes
   publish_done_retry_ms : UInt64
   publish_done_retry_max_ms : UInt64
+  priority_scheduling : Bool
   session_config : @session.SessionConfig
   driver_config : @driver.SessionDriverConfig
 }

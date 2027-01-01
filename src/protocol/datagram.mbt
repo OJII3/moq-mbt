@@ -63,7 +63,7 @@ fn write_object_datagram(
   writer : ByteWriter,
   datagram : ObjectDatagram,
 ) -> Result[Unit, CodecError] {
-  if !valid_object_properties(datagram.properties) {
+  if !valid_object_property_values(datagram.properties) {
     return Err(InvalidDatagram)
   }
   let has_properties = !datagram.properties.is_empty()
@@ -181,7 +181,7 @@ pub fn decode_datagram_view(
     }
     let end = after_length + length.to_int()
     let value = input[after_length:end].to_owned()
-    match validate_object_properties(value) {
+    match validate_object_property_values(value) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
@@ -246,52 +246,52 @@ pub fn decode_datagram_view(
 }
 
 ///|
+/// Validates a Track Property list: key/value framing, blob length limits, and
+/// DEFAULT_PUBLISHER_GROUP_ORDER / DEFAULT_PUBLISHER_PRIORITY values.
 fn validate_object_properties(input : Bytes) -> Result[Unit, DecodeError] {
-  let mut next = 0
-  let mut previous = 0UL
-  while next < input.length() {
-    guard read_vi64(input, next, input.length()) is Some((delta, after_delta)) else {
-      return Err(
-        DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
-      )
-    }
-    if delta > max_vi64_value - previous {
-      return Err(
-        DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
-      )
-    }
-    let kind = previous + delta
-    next = after_delta
-    if (kind & 1UL) == 0UL {
-      guard read_vi64(input, next, input.length()) is Some((_, after_value)) else {
-        return Err(
-          DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
-        )
-      }
-      next = after_value
-    } else {
-      guard read_vi64(input, next, input.length())
-        is Some((length, after_length)) else {
-        return Err(
-          DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
-        )
-      }
-      if length > max_track_property_blob ||
-        length > (input.length() - after_length).to_uint64() {
-        return Err(
-          DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
-        )
-      }
-      next = after_length + length.to_int()
-    }
-    previous = kind
+  match validate_property_list(input) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
+  }
+  match default_publisher_group_order(input) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
+  }
+  match default_publisher_priority(input) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
   }
   Ok(())
 }
 
 ///|
+/// Validates an Object Property list, rejecting any Mandatory Track Property
+/// kind (0x4000-0x7FFF), which is malformed on an Object (Draft 22 §3.7).
+fn validate_object_property_values(input : Bytes) -> Result[Unit, DecodeError] {
+  match has_mandatory_object_property(input) {
+    Err(error) => Err(error)
+    Ok(true) =>
+      Err(DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, 0))
+    Ok(false) => Ok(())
+  }
+}
+
+///|
+fn validate_property_list(input : Bytes) -> Result[Unit, DecodeError] {
+  walk_properties(input, fn(_kind, _value, _offset) { false })
+}
+
+///|
 fn valid_object_properties(input : Bytes) -> Bool {
   match validate_object_properties(input) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+///|
+fn valid_object_property_values(input : Bytes) -> Bool {
+  match validate_object_property_values(input) {
     Ok(_) => true
     Err(_) => false
   }

@@ -120,11 +120,6 @@ fn outgoing_publish_parameters(
 }
 
 ///|
-fn prefix_overlap_error() -> @protocol.RequestErrorMessage {
-  { code: 0x30UL, retry_interval: 0UL, reason: b"", redirect: b"", }
-}
-
-///|
 fn RelayCore::handle_subscribe_tracks_notice(
   self : RelayCore,
   conn : RelayConnection,
@@ -153,9 +148,25 @@ fn RelayCore::handle_subscribe_tracks_requested(
   prefix : @protocol.TrackNamespace,
   parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
+  if prefix.is_reserved() ||
+    @protocol.parameters_reference_reserved_namespace(parameters) {
+    match
+      conn.operations.reject_subscribe_tracks(
+        token,
+        @protocol.RequestErrorMessage::does_not_exist(),
+      ) {
+      Ok(_) => ()
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(error)) => self.record_session_error(conn.id, error)
+    }
+    return
+  }
   if connection_other_subscription_overlaps(conn, token.request_id(), prefix) {
     match
-      conn.operations.reject_subscribe_tracks(token, prefix_overlap_error()) {
+      conn.operations.reject_subscribe_tracks(
+        token,
+        @protocol.RequestErrorMessage::prefix_overlap(),
+      ) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
       Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -192,11 +203,23 @@ fn RelayCore::handle_subscribe_tracks_update_requested(
   prefix : @protocol.TrackNamespace,
 ) -> Unit {
   let request_id = update.request_id()
+  if prefix.is_reserved() {
+    match
+      conn.operations.reject_subscribe_tracks_update(
+        update,
+        @protocol.RequestErrorMessage::does_not_exist(),
+      ) {
+      Ok(_) => self.remove_subscribe_tracks_registration(conn, request_id)
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(error)) => self.record_session_error(conn.id, error)
+    }
+    return
+  }
   if connection_other_subscription_overlaps(conn, request_id, prefix) {
     match
       conn.operations.reject_subscribe_tracks_update(
         update,
-        prefix_overlap_error(),
+        @protocol.RequestErrorMessage::prefix_overlap(),
       ) {
       Ok(_) => self.remove_subscribe_tracks_registration(conn, request_id)
       Err(Driver(_)) => self.queue_cleanup(conn.id)
@@ -226,12 +249,7 @@ fn RelayCore::handle_subscribe_tracks_update_requested(
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
-      let error = @protocol.RequestErrorMessage::{
-        code: 0x0UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }
+      let error = @protocol.RequestErrorMessage::internal_error()
       match conn.operations.reject_subscribe_tracks_update(update, error) {
         Ok(_) => self.remove_subscribe_tracks_registration(conn, request_id)
         Err(Driver(_)) => self.queue_cleanup(conn.id)
@@ -386,7 +404,14 @@ fn RelayCore::push_track_to_subscribe_tracks_registration(
   if !track_has_namespace_prefix(hub.track, registration.prefix) {
     return
   }
+  if hub.track.is_reserved_namespace() {
+    return
+  }
   if !relay_track_can_be_pushed_to(hub, conn.id) {
+    return
+  }
+  if relay_has_unknown_mandatory_track_property(hub.properties) {
+    self.send_publish_skipped(conn, registration, key, hub.track)
     return
   }
   if outgoing_publish_map_has_track(conn.outgoing_publishes, key) {
@@ -483,6 +508,10 @@ fn RelayCore::start_outgoing_publish(
     track: hub.track,
     track_alias,
     subscribe_tracks_request_id: registration.request_id,
+    subscriber_priority: subscriber_priority_from_parameters(
+      registration.parameters,
+    ),
+    group_order: link_group_order(registration.parameters, hub.properties),
     request_stream: None,
     accepted: false,
     link_created: false,
@@ -569,7 +598,10 @@ fn RelayCore::finish_unlinked_outgoing_publish(
   if conn.closing || conn.failed() {
     return
   }
-  match conn.operations.publish_done(stream, 2UL, b"") {
+  match
+    conn.operations.publish_done(
+      stream, @protocol.publish_done_track_ended, b"",
+    ) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -610,12 +642,19 @@ fn RelayCore::maybe_create_outgoing_publish_link(
     track_key: state.track_key,
     track_alias: state.track_alias,
     kind: OutgoingPublishSubscription(request_id),
+    subscriber_priority: state.subscriber_priority,
+    publisher_priority: @protocol.default_publisher_priority(hub.properties).unwrap_or(
+      @protocol.default_priority,
+    ),
+    group_order: state.group_order,
+    scheduler: LinkScheduler::new(link_id),
     stopping: false,
     retry_on_timer: false,
     retry_delay_ms: 0UL,
     retry_due_ms: 0UL,
     active: true,
     done_sent: false,
+    queued_datagram_bytes: 0UL,
     active_targets: {},
     fill_pending: 0,
     pending_done: None,

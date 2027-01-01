@@ -230,7 +230,7 @@ test "evicting a peer request stream clears request GOAWAY indexes" {
     ignore(session.take_notices())
     assert_eq(session.receive(StreamData(stream, goaway)), Ok([]))
     ignore(session.take_notices())
-    assert_true(session.router.request_goaway_streams.get(stream) is Some(_))
+    assert_true(session.router.request_goaway_messages.get(stream) is Some(_))
     assert_true(session.router.request_goaway_deadlines.get(stream) is Some(_))
     ignore(session.cancel_request(RequestId(request_id)).unwrap())
     ignore(session.take_notices())
@@ -238,11 +238,11 @@ test "evicting a peer request stream clears request GOAWAY indexes" {
   let evicted = StreamId(50)
   let newest = StreamId(52)
   assert_true(session.router.request_stream_routes.get(evicted) is None)
-  assert_true(session.router.request_goaway_streams.get(evicted) is None)
+  assert_true(session.router.request_goaway_messages.get(evicted) is None)
   assert_true(session.router.request_goaway_deadlines.get(evicted) is None)
   assert_true(session.router.peer_request_ids.get(RequestId(1UL)) is None)
   assert_eq(session.router.peer_request_ids.get(RequestId(3UL)), Some(newest))
-  assert_true(session.router.request_goaway_streams.get(newest) is Some(_))
+  assert_true(session.router.request_goaway_messages.get(newest) is Some(_))
 }
 
 ///|

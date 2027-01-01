@@ -290,7 +290,7 @@ test "drain waits for routed request phase to terminate" {
   ignore(session.take_notices())
   ignore(session.receive(SendCompleted(StreamId(30), Sent)))
   ignore(session.take_notices())
-  ignore(session.send_goaway(0UL))
+  ignore(session.send_goaway({ uri: b"", timeout_ms: 0UL, }))
   ignore(session.take_notices())
   assert_eq(session.state(), Draining)
   ignore(session.receive(SendCompleted(StreamId(10), Sent)))

@@ -128,13 +128,19 @@ fn Session::receive_peer_namespace_subscription_update(
   }
   inbound.pending_updates.push({ request_id: update_id, prefix, })
   let token = InboundRequestUpdate::new(inbound.request_id, update_id, stream)
+  if prefix.is_reserved() {
+    let rejected = inbound.pending_updates.map(fn(pending) {
+      pending.request_id
+    })
+    return self.reject_namespace_subscription_updates(
+      stream,
+      inbound,
+      rejected,
+      @protocol.RequestErrorMessage::does_not_exist(),
+    )
+  }
   if self.control.goaway_sent() {
-    let error = @protocol.RequestErrorMessage::{
-      code: request_error_going_away,
-      retry_interval: 0UL,
-      reason: b"",
-      redirect: b"",
-    }
+    let error = @protocol.RequestErrorMessage::going_away()
     return self.reject_namespace_subscription_update(token, error)
   }
   self.emit_notice(
@@ -178,6 +184,18 @@ fn Session::receive_peer_namespace_subscription(
       return Ok([SendFin(stream, bytes)])
     }
   }
+  if message.track_namespace.is_reserved() ||
+    @protocol.parameters_reference_reserved_namespace(parameters) {
+    let error = @protocol.RequestErrorMessage::does_not_exist()
+    let bytes = match @protocol.encode_request_error(error) {
+      Ok(value) => value
+      Err(error) => return Err(Encoding(error))
+    }
+    self.emit_notice(
+      Namespace(PeerNamespaceSubscriptionRejectedNotice(token, error)),
+    )
+    return Ok([SendFin(stream, bytes)])
+  }
   let mut overlaps = false
   for (_, existing) in self.requests.namespaces.inbound_namespace_subscriptions {
     if existing.core.state.is_accepted() &&
@@ -185,26 +203,19 @@ fn Session::receive_peer_namespace_subscription(
       overlaps = true
     }
   }
-  if self.control.goaway_sent() || overlaps {
-    let error = @protocol.RequestErrorMessage::{
-      code: if overlaps {
-        0x30UL
-      } else {
-        request_error_going_away
-      },
-      retry_interval: 0UL,
-      reason: b"",
-      redirect: b"",
+  if self.control.goaway_sent() || self.control.goaway_received() || overlaps {
+    let error = if overlaps {
+      @protocol.RequestErrorMessage::prefix_overlap()
+    } else {
+      @protocol.RequestErrorMessage::going_away()
     }
     let bytes = match @protocol.encode_request_error(error) {
       Ok(value) => value
       Err(value) => return Err(Encoding(value))
     }
-    if overlaps {
-      self.emit_notice(
-        Namespace(PeerNamespaceSubscriptionRejectedNotice(token, error)),
-      )
-    }
+    self.emit_notice(
+      Namespace(PeerNamespaceSubscriptionRejectedNotice(token, error)),
+    )
     return Ok([SendFin(stream, bytes)])
   }
   self.requests.namespaces.inbound_namespace_subscriptions[stream] = {
@@ -242,6 +253,9 @@ fn Session::subscribe_namespace(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  if prefix.is_reserved() {
+    return Err(ReservedNamespace)
+  }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
@@ -277,6 +291,9 @@ fn Session::update_namespace_subscription(
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
     Err(error) => return Err(error)
+  }
+  if prefix.is_reserved() {
+    return Err(ReservedNamespace)
   }
   guard self.requests.namespace_subscription(request_id) is Some(request) else {
     return Err(UnknownRequest)
@@ -354,12 +371,7 @@ fn Session::accept_namespace_subscription(
     if other_stream != stream &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, inbound.prefix) {
-      let error = @protocol.RequestErrorMessage::{
-        code: 0x30UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }
+      let error = @protocol.RequestErrorMessage::prefix_overlap()
       let response = match @protocol.encode_request_error(error) {
         Ok(value) => value
         Err(value) => return Err(Encoding(value))
@@ -455,12 +467,10 @@ fn Session::accept_namespace_subscription_update(
     if other_stream != stream &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, pending.prefix) {
-      return self.reject_namespace_subscription_update(update, {
-        code: 0x30UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      })
+      return self.reject_namespace_subscription_update(
+        update,
+        @protocol.RequestErrorMessage::prefix_overlap(),
+      )
     }
   }
   let response = match
@@ -660,6 +670,9 @@ fn Session::publish_application_namespace(
   match self.ensure_open() {
     Ok(_) => ()
     Err(error) => return Err(error)
+  }
+  if ns.is_reserved() {
+    return Err(ReservedNamespace)
   }
   match self.broadcast_namespace_available(ns) {
     Ok(actions) => {
@@ -1022,7 +1035,9 @@ fn Session::receive_namespace_subscription_response(
               Ok(value) => value
               Err(_) => return Err(UnexpectedPeerMessage)
             }
-            if request.active_namespaces.contains(ns) {
+            if ns.is_reserved() {
+              []
+            } else if request.active_namespaces.contains(ns) {
               []
             } else {
               if self.config.max_active_namespaces > 0UL &&
@@ -1043,16 +1058,20 @@ fn Session::receive_namespace_subscription_response(
               Ok(value) => value
               Err(_) => return Err(UnexpectedPeerMessage)
             }
-            guard request.active_namespaces.search(ns) is Some(index) else {
-              return Err(UnexpectedPeerMessage)
+            if ns.is_reserved() {
+              []
+            } else {
+              guard request.active_namespaces.search(ns) is Some(index) else {
+                return Err(UnexpectedPeerMessage)
+              }
+              ignore(request.active_namespaces.remove(index))
+              self.emit_notice(
+                Namespace(LocalNamespaceNoLongerAvailableNotice(request_id, ns)),
+              )
+              []
             }
-            ignore(request.active_namespaces.remove(index))
-            self.emit_notice(
-              Namespace(LocalNamespaceNoLongerAvailableNotice(request_id, ns)),
-            )
-            []
           }
-          (Accepted, GoAway(goaway)) =>
+          (_, GoAway(goaway)) =>
             match self.receive_request_goaway(stream, goaway) {
               Ok(actions) => actions
               Err(error) => return Err(error)

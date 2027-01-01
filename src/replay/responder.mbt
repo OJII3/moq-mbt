@@ -1,16 +1,4 @@
 ///|
-let request_error_internal : UInt64 = 0x0UL
-
-///|
-let request_error_excessive_load : UInt64 = 0x9UL
-
-///|
-let request_error_does_not_exist : UInt64 = 0x10UL
-
-///|
-let request_error_invalid_range : UInt64 = 0x11UL
-
-///|
 /// Count limits treat zero as unlimited. `max_pending_bytes` treats zero as a
 /// capacity of zero, so no response with objects fits.
 pub(all) struct ReplayResponderConfig {
@@ -304,7 +292,7 @@ fn ReplayResponder::queue_fill_response(
   ops : @driver.SessionOperations,
 ) -> Unit {
   if self.would_exceed_limits(objects) {
-    match ops.abort_fetch(request_id, request_error_excessive_load) {
+    match ops.abort_fetch(request_id, @protocol.request_error_excessive_load) {
       Ok(_) => ()
       Err(_) =>
         self.enqueue_response(request_id, [], fill_owner=Some(fill_owner))
@@ -329,7 +317,7 @@ fn ReplayResponder::handle_subscription_requested(
     ignore(
       ops.reject_subscription(
         inbound,
-        replay_request_error(request_error_does_not_exist),
+        replay_request_error(@protocol.request_error_does_not_exist),
       ),
     )
     return true
@@ -358,7 +346,7 @@ fn ReplayResponder::handle_subscription_requested(
       ignore(
         ops.reject_subscription(
           inbound,
-          replay_request_error(request_error_internal),
+          replay_request_error(@protocol.request_error_internal),
         ),
       )
       true
@@ -383,7 +371,7 @@ fn ReplayResponder::handle_subscription_update_requested(
       ignore(
         ops.reject_subscription_update(
           update,
-          replay_request_error(request_error_does_not_exist),
+          replay_request_error(@protocol.request_error_does_not_exist),
         ),
       )
       return true
@@ -393,7 +381,7 @@ fn ReplayResponder::handle_subscription_update_requested(
     ignore(
       ops.reject_subscription_update(
         update,
-        replay_request_error(request_error_does_not_exist),
+        replay_request_error(@protocol.request_error_does_not_exist),
       ),
     )
     return true
@@ -431,7 +419,7 @@ fn ReplayResponder::handle_subscription_update_requested(
       ignore(
         ops.reject_subscription_update(
           update,
-          replay_request_error(request_error_internal),
+          replay_request_error(@protocol.request_error_internal),
         ),
       )
       true
@@ -452,7 +440,7 @@ fn ReplayResponder::handle_fetch_requested(
     ignore(
       ops.reject_fetch(
         inbound,
-        replay_request_error(request_error_does_not_exist),
+        replay_request_error(@protocol.request_error_does_not_exist),
       ),
     )
     return true
@@ -469,7 +457,7 @@ fn ReplayResponder::handle_fetch_requested(
               ignore(
                 ops.reject_fetch(
                   inbound,
-                  replay_request_error(request_error_invalid_range),
+                  replay_request_error(@protocol.request_error_invalid_range),
                 ),
               )
               return true
@@ -483,7 +471,7 @@ fn ReplayResponder::handle_fetch_requested(
             ignore(
               ops.reject_fetch(
                 inbound,
-                replay_request_error(request_error_invalid_range),
+                replay_request_error(@protocol.request_error_invalid_range),
               ),
             )
             return true
@@ -498,7 +486,7 @@ fn ReplayResponder::handle_fetch_requested(
           ignore(
             ops.reject_fetch(
               inbound,
-              replay_request_error(request_error_invalid_range),
+              replay_request_error(@protocol.request_error_invalid_range),
             ),
           )
           return true
@@ -508,7 +496,7 @@ fn ReplayResponder::handle_fetch_requested(
       ignore(
         ops.reject_fetch(
           inbound,
-          replay_request_error(request_error_invalid_range),
+          replay_request_error(@protocol.request_error_invalid_range),
         ),
       )
       return true
@@ -525,7 +513,7 @@ fn ReplayResponder::handle_fetch_requested(
       ignore(
         ops.reject_fetch(
           inbound,
-          replay_request_error(request_error_invalid_range),
+          replay_request_error(@protocol.request_error_invalid_range),
         ),
       )
       return true
@@ -541,7 +529,7 @@ fn ReplayResponder::handle_fetch_requested(
     ignore(
       ops.reject_fetch(
         inbound,
-        replay_request_error(request_error_excessive_load),
+        replay_request_error(@protocol.request_error_excessive_load),
       ),
     )
     return true
@@ -559,7 +547,10 @@ fn ReplayResponder::handle_fetch_requested(
     }
     Err(_) => {
       ignore(
-        ops.reject_fetch(inbound, replay_request_error(request_error_internal)),
+        ops.reject_fetch(
+          inbound,
+          replay_request_error(@protocol.request_error_internal),
+        ),
       )
       true
     }

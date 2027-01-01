@@ -51,6 +51,7 @@ pub fn RelayCore::new(config : RelayConfig) -> RelayCore {
     next_target_id: 1L,
     next_upstream_fetch_id: 1L,
     next_track_seq: 0UL,
+    next_schedule_seq: 0UL,
     connections: {},
     tracks: {},
     namespaces: {},
@@ -172,6 +173,7 @@ pub fn RelayCore::add_connection(
     draining: false,
     goaway_sent: false,
     drain_deadline_ms: None,
+    peer_drain_deadline_ms: None,
     failure_recorded: false,
     registrations: {},
     publishers: {},
@@ -346,7 +348,11 @@ pub fn RelayCore::drain(self : RelayCore) -> Unit {
     if conn.goaway_sent {
       continue
     }
-    match conn.operations.send_goaway(self.config.goaway_timeout_ms) {
+    let message = @protocol.GoAwayMessage::{
+      uri: self.config.goaway_uri,
+      timeout_ms: self.config.goaway_timeout_ms,
+    }
+    match conn.operations.send_goaway(message) {
       Ok(_) => {
         conn.goaway_sent = true
         conn.drain_deadline_ms = if self.config.goaway_timeout_ms == 0UL {
@@ -400,13 +406,11 @@ fn RelayCore::release_all_relay_state(self : RelayCore) -> Unit {
 
 ///|
 fn RelayCore::expire_drain_deadlines(self : RelayCore) -> Unit {
-  if !self.draining {
-    return
-  }
   let now = self.now_ms
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    match conn.drain_deadline_ms {
+    let deadline = if self.draining { conn.drain_deadline_ms } else { None }
+    match @moq_primitives.min_deadline(deadline, conn.peer_drain_deadline_ms) {
       Some(deadline) =>
         if deadline <= now && !conn.closing {
           self.queue_cleanup(id)
@@ -544,7 +548,10 @@ fn relay_session_error_is_expected(error : @session.SessionError) -> Bool {
     | RequestUpdatePending
     | UnexpectedMessage
     | ObjectStreamNotReady
-    | AliasInUse => true
+    | AliasInUse
+    | ReservedNamespace
+    | UnknownMandatoryTrackProperty(_)
+    | InvalidTrackProperties => true
     UnexpectedStream => false
     _ => false
   }
@@ -584,12 +591,9 @@ fn RelayCore::flush_pending_outputs(self : RelayCore) -> Unit {
     if conn.closing || conn.failed() {
       continue
     }
-    for target_id in sorted_int64_keys(conn.targets) {
-      guard conn.targets.get(target_id) is Some(target) else { continue }
-      self.flush_target(target)
-      if conn.closing || conn.failed() {
-        break
-      }
+    self.flush_connection_links(conn)
+    if conn.closing || conn.failed() {
+      continue
     }
     for request_id in sorted_request_id_keys(conn.fetch_responses) {
       if conn.closing || conn.failed() {
@@ -632,7 +636,10 @@ fn RelayCore::handle_opened_stream(
       match conn.targets_by_token.remove_and_get(token) {
         Some(target) =>
           if target.retired || target.dead {
-            match conn.operations.abort_object_stream(stream, 0UL) {
+            match
+              conn.operations.abort_object_stream(
+                stream, @protocol.stream_reset_internal_error,
+              ) {
               Ok(_) => ()
               Err(Driver(_)) => self.queue_cleanup(conn.id)
               Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -641,10 +648,17 @@ fn RelayCore::handle_opened_stream(
             target.stream = Some(stream)
             target.token = None
             conn.targets_by_stream[stream] = target
-            self.flush_target(target)
+            match conn.links_by_id.get(target.link_id) {
+              Some(link) => link.scheduler.invalidate()
+              None => ()
+            }
+            self.flush_connection_links(conn)
           }
         None =>
-          match conn.operations.abort_object_stream(stream, 0UL) {
+          match
+            conn.operations.abort_object_stream(
+              stream, @protocol.stream_reset_internal_error,
+            ) {
             Ok(_) => ()
             Err(Driver(_)) => self.queue_cleanup(conn.id)
             Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -661,6 +675,14 @@ fn RelayCore::handle_opened_stream(
         Some(job) => {
           job.stream_open = true
           job.stream_open_deadline_ms = None
+          match conn.fill_request_links.get(request_id) {
+            Some(link_id) =>
+              match conn.links_by_id.get(link_id) {
+                Some(link) => link.scheduler.invalidate()
+                None => ()
+              }
+            None => ()
+          }
           self.flush_fetch_response(conn, request_id)
         }
         None => ()
@@ -745,6 +767,9 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
         link.drain_deadline_ms = None
         link.retry_on_timer = false
         self.clear_publish_done_retry(link)
+        self.subtract_buffered_bytes(link.queued_datagram_bytes)
+        link.queued_datagram_bytes = 0UL
+        link.scheduler.remove_datagrams()
         link.active_targets.clear()
         track.links.remove(link_id)
       }
@@ -762,7 +787,7 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
       let had_publishers = !track.publishers.is_empty()
       track.publishers = kept_publishers
       if had_publishers && track.publishers.is_empty() {
-        self.end_track_links(track, 2UL, b"")
+        self.end_track_links(track, @protocol.publish_done_track_ended, b"")
       }
     }
     self.maybe_remove_empty_track(key)
@@ -802,7 +827,14 @@ fn RelayCore::release_target_buffer(
   target : OutgoingTarget,
 ) -> Unit {
   let bytes = target.buffered_bytes
-  target.buffered.clear()
+  match self.connections.get(target.connection_id) {
+    Some(conn) =>
+      match conn.links_by_id.get(target.link_id) {
+        Some(link) => link.scheduler.remove_target(target.id)
+        None => ()
+      }
+    None => ()
+  }
   target.buffered_bytes = 0UL
   if bytes >= self.buffered_bytes {
     self.buffered_bytes = 0UL
@@ -930,7 +962,10 @@ fn RelayCore::abort_downstream_target(
       match self.connections.get(target.connection_id) {
         Some(target_conn) =>
           if !target_conn.closing && !target_conn.failed() {
-            match target_conn.operations.abort_object_stream(stream, 0UL) {
+            match
+              target_conn.operations.abort_object_stream(
+                stream, @protocol.stream_reset_internal_error,
+              ) {
               Ok(_) => ()
               Err(Driver(_)) => self.queue_cleanup(target_conn.id)
               Err(Session(error)) =>
@@ -1010,6 +1045,7 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
       }
     }
     result = @moq_primitives.min_deadline(result, conn.drain_deadline_ms)
+    result = @moq_primitives.min_deadline(result, conn.peer_drain_deadline_ms)
   }
   for (_, conn) in self.connections {
     if !conn.closing {
@@ -1024,20 +1060,23 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
 
 ///|
 fn RelayCore::has_queued_output(self : RelayCore) -> Bool {
+  let priority_scheduling = self.config.priority_scheduling
   for (_, conn) in self.connections {
     if conn.closing || conn.failed() || conn.operations.backpressured() {
       continue
     }
-    for (_, job) in conn.fetch_responses {
-      if job.stream_open && job.next < job.emissions.length() {
-        return true
+    for (request_id, job) in conn.fetch_responses {
+      if job.stream_open {
+        if job.next < job.emissions.length() {
+          return true
+        }
+        if conn.fill_request_links.contains(request_id) {
+          return true
+        }
       }
     }
-    for (_, target) in conn.targets {
-      if !target.retired &&
-        !target.dead &&
-        target.stream is Some(_) &&
-        !target.buffered.is_empty() {
+    for (_, link) in conn.links_by_id {
+      if link.scheduler.peek_best(conn, priority_scheduling) is Some(_) {
         return true
       }
     }

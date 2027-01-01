@@ -69,3 +69,131 @@ pub fn Session::track_alias_for_request(
 pub fn Session::max_datagram_length(self : Session) -> Int32 {
   self.capabilities.max_datagram_length
 }
+
+///|
+/// Re-issue material for a locally initiated request that received a
+/// request-stream GOAWAY (Draft 22 §9.2). `uri` is the New Session URI (empty
+/// reuses the current connection) and `timeout_ms` is the sender's migration
+/// hint. `track` is `None` for namespace requests. Session does not dial new
+/// URIs; the application reconnects to `uri`, re-issues the request with this
+/// material, and closes the old request stream. The old stream is reset with
+/// GOING_AWAY at the GOAWAY deadline if the application does not cancel it
+/// first.
+#derive(Debug, Eq)
+pub(all) struct RequestMigration {
+  request_id : RequestId
+  stream : StreamId
+  uri : Bytes
+  timeout_ms : UInt64
+  track : @protocol.TrackName?
+  parameters : Array[@protocol.MessageParameter]
+}
+
+///|
+fn Session::local_request_migration_source(
+  self : Session,
+  request_id : RequestId,
+) -> (StreamId, @protocol.TrackName?, Array[@protocol.MessageParameter])? {
+  match self.requests.track_request(request_id) {
+    Some(request) =>
+      if request.is_terminal() {
+        return None
+      } else {
+        match request.core.stream {
+          Some(stream) =>
+            return Some((stream, Some(request.track), request.parameters))
+          None => return None
+        }
+      }
+    None => ()
+  }
+  match self.requests.fetch_record(request_id) {
+    Some(fetch) =>
+      if fetch.core.is_terminal() {
+        return None
+      } else {
+        match fetch.core.stream {
+          Some(stream) =>
+            return Some((stream, Some(fetch.track), fetch.parameters))
+          None => return None
+        }
+      }
+    None => ()
+  }
+  match self.requests.namespace_request(request_id) {
+    Some(request) =>
+      if request.core.is_terminal() {
+        return None
+      } else {
+        match request.core.stream {
+          Some(stream) => return Some((stream, None, request.parameters))
+          None => return None
+        }
+      }
+    None => ()
+  }
+  match self.requests.namespace_subscription(request_id) {
+    Some(request) =>
+      if request.core.is_terminal() {
+        return None
+      } else {
+        match request.core.stream {
+          Some(stream) => return Some((stream, None, request.parameters))
+          None => return None
+        }
+      }
+    None => ()
+  }
+  match self.requests.subscribe_tracks_request(request_id) {
+    Some(request) =>
+      if request.core.is_terminal() {
+        return None
+      } else {
+        match request.core.stream {
+          Some(stream) => return Some((stream, None, request.parameters))
+          None => return None
+        }
+      }
+    None => ()
+  }
+  match self.requests.track_status_request(request_id) {
+    Some(request) =>
+      if request.core.is_terminal() {
+        return None
+      } else {
+        match request.core.stream {
+          Some(stream) =>
+            return Some((stream, Some(request.track), request.parameters))
+          None => return None
+        }
+      }
+    None => ()
+  }
+  None
+}
+
+///|
+/// The request-stream GOAWAY that asked a local request to migrate, or `None`
+/// when the request has not received one. The application reconnects to `uri`
+/// and re-issues the request; Session does not dial new URIs and resets the
+/// old stream with GOING_AWAY at the GOAWAY deadline.
+pub fn Session::request_migration(
+  self : Session,
+  request_id : RequestId,
+) -> RequestMigration? {
+  guard self.local_request_migration_source(request_id)
+    is Some((stream, track, parameters)) else {
+    return None
+  }
+  guard self.router.request_goaway_message(stream) is Some(message) else {
+    return None
+  }
+  Some({
+    request_id,
+    stream,
+    uri: message.uri,
+    timeout_ms: message.timeout_ms,
+    track,
+    parameters: parameters.copy(),
+  })
+}

@@ -63,14 +63,19 @@ fn RelayCore::handle_track_status_request(
     None => None
   }
   match response {
-    None => self.reject_track_status(conn, token, 0x10UL)
+    None =>
+      self.reject_track_status(
+        conn, token, @protocol.request_error_does_not_exist,
+      )
     Some(message) =>
       match conn.operations.accept_track_status(token, message) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => {
           self.record_session_error(conn.id, error)
-          self.reject_track_status(conn, token, 0x0UL)
+          self.reject_track_status(
+            conn, token, @protocol.request_error_internal,
+          )
         }
       }
   }

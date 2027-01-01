@@ -127,7 +127,7 @@ test "ByteQueue subgroup frame scans agree across chunk splits" {
   let frame = @protocol.SubgroupFrame::{
     object_id: 4UL,
     status: Normal,
-    properties: @protocol.encode_vi64(1UL) + @protocol.encode_vi64(150UL),
+    properties: @protocol.encode_vi64(2UL) + @protocol.encode_vi64(150UL),
     payload: b"payload",
   }
   let wire = @protocol.encode_subgroup_frame(header, None, frame).unwrap()

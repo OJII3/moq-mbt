@@ -161,6 +161,19 @@ fn Session::receive_peer_subscription_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  if @protocol.parameters_reference_reserved_namespace(parameters) {
+    let rejected_updates = subscription.pending_updates.map(fn(pending) {
+      pending.request_id
+    })
+    rejected_updates.push(update_id)
+    return self.reject_published_subscription_updates(
+      stream,
+      subscription,
+      owner,
+      rejected_updates,
+      @protocol.RequestErrorMessage::does_not_exist(),
+    )
+  }
   if self.control.goaway_sent() {
     let rejected_updates = subscription.pending_updates.map(fn(pending) {
       pending.request_id
@@ -171,12 +184,7 @@ fn Session::receive_peer_subscription_update(
       subscription,
       owner,
       rejected_updates,
-      {
-        code: request_error_going_away,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      },
+      @protocol.RequestErrorMessage::going_away(),
     )
   }
   let previous = if subscription.pending_updates.is_empty() {
@@ -200,7 +208,7 @@ fn Session::receive_peer_subscription_update(
     subscription.pending_updates.push(pending)
     return self.reject_subscription_update(
       InboundRequestUpdate::new(request_id, update_id, stream),
-      { code: 0x36UL, retry_interval: 0UL, reason: b"", redirect: b"", },
+      @protocol.RequestErrorMessage::invalid_filter(),
     )
   }
   subscription.pending_updates.push(pending)
@@ -228,6 +236,9 @@ fn Session::update_subscription(
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
     Err(error) => return Err(error)
+  }
+  if @protocol.parameters_reference_reserved_namespace(parameters) {
+    return Err(ReservedNamespace)
   }
   guard self.requests.track_request(request_id) is Some(request) else {
     return Err(UnknownRequest)
@@ -554,6 +565,14 @@ fn Session::accept_subscription_update(
   ignore(subscription.pending_updates.remove(0))
   self.release_peer_update_id(pending.request_id)
   subscription.parameters = pending.effective_parameters
+  match self.requests.inbound_subscription(stream) {
+    Some(inbound) =>
+      inbound.group_order = subscription_group_order(
+        subscription.parameters,
+        track_properties,
+      )
+    None => ()
+  }
   subscription.forward = forwarding
   subscription.object_timeout = resolve_delivery_timeout(
     track_properties,

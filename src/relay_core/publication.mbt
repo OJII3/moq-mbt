@@ -28,6 +28,25 @@ fn RelayCore::handle_publication(
   parameters : Array[@protocol.MessageParameter],
   properties : Bytes,
 ) -> Unit {
+  if track.is_reserved_namespace() ||
+    @protocol.parameters_reference_reserved_namespace(parameters) {
+    let error = @protocol.RequestErrorMessage::does_not_exist()
+    match conn.operations.reject_publication(token, error) {
+      Ok(_) => ()
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(error)) => self.record_session_error(conn.id, error)
+    }
+    return
+  }
+  if relay_has_unknown_mandatory_track_property(properties) {
+    let error = @protocol.RequestErrorMessage::unsupported_extension()
+    match conn.operations.reject_publication(token, error) {
+      Ok(_) => ()
+      Err(Driver(_)) => self.queue_cleanup(conn.id)
+      Err(Session(error)) => self.record_session_error(conn.id, error)
+    }
+    return
+  }
   let key = track_key(track)
   let mut retained_victim : String? = None
   if self.tracks.get(key) is None &&
@@ -35,12 +54,7 @@ fn RelayCore::handle_publication(
     match self.find_reclaimable_retained_track() {
       Some(victim) => retained_victim = Some(victim)
       None => {
-        let error = @protocol.RequestErrorMessage::{
-          code: 0x9UL,
-          retry_interval: 0UL,
-          reason: b"",
-          redirect: b"",
-        }
+        let error = @protocol.RequestErrorMessage::excessive_load()
         match conn.operations.reject_publication(token, error) {
           Ok(_) => ()
           Err(Driver(_)) => self.queue_cleanup(conn.id)
@@ -133,7 +147,7 @@ fn RelayCore::fulfill_pending_for_track(self : RelayCore, key : String) -> Unit 
             pending.token,
             pending.track,
             pending.track_key,
-            pending.fill_descending,
+            pending.parameters,
           )
         }
       None => ()
@@ -189,7 +203,12 @@ fn RelayCore::handle_publication_ended(
   conn : RelayConnection,
   token : @session.InboundRequest,
 ) -> Unit {
-  self.remove_publisher_ref(conn, token.request_id(), 2UL, b"")
+  self.remove_publisher_ref(
+    conn,
+    token.request_id(),
+    @protocol.publish_done_track_ended,
+    b"",
+  )
 }
 
 ///|

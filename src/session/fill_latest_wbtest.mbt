@@ -82,7 +82,7 @@ test "goaway queries expose received and sent GOAWAY state" {
   assert_false(client.goaway_received())
   assert_eq(client.goaway_deadline_ms(), None)
   ignore(client.receive(Clock(0UL)))
-  ignore(client.send_goaway(10UL))
+  ignore(client.send_goaway({ uri: b"", timeout_ms: 10UL, }))
   assert_eq(client.goaway_deadline_ms(), Some(10UL))
   assert_false(client.goaway_received())
   let subscriber = client_session_ready()

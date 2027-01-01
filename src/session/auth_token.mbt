@@ -390,7 +390,10 @@ fn Session::resolve_inbound_auth_tokens(
               size
             if auth_token_seen(seen, token_type, value) {
               match request_error {
-                None => request_error = Some(request_error_malformed_auth_token)
+                None =>
+                  request_error = Some(
+                    @protocol.request_error_malformed_auth_token,
+                  )
                 Some(_) => ()
               }
             } else {
@@ -417,13 +420,17 @@ fn Session::resolve_inbound_auth_tokens(
                 if entry.expired {
                   match request_error {
                     None =>
-                      request_error = Some(request_error_expired_auth_token)
+                      request_error = Some(
+                        @protocol.request_error_expired_auth_token,
+                      )
                     Some(_) => ()
                   }
                 } else if auth_token_seen(seen, entry.token_type, entry.value) {
                   match request_error {
                     None =>
-                      request_error = Some(request_error_malformed_auth_token)
+                      request_error = Some(
+                        @protocol.request_error_malformed_auth_token,
+                      )
                     Some(_) => ()
                   }
                 } else {
@@ -437,7 +444,10 @@ fn Session::resolve_inbound_auth_tokens(
           UseValue(token_type, value) => {
             if auth_token_seen(seen, token_type, value) {
               match request_error {
-                None => request_error = Some(request_error_malformed_auth_token)
+                None =>
+                  request_error = Some(
+                    @protocol.request_error_malformed_auth_token,
+                  )
                 Some(_) => ()
               }
             } else {

@@ -130,8 +130,8 @@ test "parameter helpers decode fetch order, rendezvous timeout, and fill order" 
   let ascending_fill : Array[@protocol.MessageParameter] = [
     FillParameters(ascending),
   ]
-  assert_true(fill_descending_from_parameters(descending_fill))
-  assert_false(fill_descending_from_parameters(ascending_fill))
+  assert_true(fill_descending_from_parameters(descending_fill, b""))
+  assert_false(fill_descending_from_parameters(ascending_fill, b""))
   let rendezvous : Array[@protocol.MessageParameter] = [
     RendezvousTimeout(1500UL),
   ]
@@ -202,6 +202,8 @@ test "outgoing publish tracking deduplicates active publishes per track" {
     track: { namespace_fields: [b"demo"], name: b"video", },
     track_alias: TrackAlias(1UL),
     subscribe_tracks_request_id: RequestId(0UL),
+    subscriber_priority: 128,
+    group_order: Ascending,
     request_stream: None,
     accepted: false,
     link_created: false,
@@ -651,12 +653,17 @@ test "direct subscription helpers detect links and pending requests" {
     track_key: "track-a",
     track_alias: TrackAlias(1UL),
     kind: RegisteredSubscription,
+    subscriber_priority: 128,
+    publisher_priority: 128,
+    group_order: Ascending,
+    scheduler: LinkScheduler::new(1L),
     stopping: false,
     retry_on_timer: false,
     retry_delay_ms: 0UL,
     retry_due_ms: 0UL,
     active: true,
     done_sent: false,
+    queued_datagram_bytes: 0UL,
     active_targets: {},
     fill_pending: 0,
     pending_done: None,
@@ -682,7 +689,7 @@ test "direct subscription helpers detect links and pending requests" {
       track,
       track_key: "track-a",
       deadline_ms: 0UL,
-      fill_descending: false,
+      parameters: [],
     },
   ]
   assert_true(pending_subscriptions_hold_track(pending, 7L, "track-a"))

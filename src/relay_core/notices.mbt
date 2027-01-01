@@ -40,16 +40,54 @@ fn RelayCore::handle_object_datagram(
       ..datagram,
       track_alias: link.track_alias.to_uint64(),
     }
-    match
-      target_conn.operations.send_object_datagram(
-        link.subscription_stream,
-        rewritten,
-      ) {
-      Ok(_) => ()
-      Err(Driver(_)) => self.queue_cleanup(target_conn.id)
-      Err(Session(error)) =>
-        self.record_dropped_datagram(conn.id, target_conn.id, error)
+    let publisher_priority = match rewritten.publisher_priority {
+      Some(value) => value
+      None => link.publisher_priority
     }
+    let bytes = object_datagram_bytes(rewritten)
+    if buffer_would_exceed(
+        link.queued_datagram_bytes,
+        bytes,
+        self.config.max_link_queued_bytes,
+      ) ||
+      buffer_would_exceed(
+        self.connection_buffered_bytes(link.connection_id),
+        bytes,
+        self.config.max_buffered_bytes_per_connection,
+      ) ||
+      buffer_would_exceed(
+        self.buffered_bytes,
+        bytes,
+        self.config.max_buffered_bytes_total,
+      ) {
+      self.link_overflows = self.link_overflows + 1UL
+      self.dropped_datagrams = self.dropped_datagrams + 1UL
+      continue
+    }
+    link.queued_datagram_bytes = link.queued_datagram_bytes + bytes
+    self.add_connection_buffered_bytes(link.connection_id, bytes)
+    self.buffered_bytes = self.buffered_bytes + bytes
+    self.push_schedule_item(link, {
+      kind: DatagramItem,
+      link_id: link.id,
+      target_id: 0L,
+      request_id: None,
+      source_connection_id: conn.id,
+      subscriber_priority: link.subscriber_priority,
+      publisher_priority,
+      group_id: rewritten.group_id,
+      subgroup_id: None,
+      object_id: rewritten.object_id,
+      fill: false,
+      fill_order_differs: false,
+      order: link.group_order,
+      frame: None,
+      datagram: Some(rewritten),
+      bytes,
+      seq: 0UL,
+      order_seq: 0UL,
+    })
+    self.flush_connection_links(target_conn)
   }
 }
 
