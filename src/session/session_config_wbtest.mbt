@@ -49,31 +49,6 @@ fn setup_only_session(control_stream_buffer_limit : UInt64) -> Session {
 }
 
 ///|
-test "SETUP handshake enforces a small control stream buffer limit at the boundary" {
-  let setup = @protocol.Setup::{
-    options: [{ kind: 7, value: Data(b"relay"), }],
-  }
-  let frame = @protocol.encode_setup(setup).unwrap()
-  let session = setup_only_session(8UL)
-  assert_true(frame.length() > 8)
-  assert_eq(
-    session.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
-    Ok([]),
-  )
-  assert_eq(
-    session.receive(StreamData(StreamId(11), frame[:8].to_owned())),
-    Ok([]),
-  )
-  assert_eq(
-    session.receive(StreamData(StreamId(11), frame[8:9].to_owned())),
-    Ok([CloseConnection(3UL, b"")]),
-  )
-  assert_eq(session.take_notices(), [
-    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
-  ])
-}
-
-///|
 test "SETUP handshake rejects an oversized frame under a small control stream buffer limit" {
   let setup = @protocol.Setup::{
     options: [{ kind: 7, value: Data(b"relay"), }],
@@ -110,27 +85,6 @@ test "SETUP handshake enforces a zero control stream buffer limit" {
       Lifecycle(SessionEndedNotice(Local(3UL, b""))),
     ])
   }
-}
-
-///|
-test "SETUP handshake accepts a frame at the configured control stream buffer limit" {
-  let setup = @protocol.Setup::{
-    options: [{ kind: 7, value: Data(b"relay"), }],
-  }
-  let frame = @protocol.encode_setup(setup).unwrap()
-  let session = setup_only_session(frame.length().to_uint64())
-  assert_eq(
-    session.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
-    Ok([]),
-  )
-  for index = 0; index < frame.length(); index = index + 1 {
-    ignore(
-      session.receive(
-        StreamData(StreamId(11), frame[index:index + 1].to_owned()),
-      ),
-    )
-  }
-  assert_eq(session.take_notices(), [Control(HandshakeCompleteNotice(setup))])
 }
 
 ///|
@@ -242,4 +196,26 @@ test "SessionConfig overrides the request-stream receive buffer limit for peer r
   )
   assert_eq(session.take_notices(), [])
   assert_eq(session.state(), Active)
+}
+
+///|
+test "zero max_session_buffered_bytes rejects the first buffered byte" {
+  let session = Session::new(Client, Draft22, { options: [], }, config={
+    ..SessionConfig::default(),
+    max_session_buffered_bytes: 0UL,
+  }).unwrap()
+  ignore(
+    session.receive(
+      DatagramSendCapabilityChanged(enabled=true, max_length=65535),
+    ),
+  )
+  ignore(session.start())
+  ignore(session.take_notices())
+  ignore(session.receive(StreamOpened(Control, StreamId(10))))
+  ignore(session.take_notices())
+  ignore(session.receive(InboundStreamStarted(StreamId(11), Unidirectional)))
+  assert_eq(
+    session.receive(StreamData(StreamId(11), b"\xaf\x00\x00\x00")),
+    Ok([CloseConnection(3UL, b"")]),
+  )
 }

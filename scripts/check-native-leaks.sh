@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-source scripts/interop-relay.sh
+source scripts/lib/interop-relay.sh
 
 if ! command -v valgrind >/dev/null 2>&1; then
   echo "valgrind is required; run this script inside the Nix devShell" >&2

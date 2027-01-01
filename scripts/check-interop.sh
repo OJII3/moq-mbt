@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-source scripts/interop-relay.sh
+source scripts/lib/interop-relay.sh
 implementation_version=$(sed -n 's/^pub let implementation_version : String = "\([^"]*\)"$/\1/p' src/protocol/version.mbt | head -n 1)
 if [[ -z "$implementation_version" ]]; then
   echo "could not read implementation_version from src/protocol/version.mbt" >&2

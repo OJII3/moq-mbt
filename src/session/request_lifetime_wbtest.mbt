@@ -1,6 +1,6 @@
 ///|
 fn assert_request_lifetime_actions(
-  actual : @lifecycle.RequestLifetimeActions,
+  actual : @moq_lifecycle.RequestLifetimeActions,
   expected : (Bool, Bool, Bool),
 ) -> Unit raise {
   assert_eq(actual.abort_send, expected.0)
@@ -17,7 +17,7 @@ test "request lifetime applies crossed terminal events once" {
   let peer_stop = (true, true, true)
   let notify_only = (false, false, true)
   let cases : Array[
-    (Array[@lifecycle.RequestLifetimeEvent], Array[(Bool, Bool, Bool)]),
+    (Array[@moq_lifecycle.RequestLifetimeEvent], Array[(Bool, Bool, Bool)]),
   ] = [
     (
       [Cancel(1UL), PeerReset(1UL), PeerStop(1UL), PeerFin],
@@ -41,7 +41,7 @@ test "request lifetime applies crossed terminal events once" {
     ([LocalFin, PeerFin, Cancel(8UL)], [none, none, notify_only]),
   ]
   for (events, expected) in cases {
-    let mut lifetime = @lifecycle.RequestLifetime::new()
+    let mut lifetime = @moq_lifecycle.RequestLifetime::new()
     for index in 0..<events.length() {
       let update = lifetime.transition(events[index], true)
       lifetime = update.state
@@ -52,7 +52,7 @@ test "request lifetime applies crossed terminal events once" {
 
 ///|
 test "request lifetime defers transport actions until a canceled stream opens" {
-  let mut lifetime = @lifecycle.RequestLifetime::new()
+  let mut lifetime = @moq_lifecycle.RequestLifetime::new()
   let first = lifetime.transition(Cancel(1UL), false)
   lifetime = first.state
   assert_request_lifetime_actions(first.actions, (false, false, false))
@@ -62,4 +62,42 @@ test "request lifetime defers transport actions until a canceled stream opens" {
   let third = lifetime.transition(Cancel(1UL), true)
   lifetime = third.state
   assert_request_lifetime_actions(third.actions, (false, false, false))
+}
+
+///|
+test "track_request_pending distinguishes pending from accepted or rejected" {
+  let client = client_session_ready()
+  let (request_id, _) = client
+    .subscribe_track(client_track(b"pending"))
+    .unwrap()
+  assert_true(client.track_request_pending(request_id))
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(20))))
+  let response = @protocol.SubscribeOkMessage::{
+    track_alias: 1UL,
+    parameters: [],
+    properties: b"",
+  }
+  ignore(
+    client.receive(
+      StreamData(StreamId(20), @protocol.encode_subscribe_ok(response).unwrap()),
+    ),
+  )
+  assert_false(client.track_request_pending(request_id))
+  let (rejected_id, _) = client
+    .subscribe_track(client_track(b"rejected"))
+    .unwrap()
+  assert_true(client.track_request_pending(rejected_id))
+  ignore(client.receive(StreamOpened(Request(rejected_id), StreamId(22))))
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x10UL,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  ignore(
+    client.receive(
+      StreamData(StreamId(22), @protocol.encode_request_error(error).unwrap()),
+    ),
+  )
+  assert_false(client.track_request_pending(rejected_id))
 }

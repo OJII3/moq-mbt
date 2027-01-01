@@ -198,13 +198,13 @@ pub(all) enum DecodeResult[T] {
 
 ///|
 fn vi64_width(value : UInt64) -> Int32 {
-  @vi64.encoded_width_of(value).to_int()
+  @moq_vi64.encoded_width_of(value).to_int()
 }
 
 ///|
 /// Encode a non-negative integer with the Draft 22 variable-length prefix form.
 pub fn encode_vi64(value : UInt64) -> Bytes {
-  @vi64.encode_vi64(value)
+  @moq_vi64.encode_vi64(value)
 }
 
 ///|
@@ -265,14 +265,14 @@ fn ByteWriter::write_byte(self : ByteWriter, value : Byte) -> Unit {
 
 ///|
 fn ByteWriter::write_vi64(self : ByteWriter, value : UInt64) -> Unit {
-  let width = @vi64.encoded_width_of(value).to_int()
+  let width = @moq_vi64.encoded_width_of(value).to_int()
   if self.counting {
     self.len += width
     return
   }
   self.ensure(width)
   let offset = self.len
-  ignore(@vi64.write_vi64_at(self.data, offset, value))
+  ignore(@moq_vi64.write_vi64_at(self.data, offset, value))
   self.len = offset + width
 }
 
@@ -345,7 +345,7 @@ fn ByteWriter::finish(self : ByteWriter) -> Bytes {
 
 ///|
 fn read_vi64(input : Bytes, offset : Int32, end : Int32) -> (UInt64, Int32)? {
-  @vi64.decode_vi64(input, offset, end)
+  @moq_vi64.decode_vi64(input, offset, end)
 }
 
 ///|
@@ -354,7 +354,7 @@ fn read_vi64_view(
   offset : Int32,
   end : Int32,
 ) -> (UInt64, Int32)? {
-  @vi64.decode_vi64_view(input, offset, end)
+  @moq_vi64.decode_vi64_view(input, offset, end)
 }
 
 ///|
@@ -458,7 +458,7 @@ pub fn property_varint_values(
 pub fn property_varint_matches_spans(
   properties : Bytes,
   wanted : UInt64,
-  spans : FixedArray[@moq_core.FilterSpan],
+  spans : FixedArray[@moq_primitives.FilterSpan],
 ) -> Result[Bool, DecodeError] {
   let mut matched = false
   let mut next = 0
@@ -475,7 +475,7 @@ pub fn property_varint_matches_spans(
     if kind == wanted {
       match value {
         VarInt(number) =>
-          if !matched && @moq_core.value_in_filter_spans(number, spans) {
+          if !matched && @moq_primitives.value_in_filter_spans(number, spans) {
             matched = true
           }
         Blob => ()
@@ -499,7 +499,7 @@ fn vi64_required(input : BytesView, offset : Int32) -> Int32 {
   if offset >= input.length() {
     offset + 1
   } else {
-    offset + @vi64.decoded_width_of(input[offset].to_int()).to_int()
+    offset + @moq_vi64.decoded_width_of(input[offset].to_int()).to_int()
   }
 }
 

@@ -18,7 +18,7 @@ fn resolve_delivery_timeout(
     }
     match value {
       Some(value) =>
-        return @moq_core.min_nonzero_timeout(publisher_timeout, value)
+        return @moq_primitives.min_nonzero_timeout(publisher_timeout, value)
       None => ()
     }
   }
@@ -108,7 +108,7 @@ fn Session::subgroup_deadline(
   let duration = self.delivery_timeout(
     subscription_stream, @protocol.track_property_subgroup_delivery_timeout,
   )
-  @moq_core.deadline_after_optional(finished_ms, duration)
+  @moq_primitives.deadline_after_optional(finished_ms, duration)
 }
 
 ///|
@@ -124,7 +124,7 @@ fn object_chunk_action_with_timeout(
     SendObjectChunk(
       stream,
       bytes,
-      @moq_core.deadline_after(first_byte_ms, duration),
+      @moq_primitives.deadline_after(first_byte_ms, duration),
     )
   }
 }
@@ -137,14 +137,16 @@ fn object_datagram_action_with_timeout(
   object_timeout : UInt64,
   subgroup_timeout : UInt64,
 ) -> SessionAction {
-  let duration = @moq_core.min_nonzero_timeout(object_timeout, subgroup_timeout)
+  let duration = @moq_primitives.min_nonzero_timeout(
+    object_timeout, subgroup_timeout,
+  )
   if duration == 0UL {
     SendDatagram(token, bytes)
   } else {
     SendObjectDatagram(
       token,
       bytes,
-      @moq_core.deadline_after(first_byte_ms, duration),
+      @moq_primitives.deadline_after(first_byte_ms, duration),
     )
   }
 }

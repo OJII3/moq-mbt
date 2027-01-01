@@ -354,7 +354,7 @@ fn deferred_dispatch_refusal(
 ) -> DriverDispatchResult? {
   if max_actions < 0L ||
     max_bytes < 0L ||
-    !@moq_core.pending_batch_fits_limits(
+    !@moq_primitives.pending_batch_fits_limits(
       batch_count, batch_bytes, max_actions, max_bytes,
     ) {
     Some(TooLarge)
@@ -461,11 +461,11 @@ fn[T] SessionDriver::admit_and_append_actions(
     }
     appended += 1
   }
-  let result = if !@moq_core.pending_batch_fits_limits(
+  let result = if !@moq_primitives.pending_batch_fits_limits(
       count, bytes, max_actions, max_bytes,
     ) {
     TooLarge
-  } else if !@moq_core.pending_totals_fit_limits(
+  } else if !@moq_primitives.pending_totals_fit_limits(
       count, bytes, base_count, base_bytes, max_actions, max_bytes,
     ) {
     QueueFull
@@ -712,7 +712,7 @@ fn[T] SessionDriver::notice_fits_limits(
   if admits_single_notice_over_byte_budget(count, max_count) {
     return true
   }
-  @moq_core.pending_totals_fit_limits(
+  @moq_primitives.pending_totals_fit_limits(
     1L, bytes, count, total, max_count, max_bytes,
   )
 }
@@ -957,7 +957,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
           self.pending_forget(item)
           self.repump = true
         } else if action is SendObjectChunk(_, _, deadline) &&
-          @moq_core.deadline_reached(self.current_time(), deadline) {
+          @moq_primitives.deadline_reached(self.current_time(), deadline) {
           self.pending_forget(item)
           aborted_streams = aborted_stream_mark(aborted_streams, stream)
           self.drop_deferred_sends_for_stream(stream)
@@ -976,7 +976,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
             SendFin(_, _) => true
             _ => false
           }
-          let end = @moq_core.next_chunk_end(
+          let end = @moq_primitives.next_chunk_end(
             item.offset,
             bytes.length(),
             self.config.max_send_chunk_bytes,
@@ -1040,7 +1040,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
         }
       SendDatagram(token, bytes) | SendObjectDatagram(token, bytes, _) =>
         if action is SendObjectDatagram(_, _, deadline) &&
-          @moq_core.deadline_reached(self.current_time(), deadline) {
+          @moq_primitives.deadline_reached(self.current_time(), deadline) {
           self.pending_forget(item)
           self.note_action_deadline_expired(DatagramSend(token))
         } else if self.blocked_datagrams || self.at_datagram_limit() {

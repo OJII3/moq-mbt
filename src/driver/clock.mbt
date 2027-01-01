@@ -16,7 +16,7 @@ fn DriverClock::sample(self : DriverClock) -> UInt64 {
     Some(source) => source()
     None => self.now_ms
   }
-  self.now_ms = @moq_core.monotonic_clock_next(self.now_ms, observed)
+  self.now_ms = @moq_primitives.monotonic_clock_next(self.now_ms, observed)
   self.now_ms
 }
 
@@ -30,7 +30,10 @@ pub fn[T] SessionDriver::set_now_ms(
   now_ms : UInt64,
 ) -> Unit {
   self.clock.source = None
-  self.clock.now_ms = @moq_core.monotonic_clock_next(self.clock.now_ms, now_ms)
+  self.clock.now_ms = @moq_primitives.monotonic_clock_next(
+    self.clock.now_ms,
+    now_ms,
+  )
   self.clock.configured = true
 }
 

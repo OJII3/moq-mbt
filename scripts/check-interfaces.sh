@@ -22,7 +22,31 @@ case "$mode" in
     ;;
 esac
 
-js_packages=(src/js_adapter src/cmd/web_interop_probe)
+js_packages=()
+while IFS= read -r pkg; do
+  js_packages+=("$pkg")
+done < <(
+  find src -name moon.pkg -exec awk '
+    {
+      line = $0
+      comment = index(line, "//")
+      if (comment > 0) line = substr(line, 1, comment - 1)
+      comment = index(line, "#")
+      if (comment > 0) line = substr(line, 1, comment - 1)
+      if (match(line, /supported_targets[[:space:]]*=[[:space:]]*"[^"]*"/)) {
+        value = substr(line, RSTART, RLENGTH)
+        sub(/^[^"]*"/, "", value)
+        sub(/"$/, "", value)
+        count = split(value, tokens, /[[:space:],]+/)
+        for (i = 1; i <= count; i++) {
+          if (tokens[i] == "js") {
+            print FILENAME
+            next
+          }
+        }
+      }
+    }' {} + | sed 's#/moon.pkg$##' | sort -u
+)
 
 task_tmp=$(mktemp -d)
 restore() {

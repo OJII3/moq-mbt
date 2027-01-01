@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-source scripts/interop-relay.sh
+source scripts/lib/interop-relay.sh
 
 task_tmp=$(mktemp -d)
 cleanup() {

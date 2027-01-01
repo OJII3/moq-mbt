@@ -116,7 +116,9 @@ fn Session::terminate_fetch(
 }
 
 ///|
-fn fetch_core_point(location : @protocol.FetchLocation) -> @moq_core.FetchPoint {
+fn fetch_core_point(
+  location : @protocol.FetchLocation,
+) -> @moq_primitives.FetchPoint {
   { group: location.group, object: location.object, }
 }
 
@@ -127,7 +129,7 @@ fn fetch_location(group : UInt64, object : UInt64) -> @protocol.FetchLocation {
 
 ///|
 fn fetch_location_from_core(
-  point : @moq_core.FetchPoint,
+  point : @moq_primitives.FetchPoint,
 ) -> @protocol.FetchLocation {
   fetch_location(point.group, point.object)
 }
@@ -137,7 +139,7 @@ fn location_filter_from_fetch_range(
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
 ) -> Result[@protocol.LocationFilter, SessionError] {
-  if @moq_core.fetch_range_invalid(
+  if @moq_primitives.fetch_range_invalid(
       fetch_core_point(start),
       fetch_core_point(end),
     ) {
@@ -162,7 +164,7 @@ fn location_filter_from_fetch_range(
         start.group,
         start.object,
         end.group,
-        @moq_core.previous_object(end.object),
+        @moq_primitives.previous_object(end.object),
       ),
     )
   }
@@ -173,7 +175,7 @@ fn exclusive_end_from_inclusive(
   location : @protocol.FetchLocation,
 ) -> @protocol.FetchLocation {
   fetch_location_from_core(
-    @moq_core.exclusive_end_point(fetch_core_point(location)),
+    @moq_primitives.exclusive_end_point(fetch_core_point(location)),
   )
 }
 
@@ -184,7 +186,9 @@ fn fetch_range_from_location_filter(
 ) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
   let open_end = fetch_location(0xffffffffffffffffUL, 0UL)
   let exclusive_end = fn(group : UInt64, object : UInt64) {
-    fetch_location_from_core(@moq_core.exclusive_end_point({ group, object, }))
+    fetch_location_from_core(
+      @moq_primitives.exclusive_end_point({ group, object, }),
+    )
   }
   match filter {
     Unfiltered => Some((fetch_location(0UL, 0UL), open_end))
@@ -194,7 +198,7 @@ fn fetch_range_from_location_filter(
           Some(
             (
               fetch_location(
-                @moq_core.relative_start_group(largest_group, groups_back),
+                @moq_primitives.relative_start_group(largest_group, groups_back),
                 0UL,
               ),
               exclusive_end(largest_group, largest_object),
@@ -205,7 +209,7 @@ fn fetch_range_from_location_filter(
     NextObject =>
       match largest {
         Some((largest_group, largest_object)) => {
-          let start = @moq_core.next_object_start(
+          let start = @moq_primitives.next_object_start(
             Some({ group: largest_group, object: largest_object, }),
           )
           if start.impossible {
@@ -230,7 +234,7 @@ fn fetch_range_from_location_filter(
         (
           fetch_location(group, object),
           fetch_location_from_core(
-            @moq_core.exclusive_end_point({
+            @moq_primitives.exclusive_end_point({
               group: end_group,
               object: end_object,
             }),
@@ -359,7 +363,7 @@ fn Session::fetch_track(
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
-  if @moq_core.fetch_range_invalid(
+  if @moq_primitives.fetch_range_invalid(
       fetch_core_point(start),
       fetch_core_point(end),
     ) {
@@ -378,7 +382,7 @@ fn Session::fetch_track(
   }
   match
     @protocol.encode_fetch({
-      request_id: @lifecycle.peek_request_id(self.next_request_id),
+      request_id: @moq_lifecycle.peek_request_id(self.next_request_id),
       track,
       parameters,
     }) {
@@ -707,7 +711,9 @@ fn Session::update_fetch(
   if fetch.pending_update_id is Some(_) {
     return Err(RequestUpdatePending)
   }
-  let update_id = RequestId(@lifecycle.peek_request_id(self.next_request_id))
+  let update_id = RequestId(
+    @moq_lifecycle.peek_request_id(self.next_request_id),
+  )
   let encoded = match
     @protocol.encode_request_update(
       { request_id: update_id.to_uint64(), parameters, },
@@ -1145,7 +1151,7 @@ fn fetch_location_in_range(
   fetch : ClientFetch,
   location : @protocol.FetchLocation,
 ) -> Bool {
-  @moq_core.fetch_location_in_range(
+  @moq_primitives.fetch_location_in_range(
     fetch_core_point(fetch.start),
     fetch_core_point(fetch.end_location.unwrap_or(fetch.end)),
     fetch_core_point(location),
@@ -1157,7 +1163,7 @@ fn fetch_location_not_after(
   end : @protocol.FetchLocation,
   requested_end : @protocol.FetchLocation,
 ) -> Bool {
-  @moq_core.fetch_location_not_after(
+  @moq_primitives.fetch_location_not_after(
     fetch_core_point(end),
     fetch_core_point(requested_end),
   )
@@ -1496,36 +1502,38 @@ fn resolve_fill_range(
   largest : (UInt64, UInt64)?,
 ) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
   guard largest is Some((largest_group, largest_object)) else { return None }
-  let largest_point = @moq_core.FetchPoint::{
+  let largest_point = @moq_primitives.FetchPoint::{
     group: largest_group,
     object: largest_object,
   }
   let window = match filter {
     Unfiltered =>
-      @moq_core.fill_range_from_inclusive_bounds(
+      @moq_primitives.fill_range_from_inclusive_bounds(
         { group: 0UL, object: 0UL, },
         largest_point,
       )
     RelativeStart(groups_back) => {
-      let group = @moq_core.relative_start_group(largest_group, groups_back)
-      @moq_core.fill_range_from_inclusive_bounds(
+      let group = @moq_primitives.relative_start_group(
+        largest_group, groups_back,
+      )
+      @moq_primitives.fill_range_from_inclusive_bounds(
         { group, object: 0UL, },
         largest_point,
       )
     }
     NextObject => None
     AbsoluteStart(group, object) =>
-      @moq_core.fill_range_from_inclusive_bounds(
+      @moq_primitives.fill_range_from_inclusive_bounds(
         { group, object, },
         largest_point,
       )
     AbsoluteGroupRange(group, object, end_group) =>
-      @moq_core.fill_range_from_inclusive_bounds({ group, object, }, {
+      @moq_primitives.fill_range_from_inclusive_bounds({ group, object, }, {
         group: end_group,
         object: 0xffffffffffffffffUL,
       })
     AbsoluteRange(group, object, end_group, end_object) =>
-      @moq_core.fill_range_from_inclusive_bounds({ group, object, }, {
+      @moq_primitives.fill_range_from_inclusive_bounds({ group, object, }, {
         group: end_group,
         object: end_object,
       })

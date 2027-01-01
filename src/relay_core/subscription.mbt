@@ -50,7 +50,7 @@ fn RelayCore::handle_subscription(
       } else {
         milliseconds
       }
-      let deadline = @moq_core.deadline_after(self.now_ms, capped)
+      let deadline = @moq_primitives.deadline_after(self.now_ms, capped)
       self.pending_subscriptions.push({
         connection_id: conn.id,
         token,
@@ -686,10 +686,10 @@ fn RelayCore::schedule_publish_done_retry(
   }
   link.retry_on_timer = true
   link.retry_delay_ms = delay
-  let due = @moq_core.deadline_after(self.now_ms, delay)
+  let due = @moq_primitives.deadline_after(self.now_ms, delay)
   link.retry_due_ms = due
   self.retry_links[link.id] = connection_id
-  self.retry_deadline_ms = @moq_core.min_deadline(
+  self.retry_deadline_ms = @moq_primitives.min_deadline(
     self.retry_deadline_ms,
     Some(due),
   )
@@ -720,7 +720,10 @@ fn RelayCore::recompute_retry_deadline(self : RelayCore) -> Unit {
     match conn.links_by_id.get(link_id) {
       Some(link) =>
         if link.retry_on_timer && link.active && !link.done_sent {
-          earliest = @moq_core.min_deadline(earliest, Some(link.retry_due_ms))
+          earliest = @moq_primitives.min_deadline(
+            earliest,
+            Some(link.retry_due_ms),
+          )
         } else {
           stale.push(link_id)
         }

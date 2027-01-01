@@ -476,7 +476,7 @@ fn ReplayResponder::handle_fetch_requested(
             }
           }
           let resolved_start = @protocol.FetchLocation::{
-            group: @moq_core.relative_start_group(latest.0, groups_back),
+            group: @moq_primitives.relative_start_group(latest.0, groups_back),
             object: 0UL,
           }
           if replay_location_after(resolved_start, latest) {

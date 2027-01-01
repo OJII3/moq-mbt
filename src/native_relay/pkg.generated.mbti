@@ -1,0 +1,37 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/native_relay"
+
+import {
+  "OJII3/moq-mbt/native_transport",
+  "OJII3/moq-mbt/relay_core",
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+type RelayServer
+pub fn RelayServer::certificate_sha256(Self) -> Bytes
+pub fn RelayServer::close(Self) -> Unit
+pub fn RelayServer::drain(Self) -> Unit
+pub fn RelayServer::draining(Self) -> Bool
+pub fn RelayServer::listen_tls(@native_transport.ServerTls, String, Int32, config? : RelayServerConfig, clock? : () -> UInt64) -> Self raise @native_transport.TransportError
+pub fn RelayServer::poll(Self, Int32) -> Unit raise @native_transport.TransportError
+pub fn RelayServer::port(Self) -> Int32 raise @native_transport.TransportError
+pub fn RelayServer::run(Self, on_failures? : (Array[@relay_core.RelayFailure]) -> Unit) -> Unit raise @native_transport.TransportError
+pub fn RelayServer::stats(Self) -> @relay_core.RelayStats
+pub fn RelayServer::take_failures(Self) -> Array[@relay_core.RelayFailure]
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RelayServerConfig {
+  relay : @relay_core.RelayConfig
+  transport : @native_transport.TransportConfig
+}
+pub fn RelayServerConfig::default() -> Self
+
+// Type aliases
+pub using @relay_core {type RelayConfig}
+
+// Traits

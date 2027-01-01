@@ -1,18 +1,7 @@
 // Generated file, DON'T EDIT IT
 package "OJII3/moq-mbt/cmd/track_probe"
 
-import {
-  "OJII3/moq-mbt/transport",
-}
-
 // Values
-pub fn run_fetch(String, Int32, String, String, String, UInt64, UInt64, UInt64, UInt64, Int32, @transport.Trust) -> Unit raise
-
-pub fn run_late_join(String, Int32, String, String, String, @transport.Trust) -> Unit raise
-
-pub fn run_lifecycle(String, Int32, String, @transport.Trust) -> Unit raise
-
-pub fn run_namespace(String, Int32, String, @transport.Trust) -> Unit raise
 
 // Errors
 

@@ -1,7 +1,7 @@
 ///|
 priv struct PartialObject {
   object_id : UInt64
-  mut write : @lifecycle.ObjectWriteState
+  mut write : @moq_lifecycle.ObjectWriteState
   mut first_byte_ms : UInt64?
 }
 

@@ -495,7 +495,7 @@ fn resolve_peer_fetch_bounds(
           }
           match largest {
             Some((group_id, object_id)) => {
-              let start_group = @moq_core.relative_start_group(
+              let start_group = @moq_primitives.relative_start_group(
                 group_id, groups_back,
               )
               if start_group > group_id {

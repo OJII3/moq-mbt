@@ -55,7 +55,7 @@ fn handle_subscriber_notices(
       Object(ObjectReceivedNotice(_, _, _, header, frames)) => {
         let (final_group, final_object) = state.end_of_track_final_location()
         for index in 0..<frames.length() {
-          if stream_frame_is_end_of_track(
+          if @interop_runner.stream_frame_is_end_of_track(
               frames,
               index,
               header.group_id,
@@ -108,7 +108,9 @@ fn handle_subscriber_notices(
           fail("Object Datagram Alias did not match SUBSCRIBE_OK")
         }
         let (final_group, final_object) = state.end_of_track_final_location()
-        if datagram_is_end_of_track(datagram, final_group, final_object) {
+        if @interop_runner.datagram_is_end_of_track(
+            datagram, final_group, final_object,
+          ) {
           println("Received Object Datagram (EndOfTrack status)")
         } else {
           guard state.expect_datagram else {
@@ -212,16 +214,16 @@ fn run_subscriber(
   objects_per_group : Int32,
   object_bytes : Int32,
   datagrams : Bool,
-  trust : @transport.Trust,
+  trust : @native_transport.Trust,
 ) -> Unit raise {
   let track = @protocol.TrackName::{
     namespace_fields: [@utf8.encode(namespace_field)],
     name: @utf8.encode(track_name),
   }
-  let (client, driver) = setup_client(host, port, path, trust)
+  let (client, driver) = @interop_runner.setup_client(host, port, path, trust)
   defer client.close()
   let operations = driver.operations()
-  let (request_id, notices, opened) = drive_session_result(
+  let (request_id, notices, opened) = @interop_runner.drive_session_result(
     operations.subscribe_track(track, parameters=[RendezvousTimeout(10000UL)]),
     driver,
   )
@@ -258,7 +260,9 @@ fn run_subscriber(
       AllocationFailed => fail("transport allocation failed")
       _ => ()
     }
-    let (notices, _) = drive_probe_transport_event(driver, event)
+    let (notices, _) = @interop_runner.drive_probe_transport_event(
+      driver, event,
+    )
     if handle_subscriber_notices(notices, state) {
       return
     }

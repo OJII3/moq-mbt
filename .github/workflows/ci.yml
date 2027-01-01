@@ -35,21 +35,21 @@ jobs:
         run: bash scripts/check-version-sync.sh
 
       - name: Check generated driver operations
-        run: python3 scripts/generate_driver_operations.py --check
+        run: python3 scripts/generate-driver-operations.py --check
 
       - name: Check generated session effects
-        run: python3 scripts/generate_session_effects.py --check
+        run: python3 scripts/generate-session-effects.py --check
 
       - name: Check JavaScript adapter
-        run: moon build --target js --deny-warn src/js_adapter src/cmd/web_interop_probe
+        run: moon build --target js --deny-warn src/webtransport_adapter src/cmd/web_interop_probe
 
       - name: Check generated interfaces
         run: bash scripts/check-interfaces.sh js
 
       - name: Run protocol and session tests on JavaScript and WebAssembly
         run: |
-          moon test --target js --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/js_adapter src/app src/replay
-          moon test --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/app src/replay
+          moon test --target js --deny-warn src/protocol src/moq_lifecycle src/moq_vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/webtransport_adapter src/subscription_queue src/replay
+          moon test --target wasm-gc --deny-warn src/protocol src/moq_lifecycle src/moq_vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/subscription_queue src/replay
 
   native:
     runs-on: ubuntu-24.04
@@ -132,7 +132,7 @@ jobs:
         run: moon update
 
       - name: Build native probes
-        run: moon build --target native src/cmd/moq_relay src/cmd/setup_probe src/cmd/track_probe
+        run: moon build --target native src/cmd/relay_server src/cmd/setup_probe src/cmd/track_probe
 
       - name: Run native relay server and TLS checks
         run: |
@@ -174,7 +174,7 @@ jobs:
           nix develop -c moon build --release --target js src/cmd/web_interop_probe
 
       - name: Pull pinned interop relay image
-        run: nix develop -c bash -c 'source scripts/interop-relay.sh; docker pull "$MOQ_INTEROP_RELAY_IMAGE"'
+        run: nix develop -c bash -c 'source scripts/lib/interop-relay.sh; docker pull "$MOQ_INTEROP_RELAY_IMAGE"'
 
       - name: Run interop checks and prove verified packages
         run: |
@@ -219,11 +219,11 @@ jobs:
 
       - name: Build probes
         run: |
-          nix develop -c moon build --target native src/cmd/moq_relay src/cmd/setup_probe src/cmd/track_probe
+          nix develop -c moon build --target native src/cmd/relay_server src/cmd/setup_probe src/cmd/track_probe
           nix develop -c moon build --release --target js src/cmd/web_interop_probe
 
       - name: Pull pinned interop relay image
-        run: nix develop -c bash -c 'source scripts/interop-relay.sh; docker pull "$MOQ_INTEROP_RELAY_IMAGE"'
+        run: nix develop -c bash -c 'source scripts/lib/interop-relay.sh; docker pull "$MOQ_INTEROP_RELAY_IMAGE"'
 
       - name: Run WebTransport and memory leak checks
         run: |

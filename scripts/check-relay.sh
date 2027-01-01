@@ -36,7 +36,7 @@ fail() {
   exit 1
 }
 
-relay_bin=_build/native/debug/build/cmd/moq_relay/moq_relay.exe
+relay_bin=_build/native/debug/build/cmd/relay_server/relay_server.exe
 setup_probe=_build/native/debug/build/cmd/setup_probe/setup_probe.exe
 track_probe=_build/native/debug/build/cmd/track_probe/track_probe.exe
 if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
@@ -45,7 +45,7 @@ if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
       fail "missing prebuilt binary: $binary (unset MOQ_SKIP_BUILD or build it first)"
     fi
   done
-elif ! moon build --target native src/cmd/moq_relay src/cmd/setup_probe src/cmd/track_probe \
+elif ! moon build --target native src/cmd/relay_server src/cmd/setup_probe src/cmd/track_probe \
   >"$task_tmp/build.log" 2>&1; then
   fail "build" "$task_tmp/build.log"
 fi

@@ -1,6 +1,6 @@
 import {
-  "OJII3/moq-mbt/moq_core",
-  "OJII3/moq-mbt/vi64",
+  "OJII3/moq-mbt/moq_primitives",
+  "OJII3/moq-mbt/moq_vi64",
   "moonbitlang/core/encoding/utf8",
 }
 

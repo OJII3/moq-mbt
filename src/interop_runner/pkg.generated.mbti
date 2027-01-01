@@ -1,0 +1,67 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/interop_runner"
+
+import {
+  "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/native_transport",
+  "OJII3/moq-mbt/protocol",
+  "OJII3/moq-mbt/session",
+}
+
+// Values
+pub fn datagram_is_end_of_track(@protocol.ObjectDatagram, UInt64, UInt64) -> Bool raise
+
+pub fn drive_probe_transport_event(@native_transport.QuicSessionDriver[ProbeClient], @native_transport.Event) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)])
+
+pub fn[A] drive_session_result(Result[A, @driver.SessionOperationError], @native_transport.QuicSessionDriver[ProbeClient]) -> (A, Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise
+
+pub fn[A] drive_session_result_with_context(Result[A, @driver.SessionOperationError], @native_transport.QuicSessionDriver[ProbeClient], String) -> (A, Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)]) raise
+
+pub fn interop_client_mode(Array[String]) -> Bool
+
+pub fn lifecycle_poll(LifecyclePeer, Int32) -> Array[@session.SessionNotice] raise
+
+pub fn lifecycle_request_stream(Array[(@session.StreamPurpose, Int64)], UInt64) -> Int64 raise
+
+pub fn run_interop_client(Array[String]) -> Unit
+
+pub fn setup_client(String, Int32, String, @native_transport.Trust, timeout_ms? : UInt64, webtransport? : Bool) -> (ProbeClient, @native_transport.QuicSessionDriver[ProbeClient]) raise
+
+pub fn stream_frame_is_end_of_track(Array[@protocol.SubgroupFrame], Int32, UInt64, UInt64, UInt64) -> Bool raise
+
+pub fn take_driver_events(@native_transport.QuicSessionDriver[ProbeClient]) -> (Array[@session.SessionNotice], Array[(@session.StreamPurpose, Int64)])
+
+// Errors
+
+// Types and methods
+pub(all) struct LifecyclePeer {
+  client : ProbeClient
+  operations : @driver.SessionOperations
+  driver : @native_transport.QuicSessionDriver[ProbeClient]
+  closed_streams : Map[Int64, Bool]
+}
+
+pub struct ProbeClient {
+  // private fields
+}
+pub fn ProbeClient::close(Self) -> Unit
+pub fn ProbeClient::datagram_send_capability(Self) -> @native_transport.DatagramSendCapability raise @native_transport.TransportError
+pub fn ProbeClient::has_stream_capacity(Self) -> Bool raise @native_transport.TransportError
+pub fn ProbeClient::next_event(Self, Int32) -> @native_transport.Event raise @native_transport.TransportError
+pub fn ProbeClient::send_datagram(Self, Bytes) -> @native_transport.DatagramSendId raise @native_transport.TransportError
+pub impl @native_transport.ConnectionOps for ProbeClient
+
+pub struct TrustOptions {
+  roots : Array[String]
+  fingerprints : Array[String]
+  mut system_roots : Bool?
+  mut disable_verify : Bool
+}
+pub fn TrustOptions::new() -> Self
+pub fn TrustOptions::parse_arg(Self, String) -> Bool raise @native_transport.TransportError
+pub fn TrustOptions::resolve(Self) -> @native_transport.Trust raise @native_transport.TransportError
+pub fn TrustOptions::set_disable_verify(Self) -> Unit
+
+// Type aliases
+
+// Traits

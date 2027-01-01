@@ -44,7 +44,7 @@ if [[ -z "${PLAYWRIGHT_CORE_PATH:-}" ]]; then
   exit 1
 fi
 
-relay_bin=_build/native/debug/build/cmd/moq_relay/moq_relay.exe
+relay_bin=_build/native/debug/build/cmd/relay_server/relay_server.exe
 setup_probe=_build/native/debug/build/cmd/setup_probe/setup_probe.exe
 track_probe=_build/native/debug/build/cmd/track_probe/track_probe.exe
 browser_bundle=_build/js/release/build/cmd/web_interop_probe/web_interop_probe.js
@@ -56,7 +56,7 @@ if [[ ${MOQ_SKIP_BUILD:-0} == 1 ]]; then
   done
 else
   if ! moon build --target native \
-    src/cmd/moq_relay src/cmd/setup_probe src/cmd/track_probe \
+    src/cmd/relay_server src/cmd/setup_probe src/cmd/track_probe \
     >"$task_tmp/build-native.log" 2>&1; then
     fail "native build" "$task_tmp/build-native.log"
   fi
@@ -112,7 +112,7 @@ timeout --signal=TERM --kill-after=5s "$scenario_timeout" \
   >"$task_tmp/raw.log" 2>&1 &
 raw_pid=$!
 timeout --signal=TERM --kill-after=5s "$browser_timeout" \
-  node scripts/check-interop-webtransport.cjs \
+  node scripts/lib/interop-webtransport.cjs \
   "https://127.0.0.1:$port/" "$fingerprint" \
   >"$task_tmp/webtransport.log" 2>&1 &
 webtransport_pid=$!
@@ -161,7 +161,7 @@ run_browser_case() {
   shift 3
   local log="$task_tmp/$log_name.log"
   if ! timeout --signal=TERM --kill-after=5s "$browser_timeout" \
-    env "$@" node scripts/check-interop-browser-e2e.cjs \
+    env "$@" node scripts/lib/interop-browser-e2e.cjs \
     "$mode" "https://127.0.0.1:$port/" "$fingerprint" "$port" \
     "$browser_bundle" >"$log" 2>&1; then
     fail "$label" "$log"

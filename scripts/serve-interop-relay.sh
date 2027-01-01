@@ -2,7 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-source scripts/interop-relay.sh
+source scripts/lib/interop-relay.sh
 task_tmp=$(mktemp -d)
 cleanup() {
   interop_relay_stop
@@ -28,6 +28,6 @@ printf 'WebTransport protocol offer: moqt-22\n'
 interop_relay_start "$task_tmp/cert.pem" "$task_tmp/key.pem" "$port" \
   "$task_tmp/relay.log"
 
-node scripts/check-interop-webtransport.cjs \
+node scripts/lib/interop-webtransport.cjs \
   "https://127.0.0.1:$port/" "$fingerprint"
 tail -f "$task_tmp/relay.log"

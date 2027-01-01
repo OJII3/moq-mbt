@@ -145,3 +145,52 @@ test "resolved peer update IDs are released and history eviction forgets old IDs
     Ok([CloseConnection(4UL, b"")]),
   )
 }
+
+///|
+test "zero max_pending_peer_updates disables the pending update bound" {
+  let publisher = client_session_ready(config={
+    ..SessionConfig::default(),
+    max_pending_peer_updates: 0UL,
+  })
+  let prefix = @protocol.TrackNamespace::{ fields: [b"old"], }
+  ignore(publisher.receive(InboundStreamStarted(StreamId(72), Bidirectional)))
+  ignore(publisher.take_notices())
+  ignore(
+    publisher.receive(
+      StreamData(
+        StreamId(72),
+        @protocol.encode_subscribe_namespace({
+          request_id: 1UL,
+          track_namespace: prefix,
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+  )
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .accept_namespace_subscription(InboundRequest::new(1UL, 72), [])
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  let first = @protocol.encode_request_update(
+    { request_id: 3UL, parameters: [TrackNamespacePrefix(prefix)], },
+    RequestStream,
+  ).unwrap()
+  let second = @protocol.encode_request_update(
+    { request_id: 5UL, parameters: [TrackNamespacePrefix(prefix)], },
+    RequestStream,
+  ).unwrap()
+  assert_eq(publisher.receive(StreamData(StreamId(72), first)), Ok([]))
+  ignore(publisher.take_notices())
+  assert_eq(publisher.receive(StreamData(StreamId(72), second)), Ok([]))
+  assert_eq(publisher.take_notices(), [
+    Namespace(
+      PeerNamespaceSubscriptionUpdateRequestedNotice(
+        InboundRequestUpdate::new(1UL, 5UL, 72),
+        prefix,
+      ),
+    ),
+  ])
+}

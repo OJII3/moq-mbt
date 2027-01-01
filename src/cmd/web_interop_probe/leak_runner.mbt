@@ -79,7 +79,7 @@ extern "js" fn ffi_leak_error(message : String) -> @js.Any =
 
 ///|
 fn leak_stats_result(
-  stats : @js_adapter.WebTransportStreamStatistics,
+  stats : @webtransport_adapter.WebTransportStreamStatistics,
 ) -> @js.Any {
   ffi_leak_ok(
     stats.active_incoming,
@@ -91,7 +91,9 @@ fn leak_stats_result(
 }
 
 ///|
-async fn close_leak_client(client : @js_adapter.BrowserClient) -> String? {
+async fn close_leak_client(
+  client : @webtransport_adapter.BrowserClient,
+) -> String? {
   match client.close(0L, "leak check complete") {
     Err(InvalidCloseCode(code)) => Some("invalid close code \{code}")
     Err(CloseReasonTooLong(length)) => Some("close reason too long \{length}")
@@ -101,7 +103,7 @@ async fn close_leak_client(client : @js_adapter.BrowserClient) -> String? {
         LocalClose => None
         PeerClose(_) => Some("connection closed by the peer")
         Failed(error) => Some("connection close failed: \{error.message}")
-        @js_adapter.WebTransportClose::.. =>
+        @webtransport_adapter.WebTransportClose::.. =>
           Some("connection closed unexpectedly")
       }
   }
@@ -112,11 +114,11 @@ async fn run_leak_subscribe(config : @js.Any) -> @js.Any {
   let uri = ffi_config_string(config, "uri", "")
   let setup = @protocol.Setup::{ options: [], }
   let client_result = if ffi_config_has_hash(config) {
-    @js_adapter.BrowserClient::connect(uri, setup, certificate_hashes=[
+    @webtransport_adapter.BrowserClient::connect(uri, setup, certificate_hashes=[
       ffi_config_hash(config),
     ])
   } else {
-    @js_adapter.BrowserClient::connect(uri, setup)
+    @webtransport_adapter.BrowserClient::connect(uri, setup)
   }
   let client = match client_result {
     Ok(client) => client
@@ -309,17 +311,19 @@ async fn run_leak_driver_subscribe(config : @js.Any) -> @js.Any {
   let setup = @protocol.Setup::{ options: [], }
   let connection = match
     (if ffi_config_has_hash(config) {
-      @js_adapter.WebTransportConnection::connect(uri, certificate_hashes=[
+      @webtransport_adapter.WebTransportConnection::connect(uri, certificate_hashes=[
         ffi_config_hash(config),
       ])
     } else {
-      @js_adapter.WebTransportConnection::connect(uri)
+      @webtransport_adapter.WebTransportConnection::connect(uri)
     }) {
     Ok(connection) => connection
     Err(error) => return ffi_leak_error(error.message())
   }
   let driver = match
-    @js_adapter.WebTransportSessionDriver::from_setup(connection, setup) {
+    @webtransport_adapter.WebTransportSessionDriver::from_setup(
+      connection, setup,
+    ) {
     Ok(driver) => driver
     Err(error) => {
       ignore(connection.close(0L, "invalid setup"))
@@ -435,11 +439,11 @@ async fn run_leak_publish(config : @js.Any) -> @js.Any {
   let uri = ffi_config_string(config, "uri", "")
   let setup = @protocol.Setup::{ options: [], }
   let client_result = if ffi_config_has_hash(config) {
-    @js_adapter.BrowserClient::connect(uri, setup, certificate_hashes=[
+    @webtransport_adapter.BrowserClient::connect(uri, setup, certificate_hashes=[
       ffi_config_hash(config),
     ])
   } else {
-    @js_adapter.BrowserClient::connect(uri, setup)
+    @webtransport_adapter.BrowserClient::connect(uri, setup)
   }
   let client = match client_result {
     Ok(client) => client
@@ -565,14 +569,16 @@ async fn run_leak_bad_hash(config : @js.Any) -> @js.Any {
   let uri = ffi_config_string(config, "uri", "")
   let setup = @protocol.Setup::{ options: [], }
   let connection = match
-    @js_adapter.WebTransportConnection::connect(uri, certificate_hashes=[
+    @webtransport_adapter.WebTransportConnection::connect(uri, certificate_hashes=[
       ffi_config_hash(config),
     ]) {
     Ok(connection) => connection
     Err(error) => return ffi_leak_error(error.message())
   }
   let driver = match
-    @js_adapter.WebTransportSessionDriver::from_setup(connection, setup) {
+    @webtransport_adapter.WebTransportSessionDriver::from_setup(
+      connection, setup,
+    ) {
     Ok(driver) => driver
     Err(error) => {
       ignore(connection.close(0L, "invalid setup"))
@@ -610,17 +616,19 @@ async fn run_leak_early_close(config : @js.Any) -> @js.Any {
   let setup = @protocol.Setup::{ options: [], }
   let connection = match
     (if ffi_config_has_hash(config) {
-      @js_adapter.WebTransportConnection::connect(uri, certificate_hashes=[
+      @webtransport_adapter.WebTransportConnection::connect(uri, certificate_hashes=[
         ffi_config_hash(config),
       ])
     } else {
-      @js_adapter.WebTransportConnection::connect(uri)
+      @webtransport_adapter.WebTransportConnection::connect(uri)
     }) {
     Ok(connection) => connection
     Err(error) => return ffi_leak_error(error.message())
   }
   let driver = match
-    @js_adapter.WebTransportSessionDriver::from_setup(connection, setup) {
+    @webtransport_adapter.WebTransportSessionDriver::from_setup(
+      connection, setup,
+    ) {
     Ok(driver) => driver
     Err(error) => {
       ignore(connection.close(0L, "invalid setup"))

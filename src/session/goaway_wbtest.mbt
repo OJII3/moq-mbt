@@ -877,3 +877,68 @@ test "received GOAWAY still allows registering an accepted subscription alias" {
     Err(SessionDraining),
   )
 }
+
+///|
+test "timed GOAWAY after a rejected FETCH frame keeps the earlier action and notice" {
+  let client = client_session_ready()
+  let track = client_track(b"video")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end = @protocol.FetchLocation::{ group: 1UL, object: 0UL, }
+  let (request_id, _) = client.fetch_track(track, start, end, []).unwrap()
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(20))))
+  ignore(client.take_notices())
+  let error = @protocol.RequestErrorMessage::{
+    code: 1UL,
+    retry_interval: 0UL,
+    reason: b"no",
+    redirect: b"",
+  }
+  let error_bytes = @protocol.encode_request_error(error).unwrap()
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
+  let chunk = error_bytes + goaway
+  assert_eq(
+    client.receive(StreamData(StreamId(20), chunk)),
+    Err(ClockNotInitialized),
+  )
+  assert_eq(client.take_notices(), [])
+  assert_eq(client.state(), Active)
+  let actions = client.receive(Clock(100UL)).unwrap()
+  assert_true(actions.contains(SendFin(StreamId(20), b"")))
+  assert_eq(client.take_notices(), [
+    Fetch(LocalFetchFailedNotice(request_id, error)),
+  ])
+}
+
+///|
+test "Clock resumes buffered NAMESPACE and timed GOAWAY after an atomic rejection" {
+  let client = client_session_ready()
+  let prefix = @protocol.TrackNamespace::{ fields: [b"example"], }
+  let (request_id, _) = client.subscribe_namespace(prefix).unwrap()
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(30))))
+  ignore(client.take_notices())
+  let ok = @protocol.encode_request_ok(
+    { parameters: [], properties: b"", },
+    Namespace,
+  ).unwrap()
+  ignore(client.receive(StreamData(StreamId(30), ok)))
+  ignore(client.take_notices())
+  let namespace_frame = @protocol.encode_namespace({
+    track_namespace: { fields: [b"a"], },
+  }).unwrap()
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
+  let chunk = namespace_frame + goaway
+  assert_eq(
+    client.receive(StreamData(StreamId(30), chunk)),
+    Err(ClockNotInitialized),
+  )
+  assert_eq(client.take_notices(), [])
+  assert_eq(client.next_deadline_ms(), None)
+  assert_eq(client.receive(Clock(100UL)), Ok([]))
+  let full = @protocol.TrackNamespace::{ fields: [b"example", b"a"], }
+  assert_eq(client.take_notices(), [
+    Namespace(LocalNamespaceDiscoveredNotice(request_id, full)),
+    Lifecycle(RequestGoAwayReceivedNotice(request_id, StreamId(30), b"", 5UL)),
+  ])
+  assert_eq(client.next_deadline_ms(), Some(105UL))
+  assert_eq(client.receive(StreamData(StreamId(30), b"")), Ok([]))
+}

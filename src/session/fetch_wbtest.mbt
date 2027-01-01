@@ -1013,3 +1013,260 @@ test "client rejects a FETCH_OK End Location smaller than the Start Location" {
     Ok([CloseConnection(3UL, b"")]),
   )
 }
+
+///|
+test "FETCH data stream FIN prevents another stream for the same request" {
+  let client = client_session_ready()
+  let track = client_track(b"archive")
+  let (request_id, _) = client
+    .fetch_track(
+      track,
+      { group: 0UL, object: 0UL, },
+      { group: 1UL, object: 0UL, },
+      [],
+    )
+    .unwrap()
+  ignore(client.receive(StreamOpened(Request(request_id), StreamId(20))))
+  ignore(client.take_notices())
+  ignore(client.receive(InboundStreamStarted(StreamId(30), Unidirectional)))
+  ignore(client.take_notices())
+  let header = @protocol.encode_fetch_header({
+    request_id: request_id.to_uint64(),
+  })
+  assert_eq(client.receive(StreamData(StreamId(30), header)), Ok([]))
+  assert_eq(client.receive(InboundStreamFinished(StreamId(30))), Ok([]))
+
+  ignore(client.receive(InboundStreamStarted(StreamId(32), Unidirectional)))
+  ignore(client.take_notices())
+  ignore(client.receive(StreamData(StreamId(32), header)))
+  ignore(client.take_notices())
+  assert_eq(client.state(), Closed)
+}
+
+///|
+fn peer_fetch_publisher(largest : (UInt64, UInt64)?) -> Session raise {
+  let publisher = publisher_announced()
+  match largest {
+    Some((group_id, object_id)) =>
+      ignore(
+        publisher
+        .set_largest_published_location(RequestId(0UL), group_id, object_id)
+        .unwrap(),
+      )
+    None => ()
+  }
+  publisher
+}
+
+///|
+fn peer_fetch_parameters(
+  filter : @protocol.LocationFilter,
+) -> Array[@protocol.MessageParameter] {
+  [LocationFilter(filter)]
+}
+
+///|
+fn start_peer_fetch_stream(publisher : Session, stream : Int64) -> Unit {
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(stream), Bidirectional))
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+}
+
+///|
+fn receive_peer_fetch(
+  publisher : Session,
+  request_id : UInt64,
+  stream : Int64,
+  filter : @protocol.LocationFilter,
+) -> Array[SessionNotice] raise {
+  let fetch = @protocol.FetchMessage::{
+    request_id,
+    track: publisher_track(),
+    parameters: peer_fetch_parameters(filter),
+  }
+  assert_eq(
+    publisher.receive(
+      StreamData(StreamId(stream), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+    Ok([]),
+  )
+  publisher.take_notices()
+}
+
+///|
+test "peer FETCH RelativeStart resolves against the largest published location" {
+  let publisher = peer_fetch_publisher(Some((2UL, 3UL)))
+  start_peer_fetch_stream(publisher, 60)
+  let notices = receive_peer_fetch(publisher, 1UL, 60, RelativeStart(1UL))
+  assert_eq(notices, [
+    Fetch(
+      PeerFetchRequestedNotice(
+        InboundRequest::new(1UL, 60),
+        publisher_track(),
+        Resolved({ group: 2UL, object: 0UL, }, { group: 2UL, object: 4UL, }),
+        peer_fetch_parameters(RelativeStart(1UL)),
+      ),
+    ),
+  ])
+  start_peer_fetch_stream(publisher, 62)
+  let notices = receive_peer_fetch(publisher, 3UL, 62, RelativeStart(2UL))
+  assert_eq(notices, [
+    Fetch(
+      PeerFetchRequestedNotice(
+        InboundRequest::new(3UL, 62),
+        publisher_track(),
+        Resolved({ group: 1UL, object: 0UL, }, { group: 2UL, object: 4UL, }),
+        peer_fetch_parameters(RelativeStart(2UL)),
+      ),
+    ),
+  ])
+}
+
+///|
+test "peer FETCH RelativeStart(0) and NextObject reject as invalid ranges" {
+  let publisher = peer_fetch_publisher(Some((2UL, 3UL)))
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x11UL,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  let error_bytes = @protocol.encode_request_error(error).unwrap()
+  start_peer_fetch_stream(publisher, 60)
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        StreamId(60),
+        @protocol.encode_fetch({
+          request_id: 1UL,
+          track: publisher_track(),
+          parameters: peer_fetch_parameters(RelativeStart(0UL)),
+        }).unwrap(),
+      ),
+    ),
+    Ok([SendFin(StreamId(60), error_bytes)]),
+  )
+  assert_eq(publisher.take_notices(), [
+    Fetch(PeerFetchRejectedNotice(InboundRequest::new(1UL, 60), error)),
+  ])
+  start_peer_fetch_stream(publisher, 62)
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        StreamId(62),
+        @protocol.encode_fetch({
+          request_id: 3UL,
+          track: publisher_track(),
+          parameters: peer_fetch_parameters(NextObject),
+        }).unwrap(),
+      ),
+    ),
+    Ok([SendFin(StreamId(62), error_bytes)]),
+  )
+  assert_eq(publisher.take_notices(), [
+    Fetch(PeerFetchRejectedNotice(InboundRequest::new(3UL, 62), error)),
+  ])
+}
+
+///|
+test "peer FETCH relative filters reject without a largest published location" {
+  let publisher = peer_fetch_publisher(None)
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x11UL,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  let error_bytes = @protocol.encode_request_error(error).unwrap()
+  start_peer_fetch_stream(publisher, 60)
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        StreamId(60),
+        @protocol.encode_fetch({
+          request_id: 1UL,
+          track: publisher_track(),
+          parameters: peer_fetch_parameters(RelativeStart(1UL)),
+        }).unwrap(),
+      ),
+    ),
+    Ok([SendFin(StreamId(60), error_bytes)]),
+  )
+  assert_eq(publisher.take_notices(), [
+    Fetch(PeerFetchRejectedNotice(InboundRequest::new(1UL, 60), error)),
+  ])
+  start_peer_fetch_stream(publisher, 62)
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        StreamId(62),
+        @protocol.encode_fetch({
+          request_id: 3UL,
+          track: publisher_track(),
+          parameters: peer_fetch_parameters(NextObject),
+        }).unwrap(),
+      ),
+    ),
+    Ok([SendFin(StreamId(62), error_bytes)]),
+  )
+  assert_eq(publisher.take_notices(), [
+    Fetch(PeerFetchRejectedNotice(InboundRequest::new(3UL, 62), error)),
+  ])
+}
+
+///|
+test "peer FETCH relative filters stay open without a local publisher" {
+  let client = client_session_ready()
+  let track = client_track(b"relay")
+  let parameters = peer_fetch_parameters(RelativeStart(1UL))
+  ignore(client.receive(InboundStreamStarted(StreamId(60), Bidirectional)))
+  ignore(client.take_notices())
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(60),
+        @protocol.encode_fetch({ request_id: 1UL, track, parameters, }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [
+    Fetch(
+      PeerFetchRequestedNotice(
+        InboundRequest::new(1UL, 60),
+        track,
+        Unresolved,
+        parameters,
+      ),
+    ),
+  ])
+  let next_parameters = peer_fetch_parameters(NextObject)
+  ignore(client.receive(InboundStreamStarted(StreamId(62), Bidirectional)))
+  ignore(client.take_notices())
+  assert_eq(
+    client.receive(
+      StreamData(
+        StreamId(62),
+        @protocol.encode_fetch({
+          request_id: 3UL,
+          track,
+          parameters: next_parameters,
+        }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  assert_eq(client.take_notices(), [
+    Fetch(
+      PeerFetchRequestedNotice(
+        InboundRequest::new(3UL, 62),
+        track,
+        Unresolved,
+        next_parameters,
+      ),
+    ),
+  ])
+}

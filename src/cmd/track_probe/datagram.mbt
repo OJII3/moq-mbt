@@ -5,9 +5,9 @@ fn padding_datagram(length : Int32) -> Bytes {
 
 ///|
 fn wait_for_datagram_final(
-  client : ProbeClient,
-  id : @transport.DatagramSendId,
-) -> @transport.DatagramSendState raise {
+  client : @interop_runner.ProbeClient,
+  id : @native_transport.DatagramSendId,
+) -> @native_transport.DatagramSendState raise {
   let deadline = @env.now() + 10000UL
   while @env.now() < deadline {
     match client.next_event(100) {
@@ -29,9 +29,9 @@ fn run_datagram_smoke(
   host : String,
   port : Int32,
   path : String,
-  trust : @transport.Trust,
+  trust : @native_transport.Trust,
 ) -> Unit raise {
-  let (client, _) = setup_client(host, port, path, trust)
+  let (client, _) = @interop_runner.setup_client(host, port, path, trust)
   defer client.close()
 
   let capability = client.datagram_send_capability()

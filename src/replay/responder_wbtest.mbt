@@ -1,4 +1,26 @@
 ///|
+fn history_test_track(name : Bytes) -> @protocol.TrackName {
+  { namespace_fields: [b"demo"], name, }
+}
+
+///|
+fn history_test_object(
+  group_id : UInt64,
+  object_id : UInt64,
+  payload : Bytes,
+) -> @protocol.FetchObject {
+  {
+    group_id,
+    subgroup_id: Some(0UL),
+    object_id,
+    publisher_priority: 0,
+    datagram_forwarding: false,
+    properties: b"",
+    payload,
+  }
+}
+
+///|
 priv struct ReplayHarness {
   transport : @test_support.ScriptedTransport
   driver : @driver.SessionDriver[@test_support.ScriptedTransport]
