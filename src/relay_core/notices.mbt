@@ -18,16 +18,25 @@ fn RelayCore::handle_object_datagram(
   request_id : @session.RequestId,
   datagram : @protocol.ObjectDatagram,
 ) -> Unit {
-  let publisher = match conn.publishers.get(request_id) {
+  let source = match publisher_source_for_request(conn, request_id) {
     Some(value) => value
     None => return
   }
-  let hub = match self.tracks.get(publisher.track_key) {
+  let hub = match self.tracks.get(source.track_key) {
     Some(value) => value
     None => return
+  }
+  self.note_received_object_location(hub, datagram.group_id, datagram.object_id)
+  let expires_at_ms = match source.cache_duration_ms {
+    Some(ms) => Some(@primitives.deadline_after(self.now_ms, ms))
+    None => None
+  }
+  match expires_at_ms {
+    Some(deadline) => if deadline <= self.now_ms { return }
+    None => ()
   }
   for (_, link) in hub.links.copy() {
-    if !link.active || link.done_sent || link.stopping {
+    if !link.active || link.done_sent || link.stopping || !link.forward {
       continue
     }
     guard self.connections.get(link.connection_id) is Some(target_conn) else {
@@ -84,6 +93,7 @@ fn RelayCore::handle_object_datagram(
       frame: None,
       datagram: Some(rewritten),
       bytes,
+      expires_at_ms,
       seq: 0UL,
       order_seq: 0UL,
     })

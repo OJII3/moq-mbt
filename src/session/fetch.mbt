@@ -18,6 +18,7 @@ priv struct ClientFetch {
   mut pending_update_parameters : Array[@protocol.MessageParameter]
   mut pending_peer_updates : Array[PendingFetchUpdate]
   mut resolved_range_filters : ResolvedRangeFilters?
+  mut last_object : (UInt64, UInt64)?
 }
 
 ///|
@@ -64,6 +65,7 @@ fn new_client_fetch(
     pending_update_parameters: [],
     pending_peer_updates: [],
     resolved_range_filters: None,
+    last_object: None,
   }
 }
 
@@ -601,6 +603,16 @@ fn Session::cancel_fetch(
   self : Session,
   request_id : RequestId,
 ) -> Result[Array[SessionAction], SessionError] {
+  self.cancel_fetch_with_code(request_id, 1UL)
+}
+
+///|
+/// Cancels a locally initiated FETCH using the given stream reset code.
+fn Session::cancel_fetch_with_code(
+  self : Session,
+  request_id : RequestId,
+  code : UInt64,
+) -> Result[Array[SessionAction], SessionError] {
   let fetch = match self.requests.fetch_record(request_id) {
     Some(value) if value.locally_initiated => value
     _ => return Err(UnknownRequest)
@@ -609,7 +621,7 @@ fn Session::cancel_fetch(
     return Ok([])
   }
   let update = fetch.core.lifetime.transition(
-    Cancel(1UL),
+    Cancel(code),
     fetch.core.stream is Some(_),
   )
   fetch.core.lifetime = update.state
@@ -618,10 +630,10 @@ fn Session::cancel_fetch(
   match fetch.core.stream {
     Some(stream) => {
       if effects.abort_send {
-        actions.push(AbortSend(stream, 1UL))
+        actions.push(AbortSend(stream, code))
       }
       if effects.stop_receiving {
-        actions.push(StopReceiving(stream, 1UL))
+        actions.push(StopReceiving(stream, code))
       }
     }
     None => ()
@@ -631,8 +643,8 @@ fn Session::cancel_fetch(
       self.terminate_fetch(
         fetch,
         actions,
-        Some(Fetch(LocalFetchCancelledNotice(request_id, 1UL))),
-        StopFetchData(1UL),
+        Some(Fetch(LocalFetchCancelledNotice(request_id, code))),
+        StopFetchData(code),
       ),
     ),
   )
@@ -892,6 +904,13 @@ fn Session::finish_inbound_fetch_data(
     return Err(Track(IncompleteObjectStream))
   }
   fetch.data_finished = true
+  if fetch.end_of_track {
+    match fetch.last_object {
+      Some((group_id, object_id)) =>
+        self.record_fetch_track_final(fetch.track, group_id, object_id)
+      None => ()
+    }
+  }
   self.clear_fetch_data_stream(fetch, stream, false)
   Ok(self.complete_inbound_fetch_if_ready(fetch))
 }
@@ -1032,7 +1051,15 @@ fn Session::process_inbound_fetch_data(
                 decoder.decode_next_view(
                   data.buffer.peek_prefix_view(scan.header_validation_length),
                 ) {
-                Invalid(error) => return Err(Decode(error))
+                Invalid(error) =>
+                  match
+                    self.fetch_object_properties_decode_malformed(fetch, error) {
+                    Some(more) => {
+                      actions.append(more)
+                      return Ok(actions)
+                    }
+                    None => return Err(Decode(error))
+                  }
                 Complete(_, _) =>
                   return Err(
                     Decode(
@@ -1058,7 +1085,15 @@ fn Session::process_inbound_fetch_data(
                 decoder.decode_next_view(
                   data.buffer.peek_prefix_view(validation_length),
                 ) {
-                Invalid(error) => return Err(Decode(error))
+                Invalid(error) =>
+                  match
+                    self.fetch_object_properties_decode_malformed(fetch, error) {
+                    Some(more) => {
+                      actions.append(more)
+                      return Ok(actions)
+                    }
+                    None => return Err(Decode(error))
+                  }
                 Complete(_, _) =>
                   return Err(
                     Decode(
@@ -1074,7 +1109,14 @@ fn Session::process_inbound_fetch_data(
             }
             return Ok(actions)
           }
-          FrameScanInvalid(error) => return Err(Decode(error))
+          FrameScanInvalid(error) =>
+            match self.fetch_object_properties_decode_malformed(fetch, error) {
+              Some(more) => {
+                actions.append(more)
+                return Ok(actions)
+              }
+              None => return Err(Decode(error))
+            }
         }
     }
     let decoded = match data.buffer.peek_contiguous_view(0, frame_length) {
@@ -1095,7 +1137,14 @@ fn Session::process_inbound_fetch_data(
     }
     match decoded {
       Incomplete(_) => return Ok(actions)
-      Invalid(error) => return Err(Decode(error))
+      Invalid(error) =>
+        match self.fetch_object_properties_decode_malformed(fetch, error) {
+          Some(more) => {
+            actions.append(more)
+            return Ok(actions)
+          }
+          None => return Err(Decode(error))
+        }
       Complete(frame, consumed) => {
         data.buffer.consume(consumed)
         data.pending_frame_length = None
@@ -1105,9 +1154,45 @@ fn Session::process_inbound_fetch_data(
             if !fetch_object_in_range(fetch, object) {
               return Err(InvalidFetchRange)
             }
-            self.emit_notice(
-              Fetch(FetchObjectReceivedNotice(data.request_id, object)),
-            )
+            let delivery_mode = if object.datagram_forwarding {
+              object_delivery_mode_datagram()
+            } else {
+              object_delivery_mode_subgroup()
+            }
+            match
+              self.validate_received_object(
+                fetch.track,
+                object.group_id,
+                object.object_id,
+                object.subgroup_id,
+                object.publisher_priority,
+                normal_object_status(),
+                object.properties,
+                object.payload,
+                delivery_mode,
+              ) {
+              Valid => {
+                fetch.last_object = Some((object.group_id, object.object_id))
+                self.emit_notice(
+                  Fetch(FetchObjectReceivedNotice(data.request_id, object)),
+                )
+              }
+              Malformed(reason) => {
+                actions.append(
+                  self.handle_malformed_track(
+                    fetch.track,
+                    reason,
+                    Some(data.request_id),
+                    true,
+                  ),
+                )
+                return Ok(actions)
+              }
+              AlreadyMalformed => {
+                actions.append(self.enforce_malformed_track(fetch.track))
+                return Ok(actions)
+              }
+            }
           }
           FetchDataRangeEnd(range_end) => {
             let location = @protocol.FetchLocation::{
@@ -1204,7 +1289,21 @@ fn Session::receive_fetch_response(
       ) {
       Err(error) => return Err(error)
       Ok(Incomplete(_)) => return Ok(actions)
-      Ok(Invalid(error)) => return Err(Decode(error))
+      Ok(Invalid(error)) =>
+        match
+          self.track_properties_decode_malformed(
+            fetch.track,
+            error,
+            Some(request_id),
+            true,
+          ) {
+          Some(more) => {
+            fetch.core.response_buffer.clear()
+            actions.append(more)
+            return Ok(actions)
+          }
+          None => return Err(Decode(error))
+        }
       Ok(Complete(message, _)) => {
         if control_message_acknowledges_auth_tokens(message) {
           self.acknowledge_outbound_auth_tokens(stream)

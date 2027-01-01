@@ -339,6 +339,69 @@ pub(all) enum LifecycleNotice {
 }
 
 ///|
+/// How an Object was delivered: on a Subgroup stream or as an Object Datagram.
+#warnings("-missing_doc")
+#derive(Debug, Eq)
+#non_exhaustive
+pub(all) enum ObjectDeliveryMode {
+  Subgroup
+  Datagram
+}
+
+///|
+/// Why a Track was judged malformed (Draft 22 §10.7-§10.9, §12.1).
+#warnings("-missing_doc")
+#derive(Debug, Eq)
+#non_exhaustive
+pub(all) enum MalformedTrackReason {
+  /// An Object in this Subgroup used a different Publisher Priority.
+  SubgroupPriorityMismatch(UInt64, UInt64)
+  /// An Object ID exceeded the final Object of its Subgroup.
+  ObjectIdPastSubgroupFinal(UInt64, UInt64, UInt64)
+  /// A Subgroup was received on multiple streams with different finals.
+  SubgroupFinalMismatch(UInt64, UInt64, UInt64, UInt64)
+  /// An Object ID exceeded the final Object of its Group.
+  ObjectIdPastGroupFinal(UInt64, UInt64)
+  /// An Object was past the final Object of the Track.
+  ObjectIdPastTrackFinal(UInt64, UInt64)
+  /// The same Object was received with a different Subgroup ID, Priority,
+  /// payload, or immutable data.
+  DuplicateObjectDiffers(UInt64, UInt64)
+  /// An Object was received with a different Delivery Mode than before.
+  DeliveryModeChanged(UInt64, UInt64, ObjectDeliveryMode, ObjectDeliveryMode)
+  /// Object Properties were malformed.
+  InvalidObjectProperties
+  /// Track Properties were malformed.
+  InvalidTrackProperties
+  /// Immutable Properties were nested, duplicated, or unparseable.
+  InvalidImmutableProperties
+  /// Prior Group ID Gap violated Draft 22 §10.8.
+  InvalidPriorGroupIdGap
+  /// Prior Object ID Gap violated Draft 22 §10.9.
+  InvalidPriorObjectIdGap
+}
+
+///|
+/// Per-track notices. A malformed Track cancels only the affected
+/// subscription(s) and fetch(es) on this session; the session stays active
+/// (Draft 22 §12.1).
+#warnings("-missing_doc")
+#derive(Debug, Eq)
+#non_exhaustive
+pub(all) enum TrackNotice {
+  MalformedSubscriptionTrackNotice(
+    RequestId,
+    @protocol.TrackName,
+    MalformedTrackReason,
+  )
+  MalformedFetchTrackNotice(
+    RequestId,
+    @protocol.TrackName,
+    MalformedTrackReason,
+  )
+}
+
+///|
 /// `Local` notices report outcomes or progress for a request this session
 /// started or sent; `Peer` notices report requests or updates initiated by the
 /// peer. `PeerFetchResetNotice` is the exception: its `StreamId` is the reset
@@ -359,4 +422,5 @@ pub(all) enum SessionNotice {
   Datagram(DatagramNotice)
   Stream(StreamNotice)
   Lifecycle(LifecycleNotice)
+  Track(TrackNotice)
 }

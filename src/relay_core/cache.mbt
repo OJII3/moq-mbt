@@ -4,11 +4,46 @@ let cache_object_overhead_bytes : UInt64 = 64UL
 ///|
 priv struct CachedObject {
   group_id : UInt64
-  subgroup_id : UInt64
+  subgroup_id : UInt64?
   object_id : UInt64
   publisher_priority : Byte
   properties : Bytes
   payload : Bytes
+  expires_at_ms : UInt64?
+  datagram : Bool
+}
+
+///|
+/// Draft 22 §12.1 condition 6: a duplicate Object is malformed only when its
+/// Payload or immutable content differs. Mutable Object Properties may be
+/// updated by a caching relay (§7.1), so only the nested Immutable Properties
+/// blob is compared here.
+fn CachedObject::same_immutable_content(
+  self : CachedObject,
+  other : CachedObject,
+) -> Bool {
+  if self.subgroup_id != other.subgroup_id ||
+    self.publisher_priority != other.publisher_priority ||
+    self.datagram != other.datagram ||
+    self.payload != other.payload {
+    return false
+  }
+  let left = match @protocol.immutable_properties(self.properties) {
+    Ok(value) => value.unwrap_or(b"")
+    Err(_) => self.properties
+  }
+  let right = match @protocol.immutable_properties(other.properties) {
+    Ok(value) => value.unwrap_or(b"")
+    Err(_) => other.properties
+  }
+  left == right
+}
+
+///|
+priv enum CachePutOutcome {
+  Stored
+  Rejected
+  Malformed
 }
 
 ///|
@@ -42,6 +77,36 @@ fn TrackCache::clear(self : TrackCache) -> Unit {
   self.order.clear()
   self.bytes = 0UL
   self.tail = None
+}
+
+///|
+/// Removes cached Objects whose cache duration has elapsed and returns the
+/// number of bytes freed. The Largest Published Location is retained.
+fn TrackCache::purge_expired(self : TrackCache, now_ms : UInt64) -> UInt64 {
+  let expired : Array[String] = []
+  for (key, object) in self.objects {
+    match object.expires_at_ms {
+      Some(deadline) => if deadline <= now_ms { expired.push(key) }
+      None => ()
+    }
+  }
+  let mut freed = 0UL
+  for key in expired {
+    match self.objects.remove_and_get(key) {
+      Some(object) => {
+        let size = cached_object_bytes(object)
+        freed = freed + size
+        self.remove_order_key(key)
+      }
+      None => ()
+    }
+  }
+  if freed >= self.bytes {
+    self.bytes = 0UL
+  } else {
+    self.bytes = self.bytes - freed
+  }
+  freed
 }
 
 ///|
@@ -142,27 +207,32 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
 }
 
 ///|
-priv enum LargestLocationChange {
-  Advanced
-  Unchanged
-  Cleared
-}
-
-///|
-fn largest_location_change(
-  before : (UInt64, UInt64)?,
-  after : (UInt64, UInt64)?,
-) -> LargestLocationChange {
-  match (before, after) {
-    (Some(_), None) => Cleared
-    (None, Some(_)) => Advanced
-    (Some(previous), Some(current)) =>
-      if current.0 != previous.0 || current.1 != previous.1 {
-        Advanced
-      } else {
-        Unchanged
-      }
-    (None, None) => Unchanged
+/// Replaces an already cached Object (for example after a duplicate Object
+/// updates its mutable Object Properties) while keeping its cache position.
+fn TrackCache::replace_cached_object(
+  self : TrackCache,
+  key : String,
+  object : CachedObject,
+) -> Unit {
+  let existing = match self.objects.get(key) {
+    Some(value) => value
+    None => return
+  }
+  let old_size = cached_object_bytes(existing)
+  let new_size = cached_object_bytes(object)
+  if old_size >= self.bytes {
+    self.bytes = 0UL
+  } else {
+    self.bytes = self.bytes - old_size
+  }
+  let cacheable = self.max_objects > 0UL && new_size <= self.max_bytes
+  if cacheable {
+    self.objects[key] = object
+    self.bytes = self.bytes + new_size
+    self.evict_over_limit()
+  } else {
+    self.objects.remove(key)
+    self.remove_order_key(key)
   }
 }
 
@@ -274,6 +344,34 @@ fn fill_descending_from_parameters(
 }
 
 ///|
+/// Draft 22 §3.4/§9.20.15: parameters inside FILL_PARAMETERS override the
+/// subscription parameters for the fill fetch stream. REQUEST_UPDATE's merged
+/// parameters have FILL_PARAMETERS stripped, so read the inner GROUP_ORDER from
+/// the raw update parameters and fall back to the merged parameters.
+fn fill_descending_for_subscription_update(
+  update_parameters : Array[@protocol.MessageParameter],
+  merged_parameters : Array[@protocol.MessageParameter],
+  track_properties : Bytes,
+) -> Bool {
+  let mut inner : @protocol.FetchGroupOrder? = None
+  for parameter in update_parameters {
+    if parameter is FillParameters(entries) {
+      for entry in entries {
+        if entry is GroupOrder(order) {
+          inner = Some(order)
+        }
+      }
+    }
+  }
+  match inner {
+    Some(order) => order == Descending
+    None =>
+      fill_group_order_from_parameters(merged_parameters, track_properties) ==
+      Descending
+  }
+}
+
+///|
 fn RelayCore::clear_track_cache(self : RelayCore, hub : HubTrack) -> Unit {
   let bytes = hub.cache.bytes
   hub.cache.clear()
@@ -289,7 +387,7 @@ fn RelayCore::propagate_largest_published_location(
   self : RelayCore,
   hub : HubTrack,
 ) -> Unit {
-  let tail = match hub.cache.tail {
+  let tail = match hub.largest_object {
     Some(value) => value
     None => return
   }
@@ -331,48 +429,131 @@ fn RelayCore::propagate_largest_published_location(
 }
 
 ///|
+fn RelayCore::purge_expired_cache(self : RelayCore, hub : HubTrack) -> Unit {
+  let freed = hub.cache.purge_expired(self.now_ms)
+  if freed > 0UL {
+    if freed >= self.cache_bytes {
+      self.cache_bytes = 0UL
+    } else {
+      self.cache_bytes = self.cache_bytes - freed
+    }
+  }
+}
+
+///|
+fn RelayCore::purge_all_expired_caches(self : RelayCore) -> Unit {
+  for (_, hub) in self.tracks {
+    self.purge_expired_cache(hub)
+  }
+}
+
+///|
+fn RelayCore::note_hub_largest_object(
+  self : RelayCore,
+  hub : HubTrack,
+  group_id : UInt64,
+  object_id : UInt64,
+) -> Unit {
+  let previous_group = match hub.largest_object {
+    Some((group, _)) => Some(group)
+    None => None
+  }
+  if hub.advance_largest_object(group_id, object_id) {
+    self.propagate_largest_published_location(hub)
+    match previous_group {
+      Some(group) =>
+        if group_id > group {
+          self.clear_outstanding_new_groups(hub)
+        }
+      None => self.clear_outstanding_new_groups(hub)
+    }
+  }
+}
+
+///|
+fn RelayCore::note_received_object_location(
+  self : RelayCore,
+  hub : HubTrack,
+  group_id : UInt64,
+  object_id : UInt64,
+) -> Unit {
+  hub.cache.advance_largest_published_location(group_id, object_id)
+  self.note_hub_largest_object(hub, group_id, object_id)
+}
+
+///|
 fn RelayCore::cache_put(
   self : RelayCore,
   hub : HubTrack,
   object : CachedObject,
-) -> Unit {
-  let previous_tail = hub.cache.tail
+  duration_ms : UInt64?,
+) -> CachePutOutcome {
+  let expires_at_ms = match duration_ms {
+    Some(ms) => Some(@primitives.deadline_after(self.now_ms, ms))
+    None => None
+  }
+  let object = { ..object, expires_at_ms, }
   let key = cache_object_key(object.group_id, object.object_id)
-  let size = cached_object_bytes(object)
-  let existing = hub.cache.objects.get(key)
-  let cacheable = hub.cache.max_objects > 0UL && size <= hub.cache.max_bytes
-  if cacheable {
-    let increase = match existing {
-      Some(old) => {
-        let old_size = cached_object_bytes(old)
-        if size > old_size {
-          size - old_size
-        } else {
-          0UL
+  match hub.cache.objects.get(key) {
+    Some(existing) =>
+      if !existing.same_immutable_content(object) {
+        return Malformed
+      } else {
+        let expired = match existing.expires_at_ms {
+          Some(deadline) => deadline <= self.now_ms
+          None => false
+        }
+        if !expired {
+          let before = hub.cache.bytes
+          hub.cache.replace_cached_object(key, {
+            ..existing,
+            properties: object.properties,
+          })
+          let after = hub.cache.bytes
+          if after >= before {
+            self.cache_bytes = self.cache_bytes + (after - before)
+          } else {
+            let freed = before - after
+            self.cache_bytes = if freed >= self.cache_bytes {
+              0UL
+            } else {
+              self.cache_bytes - freed
+            }
+          }
+          self.note_received_object_location(
+            hub,
+            object.group_id,
+            object.object_id,
+          )
+          return Stored
         }
       }
-      None => size
+    None => ()
+  }
+  self.purge_expired_cache(hub)
+  match expires_at_ms {
+    Some(deadline) if deadline <= self.now_ms => {
+      self.note_received_object_location(hub, object.group_id, object.object_id)
+      return Stored
     }
+    _ => ()
+  }
+  let size = cached_object_bytes(object)
+  let cacheable = hub.cache.max_objects > 0UL && size <= hub.cache.max_bytes
+  if cacheable {
     if buffer_would_exceed(
         self.cache_bytes,
-        increase,
+        size,
         self.config.max_cache_bytes_total,
       ) ||
       buffer_would_exceed(
         self.retained_bytes(),
-        increase,
+        size,
         self.config.max_buffered_bytes_total,
       ) {
       self.cache_rejected_objects = self.cache_rejected_objects + 1UL
-      hub.cache.advance_largest_published_location(
-        object.group_id,
-        object.object_id,
-      )
-      match largest_location_change(previous_tail, hub.cache.tail) {
-        Advanced => self.propagate_largest_published_location(hub)
-        Unchanged | Cleared => ()
-      }
-      return
+      self.note_received_object_location(hub, object.group_id, object.object_id)
+      return Rejected
     }
   }
   let before = hub.cache.bytes
@@ -388,8 +569,6 @@ fn RelayCore::cache_put(
       self.cache_bytes - freed
     }
   }
-  match largest_location_change(previous_tail, hub.cache.tail) {
-    Advanced => self.propagate_largest_published_location(hub)
-    Unchanged | Cleared => ()
-  }
+  self.note_received_object_location(hub, object.group_id, object.object_id)
+  Stored
 }

@@ -177,6 +177,7 @@ pub fn RelayCore::add_connection(
     failure_recorded: false,
     registrations: {},
     publishers: {},
+    upstream_subscriptions: {},
     namespace_publishers: {},
     subscribe_tracks: {},
     outgoing_publishes: {},
@@ -277,9 +278,12 @@ pub fn RelayCore::cycle(self : RelayCore, now_ms : UInt64) -> Unit {
   self.expire_stopping_links()
   self.expire_fetch_response_waits()
   self.drain_driver_outputs()
+  self.purge_all_expired_caches()
   self.flush_pending_outputs()
   self.drain_driver_outputs()
   self.expire_pending_subscriptions()
+  self.drain_driver_outputs()
+  self.expire_upstream_subscriptions()
   self.drain_driver_outputs()
   self.expire_upstream_fetches()
   self.drain_driver_outputs()
@@ -714,7 +718,10 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   conn.closing = true
   for request_id in sorted_request_id_keys(conn.namespace_publishers) {
     match conn.namespace_publishers.remove_and_get(request_id) {
-      Some(key) => self.remove_namespace_publisher_ref(id, request_id, key)
+      Some(key) =>
+        self.remove_namespace_publisher_ref(
+          conn, request_id, key, @protocol.publish_done_track_ended,
+        )
       None => ()
     }
   }
@@ -756,11 +763,25 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   }
   self.fail_upstream_fetches_for_publisher(conn)
   self.release_downstream_fetches(conn)
+  let affected_keys : Array[String] = []
+  if !self.pending_subscriptions.is_empty() {
+    let remaining : Array[PendingSubscription] = []
+    for pending in self.pending_subscriptions {
+      if pending.connection_id != id {
+        remaining.push(pending)
+      } else {
+        affected_keys.push(pending.track_key)
+      }
+    }
+    self.pending_subscriptions = remaining
+  }
   for key in sorted_string_keys(self.tracks) {
     guard self.tracks.get(key) is Some(track) else { continue }
+    let mut changed = false
     for link_id in sorted_int64_keys(track.links) {
       guard track.links.get(link_id) is Some(link) else { continue }
       if link.connection_id == id {
+        changed = true
         link.active = false
         link.done_sent = true
         link.pending_done = None
@@ -784,25 +805,29 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
       }
     }
     if removed_publisher {
+      changed = true
       let had_publishers = !track.publishers.is_empty()
       track.publishers = kept_publishers
       if had_publishers && track.publishers.is_empty() {
         self.end_track_links(track, @protocol.publish_done_track_ended, b"")
       }
     }
+    if track.upstream_by_connection.contains(id) {
+      changed = true
+    }
+    track.upstream_by_connection.remove(id)
+    if changed {
+      affected_keys.push(key)
+    }
     self.maybe_remove_empty_track(key)
   }
-  if !self.pending_subscriptions.is_empty() {
-    let remaining : Array[PendingSubscription] = []
-    for pending in self.pending_subscriptions {
-      if pending.connection_id != id {
-        remaining.push(pending)
-      }
-    }
-    self.pending_subscriptions = remaining
+  for key in sorted_strings(affected_keys) {
+    self.cancel_upstream_subscriptions_without_demand(key)
+    self.maybe_remove_empty_track(key)
   }
   conn.registrations.clear()
   conn.publishers.clear()
+  conn.upstream_subscriptions.clear()
   conn.namespace_publishers.clear()
   conn.subscribe_tracks.clear()
   conn.outgoing_publishes.clear()
@@ -954,6 +979,17 @@ fn RelayCore::abort_downstream_target(
   self : RelayCore,
   target : OutgoingTarget,
 ) -> Unit {
+  self.abort_downstream_target_with_code(
+    target, @protocol.stream_reset_internal_error,
+  )
+}
+
+///|
+fn RelayCore::abort_downstream_target_with_code(
+  self : RelayCore,
+  target : OutgoingTarget,
+  code : UInt64,
+) -> Unit {
   if target.retired {
     return
   }
@@ -962,10 +998,7 @@ fn RelayCore::abort_downstream_target(
       match self.connections.get(target.connection_id) {
         Some(target_conn) =>
           if !target_conn.closing && !target_conn.failed() {
-            match
-              target_conn.operations.abort_object_stream(
-                stream, @protocol.stream_reset_internal_error,
-              ) {
+            match target_conn.operations.abort_object_stream(stream, code) {
               Ok(_) => ()
               Err(Driver(_)) => self.queue_cleanup(target_conn.id)
               Err(Session(error)) =>
@@ -1020,11 +1053,17 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
   for (_, job) in self.upstream_fetches {
     if !job.closed {
       result = @primitives.min_deadline(result, job.deadline_ms)
+      if !job.fill_timed_out {
+        result = @primitives.min_deadline(result, job.fill_timeout_deadline_ms)
+      }
     }
   }
   for (_, conn) in self.connections {
     for (_, state) in conn.outgoing_publishes {
       result = @primitives.min_deadline(result, state.deadline_ms)
+    }
+    for (_, subscription) in conn.upstream_subscriptions {
+      result = @primitives.min_deadline(result, subscription.deadline_ms)
     }
     for (_, job) in conn.fetch_responses {
       if !job.stream_open {
@@ -1119,6 +1158,7 @@ fn RelayCore::handle_notice(
           self.handle_request_goaway(conn, request_id, stream)
         @session.LifecycleNotice::.. => ()
       }
+    Track(track_notice) => self.handle_track_notice(conn, track_notice)
     @session.SessionNotice::.. => ()
   }
 }

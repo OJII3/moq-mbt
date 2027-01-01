@@ -11,6 +11,8 @@ fn RelayCore::handle_publish_notice(
       self.handle_publication_ended(conn, token)
     PublishDoneNotice(request_id, message) =>
       self.handle_publication_done(conn, request_id, message)
+    PublishStateNotifyReceivedNotice(request_id, notify) =>
+      self.handle_publish_state_notify(conn, request_id, notify)
     LocalPublishAcceptedNotice(request_id, track, track_alias) =>
       self.handle_local_publish_accepted(conn, request_id, track, track_alias)
     LocalPublishRejectedNotice(request_id, _error) =>
@@ -75,6 +77,7 @@ fn RelayCore::handle_publication(
       return
     }
   }
+  self.cancel_upstream_subscription_for_inbound_publish(conn, key)
   match retained_victim {
     Some(victim) => self.remove_retained_track(victim)
     None => ()
@@ -92,6 +95,8 @@ fn RelayCore::handle_publication(
         properties,
         parameters,
         publishers: [],
+        upstream_by_connection: {},
+        largest_object: None,
         links: {},
         cache,
       }
@@ -109,7 +114,22 @@ fn RelayCore::handle_publication(
     connection_id: conn.id,
     request_id: token.request_id(),
   })
-  conn.publishers[token.request_id()] = { track_key: key, }
+  let forward = @protocol.forward_requested(parameters)
+  conn.publishers[token.request_id()] = {
+    track_key: key,
+    cache_duration_ms: max_cache_duration_ms(properties),
+    forward,
+    dynamic_groups: track_properties_dynamic_groups(properties),
+    pending_forward: None,
+    pending_new_group: None,
+    outstanding_new_group: None,
+    rollback: None,
+  }
+  match largest_object_parameter(parameters) {
+    Some((group_id, object_id)) =>
+      self.note_hub_largest_object(hub, group_id, object_id)
+    None => ()
+  }
   for (_, link) in hub.links {
     if link.active && !link.done_sent && !link.stopping {
       link.pending_done = None
@@ -117,6 +137,9 @@ fn RelayCore::handle_publication(
     }
   }
   self.fulfill_pending_for_track(key)
+  if !forward {
+    self.maybe_resume_upstream_subscriptions(hub)
+  }
   self.publish_track_to_subscribe_tracks(key)
 }
 
@@ -142,12 +165,14 @@ fn RelayCore::fulfill_pending_for_track(self : RelayCore, key : String) -> Unit 
     match self.connections.get(pending.connection_id) {
       Some(conn) =>
         if !conn.closing && !conn.failed() {
-          self.accept_subscription_for(
-            conn,
-            pending.token,
-            pending.track,
-            pending.track_key,
-            pending.parameters,
+          ignore(
+            self.accept_subscription_for(
+              conn,
+              pending.token,
+              pending.track,
+              pending.track_key,
+              pending.parameters,
+            ),
           )
         }
       None => ()
@@ -163,11 +188,28 @@ fn RelayCore::remove_publisher_ref(
   code : UInt64,
   reason : Bytes,
 ) -> Unit {
-  let publisher = match conn.publishers.remove_and_get(request_id) {
-    Some(value) => value
-    None => return
+  let key = match conn.publishers.remove_and_get(request_id) {
+    Some(publisher) => publisher.track_key
+    None =>
+      match conn.upstream_subscriptions.remove_and_get(request_id) {
+        Some(subscription) => {
+          match self.tracks.get(subscription.track_key) {
+            Some(track) =>
+              match track.upstream_by_connection.get(conn.id) {
+                Some(owner) =>
+                  if owner == request_id {
+                    track.upstream_by_connection.remove(conn.id)
+                  }
+                None => ()
+              }
+            None => ()
+          }
+          subscription.track_key
+        }
+        None => return
+      }
   }
-  match self.tracks.get(publisher.track_key) {
+  match self.tracks.get(key) {
     Some(track) => {
       let kept : Array[PublisherSource] = []
       for source in track.publishers {
@@ -184,7 +226,7 @@ fn RelayCore::remove_publisher_ref(
     None => ()
   }
   self.fail_upstream_fetches_for_publisher_ref(conn, request_id, code, reason)
-  self.maybe_remove_empty_track(publisher.track_key)
+  self.maybe_remove_empty_track(key)
 }
 
 ///|

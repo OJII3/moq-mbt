@@ -16,6 +16,7 @@ fn retention_session_config(max_completed_requests : UInt64) -> SessionConfig {
     max_request_updates: 16UL,
     max_active_namespaces: 1024UL,
     max_datagram_token_tracks: 256UL,
+    max_track_validation_entries: 4096UL,
     max_session_buffered_bytes: 64UL * 1024UL * 1024UL,
   }
 }

@@ -512,11 +512,13 @@ fn RelayCore::start_outgoing_publish(
       registration.parameters,
     ),
     group_order: link_group_order(registration.parameters, hub.properties),
+    forward: @protocol.forward_requested(registration.parameters),
     request_stream: None,
     accepted: false,
     link_created: false,
     link_id: None,
     deadline_ms: self.request_wait_deadline(),
+    malformed: false,
   }
 }
 
@@ -590,6 +592,7 @@ fn RelayCore::finish_unlinked_outgoing_publish(
   conn : RelayConnection,
   request_id : @session.RequestId,
   stream : @session.StreamId,
+  code : UInt64,
 ) -> Unit {
   match conn.outgoing_publishes.remove_and_get(request_id) {
     Some(_) => ()
@@ -598,10 +601,7 @@ fn RelayCore::finish_unlinked_outgoing_publish(
   if conn.closing || conn.failed() {
     return
   }
-  match
-    conn.operations.publish_done(
-      stream, @protocol.publish_done_track_ended, b"",
-    ) {
+  match conn.operations.publish_done(stream, code, b"") {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -622,12 +622,30 @@ fn RelayCore::maybe_create_outgoing_publish_link(
   let hub = match self.tracks.get(state.track_key) {
     Some(value) => value
     None => {
-      self.finish_unlinked_outgoing_publish(conn, request_id, stream)
+      self.finish_unlinked_outgoing_publish(
+        conn,
+        request_id,
+        stream,
+        if state.malformed {
+          @protocol.publish_done_malformed_track
+        } else {
+          @protocol.publish_done_track_ended
+        },
+      )
       return
     }
   }
-  if !relay_track_can_be_pushed_to(hub, conn.id) {
-    self.finish_unlinked_outgoing_publish(conn, request_id, stream)
+  if state.malformed || !relay_track_can_be_pushed_to(hub, conn.id) {
+    self.finish_unlinked_outgoing_publish(
+      conn,
+      request_id,
+      stream,
+      if state.malformed {
+        @protocol.publish_done_malformed_track
+      } else {
+        @protocol.publish_done_track_ended
+      },
+    )
     return
   }
   state.link_created = true
@@ -647,6 +665,8 @@ fn RelayCore::maybe_create_outgoing_publish_link(
       @protocol.default_priority,
     ),
     group_order: state.group_order,
+    forward: state.forward,
+    subscription_parameters: [],
     scheduler: LinkScheduler::new(link_id),
     stopping: false,
     retry_on_timer: false,
@@ -663,7 +683,7 @@ fn RelayCore::maybe_create_outgoing_publish_link(
   hub.links[link_id] = link
   conn.links_by_stream[stream] = link
   conn.links_by_id[link_id] = link
-  match hub.cache.tail {
+  match hub.largest_object {
     Some((group_id, object_id)) =>
       match
         conn.operations.set_largest_published_location(
@@ -684,6 +704,11 @@ fn RelayCore::handle_local_subscription_ended(
   request_id : @session.RequestId,
   stream : @session.StreamId,
 ) -> Unit {
+  if conn.upstream_subscriptions.contains(request_id) {
+    self.remove_publisher_ref(
+      conn, request_id, @protocol.publish_done_track_ended, b"",
+    )
+  }
   let outgoing = match conn.outgoing_publishes.get(request_id) {
     Some(value) => value
     None => return

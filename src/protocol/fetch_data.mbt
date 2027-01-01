@@ -262,19 +262,20 @@ fn FetchDataDecoder::decode_next_inner(
   } else {
     None
   }
+  let mut properties_start = 0
   let properties = if !is_range_end && (flags & fetch_flag_properties) != 0UL {
     let (value, end) = match
       read_bytes_view(input, next, input.length(), FetchDataFrameField) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
-    let properties_start = end - value.length()
+    properties_start = end - value.length()
     match validate_object_property_values(value) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
           DecodeError::new(
-            InvalidFetchObject,
+            object_property_decode_cause(error, InvalidFetchObject),
             ObjectPropertiesField,
             properties_start + error.offset,
           ),
@@ -347,6 +348,19 @@ fn FetchDataDecoder::decode_next_inner(
       return Invalid(
         DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0),
       )
+  }
+  if !is_range_end {
+    match validate_prior_gap_values(properties, group_id, object_id) {
+      Ok(_) => ()
+      Err(error) =>
+        return Invalid(
+          DecodeError::new(
+            object_property_decode_cause(error, InvalidFetchObject),
+            ObjectPropertiesField,
+            properties_start + error.offset,
+          ),
+        )
+    }
   }
   if !is_range_end &&
     self.previous_group_id == Some(group_id) &&
@@ -547,6 +561,14 @@ fn FetchDataEncoder::write_frame(
     FetchDataRangeEnd(range) => range.object_id
   }
   let is_range_end = frame is FetchDataRangeEnd(_)
+  match frame {
+    FetchDataObject(object) =>
+      match validate_prior_gap_values(object.properties, group_id, object_id) {
+        Ok(_) => ()
+        Err(_) => return Err(InvalidFetchObject)
+      }
+    FetchDataRangeEnd(_) => ()
+  }
   let group_delta = if is_range_end {
     group_id
   } else {

@@ -33,9 +33,9 @@ fn Session::accept_publication(
   self.emit_notice(Publish(PeerPublicationAcceptedNotice(request)))
   let early_actions = match stored.track_alias {
     Some(track_alias) => {
-      self.drain_early_datagrams_for_alias(track_alias)
+      let datagram_actions = self.drain_early_datagrams_for_alias(track_alias)
       match self.drain_early_object_streams_for_alias(track_alias) {
-        Ok(value) => value
+        Ok(value) => datagram_actions + value
         Err(error) => return Err(error)
       }
     }
@@ -116,7 +116,7 @@ pub fn Session::register_published_track(
     Ok(Some(kind)) => return Err(UnknownMandatoryTrackProperty(kind))
     Ok(None) => ()
   }
-  match @protocol.default_publisher_group_order(properties) {
+  match @protocol.validate_track_properties(properties) {
     Ok(_) => ()
     Err(_) => return Err(InvalidTrackProperties)
   }
@@ -417,7 +417,21 @@ fn Session::receive_publication_message(
       self.decode_next_session_frame(request.core.response_buffer, context) {
       Err(error) => return Err(error)
       Ok(Incomplete(_)) => return Ok(actions)
-      Ok(Invalid(error)) => return Err(Decode(error))
+      Ok(Invalid(error)) =>
+        match
+          self.track_properties_decode_malformed(
+            request.track,
+            error,
+            Some(request_id),
+            false,
+          ) {
+          Some(more) => {
+            request.core.response_buffer.clear()
+            actions.append(more)
+            return Ok(actions)
+          }
+          None => return Err(Decode(error))
+        }
       Ok(Complete(message, _)) => {
         if control_message_acknowledges_auth_tokens(message) {
           self.acknowledge_outbound_auth_tokens(stream)

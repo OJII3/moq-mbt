@@ -15,6 +15,7 @@ test "SessionNotice keeps a forward-compatible fallback arm" {
     Datagram(_) => "datagram"
     Stream(_) => "stream"
     Lifecycle(_) => "lifecycle"
+    Track(_) => "track"
     @session.SessionNotice::.. => "future"
   }
   assert_eq(label, "lifecycle")

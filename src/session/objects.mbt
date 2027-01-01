@@ -366,6 +366,7 @@ fn Session::process_incoming_object_stream(
             request_id,
             header,
             decoder: @protocol.SubgroupDecoder::new(header),
+            last_object_id: None,
           })
           state.buffer.consume(consumed)
           state.pending_frame_length = None
@@ -384,6 +385,7 @@ fn Session::process_incoming_object_stream(
   let header = route.header
   let decoder = route.decoder
   let mut frames : Array[@protocol.SubgroupFrame]? = None
+  let actions : Array[SessionAction] = []
   while true {
     if state.buffer.is_empty() {
       break
@@ -406,7 +408,17 @@ fn Session::process_incoming_object_stream(
                 decoder.decode_next_view(
                   state.buffer.peek_prefix_view(scan.header_validation_length),
                 ) {
-                Invalid(error) => return Err(Decode(error))
+                Invalid(error) =>
+                  match
+                    self.object_stream_decode_error(
+                      request_id, error, stream, header, frames,
+                    ) {
+                    Ok(more) => {
+                      actions.append(more)
+                      return Ok(actions)
+                    }
+                    Err(failure) => return Err(failure)
+                  }
                 Complete(_, _) =>
                   return Err(
                     Decode(
@@ -432,7 +444,17 @@ fn Session::process_incoming_object_stream(
                 decoder.decode_next_view(
                   state.buffer.peek_prefix_view(validation_length),
                 ) {
-                Invalid(error) => return Err(Decode(error))
+                Invalid(error) =>
+                  match
+                    self.object_stream_decode_error(
+                      request_id, error, stream, header, frames,
+                    ) {
+                    Ok(more) => {
+                      actions.append(more)
+                      return Ok(actions)
+                    }
+                    Err(failure) => return Err(failure)
+                  }
                 Complete(_, _) =>
                   return Err(
                     Decode(
@@ -448,7 +470,17 @@ fn Session::process_incoming_object_stream(
             }
             break
           }
-          FrameScanInvalid(error) => return Err(Decode(error))
+          FrameScanInvalid(error) =>
+            match
+              self.object_stream_decode_error(
+                request_id, error, stream, header, frames,
+              ) {
+              Ok(more) => {
+                actions.append(more)
+                return Ok(actions)
+              }
+              Err(failure) => return Err(failure)
+            }
         }
     }
     let decoded = match state.buffer.peek_contiguous_view(0, frame_length) {
@@ -469,11 +501,64 @@ fn Session::process_incoming_object_stream(
     }
     match decoded {
       Incomplete(_) => break
-      Invalid(error) => return Err(Decode(error))
+      Invalid(error) =>
+        match
+          self.object_stream_decode_error(
+            request_id, error, stream, header, frames,
+          ) {
+          Ok(more) => {
+            actions.append(more)
+            return Ok(actions)
+          }
+          Err(failure) => return Err(failure)
+        }
       Complete(frame, consumed) => {
         state.buffer.consume(consumed)
         state.pending_frame_length = None
         state.pending_header_validation_length = None
+        route.last_object_id = Some(frame.object_id)
+        match self.requests.track_request(request_id) {
+          Some(request) if request.kind == Subscribing &&
+            request.can_receive_object_data() => {
+            let priority = match header.publisher_priority {
+              Some(value) => value
+              None => request_default_priority(request)
+            }
+            match
+              self.validate_received_object(
+                request.track,
+                header.group_id,
+                frame.object_id,
+                decoder.subgroup_id(),
+                priority,
+                frame.status,
+                frame.properties,
+                frame.payload,
+                object_delivery_mode_subgroup(),
+              ) {
+              Valid => ()
+              Malformed(value) => {
+                self.emit_object_frames_notice(
+                  request_id, stream, request, header, frames,
+                )
+                actions.append(
+                  self.handle_malformed_track(
+                    request.track,
+                    value,
+                    Some(request_id),
+                    false,
+                  ),
+                )
+                return Ok(actions)
+              }
+              AlreadyMalformed => {
+                actions.append(self.enforce_malformed_track(request.track))
+                return Ok(actions)
+              }
+            }
+          }
+          _ => ()
+        }
         match frames {
           Some(existing) => existing.push(frame)
           None => frames = Some([frame])
@@ -522,6 +607,8 @@ fn Session::finish_routed_object_stream(
   let request_id = route.request_id
   let group_id = route.header.group_id
   let group_finished = route.header.end_of_group
+  let last_object_id = route.last_object_id
+  let subgroup_id = route.decoder.subgroup_id()
   self.note_request_object_stream_closed(request_id)
   self.release_incoming_object_stream(stream)
   self.router.clear_stream_kind(stream)
@@ -534,6 +621,42 @@ fn Session::finish_routed_object_stream(
   actions.append(stop_actions)
   match done {
     Some(done) => self.emit_notice(Publish(PublishDoneNotice(request_id, done)))
+    None => ()
+  }
+  match last_object_id {
+    Some(last) =>
+      match self.requests.track_request(request_id) {
+        Some(request) if request.kind == Subscribing &&
+          !request.core.lifetime.cancelled => {
+          let mut malformed : MalformedTrackReason? = None
+          match subgroup_id {
+            Some(subgroup) =>
+              malformed = self.record_subgroup_final(
+                request.track,
+                group_id,
+                subgroup,
+                last,
+              )
+            None => ()
+          }
+          match malformed {
+            Some(reason) =>
+              actions.append(
+                self.handle_malformed_track(
+                  request.track,
+                  reason,
+                  Some(request_id),
+                  false,
+                ),
+              )
+            None =>
+              if group_finished {
+                self.record_group_final(request.track, group_id, last)
+              }
+          }
+        }
+        _ => ()
+      }
     None => ()
   }
   Ok(actions)
@@ -557,6 +680,45 @@ fn Session::receive_object_datagram(
       } else {
         return Err(UnexpectedPeerMessage)
       }
+    Invalid(error) => {
+      if error.field == ObjectPropertiesField {
+        match @protocol.peek_object_datagram_track_alias(bytes) {
+          Some(datagram_alias) =>
+            match
+              self.requests.track_alias_request(TrackAlias(datagram_alias)) {
+              Some(request_id) =>
+                match self.requests.track_request(request_id) {
+                  Some(request) if request.kind == Subscribing &&
+                    !request.core.lifetime.cancelled =>
+                    if !request.is_accepted() && !request.is_terminal() {
+                      self.hold_early_datagram(
+                        TrackAlias(datagram_alias),
+                        bytes,
+                      )
+                    } else {
+                      let reason = malformed_reason_for_object_property_cause(
+                        error.cause(),
+                      )
+                      return Ok(
+                        self.handle_malformed_track(
+                          request.track,
+                          reason,
+                          Some(request_id),
+                          false,
+                        ),
+                      )
+                    }
+                  _ => ()
+                }
+              None =>
+                self.hold_early_datagram(TrackAlias(datagram_alias), bytes)
+            }
+          None => ()
+        }
+        return Ok([])
+      }
+      return Err(UnexpectedPeerMessage)
+    }
     _ => return Err(UnexpectedPeerMessage)
   }
   let track_alias = TrackAlias(datagram.track_alias)
@@ -565,15 +727,44 @@ fn Session::receive_object_datagram(
       match self.requests.track_request(request_id) {
         Some(request) =>
           if request.can_receive_object_data() {
-            self.emit_notice(
-              Datagram(
-                ObjectDatagramReceivedNotice(
-                  request_id,
-                  request.track,
-                  datagram,
-                ),
-              ),
-            )
+            let priority = match datagram.publisher_priority {
+              Some(value) => value
+              None => request_default_priority(request)
+            }
+            match
+              self.validate_received_object(
+                request.track,
+                datagram.group_id,
+                datagram.object_id,
+                None,
+                priority,
+                datagram.status,
+                datagram.properties,
+                datagram.payload,
+                object_delivery_mode_datagram(),
+              ) {
+              Valid =>
+                self.emit_notice(
+                  Datagram(
+                    ObjectDatagramReceivedNotice(
+                      request_id,
+                      request.track,
+                      datagram,
+                    ),
+                  ),
+                )
+              Malformed(reason) =>
+                return Ok(
+                  self.handle_malformed_track(
+                    request.track,
+                    reason,
+                    Some(request_id),
+                    false,
+                  ),
+                )
+              AlreadyMalformed =>
+                return Ok(self.enforce_malformed_track(request.track))
+            }
           } else if request.kind == Subscribing &&
             !request.is_accepted() &&
             !request.is_terminal() &&

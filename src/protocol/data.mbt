@@ -282,6 +282,17 @@ fn SubgroupDecoder::decode_next_inner(
           ),
         )
     }
+    match validate_prior_gap_values(value, self.header.group_id, object_id) {
+      Ok(_) => ()
+      Err(error) =>
+        return Invalid(
+          DecodeError::new(
+            error.cause(),
+            ObjectPropertiesField,
+            properties_start + error.offset,
+          ),
+        )
+    }
     next = properties_end
     value
   } else {
@@ -362,6 +373,15 @@ fn object_header_delta(
     return Err(InvalidSubgroup)
   }
   match validate_object_property_values(object_header.properties) {
+    Err(_) => return Err(InvalidTrackProperties)
+    Ok(_) => ()
+  }
+  match
+    validate_prior_gap_values(
+      object_header.properties,
+      header.group_id,
+      object_header.object_id,
+    ) {
     Err(_) => return Err(InvalidTrackProperties)
     Ok(_) => ()
   }

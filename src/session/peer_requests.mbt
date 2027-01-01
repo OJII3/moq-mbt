@@ -53,7 +53,44 @@ fn Session::receive_peer_request(
         self.router.set_inbound_buffer(stream, buffer)
         return Ok(actions)
       }
-      Ok(Invalid(error)) => return Err(Decode(error))
+      Ok(Invalid(error)) => {
+        let mut malformed_properties = error.field == ObjectPropertiesField
+        match error.cause() {
+          InvalidTrackPropertyValue => malformed_properties = false
+          _ => ()
+        }
+        let stream_unowned = match self.router.owner(stream) {
+          None => true
+          Some(_) => false
+        }
+        if malformed_properties && stream_unowned {
+          match @protocol.peek_publish_identity_view(buffer.view()) {
+            Some((publish_request_id, track)) => {
+              let request_id = RequestId(publish_request_id)
+              let reason = malformed_reason_for_track_property_cause(
+                error.cause(),
+              )
+              for
+                action in self.handle_malformed_track(
+                  track,
+                  reason,
+                  Some(request_id),
+                  false,
+                ) {
+                actions.push(action)
+              }
+              self.release_inbound_buffer(stream)
+              self.router.set_stream_kind(stream, Discarded)
+              let code = @protocol.stream_reset_malformed_track
+              actions.push(AbortSend(stream, code))
+              actions.push(StopReceiving(stream, code))
+              return Ok(actions)
+            }
+            None => ()
+          }
+        }
+        return Err(Decode(error))
+      }
       Ok(Complete(message, _)) => {
         match (self.router.owner(stream), message) {
           (None, Fetch(request)) => {

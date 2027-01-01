@@ -74,6 +74,43 @@ fn RelayCore::handle_request_goaway(
     self.stop_outgoing_publish(conn, request_id)
     return
   }
+  match conn.upstream_subscriptions.get(request_id) {
+    Some(subscription) => {
+      let key = subscription.track_key
+      if !conn.closing && !conn.failed() {
+        match conn.operations.cancel_request(request_id) {
+          Ok(_) => ()
+          Err(Driver(_)) => self.queue_cleanup(conn.id)
+          Err(Session(error)) => self.record_session_error(conn.id, error)
+        }
+      }
+      conn.upstream_subscriptions.remove(request_id)
+      self.remove_source_from_track(
+        key,
+        conn.id,
+        request_id,
+        @protocol.publish_done_going_away,
+        true,
+      )
+      self.fail_upstream_fetches_for_publisher_ref(
+        conn, request_id, @protocol.publish_done_going_away, b"",
+      )
+      let has_publishers = match self.tracks.get(key) {
+        Some(hub) => !hub.publishers.is_empty()
+        None => false
+      }
+      if !has_publishers &&
+        !self.has_pending_upstream_subscription_for_track(key) {
+        self.reject_pending_subscriptions_for_track(
+          key, @protocol.request_error_going_away,
+        )
+      }
+      self.cancel_upstream_subscriptions_without_demand(key)
+      self.maybe_remove_empty_track(key)
+      return
+    }
+    None => ()
+  }
   match conn.upstream_fetch_jobs.get(request_id) {
     Some(job_id) =>
       match self.upstream_fetches.get(job_id) {
@@ -93,7 +130,9 @@ fn RelayCore::handle_request_goaway(
   match conn.namespace_publishers.get(request_id) {
     Some(key) => {
       conn.namespace_publishers.remove(request_id)
-      self.remove_namespace_publisher_ref(conn.id, request_id, key)
+      self.remove_namespace_publisher_ref(
+        conn, request_id, key, @protocol.publish_done_going_away,
+      )
     }
     None => ()
   }
@@ -195,9 +234,13 @@ fn RelayCore::handle_namespace_notice(
     PeerNamespaceUpdateRequestedNotice(update, _parameters) =>
       self.handle_namespace_update(conn, update)
     PeerNamespaceWithdrawnNotice(token) =>
-      self.handle_namespace_publisher_ended(conn, token)
+      self.handle_namespace_publisher_ended(
+        conn, token, @protocol.publish_done_track_ended,
+      )
     PeerNamespaceAcceptanceRevokedNotice(token) =>
-      self.handle_namespace_publisher_ended(conn, token)
+      self.handle_namespace_publisher_ended(
+        conn, token, @protocol.publish_done_track_ended,
+      )
     PeerNamespaceSubscriptionRequestedNotice(token, prefix, _parameters) =>
       self.handle_namespace_subscription_requested(conn, token, prefix)
     PeerNamespaceSubscriptionUpdateRequestedNotice(update, prefix, _parameters) =>
@@ -258,6 +301,7 @@ fn RelayCore::handle_namespace_publication(
   if created {
     self.broadcast_namespace_available(track_namespace)
   }
+  self.route_namespace_publisher(conn, token.request_id(), track_namespace)
 }
 
 ///|
@@ -290,10 +334,11 @@ fn RelayCore::handle_namespace_publisher_ended(
   self : RelayCore,
   conn : RelayConnection,
   token : @session.InboundRequest,
+  code : UInt64,
 ) -> Unit {
   match conn.namespace_publishers.remove_and_get(token.request_id()) {
     Some(key) =>
-      self.remove_namespace_publisher_ref(conn.id, token.request_id(), key)
+      self.remove_namespace_publisher_ref(conn, token.request_id(), key, code)
     None => ()
   }
 }
@@ -301,14 +346,17 @@ fn RelayCore::handle_namespace_publisher_ended(
 ///|
 fn RelayCore::remove_namespace_publisher_ref(
   self : RelayCore,
-  connection_id : Int64,
+  conn : RelayConnection,
   request_id : @session.RequestId,
   key : String,
+  code : UInt64,
 ) -> Unit {
+  self.cancel_upstream_subscriptions_for_namespace_publisher(
+    conn, request_id, code,
+  )
   match self.namespaces.get(key) {
     Some(hub) =>
-      if hub.remove_publisher(connection_id, request_id) &&
-        hub.publishers.is_empty() {
+      if hub.remove_publisher(conn.id, request_id) && hub.publishers.is_empty() {
         let track_namespace = hub.track_namespace
         self.namespaces.remove(key)
         self.broadcast_namespace_withdrawn(track_namespace)

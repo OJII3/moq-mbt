@@ -26,6 +26,7 @@ priv struct IncomingObjectRoute {
   request_id : RequestId
   header : @protocol.SubgroupHeader
   decoder : @protocol.SubgroupDecoder
+  mut last_object_id : UInt64?
 }
 
 ///|

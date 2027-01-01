@@ -239,6 +239,11 @@ fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
     Stream(@session.StreamNotice::..) => notice_unencodable_size_charge_bytes
     Lifecycle(@session.LifecycleNotice::..) =>
       notice_unencodable_size_charge_bytes
+    Track(
+      MalformedSubscriptionTrackNotice(_, _, _)
+      | MalformedFetchTrackNotice(_, _, _),
+    ) => notice_unencodable_size_charge_bytes
+    Track(@session.TrackNotice::..) => notice_unencodable_size_charge_bytes
     @session.SessionNotice::.. => notice_unencodable_size_charge_bytes
   }
 }

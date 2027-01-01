@@ -141,6 +141,8 @@ pub let http3_alpn : String
 
 pub fn http3_alpn_bytes() -> Bytes
 
+pub fn immutable_properties(Bytes) -> Result[Bytes?, DecodeError]
+
 pub fn implementation_name(String) -> String
 
 pub fn implementation_name_bytes(String) -> Bytes
@@ -159,9 +161,23 @@ pub fn namespace_done_encoded_size(NamespaceSuffixMessage) -> Result[Int32, Enco
 
 pub fn namespace_encoded_size(NamespaceSuffixMessage) -> Result[Int32, EncodeError]
 
+pub let object_property_prior_group_id_gap : UInt64
+
+pub let object_property_prior_object_id_gap : UInt64
+
 pub fn parameters_encoded_size(Array[MessageParameter]) -> Result[Int32, EncodeError]
 
 pub fn parameters_reference_reserved_namespace(Array[MessageParameter]) -> Bool
+
+pub fn peek_object_datagram_track_alias(Bytes) -> UInt64?
+
+pub fn peek_publish_identity_view(BytesView) -> (UInt64, TrackName)?
+
+pub fn prior_group_id_gap(Bytes) -> Result[UInt64?, DecodeError]
+
+pub fn prior_object_id_gap(Bytes) -> Result[UInt64?, DecodeError]
+
+pub let property_immutable_properties : UInt64
 
 pub fn property_varint_matches_spans(Bytes, UInt64, FixedArray[@primitives.FilterSpan]) -> Result[Bool, DecodeError]
 
@@ -340,6 +356,10 @@ pub fn track_status_encoded_size(SubscribeMessage) -> Result[Int32, EncodeError]
 
 pub fn unknown_mandatory_track_property(Bytes) -> Result[UInt64?, DecodeError]
 
+pub fn validate_prior_gap_values(Bytes, UInt64, UInt64) -> Result[Unit, DecodeError]
+
+pub fn validate_track_properties(Bytes) -> Result[Unit, DecodeError]
+
 pub fn version_from_alpn(String) -> Version?
 
 pub fn version_from_alpn_bytes(Bytes) -> Version?
@@ -388,6 +408,11 @@ pub(all) enum CodecError {
   InvalidFetchObject
   InvalidDatagram
   InvalidAuthTokenStructure
+  NestedImmutableProperties
+  DuplicateImmutableProperties
+  MalformedPriorGroupIdGap
+  MalformedPriorObjectIdGap
+  InvalidTrackPropertyValue
 }
 pub fn CodecError::classification(Self) -> CodecErrorClass
 pub fn CodecError::equal(Self, Self) -> Bool

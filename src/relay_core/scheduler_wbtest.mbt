@@ -29,6 +29,7 @@ fn schedule_test_item(
     frame: None,
     datagram: None,
     bytes: 0UL,
+    expires_at_ms: None,
     seq,
     order_seq,
   }

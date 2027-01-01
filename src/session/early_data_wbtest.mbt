@@ -60,7 +60,10 @@ test "early datagrams for an unknown alias are delivered in arrival order after 
   ])
   assert_true(subscriber.objects.early.datagrams.is_empty())
   assert_eq(subscriber.objects.early.datagram_count, 0UL)
-  assert_eq(subscriber.buffer_counter.bytes, 0UL)
+  assert_eq(
+    subscriber.buffer_counter.bytes,
+    subscriber.track_validation_entries * session_retained_entry_cost,
+  )
 }
 
 ///|
@@ -92,7 +95,10 @@ test "early datagram count and byte limits drop excess datagrams" {
     Datagram(ObjectDatagramReceivedNotice(0, subscriber_track(), datagrams[0])),
     Datagram(ObjectDatagramReceivedNotice(0, subscriber_track(), datagrams[1])),
   ])
-  assert_eq(count_limited.buffer_counter.bytes, 0UL)
+  assert_eq(
+    count_limited.buffer_counter.bytes,
+    count_limited.track_validation_entries * session_retained_entry_cost,
+  )
 
   let first_wire = early_datagram(5, 0, b"1234")
   let second_wire = early_datagram(5, 1, b"5678")
@@ -117,7 +123,10 @@ test "early datagram count and byte limits drop excess datagrams" {
       ),
     ),
   ])
-  assert_eq(byte_limited.buffer_counter.bytes, 0UL)
+  assert_eq(
+    byte_limited.buffer_counter.bytes,
+    byte_limited.track_validation_entries * session_retained_entry_cost,
+  )
 }
 
 ///|
@@ -286,7 +295,7 @@ test "early object streams are held and delivered in order after SUBSCRIBE_OK" {
     ..subscriber_header(7, true),
     track_alias: 7,
   }
-  let frames_b = [subscriber_frame(0, b"c")]
+  let frames_b = [subscriber_frame(2, b"c")]
   subscriber_start_stream(subscriber, 41)
   assert_eq(
     subscriber.receive(
@@ -734,7 +743,10 @@ test "rejecting one pending subscription preserves mapped early data for another
   ])
   assert_true(subscriber.objects.early.datagrams.is_empty())
   assert_eq(subscriber.objects.early.early_stream_count, 0UL)
-  assert_eq(subscriber.buffer_counter.bytes, 0UL)
+  assert_eq(
+    subscriber.buffer_counter.bytes,
+    subscriber.track_validation_entries * session_retained_entry_cost,
+  )
 
   let (next_id, _) = subscriber.subscribe_track(track).unwrap()
   ignore(
@@ -782,7 +794,10 @@ test "max_session_buffered_bytes budget drops excess early datagrams" {
       ),
     ),
   ])
-  assert_eq(subscriber.session_buffered_bytes(), 64UL)
+  assert_eq(
+    subscriber.session_buffered_bytes(),
+    64UL + subscriber.track_validation_entries * session_retained_entry_cost,
+  )
 }
 
 ///|

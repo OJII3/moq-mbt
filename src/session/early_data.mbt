@@ -141,30 +141,81 @@ fn Session::drop_unclaimed_early_datagrams(self : Session) -> Unit {
 fn Session::drain_early_datagrams_for_alias(
   self : Session,
   track_alias : TrackAlias,
-) -> Unit {
+) -> Array[SessionAction] {
   let list = match self.objects.early.remove_datagrams(track_alias) {
     Some(value) => value
-    None => return
+    None => return []
   }
   for wire in list {
     self.buffer_counter.subtract_u64(
       wire.length().to_uint64() + session_retained_entry_cost,
     )
+  }
+  let actions : Array[SessionAction] = []
+  for wire in list {
     match self.requests.track_alias_request(track_alias) {
       Some(request_id) =>
         match self.requests.track_request(request_id) {
           Some(request) if request.can_receive_object_data() =>
             match @protocol.decode_datagram(wire) {
-              Complete(Object(value), consumed) if consumed == wire.length() =>
-                self.emit_notice(
-                  Datagram(
-                    ObjectDatagramReceivedNotice(
-                      request_id,
-                      request.track,
-                      value,
-                    ),
+              Complete(Object(value), consumed) if consumed == wire.length() => {
+                let priority = match value.publisher_priority {
+                  Some(p) => p
+                  None => request_default_priority(request)
+                }
+                match
+                  self.validate_received_object(
+                    request.track,
+                    value.group_id,
+                    value.object_id,
+                    None,
+                    priority,
+                    value.status,
+                    value.properties,
+                    value.payload,
+                    object_delivery_mode_datagram(),
+                  ) {
+                  Valid =>
+                    self.emit_notice(
+                      Datagram(
+                        ObjectDatagramReceivedNotice(
+                          request_id,
+                          request.track,
+                          value,
+                        ),
+                      ),
+                    )
+                  Malformed(reason) => {
+                    actions.append(
+                      self.handle_malformed_track(
+                        request.track,
+                        reason,
+                        Some(request_id),
+                        false,
+                      ),
+                    )
+                    return actions
+                  }
+                  AlreadyMalformed => {
+                    actions.append(self.enforce_malformed_track(request.track))
+                    return actions
+                  }
+                }
+              }
+              Invalid(error) if error.field == ObjectPropertiesField => {
+                let reason = malformed_reason_for_object_property_cause(
+                  error.cause(),
+                )
+                actions.append(
+                  self.handle_malformed_track(
+                    request.track,
+                    reason,
+                    Some(request_id),
+                    false,
                   ),
                 )
+                return actions
+              }
               _ => ()
             }
           _ => ()
@@ -172,6 +223,7 @@ fn Session::drain_early_datagrams_for_alias(
       None => ()
     }
   }
+  actions
 }
 
 ///|

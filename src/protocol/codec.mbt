@@ -35,6 +35,11 @@ pub(all) enum CodecError {
   InvalidFetchObject
   InvalidDatagram
   InvalidAuthTokenStructure
+  NestedImmutableProperties
+  DuplicateImmutableProperties
+  MalformedPriorGroupIdGap
+  MalformedPriorObjectIdGap
+  InvalidTrackPropertyValue
 }
 
 ///|
@@ -68,6 +73,11 @@ pub fn CodecError::classification(self : CodecError) -> CodecErrorClass {
     | InvalidTrackName
     | InvalidSubgroup
     | InvalidFetchObject
+    | NestedImmutableProperties
+    | DuplicateImmutableProperties
+    | MalformedPriorGroupIdGap
+    | MalformedPriorObjectIdGap
+    | InvalidTrackPropertyValue
     | OptionTypeOverflow => InvalidValue
     DuplicateOption(_) | DuplicateParameter(_) | OptionsOutOfOrder => Ordering
     MessageTooLarge => TooLarge
@@ -363,7 +373,8 @@ fn read_vi64_view(
 ///|
 priv enum KeyValue {
   VarInt(UInt64)
-  Blob
+  /// Start and end byte offsets of the blob value within the root property list.
+  Blob(Int32, Int32)
 }
 
 ///|
@@ -390,35 +401,98 @@ fn read_key_value_at(
       return None
     }
     let value_end = next + number.to_int()
-    Some((kind, Blob, value_end))
+    Some((kind, Blob(next, value_end), value_end))
   }
 }
 
 ///|
-fn walk_properties(
-  properties : Bytes,
+/// Walks one Key-Value-Pair list in root between start and end, descending
+/// into Immutable Properties (0x0B) when allow_immutable is true. Nested
+/// Immutable Properties and more than one Immutable Properties in one list are
+/// rejected (Draft 22 §10.7). visit receives offsets relative to root.
+fn walk_property_list(
+  root : Bytes,
+  start : Int32,
+  end : Int32,
+  allow_immutable : Bool,
   visit : (UInt64, KeyValue, Int32) -> Bool,
-) -> Result[Unit, DecodeError] {
-  let mut next = 0
+) -> Result[Bool, DecodeError] {
+  let mut next = start
   let mut previous = 0UL
-  while next < properties.length() {
-    guard read_key_value_at(properties, next, properties.length(), previous)
+  let mut immutable_seen = false
+  while next < end {
+    guard read_key_value_at(root, next, end, previous)
       is Some((kind, value, after)) else {
       return Err(
         DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
       )
     }
-    let value_offset = match read_vi64(properties, next, properties.length()) {
+    let value_offset = match read_vi64(root, next, end) {
       Some((_, offset)) => offset
       None => after
     }
+    if kind == property_immutable_properties_kind {
+      if !allow_immutable {
+        return Err(
+          DecodeError::new(
+            NestedImmutableProperties,
+            ObjectPropertiesField,
+            next,
+          ),
+        )
+      }
+      if immutable_seen {
+        return Err(
+          DecodeError::new(
+            DuplicateImmutableProperties,
+            ObjectPropertiesField,
+            next,
+          ),
+        )
+      }
+      immutable_seen = true
+      match value {
+        Blob(blob_start, blob_end) => {
+          let stop = visit(kind, value, value_offset)
+          match walk_property_list(root, blob_start, blob_end, false, visit) {
+            Err(error) => return Err(error)
+            Ok(true) => return Ok(true)
+            Ok(false) => ()
+          }
+          if stop {
+            return Ok(true)
+          }
+        }
+        VarInt(_) =>
+          return Err(
+            DecodeError::new(
+              InvalidTrackProperties,
+              ObjectPropertiesField,
+              value_offset,
+            ),
+          )
+      }
+    } else if visit(kind, value, value_offset) {
+      return Ok(true)
+    }
     next = after
     previous = kind
-    if visit(kind, value, value_offset) {
-      return Ok(())
-    }
   }
-  Ok(())
+  Ok(false)
+}
+
+///|
+/// Walks mutable and Immutable Properties in serialization order (Draft 22
+/// §10.7). The visit callback receives each entry's kind, value, and value
+/// offset relative to the input; returning true stops the walk.
+fn walk_properties(
+  properties : Bytes,
+  visit : (UInt64, KeyValue, Int32) -> Bool,
+) -> Result[Unit, DecodeError] {
+  match walk_property_list(properties, 0, properties.length(), true, visit) {
+    Err(error) => Err(error)
+    Ok(_) => Ok(())
+  }
 }
 
 ///|
@@ -437,7 +511,7 @@ fn find_track_property_varint_at(
             found = Some((number, offset))
             true
           }
-          Blob => {
+          Blob(_, _) => {
             blob_found = true
             blob_offset = offset
             true
@@ -488,7 +562,7 @@ pub fn property_varint_values(
       if kind == wanted {
         match value {
           VarInt(number) => values.push(number)
-          Blob => ()
+          Blob(_, _) => ()
         }
       }
       false
@@ -514,7 +588,7 @@ pub fn property_varint_matches_spans(
             if @primitives.value_in_filter_spans(number, spans) {
               matched = true
             }
-          Blob => ()
+          Blob(_, _) => ()
         }
       }
       false
@@ -530,8 +604,9 @@ pub fn property_varint_matches_spans(
 /// is rejected (Draft 22 §3.7).
 pub let supported_track_property_kinds : FixedArray[UInt64] = [
   track_property_object_delivery_timeout_kind, track_property_max_cache_duration_kind,
-  track_property_subgroup_delivery_timeout_kind, track_property_default_publisher_priority_kind,
-  track_property_default_publisher_group_order_kind, track_property_dynamic_groups_kind,
+  track_property_subgroup_delivery_timeout_kind, property_immutable_properties_kind,
+  track_property_default_publisher_priority_kind, track_property_default_publisher_group_order_kind,
+  track_property_dynamic_groups_kind,
 ]
 
 ///|

@@ -16,6 +16,7 @@ test "SessionConfig default keeps documented limits" {
   assert_eq(config.max_request_updates, 16UL)
   assert_eq(config.max_active_namespaces, 1024UL)
   assert_eq(config.max_datagram_token_tracks, 256UL)
+  assert_eq(config.max_track_validation_entries, 4096UL)
   assert_eq(config.max_session_buffered_bytes, 64UL * 1024UL * 1024UL)
 }
 

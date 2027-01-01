@@ -63,6 +63,59 @@ pub fn Session::track_alias_for_request(
 }
 
 ///|
+/// The negotiated parameters of an accepted track subscription request. For a
+/// locally initiated SUBSCRIBE this is the SUBSCRIBE_OK response parameter
+/// list after acceptance; for an accepted peer PUBLISH it is the PUBLISH
+/// parameter list. Returns `None` when the request is unknown or not accepted.
+pub fn Session::subscription_parameters(
+  self : Session,
+  request_id : RequestId,
+) -> Array[@protocol.MessageParameter]? {
+  match self.requests.track_request(request_id) {
+    Some(request) if request.is_accepted() && request.kind == Subscribing =>
+      Some(request.parameters.copy())
+    _ => None
+  }
+}
+
+///|
+/// The Track Properties of an accepted track subscription request. For a
+/// locally initiated SUBSCRIBE this is the SUBSCRIBE_OK response properties;
+/// for an accepted peer PUBLISH it is the PUBLISH properties. Returns `None`
+/// when the request is unknown or not accepted.
+pub fn Session::subscription_properties(
+  self : Session,
+  request_id : RequestId,
+) -> Bytes? {
+  match self.requests.track_request(request_id) {
+    Some(request) if request.is_accepted() && request.kind == Subscribing =>
+      Some(request.properties)
+    _ => None
+  }
+}
+
+///|
+/// The FILL_TIMEOUT (Draft 22 §9.20.5) carried by a peer-initiated fill fetch,
+/// or `None` when the fill fetch has no FILL_TIMEOUT parameter. The value is
+/// the timeout in milliseconds; zero means the sender must not wait.
+pub fn Session::fill_fetch_timeout_ms(
+  self : Session,
+  request_id : RequestId,
+) -> UInt64? {
+  match self.requests.fetch_record(request_id) {
+    Some(fetch) if fetch.fill && !fetch.locally_initiated => {
+      for parameter in fetch.parameters {
+        if parameter is FillTimeout(value) {
+          return Some(value)
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+///|
 /// The largest encoded Object Datagram the transport currently accepts, or 0
 /// when Datagram sending is unavailable. The size includes MoQ framing, not
 /// only the application payload.

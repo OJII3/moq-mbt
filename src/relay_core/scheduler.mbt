@@ -23,6 +23,7 @@ priv struct ScheduleItem {
   frame : @protocol.SubgroupFrame?
   datagram : @protocol.ObjectDatagram?
   bytes : UInt64
+  expires_at_ms : UInt64?
   seq : UInt64
   order_seq : UInt64
 }
@@ -261,15 +262,27 @@ fn compare_schedule_items(
 fn schedule_item_ready(conn : RelayConnection, item : ScheduleItem) -> Bool {
   match item.kind {
     SubgroupFrameItem =>
-      match conn.targets.get(item.target_id) {
-        Some(target) =>
-          !target.retired &&
-          !target.dead &&
-          target.stream is Some(_) &&
-          !target.finish_sent
+      match conn.links_by_id.get(item.link_id) {
+        Some(link) =>
+          if !link.forward {
+            false
+          } else {
+            match conn.targets.get(item.target_id) {
+              Some(target) =>
+                !target.retired &&
+                !target.dead &&
+                target.stream is Some(_) &&
+                !target.finish_sent
+              None => false
+            }
+          }
         None => false
       }
-    DatagramItem => true
+    DatagramItem =>
+      match conn.links_by_id.get(item.link_id) {
+        Some(link) => link.forward
+        None => false
+      }
     FillEmissionItem =>
       match item.request_id {
         Some(request_id) =>

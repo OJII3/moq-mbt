@@ -144,6 +144,7 @@ test "object stream registry ignores and releases incoming streams" {
       first_object: true,
       has_properties: false,
     }),
+    last_object_id: None,
   })
   assert_true(registry.has_incoming_for(RequestId(1UL)))
   assert_eq(registry.incoming_streams_for(RequestId(1UL)).length(), 1)

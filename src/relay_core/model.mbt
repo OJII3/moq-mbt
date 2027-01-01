@@ -46,11 +46,13 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// `max_pending_subscriptions` bounds pending rendezvous subscriptions (0
 /// rejects every pending rendezvous subscription); `max_rendezvous_timeout_ms`
 /// caps the rendezvous wait (0 caps it to 0);
-/// `max_request_wait_ms` bounds four waits: relayed upstream FETCH jobs
-/// (refreshed by upstream progress), outgoing PUBLISH requests until their
-/// link is created, link-stop drain deadlines, and peer-FETCH response streams
-/// that have not opened yet (0 disables all four wait deadlines). Timeouts are
-/// in milliseconds.
+/// `max_request_wait_ms` bounds relayed upstream FETCH jobs (refreshed by
+/// upstream progress), outgoing PUBLISH requests until their link is created,
+/// upstream SUBSCRIBE requests until they are accepted (pending rendezvous
+/// subscription deadlines), link-stop drain deadlines, and peer-FETCH response
+/// streams that have not opened yet, and it caps an upstream FETCH job's
+/// FILL_TIMEOUT wait. Zero disables those wait deadlines and the FILL_TIMEOUT
+/// cap. Timeouts are in milliseconds.
 ///
 /// `goaway_uri` is the New Session URI advertised in relay-sent GOAWAY
 /// messages. The empty byte string (the default) advertises no migration URI
@@ -371,6 +373,7 @@ priv struct RelayConnection {
   mut failure_recorded : Bool
   registrations : Map[Int64, LocalTrackRegistration]
   publishers : Map[@session.RequestId, PublisherRef]
+  upstream_subscriptions : Map[@session.RequestId, UpstreamSubscription]
   namespace_publishers : Map[@session.RequestId, String]
   subscribe_tracks : Map[@session.RequestId, SubscribeTracksRegistration]
   outgoing_publishes : Map[@session.RequestId, OutgoingPublish]
@@ -401,6 +404,8 @@ priv struct HubTrack {
   mut properties : Bytes
   mut parameters : Array[@protocol.MessageParameter]
   mut publishers : Array[PublisherSource]
+  upstream_by_connection : Map[Int64, @session.RequestId]
+  mut largest_object : (UInt64, UInt64)?
   links : Map[Int64, SubscriberLink]
   cache : TrackCache
 }
@@ -414,6 +419,28 @@ fn HubTrack::set_published_metadata_and_clear_cache(
   self.properties = properties
   self.parameters = parameters
   self.cache.clear()
+  self.largest_object = None
+}
+
+///|
+fn HubTrack::advance_largest_object(
+  self : HubTrack,
+  group_id : UInt64,
+  object_id : UInt64,
+) -> Bool {
+  match self.largest_object {
+    None => {
+      self.largest_object = Some((group_id, object_id))
+      true
+    }
+    Some((group, object)) =>
+      if group_id > group || (group_id == group && object_id > object) {
+        self.largest_object = Some((group_id, object_id))
+        true
+      } else {
+        false
+      }
+  }
 }
 
 ///|
@@ -648,11 +675,13 @@ priv struct OutgoingPublish {
   subscribe_tracks_request_id : @session.RequestId
   subscriber_priority : Byte
   group_order : @protocol.FetchGroupOrder
+  forward : Bool
   mut request_stream : @session.StreamId?
   mut accepted : Bool
   mut link_created : Bool
   mut link_id : Int64?
   mut deadline_ms : UInt64?
+  mut malformed : Bool
 }
 
 ///|
@@ -677,6 +706,30 @@ priv struct PublisherSource {
 ///|
 priv struct PublisherRef {
   track_key : String
+  cache_duration_ms : UInt64?
+  mut forward : Bool
+  dynamic_groups : Bool
+  mut pending_forward : Bool?
+  mut pending_new_group : UInt64?
+  mut outstanding_new_group : (UInt64, UInt64)?
+  mut rollback : (Bool, (UInt64, UInt64)?)?
+}
+
+///|
+priv struct UpstreamSubscription {
+  request_id : @session.RequestId
+  track_key : String
+  track : @protocol.TrackName
+  namespace_publisher_request_id : @session.RequestId?
+  mut accepted : Bool
+  mut dynamic_groups : Bool
+  mut paused : Bool
+  mut outstanding_new_group : (UInt64, UInt64)?
+  mut pending_forward : Bool?
+  mut pending_new_group : UInt64?
+  mut cache_duration_ms : UInt64?
+  mut deadline_ms : UInt64?
+  mut rollback : (Bool, (UInt64, UInt64)?)?
 }
 
 ///|
@@ -708,6 +761,8 @@ priv struct SubscriberLink {
   mut subscriber_priority : Byte
   mut publisher_priority : Byte
   mut group_order : @protocol.FetchGroupOrder
+  mut forward : Bool
+  mut subscription_parameters : Array[@protocol.MessageParameter]
   scheduler : LinkScheduler
   mut stopping : Bool
   mut retry_on_timer : Bool
@@ -741,7 +796,6 @@ priv struct OutgoingTarget {
 
 ///|
 priv struct UpstreamFanout {
-  subgroup_id : UInt64
   targets : Array[Int64]
 }
 
@@ -780,12 +834,17 @@ priv struct UpstreamFetchJob {
   mut finished : Bool
   mut closed : Bool
   mut deadline_ms : UInt64?
+  fill_timeout_deadline_ms : UInt64?
+  mut fill_timed_out : Bool
+  mut cache_duration_ms : UInt64?
+  mut downstream_end_location : @protocol.FetchLocation?
+  mut last_sent_location : (UInt64, UInt64)?
   buffered : Array[UpstreamFetchFrame]
   mut buffered_bytes : UInt64
 }
 
 ///|
 priv enum UpstreamFetchFrame {
-  UpstreamFetchObject(@protocol.FetchObject)
+  UpstreamFetchObject(@protocol.FetchObject, UInt64?)
   UpstreamFetchRangeEnd(@protocol.FetchRangeEnd)
 }

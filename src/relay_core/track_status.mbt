@@ -37,7 +37,7 @@ fn track_status_response(
   parameters : Array[@protocol.MessageParameter],
 ) -> @protocol.RequestOkMessage {
   let response_parameters : Array[@protocol.MessageParameter] = match
-    hub.cache.tail {
+    hub.largest_object {
     Some((group_id, object_id)) => [LargestObject(group_id, object_id)]
     None => []
   }
