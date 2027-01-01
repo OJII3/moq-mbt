@@ -635,9 +635,7 @@ fn WebTransportAdapter::translate_endpoint_event(
       }
     StreamStarted(stream_id~, direction~) => {
       let direction = wt_direction_from_h3(direction)
-      if self.role is ServerRole {
-        self.peer_wt_streams[stream_id] = direction
-      }
+      self.peer_wt_streams[stream_id] = direction
       self.queue_event(StreamStarted(StreamId(stream_id), direction))
     }
     StreamData(stream_id~, data~) =>
@@ -663,7 +661,7 @@ fn WebTransportAdapter::translate_endpoint_event(
       self.queue_event(StreamClosed(StreamId(stream_id)))
     }
     Datagram(payload) => self.queue_event(Datagram(payload))
-    SessionClosed(error_code~, reason~) =>
+    SessionClosed(error_code~, reason~, local_close~) =>
       if !self.session_opened && self.role is ClientRole {
         self.fail_handshake(
           if reason.is_empty() {
@@ -674,8 +672,12 @@ fn WebTransportAdapter::translate_endpoint_event(
         )
       } else {
         let code = error_code.to_uint64().reinterpret_as_int64()
-        if self.close_sent {
-          self.emit_terminal(LocalClosed(code))
+        if local_close || self.close_sent {
+          if !self.close_sent {
+            self.close_with_terminal(code)
+          } else {
+            self.emit_terminal(LocalClosed(code))
+          }
         } else {
           self.emit_terminal(PeerClosed(code))
         }
@@ -707,7 +709,7 @@ fn WebTransportAdapter::is_known_wt_stream(
   stream : Int64,
 ) -> Bool {
   self.local_wt_streams.contains(stream) ||
-  (self.role is ServerRole && self.peer_wt_streams.contains(stream))
+  self.peer_wt_streams.contains(stream)
 }
 
 ///|
@@ -1166,6 +1168,7 @@ pub fn WebTransportAdapter::poll_close_connection(
   let released = self.raw.poll_close(now_ms, timeout_ms)
   if released {
     self.local_wt_streams.clear()
+    self.peer_wt_streams.clear()
   }
   released
 }

@@ -83,7 +83,7 @@ test "connect request FIN before client settings closes after acceptance" {
     _ => assert_true(false)
   }
   match events[1] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 0U)
       assert_eq(reason, "")
     }

@@ -626,6 +626,7 @@ async test "WebTransport connection and session lifecycle" {
   webtransport_session_driver_isolates_stream_errors_without_code()
   webtransport_session_driver_drops_only_overflowed_stream()
   webtransport_reports_event_byte_overflow()
+  webtransport_zero_config_limits()
   webtransport_session_driver_cleans_up_timers_and_streams()
   webtransport_session_driver_timer_follows_earliest_deadline()
   webtransport_stream_write_starts_without_waiting_for_ready()
@@ -635,6 +636,58 @@ async test "WebTransport connection and session lifecycle" {
   webtransport_session_driver_pauses_and_resumes_receiving()
   webtransport_session_driver_reports_handshake_timeout()
   webtransport_session_driver_reports_async_start_failure()
+}
+
+///|
+async fn webtransport_zero_config_limits() -> Unit {
+  ffi_install_fake_webtransport("moqt-22", false, false)
+  let config = @browser_transport.WebTransportConfig::{
+    max_stream_events: 0,
+    max_stream_event_bytes: 0,
+    max_pending_stream_opens: 0,
+    max_active_incoming_streams: 0,
+    max_active_outgoing_streams: 0,
+    max_pending_stream_sends: 0,
+    max_pending_stream_send_bytes: 0,
+    max_pending_datagram_sends: 0,
+    max_pending_datagram_send_bytes: 0,
+    max_pending_datagram_receives: 0,
+    max_pending_datagram_receive_bytes: 0,
+    handshake_timeout_ms: 0,
+  }
+  let connection = match
+    @browser_transport.WebTransportConnection::connect(
+      "moqt://example.test/zero-limits",
+      config~,
+    ) {
+    Ok(connection) => connection
+    Err(error) => fail(error.message())
+  }
+  assert_false(connection.has_outgoing_stream_capacity())
+  match connection.open_bidirectional().wait() {
+    Err(error) => assert_eq(error.name, "QuotaExceededError")
+    Ok(_) => fail("zero pending-open limit accepted a local open")
+  }
+  match connection.open_unidirectional().wait() {
+    Err(error) => assert_eq(error.name, "QuotaExceededError")
+    Ok(_) => fail("zero pending-open limit accepted a local open")
+  }
+  ffi_fake_push_peer_unidirectional_idle()
+  wait_until(
+    fn() { connection.stream_statistics().active_stream_limit_overflows == 1 },
+    "zero active incoming limit did not drop the peer stream",
+  )
+  let statistics = connection.stream_statistics()
+  assert_eq(statistics.active_incoming, 0)
+  assert_true(
+    statistics.last_overflow is Some({ reason: ActiveStreamLimit, .. }),
+  )
+  match connection.send_datagram(b"x").wait() {
+    Err(DatagramQueueFull) => ()
+    _ => fail("zero datagram send limit accepted a datagram")
+  }
+  ignore(connection.close(0L, "done"))
+  ignore(connection.closed().wait())
 }
 
 ///|

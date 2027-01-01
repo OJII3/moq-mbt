@@ -234,7 +234,7 @@ test "client rejects non-200 response" {
   let events = client.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 0U)
       assert_true(reason.contains("HTTP 400"))
     }
@@ -430,7 +430,9 @@ test "client datagrams require session and server h3 datagram setting" {
 test "client receives close webtransport capsule" {
   let client = client_test_handshake()
   client.on_stream_data(0L, close_webtransport_data_frame(5U, "bye"))
-  assert_eq(client.take_events(), [SessionClosed(error_code=5U, reason="bye")])
+  assert_eq(client.take_events(), [
+    SessionClosed(error_code=5U, reason="bye", local_close=false),
+  ])
   let actions = client.take_actions()
   assert_eq(actions.length(), 1)
   match actions[0] {
@@ -464,7 +466,9 @@ test "client closes webtransport session with capsule and fin" {
   )
   let _ = client.take_events()
   client.close_webtransport_session(7U, "bye")
-  assert_eq(client.take_events(), [SessionClosed(error_code=7U, reason="bye")])
+  assert_eq(client.take_events(), [
+    SessionClosed(error_code=7U, reason="bye", local_close=true),
+  ])
   let actions = client.take_actions()
   assert_eq(actions.length(), 2)
   match actions[0] {
@@ -756,7 +760,9 @@ test "client handles a close capsule split across chunks" {
     assert_true(client.take_events().is_empty())
   }
   client.on_stream_data(0L, frame[frame.length() - 1:frame.length()].to_owned())
-  assert_eq(client.take_events(), [SessionClosed(error_code=5U, reason="bye")])
+  assert_eq(client.take_events(), [
+    SessionClosed(error_code=5U, reason="bye", local_close=false),
+  ])
 }
 
 ///|
@@ -767,7 +773,9 @@ test "client skips unknown capsules before the close capsule" {
     close_webtransport_capsule(9U, "x"),
   ])
   client.on_stream_data(0L, http3_data_frame(capsule))
-  assert_eq(client.take_events(), [SessionClosed(error_code=9U, reason="x")])
+  assert_eq(client.take_events(), [
+    SessionClosed(error_code=9U, reason="x", local_close=false),
+  ])
 }
 
 ///|

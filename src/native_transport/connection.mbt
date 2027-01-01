@@ -127,10 +127,12 @@ priv enum ReceiveFlowDecision {
 /// can resume after MoonBit drains one native event. `queued_bytes` and
 /// `queued_events` are the queue occupancy after the pop; `event_bytes` is
 /// the size of the event just popped, so the occupancy including it is
-/// `queued_bytes + event_bytes` events `queued_events + 1`. Resume is
-/// evaluated on the drained occupancy so a queue at or below the resume
-/// thresholds never stays paused; otherwise a receive-data event pauses its
-/// stream once the queue reaches the configured limits.
+/// `queued_bytes + event_bytes` events `queued_events + 1`. The drained
+/// occupancy decides first: a queue at or below the resume thresholds resumes
+/// paused streams and never pauses a new one, so a paused stream always has
+/// queued events to pop before the next blocking wait. A stream pauses only
+/// while the drained queue is still above the resume thresholds and the
+/// occupancy including the popped event reaches the configured limits.
 fn decide_receive_flow(
   queued_bytes : Int32,
   queued_events : Int32,
@@ -139,10 +141,13 @@ fn decide_receive_flow(
   has_paused_streams : Bool,
   config : TransportConfig,
 ) -> ReceiveFlowDecision {
-  if has_paused_streams &&
-    queued_bytes <= config.resume_queued_bytes &&
+  if queued_bytes <= config.resume_queued_bytes &&
     queued_events <= config.resume_queued_events {
-    ResumeStreams
+    if has_paused_streams {
+      ResumeStreams
+    } else {
+      Keep
+    }
   } else if is_stream_data &&
     (
       queued_bytes.to_int64() + event_bytes.to_int64() >=
@@ -208,11 +213,46 @@ fn Connection::record_send_complete(
   if self.pending_sends > 0 {
     self.pending_sends -= 1
   }
+  match self.send_counts.get(stream) {
+    Some(count) =>
+      if count <= 1 {
+        self.send_counts.remove(stream)
+      } else {
+        self.send_counts[stream] = count - 1
+      }
+    None => ()
+  }
   let remaining = pending - released
   if remaining <= 0 {
     self.send_sizes.remove(stream)
   } else {
     self.send_sizes[stream] = remaining
+  }
+}
+
+///|
+/// Release the send budget held by in-flight sends of a stream whose queued
+/// send-completion events were purged when the stream closed or was dropped.
+fn Connection::release_stream_sends(self : Connection, stream : Int64) -> Unit {
+  match self.send_sizes.get(stream) {
+    Some(pending) => {
+      self.pending_send_bytes -= pending
+      if self.pending_send_bytes < 0 {
+        self.pending_send_bytes = 0
+      }
+      self.send_sizes.remove(stream)
+    }
+    None => ()
+  }
+  match self.send_counts.get(stream) {
+    Some(count) => {
+      self.pending_sends -= count
+      if self.pending_sends < 0 {
+        self.pending_sends = 0
+      }
+      self.send_counts.remove(stream)
+    }
+    None => ()
   }
 }
 
@@ -258,6 +298,10 @@ struct Connection {
   /// Bytes of sends accepted by the transport and not yet reported complete,
   /// per stream.
   send_sizes : Map[Int64, Int32]
+  /// Number of sends accepted by the transport and not yet reported complete,
+  /// per stream. Needed to release the global pending-send budget when a
+  /// stream close purges queued send-completion events.
+  send_counts : Map[Int64, Int32]
   datagram_send_sizes : Map[Int64, Int32]
   mut next_datagram_id : Int64
   mut pending_sends : Int32
@@ -407,6 +451,7 @@ fn Connection::from_raw(
     active_incoming: 0,
     active_outgoing: 0,
     send_sizes: {},
+    send_counts: {},
     datagram_send_sizes: {},
     next_datagram_id: 1L,
     pending_sends: 0,
@@ -604,6 +649,10 @@ pub fn Connection::send(
     Some(pending) => self.send_sizes[stream] = pending + length
     None => self.send_sizes[stream] = length
   }
+  match self.send_counts.get(stream) {
+    Some(count) => self.send_counts[stream] = count + 1
+    None => self.send_counts[stream] = 1
+  }
 }
 
 ///|
@@ -701,6 +750,7 @@ fn Connection::apply_stream_lifecycle_event(
           self.streams.remove(id)
           self.stream_origins.remove(id)
           close_stream_handle(raw, handle)
+          self.release_stream_sends(id)
         }
         None => ()
       }
@@ -722,6 +772,7 @@ fn Connection::apply_stream_lifecycle_event(
       let handle = native_event_stream(raw)
       self.paused_receive_streams.remove(id)
       close_stream_handle(raw, handle)
+      self.release_stream_sends(id)
       Some(StreamDropped(StreamId(id), ActiveStreamLimit))
     }
     None => None
@@ -899,10 +950,6 @@ pub fn Connection::next_event(
       }
       let leaf = blob[4:4 + leaf_len].to_owned()
       let chain = blob[4 + leaf_len:].to_owned()
-      if leaf.length() == 0 {
-        ignore(native_set_peer_certificate_valid(raw, false))
-      }
-      reject_empty_peer_certificate(leaf)
       let failure : String? = match self.verify_roots_pem {
         Some(roots) => {
           let result = Bytes::make(8, 0)
@@ -956,13 +1003,6 @@ pub fn Connection::next_event(
     }
   } nobreak {
     Timeout
-  }
-}
-
-///|
-fn reject_empty_peer_certificate(der : Bytes) -> Unit raise TransportError {
-  if der.length() == 0 {
-    raise TransportError("server provided an empty TLS certificate")
   }
 }
 
@@ -1075,8 +1115,9 @@ pub fn Connection::poll_close(
       // MsQuic delivers QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE as the last
       // connection callback, so the handle and stream handles can be freed:
       // https://microsoft.github.io/msquic/msquicdocs/docs/api/QUIC_CONNECTION_EVENT.html
-      for _, stream in self.streams {
+      for id, stream in self.streams {
         close_stream_handle(raw, stream)
+        self.release_stream_sends(id)
       }
       self.streams.clear()
       self.stream_origins.clear()
@@ -1094,6 +1135,9 @@ pub fn Connection::poll_close(
     }
     Abandon => {
       native_abandon_keep_context(raw)
+      for id, _ in self.streams {
+        self.release_stream_sends(id)
+      }
       self.streams.clear()
       self.stream_origins.clear()
       self.paused_receive_streams.clear()

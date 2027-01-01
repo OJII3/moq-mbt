@@ -40,6 +40,9 @@ jobs:
       - name: Check generated session effects
         run: python3 scripts/generate-session-effects.py --check
 
+      - name: Check generated native contracts
+        run: bash scripts/check-native-contracts.sh
+
       - name: Check JavaScript adapter
         run: moon build --target js --deny-warn src/browser_transport src/cmd/browser_probe
 
