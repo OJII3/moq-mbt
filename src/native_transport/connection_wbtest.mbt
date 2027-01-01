@@ -420,8 +420,6 @@ test "single receive event at the queue limit does not pause the stream" {
     }
   }
   assert_true(received_first)
-  // The queue was already empty when the single event was popped, so the
-  // stream must not be paused and the next blocking wait must not stall.
   assert_eq(client.paused_receive_streams.length(), 0)
   let mut first_complete = false
   while !first_complete && monotonic_now_ms() < deadline {
@@ -517,8 +515,6 @@ test "live receive flow pauses above the limits and resumes after draining" {
     }
   }
   assert_true(second_complete)
-  // Let the receive callbacks queue more than max_queued_bytes before the
-  // application starts draining.
   native_sleep_ms(100)
   let mut saw_paused = false
   let mut saw_resumed = false
@@ -555,8 +551,6 @@ fn receive_flow_name(decision : ReceiveFlowDecision) -> String {
 ///|
 test "receive flow pauses at the queue limits and resumes only after draining" {
   let config = TransportConfig::default()
-  // The drained occupancy decides first: a single event that alone reaches
-  // the limit must not pause its stream when the queue is already empty.
   assert_eq(
     receive_flow_name(
       decide_receive_flow(0, 0, config.max_queued_bytes, true, false, config),
@@ -569,9 +563,6 @@ test "receive flow pauses at the queue limits and resumes only after draining" {
     ),
     "keep",
   )
-  // A receive-data event pauses its stream when the drained queue is still
-  // above the resume thresholds and the occupancy including the event reaches
-  // either limit.
   assert_eq(
     receive_flow_name(
       decide_receive_flow(
@@ -624,7 +615,6 @@ test "receive flow pauses at the queue limits and resumes only after draining" {
     ),
     "keep",
   )
-  // Non-receive events never pause a stream.
   assert_eq(
     receive_flow_name(
       decide_receive_flow(
@@ -638,9 +628,6 @@ test "receive flow pauses at the queue limits and resumes only after draining" {
     ),
     "keep",
   )
-  // Hysteresis: paused streams stay paused above the resume thresholds and
-  // resume once the drained occupancy reaches them, even if the event just
-  // popped crossed the pause limit.
   assert_eq(
     receive_flow_name(
       decide_receive_flow(
@@ -686,7 +673,6 @@ test "receive flow pauses at the queue limits and resumes only after draining" {
     ),
     "resume",
   )
-  // Without paused streams the resume threshold alone changes nothing.
   assert_eq(
     receive_flow_name(
       decide_receive_flow(
@@ -700,8 +686,6 @@ test "receive flow pauses at the queue limits and resumes only after draining" {
     ),
     "keep",
   )
-  // resume == max is valid; the drained occupancy decides and never pauses
-  // because the queue is always at or below the resume threshold.
   let tight = { ..config, resume_queued_events: config.max_queued_events, }
   assert_eq(
     receive_flow_name(
@@ -722,8 +706,6 @@ test "receive flow pauses at the queue limits and resumes only after draining" {
     ),
     "keep",
   )
-  // A queue limit of one still only pauses while another event is queued, so
-  // the next blocking pop can make progress.
   let single = { ..config, max_queued_events: 1, resume_queued_events: 0, }
   assert_eq(
     receive_flow_name(decide_receive_flow(0, 0, 1, true, false, single)),

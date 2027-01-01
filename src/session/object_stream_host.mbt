@@ -54,8 +54,6 @@ fn Session::finish_group_for_token(
 }
 
 ///|
-/// Precondition check for finishing the group behind `token` without mutating
-/// state, so a caller can validate before committing other changes.
 fn Session::check_finish_group(
   self : Session,
   token : ObjectStreamToken,

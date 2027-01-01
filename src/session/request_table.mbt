@@ -12,10 +12,6 @@ priv struct EvictedFetchTombstone {
 }
 
 ///|
-/// The single owner of every request record. `records` is indexed by
-/// `RequestKey`; aliases, per-request published locations, joining locations,
-/// and child links live on the record. `records_by_request_id` and `aliases`
-/// are derived indexes maintained only by this table.
 priv struct RequestTable {
   records : Map[RequestKey, RequestRecord]
   aliases : Map[TrackAlias, RequestId]
@@ -1049,9 +1045,6 @@ fn RequestTable::all_inbound_subscribe_tracks(
 }
 
 ///|
-/// Records that own the published subscription on `subscription_stream`: the
-/// published subscription itself plus the request record of the stream route
-/// (local publish request or inbound subscription).
 fn Session::object_stream_owner_keys(
   self : Session,
   subscription_stream : StreamId,

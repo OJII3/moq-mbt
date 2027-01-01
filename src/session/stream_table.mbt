@@ -7,10 +7,6 @@ priv enum StreamLifecycle {
 }
 
 ///|
-/// One stream's complete session-side state. A `StreamId` has exactly one
-/// entry in `StreamTable`; the entry owns the receive buffer, the stream kind,
-/// the purpose reported by `StreamOpened`, the request route, the lifecycle
-/// marker, and the Object/Fetch stream payloads.
 priv struct StreamEntry {
   mut kind : InboundStreamKind?
   mut buffer : ByteQueue?
@@ -55,10 +51,6 @@ fn StreamEntry::is_empty(self : StreamEntry) -> Bool {
 }
 
 ///|
-/// The single stream index. All per-`StreamId` state (route, kind, receive
-/// buffer, purpose, lifecycle, Object/Fetch payloads) lives in one entry; the
-/// closed/discarded route FIFOs, early Object stream order, and the fetch
-/// request-to-stream reverse index are derived bookkeeping owned here.
 priv struct StreamTable {
   entries : Map[StreamId, StreamEntry]
   closed_routes : Array[StreamId]
@@ -104,9 +96,6 @@ fn StreamTable::cleanup(self : StreamTable, stream : StreamId) -> Unit {
 }
 
 ///|
-/// Whether `stream` already carries session state. Mirrors the former
-/// multi-map duplicate check: kind, route, receive buffer, unclassified
-/// buffer, inbound fetch stream, or incoming Object stream.
 fn StreamTable::is_known(self : StreamTable, stream : StreamId) -> Bool {
   match self.entries.get(stream) {
     None => false

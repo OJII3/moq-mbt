@@ -147,7 +147,6 @@ test "closing a stream releases its purged pending send accounting" {
   assert_true(connection.send_counts.get(7L) is None)
   assert_eq(connection.send_sizes.get(11L), Some(6))
   assert_eq(connection.send_counts.get(11L), Some(1))
-  // Releasing an unknown or already released stream is harmless.
   connection.release_stream_sends(7L)
   assert_eq(connection.pending_send_bytes, 6)
   assert_eq(connection.pending_sends, 1)

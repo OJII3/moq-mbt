@@ -123,16 +123,6 @@ priv enum ReceiveFlowDecision {
 }
 
 ///|
-/// Decide whether a stream's receive callbacks must pause or paused streams
-/// can resume after MoonBit drains one native event. `queued_bytes` and
-/// `queued_events` are the queue occupancy after the pop; `event_bytes` is
-/// the size of the event just popped, so the occupancy including it is
-/// `queued_bytes + event_bytes` events `queued_events + 1`. The drained
-/// occupancy decides first: a queue at or below the resume thresholds resumes
-/// paused streams and never pauses a new one, so a paused stream always has
-/// queued events to pop before the next blocking wait. A stream pauses only
-/// while the drained queue is still above the resume thresholds and the
-/// occupancy including the popped event reaches the configured limits.
 fn decide_receive_flow(
   queued_bytes : Int32,
   queued_events : Int32,
@@ -195,9 +185,6 @@ fn datagram_send_result_error(
 }
 
 ///|
-/// Release the exact buffer length reported by the transport for one completed
-/// send. Completions may arrive in any order, so the transport reports the
-/// length instead of relying on a FIFO of issued sizes.
 fn Connection::record_send_complete(
   self : Connection,
   stream : Int64,
@@ -231,8 +218,6 @@ fn Connection::record_send_complete(
 }
 
 ///|
-/// Release the send budget held by in-flight sends of a stream whose queued
-/// send-completion events were purged when the stream closed or was dropped.
 fn Connection::release_stream_sends(self : Connection, stream : Int64) -> Unit {
   match self.send_sizes.get(stream) {
     Some(pending) => {
@@ -290,17 +275,10 @@ struct Connection {
   mut close_observers : Array[() -> Unit]
   streams : Map[Int64, RawStream]
   stream_origins : Map[Int64, StreamOrigin]
-  /// Stream handles whose receive callback MoonBit disabled because the
-  /// receive queue reached its limits.
   paused_receive_streams : Map[Int64, RawStream]
   mut active_incoming : Int32
   mut active_outgoing : Int32
-  /// Bytes of sends accepted by the transport and not yet reported complete,
-  /// per stream.
   send_sizes : Map[Int64, Int32]
-  /// Number of sends accepted by the transport and not yet reported complete,
-  /// per stream. Needed to release the global pending-send budget when a
-  /// stream close purges queued send-completion events.
   send_counts : Map[Int64, Int32]
   datagram_send_sizes : Map[Int64, Int32]
   mut next_datagram_id : Int64
@@ -780,7 +758,6 @@ fn Connection::apply_stream_lifecycle_event(
 }
 
 ///|
-/// Apply the receive-queue pause/resume decision for the event just popped.
 fn Connection::apply_receive_flow(
   self : Connection,
   raw : RawConnection,

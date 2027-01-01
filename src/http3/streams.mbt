@@ -613,9 +613,6 @@ fn WtCore::process_control_frames(self : WtCore, entry : StreamEntry) -> Unit {
 }
 
 ///|
-/// Parse frames on the CONNECT request stream. The frame loop, DATA/capsule
-/// handling, and size limits are shared; the HEADERS payload is interpreted
-/// as a CONNECT request on the server and as a response on the client.
 fn WtCore::process_request_stream_frames(
   self : WtCore,
   entry : StreamEntry,

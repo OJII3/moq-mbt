@@ -1,6 +1,4 @@
 ///|
-/// Browser send-queue budget backed directly by `@primitives.PendingBudget` so
-/// the capacity and accounting rules have a single owner.
 priv struct SendQueueBudget {
   mut state : @primitives.PendingBudget
 }

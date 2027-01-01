@@ -941,8 +941,6 @@ test "web transport zero limits reject events, opens, and sends" {
     connection.stream_statistics().last_overflow
     is Some({ reason: EventQueueCount, .. }),
   )
-  // A zero byte limit still allows an empty send when the count limit is not
-  // zero; zeroing only the count rejects every send.
   let byte_zero = {
     ..WebTransportConfig::default(),
     max_pending_stream_send_bytes: 0,

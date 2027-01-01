@@ -193,9 +193,6 @@ priv struct TrackValidationState {
   prior_group_gap_by_group : Map[UInt64, UInt64]
   communicated_group_gaps : GapIntervalSet
   communicated_object_gaps : Map[UInt64, GapIntervalSet]
-  /// Charged entries in insertion order with the session-global sequence
-  /// number. This FIFO is the single owner of the per-track validation
-  /// budget; the session derives its total from these queues.
   mut order : Array[(UInt64, TrackValidationEntry)]
 }
 
@@ -227,9 +224,6 @@ fn TrackValidationState::charge(
 }
 
 ///|
-/// Removes a charged entry from the FIFO and its map. Returns true when the
-/// FIFO contained the entry, which releases the buffer budget even if the map
-/// entry was already gone.
 fn TrackValidationState::remove_charged(
   self : TrackValidationState,
   entry : TrackValidationEntry,
@@ -251,8 +245,6 @@ fn TrackValidationState::remove_charged(
 }
 
 ///|
-/// Evicts the oldest charged entry of this track. Returns false when the FIFO
-/// is empty.
 fn TrackValidationState::evict_front(self : TrackValidationState) -> Bool {
   if self.order.is_empty() {
     return false
@@ -357,8 +349,6 @@ fn Session::uncharge_track_validation_entry(
 }
 
 ///|
-/// Total charged validation entries across tracks, derived from each track's
-/// FIFO so there is no separate counter to keep in sync.
 fn Session::track_validation_entries(self : Session) -> UInt64 {
   let mut total = 0UL
   for (_, state) in self.track_validations {

@@ -184,8 +184,6 @@ fn Session::update_local_fill_range(
 }
 
 ///|
-/// A fill fetch range that cannot cover any Location without knowing the
-/// Largest Object.
 fn fill_filter_has_no_range(filter : @protocol.LocationFilter) -> Bool {
   match filter {
     NextObject => true
@@ -198,12 +196,6 @@ fn fill_filter_has_no_range(filter : @protocol.LocationFilter) -> Bool {
 }
 
 ///|
-/// Rebuilds a local subscription's initial fill fetch when a fill data stream
-/// arrives for a subscription whose fill fetch was discarded before the peer
-/// reported a Largest Object. Only the initial fill fetch (whose Request ID is
-/// the subscription Request ID) is restored; fill fetches created by a
-/// REQUEST_UPDATE carry the update's Request ID and are not restored after
-/// eviction.
 fn Session::restore_fill_fetch(self : Session, request_id : RequestId) -> Bool {
   let request = match self.requests.track_request(request_id) {
     Some(value) if value.kind == Subscribing &&
@@ -262,10 +254,6 @@ fn Session::complete_fill_owner_publish_done(
 }
 
 ///|
-/// Stop fill fetches that are still open for a subscription when its
-/// PUBLISH_DONE is released. This runs only after the PUBLISH_DONE drain
-/// completes or its timer expires, so in-flight fill Objects are delivered
-/// before the stream is cancelled.
 fn Session::stop_open_fill_fetches_on_publish_done(
   self : Session,
   subscription_request_id : RequestId,
@@ -351,8 +339,6 @@ fn Session::remove_fill_fetches(
 }
 
 ///|
-/// Removes only the fill fetch opened by a specific subscription update, leaving
-/// other fill fetches owned by the same subscription intact.
 fn Session::remove_update_fill_fetch(
   self : Session,
   subscription_request_id : RequestId,
@@ -368,12 +354,6 @@ fn Session::remove_update_fill_fetch(
 }
 
 ///|
-/// Applies a successful REQUEST_UPDATE response to the fill fetch registered
-/// when the update was sent. A fill stream opened before REQUEST_OK is
-/// validated against the provisional range, so its range is left unchanged.
-/// Otherwise the range is resolved from the response or the existing joining
-/// location; if it cannot be resolved, only that update's fill fetch is
-/// removed.
 fn Session::apply_update_fill_range(
   self : Session,
   subscription_request_id : RequestId,

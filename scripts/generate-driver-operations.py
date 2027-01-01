@@ -57,7 +57,6 @@ SESSION_SPECIAL_CASES = {
 
 WRITER_EXCLUSIONS: dict[tuple[str, str], str] = {}
 
-# Operations whose public `_effects` method is hand-written in src/session
 # instead of generated from a `/// @effects-api` action-only method.
 HAND_WRITTEN_EFFECTS = {
     ("Session", "subscribe_latest"),

@@ -19,20 +19,6 @@ if [[ "$module_version" != "$implementation_version" ]]; then
   exit 1
 fi
 
-# The scans below cover every source kind under src/: MoonBit sources and
-# proofs, C native stubs, and JavaScript/TypeScript FFI. Generated interfaces
-# (*.mbti) and moon.pkg build configuration are not scanned because they carry
-# module import paths, not product names; Markdown under src/ is prose.
-#
-# Out of scope by design:
-# - docs/ (including README.md and CHANGELOG.md) explains product names and
-#   ALPN identifiers in prose.
-# - scripts/ holds standalone bash/Node interop tooling outside the MoonBit
-#   module; it cannot import protocol constants and is exercised by its own
-#   checks.
-#
-# src/protocol/version.mbt is the single source of truth for the version,
-# product names, and ALPN table, so it is excluded from every scan below.
 source_includes=(
   --include='*.mbt'
   --include='*.mbtp'
@@ -53,11 +39,6 @@ if [[ -n "$version_matches" ]]; then
   exit 1
 fi
 
-# Match a quoted product-name literal (for example "moq-mbt",
-# "moq-mbt-relay", or b"moq-mbt\x00"). A quote directly before moq-mbt
-# avoids module import paths such as "OJII3/moq-mbt/protocol" and prose
-# inside other strings. version_test.mbt pins the literal product names and is
-# the only source allowed to spell them out.
 product_matches=$(grep -RInE "${source_includes[@]}" \
   "[\"']moq-mbt(-relay|-example)?" src \
   | grep -v '^src/protocol/version.mbt:' \
@@ -68,8 +49,6 @@ if [[ -n "$product_matches" ]]; then
   exit 1
 fi
 
-# Tests may spell out the wire ALPN to exercise negotiation, so the ALPN scan
-# keeps excluding *_test.mbt and *_wbtest.mbt.
 alpn_matches=$(grep -RInE "${source_includes[@]}" \
   --exclude='*_test.mbt' --exclude='*_wbtest.mbt' \
   '"moqt-22"' src \

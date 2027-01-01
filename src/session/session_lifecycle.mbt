@@ -185,9 +185,6 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
 }
 
 ///|
-/// Arm received request-stream GOAWAY deadlines that arrived before the session
-/// clock was initialized. The message carries the timeout, so peer input never
-/// fails with a local clock precondition.
 fn Session::arm_request_goaway_deadlines(self : Session) -> Unit {
   let now_ms = self.clock.now_ms
   for (stream, message) in self.goaways.entries() {

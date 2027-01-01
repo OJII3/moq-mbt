@@ -190,8 +190,6 @@ fn Session::reset_inbound_fetch_data(
 }
 
 ///|
-/// Process bytes already buffered for the inbound fetch data stream after
-/// stream classification.
 fn Session::process_inbound_fetch_data_for_stream(
   self : Session,
   stream : StreamId,

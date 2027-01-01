@@ -23,8 +23,6 @@ case "$mode" in
     ;;
 esac
 
-# Packages with explicit js support are the JS-only packages. Their canonical
-# interfaces are generated for the js target instead of the native target.
 js_packages=()
 while IFS= read -r file; do
   targets=$(moon_pkg_supported_targets "$file")
@@ -108,9 +106,6 @@ run_js_check() {
     return 0
   fi
   # `moon info` (native) does not emit interfaces for js-only packages.
-  # `moon info --target js` writes them into the target directory. Use a
-  # private directory instead of the repository's _build layout and locate the
-  # generated file by its package path.
   local js_target_dir="$task_tmp/js-target"
   mkdir -p "$js_target_dir"
   if ! moon info --target js --target-dir "$js_target_dir" "${js_packages[@]}" >/dev/null; then

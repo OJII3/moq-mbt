@@ -180,8 +180,6 @@ fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
 }
 
 ///|
-/// Recompute pending unopened Object stream deadlines after a subscription's
-/// delivery timeouts change.
 fn Session::refresh_pending_object_finish_deadlines(
   self : Session,
   subscription_stream : StreamId,
@@ -231,9 +229,6 @@ pub fn Session::set_stream_delivery_capability(
 }
 
 ///|
-/// Require the transport delivery capabilities needed when a non-zero delivery
-/// timeout is configured for `property` on `subscription_stream`. A zero
-/// timeout needs no committed-delivery or abort-after-FIN support.
 fn Session::require_delivery_timeout_capability(
   self : Session,
   subscription_stream : StreamId,

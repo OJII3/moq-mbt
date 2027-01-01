@@ -23,9 +23,6 @@ fn Session::fetch_is_streamless(self : Session, request_id : RequestId) -> Bool 
 }
 
 ///|
-/// The paired record that keeps a published subscription alive: the inbound
-/// subscription on the same stream when it exists, otherwise the local track
-/// request that owns the subscription.
 fn Session::paired_subscription_closed(
   self : Session,
   stream : StreamId,
@@ -52,8 +49,6 @@ fn Session::paired_subscription_closed(
 }
 
 ///|
-/// Extra eviction conditions derived only from the record's owned links and
-/// family payload, never from scanning unrelated maps.
 fn Session::request_record_evictable_extra(
   self : Session,
   key : RequestKey,

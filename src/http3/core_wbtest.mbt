@@ -52,7 +52,6 @@ test "client and server share stream preamble, buffering, and datagram policy" {
       peer_stream_direction(role, accepted_uni) is Some(Unidirectional),
     )
     assert_true(peer_stream_direction(role, local_uni) is None)
-    // Invalid session-id shape closes the connection with H3_ID_ERROR.
     let bad = parity_core(role)
     let bad_id = parity_peer_uni_id(role)
     bad.on_stream_started(bad_id, Unidirectional)
@@ -67,7 +66,6 @@ test "client and server share stream preamble, buffering, and datagram policy" {
       CloseConnection(code~) => assert_eq(code, h3_id_error)
       _ => assert_true(false)
     }
-    // Unknown unidirectional stream types are drained silently.
     let unknown = parity_core(role)
     let unknown_id = parity_peer_uni_id(role)
     unknown.on_stream_started(unknown_id, Unidirectional)
@@ -78,7 +76,6 @@ test "client and server share stream preamble, buffering, and datagram policy" {
     assert_true(unknown.take_actions().is_empty())
     assert_true(unknown.take_events().is_empty())
     assert_true(stream_role_is_draining(unknown, unknown_id))
-    // Pre-session data over the per-stream buffer limit rejects the stream.
     let limited = parity_core(role)
     let limited_id = parity_peer_uni_id(role)
     limited.on_stream_started(limited_id, Unidirectional)
@@ -98,7 +95,6 @@ test "client and server share stream preamble, buffering, and datagram policy" {
       _ => assert_true(false)
     }
     assert_true(limited.take_events().is_empty())
-    // Pre-session datagrams are dropped, not buffered.
     let datagrams = parity_core(role)
     datagrams.on_datagram(encode_quic_varint(1UL).unwrap() + b"payload")
     assert_true(datagrams.take_events().is_empty())

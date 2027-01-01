@@ -13,9 +13,6 @@ fn low_uint32(value : UInt64) -> UInt32 {
 }
 
 ///|
-/// Apply the peer's HTTP/3 SETTINGS. Both roles parse the same frame; the
-/// server re-evaluates pending extended CONNECT requests while the client
-/// sends its CONNECT request once the server enables WebTransport.
 fn WtCore::apply_peer_settings(
   self : WtCore,
   settings : ClientSettings,
@@ -30,8 +27,6 @@ fn WtCore::apply_peer_settings(
 }
 
 ///|
-/// Stop receive callbacks for every WebTransport data stream that is still
-/// open when the session ends.
 fn WtCore::reset_session_streams(self : WtCore) -> Unit {
   let count = self.streams.length()
   for index in 0..<count {
@@ -125,8 +120,6 @@ fn WtCore::close_webtransport_session(
 }
 
 ///|
-/// Terminate the session from any state, including before the peer's response
-/// established it. The client uses this when its CONNECT stream fails.
 fn WtCore::fail_session(
   self : WtCore,
   error_code : UInt32,

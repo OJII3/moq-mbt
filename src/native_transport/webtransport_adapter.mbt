@@ -1,5 +1,4 @@
 ///|
-/// Role-specific behavior of the shared WebTransport-over-HTTP/3 adapter.
 #warnings("-missing_doc")
 #derive(Debug, Eq)
 pub(all) enum WebTransportRole {
@@ -231,7 +230,6 @@ fn WebTransportAdapter::fail_handshake(
 }
 
 ///|
-/// Close locally and report `LocalClosed`, never a peer-initiated close.
 fn WebTransportAdapter::close_with_terminal(
   self : WebTransportAdapter,
   code : Int64,

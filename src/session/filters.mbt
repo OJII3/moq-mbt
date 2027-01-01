@@ -1,6 +1,4 @@
 ///|
-/// Pre-resolved Range Filter sets owned by a subscription or fetch. The set
-/// structure and clause evaluation live in `@protocol`.
 priv struct ResolvedRangeFilters {
   object_sets : Array[@protocol.RangeFilterSet]
   track_sets : Array[@protocol.RangeFilterSet]

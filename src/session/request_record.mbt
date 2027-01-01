@@ -1,7 +1,4 @@
 ///|
-/// Family-specific payload owned by one `RequestRecord`. Every payload owns
-/// its `RequestCore` (phase, request-stream lifetime, response buffer, stream
-/// id) and the family fields.
 priv enum RequestPayload {
   TrackRequestPayload(ClientRequest)
   InboundSubscriptionPayload(InboundSubscription)
@@ -17,12 +14,6 @@ priv enum RequestPayload {
 }
 
 ///|
-/// One owned request record, indexed by `RequestKey` in `RequestTable`.
-/// The record owns the family payload (including `RequestCore` and the
-/// `ObjectDrain` of a local subscription), the Track Alias value, the
-/// published-location and joining-location state, and the links to child
-/// streams, child fill fetches, and referencing subscription streams. Eviction
-/// is derived from these owned references instead of scanning other maps.
 priv struct RequestRecord {
   payload : RequestPayload
   request_id : RequestId?

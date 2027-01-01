@@ -6,8 +6,6 @@ priv struct PartialObject {
 }
 
 ///|
-/// Thin handle for one Object being written incrementally. The session owns the
-/// partial Object state; writes do not retain payload bytes in the session.
 struct ObjectWriter {
   session : Session
   stream : StreamId

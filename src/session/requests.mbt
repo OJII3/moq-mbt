@@ -209,9 +209,6 @@ priv struct InboundSubscription {
 }
 
 ///|
-/// Allocate the next Request ID for this session's role. The allocator owns the
-/// cursor and parity, so a parity mismatch cannot occur and exhaustion returns
-/// `RequestIdExhausted` without advancing the cursor.
 fn Session::allocate_request_id(
   self : Session,
 ) -> Result[RequestId, SessionError] {
