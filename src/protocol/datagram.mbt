@@ -66,6 +66,13 @@ fn write_object_datagram(
   if !valid_object_property_values(datagram.properties) {
     return Err(InvalidDatagram)
   }
+  if !valid_prior_gap_values(
+      datagram.properties,
+      datagram.group_id,
+      datagram.object_id,
+    ) {
+    return Err(InvalidDatagram)
+  }
   let has_properties = !datagram.properties.is_empty()
   let has_status = datagram.status != Normal || datagram.payload.is_empty()
   if has_status && datagram.end_of_group {
@@ -186,7 +193,18 @@ pub fn decode_datagram_view(
       Err(error) =>
         return Invalid(
           DecodeError::new(
-            InvalidDatagram,
+            object_property_decode_cause(error, InvalidDatagram),
+            ObjectPropertiesField,
+            after_length + error.offset,
+          ),
+        )
+    }
+    match validate_prior_gap_values(value, group_id, object_id) {
+      Ok(_) => ()
+      Err(error) =>
+        return Invalid(
+          DecodeError::new(
+            object_property_decode_cause(error, InvalidDatagram),
             ObjectPropertiesField,
             after_length + error.offset,
           ),
@@ -246,30 +264,49 @@ pub fn decode_datagram_view(
 }
 
 ///|
+/// Preserves the specific malformed-track property causes through datagram and
+/// FETCH object decoding; other property errors keep the caller's wire error.
+fn object_property_decode_cause(
+  error : DecodeError,
+  fallback : CodecError,
+) -> CodecError {
+  match error.cause() {
+    NestedImmutableProperties
+    | DuplicateImmutableProperties
+    | MalformedPriorGroupIdGap
+    | MalformedPriorObjectIdGap => error.cause()
+    _ => fallback
+  }
+}
+
+///|
 fn validate_object_properties(input : Bytes) -> Result[Unit, DecodeError] {
-  match validate_property_list(input) {
-    Err(error) => return Err(error)
-    Ok(_) => ()
-  }
-  match default_publisher_group_order(input) {
-    Err(error) => return Err(error)
-    Ok(_) => ()
-  }
-  match default_publisher_priority(input) {
-    Err(error) => return Err(error)
-    Ok(_) => ()
-  }
-  Ok(())
+  validate_track_properties(input)
 }
 
 ///|
 fn validate_object_property_values(input : Bytes) -> Result[Unit, DecodeError] {
-  match has_mandatory_object_property(input) {
-    Err(error) => Err(error)
-    Ok(true) =>
-      Err(DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, 0))
-    Ok(false) => Ok(())
+  match validate_property_list(input) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
   }
+  match has_mandatory_object_property(input) {
+    Err(error) => return Err(error)
+    Ok(true) =>
+      return Err(
+        DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, 0),
+      )
+    Ok(false) => ()
+  }
+  match prior_group_id_gap(input) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
+  }
+  match prior_object_id_gap(input) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
+  }
+  Ok(())
 }
 
 ///|
@@ -290,6 +327,42 @@ fn valid_object_property_values(input : Bytes) -> Bool {
   match validate_object_property_values(input) {
     Ok(_) => true
     Err(_) => false
+  }
+}
+
+///|
+fn valid_prior_gap_values(
+  properties : Bytes,
+  group_id : UInt64,
+  object_id : UInt64,
+) -> Bool {
+  match validate_prior_gap_values(properties, group_id, object_id) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+///|
+/// Reads the Track Alias from an Object Datagram prefix without decoding its
+/// properties or payload, so a malformed Object Properties list can be
+/// attributed to a track (Draft 22 §12.1). Returns None for padding, an
+/// invalid kind, or a truncated prefix.
+pub fn peek_object_datagram_track_alias(input : Bytes) -> UInt64? {
+  guard read_vi64(input, 0, input.length()) is Some((kind, after_kind)) else {
+    return None
+  }
+  if kind == datagram_padding_type ||
+    kind > datagram_type_max ||
+    (kind & datagram_flag_reserved_mask) != 0UL ||
+    (
+      (kind & datagram_flag_has_status) != 0UL &&
+      (kind & datagram_flag_end_of_group) != 0UL
+    ) {
+    return None
+  }
+  match read_vi64(input, after_kind, input.length()) {
+    Some((track_alias, _)) => Some(track_alias)
+    None => None
   }
 }
 

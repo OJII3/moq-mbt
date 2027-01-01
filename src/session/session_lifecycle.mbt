@@ -121,6 +121,9 @@ fn Session::reset_connection_state(self : Session) -> Unit {
   self.peer_max_request_updates = 0UL
   self.peer_max_auth_token_cache_size = 0UL
   self.auth_token_cache.clear()
+  self.track_validations.clear()
+  self.track_validation_entries = 0UL
+  self.track_validation_order.clear()
 }
 
 ///|

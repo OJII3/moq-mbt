@@ -510,6 +510,9 @@ struct Session {
   router : StreamRouter
   requests : RequestTable
   objects : ObjectStreamRegistry
+  track_validations : Map[String, TrackValidationState]
+  mut track_validation_entries : UInt64
+  mut track_validation_order : Array[(String, TrackValidationEntry)]
 }
 
 ///|
@@ -585,6 +588,9 @@ pub fn Session::new(
     router: StreamRouter::new(),
     requests: RequestTable::new(),
     objects: ObjectStreamRegistry::new(),
+    track_validations: {},
+    track_validation_entries: 0UL,
+    track_validation_order: [],
   })
 }
 

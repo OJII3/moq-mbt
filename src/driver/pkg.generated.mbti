@@ -154,6 +154,7 @@ pub fn SessionOperations::expire_auth_token_alias(Self, UInt64) -> Result[Unit, 
 pub fn SessionOperations::failed(Self) -> Bool
 pub fn SessionOperations::fetch_track(Self, @protocol.TrackName, @primitives.FetchLocation, @primitives.FetchLocation, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::fill_fetch_bounds(Self, @session.RequestId) -> (@primitives.FetchLocation, @primitives.FetchLocation)?
+pub fn SessionOperations::fill_fetch_timeout_ms(Self, @session.RequestId) -> UInt64?
 pub fn SessionOperations::finish_fetch(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::finish_object_stream(Self, @session.StreamId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::finish_subscription_updates(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
@@ -203,6 +204,8 @@ pub fn SessionOperations::subscribe_namespace(Self, @protocol.TrackNamespace, pa
 pub fn SessionOperations::subscribe_track(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::subscribe_tracks(Self, @protocol.TrackNamespace, parameters? : Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
 pub fn SessionOperations::subscribe_tracks_allows_track(Self, @session.RequestId, Bytes) -> Result[Bool, SessionOperationError]
+pub fn SessionOperations::subscription_parameters(Self, @session.RequestId) -> Array[@protocol.MessageParameter]?
+pub fn SessionOperations::subscription_properties(Self, @session.RequestId) -> Bytes?
 pub fn SessionOperations::subscription_track(Self, @session.StreamId) -> @protocol.TrackName?
 pub fn SessionOperations::track_alias_for_request(Self, @session.RequestId) -> @session.TrackAlias?
 pub fn SessionOperations::track_for_request(Self, @session.RequestId) -> @protocol.TrackName?

@@ -246,6 +246,7 @@ fn RelayHarness::start_test_upstream_fetch(
       { group: 0UL, object: 0UL, },
       { group: 0UL, object: 4UL, },
       [],
+      None,
     ),
   )
   assert_true(self.transport.complete_open(Opened(StreamId(60))))
@@ -431,7 +432,7 @@ test "relay buffer accounting charges a fixed per-frame overhead" {
     properties: b"",
     payload: b"",
   }
-  assert_eq(upstream_fetch_frame_bytes(UpstreamFetchObject(object)), 16UL)
+  assert_eq(upstream_fetch_frame_bytes(UpstreamFetchObject(object, None)), 16UL)
 }
 
 ///|
@@ -490,6 +491,7 @@ test "relayed upstream FETCH job retires and cancels upstream at its buffer cap"
       { group: 0UL, object: 0UL, },
       { group: 0UL, object: 4UL, },
       [],
+      None,
     ),
   )
   assert_true(harness.transport.complete_open(Opened(StreamId(60))))
@@ -946,6 +948,7 @@ test "upstream fetch job limit rejects new jobs and zero wait disables deadlines
       { group: 0UL, object: 0UL, },
       { group: 0UL, object: 4UL, },
       [],
+      None,
     ),
   )
   assert_true(harness.transport.complete_open(Opened(StreamId(60))))
@@ -967,6 +970,7 @@ test "upstream fetch job limit rejects new jobs and zero wait disables deadlines
       { group: 0UL, object: 0UL, },
       { group: 0UL, object: 4UL, },
       [],
+      None,
     ),
   )
   assert_eq(harness.core.upstream_fetches.length(), 1)

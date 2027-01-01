@@ -95,7 +95,7 @@ test "connection-level errors carry the connection close code" {
     decode_err(InvalidParameterScope(0x7f)),
     ConnectionClose(3UL),
   )
-  expect_disposition(AliasInUse, ConnectionClose(3UL))
+  expect_disposition(AliasInUse, ConnectionClose(5UL))
   expect_disposition(DuplicatePeerStream, ConnectionClose(3UL))
   expect_disposition(TooManyRequestUpdates, ConnectionClose(0x1BUL))
   expect_disposition(

@@ -3,7 +3,8 @@ fn hub_track_is_removable(track : HubTrack) -> Bool {
   track.publishers.is_empty() &&
   track.links.is_empty() &&
   track.cache.objects.is_empty() &&
-  track.cache.tail is None
+  track.cache.tail is None &&
+  track.largest_object is None
 }
 
 ///|
@@ -11,6 +12,18 @@ fn RelayCore::maybe_remove_empty_track(self : RelayCore, key : String) -> Unit {
   for (_, job) in self.upstream_fetches {
     if job.track_key == key && !job.closed {
       return
+    }
+  }
+  if self.has_pending_subscription_for_track(key) ||
+    self.has_pending_upstream_subscription_for_track(key) {
+    return
+  }
+  for id in self.connection_ids() {
+    guard self.connections.get(id) is Some(conn) else { continue }
+    for (_, subscription) in conn.upstream_subscriptions {
+      if subscription.track_key == key {
+        return
+      }
     }
   }
   match self.tracks.get(key) {
@@ -70,6 +83,21 @@ fn RelayCore::find_reclaimable_retained_track(self : RelayCore) -> String? {
       continue
     }
     if self.has_active_upstream_fetch_for_track(key) {
+      continue
+    }
+    if self.has_pending_upstream_subscription_for_track(key) {
+      continue
+    }
+    let mut has_upstream = false
+    for id in self.connection_ids() {
+      guard self.connections.get(id) is Some(conn) else { continue }
+      for (_, subscription) in conn.upstream_subscriptions {
+        if subscription.track_key == key {
+          has_upstream = true
+        }
+      }
+    }
+    if has_upstream {
       continue
     }
     match oldest_key {

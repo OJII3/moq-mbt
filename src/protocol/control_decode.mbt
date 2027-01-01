@@ -46,6 +46,37 @@ pub fn control_frame_length_view(input : BytesView) -> DecodeResult[Int32] {
 }
 
 ///|
+/// Extracts the Request ID and Track Name from the start of an inbound PUBLISH
+/// control message without decoding its parameters or properties. Returns None
+/// when the prefix is not a PUBLISH, is truncated, or its Track Name is
+/// malformed. Used to attribute a malformed Track Properties list to a track
+/// (Draft 22 §12.1).
+pub fn peek_publish_identity_view(input : BytesView) -> (UInt64, TrackName)? {
+  guard read_vi64_view(input, 0, input.length()) is Some((kind, header)) else {
+    return None
+  }
+  if kind != message_publish {
+    return None
+  }
+  if input.length() - header < control_frame_length_bytes {
+    return None
+  }
+  let length = (input[header].to_int() << 8) | input[header + 1].to_int()
+  let start = header + control_frame_length_bytes
+  let end = start + length
+  if input.length() < end {
+    return None
+  }
+  guard read_vi64_view(input, start, end) is Some((request_id, offset)) else {
+    return None
+  }
+  match read_track_at(input, offset, end) {
+    Ok((track, _)) => Some((request_id, track))
+    Err(_) => None
+  }
+}
+
+///|
 /// Decode one complete control message using `context` for message placement
 /// and REQUEST_OK/REQUEST_UPDATE parameter scope. GOAWAY has one layout
 /// (Draft 22 §9.2) and is not context-validated.

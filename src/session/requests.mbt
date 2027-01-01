@@ -448,7 +448,21 @@ fn Session::receive_response(
       self.decode_next_session_frame(request.core.response_buffer, context) {
       Err(error) => return Err(error)
       Ok(Incomplete(_)) => return Ok(actions)
-      Ok(Invalid(error)) => return Err(Decode(error))
+      Ok(Invalid(error)) =>
+        match
+          self.track_properties_decode_malformed(
+            request.track,
+            error,
+            Some(request_id),
+            false,
+          ) {
+          Some(more) => {
+            request.core.response_buffer.clear()
+            actions.append(more)
+            return Ok(actions)
+          }
+          None => return Err(Decode(error))
+        }
       Ok(Complete(message, _)) => {
         if control_message_acknowledges_auth_tokens(message) {
           self.acknowledge_outbound_auth_tokens(stream)
@@ -609,13 +623,15 @@ fn Session::receive_response(
                       ),
                     )
                     let track_alias = TrackAlias(response.track_alias)
-                    self.drain_early_datagrams_for_alias(track_alias)
+                    let datagram_actions = self.drain_early_datagrams_for_alias(
+                      track_alias,
+                    )
                     let early_actions = match
                       self.drain_early_object_streams_for_alias(track_alias) {
                       Ok(value) => value
                       Err(error) => return Err(error)
                     }
-                    fill_actions + early_actions
+                    fill_actions + datagram_actions + early_actions
                   }
                 }
             }
@@ -1087,7 +1103,7 @@ fn Session::publish_track(
     Ok(Some(kind)) => return Err(UnknownMandatoryTrackProperty(kind))
     Ok(None) => ()
   }
-  match @protocol.default_publisher_group_order(properties) {
+  match @protocol.validate_track_properties(properties) {
     Ok(_) => ()
     Err(_) => return Err(InvalidTrackProperties)
   }
@@ -1344,6 +1360,18 @@ fn Session::cancel_track_request(
   request_id : RequestId,
   request : ClientRequest,
 ) -> Result[Array[SessionAction], SessionError] {
+  self.cancel_track_request_with_code(request_id, request, 1UL)
+}
+
+///|
+/// Cancels a track request using the given stream reset code (1 for an
+/// application cancel, or MALFORMED_TRACK when the Track is malformed).
+fn Session::cancel_track_request_with_code(
+  self : Session,
+  request_id : RequestId,
+  request : ClientRequest,
+  code : UInt64,
+) -> Result[Array[SessionAction], SessionError] {
   if request.kind == Subscribing && request.locally_initiated {
     if !self.has_other_local_subscription_for_track(request_id, request.track) {
       self.forget_desired_subscription(request.track)
@@ -1353,7 +1381,7 @@ fn Session::cancel_track_request(
     Some(stream) => self.has_pending_publish_done(stream)
     None => false
   }
-  let fill_actions = self.remove_fill_fetches(request_id, 1UL)
+  let fill_actions = self.remove_fill_fetches(request_id, code)
   if request.core.lifetime.cancelled ||
     (request.is_fully_terminal() && !publisher_pending_publish_done) {
     if fill_actions.is_empty() {
@@ -1365,18 +1393,18 @@ fn Session::cancel_track_request(
     Some(stream) =>
       Ok(
         self.finish_actions(
-          fill_actions + self.end_request_stream(stream, Cancel(1UL)),
+          fill_actions + self.end_request_stream(stream, Cancel(code)),
         ),
       )
     None => {
       request.mark_terminal()
-      request.core.lifetime = request.core.lifetime.advance(Cancel(1UL), false)
+      request.core.lifetime = request.core.lifetime.advance(Cancel(code), false)
       request.core.response_buffer.clear()
       request.pending_local_update = None
       let early_actions = self.cleanup_early_data_for_request(
         request_id,
         request,
-        Some(1UL),
+        Some(code),
       )
       Ok(self.finish_actions(fill_actions + early_actions))
     }

@@ -420,9 +420,15 @@ test "relay accepts the shared supported track property set" {
   for kind in @protocol.supported_track_property_kinds {
     assert_true(@protocol.is_supported_track_property(kind))
     assert_true(kind >= previous)
-    properties = properties +
+    let entry = if kind == @protocol.property_immutable_properties {
+      let nested = @protocol.encode_vi64(0x02UL) + @protocol.encode_vi64(1UL)
       @protocol.encode_vi64(kind - previous) +
-      @protocol.encode_vi64(1UL)
+      @protocol.encode_vi64(nested.length().to_uint64()) +
+      nested
+    } else {
+      @protocol.encode_vi64(kind - previous) + @protocol.encode_vi64(1UL)
+    }
+    properties = properties + entry
     previous = kind
   }
   assert_eq(@protocol.unknown_mandatory_track_property(properties), Ok(None))

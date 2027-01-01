@@ -115,6 +115,17 @@ pub(all) struct SessionConfig {
   /// several in-flight Datagram windows without retaining one entry per token
   /// on a long-lived connection.
   max_datagram_token_tracks : UInt64
+  /// Maximum number of retained per-track validation entries (received Object
+  /// fingerprints, Subgroup priorities and finals, Group finals, and Prior Gap
+  /// ranges) counted across all tracks on the session. Each entry costs the
+  /// fixed session metadata entry cost (64 bytes) against
+  /// `max_session_buffered_bytes`. When the bound is exceeded the oldest
+  /// retained entries are evicted FIFO, narrowing the duplicate, delivery-mode,
+  /// priority, and Prior Gap detection window. Zero disables eviction and
+  /// retains every entry for the session lifetime. Default 4096, bounding the
+  /// state to about 256 KiB while retaining a useful malformed-track detection
+  /// window.
+  max_track_validation_entries : UInt64
   /// Aggregate byte budget across all receive buffers plus retained metadata:
   /// closed request-stream route tombstones, discarded markers, retained
   /// request records (active as well as completed), and resolved peer update
@@ -143,6 +154,7 @@ pub fn SessionConfig::default() -> SessionConfig {
     max_request_updates: 16UL,
     max_active_namespaces: 1024UL,
     max_datagram_token_tracks: 256UL,
+    max_track_validation_entries: 4096UL,
     max_session_buffered_bytes: 64UL * 1024UL * 1024UL,
   }
 }

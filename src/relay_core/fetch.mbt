@@ -35,6 +35,98 @@ fn fetch_emissions_bytes(emissions : Array[FetchEmission]) -> UInt64 {
 }
 
 ///|
+fn RelayCore::release_fetch_emission_bytes(
+  self : RelayCore,
+  conn : RelayConnection,
+  job : FetchResponseJob,
+  bytes : UInt64,
+) -> Unit {
+  job.buffered_bytes = if bytes >= job.buffered_bytes {
+    0UL
+  } else {
+    job.buffered_bytes - bytes
+  }
+  conn.fetch_response_bytes = if bytes >= conn.fetch_response_bytes {
+    0UL
+  } else {
+    conn.fetch_response_bytes - bytes
+  }
+  self.subtract_connection_buffered_bytes(conn.id, bytes)
+  self.subtract_buffered_bytes(bytes)
+}
+
+///|
+/// Consumes the next queued emission. Objects whose MAX_CACHE_DURATION has
+/// elapsed become one Unknown range marker at the last expired Object's
+/// location instead of being sent.
+fn RelayCore::consume_next_fetch_emission(
+  self : RelayCore,
+  conn : RelayConnection,
+  job : FetchResponseJob,
+) -> FetchEmission? {
+  if job.next >= job.emissions.length() {
+    return None
+  }
+  let now = self.now_ms
+  let first = job.emissions[job.next]
+  match first {
+    FetchEmissionObject(object) =>
+      match object.expires_at_ms {
+        Some(deadline) =>
+          if deadline <= now {
+            let mut last_group = object.group_id
+            let mut last_object = object.object_id
+            let mut bytes = 0UL
+            while job.next < job.emissions.length() {
+              match job.emissions[job.next] {
+                FetchEmissionObject(candidate) =>
+                  match candidate.expires_at_ms {
+                    Some(candidate_deadline) =>
+                      if candidate_deadline <= now {
+                        bytes = bytes +
+                          fetch_emission_bytes(job.emissions[job.next])
+                        last_group = candidate.group_id
+                        last_object = candidate.object_id
+                        job.next = job.next + 1
+                      } else {
+                        break
+                      }
+                    None => break
+                  }
+                _ => break
+              }
+            }
+            self.release_fetch_emission_bytes(conn, job, bytes)
+            Some(
+              FetchEmissionRangeEnd({
+                group_id: last_group,
+                object_id: last_object,
+                kind: EndOfUnknownRange,
+              }),
+            )
+          } else {
+            job.next = job.next + 1
+            let bytes = fetch_emission_bytes(first)
+            self.release_fetch_emission_bytes(conn, job, bytes)
+            Some(first)
+          }
+        None => {
+          job.next = job.next + 1
+          let bytes = fetch_emission_bytes(first)
+          self.release_fetch_emission_bytes(conn, job, bytes)
+          Some(first)
+        }
+      }
+    _ => {
+      job.next = job.next + 1
+      let bytes = fetch_emission_bytes(first)
+      self.release_fetch_emission_bytes(conn, job, bytes)
+      Some(first)
+    }
+  }
+}
+
+///|
 fn RelayCore::drop_fetch_response(
   self : RelayCore,
   conn : RelayConnection,
@@ -127,7 +219,7 @@ fn fetch_emission_schedule_keys(
     FetchEmissionObject(object) =>
       (
         object.group_id,
-        Some(object.subgroup_id),
+        object.subgroup_id,
         object.object_id,
         object.publisher_priority,
       )
@@ -159,6 +251,10 @@ fn RelayCore::push_next_fill_emission_item(
   let (group_id, subgroup_id, object_id, publisher_priority) = fetch_emission_schedule_keys(
     job.emissions[job.next],
   )
+  let expires_at_ms = match job.emissions[job.next] {
+    FetchEmissionObject(object) => object.expires_at_ms
+    _ => None
+  }
   self.push_schedule_item(link, {
     kind: FillEmissionItem,
     link_id: link.id,
@@ -176,6 +272,7 @@ fn RelayCore::push_next_fill_emission_item(
     frame: None,
     datagram: None,
     bytes: 0UL,
+    expires_at_ms,
     seq: 0UL,
     order_seq: 0UL,
   })
@@ -221,29 +318,18 @@ fn RelayCore::send_next_fetch_emission(
   if !job.stream_open || job.next >= job.emissions.length() {
     return Idle
   }
-  let emission = job.emissions[job.next]
-  job.next = job.next + 1
-  let bytes = fetch_emission_bytes(emission)
-  job.buffered_bytes = if bytes >= job.buffered_bytes {
-    0UL
-  } else {
-    job.buffered_bytes - bytes
+  let emission = match self.consume_next_fetch_emission(conn, job) {
+    Some(value) => value
+    None => return Idle
   }
-  conn.fetch_response_bytes = if bytes >= conn.fetch_response_bytes {
-    0UL
-  } else {
-    conn.fetch_response_bytes - bytes
-  }
-  self.subtract_connection_buffered_bytes(conn.id, bytes)
-  self.subtract_buffered_bytes(bytes)
   let result = match emission {
     FetchEmissionObject(object) =>
       conn.operations.send_fetch_object(request_id, {
         group_id: object.group_id,
-        subgroup_id: Some(object.subgroup_id),
+        subgroup_id: object.subgroup_id,
         object_id: object.object_id,
         publisher_priority: object.publisher_priority,
-        datagram_forwarding: false,
+        datagram_forwarding: object.datagram,
         properties: object.properties,
         payload: object.payload,
       })
@@ -323,29 +409,18 @@ fn RelayCore::flush_fetch_response(
     if conn.operations.backpressured() {
       return
     }
-    let emission = job.emissions[job.next]
-    job.next = job.next + 1
-    let bytes = fetch_emission_bytes(emission)
-    job.buffered_bytes = if bytes >= job.buffered_bytes {
-      0UL
-    } else {
-      job.buffered_bytes - bytes
+    let emission = match self.consume_next_fetch_emission(conn, job) {
+      Some(value) => value
+      None => break
     }
-    conn.fetch_response_bytes = if bytes >= conn.fetch_response_bytes {
-      0UL
-    } else {
-      conn.fetch_response_bytes - bytes
-    }
-    self.subtract_connection_buffered_bytes(conn.id, bytes)
-    self.subtract_buffered_bytes(bytes)
     let result = match emission {
       FetchEmissionObject(object) =>
         conn.operations.send_fetch_object(request_id, {
           group_id: object.group_id,
-          subgroup_id: Some(object.subgroup_id),
+          subgroup_id: object.subgroup_id,
           object_id: object.object_id,
           publisher_priority: object.publisher_priority,
-          datagram_forwarding: false,
+          datagram_forwarding: object.datagram,
           properties: object.properties,
           payload: object.payload,
         })
@@ -406,11 +481,9 @@ fn RelayCore::abort_fill_fetch(
   self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
+  code : UInt64,
 ) -> Unit {
-  match
-    conn.operations.abort_fetch(
-      request_id, @protocol.stream_reset_excessive_load,
-    ) {
+  match conn.operations.abort_fetch(request_id, code) {
     Ok(_) => self.finish_fill_for_request(conn, request_id)
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => {
@@ -560,12 +633,21 @@ fn plan_fetch_range(
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
   descending : Bool,
+  gap_kind : @protocol.FetchRangeKind,
 ) -> Array[FetchEmission] {
   let result : Array[FetchEmission] = []
-  if objects.is_empty() {
+  if !fetch_range_valid(start, end) {
     return result
   }
-  if !fetch_range_valid(start, end) {
+  if objects.is_empty() {
+    let (_, last) = fetch_traversal_bounds(start, end, descending)
+    result.push(
+      FetchEmissionRangeEnd({
+        group_id: last.group,
+        object_id: last.object,
+        kind: gap_kind,
+      }),
+    )
     return result
   }
   let ordered = objects.copy()
@@ -605,7 +687,7 @@ fn plan_fetch_range(
           FetchEmissionRangeEnd({
             group_id: location.group,
             object_id: location.object,
-            kind: EndOfUnknownRange,
+            kind: gap_kind,
           }),
         )
       None => ()
@@ -620,7 +702,7 @@ fn plan_fetch_range(
         FetchEmissionRangeEnd({
           group_id: last.group,
           object_id: last.object,
-          kind: EndOfUnknownRange,
+          kind: gap_kind,
         }),
       )
     Some(location) =>
@@ -629,7 +711,7 @@ fn plan_fetch_range(
           FetchEmissionRangeEnd({
             group_id: last.group,
             object_id: last.object,
-            kind: EndOfUnknownRange,
+            kind: gap_kind,
           }),
         )
       }
@@ -730,10 +812,12 @@ fn RelayCore::serve_cached_peer_fetch(
   _key : String,
   bounds : ResolvedFetchBounds,
   parameters : Array[@protocol.MessageParameter],
+  gap_kind~ : @protocol.FetchRangeKind,
 ) -> Unit {
+  self.purge_expired_cache(hub)
   let descending = fetch_group_order_descending(parameters)
   let end_location = match
-    clamp_fetch_end_location(bounds.start, bounds.end, hub.cache.tail) {
+    clamp_fetch_end_location(bounds.start, bounds.end, hub.largest_object) {
     Some(value) => value
     None => {
       self.reject_fetch(conn, token, @protocol.request_error_invalid_range)
@@ -742,7 +826,7 @@ fn RelayCore::serve_cached_peer_fetch(
   }
   let exclusive_end = fetch_internal_end(end_location)
   let objects = hub.cache.range_objects(bounds.start, exclusive_end, descending)
-  let is_tail = match hub.cache.tail {
+  let is_tail = match hub.largest_object {
     Some((group_id, object_id)) =>
       group_id == end_location.group && object_id == end_location.object
     None => false
@@ -752,7 +836,13 @@ fn RelayCore::serve_cached_peer_fetch(
   } else {
     0
   }
-  let plan = plan_fetch_range(objects, bounds.start, exclusive_end, descending)
+  let plan = plan_fetch_range(
+    objects,
+    bounds.start,
+    exclusive_end,
+    descending,
+    gap_kind,
+  )
   let plan_bytes = fetch_emissions_bytes(plan)
   if self.fetch_response_would_exceed(conn, plan_bytes) {
     self.reject_fetch(conn, token, @protocol.request_error_excessive_load)
@@ -819,11 +909,13 @@ fn RelayCore::handle_peer_fetch(
     )
     return
   }
+  self.purge_expired_cache(hub)
+  let fill_timeout = fill_timeout_ms_parameter(parameters)
   let resolved = match
     resolve_peer_fetch_bounds(
       parameters,
       bounds,
-      hub.cache.tail,
+      hub.largest_object,
       hub.parameters,
     ) {
     Some(value) => value
@@ -833,7 +925,12 @@ fn RelayCore::handle_peer_fetch(
     }
   }
   let healthy_publisher = self.healthy_publisher_for_track(hub, key)
-  if healthy_publisher is Some(_) &&
+  let skip_upstream = match fill_timeout {
+    Some(0UL) => true
+    _ => false
+  }
+  if !skip_upstream &&
+    healthy_publisher is Some(_) &&
     fetch_request_needs_upstream(hub, resolved.start, resolved.end, true) {
     if self.upstream_fetches.length().to_uint64() >=
       self.config.max_upstream_fetch_jobs {
@@ -848,11 +945,24 @@ fn RelayCore::handle_peer_fetch(
         resolved.start,
         resolved.end,
         parameters,
+        fill_timeout,
       ) {
       return
     }
   }
-  self.serve_cached_peer_fetch(conn, token, hub, key, resolved, parameters)
+  let gap_kind : @protocol.FetchRangeKind = match fill_timeout {
+    Some(_) => EndOfTimedOutRange
+    None => EndOfUnknownRange
+  }
+  self.serve_cached_peer_fetch(
+    conn,
+    token,
+    hub,
+    key,
+    resolved,
+    parameters,
+    gap_kind~,
+  )
 }
 
 ///|
@@ -987,11 +1097,19 @@ fn RelayCore::serve_fill_objects(
     Some(value) => value
     None => return
   }
+  self.purge_expired_cache(hub)
+  let gap_kind : @protocol.FetchRangeKind = match
+    conn.operations.fill_fetch_timeout_ms(request_id) {
+    Some(_) => EndOfTimedOutRange
+    None => EndOfUnknownRange
+  }
   let objects = hub.cache.range_objects(start, end, descending)
-  let plan = plan_fetch_range(objects, start, end, descending)
+  let plan = plan_fetch_range(objects, start, end, descending, gap_kind)
   let plan_bytes = fetch_emissions_bytes(plan)
   if self.fetch_response_would_exceed(conn, plan_bytes) {
-    self.abort_fill_fetch(conn, request_id)
+    self.abort_fill_fetch(
+      conn, request_id, @protocol.stream_reset_excessive_load,
+    )
     return
   }
   ignore(

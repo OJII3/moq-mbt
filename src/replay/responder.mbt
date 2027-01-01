@@ -600,7 +600,8 @@ pub fn ReplayResponder::handle_notice(
     | Object(_)
     | Datagram(_)
     | Stream(_)
-    | Lifecycle(_) => false
+    | Lifecycle(_)
+    | Track(_) => false
     @session.SessionNotice::.. => false
   }
 }

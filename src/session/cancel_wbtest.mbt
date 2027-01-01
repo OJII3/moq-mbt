@@ -558,10 +558,10 @@ test "cancelling a SUBSCRIBE while PUBLISH_DONE waits for Object streams" {
         }).unwrap(),
       ),
     ),
-    Ok([CloseConnection(3UL, b"")]),
+    Ok([CloseConnection(5UL, b"")]),
   )
   assert_eq(subscriber.take_notices(), [
-    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+    Lifecycle(SessionEndedNotice(Local(5UL, b""))),
   ])
 
   assert_eq(subscriber.state(), Closed)
@@ -606,10 +606,10 @@ test "SUBSCRIBE Alias remains reserved until PUBLISH_DONE Object drain completes
   }).unwrap()
   assert_eq(
     subscriber.receive(StreamData(StreamId(32), response)),
-    Ok([CloseConnection(3UL, b"")]),
+    Ok([CloseConnection(5UL, b"")]),
   )
   assert_eq(subscriber.take_notices(), [
-    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+    Lifecycle(SessionEndedNotice(Local(5UL, b""))),
   ])
 
   assert_eq(subscriber.state(), Closed)

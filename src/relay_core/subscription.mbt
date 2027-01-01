@@ -9,11 +9,22 @@ fn RelayCore::handle_subscribe_notice(
       self.handle_subscription(conn, token, track, parameters)
     PeerSubscriptionUpdateRequestedNotice(
       update,
-      new_parameters,
-      _old_parameters,
-    ) => self.handle_subscription_update(conn, update, new_parameters)
+      update_parameters,
+      merged_parameters,
+    ) =>
+      self.handle_subscription_update(
+        conn, update, update_parameters, merged_parameters,
+      )
     PeerSubscriptionEndedNotice(token, _track) =>
       self.handle_subscription_ended(conn, token)
+    LocalSubscribeEstablishedNotice(request_id, _track_alias) =>
+      self.handle_local_subscribe_established(conn, request_id)
+    LocalSubscribeRejectedNotice(request_id, error) =>
+      self.handle_local_subscribe_rejected(conn, request_id, error)
+    LocalSubscriptionUpdateAcceptedNotice(request_id, _update_id, response) =>
+      self.handle_local_subscription_update_accepted(conn, request_id, response)
+    LocalSubscriptionUpdateRejectedNotice(request_id, _update_id, _error) =>
+      self.handle_local_subscription_update_rejected(conn, request_id)
     LocalSubscriptionEndedNotice(request_id, stream, _track) =>
       self.handle_local_subscription_ended(conn, request_id, stream)
     _ => ()
@@ -41,7 +52,46 @@ fn RelayCore::handle_subscription(
     None => false
   }
   if has_publisher {
-    self.accept_subscription_for(conn, token, track, key, parameters)
+    if self.accept_subscription_for(conn, token, track, key, parameters) {
+      match self.tracks.get(key) {
+        Some(hub) =>
+          self.ensure_upstream_subscriptions_for_track(hub, parameters)
+        None => ()
+      }
+    }
+    return
+  }
+  let namespace_publishers = self.matching_namespace_publishers_for_track(track)
+  if !namespace_publishers.is_empty() {
+    if self.pending_subscriptions.length().to_uint64() >=
+      self.config.max_pending_subscriptions {
+      self.reject_subscription(
+        conn, token, @protocol.request_error_excessive_load,
+      )
+      return
+    }
+    let hub = match self.tracks.get(key) {
+      Some(existing) => existing
+      None =>
+        if self.tracks.length().to_uint64() >= self.config.max_tracks {
+          self.reject_subscription(
+            conn, token, @protocol.request_error_excessive_load,
+          )
+          return
+        } else {
+          self.ensure_hub_track(track)
+        }
+    }
+    self.ensure_upstream_subscriptions_for_track(hub, parameters)
+    let deadline = self.upstream_pending_deadline(parameters)
+    self.pending_subscriptions.push({
+      connection_id: conn.id,
+      token,
+      track,
+      track_key: key,
+      deadline_ms: deadline,
+      parameters,
+    })
     return
   }
   match rendezvous_timeout_ms(parameters) {
@@ -114,7 +164,9 @@ fn RelayCore::expire_pending_subscriptions(self : RelayCore) -> Unit {
     return
   }
   self.pending_subscriptions = remaining
+  let pending_keys : Array[String] = []
   for pending in expired {
+    pending_keys.push(pending.track_key)
     match self.connections.get(pending.connection_id) {
       Some(conn) =>
         if !conn.closing && !conn.failed() {
@@ -127,6 +179,9 @@ fn RelayCore::expire_pending_subscriptions(self : RelayCore) -> Unit {
       None => ()
     }
   }
+  for key in sorted_strings(pending_keys) {
+    self.cancel_upstream_subscriptions_without_demand(key)
+  }
 }
 
 ///|
@@ -137,27 +192,27 @@ fn RelayCore::accept_subscription_for(
   track : @protocol.TrackName,
   key : String,
   parameters : Array[@protocol.MessageParameter],
-) -> Unit {
+) -> Bool {
   let hub = match self.tracks.get(key) {
     Some(value) => value
     None => {
       self.reject_subscription(
         conn, token, @protocol.request_error_does_not_exist,
       )
-      return
+      return false
     }
   }
   if hub.publishers.is_empty() {
     self.reject_subscription(
       conn, token, @protocol.request_error_does_not_exist,
     )
-    return
+    return false
   }
   if relay_has_unknown_mandatory_track_property(hub.properties) {
     self.reject_subscription(
       conn, token, @protocol.request_error_unsupported_extension,
     )
-    return
+    return false
   }
   let subscriber_priority = subscriber_priority_from_parameters(parameters)
   let group_order = link_group_order(parameters, hub.properties)
@@ -183,20 +238,20 @@ fn RelayCore::accept_subscription_for(
     }
     Err(Driver(_)) => {
       self.queue_cleanup(conn.id)
-      return
+      return false
     }
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
       self.reject_subscription(
         conn, token, @protocol.request_error_unauthorized,
       )
-      return
+      return false
     }
   }
   let link_id = self.next_link_id
   self.next_link_id = link_id + 1L
   conn.registrations[link_id] = reg
-  match hub.cache.tail {
+  match hub.largest_object {
     Some((group_id, object_id)) =>
       match
         conn.operations.set_largest_published_location(
@@ -207,7 +262,7 @@ fn RelayCore::accept_subscription_for(
         Ok(_) => ()
         Err(Driver(_)) => {
           self.queue_cleanup(conn.id)
-          return
+          return false
         }
         Err(Session(error)) => {
           self.record_session_error(conn.id, error)
@@ -215,7 +270,7 @@ fn RelayCore::accept_subscription_for(
             conn, token, @protocol.request_error_unauthorized,
           )
           self.try_remove_registration(conn, link_id)
-          return
+          return false
         }
       }
     None => ()
@@ -225,7 +280,7 @@ fn RelayCore::accept_subscription_for(
     Ok(_) => ()
     Err(Driver(_)) => {
       self.queue_cleanup(conn.id)
-      return
+      return false
     }
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
@@ -233,7 +288,7 @@ fn RelayCore::accept_subscription_for(
         conn, token, @protocol.request_error_unauthorized,
       )
       self.try_remove_registration(conn, link_id)
-      return
+      return false
     }
   }
   let link = SubscriberLink::{
@@ -246,6 +301,8 @@ fn RelayCore::accept_subscription_for(
     subscriber_priority,
     publisher_priority,
     group_order,
+    forward: @protocol.forward_requested(parameters),
+    subscription_parameters: parameters.copy(),
     scheduler: LinkScheduler::new(link_id),
     stopping: false,
     retry_on_timer: false,
@@ -289,6 +346,14 @@ fn RelayCore::accept_subscription_for(
     }
     None => ()
   }
+  if link.forward {
+    self.maybe_resume_upstream_subscriptions(hub)
+  }
+  match new_group_request_parameter(parameters) {
+    Some(value) => self.forward_new_group_request(hub, value)
+    None => ()
+  }
+  true
 }
 
 ///|
@@ -296,7 +361,8 @@ fn RelayCore::handle_subscription_update(
   self : RelayCore,
   conn : RelayConnection,
   update : @session.InboundRequestUpdate,
-  new_parameters : Array[@protocol.MessageParameter],
+  update_parameters : Array[@protocol.MessageParameter],
+  merged_parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
   let link = match conn.links_by_stream.get(update.stream()) {
     Some(value) => value
@@ -321,16 +387,23 @@ fn RelayCore::handle_subscription_update(
     Some(value) => value
     None => return
   }
-  let subscriber_priority = subscriber_priority_from_parameters(new_parameters)
-  let group_order = link_group_order(new_parameters, hub.properties)
+  let subscriber_priority = subscriber_priority_from_parameters(
+    merged_parameters,
+  )
+  let group_order = link_group_order(merged_parameters, hub.properties)
+  let old_forward = link.forward
+  let new_forward = @protocol.forward_requested(merged_parameters)
+  let new_group = new_group_request_parameter(update_parameters)
   link.subscriber_priority = subscriber_priority
   link.group_order = group_order
+  link.forward = new_forward
+  link.subscription_parameters = merged_parameters.copy()
   link.publisher_priority = @protocol.default_publisher_priority(hub.properties).unwrap_or(
     @protocol.default_priority,
   )
   link.scheduler.update_priority(subscriber_priority, group_order)
   let response_parameters : Array[@protocol.MessageParameter] = match
-    hub.cache.tail {
+    hub.largest_object {
     Some((group_id, object_id)) => [LargestObject(group_id, object_id)]
     None => []
   }
@@ -358,6 +431,16 @@ fn RelayCore::handle_subscription_update(
       return
     }
   }
+  if old_forward && !new_forward {
+    self.drop_paused_link_forward_output(conn, link)
+  }
+  match new_group {
+    Some(value) => self.forward_new_group_request(hub, value)
+    None => ()
+  }
+  if new_forward && !old_forward {
+    self.maybe_resume_upstream_subscriptions(hub)
+  }
   let update_id = update.update_id()
   match conn.operations.fill_fetch_bounds(update_id) {
     Some((start, end)) => {
@@ -369,7 +452,11 @@ fn RelayCore::handle_subscription_update(
         update_id,
         start,
         end,
-        fill_descending_from_parameters(new_parameters, hub.properties),
+        fill_descending_for_subscription_update(
+          update_parameters,
+          merged_parameters,
+          hub.properties,
+        ),
       )
     }
     None => ()
@@ -389,14 +476,19 @@ fn RelayCore::remove_pending_subscription_by_request(
     return
   }
   let remaining : Array[PendingSubscription] = []
+  let removed_keys : Array[String] = []
   for pending in self.pending_subscriptions {
     if pending.connection_id == connection_id &&
       pending.token.request_id() == request_id {
+      removed_keys.push(pending.track_key)
       continue
     }
     remaining.push(pending)
   }
   self.pending_subscriptions = remaining
+  for key in sorted_strings(removed_keys) {
+    self.cancel_upstream_subscriptions_without_demand(key)
+  }
 }
 
 ///|
@@ -409,17 +501,22 @@ fn RelayCore::remove_pending_subscription(
     return
   }
   let remaining : Array[PendingSubscription] = []
+  let removed_keys : Array[String] = []
   for pending in self.pending_subscriptions {
     if pending.connection_id == connection_id &&
       (
         pending.token.request_id() == token.request_id() ||
         pending.token.stream() == token.stream()
       ) {
+      removed_keys.push(pending.track_key)
       continue
     }
     remaining.push(pending)
   }
   self.pending_subscriptions = remaining
+  for key in sorted_strings(removed_keys) {
+    self.cancel_upstream_subscriptions_without_demand(key)
+  }
 }
 
 ///|
@@ -463,6 +560,7 @@ fn RelayCore::retire_subscription_link(
   self.drop_link_targets(conn, link)
   self.release_link_datagrams(conn, link)
   self.remove_link_from_track_and_conn(conn, link)
+  self.cancel_upstream_subscriptions_without_demand(link.track_key)
   for request_id in remove_fill_mappings_for_link(conn, link.id) {
     self.drop_fetch_response(conn, request_id)
   }
@@ -510,6 +608,28 @@ fn RelayCore::release_link_datagrams(
   }
   self.subtract_buffered_bytes(bytes)
   self.subtract_connection_buffered_bytes(conn.id, bytes)
+}
+
+///|
+/// Draft 22 §3.1.1: after a downstream REQUEST_UPDATE pauses the subscription
+/// (FORWARD=0), queued Objects and Datagrams for that link must not be sent.
+/// Fill fetch emissions belong to separate fetch streams and are kept.
+fn RelayCore::drop_paused_link_forward_output(
+  self : RelayCore,
+  conn : RelayConnection,
+  link : SubscriberLink,
+) -> Unit {
+  for target_id in sorted_int64_keys(link.active_targets) {
+    match conn.targets.get(target_id) {
+      Some(target) =>
+        if !target.retired && !target.dead {
+          self.release_target_buffer(target)
+        }
+      None => ()
+    }
+  }
+  self.release_link_datagrams(conn, link)
+  link.scheduler.invalidate()
 }
 
 ///|
@@ -613,9 +733,21 @@ fn RelayCore::drop_link_targets(
   conn : RelayConnection,
   link : SubscriberLink,
 ) -> Unit {
+  self.drop_link_targets_with_code(
+    conn, link, @protocol.stream_reset_internal_error,
+  )
+}
+
+///|
+fn RelayCore::drop_link_targets_with_code(
+  self : RelayCore,
+  conn : RelayConnection,
+  link : SubscriberLink,
+  code : UInt64,
+) -> Unit {
   for id in sorted_int64_keys(link.active_targets) {
     match conn.targets.get(id) {
-      Some(target) => self.abort_downstream_target(target)
+      Some(target) => self.abort_downstream_target_with_code(target, code)
       None => ()
     }
   }

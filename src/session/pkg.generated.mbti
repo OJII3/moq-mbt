@@ -150,6 +150,23 @@ pub(all) enum LifecycleNotice {
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
+pub(all) enum MalformedTrackReason {
+  SubgroupPriorityMismatch(UInt64, UInt64)
+  ObjectIdPastSubgroupFinal(UInt64, UInt64, UInt64)
+  SubgroupFinalMismatch(UInt64, UInt64, UInt64, UInt64)
+  ObjectIdPastGroupFinal(UInt64, UInt64)
+  ObjectIdPastTrackFinal(UInt64, UInt64)
+  DuplicateObjectDiffers(UInt64, UInt64)
+  DeliveryModeChanged(UInt64, UInt64, ObjectDeliveryMode, ObjectDeliveryMode)
+  InvalidObjectProperties
+  InvalidTrackProperties
+  InvalidImmutableProperties
+  InvalidPriorGroupIdGap
+  InvalidPriorObjectIdGap
+}
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
 pub(all) enum NamespaceNotice {
   PeerNamespacePublicationRequestedNotice(InboundRequest, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
   LocalNamespacePublicationAcceptedNotice(RequestId, StreamId)
@@ -181,6 +198,13 @@ pub(all) enum NamespaceNotice {
   PeerNamespaceSubscriptionUpdateAcceptedNotice(InboundRequestUpdate, @protocol.RequestOkMessage)
   LocalNamespaceSubscriptionUpdateRejectedNotice(RequestId, RequestId, @protocol.RequestErrorMessage)
   PeerNamespaceSubscriptionUpdateRejectedNotice(InboundRequestUpdate, @protocol.RequestErrorMessage)
+}
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum ObjectDeliveryMode {
+  Subgroup
+  Datagram
 }
 
 type ObjectGroupWriter
@@ -304,6 +328,7 @@ pub fn Session::desired_subscriptions(Self) -> Array[DesiredSubscription]
 pub fn Session::expire_auth_token_alias(Self, UInt64) -> Result[Unit, SessionError]
 pub fn Session::fetch_track_effects(Self, @protocol.TrackName, @primitives.FetchLocation, @primitives.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::fill_fetch_bounds(Self, RequestId) -> (@primitives.FetchLocation, @primitives.FetchLocation)?
+pub fn Session::fill_fetch_timeout_ms(Self, RequestId) -> UInt64?
 pub fn Session::finish_fetch_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
 pub fn Session::finish_object_stream_effects(Self, StreamId) -> Result[SessionEffects, SessionError]
 pub fn Session::finish_subscription_updates_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
@@ -357,6 +382,8 @@ pub fn Session::subscribe_namespace_effects(Self, @protocol.TrackNamespace, para
 pub fn Session::subscribe_track_effects(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::subscribe_tracks_allows_track(Self, RequestId, Bytes) -> Result[Bool, SessionError]
 pub fn Session::subscribe_tracks_effects(Self, @protocol.TrackNamespace, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
+pub fn Session::subscription_parameters(Self, RequestId) -> Array[@protocol.MessageParameter]?
+pub fn Session::subscription_properties(Self, RequestId) -> Bytes?
 pub fn Session::subscription_track(Self, StreamId) -> @protocol.TrackName?
 pub fn Session::track_alias_for_request(Self, RequestId) -> TrackAlias?
 pub fn Session::track_for_request(Self, RequestId) -> @protocol.TrackName?
@@ -404,6 +431,7 @@ pub(all) struct SessionConfig {
   max_request_updates : UInt64
   max_active_namespaces : UInt64
   max_datagram_token_tracks : UInt64
+  max_track_validation_entries : UInt64
   max_session_buffered_bytes : UInt64
 }
 pub fn SessionConfig::default() -> Self
@@ -551,6 +579,7 @@ pub(all) enum SessionNotice {
   Datagram(DatagramNotice)
   Stream(StreamNotice)
   Lifecycle(LifecycleNotice)
+  Track(TrackNotice)
 }
 
 #non_exhaustive
@@ -681,6 +710,13 @@ pub fn TrackAlias::to_repr(Self) -> @debug.Repr
 pub fn TrackAlias::to_string(Self) -> String
 pub fn TrackAlias::to_uint64(Self) -> UInt64
 pub impl Show for TrackAlias
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum TrackNotice {
+  MalformedSubscriptionTrackNotice(RequestId, @protocol.TrackName, MalformedTrackReason)
+  MalformedFetchTrackNotice(RequestId, @protocol.TrackName, MalformedTrackReason)
+}
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)

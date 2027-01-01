@@ -41,11 +41,11 @@ fn RelayCore::handle_object_received(
   header : @protocol.SubgroupHeader,
   frames : Array[@protocol.SubgroupFrame],
 ) -> Unit {
-  let publisher = match conn.publishers.get(request_id) {
+  let source = match publisher_source_for_request(conn, request_id) {
     Some(value) => value
     None => return
   }
-  let hub = match self.tracks.get(publisher.track_key) {
+  let hub = match self.tracks.get(source.track_key) {
     Some(value) => value
     None => return
   }
@@ -56,22 +56,76 @@ fn RelayCore::handle_object_received(
         @protocol.default_priority,
       )
   }
+  let subgroup_id = match header.subgroup_id_mode {
+    Zero => Some(0UL)
+    Explicit(value) => Some(value)
+    FirstObject =>
+      Some(if frames.is_empty() { 0UL } else { frames[0].object_id })
+    @protocol.SubgroupIdMode::.. => None
+  }
+  guard subgroup_id is Some(subgroup_id) else { return }
+  let now = self.now_ms
+  let duration = source.cache_duration_ms
+  let forward_frames : Array[@protocol.SubgroupFrame] = []
+  let frame_expiries : Array[UInt64?] = []
+  for frame in frames {
+    match frame.status {
+      Normal => {
+        let expires_at = match duration {
+          Some(ms) => Some(@primitives.deadline_after(now, ms))
+          None => None
+        }
+        let cached = CachedObject::{
+          group_id: header.group_id,
+          subgroup_id: Some(subgroup_id),
+          object_id: frame.object_id,
+          publisher_priority: priority,
+          properties: frame.properties,
+          payload: frame.payload,
+          expires_at_ms: None,
+          datagram: false,
+        }
+        match self.cache_put(hub, cached, duration) {
+          Malformed => {
+            self.handle_malformed_track_source(
+              conn,
+              request_id,
+              source.track_key,
+            )
+            return
+          }
+          Stored | Rejected => ()
+        }
+        let expired = match expires_at {
+          Some(deadline) => deadline <= now
+          None => false
+        }
+        if !expired {
+          forward_frames.push(frame)
+          frame_expiries.push(expires_at)
+        }
+      }
+      _ => {
+        self.note_received_object_location(
+          hub,
+          header.group_id,
+          frame.object_id,
+        )
+        forward_frames.push(frame)
+        frame_expiries.push(None)
+      }
+    }
+  }
+  if forward_frames.is_empty() {
+    return
+  }
   let state = match conn.upstream_streams.get(upstream_stream) {
     Some(existing) => existing
     None => {
-      let subgroup_id = match header.subgroup_id_mode {
-        Zero => Some(0UL)
-        Explicit(value) => Some(value)
-        FirstObject =>
-          Some(if frames.is_empty() { 0UL } else { frames[0].object_id })
-        @protocol.SubgroupIdMode::.. => None
-      }
-      guard subgroup_id is Some(value) else { return }
-      let subgroup_id = value
       let targets : Array[Int64] = []
       for link_id in sorted_int64_keys(hub.links) {
         guard hub.links.get(link_id) is Some(link) else { continue }
-        if !link.active || link.done_sent || link.stopping {
+        if !link.active || link.done_sent || link.stopping || !link.forward {
           continue
         }
         match self.open_downstream_target(link, header, subgroup_id, priority) {
@@ -79,25 +133,9 @@ fn RelayCore::handle_object_received(
           None => ()
         }
       }
-      let created = UpstreamFanout::{ subgroup_id, targets, }
+      let created = UpstreamFanout::{ targets, }
       conn.upstream_streams[upstream_stream] = created
       created
-    }
-  }
-  for frame in frames {
-    match frame.status {
-      Normal => {
-        let cached = CachedObject::{
-          group_id: header.group_id,
-          subgroup_id: state.subgroup_id,
-          object_id: frame.object_id,
-          publisher_priority: priority,
-          properties: frame.properties,
-          payload: frame.payload,
-        }
-        self.cache_put(hub, cached)
-      }
-      _ => ()
     }
   }
   for target_id in state.targets {
@@ -106,11 +144,15 @@ fn RelayCore::handle_object_received(
         if target.retired || target.dead {
           continue
         }
-        for frame in frames {
+        for index = 0; index < forward_frames.length(); index = index + 1 {
           if target.retired || target.dead {
             break
           }
-          self.forward_frame_to_target(target, frame)
+          self.forward_frame_to_target(
+            target,
+            forward_frames[index],
+            frame_expiries[index],
+          )
         }
       }
       None => ()
@@ -186,6 +228,7 @@ fn RelayCore::forward_frame_to_target(
   self : RelayCore,
   target : OutgoingTarget,
   frame : @protocol.SubgroupFrame,
+  expires_at_ms : UInt64?,
 ) -> Unit {
   if target.retired || target.dead {
     return
@@ -197,6 +240,9 @@ fn RelayCore::forward_frame_to_target(
   let link = match conn.links_by_id.get(target.link_id) {
     Some(link) => link
     None => return
+  }
+  if !link.forward {
+    return
   }
   let stream_open = target.stream is Some(_)
   if stream_open {
@@ -258,6 +304,7 @@ fn RelayCore::forward_frame_to_target(
     frame: Some(frame),
     datagram: None,
     bytes,
+    expires_at_ms,
     seq: 0UL,
     order_seq: 0UL,
   })
@@ -352,6 +399,23 @@ fn RelayCore::send_scheduled_subgroup_frame(
     self.buffered_bytes - bytes
   }
   self.subtract_connection_buffered_bytes(target.connection_id, bytes)
+  let forward = match conn.links_by_id.get(item.link_id) {
+    Some(link) => link.forward
+    None => false
+  }
+  if !forward {
+    return
+  }
+  match item.expires_at_ms {
+    Some(deadline) =>
+      if deadline <= self.now_ms {
+        self.abort_downstream_target_with_code(
+          target, @protocol.stream_reset_cancelled,
+        )
+        return
+      }
+    None => ()
+  }
   match conn.operations.send_object(stream, frame) {
     Ok(_) => ()
     Err(Driver(_)) => {
@@ -384,6 +448,13 @@ fn RelayCore::send_scheduled_datagram(
   }
   self.subtract_buffered_bytes(bytes)
   self.subtract_connection_buffered_bytes(link.connection_id, bytes)
+  if !link.forward {
+    return
+  }
+  match item.expires_at_ms {
+    Some(deadline) => if deadline <= self.now_ms { return }
+    None => ()
+  }
   match
     conn.operations.send_object_datagram(link.subscription_stream, datagram) {
     Ok(_) => ()

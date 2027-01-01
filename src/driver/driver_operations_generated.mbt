@@ -294,6 +294,15 @@ pub fn SessionOperations::fill_fetch_bounds(
 }
 
 ///|
+/// Forward `Session::fill_fetch_timeout_ms` to the underlying session state.
+pub fn SessionOperations::fill_fetch_timeout_ms(
+  self : SessionOperations,
+  request_id : @session.RequestId,
+) -> UInt64? {
+  self.session.fill_fetch_timeout_ms(request_id)
+}
+
+///|
 /// Run `Session::finish_fetch` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::finish_fetch(
   self : SessionOperations,
@@ -888,6 +897,24 @@ pub fn SessionOperations::subscribe_tracks_allows_track(
   self.run_query(fn() {
     session.subscribe_tracks_allows_track(request_id, track_properties)
   })
+}
+
+///|
+/// Forward `Session::subscription_parameters` to the underlying session state.
+pub fn SessionOperations::subscription_parameters(
+  self : SessionOperations,
+  request_id : @session.RequestId,
+) -> Array[@protocol.MessageParameter]? {
+  self.session.subscription_parameters(request_id)
+}
+
+///|
+/// Forward `Session::subscription_properties` to the underlying session state.
+pub fn SessionOperations::subscription_properties(
+  self : SessionOperations,
+  request_id : @session.RequestId,
+) -> Bytes? {
+  self.session.subscription_properties(request_id)
 }
 
 ///|

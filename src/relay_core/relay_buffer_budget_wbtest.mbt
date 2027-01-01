@@ -75,7 +75,11 @@ test "per-connection buffer budget applies to opened link queues" {
   let target = conn.targets.get(1L).unwrap()
   assert_eq(target.buffered_bytes, 36UL)
   target.stream = Some(StreamId(60))
-  harness.core.forward_frame_to_target(target, test_object_frame(1UL, b"x"))
+  harness.core.forward_frame_to_target(
+    target,
+    test_object_frame(1UL, b"x"),
+    None,
+  )
   assert_eq(conn.targets.length(), 1)
   assert_eq(target.buffered_bytes, 36UL)
   assert_eq(conn.buffered_bytes, 36UL)
@@ -111,6 +115,7 @@ test "per-connection buffer budget aborts a relayed upstream FETCH job" {
       { group: 0UL, object: 0UL, },
       { group: 0UL, object: 4UL, },
       [],
+      None,
     ),
   )
   assert_true(harness.transport.complete_open(Opened(StreamId(60))))
@@ -180,7 +185,7 @@ test "per-connection buffer budget aggregates target and FETCH job buffers" {
   assert_eq(job.buffered_bytes, 16UL)
   assert_eq(conn.buffered_bytes, 16UL)
   feed_object_stream(harness, 50, [
-    test_object_frame(0UL, Bytes::make(20, b'a')),
+    test_object_frame(1UL, Bytes::make(20, b'a')),
   ])
   harness.core.cycle(0UL)
   assert_eq(conn.targets.length(), 0)

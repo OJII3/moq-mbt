@@ -62,6 +62,8 @@ fn RelayPeer::publish(
   request_id : UInt64,
   track : @protocol.TrackName,
   parameters~ : Array[@protocol.MessageParameter] = [],
+  properties~ : Bytes = b"",
+  track_alias~ : UInt64 = 1UL,
 ) -> Unit {
   ignore(
     self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
@@ -73,9 +75,123 @@ fn RelayPeer::publish(
         @protocol.encode_publish({
           request_id,
           track,
-          track_alias: 1UL,
+          track_alias,
           parameters,
-          properties: b"",
+          properties,
+        }).unwrap(),
+      ),
+    ),
+  )
+}
+
+///|
+fn RelayPeer::publish_namespace(
+  self : RelayPeer,
+  stream : Int64,
+  request_id : UInt64,
+  track_namespace : @protocol.TrackNamespace,
+) -> Unit {
+  ignore(
+    self.driver.receive(InboundStreamStarted(StreamId(stream), Bidirectional)),
+  )
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_publish_namespace({
+          request_id,
+          track_namespace,
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+  )
+}
+
+///|
+fn RelayPeer::request_update(
+  self : RelayPeer,
+  stream : Int64,
+  update_id : UInt64,
+  parameters : Array[@protocol.MessageParameter],
+) -> Unit {
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_request_update(
+          { request_id: update_id, parameters, },
+          RequestStream,
+        ).unwrap(),
+      ),
+    ),
+  )
+}
+
+///|
+fn RelayPeer::publish_state_notify(
+  self : RelayPeer,
+  stream : Int64,
+  parameters : Array[@protocol.MessageParameter],
+) -> Unit {
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_publish_state_notify({ parameters, }).unwrap(),
+      ),
+    ),
+  )
+}
+
+///|
+fn RelayPeer::subscribe_ok(
+  self : RelayPeer,
+  stream : Int64,
+  track_alias : UInt64,
+  parameters~ : Array[@protocol.MessageParameter] = [],
+  properties~ : Bytes = b"",
+) -> Unit {
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_subscribe_ok({ track_alias, parameters, properties, }).unwrap(),
+      ),
+    ),
+  )
+}
+
+///|
+fn RelayPeer::request_ok(self : RelayPeer, stream : Int64) -> Unit {
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_request_ok(
+          { parameters: [], properties: b"", },
+          RequestUpdate,
+        ).unwrap(),
+      ),
+    ),
+  )
+}
+
+///|
+fn RelayPeer::request_error(
+  self : RelayPeer,
+  stream : Int64,
+  code : UInt64,
+) -> Unit {
+  ignore(
+    self.driver.receive(
+      StreamData(
+        StreamId(stream),
+        @protocol.encode_request_error({
+          code,
+          retry_interval: 0UL,
+          reason: b"",
+          redirect: b"",
         }).unwrap(),
       ),
     ),
@@ -373,6 +489,92 @@ fn transport_fetch_request(
 }
 
 ///|
+fn transport_subscribe_request(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> @protocol.SubscribeMessage? {
+  for call in calls {
+    match call {
+      Send(StreamId(id), bytes, _) =>
+        if id == stream {
+          match @protocol.decode_control(bytes) {
+            Complete(Subscribe(message), _) => return Some(message)
+            _ => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+fn transport_subscribe_ok(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> @protocol.SubscribeOkMessage? {
+  for call in calls {
+    match call {
+      Send(StreamId(id), bytes, _) =>
+        if id == stream {
+          match @protocol.decode_control(bytes) {
+            Complete(SubscribeOk(message), _) => return Some(message)
+            _ => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+fn transport_request_updates(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> Array[@protocol.RequestUpdateMessage] {
+  let updates : Array[@protocol.RequestUpdateMessage] = []
+  for call in calls {
+    match call {
+      Send(StreamId(id), bytes, _) =>
+        if id == stream {
+          match @protocol.decode_control(bytes) {
+            Complete(RequestUpdate(message), _) => updates.push(message)
+            _ => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  updates
+}
+
+///|
+fn transport_request_ok(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> @protocol.RequestOkMessage? {
+  for call in calls {
+    match call {
+      Send(StreamId(id), bytes, _) =>
+        if id == stream {
+          match @protocol.decode_control(bytes) {
+            Complete(RequestOk(message), _) => return Some(message)
+            _ => ()
+          }
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+fn track_properties_varint(kind : UInt64, value : UInt64) -> Bytes {
+  @protocol.encode_vi64(kind) + @protocol.encode_vi64(value)
+}
+
+///|
 fn transport_abort_code(
   calls : Array[@test_support.TransportCall],
   stream : Int64,
@@ -413,6 +615,21 @@ fn transport_stream_bytes(
         if id == stream && !fin {
           bytes = bytes + data
         }
+      _ => ()
+    }
+  }
+  bytes
+}
+
+///|
+fn transport_stream_bytes_including_fin(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> Bytes {
+  let mut bytes : Bytes = b""
+  for call in calls {
+    match call {
+      Send(StreamId(id), data, _) => if id == stream { bytes = bytes + data }
       _ => ()
     }
   }
@@ -978,7 +1195,7 @@ test "upstream object refreshes relayed FETCH deadline and timeout serves cache"
 }
 
 ///|
-test "relayed upstream FETCH timeout after downstream acceptance cancels both sides" {
+test "relayed upstream FETCH absent FILL_TIMEOUT expiry reports a timed-out gap" {
   let core = RelayCore::new(RelayConfig::default())
   let sub = RelayPeer::new(core)
   let publisher = RelayPeer::new(core)
@@ -1021,7 +1238,7 @@ test "relayed upstream FETCH timeout after downstream acceptance cancels both si
   core.cycle(0UL)
   assert_true(job.downstream_stream_open)
   ignore(publisher.transport.take_calls())
-  ignore(sub.transport.take_calls())
+  let early_calls = sub.transport.take_calls()
   core.cycle(60000UL)
   assert_eq(core.upstream_fetches.length(), 0)
   assert_true(job.closed)
@@ -1030,8 +1247,22 @@ test "relayed upstream FETCH timeout after downstream acceptance cancels both si
   let publisher_calls = publisher.transport.take_calls()
   assert_true(transport_has_abort_on(publisher_calls, 60))
   let sub_calls = sub.transport.take_calls()
-  assert_true(transport_has_abort_on(sub_calls, 50))
-  assert_true(transport_has_abort_on(sub_calls, 70))
+  assert_false(transport_has_abort_on(sub_calls, 50))
+  assert_false(transport_has_abort_on(sub_calls, 70))
+  let frames = decode_fetch_data_frames(
+    transport_stream_bytes_including_fin(early_calls, 70) +
+    transport_stream_bytes_including_fin(sub_calls, 70),
+  )
+  assert_eq(frames.length(), 1)
+  match frames[0] {
+    FetchDataRangeEnd(range_end) => {
+      assert_eq(range_end.group_id, 0UL)
+      assert_eq(range_end.object_id, 4UL)
+      assert_eq(range_end.kind, EndOfTimedOutRange)
+    }
+    _ => fail("expected a timed-out range marker")
+  }
+  assert_eq(transport_fin_count(sub_calls, 70), 1)
 }
 
 ///|
@@ -1828,7 +2059,7 @@ test "relay rejects RelativeStart(0), NextObject, and relative FETCH without a c
 }
 
 ///|
-test "empty but valid cached FETCH accepts with FETCH_OK and an empty FIN" {
+test "empty but valid cached FETCH accepts with FETCH_OK and an unknown range marker" {
   let core = RelayCore::new(RelayConfig::default())
   let fetcher = RelayPeer::new(core)
   let publisher = RelayPeer::new(core)
@@ -1868,7 +2099,17 @@ test "empty but valid cached FETCH accepts with FETCH_OK and an empty FIN" {
   match @protocol.decode_fetch_header(stream_bytes) {
     Complete(header, header_bytes) => {
       assert_eq(header.request_id, 4UL)
-      assert_true(header_bytes == stream_bytes.length())
+      let frames = decode_fetch_data_frames(stream_bytes)
+      assert_eq(frames.length(), 1)
+      match frames[0] {
+        FetchDataRangeEnd(range_end) => {
+          assert_eq(range_end.group_id, 3UL)
+          assert_eq(range_end.object_id, 0xffffffffffffffffUL)
+          assert_eq(range_end.kind, EndOfUnknownRange)
+        }
+        _ => fail("expected an unknown range marker")
+      }
+      assert_true(header_bytes < stream_bytes.length())
     }
     _ => fail("expected a FETCH_HEADER")
   }

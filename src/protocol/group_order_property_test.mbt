@@ -68,7 +68,7 @@ test "invalid DEFAULT_PUBLISHER_GROUP_ORDER is rejected when decoding track prop
   let invalid_publish = mutate_last_byte(valid_publish, b'\x03')
   assert_decode_cause(
     @protocol.decode_control(invalid_publish),
-    InvalidTrackProperties,
+    InvalidTrackPropertyValue,
   )
   let valid_subscribe_ok = @protocol.encode_subscribe_ok({
     track_alias: 1UL,
@@ -77,7 +77,7 @@ test "invalid DEFAULT_PUBLISHER_GROUP_ORDER is rejected when decoding track prop
   }).unwrap()
   assert_decode_cause(
     @protocol.decode_control(mutate_last_byte(valid_subscribe_ok, b'\x03')),
-    InvalidTrackProperties,
+    InvalidTrackPropertyValue,
   )
   let valid_fetch_ok = @protocol.encode_fetch_ok({
     end_of_track: 0,
@@ -87,7 +87,7 @@ test "invalid DEFAULT_PUBLISHER_GROUP_ORDER is rejected when decoding track prop
   }).unwrap()
   assert_decode_cause(
     @protocol.decode_control(mutate_last_byte(valid_fetch_ok, b'\x03')),
-    InvalidTrackProperties,
+    InvalidTrackPropertyValue,
   )
 }
 

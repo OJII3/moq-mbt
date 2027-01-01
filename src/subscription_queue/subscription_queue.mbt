@@ -171,6 +171,7 @@ pub fn SubscriptionQueue::on_notice(
     Object(_) => ()
     Datagram(_) => ()
     Stream(_) => ()
+    Track(_) => ()
     @session.SessionNotice::.. => ()
   }
 }

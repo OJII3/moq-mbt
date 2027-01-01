@@ -37,35 +37,43 @@ test "track cache deduplicates, tracks tail, and filters half-open ranges" {
   )
   cache.put({
     group_id: 0UL,
-    subgroup_id: 0UL,
+    subgroup_id: Some(0UL),
     object_id: 0UL,
     publisher_priority: 128,
     properties: b"",
     payload: b"first",
+    expires_at_ms: None,
+    datagram: false,
   })
   cache.put({
     group_id: 0UL,
-    subgroup_id: 0UL,
+    subgroup_id: Some(0UL),
     object_id: 1UL,
     publisher_priority: 128,
     properties: b"",
     payload: b"second",
+    expires_at_ms: None,
+    datagram: false,
   })
   cache.put({
     group_id: 1UL,
-    subgroup_id: 2UL,
+    subgroup_id: Some(2UL),
     object_id: 0UL,
     publisher_priority: 64,
     properties: b"p",
     payload: b"third",
+    expires_at_ms: None,
+    datagram: false,
   })
   cache.put({
     group_id: 0UL,
-    subgroup_id: 0UL,
+    subgroup_id: Some(0UL),
     object_id: 0UL,
     publisher_priority: 128,
     properties: b"",
     payload: b"updated",
+    expires_at_ms: None,
+    datagram: false,
   })
   assert_eq(cache.objects.length(), 3)
   assert_eq(
@@ -204,11 +212,13 @@ test "outgoing publish tracking deduplicates active publishes per track" {
     subscribe_tracks_request_id: RequestId(0UL),
     subscriber_priority: 128,
     group_order: Ascending,
+    forward: true,
     request_stream: None,
     accepted: false,
     link_created: false,
     link_id: None,
     deadline_ms: None,
+    malformed: false,
   }
   publishes[RequestId(1UL)] = state
   assert_true(outgoing_publish_map_has_track(publishes, "track-a"))
@@ -229,6 +239,8 @@ test "relay excludes a track from subscribers that publish it themselves" {
     properties: b"",
     parameters: [],
     publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
     links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
@@ -256,6 +268,8 @@ test "track status response reports track properties and cached tail" {
     properties: b"\x01\x02",
     parameters: [],
     publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
     links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
@@ -267,12 +281,15 @@ test "track status response reports track properties and cached tail" {
   assert_eq(empty.properties, b"\x01\x02")
   hub.cache.put({
     group_id: 2UL,
-    subgroup_id: 0UL,
+    subgroup_id: Some(0UL),
     object_id: 5UL,
     publisher_priority: 128,
     properties: b"",
     payload: b"object",
+    expires_at_ms: None,
+    datagram: false,
   })
+  ignore(hub.advance_largest_object(2UL, 5UL))
   let response = track_status_response(hub, [])
   assert_eq(response.parameters, [LargestObject(2UL, 5UL)])
   assert_eq(response.properties, b"\x01\x02")
@@ -291,11 +308,13 @@ fn cached_test_object(
 ) -> CachedObject {
   {
     group_id,
-    subgroup_id: 0UL,
+    subgroup_id: Some(0UL),
     object_id,
     publisher_priority: 128,
     properties: b"",
     payload,
+    expires_at_ms: None,
+    datagram: false,
   }
 }
 
@@ -325,6 +344,8 @@ test "hub track with a retained tail is not removable when empty" {
     properties: b"",
     parameters: [],
     publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
     links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
@@ -339,6 +360,8 @@ test "hub track with a retained tail is not removable when empty" {
     properties: b"",
     parameters: [],
     publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
     links: {},
     cache: TrackCache::with_limits(0UL, 10UL),
   }
@@ -371,6 +394,7 @@ test "fetch range plan emits unknown markers for ascending gaps" {
     start,
     end,
     false,
+    EndOfUnknownRange,
   )
   let expected : Array[(Int32, UInt64, UInt64)] = [
     (0, 0UL, 0UL),
@@ -390,6 +414,7 @@ test "fetch range plan emits unknown markers for ascending gaps" {
     start,
     { group: 0UL, object: 4UL, },
     false,
+    EndOfUnknownRange,
   )
   let partial_expected : Array[(Int32, UInt64, UInt64)] = [
     (1, 0UL, 1UL),
@@ -398,8 +423,14 @@ test "fetch range plan emits unknown markers for ascending gaps" {
   ]
   assert_eq(partial.map(fetch_emission_test_repr), partial_expected)
 
-  let empty = plan_fetch_range([], start, { group: 0UL, object: 2UL, }, false)
-  let empty_expected : Array[(Int32, UInt64, UInt64)] = []
+  let empty = plan_fetch_range(
+    [],
+    start,
+    { group: 0UL, object: 2UL, },
+    false,
+    EndOfUnknownRange,
+  )
+  let empty_expected : Array[(Int32, UInt64, UInt64)] = [(1, 0UL, 1UL)]
   assert_eq(empty.map(fetch_emission_test_repr), empty_expected)
 }
 
@@ -417,6 +448,7 @@ test "fetch range plan emits unknown markers for descending gaps" {
     start,
     end,
     true,
+    EndOfUnknownRange,
   )
   let expected : Array[(Int32, UInt64, UInt64)] = [
     (1, 2UL, 0UL),
@@ -439,6 +471,7 @@ test "fetch range plan emits unknown markers for descending gaps" {
     { group: 0UL, object: 2UL, },
     { group: 0UL, object: 5UL, },
     true,
+    EndOfUnknownRange,
   )
   let same_expected : Array[(Int32, UInt64, UInt64)] = [
     (0, 0UL, 2UL),
@@ -449,19 +482,24 @@ test "fetch range plan emits unknown markers for descending gaps" {
 }
 
 ///|
-test "largest location change names advancement, clearing, and no change" {
-  assert_true(largest_location_change(None, Some((0UL, 0UL))) is Advanced)
-  assert_true(
-    largest_location_change(Some((1UL, 0UL)), Some((2UL, 0UL))) is Advanced,
-  )
-  assert_true(
-    largest_location_change(Some((1UL, 0UL)), Some((1UL, 1UL))) is Advanced,
-  )
-  assert_true(
-    largest_location_change(Some((1UL, 0UL)), Some((1UL, 0UL))) is Unchanged,
-  )
-  assert_true(largest_location_change(None, None) is Unchanged)
-  assert_true(largest_location_change(Some((1UL, 0UL)), None) is Cleared)
+test "hub largest object advances only to a greater location" {
+  let hub = HubTrack::{
+    track: { namespace_fields: [b"demo"], name: b"video", },
+    creation_seq: 0UL,
+    properties: b"",
+    parameters: [],
+    publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
+    links: {},
+    cache: TrackCache::with_limits(0UL, 0UL),
+  }
+  assert_true(hub.advance_largest_object(0UL, 0UL))
+  assert_true(hub.advance_largest_object(2UL, 0UL))
+  assert_true(hub.advance_largest_object(2UL, 1UL))
+  assert_false(hub.advance_largest_object(2UL, 1UL))
+  assert_false(hub.advance_largest_object(1UL, 9UL))
+  assert_eq(hub.largest_object, Some((2UL, 1UL)))
 }
 
 ///|
@@ -573,6 +611,8 @@ test "hub track metadata replacement clears retained cache" {
     properties: b"\x01\x02",
     parameters: [old_parameter],
     publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
     links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
@@ -623,6 +663,8 @@ test "subscribe tracks registration carries include properties and push paramete
     properties: b"\x02\x2a",
     parameters: [],
     publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
     links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
@@ -656,6 +698,8 @@ test "direct subscription helpers detect links and pending requests" {
     subscriber_priority: 128,
     publisher_priority: 128,
     group_order: Ascending,
+    forward: true,
+    subscription_parameters: [],
     scheduler: LinkScheduler::new(1L),
     stopping: false,
     retry_on_timer: false,
@@ -746,6 +790,8 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
     properties: b"",
     parameters: [],
     publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
     links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
@@ -759,6 +805,7 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
   assert_false(fetch_request_needs_upstream(hub, start, end_after_tail, false))
   hub.cache.put(cached_test_object(0UL, 0UL, b"zero"))
   hub.cache.put(cached_test_object(0UL, 5UL, b"five"))
+  ignore(hub.advance_largest_object(0UL, 5UL))
   assert_eq(hub.cache.oldest_location(), Some((0UL, 0UL)))
   assert_false(fetch_request_needs_upstream(hub, start, end_before_tail, true))
   assert_true(fetch_request_needs_upstream(hub, start, end_after_tail, true))
@@ -771,6 +818,8 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
     properties: b"",
     parameters: [],
     publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
     links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
@@ -778,6 +827,7 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
     ),
   }
   early_hub.cache.put(cached_test_object(1UL, 0UL, b"one-zero"))
+  ignore(early_hub.advance_largest_object(1UL, 0UL))
   let before_start = @protocol.FetchLocation::{ group: 0UL, object: 5UL, }
   let before_end = @protocol.FetchLocation::{ group: 1UL, object: 1UL, }
   assert_true(
@@ -800,6 +850,8 @@ test "upstream fetch response preserves bounds and filters properties and end-of
     properties: b"\x01\x02",
     parameters: [],
     publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
     links: {},
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,

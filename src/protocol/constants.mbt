@@ -162,6 +162,19 @@ let track_property_default_publisher_group_order_kind : UInt64 = 0x22
 let track_property_dynamic_groups_kind : UInt64 = 0x30
 
 ///|
+/// Immutable Properties (Draft 22 §10.7): a Track or Object Property whose
+/// value is a nested Key-Value-Pair list.
+let property_immutable_properties_kind : UInt64 = 0x0b
+
+///|
+/// Prior Group ID Gap (Draft 22 §10.8), an Object Property only.
+let object_property_prior_group_id_gap_kind : UInt64 = 0x3c
+
+///|
+/// Prior Object ID Gap (Draft 22 §10.9), an Object Property only.
+let object_property_prior_object_id_gap_kind : UInt64 = 0x3e
+
+///|
 let track_property_mandatory_min : UInt64 = 0x4000
 
 ///|

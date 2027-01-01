@@ -27,7 +27,7 @@ fn object_datagram_bytes(datagram : @protocol.ObjectDatagram) -> UInt64 {
 fn upstream_fetch_frame_bytes(frame : UpstreamFetchFrame) -> UInt64 {
   frame_buffer_overhead_bytes +
   (match frame {
-    UpstreamFetchObject(object) =>
+    UpstreamFetchObject(object, _) =>
       object.properties.length().to_uint64() +
       object.payload.length().to_uint64()
     UpstreamFetchRangeEnd(_) => 0UL

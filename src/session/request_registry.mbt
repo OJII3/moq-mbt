@@ -558,6 +558,11 @@ fn Session::has_active_request_family_work(self : Session) -> Bool {
 
 ///|
 fn Session::remove_request_record(self : Session, key : RequestKey) -> Unit {
+  let track_for_prune = match key {
+    TrackRequestRecord(request_id) => self.track_for_request(request_id)
+    FetchRecord(request_id) => self.track_for_request(request_id)
+    _ => None
+  }
   let early_alias : (RequestId, TrackAlias)? = match key {
     TrackRequestRecord(request_id) =>
       match self.requests.track_request(request_id) {
@@ -588,6 +593,10 @@ fn Session::remove_request_record(self : Session, key : RequestKey) -> Unit {
         self.stop_early_object_streams_for_alias(track_alias, request_id, None),
       )
     }
+    None => ()
+  }
+  match track_for_prune {
+    Some(track) => self.prune_track_validation(track)
     None => ()
   }
 }

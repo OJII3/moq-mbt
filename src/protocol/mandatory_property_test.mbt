@@ -18,9 +18,10 @@ fn property_blob_entry(kind : UInt64, value : Bytes) -> Bytes {
 ///|
 test "supported track property kinds are the shared protocol set" {
   assert_eq(@protocol.supported_track_property_kinds, [
-    0x02UL, 0x04UL, 0x06UL, 0x0eUL, 0x22UL, 0x30UL,
+    0x02UL, 0x04UL, 0x06UL, 0x0bUL, 0x0eUL, 0x22UL, 0x30UL,
   ])
   assert_true(@protocol.is_supported_track_property(0x02UL))
+  assert_true(@protocol.is_supported_track_property(0x0bUL))
   assert_true(@protocol.is_supported_track_property(0x22UL))
   assert_true(@protocol.is_supported_track_property(0x30UL))
   assert_false(@protocol.is_supported_track_property(0x4000UL))

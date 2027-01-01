@@ -247,7 +247,7 @@ pub fn SessionError::disposition(
     SessionDraining => RequestRejected
     SessionClosed => LocalMisuse
     TrackNotPublished => RequestRejected
-    AliasInUse => ConnectionClose(@protocol.session_error_protocol_violation)
+    AliasInUse => ConnectionClose(@protocol.session_error_duplicate_track_alias)
     RequestUpdatePending => RequestRejected
     PrefixOverlap => RequestRejected
     InvalidFilter => RequestRejected
