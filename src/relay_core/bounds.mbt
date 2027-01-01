@@ -10,6 +10,102 @@ fn buffer_would_exceed(current : UInt64, added : UInt64, cap : UInt64) -> Bool {
 }
 
 ///|
+/// Accounting scope for `BufferBudget`: send-buffer bytes belong to one
+/// connection and to the aggregate, track-cache bytes belong to the cache
+/// budget and the aggregate retained total.
+priv enum BufferScope {
+  Connection(Int64)
+  Cache
+}
+
+///|
+/// Single accounting owner for the relay's aggregate send-buffer bytes, its
+/// per-connection send-buffer bytes, and its track-cache bytes. Owners keep
+/// their per-destination sub-budget fields and update them together with this
+/// budget through `add` / `release`.
+priv struct BufferBudget {
+  mut buffered : UInt64
+  mut cached : UInt64
+  connections : Map[Int64, UInt64]
+}
+
+///|
+fn BufferBudget::new() -> BufferBudget {
+  { buffered: 0UL, cached: 0UL, connections: {}, }
+}
+
+///|
+fn saturating_sub(current : UInt64, bytes : UInt64) -> UInt64 {
+  if bytes >= current {
+    0UL
+  } else {
+    current - bytes
+  }
+}
+
+///|
+fn BufferBudget::add(
+  self : BufferBudget,
+  scope : BufferScope,
+  bytes : UInt64,
+) -> Unit {
+  match scope {
+    Connection(connection_id) => {
+      self.buffered = self.buffered + bytes
+      let current = self.connections.get(connection_id).unwrap_or(0UL)
+      self.connections[connection_id] = current + bytes
+    }
+    Cache => self.cached = self.cached + bytes
+  }
+}
+
+///|
+fn BufferBudget::release(
+  self : BufferBudget,
+  scope : BufferScope,
+  bytes : UInt64,
+) -> Unit {
+  match scope {
+    Connection(connection_id) => {
+      self.buffered = saturating_sub(self.buffered, bytes)
+      let current = self.connections.get(connection_id).unwrap_or(0UL)
+      self.connections[connection_id] = saturating_sub(current, bytes)
+    }
+    Cache => self.cached = saturating_sub(self.cached, bytes)
+  }
+}
+
+///|
+fn BufferBudget::connection_bytes(
+  self : BufferBudget,
+  connection_id : Int64,
+) -> UInt64 {
+  self.connections.get(connection_id).unwrap_or(0UL)
+}
+
+///|
+fn BufferBudget::buffered_bytes(self : BufferBudget) -> UInt64 {
+  self.buffered
+}
+
+///|
+fn BufferBudget::cache_bytes(self : BufferBudget) -> UInt64 {
+  self.cached
+}
+
+///|
+fn BufferBudget::retained_bytes(self : BufferBudget) -> UInt64 {
+  self.buffered + self.cached
+}
+
+///|
+fn BufferBudget::clear(self : BufferBudget) -> Unit {
+  self.buffered = 0UL
+  self.cached = 0UL
+  self.connections.clear()
+}
+
+///|
 fn subgroup_frame_bytes(frame : @protocol.SubgroupFrame) -> UInt64 {
   frame_buffer_overhead_bytes +
   frame.properties.length().to_uint64() +

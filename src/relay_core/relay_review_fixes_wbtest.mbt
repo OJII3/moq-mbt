@@ -727,10 +727,14 @@ test "rejected REQUEST_UPDATE reverts optimistic publisher pause" {
   core.cycle(0UL)
   ignore(publisher.transport.take_calls())
   let publisher_conn = core.connections.get(publisher.id).unwrap()
-  assert_true(publisher_conn.publishers.get(RequestId(0UL)).unwrap().forward)
+  assert_true(
+    publisher_conn.publishers.get(RequestId(0UL)).unwrap().source.forward,
+  )
   publisher.request_error(41, 0x1UL)
   core.cycle(0UL)
-  assert_false(publisher_conn.publishers.get(RequestId(0UL)).unwrap().forward)
+  assert_false(
+    publisher_conn.publishers.get(RequestId(0UL)).unwrap().source.forward,
+  )
   assert_eq(core.stats().unexpected_session_errors, 0UL)
 }
 
@@ -759,10 +763,10 @@ test "rejected REQUEST_UPDATE reverts optimistic upstream subscription pause" {
   ignore(publisher.transport.take_calls())
   publisher.publish_state_notify(60, [Forward(false)])
   core.cycle(0UL)
-  assert_false(subscription.paused)
+  assert_true(subscription.source.forward)
   publisher.request_error(60, 0x1UL)
   core.cycle(0UL)
-  assert_true(subscription.paused)
+  assert_false(subscription.source.forward)
   assert_eq(core.stats().unexpected_session_errors, 0UL)
 }
 

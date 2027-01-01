@@ -77,8 +77,8 @@ fn RelayCore::handle_request_goaway(
   match conn.upstream_subscriptions.get(request_id) {
     Some(subscription) => {
       let key = subscription.track_key
-      if !conn.closing && !conn.failed() {
-        match conn.operations.cancel_request(request_id) {
+      if !conn.closing && !self.port_failed(conn) {
+        match self.stamp(conn).cancel_request(request_id) {
           Ok(_) => ()
           Err(Driver(_)) => self.queue_cleanup(conn.id)
           Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -148,10 +148,10 @@ fn RelayCore::send_application_namespace(
   conn : RelayConnection,
   track_namespace : @protocol.TrackNamespace,
 ) -> Bool {
-  if conn.closing || conn.failed() {
+  if conn.closing || self.port_failed(conn) {
     return false
   }
-  match conn.operations.publish_application_namespace(track_namespace) {
+  match self.stamp(conn).publish_application_namespace(track_namespace) {
     Ok(_) => true
     Err(Driver(_)) => {
       self.queue_cleanup(conn.id)
@@ -211,10 +211,10 @@ fn RelayCore::broadcast_namespace_withdrawn(
 ) -> Unit {
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.closing || conn.failed() {
+    if conn.closing || self.port_failed(conn) {
       continue
     }
-    match conn.operations.withdraw_application_namespace(track_namespace) {
+    match self.stamp(conn).withdraw_application_namespace(track_namespace) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
       Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -258,7 +258,7 @@ fn RelayCore::handle_namespace_publication(
 ) -> Unit {
   if track_namespace.is_reserved() {
     let error = @protocol.RequestErrorMessage::does_not_exist()
-    match conn.operations.reject_namespace_publication(token, error) {
+    match self.stamp(conn).reject_namespace_publication(token, error) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
       Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -269,14 +269,14 @@ fn RelayCore::handle_namespace_publication(
   if !self.namespaces.contains(key) &&
     self.namespaces.length().to_uint64() >= self.config.max_namespaces {
     let error = @protocol.RequestErrorMessage::excessive_load()
-    match conn.operations.reject_namespace_publication(token, error) {
+    match self.stamp(conn).reject_namespace_publication(token, error) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
       Err(Session(error)) => self.record_session_error(conn.id, error)
     }
     return
   }
-  match conn.operations.accept_namespace_publication(token) {
+  match self.stamp(conn).accept_namespace_publication(token) {
     Ok(_) => ()
     Err(Driver(_)) => {
       self.queue_cleanup(conn.id)
@@ -314,13 +314,13 @@ fn RelayCore::handle_namespace_update(
     parameters: [],
     properties: b"",
   }
-  match conn.operations.accept_namespace_update(update, response) {
+  match self.stamp(conn).accept_namespace_update(update, response) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
       let error = @protocol.RequestErrorMessage::internal_error()
-      match conn.operations.reject_namespace_update(update, error) {
+      match self.stamp(conn).reject_namespace_update(update, error) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -374,7 +374,7 @@ fn RelayCore::handle_namespace_subscription_requested(
 ) -> Unit {
   if prefix.is_reserved() {
     let error = @protocol.RequestErrorMessage::does_not_exist()
-    match conn.operations.reject_namespace_subscription(token, error) {
+    match self.stamp(conn).reject_namespace_subscription(token, error) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
       Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -388,7 +388,7 @@ fn RelayCore::handle_namespace_subscription_requested(
       matching.push(hub.track_namespace)
     }
   }
-  match conn.operations.accept_namespace_subscription(token, matching) {
+  match self.stamp(conn).accept_namespace_subscription(token, matching) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -404,7 +404,7 @@ fn RelayCore::handle_namespace_subscription_update(
 ) -> Unit {
   if prefix.is_reserved() {
     let error = @protocol.RequestErrorMessage::does_not_exist()
-    match conn.operations.reject_namespace_subscription_update(update, error) {
+    match self.stamp(conn).reject_namespace_subscription_update(update, error) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
       Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -415,14 +415,15 @@ fn RelayCore::handle_namespace_subscription_update(
     parameters: [],
     properties: b"",
   }
-  match conn.operations.accept_namespace_subscription_update(update, response) {
+  match
+    self.stamp(conn).accept_namespace_subscription_update(update, response) {
     Ok(_) => self.advertise_matching_namespaces(conn, prefix)
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
       let error = @protocol.RequestErrorMessage::internal_error()
       match
-        conn.operations.reject_namespace_subscription_update(update, error) {
+        self.stamp(conn).reject_namespace_subscription_update(update, error) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)

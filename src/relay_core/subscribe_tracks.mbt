@@ -30,7 +30,8 @@ fn links_hold_direct_subscription(
   links : Map[Int64, SubscriberLink],
   track_key : String,
 ) -> Bool {
-  for (_, link) in links {
+  for link_id in sorted_int64_keys(links) {
+    guard links.get(link_id) is Some(link) else { continue }
     if link_holds_direct_subscription(link, track_key) {
       return true
     }
@@ -74,7 +75,10 @@ fn connection_other_subscription_overlaps(
   request_id : @session.RequestId,
   prefix : @protocol.TrackNamespace,
 ) -> Bool {
-  for (other_id, registration) in conn.subscribe_tracks {
+  for other_id in sorted_request_id_keys(conn.subscribe_tracks) {
+    guard conn.subscribe_tracks.get(other_id) is Some(registration) else {
+      continue
+    }
     if other_id != request_id &&
       namespace_prefixes_overlap(registration.prefix, prefix) {
       return true
@@ -151,7 +155,9 @@ fn RelayCore::handle_subscribe_tracks_requested(
   if prefix.is_reserved() ||
     @protocol.parameters_reference_reserved_namespace(parameters) {
     match
-      conn.operations.reject_subscribe_tracks(
+      self
+      .stamp(conn)
+      .reject_subscribe_tracks(
         token,
         @protocol.RequestErrorMessage::does_not_exist(),
       ) {
@@ -163,7 +169,9 @@ fn RelayCore::handle_subscribe_tracks_requested(
   }
   if connection_other_subscription_overlaps(conn, token.request_id(), prefix) {
     match
-      conn.operations.reject_subscribe_tracks(
+      self
+      .stamp(conn)
+      .reject_subscribe_tracks(
         token,
         @protocol.RequestErrorMessage::prefix_overlap(),
       ) {
@@ -173,7 +181,7 @@ fn RelayCore::handle_subscribe_tracks_requested(
     }
     return
   }
-  match conn.operations.accept_subscribe_tracks(token) {
+  match self.stamp(conn).accept_subscribe_tracks(token) {
     Ok(_) => ()
     Err(Driver(_)) => {
       self.queue_cleanup(conn.id)
@@ -205,7 +213,9 @@ fn RelayCore::handle_subscribe_tracks_update_requested(
   let request_id = update.request_id()
   if prefix.is_reserved() {
     match
-      conn.operations.reject_subscribe_tracks_update(
+      self
+      .stamp(conn)
+      .reject_subscribe_tracks_update(
         update,
         @protocol.RequestErrorMessage::does_not_exist(),
       ) {
@@ -217,7 +227,9 @@ fn RelayCore::handle_subscribe_tracks_update_requested(
   }
   if connection_other_subscription_overlaps(conn, request_id, prefix) {
     match
-      conn.operations.reject_subscribe_tracks_update(
+      self
+      .stamp(conn)
+      .reject_subscribe_tracks_update(
         update,
         @protocol.RequestErrorMessage::prefix_overlap(),
       ) {
@@ -231,7 +243,7 @@ fn RelayCore::handle_subscribe_tracks_update_requested(
     parameters: [],
     properties: b"",
   }
-  match conn.operations.accept_subscribe_tracks_update(update, response) {
+  match self.stamp(conn).accept_subscribe_tracks_update(update, response) {
     Ok(_) =>
       match conn.subscribe_tracks.get(request_id) {
         Some(registration) if registration.stream == update.stream() => {
@@ -250,7 +262,7 @@ fn RelayCore::handle_subscribe_tracks_update_requested(
     Err(Session(error)) => {
       self.record_session_error(conn.id, error)
       let error = @protocol.RequestErrorMessage::internal_error()
-      match conn.operations.reject_subscribe_tracks_update(update, error) {
+      match self.stamp(conn).reject_subscribe_tracks_update(update, error) {
         Ok(_) => self.remove_subscribe_tracks_registration(conn, request_id)
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -293,7 +305,7 @@ fn RelayCore::stop_outgoing_publishes_for_registration(
     }
   }
   for request_id in request_ids {
-    if conn.closing || conn.failed() {
+    if conn.closing || self.port_failed(conn) {
       break
     }
     self.stop_outgoing_publish(conn, request_id)
@@ -312,7 +324,7 @@ fn RelayCore::stop_outgoing_publish(
   }
   if !state.accepted || !state.link_created {
     conn.outgoing_publishes.remove(request_id)
-    match conn.operations.cancel_request(request_id) {
+    match self.stamp(conn).cancel_request(request_id) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
       Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -335,7 +347,7 @@ fn RelayCore::expire_outgoing_publishes(self : RelayCore) -> Unit {
   let now = self.now_ms
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.closing || conn.failed() {
+    if conn.closing || self.port_failed(conn) {
       continue
     }
     let expired : Array[@session.RequestId] = []
@@ -349,7 +361,7 @@ fn RelayCore::expire_outgoing_publishes(self : RelayCore) -> Unit {
       }
     }
     for request_id in expired {
-      if conn.closing || conn.failed() {
+      if conn.closing || self.port_failed(conn) {
         break
       }
       guard conn.outgoing_publishes.get(request_id) is Some(state) else {
@@ -365,7 +377,7 @@ fn RelayCore::expire_outgoing_publishes(self : RelayCore) -> Unit {
       } else {
         conn.outgoing_publishes.remove(request_id)
         if !(state.accepted && state.link_created) {
-          match conn.operations.cancel_request(request_id) {
+          match self.stamp(conn).cancel_request(request_id) {
             Ok(_) => ()
             Err(Driver(_)) => self.queue_cleanup(conn.id)
             Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -383,7 +395,7 @@ fn RelayCore::push_matching_tracks_to_registration(
   registration : SubscribeTracksRegistration,
 ) -> Unit {
   for key in sorted_string_keys(self.tracks) {
-    if conn.closing || conn.failed() || conn.draining {
+    if conn.closing || self.port_failed(conn) || conn.draining {
       break
     }
     guard self.tracks.get(key) is Some(hub) else { continue }
@@ -424,10 +436,9 @@ fn RelayCore::push_track_to_subscribe_tracks_registration(
     true
   } else {
     match
-      conn.operations.subscribe_tracks_allows_track(
-        registration.request_id,
-        hub.properties,
-      ) {
+      self
+      .stamp(conn)
+      .subscribe_tracks_allows_track(registration.request_id, hub.properties) {
       Ok(value) => value
       Err(Driver(_)) => {
         self.queue_cleanup(conn.id)
@@ -457,7 +468,7 @@ fn RelayCore::send_publish_skipped(
   if registration.skipped.contains(key) {
     return
   }
-  match conn.operations.publish_skipped(registration.request_id, track) {
+  match self.stamp(conn).publish_skipped(registration.request_id, track) {
     Ok(_) => registration.skipped[key] = true
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -475,7 +486,7 @@ fn RelayCore::start_outgoing_publish(
   if conn.draining || self.draining {
     return
   }
-  let track_alias = match conn.operations.allocate_track_alias() {
+  let track_alias = match self.stamp(conn).allocate_track_alias() {
     Ok(value) => value
     Err(Driver(_)) => {
       self.queue_cleanup(conn.id)
@@ -487,7 +498,9 @@ fn RelayCore::start_outgoing_publish(
     }
   }
   let request_id = match
-    conn.operations.publish_track(
+    self
+    .stamp(conn)
+    .publish_track(
       hub.track,
       track_alias,
       properties=outgoing_publish_properties(registration, hub),
@@ -536,11 +549,11 @@ fn RelayCore::publish_track_to_subscribe_tracks(
   }
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.closing || conn.failed() || conn.draining {
+    if conn.closing || self.port_failed(conn) || conn.draining {
       continue
     }
     for request_id in sorted_request_id_keys(conn.subscribe_tracks) {
-      if conn.closing || conn.failed() || conn.draining {
+      if conn.closing || self.port_failed(conn) || conn.draining {
         break
       }
       guard conn.subscribe_tracks.get(request_id) is Some(registration) else {
@@ -598,10 +611,10 @@ fn RelayCore::finish_unlinked_outgoing_publish(
     Some(_) => ()
     None => return
   }
-  if conn.closing || conn.failed() {
+  if conn.closing || self.port_failed(conn) {
     return
   }
-  match conn.operations.publish_done(stream, code, b"") {
+  match self.stamp(conn).publish_done(stream, code, b"") {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -686,9 +699,9 @@ fn RelayCore::maybe_create_outgoing_publish_link(
   match hub.largest_object {
     Some((group_id, object_id)) =>
       match
-        conn.operations.set_largest_published_location(
-          request_id, group_id, object_id,
-        ) {
+        self
+        .stamp(conn)
+        .set_largest_published_location(request_id, group_id, object_id) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)

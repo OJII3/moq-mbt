@@ -41,6 +41,11 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// `max_failures` bounds the queued `RelayFailure` records drained by
 /// `take_failures`; overflow increments `RelayStats::failure_overflows` instead
 /// of growing the queue (zero records no failure details).
+/// Count and byte limits treat zero as a capacity of zero: `max_cache_bytes_per_track`,
+/// `max_cached_objects_per_track`, `max_cache_bytes_total`,
+/// `max_buffered_bytes_per_destination`, `max_link_queued_bytes`, and
+/// `max_filter_ranges` retain or queue nothing; `max_tracks`, `max_connections`,
+/// `max_namespaces`, and `max_upstream_fetch_jobs` accept no new entry.
 /// `max_connections`, `max_namespaces`, and
 /// `max_upstream_fetch_jobs` bound aggregate relay state;
 /// `max_pending_subscriptions` bounds pending rendezvous subscriptions (0
@@ -228,8 +233,7 @@ struct RelayCore {
   cleanup_queue : Array[Int64]
   mut retry_deadline_ms : UInt64?
   retry_links : Map[Int64, Int64]
-  mut cache_bytes : UInt64
-  mut buffered_bytes : UInt64
+  buffers : BufferBudget
   mut unexpected_session_errors : UInt64
   mut stale_session_errors : UInt64
   mut driver_failures : UInt64
@@ -363,7 +367,6 @@ priv struct RelayConnection {
   id : Int64
   port : RelayConnectionPort
   operations : @driver.SessionOperations
-  mut buffered_bytes : UInt64
   mut closing : Bool
   mut started : Bool
   mut draining : Bool
@@ -390,11 +393,6 @@ priv struct RelayConnection {
   downstream_fetch_jobs : Map[@session.RequestId, Int64]
   fetch_responses : Map[@session.RequestId, FetchResponseJob]
   mut fetch_response_bytes : UInt64
-}
-
-///|
-fn RelayConnection::failed(self : RelayConnection) -> Bool {
-  (self.port.failed)()
 }
 
 ///|
@@ -491,39 +489,6 @@ fn link_group_order(
   match @protocol.effective_group_order(parameters, track_properties) {
     Ok(order) => order
     Err(_) => Ascending
-  }
-}
-
-///|
-fn fill_group_order_from_parameters(
-  parameters : Array[@protocol.MessageParameter],
-  track_properties : Bytes,
-) -> @protocol.FetchGroupOrder {
-  let mut inner_order : @protocol.FetchGroupOrder? = None
-  let mut outer_order : @protocol.FetchGroupOrder? = None
-  for parameter in parameters {
-    if parameter is GroupOrder(order) {
-      outer_order = Some(order)
-    }
-    if parameter is FillParameters(inner) {
-      for entry in inner {
-        if entry is GroupOrder(order) {
-          inner_order = Some(order)
-        }
-      }
-    }
-  }
-  match inner_order {
-    Some(order) => order
-    None =>
-      match outer_order {
-        Some(order) => order
-        None =>
-          match @protocol.default_publisher_group_order(track_properties) {
-            Ok(Some(order)) => order
-            _ => Ascending
-          }
-      }
   }
 }
 
@@ -643,7 +608,8 @@ fn outgoing_publish_map_has_track(
   publishes : Map[@session.RequestId, OutgoingPublish],
   track_key : String,
 ) -> Bool {
-  for (_, state) in publishes {
+  for request_id in sorted_request_id_keys(publishes) {
+    guard publishes.get(request_id) is Some(state) else { continue }
     if state.track_key == track_key {
       return true
     }
@@ -658,11 +624,12 @@ priv struct PublisherSource {
 }
 
 ///|
-priv struct PublisherRef {
-  track_key : String
-  cache_duration_ms : UInt64?
+/// Shared state for one publisher source: either an inbound peer PUBLISH or an
+/// upstream SUBSCRIBE the relay sent. `forward` is positive (true forwards);
+/// an upstream subscription is paused when `forward` is false.
+priv struct SourceState {
   mut forward : Bool
-  dynamic_groups : Bool
+  mut dynamic_groups : Bool
   mut pending_forward : Bool?
   mut pending_new_group : UInt64?
   mut outstanding_new_group : (UInt64, UInt64)?
@@ -670,20 +637,33 @@ priv struct PublisherRef {
 }
 
 ///|
+fn SourceState::new(forward : Bool, dynamic_groups : Bool) -> SourceState {
+  {
+    forward,
+    dynamic_groups,
+    pending_forward: None,
+    pending_new_group: None,
+    outstanding_new_group: None,
+    rollback: None,
+  }
+}
+
+///|
+priv struct PublisherRef {
+  track_key : String
+  cache_duration_ms : UInt64?
+  source : SourceState
+}
+
+///|
 priv struct UpstreamSubscription {
-  request_id : @session.RequestId
   track_key : String
   track : @protocol.TrackName
   namespace_publisher_request_id : @session.RequestId?
   mut accepted : Bool
-  mut dynamic_groups : Bool
-  mut paused : Bool
-  mut outstanding_new_group : (UInt64, UInt64)?
-  mut pending_forward : Bool?
-  mut pending_new_group : UInt64?
   mut cache_duration_ms : UInt64?
   mut deadline_ms : UInt64?
-  mut rollback : (Bool, (UInt64, UInt64)?)?
+  source : SourceState
 }
 
 ///|
@@ -750,7 +730,7 @@ priv struct OutgoingTarget {
 
 ///|
 priv struct UpstreamFanout {
-  targets : Array[Int64]
+  targets : Array[(Int64, Int64)]
 }
 
 ///|

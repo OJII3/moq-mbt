@@ -555,7 +555,10 @@ test "SessionEndedNotice stops issuance" {
 ///|
 test "zero retry interval retries on the next poll" {
   let harness = ready_harness()
-  let queue = SubscriptionQueue::new(config={ retry_interval_ms: 0UL, })
+  let queue = SubscriptionQueue::new(config={
+    ..SubscriptionQueueConfig::default(),
+    retry_interval_ms: 0UL,
+  })
   let track = queue_track(b"video")
   let request_id = subscribe_accepted(harness, queue, track)
   let ops = harness.driver.operations()

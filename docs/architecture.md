@@ -19,7 +19,7 @@ WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時に
 | パッケージ | 責務 | target | 主な依存先 | proof_enabled |
 | --- | --- | --- | --- | --- |
 | `protocol` | Draft 22 のワイヤコーデック、制御・データメッセージ、SETUP、バージョン/ALPN、実装名、Draft 22 のパラメータ種別・フィルター・範囲意味論 | 全ターゲット（既定） | `vi64` | false |
-| `primitives` | 期限・配信期限・保留予算・保留上限・hex・ソートなどの汎用の純粋プリミティブ | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | true |
+| `primitives` | 期限・配信期限・保留予算・保留上限・hex・ソート・track/object key などの汎用の純粋プリミティブ | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | true |
 | `lifecycle` | Request ID/Track Alias 採番、リクエスト終了、Object drain/write の状態機械 | 全ターゲット（既定） | なし | true |
 | `vi64` | Draft 22 vi64 と QUIC 62-bit varint のコーデック | 全ターゲット（既定） | なし | true |
 | `session` | Sans-I/O の MoQ セッション状態機械（SETUP、要求、購読、Object stream、FETCH、Group ID） | 全ターゲット（既定） | `lifecycle`, `primitives`, `vi64`, `protocol` | false |
@@ -67,7 +67,9 @@ target の「全ターゲット（既定）」は `moon.pkg` に `supported_targ
 
 ## プロトコル境界とコーデック
 
-Draft 22 固有のパラメータ種別、フィルター、範囲意味論の単一情報源は `protocol` に置く。`primitives` は Draft 22 の型や定数を持たず、汎用の純粋プリミティブだけを提供する。`protocol` は `FetchLocation`、`NextObjectStart`、`FetchRangeWindow`、`FilterSpan`、`FilterClauseSpec` と範囲・フィルター関数（`next_object_start`、`exclusive_end_point`、`fetch_range_invalid`、`fetch_location_in_range`、`fetch_location_not_after`、`absolute_group_range_invalid`、`absolute_range_invalid`、`subscription_window_allows`、`fill_range_from_inclusive_bounds`、`relative_start_group`、`range_filter_kind_valid`、`range_filter_spec_invalid`、`value_in_filter_spans`、`optional_value_in_filter_spans`、`selected_publisher_priority`）を公開する。Range Filter の種別集合と種別ごとの規則は `parameter_metas` の `wire`（`RangeFilter` / `PriorityRangeFilter` / `PropertyRangeFilter`）から導出し、kind 表を二重管理しない。`protocol` の公開 API は `@primitives` の型を露出しない。
+Draft 22 固有のパラメータ種別、フィルター、範囲意味論の単一情報源は `protocol` に置く。`primitives` は Draft 22 の型や定数を持たず、汎用の純粋プリミティブだけを提供する。`protocol` は `FetchLocation`、`NextObjectStart`、`FetchRangeWindow`、`FilterSpan`、`FilterClauseSpec` と範囲・フィルター関数（`next_object_start`、`exclusive_end_point`、`inclusive_end_point`、`fetch_range_invalid`、`fetch_location_in_range`、`fetch_location_not_after`、`fetch_clamped_end_location`、`resolve_peer_fetch_window`、`absolute_group_range_invalid`、`absolute_range_invalid`、`subscription_window_allows`、`fill_range_from_inclusive_bounds`、`relative_start_group`、`range_filter_kind_valid`、`range_filter_spec_invalid`、`value_in_filter_spans`、`optional_value_in_filter_spans`、`selected_publisher_priority`）を公開する。Range Filter の種別集合と種別ごとの規則は `parameter_metas` の `wire`（`RangeFilter` / `PriorityRangeFilter` / `PropertyRangeFilter`）から導出し、kind 表を二重管理しない。`protocol` の公開 API は `@primitives` の型を露出しない。
+
+パラメータ由来の意味論も `protocol` が所有する。`location_filter`、`fill_parameters`、`without_fill_parameters` はメッセージからパラメータを抽出し、`fill_group_order` は FILL_PARAMETERS 内の GROUP_ORDER、外側の GROUP_ORDER、REQUEST_UPDATE のマージ済みパラメータ（`fallback`）、Track Property の既定値の順に解決する。`fetch_group_order` は standalone FETCH の GROUP_ORDER を解決する。`range_filters_allow_object` と `range_filters_allow_track` は Range Filter の Set ID ごとの AND、Set 間の OR で Object / Track を判定する。`relay_core` と `replay` は範囲解決・クランプ・GROUP_ORDER・フィルター判定をこれらに委ね、同じ要求に同じ応答を返す。track 名と Object location の正規化キーは `primitives.track_name_key` / `object_location_key` を共有する。
 
 Message Parameter の順序・スコープ・マージは `protocol` が所有する。`sort_parameters` は型昇順の安定ソート、`merge_parameters` は型ごとに更新を置き換えた昇順配列を返す。`ParameterScope`（`ScopeSubscribe` などの `Scope*` 変種）と `parameter_allowed_in_scope` / `parameters_in_scope` は `parameter_metas` のスコープビットから許可種別を判定する。`session` の更新マージと `relay_core` の PUBLISH スコープ・マージはこの API を呼び、独自の sorted-merge や kind 表を持たない。ワイヤ上の Message Parameter が型昇順でない場合は `CodecError::ParametersOutOfOrder` で拒否し、SETUP オプションの順序違反は `OptionsOutOfOrder` のまま区別する。
 
@@ -97,9 +99,13 @@ Message Parameter の順序・スコープ・マージは `protocol` が所有�
 
 ## リレーサーバー
 
-`RelayCore` はネットワーク I/O やプラットフォーム時計を持たない Sans-I/O のリレー状態機械で、`driver`、`primitives`、`protocol`、`session` に依存し、`native_transport` には依存しない。datagram 送信可否は `relay_core` 自身の値型 `RelayDatagramCapability` で受け取り、`native_transport` の `DatagramSendCapability` は `native_relay` のアダプターが変換する。各接続は `RelayConnectionPort` のコールバックだけを通じて操作し、`RelayCore::cycle(now_ms)` が注入された単調時刻で期限切れ・driver 出力・cleanup を進める。`RelayCore` は自身の単調時計を所有し、`advance_time(now_ms)` で clamp した実効時刻を保存・返却する。`RelayConnectionPort` は `set_time` で core の現在時刻を受け取り、core は時刻を観測しうるコールバックの前に必ず呼ぶ。`RelayServer` は `native_transport.Server` で raw QUIC と `h3` 接続を受け付け、接続ラッパーが交渉 ALPN で raw MoQ と HTTP/3/WebTransport を振り分け、`SessionRole::Server` の `Session` と `QuicSessionPump` を生成してポートを `RelayCore` に登録する。単一スレッドのイベントループは `RelayEngine[C]` に抽出し、listener と接続の transport 操作を trait で抽象化する。
+`RelayCore` はネットワーク I/O やプラットフォーム時計を持たない Sans-I/O のリレー状態機械で、`driver`、`primitives`、`protocol`、`session` に依存し、`native_transport` には依存しない。datagram 送信可否は `relay_core` 自身の値型 `RelayDatagramCapability` で受け取り、`native_transport` の `DatagramSendCapability` は `native_relay` のアダプターが変換する。各接続は `RelayConnectionPort` のコールバックだけを通じて操作し、`RelayCore::cycle(now_ms)` が注入された単調時刻で期限切れ・driver 出力・cleanup を進める。`RelayCore` は自身の単調時計を所有し、`advance_time(now_ms)` で clamp した実効時刻を保存・返却する。`RelayConnectionPort` は `set_time` で core の現在時刻を受け取り、core は時刻を観測しうるコールバックの前に必ず呼ぶ。core は `RelayConnectionPort` の全コールバックと `SessionOperations` 呼び出しを `set_time` を先に呼ぶ単一のラッパー経由で実行し、`drain`・`next_deadline_ms` を含むすべての入口で driver の時計を core の実効時刻に刻印する。`RelayServer` は `native_transport.Server` で raw QUIC と `h3` 接続を受け付け、接続ラッパーが交渉 ALPN で raw MoQ と HTTP/3/WebTransport を振り分け、`SessionRole::Server` の `Session` と `QuicSessionPump` を生成してポートを `RelayCore` に登録する。単一スレッドのイベントループは `RelayEngine[C]` に抽出し、listener と接続の transport 操作を trait で抽象化する。
 
-track と namespace のハブおよび上限付きキャッシュを `Session` の外側に置くことで、各接続のプロトコル状態とリレー全体の状態を分離する。リレーが生成する観測可能なメッセージの順序は決定的にし、connection ID、track key、namespace key、各 map の key 順に走査する。
+track と namespace のハブおよび上限付きキャッシュを `Session` の外側に置くことで、各接続のプロトコル状態とリレー全体の状態を分離する。リレーが生成する観測可能なメッセージの順序は決定的にし、connection ID、track key、namespace key、各 map の key 順に走査する。観測経路の map 走査はすべてソート済みキー経由にし、挿入順を変えても action / notice 列が変わらないことをテストする。
+
+送信バッファとキャッシュの会計は `BufferBudget` に集約する。集約送信バッファ、接続別送信バッファ、track キャッシュを `add` / `release(scope)` で更新し、予算超過の判定は per-destination / per-connection / aggregate を一つの helper で事前検査する。relayed upstream FETCH job は加算後の事後 abort ではなく、フレームが buffer に残るか（下流未受理・stream 未開設・backpressure・接続終了）を先に判定して事前に予算超過を検査する。cleanup 後はすべての会計がゼロに戻る。
+
+publisher source の状態は inbound `PUBLISH` と上流 `SUBSCRIBE` で共有する単一の `SourceState`（正の `forward`、dynamic groups、optimistic rollback、pending forward / new-group）と単一の送信・pending 経路に集約する。両者の差は `SubscriptionNotAccepted` / `UnknownRequest` の扱いだけで、上流 SUBSCRIBE は source を破棄して下流 link を終了し、inbound PUBLISH は peer publication が所有し続けるため pending 状態だけを破棄する。この差は明示的な分岐としてテストする。`UpstreamFanout` は `(connection_id, target_id)` を保持し、接続を跨いだ target 探索を行わない。
 
 `RelayConfig` の既定値は `RelayConfig::default()` だけに置き、`TrackCache` は明示的な上限で生成する。
 
@@ -107,24 +113,24 @@ track と namespace のハブおよび上限付きキャッシュを `Session` �
 
 | フィールド | 既定値 | 意味 |
 | --- | --- | --- |
-| `max_cache_bytes_per_track` | 64 MiB | track ごとのキャッシュ上限 |
-| `max_cached_objects_per_track` | 65536 | track ごとに保持する Object 数上限 |
-| `max_cache_bytes_total` | 256 MiB | 全 track キャッシュの合計上限。超過時はキャッシュせず `cache_rejected_objects` に数える |
-| `max_tracks` | 1024 | 上限到達時は再利用可能な track の cache を破棄して枠を再利用し、できなければ `EXCESSIVE_LOAD` |
+| `max_cache_bytes_per_track` | 64 MiB | track ごとのキャッシュ上限。0 はキャッシュ容量 0 で Object を保持しない |
+| `max_cached_objects_per_track` | 65536 | track ごとに保持する Object 数上限。0 は Object を保持しない |
+| `max_cache_bytes_total` | 256 MiB | 全 track キャッシュの合計上限。超過時はキャッシュせず `cache_rejected_objects` に数える。0 は容量 0 で Object を保持しない |
+| `max_tracks` | 1024 | 上限到達時は再利用可能な track の cache を破棄して枠を再利用し、できなければ `EXCESSIVE_LOAD`。0 は新規 track を受け付けない |
 | `max_pending_subscriptions` | 256 | 保留中の rendezvous 購読の上限。0 は保留中の rendezvous 購読をすべて拒否する |
 | `max_rendezvous_timeout_ms` | 60000 | rendezvous 購読の待機時間上限（ミリ秒）。0 は待機を 0 ms に制限する |
-| `max_buffered_bytes_per_destination` | 16 MiB | 下流 target または relayed upstream FETCH job ごとに保持するフレームの上限。各フレームは固定 16 bytes と payload・properties のバイト数で数える |
-| `max_buffered_bytes_total` | 256 MiB | relay 全体の送信バッファ上限。送信 target キュー、開設待ち target バッファ、relayed upstream FETCH job バッファ、peer FETCH 応答 emission、キュー済み Object Datagram、track cache を合算する |
+| `max_buffered_bytes_per_destination` | 16 MiB | 下流 target または relayed upstream FETCH job ごとに保持するフレームの上限。各フレームは固定 16 bytes と payload・properties のバイト数で数える。0 は 1 フレームも保持できない |
+| `max_buffered_bytes_total` | 256 MiB | relay 全体の送信バッファ上限。送信 target キュー、開設待ち target バッファ、relayed upstream FETCH job バッファ、peer FETCH 応答 emission、キュー済み Object Datagram、track cache を合算する。0 は relay が保持するバイトを 0 に制限する |
 | `max_buffered_bytes_per_connection` | 64 MiB | 接続単位の送信バッファ上限。キュー済み Object Datagram も含む。0 はその接続で送信バッファを持てない |
 | `max_fetch_response_bytes` | 64 MiB | 接続単位で peer FETCH 応答の未送信 emission を制限する。0 はキューなし |
-| `max_link_queued_bytes` | 4 MiB | 開設済み link の送信キュー上限。その link にキューされた Object Datagram のバイト数（固定 16 bytes と payload・properties）も制限し、超過した Datagram は破棄する |
+| `max_link_queued_bytes` | 4 MiB | 開設済み link の送信キュー上限。その link にキューされた Object Datagram のバイト数（固定 16 bytes と payload・properties）も制限し、超過した Datagram は破棄する。0 は 1 フレームもキューできない |
 | `link_overflow_policy` | `DropFrames` | 開設済み Object stream の送信キュー超過時の挙動。`AbortTarget` は target を retire する。キュー済み Object Datagram はどちらの設定でも破棄し、`dropped_datagrams` と `link_overflows` に数える |
-| `max_connections` | 1024 | 超過接続は登録せず閉じる |
-| `max_namespaces` | 1024 | 新規 namespace の publication を `EXCESSIVE_LOAD` で拒否する |
-| `max_upstream_fetch_jobs` | 256 | 新規 upstream FETCH を `EXCESSIVE_LOAD` で拒否する |
+| `max_connections` | 1024 | 超過接続は登録せず閉じる。0 は全接続を拒否する |
+| `max_namespaces` | 1024 | 新規 namespace の publication を `EXCESSIVE_LOAD` で拒否する。0 は新規 namespace を受け付けない |
+| `max_upstream_fetch_jobs` | 256 | 新規 upstream FETCH を `EXCESSIVE_LOAD` で拒否する。0 は新規 upstream FETCH を受け付けない |
 | `max_request_wait_ms` | 60000 | relayed upstream FETCH job、`SUBSCRIBE_TRACKS` 起点の outgoing `PUBLISH`、停止 link の drain 期限、peer FETCH 応答の stream 開設待ちの待機締切。0 は無期限 |
 | `max_failures` | 1024 | `take_failures` が drain する `RelayFailure` の保持上限。超過分は `failure_overflows` に数えてキューを増やさない。0 は失敗詳細を記録しない |
-| `max_filter_ranges` | 64 | SETUP で広告する範囲数上限 |
+| `max_filter_ranges` | 64 | SETUP で広告する範囲数上限。0 は Range Filter の範囲を 1 つも広告しない |
 | `max_auth_token_cache_size` | 0 | SETUP で広告する Authorization Token キャッシュ上限（bytes）。0 は Draft 22 §9.1.3 の既定どおり alias 禁止で、SETUP の REGISTER は USE_VALUE 扱い、SETUP 以外の REGISTER は `AUTH_TOKEN_CACHE_OVERFLOW` (0x13) で session を閉じる |
 | `goaway_timeout_ms` | 5000 | relay が送る GOAWAY の timeout かつ core の drain 期限。0 は timeout を広告せず session の drain のみに委ねる |
 | `goaway_uri` | `b""` | relay が送る GOAWAY の New Session URI。空は URI を広告せず現在の接続を再利用する。server role の session でのみ非空にでき、client role では `ClientGoAwayUriNonEmpty`、8192 bytes 超過では `InvalidGoAwayUri` になる。drain 時に `InvalidGoAwayUri` となった接続は GOAWAY を送らず失敗を記録して cleanup する |
@@ -175,6 +181,10 @@ Object の送信は Stream の開設後に受け付ける。大きな Object は
 ## アプリケーション向けヘルパー
 
 `session` はプロトコル状態機械と primitive な操作・通知だけを提供し、要求のキューイングや peer 要求への応答は上位パッケージ（`subscription_queue`、`replay`）が担う。各パッケージの契約と例は [`src/subscription_queue/README.md`](../src/subscription_queue/README.md) と [`src/replay/README.md`](../src/replay/README.md) を参照する。
+
+`replay` の `TrackHistoryConfig` と `ReplayResponderConfig` の count / byte 上限は `RelayConfig` と同じく `UInt64` で、0 は容量 0（Object / track / 応答 / bytes を保持しない）を意味する。`ReplayResponder` は応答を会計する前に `protocol.range_filters_allow_object` で Range Filter を適用し、session が実際に送る Object 集合と同じ集合で上限を判定する。`TrackHistory` は `Map[String, TrackEntry]`、`ReplayResponder` は単一の応答レコード型で状態を持つ。
+
+`subscription_queue` の readiness は session 通知だけで決める。キューが発行した `SUBSCRIBE` は established 通知まで `Awaiting`、`LocalSubscriptionEstablished` で `Established` になり、update は `Awaiting` の間だけ defer される。未知の request ID は即座に session へ渡して terminal error を返す。キューは pending 作業だけを保持し、受理済みの desired subscription は `Session` が所有する。`SubscriptionQueueConfig::max_entries` はキューのエントリ上限で、0 は新規エントリを受け付けない。
 
 fill fetch は subscription の受理後に `LargestObject` が未確定でも保持し、data stream が届いたときに初期 fill fetch を復元して配送する（REQUEST_UPDATE 由来の fill fetch は更新の Request ID を持ち、evict 後は復元しない）。`fill_latest_parameters(previous_groups)` は Draft 22 §9.20.9 の `RelativeStart(n)` が `largest_group + 1 - n` を意味することを吸収し、`RelativeStart(previous_groups + 1)` を返す（`UInt64::max` で飽和）。`previous_groups = 0` は最大グループのみ、`previous_groups = 1` は最大グループとその 1 つ前のグループを要求する。`Session::subscribe_latest_effects` と `Session::update_subscription_latest_effects`（および driver の `SessionOperations::subscribe_latest` / `update_subscription_latest`）は呼び出し側の `FILL_PARAMETERS` をこの値で置き換える。
 

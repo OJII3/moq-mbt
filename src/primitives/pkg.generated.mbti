@@ -18,11 +18,15 @@ pub fn monotonic_clock_next(UInt64, UInt64) -> UInt64
 
 pub fn next_chunk_end(Int32, Int32, Int32) -> Int32
 
+pub fn object_location_key(UInt64, UInt64) -> String
+
 pub fn pending_batch_fits_limits(Int64, Int64, Int64, Int64) -> Bool
 
 pub fn pending_totals_fit_limits(Int64, Int64, Int64, Int64, Int64, Int64) -> Bool
 
 pub fn sorted_int64s(Array[Int64]) -> Array[Int64]
+
+pub fn track_name_key(Array[Bytes], Bytes) -> String
 
 // Errors
 

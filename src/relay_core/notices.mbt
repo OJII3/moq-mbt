@@ -35,14 +35,15 @@ fn RelayCore::handle_object_datagram(
     Some(deadline) => if deadline <= self.now_ms { return }
     None => ()
   }
-  for (_, link) in hub.links.copy() {
+  for link_id in sorted_int64_keys(hub.links) {
+    guard hub.links.get(link_id) is Some(link) else { continue }
     if !link.active || link.done_sent || link.stopping || !link.forward {
       continue
     }
     guard self.connections.get(link.connection_id) is Some(target_conn) else {
       continue
     }
-    if target_conn.closing || target_conn.failed() {
+    if target_conn.closing || self.port_failed(target_conn) {
       continue
     }
     let rewritten = @protocol.ObjectDatagram::{
@@ -54,20 +55,11 @@ fn RelayCore::handle_object_datagram(
       None => link.publisher_priority
     }
     let bytes = object_datagram_bytes(rewritten)
-    if buffer_would_exceed(
+    if self.buffer_budget_would_exceed(
+        link.connection_id,
         link.queued_datagram_bytes,
-        bytes,
         self.config.max_link_queued_bytes,
-      ) ||
-      buffer_would_exceed(
-        self.connection_buffered_bytes(link.connection_id),
         bytes,
-        self.config.max_buffered_bytes_per_connection,
-      ) ||
-      buffer_would_exceed(
-        self.buffered_bytes,
-        bytes,
-        self.config.max_buffered_bytes_total,
       ) {
       self.link_overflows = self.link_overflows + 1UL
       self.dropped_datagrams = self.dropped_datagrams + 1UL
@@ -75,7 +67,6 @@ fn RelayCore::handle_object_datagram(
     }
     link.queued_datagram_bytes = link.queued_datagram_bytes + bytes
     self.add_connection_buffered_bytes(link.connection_id, bytes)
-    self.buffered_bytes = self.buffered_bytes + bytes
     self.push_schedule_item(link, {
       kind: DatagramItem,
       link_id: link.id,
