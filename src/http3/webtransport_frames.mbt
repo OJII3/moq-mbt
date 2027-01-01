@@ -6,9 +6,16 @@ fn append_bytes_into(output : Array[Byte], bytes : Bytes) -> Unit {
 }
 
 ///|
+fn encode_quic_varint_infallible(value : UInt64) -> Bytes {
+  match encode_quic_varint(value) {
+    Ok(encoded) => encoded
+    Err(_) => abort("QUIC varint value exceeds 2^62 - 1")
+  }
+}
+
+///|
 fn append_varint_into(output : Array[Byte], value : UInt64) -> Unit {
-  let encoded = encode_quic_varint(value)
-  append_bytes_into(output, encoded)
+  append_bytes_into(output, encode_quic_varint_infallible(value))
 }
 
 ///|
@@ -28,7 +35,8 @@ pub fn http3_data_frame(payload : Bytes) -> Bytes {
 
 ///|
 /// WebTransport unidirectional data stream preamble: stream type 0x54 followed
-/// by `session_id` (draft-02 §4.1). Aborts when `session_id` is negative.
+/// by `session_id` (draft-02 §4.1). Aborts when `session_id` is negative or
+/// exceeds 2^62 - 1.
 pub fn webtransport_uni_preamble(session_id : Int64) -> Bytes {
   if session_id < 0L {
     abort("WebTransport session ID must be non-negative")
@@ -41,7 +49,8 @@ pub fn webtransport_uni_preamble(session_id : Int64) -> Bytes {
 
 ///|
 /// WebTransport bidirectional data stream preamble: signal 0x41 followed by
-/// `session_id` (draft-02 §4.1). Aborts when `session_id` is negative.
+/// `session_id` (draft-02 §4.1). Aborts when `session_id` is negative or
+/// exceeds 2^62 - 1.
 pub fn webtransport_bidi_preamble(session_id : Int64) -> Bytes {
   if session_id < 0L {
     abort("WebTransport session ID must be non-negative")
@@ -59,7 +68,7 @@ pub fn http_datagram_prefix(stream_id : Int64) -> Bytes {
   if stream_id < 0L {
     abort("stream ID must be non-negative")
   }
-  encode_quic_varint((stream_id / 4L).reinterpret_as_uint64())
+  encode_quic_varint_infallible((stream_id / 4L).reinterpret_as_uint64())
 }
 
 ///|

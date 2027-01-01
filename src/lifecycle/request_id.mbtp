@@ -26,3 +26,87 @@ predicate request_id_allocation_post(
     odd(allocation.request_id()) && odd(allocation.next())
   ))
 }
+
+predicate request_id_role_eq(a : RequestIdRole, b : RequestIdRole) {
+  match a {
+    Client =>
+      match b {
+        Client => true
+        Server => false
+      }
+    Server =>
+      match b {
+        Client => false
+        Server => true
+      }
+  }
+}
+
+predicate request_id_role_matches(role : RequestIdRole, value : UInt64) {
+  match role {
+    Client => even(value)
+    Server => odd(value)
+  }
+}
+
+predicate request_id_role_start(role : RequestIdRole, value : UInt64) {
+  match role {
+    Client => value == 0UL
+    Server => value == 1UL
+  }
+}
+
+predicate request_id_role_allocation_post(
+  role : RequestIdRole,
+  next : UInt64,
+  result : RequestIdRoleOutcome,
+) {
+  match result {
+    RoleAllocated(allocation) =>
+      request_id_role_matches(role, allocation.request_id()) &&
+      request_id_role_matches(role, allocation.next()) &&
+      allocation.next() == allocation.request_id() + 2UL &&
+      allocation.request_id() <= 0xfffffffffffffffdUL &&
+      allocation.next() <= 0xffffffffffffffffUL
+    RoleParityMismatch => !request_id_role_matches(role, next)
+    RoleExhausted =>
+      request_id_role_matches(role, next) &&
+      next > 0xfffffffffffffffdUL
+  }
+}
+
+predicate request_id_allocator_inv(a : RequestIdAllocator) {
+  request_id_role_matches(a.role(), a.next()) &&
+  a.next() <= 0xffffffffffffffffUL
+}
+
+predicate request_id_allocator_new_post(
+  role : RequestIdRole,
+  a : RequestIdAllocator,
+) {
+  request_id_role_eq(a.role(), role) &&
+  request_id_role_start(role, a.next()) &&
+  request_id_allocator_inv(a)
+}
+
+predicate request_id_allocator_peek_post(
+  a : RequestIdAllocator,
+  result : UInt64,
+) {
+  result == a.next()
+}
+
+predicate request_id_allocator_allocate_post(
+  before : RequestIdAllocator,
+  result : RequestIdAllocatorOutcome,
+) {
+  match result {
+    CursorAllocated(after) =>
+      request_id_allocator_inv(after) &&
+      request_id_role_eq(after.role(), before.role()) &&
+      after.next() == before.next() + 2UL &&
+      before.next() <= 0xfffffffffffffffdUL &&
+      after.next() <= 0xffffffffffffffffUL
+    CursorExhausted => before.next() > 0xfffffffffffffffdUL
+  }
+}

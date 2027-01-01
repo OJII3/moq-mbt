@@ -54,8 +54,8 @@ fn blackbox_qpack_literal_fields(fields : Array[(String, String)]) -> Bytes {
 ///|
 fn blackbox_frame(frame_type : UInt64, payload : Bytes) -> Bytes {
   blackbox_concat([
-    @http3.encode_quic_varint(frame_type),
-    @http3.encode_quic_varint(payload.length().to_uint64()),
+    @http3.encode_quic_varint(frame_type).unwrap(),
+    @http3.encode_quic_varint(payload.length().to_uint64()).unwrap(),
     payload,
   ])
 }
@@ -65,8 +65,8 @@ fn blackbox_settings(entries : Array[(UInt64, UInt64)]) -> Bytes {
   let payload : Array[Byte] = []
   for entry in entries {
     let (identifier, value) = entry
-    let id_bytes = @http3.encode_quic_varint(identifier)
-    let value_bytes = @http3.encode_quic_varint(value)
+    let id_bytes = @http3.encode_quic_varint(identifier).unwrap()
+    let value_bytes = @http3.encode_quic_varint(value).unwrap()
     for index in 0..<id_bytes.length() {
       payload.push(id_bytes[index])
     }

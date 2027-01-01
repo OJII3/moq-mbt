@@ -48,6 +48,8 @@ target の「全ターゲット（既定）」は `moon.pkg` に `supported_targ
 - `src/driver/driver_operations_generated.mbt` と `src/session/session_effects_generated.mbt` は、それぞれ `scripts/generate-driver-operations.py` と `scripts/generate-session-effects.py` が生成する。手で編集せず、`--check` を CI で実行して差分がないことを検証する。
 - `pkg.generated.mbti` は `moon info` の生成物で、手で編集しない。`scripts/check-interfaces.sh` が `moon info` の出力と比較し、JS-only パッケージは `moon.pkg` の `supported_targets = "js"` から自動導出して `moon info --target js` の出力と比較する。
 - `*.mbtp` は `proof_enabled = true` のパッケージ（`primitives`、`lifecycle`、`vi64`）に置く手書き proof で、生成物ではない。`moon prove` が検証する。
+- `lifecycle` の `ObjectDrainState` は private フィールドと `Result` を返す total な遷移（`note_open` / `note_close`）で `active_streams <= observed_streams` を構築時に保証する。`ObjectDrainCounters` は互換用のスナップショットとして残す。Request ID は `RequestIdRole` を受け取る `allocate_request_id_for_role` と、role とカーソルを所有する `RequestIdAllocator` がパリティと枯渇を保証する。
+- `vi64` の proof は `write_vi64_at` / `encode_vi64` / `decode_vi64_view` のバイト列と幅・オフセット・オーバーフロー境界を対象にする。`Byte.to_int` と `UInt64.of_int` は prelude の logic function を `#proof_import` し、`to_byte` / `to_uint64` / `unsafe_reinterpret_as_bytes` は契約付きの axiomatized helper に閉じ込める。
 
 ### パッケージとファイル命名
 

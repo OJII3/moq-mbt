@@ -1,8 +1,14 @@
 // Generated file, DON'T EDIT IT
 package "OJII3/moq-mbt/lifecycle"
 
+import {
+  "moonbitlang/core/debug",
+}
+
 // Values
 pub fn allocate_request_id(UInt64) -> RequestIdAllocation
+
+pub fn allocate_request_id_for_role(RequestIdRole, UInt64) -> Result[RequestIdAllocation, RequestIdError]
 
 pub fn allocate_track_alias(UInt64, FixedArray[UInt64]) -> TrackAliasAllocation
 
@@ -25,6 +31,26 @@ pub fn ObjectDrainCounters::note_open(Self) -> Self
 pub fn ObjectDrainCounters::ready(Self, UInt64) -> Bool
 
 #non_exhaustive
+pub(all) enum ObjectDrainError {
+  StreamCountExhausted
+  NoActiveStream
+}
+
+pub(all) struct ObjectDrainState {
+  // private fields
+}
+pub fn ObjectDrainState::active_streams(Self) -> UInt64
+pub fn ObjectDrainState::can_begin(Self, UInt64) -> Bool
+pub fn ObjectDrainState::can_observe_stream(Self, UInt64) -> Bool
+pub fn ObjectDrainState::counters(Self) -> ObjectDrainCounters
+pub fn ObjectDrainState::has_work(Self, Bool) -> Bool
+pub fn ObjectDrainState::new() -> Self
+pub fn ObjectDrainState::note_close(Self) -> Result[Self, ObjectDrainError]
+pub fn ObjectDrainState::note_open(Self) -> Result[Self, ObjectDrainError]
+pub fn ObjectDrainState::observed_streams(Self) -> UInt64
+pub fn ObjectDrainState::ready(Self, UInt64) -> Bool
+
+#non_exhaustive
 pub(all) enum ObjectWriteError {
   PayloadLengthMismatch
 }
@@ -41,6 +67,25 @@ pub fn ObjectWriteState::write(Self, UInt64) -> Result[Self, ObjectWriteError]
 pub struct RequestIdAllocation {
   request_id : UInt64
   next : UInt64
+}
+
+pub(all) struct RequestIdAllocator {
+  // private fields
+}
+pub fn RequestIdAllocator::allocate(Self) -> Result[Self, RequestIdError]
+pub fn RequestIdAllocator::new(RequestIdRole) -> Self
+pub fn RequestIdAllocator::peek(Self) -> UInt64
+
+#non_exhaustive
+pub(all) enum RequestIdError {
+  ParityMismatch
+  Exhausted
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RequestIdRole {
+  Client
+  Server
 }
 
 pub struct RequestLifetime {

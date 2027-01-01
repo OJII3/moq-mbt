@@ -4,6 +4,12 @@
 
 ### Breaking changes
 
+- **Changed `vi64` and `http3` QUIC varint encoding to return `Result`**
+  - Affected packages: `vi64`, `http3`, and callers of `encode_quic_varint` (including tests).
+  - Old API: `vi64.encode_quic_varint(value : UInt64) -> Bytes` and `http3.encode_quic_varint(value : UInt64) -> Bytes`; values above `2^62 - 1` aborted.
+  - New API: `encode_quic_varint(value : UInt64) -> Result[Bytes, QuicVarintError]` in `vi64` and `Result[Bytes, @vi64.QuicVarintError]` in `http3`; `QuicVarintError::ValueOutOfRange` is returned instead of aborting. In-range values encode identically. `http3` frame builders keep their `Bytes`-returning signatures and abort only when an internal value is outside the range.
+  - Migration: match on the result, or call `.unwrap()` at call sites that already guarantee the value fits.
+
 - **Renamed packages and command directory**
   - Affected packages: `primitives` (was `moq_primitives`), `lifecycle` (was `moq_lifecycle`), `vi64` (was `moq_vi64`), `browser_transport` (was `webtransport_adapter`), and `cmd/browser_probe` (was `cmd/web_interop_probe`).
   - Old API: module imports `OJII3/moq-mbt/{moq_primitives,moq_lifecycle,moq_vi64,webtransport_adapter}` and aliases `@moq_primitives`, `@moq_lifecycle`, `@moq_vi64`, `@webtransport_adapter`; command package path `src/cmd/web_interop_probe` with import `mbt:OJII3/moq-mbt/cmd/web_interop_probe` and build path `_build/js/release/build/cmd/web_interop_probe/web_interop_probe.js`.
@@ -67,6 +73,10 @@
 - `relay_core`: downstream `SUBSCRIBE` for a Track covered by a client `PUBLISH_NAMESPACE` sends an upstream `SUBSCRIBE` on that connection (forwarding only `NEW_GROUP_REQUEST` and normalized Authorization Token) and holds the downstream subscription pending until `SUBSCRIBE_OK`, rejection, or timeout; the relay sends upstream `REQUEST_UPDATE` for pause/resume and `NEW_GROUP_REQUEST` on sources with `DYNAMIC_GROUPS=1`, reflects received `PUBLISH_STATE_NOTIFY` `FORWARD` / `LARGEST_OBJECT` in its state, and reverts optimistic pause state when an update is rejected. `MAX_CACHE_DURATION` (0x04) expires cached and queued Objects per source, `FILL_TIMEOUT` (0x0A) bounds relayed upstream FETCHes and produces Timed-Out range markers (explicit `FILL_TIMEOUT` on peer-origin fill fetches also produces Timed-Out gaps), empty FETCH ranges emit a range-end marker, namespace withdrawal ends links with `PUBLISH_DONE` `TRACK_ENDED`, status Objects advance `LARGEST_OBJECT`, cached Objects preserve Delivery Mode and Subgroup ID, and `LARGEST_OBJECT` is tracked monotonically separately from cache eviction.
 
 ### Features
+
+- **Lifecycle state ownership and vi64 proof coverage**
+  - `lifecycle`: `ObjectDrainState` (private counters; total `note_open` / `note_close` returning `Result[ObjectDrainState, ObjectDrainError]`; `counters()` snapshot), `RequestIdRole`, `RequestIdError`, `RequestIdAllocator` (`new`, `peek`, `allocate`), and `allocate_request_id_for_role`. Existing `ObjectDrainCounters` and `allocate_request_id` APIs remain for compatibility.
+  - `vi64`: `QuicVarintError`; `.mbtp` contracts now cover `write_vi64_at` (written width and bytes), `encode_vi64` (length and bytes), and `decode_vi64_view` (`None` conditions, width/offset, decoded value and overflow bound). Primitive byte conversion and `unsafe_reinterpret_as_bytes` remain axiomatized helper boundaries.
 
 - **Draft 22 malformed Track, Immutable Properties, Prior Gap, and relay upstream subscription gaps**
   - `protocol`: `property_immutable_properties` (0x0B), `object_property_prior_group_id_gap` (0x3C), `object_property_prior_object_id_gap` (0x3E), `immutable_properties`, `prior_group_id_gap`, `prior_object_id_gap`, `validate_prior_gap_values`, `validate_track_properties`, `peek_publish_identity_view`, `peek_object_datagram_track_alias`, and the `CodecError` variants `NestedImmutableProperties`, `DuplicateImmutableProperties`, `MalformedPriorGroupIdGap`, `MalformedPriorObjectIdGap`, and `InvalidTrackPropertyValue`.
