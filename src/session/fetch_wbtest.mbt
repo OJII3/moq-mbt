@@ -1400,4 +1400,103 @@ test "rejecting a queued FETCH update clears all pending peer update IDs" {
   )
   assert_true(actions.contains(AbortSend(StreamId(30), error.code)))
   assert_eq(server.state(), Active)
+  assert_true(server.router.peer_update_ids.is_empty())
+  assert_eq(server.router.peer_update_id_history, [
+    RequestId(3UL),
+    RequestId(5UL),
+  ])
+  ignore(server.receive(InboundStreamStarted(StreamId(22), Bidirectional)))
+  ignore(server.take_notices())
+  ignore(
+    server.receive(
+      StreamData(
+        StreamId(22),
+        @protocol.encode_fetch(fetch_message(7UL, track, start, end_location)).unwrap(),
+      ),
+    ),
+  )
+  ignore(server.take_notices())
+  ignore(
+    server
+    .accept_fetch(InboundRequest::new(7UL, 22), {
+      end_of_track: 0,
+      end_location: { group: 0UL, object: 3UL, },
+      parameters: [],
+      track_properties: b"",
+    })
+    .unwrap(),
+  )
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(FetchData(7UL), StreamId(32))))
+  ignore(server.take_notices())
+  let reuse = @protocol.encode_request_update(
+    { request_id: 3UL, parameters: [], },
+    FetchRequestStream,
+  ).unwrap()
+  assert_eq(
+    server.receive(StreamData(StreamId(22), reuse)),
+    Ok([CloseConnection(4UL, b"")]),
+  )
+}
+
+///|
+test "accepting a FETCH update with a stale update ID is a local state error" {
+  let server = client_session_ready()
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 0UL, object: 4UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  ignore(server.receive(InboundStreamStarted(StreamId(20), Bidirectional)))
+  ignore(server.take_notices())
+  ignore(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+  )
+  ignore(server.take_notices())
+  ignore(
+    server
+    .accept_fetch(InboundRequest::new(1UL, 20), {
+      end_of_track: 0,
+      end_location: { group: 0UL, object: 3UL, },
+      parameters: [],
+      track_properties: b"",
+    })
+    .unwrap(),
+  )
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(FetchData(1UL), StreamId(30))))
+  ignore(server.take_notices())
+  assert_eq(
+    server.accept_fetch_update(InboundRequestUpdate::new(1UL, 3UL, 20)),
+    Err(RequestUpdatePending),
+  )
+  assert_eq(server.state(), Active)
+  let u1 = @protocol.encode_request_update(
+    { request_id: 3UL, parameters: [], },
+    FetchRequestStream,
+  ).unwrap()
+  let u2 = @protocol.encode_request_update(
+    { request_id: 5UL, parameters: [], },
+    FetchRequestStream,
+  ).unwrap()
+  assert_eq(server.receive(StreamData(StreamId(20), u1)), Ok([]))
+  ignore(server.take_notices())
+  assert_eq(server.receive(StreamData(StreamId(20), u2)), Ok([]))
+  ignore(server.take_notices())
+  assert_eq(
+    server.accept_fetch_update(InboundRequestUpdate::new(1UL, 5UL, 20)),
+    Err(RequestUpdatePending),
+  )
+  assert_eq(server.state(), Active)
+  let accepted = server
+    .accept_fetch_update(InboundRequestUpdate::new(1UL, 3UL, 20))
+    .unwrap()
+  assert_eq(accepted.length(), 1)
+  ignore(server.take_notices())
+  assert_eq(
+    server.accept_fetch_update(InboundRequestUpdate::new(1UL, 3UL, 20)),
+    Err(RequestUpdatePending),
+  )
+  assert_eq(server.state(), Active)
 }

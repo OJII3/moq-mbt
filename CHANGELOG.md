@@ -93,12 +93,18 @@
     `@protocol.version_from_alpn_bytes` of `negotiated_alpn()`; for
     WebTransport return the negotiated `WT-Protocol` version).
 - **Renamed `SessionConfig::max_pending_peer_updates` to `SessionConfig::max_request_updates`**
-  - Affected packages: `session`, `relay_core`.
+  - Affected packages: `session`, `relay_core`, `driver`, `native_transport`,
+    `webtransport_adapter`, `test_support` (the last three expose
+    `@session.SessionConfig` in public functions, so callers with exhaustive
+    `SessionConfig` literals must migrate).
   - Old API: `SessionConfig::max_pending_peer_updates : UInt64` (default
-    `16`) bounded queued peer `REQUEST_UPDATE` messages per request. On
-    overflow the session rejected the update with `REQUEST_ERROR`
-    `EXCESSIVE_LOAD` (0x9) and terminated the request without advertising any
-    SETUP option.
+    `16`) bounded queued peer `REQUEST_UPDATE` messages per request for
+    subscriptions, namespace subscriptions, namespace publications, and
+    `SUBSCRIBE_TRACKS`. On overflow the session rejected the update with
+    `REQUEST_ERROR` `EXCESSIVE_LOAD` (0x9) and terminated the request without
+    advertising any SETUP option. Inbound `FETCH` updates did not use this
+    bound: a `FETCH` allowed one pending update and a second pending update
+    produced `UnexpectedPeerMessage`.
   - New API: `SessionConfig::max_request_updates : UInt64` (default `16`,
     messages per request stream). `Session::new` advertises it in the local
     SETUP as Draft 22 §9.1.7 `MAX_REQUEST_UPDATES` (Setup Option 0x08) when
@@ -108,15 +114,20 @@
     is also the inbound limit: receiving a peer `REQUEST_UPDATE` beyond it
     closes the session with `TOO_MANY_REQUEST_UPDATES` (0x1B) through
     `SessionError::TooManyRequestUpdates`. `Session::peer_max_request_updates()`
-    returns the peer's advertised limit. `relay_core` advertises
+    and the driver's `SessionOperations::peer_max_request_updates()` return
+    the peer's advertised limit. Inbound `FETCH` updates now queue FIFO and
+    honor the same limit. `relay_core` advertises
     `RelayConfig::session_config.max_request_updates` in its SETUP. See
     `docs/architecture.md`.
   - Migration: replace `max_pending_peer_updates` with
-    `max_request_updates` in `SessionConfig` literals; use `0` for the
-    previous unlimited behavior, or supply an explicit `MAX_REQUEST_UPDATES`
-    option in `Setup` to override the advertised and enforced limit. Replace
-    expectations of `REQUEST_ERROR` `EXCESSIVE_LOAD` for update overflow
-    with session closure at `TOO_MANY_REQUEST_UPDATES` (0x1B).
+    `max_request_updates` in `SessionConfig` literals (including literals
+    passed to `native_transport`, `webtransport_adapter`, and
+    `test_support` helpers); use `0` for the previous unlimited behavior, or
+    supply an explicit `MAX_REQUEST_UPDATES` option in `Setup` to override
+    the advertised and enforced limit. Replace expectations of
+    `REQUEST_ERROR` `EXCESSIVE_LOAD` for update overflow with session closure
+    at `TOO_MANY_REQUEST_UPDATES` (0x1B), and update `FETCH` tests that
+    expected a second pending update to produce `UnexpectedPeerMessage`.
 - **`MessageParameter::AuthorizationToken` now carries a structured `AuthToken`**
   - Affected package: `protocol` (and every caller of `AuthorizationToken`).
   - Old API: `MessageParameter::AuthorizationToken(Bytes)` carried the raw
@@ -236,12 +247,14 @@
   - `session`: `Session::publish_state_notify_effects(subscription_stream, parameters)`
     sends Draft 22 §9.10 `PUBLISH_STATE_NOTIFY` on an accepted publisher-side
     subscription stream (local `PUBLISH` or inbound `SUBSCRIBE`). Only
-    `LARGEST_OBJECT`, `FORWARD`, and `LOCATION_FILTER` are accepted, and
-    `LARGEST_OBJECT` is added from the largest published location when omitted
-    and known. The call updates publisher-side forwarding, filter, and joining
-    state, rejects pending subscription updates with `RequestUpdatePending`,
-    and returns `SessionEffects` containing the send (and any `AbortSend`)
-    actions.
+    `LARGEST_OBJECT`, `FORWARD`, and `LOCATION_FILTER` are accepted.
+    `LARGEST_OBJECT` is filled from the monotonic maximum of the tracked
+    largest published location and any `LARGEST_OBJECT` already known for the
+    subscription when omitted; an explicit `LARGEST_OBJECT` that advances the
+    tracked largest is recorded. The call updates publisher-side forwarding,
+    filter, and joining state, rejects pending subscription updates with
+    `RequestUpdatePending`, and returns `SessionEffects` containing the send
+    (and any `AbortSend`) actions.
   - `driver`: `SessionOperations::publish_state_notify(subscription_stream, parameters)`
     runs the session operation through the driver.
 - **Native WebTransport-over-HTTP/3 client support**
@@ -272,6 +285,15 @@
 
 ### Notes
 
+- `session`: `PUBLISH_STATE_NOTIFY` sender obligation (Draft 22 §9.10): a
+  publisher MUST NOT use it to change a subscriber-controlled subscription
+  parameter unless the subscriber requested the change.
+  `Session::publish_state_notify_effects` accepts `FORWARD` and
+  `LOCATION_FILTER` because they are allowed in the message scope, and
+  callers are responsible for reporting only subscriber-requested or
+  publisher-current state (§9.20.9, §9.20.18). Omitted `LARGEST_OBJECT` is
+  filled from the monotonic maximum of the tracked largest published location
+  and the subscription's known `LARGEST_OBJECT`.
 - WebTransport over HTTP/3 draft-02 support intentionally follows Chromium
   159 where it differs from the older draft text: HTTP Datagrams use the
   RFC 9297 Quarter Stream ID prefix, and WebTransport application error codes

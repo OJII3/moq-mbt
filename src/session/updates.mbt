@@ -275,10 +275,54 @@ fn Session::update_subscription(
 }
 
 ///|
+/// The greater of two locations, or whichever is known.
+fn larger_location(
+  left : (UInt64, UInt64)?,
+  right : (UInt64, UInt64)?,
+) -> (UInt64, UInt64)? {
+  match (left, right) {
+    (None, None) => None
+    (Some(value), None) | (None, Some(value)) => Some(value)
+    (Some(left), Some(right)) =>
+      if left.0 > right.0 || (left.0 == right.0 && left.1 >= right.1) {
+        Some(left)
+      } else {
+        Some(right)
+      }
+  }
+}
+
+///|
+fn location_advances(
+  current : (UInt64, UInt64)?,
+  group_id : UInt64,
+  object_id : UInt64,
+) -> Bool {
+  match current {
+    None => true
+    Some((group, object)) =>
+      group_id > group || (group_id == group && object_id > object)
+  }
+}
+
+///|
 /// Sends PUBLISH_STATE_NOTIFY (Draft 22 §9.10) on an accepted subscription
 /// stream as its publisher. Only LARGEST_OBJECT, FORWARD, and LOCATION_FILTER
-/// may appear; LARGEST_OBJECT is added from the largest published location
-/// when omitted and known.
+/// may appear.
+///
+/// When LARGEST_OBJECT is omitted, the monotonic maximum of the tracked largest
+/// published location and any LARGEST_OBJECT already known for the subscription
+/// is sent. An explicit LARGEST_OBJECT that advances beyond the tracked largest
+/// is recorded with `note_published_location`, which also raises the track's
+/// Group ID cursor and resolves pending joining locations at the new tail; it is
+/// only called on a strict advance so stale locations cannot resolve them
+/// backwards.
+///
+/// Draft 22 §9.10: a publisher MUST NOT use PUBLISH_STATE_NOTIFY to change a
+/// subscriber-controlled subscription parameter unless the subscriber requested
+/// the change. FORWARD and LOCATION_FILTER are accepted because they are in the
+/// message scope, but the caller must only report state the subscriber requested
+/// or the publisher's current state (§9.20.9, §9.20.18).
 /// @effects-api
 fn Session::publish_state_notify(
   self : Session,
@@ -305,16 +349,28 @@ fn Session::publish_state_notify(
     return Err(RequestUpdatePending)
   }
   let publisher_request_id = publisher.publisher_request_id
-  let wire_parameters = if subscription_largest_location(parameters) is Some(_) {
-    parameters
-  } else {
-    match self.requests.largest_published_location(publisher_request_id) {
-      Some((group_id, object_id)) =>
-        merge_subscription_parameters(parameters, [
-          LargestObject(group_id, object_id),
-        ])
-      None => parameters
-    }
+  let tracked_largest = self.requests.largest_published_location(
+    publisher_request_id,
+  )
+  let known_largest = larger_location(
+    tracked_largest,
+    subscription_largest_location(subscription.parameters),
+  )
+  let effective_largest = match subscription_largest_location(parameters) {
+    Some(explicit) => larger_location(Some(explicit), known_largest)
+    None => known_largest
+  }
+  let wire_parameters = match effective_largest {
+    Some((group_id, object_id)) =>
+      match subscription_largest_location(parameters) {
+        Some((explicit_group, explicit_object)) if explicit_group == group_id &&
+          explicit_object == object_id => parameters
+        _ =>
+          merge_subscription_parameters(parameters, [
+            LargestObject(group_id, object_id),
+          ])
+      }
+    None => parameters
   }
   let message = @protocol.PublishStateNotifyMessage::{
     parameters: wire_parameters,
@@ -332,7 +388,7 @@ fn Session::publish_state_notify(
   )
   subscription.parameters = merged
   subscription.forward = subscription_forward(merged)
-  let reference_largest = match subscription_largest_location(merged) {
+  let reference_largest = match effective_largest {
     Some(value) => Some(value)
     None => self.requests.largest_published_location(publisher_request_id)
   }
@@ -354,6 +410,13 @@ fn Session::publish_state_notify(
     self.remove_pending_joining_location(
       publisher_request_id, subscription_stream,
     )
+  }
+  match effective_largest {
+    Some((group_id, object_id)) =>
+      if location_advances(tracked_largest, group_id, object_id) {
+        self.note_published_location(publisher_request_id, group_id, object_id)
+      }
+    None => ()
   }
   let actions : Array[SessionAction] = [SendChunk(subscription_stream, bytes)]
   if was_forwarding && !subscription.forward {

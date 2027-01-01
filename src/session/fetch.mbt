@@ -1445,11 +1445,9 @@ fn Session::accept_fetch_update(
   if fetch.core.stream != Some(stream) {
     return Err(UnknownStream)
   }
-  if !self.peer_request_id_valid(update_id.to_uint64()) ||
-    fetch.core.stream is None ||
-    fetch.pending_peer_updates.is_empty() ||
+  if fetch.pending_peer_updates.is_empty() ||
     fetch.pending_peer_updates[0].request_id != update_id {
-    return Err(InvalidRequestId)
+    return Err(RequestUpdatePending)
   }
   let pending = fetch.pending_peer_updates.remove(0)
   self.release_peer_update_id(update_id)

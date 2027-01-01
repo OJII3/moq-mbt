@@ -295,3 +295,24 @@ test "driver operations send PUBLISH_STATE_NOTIFY on an accepted subscription" {
   )
   assert_false(driver.failed())
 }
+
+///|
+test "driver operations expose the peer MAX_REQUEST_UPDATES limit" {
+  let transport = FakeTransport::new()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
+  assert_eq(ops.peer_max_request_updates(), 0UL)
+  assert_eq(ops.start(), Ok(()))
+  assert_eq(driver.receive(StreamOpened(Control, StreamId(10))), Accepted)
+  assert_eq(
+    driver.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
+    Accepted,
+  )
+  let setup = @protocol.encode_setup({
+    options: [{ kind: 8, value: Integer(7), }],
+  }).unwrap()
+  assert_eq(driver.receive(StreamData(StreamId(11), setup)), Accepted)
+  assert_eq(ops.peer_max_request_updates(), 7UL)
+}

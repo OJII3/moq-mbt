@@ -347,6 +347,67 @@ test "zero max_request_updates leaves subscription updates unlimited" {
 }
 
 ///|
+test "explicit zero MAX_REQUEST_UPDATES is advertised as zero and unlimited" {
+  let session = Session::new(
+    Client,
+    Draft22,
+    { options: [{ kind: 8, value: Integer(0), }], },
+    config={ ..SessionConfig::default(), max_request_updates: 1UL, },
+  ).unwrap()
+  session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
+  ignore(
+    session.receive(
+      DatagramSendCapabilityChanged(enabled=true, max_length=65535),
+    ),
+  )
+  assert_eq(session.start(), Ok([OpenStream(Unidirectional, Control)]))
+  assert_eq(
+    session.receive(StreamOpened(Control, StreamId(10))),
+    Ok([
+      SendChunk(
+        StreamId(10),
+        @protocol.encode_setup({ options: [{ kind: 8, value: Integer(0), }], }).unwrap(),
+      ),
+    ]),
+  )
+  ignore(session.take_notices())
+  ignore(session.receive(InboundStreamStarted(StreamId(11), Unidirectional)))
+  ignore(session.receive(StreamData(StreamId(11), b"\xaf\x00\x00\x00")))
+  ignore(session.take_notices())
+  let prefix = @protocol.TrackNamespace::{ fields: [b"p"], }
+  ignore(session.receive(InboundStreamStarted(StreamId(72), Bidirectional)))
+  ignore(session.take_notices())
+  ignore(
+    session.receive(
+      StreamData(
+        StreamId(72),
+        @protocol.encode_subscribe_namespace({
+          request_id: 1UL,
+          track_namespace: prefix,
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+  )
+  ignore(session.take_notices())
+  ignore(
+    session
+    .accept_namespace_subscription(InboundRequest::new(1UL, 72), [])
+    .unwrap(),
+  )
+  ignore(session.take_notices())
+  for update_id in [3UL, 5UL, 7UL] {
+    let update = @protocol.encode_request_update(
+      { request_id: update_id, parameters: [TrackNamespacePrefix(prefix)], },
+      RequestStream,
+    ).unwrap()
+    assert_eq(session.receive(StreamData(StreamId(72), update)), Ok([]))
+    ignore(session.take_notices())
+  }
+  assert_eq(session.state(), Active)
+}
+
+///|
 test "namespace request updates beyond MAX_REQUEST_UPDATES close the session" {
   let session = client_session_ready(config={
     ..SessionConfig::default(),
