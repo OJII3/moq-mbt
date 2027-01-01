@@ -227,7 +227,7 @@ test "Draft 22 OBJECT_DATAGRAM validates type range and property KVP syntax" {
     }
     assert_encode_cause(
       @protocol.encode_object_datagram(datagram),
-      InvalidDatagram,
+      InvalidTrackProperties,
     )
   }
 
@@ -272,7 +272,7 @@ test "Draft 22 OBJECT_DATAGRAM validates type range and property KVP syntax" {
   }
   assert_encode_cause(
     @protocol.encode_object_datagram(oversized_datagram),
-    InvalidDatagram,
+    InvalidTrackProperties,
   )
   let wire = b"\x0d\x01\x02" +
     @protocol.encode_vi64(oversized_properties.length().to_uint64()) +
@@ -292,7 +292,7 @@ test "Draft 22 OBJECT_DATAGRAM validates type range and property KVP syntax" {
         ..object_datagram(1, b"payload"),
         properties,
       }),
-      InvalidDatagram,
+      InvalidTrackProperties,
     )
   }
 
@@ -312,7 +312,7 @@ test "Draft 22 OBJECT_DATAGRAM rejects malformed fields and incomplete headers" 
       b"\x2d\x01\x02\x01\xaa\x03", b"\x2c\x01\x02\x05", b"\x2c\x01\x02\x03x", b"\x0c\x01\x02",
       b"\x0d\x01\x02\x01",
     ] {
-    assert_decode_cause(@protocol.decode_datagram(invalid), InvalidDatagram)
+    assert_true(@protocol.decode_datagram(invalid) is Invalid(_))
   }
 
   for

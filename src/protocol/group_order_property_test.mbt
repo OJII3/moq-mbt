@@ -102,7 +102,7 @@ test "invalid DEFAULT_PUBLISHER_GROUP_ORDER is rejected when encoding track prop
       parameters: [],
       properties: invalid,
     }),
-    InvalidTrackProperties,
+    InvalidTrackPropertyValue,
   )
   assert_encode_cause(
     @protocol.encode_subscribe_ok({
@@ -110,7 +110,7 @@ test "invalid DEFAULT_PUBLISHER_GROUP_ORDER is rejected when encoding track prop
       parameters: [],
       properties: invalid,
     }),
-    InvalidTrackProperties,
+    InvalidTrackPropertyValue,
   )
   assert_encode_cause(
     @protocol.encode_fetch_ok({
@@ -119,7 +119,7 @@ test "invalid DEFAULT_PUBLISHER_GROUP_ORDER is rejected when encoding track prop
       parameters: [],
       track_properties: invalid,
     }),
-    InvalidTrackProperties,
+    InvalidTrackPropertyValue,
   )
 }
 
@@ -166,6 +166,6 @@ test "default_publisher_priority returns 128 when absent and rejects invalid val
       parameters: [],
       properties: priority_property(256UL),
     }),
-    InvalidTrackProperties,
+    InvalidTrackPropertyValue,
   )
 }

@@ -346,14 +346,14 @@ test "encoded_size reports the same validation errors as encoders" {
   ]
   assert_encode_cause(
     @protocol.parameters_encoded_size(out_of_order),
-    OptionsOutOfOrder,
+    ParametersOutOfOrder,
   )
   assert_encode_cause(
     @protocol.encode_request_update(
       { request_id: 1, parameters: out_of_order, },
       RequestStream,
     ),
-    OptionsOutOfOrder,
+    ParametersOutOfOrder,
   )
 
   let duplicate : Array[@protocol.MessageParameter] = [

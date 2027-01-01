@@ -107,7 +107,7 @@ test "datagram rejects prior gaps larger than the group or object ID" {
   }
   assert_encode_cause(
     @protocol.encode_object_datagram(datagram),
-    InvalidDatagram,
+    MalformedPriorGroupIdGap,
   )
   let wire = b"\x0d\x01\x01" +
     @protocol.encode_vi64(group_gap.length().to_uint64()) +
@@ -134,11 +134,11 @@ test "datagram rejects prior gaps larger than the group or object ID" {
   }
   assert_encode_cause(
     @protocol.encode_object_datagram(bad_object),
-    InvalidDatagram,
+    MalformedPriorObjectIdGap,
   )
   assert_encode_cause(
     @protocol.encode_object_datagram({ ..bad_object, properties: object_gap, }),
-    InvalidDatagram,
+    MalformedPriorObjectIdGap,
   )
 }
 
@@ -162,7 +162,7 @@ test "subgroup rejects prior gaps larger than the group or object ID" {
   }
   assert_encode_cause(
     @protocol.encode_subgroup_frame(header, None, frame),
-    InvalidTrackProperties,
+    MalformedPriorGroupIdGap,
   )
   let wire = @protocol.encode_vi64(0UL) +
     @protocol.encode_vi64(properties.length().to_uint64()) +
@@ -192,7 +192,7 @@ test "fetch object rejects prior gaps larger than the group or object ID" {
   }
   assert_encode_cause(
     @protocol.FetchDataEncoder::new(Ascending).encode(FetchDataObject(object)),
-    InvalidFetchObject,
+    MalformedPriorObjectIdGap,
   )
   let wire = b"\x3c\x01\x01\x03" +
     @protocol.encode_vi64(properties.length().to_uint64()) +
@@ -228,7 +228,7 @@ test "prior gap properties are rejected in track properties" {
       parameters: [],
       properties,
     }),
-    InvalidTrackProperties,
+    MalformedPriorGroupIdGap,
   )
   let payload = @protocol.encode_vi64(2UL) +
     @protocol.encode_vi64(1UL) +

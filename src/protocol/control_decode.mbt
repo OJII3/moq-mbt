@@ -3,14 +3,20 @@
 /// consumed count belong to the next control message on the same stream.
 /// This entry point assumes `AnyStream`; use `decode_control_with_context`
 /// when the stream position is known.
-pub fn decode_control(input : Bytes) -> DecodeResult[ControlMessage] {
-  decode_control_view(input)
+pub fn decode_control(
+  input : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> DecodeResult[ControlMessage] {
+  decode_control_view(input, limits~)
 }
 
 ///|
 #warnings("-missing_doc")
-pub fn decode_control_view(input : BytesView) -> DecodeResult[ControlMessage] {
-  decode_control_with_context_view(input, AnyStream)
+pub fn decode_control_view(
+  input : BytesView,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> DecodeResult[ControlMessage] {
+  decode_control_with_context_view(input, AnyStream, limits~)
 }
 
 ///|
@@ -20,6 +26,47 @@ fn control_error(
   offset : Int32,
 ) -> DecodeResult[ControlMessage] {
   Invalid(DecodeError::new(cause, field, offset))
+}
+
+///|
+/// Parses the common control frame header shared by control message decoding,
+/// frame length queries, SETUP, and PUBLISH identity peeking. `end` is the
+/// offset just past the payload and may exceed `input.length()` until the
+/// payload arrives.
+fn read_control_frame_header_view(
+  input : BytesView,
+) -> DecodeResult[(UInt64, Int32, Int32)] {
+  guard read_vi64_view(input, 0, input.length()) is Some((kind, header)) else {
+    return Incomplete(vi64_required(input, 0))
+  }
+  if input.length() - header < control_frame_length_bytes {
+    return Incomplete(header + control_frame_length_bytes)
+  }
+  let length = (input[header].to_int() << 8) | input[header + 1].to_int()
+  let start = header + control_frame_length_bytes
+  let end = start + length
+  Complete((kind, start, end), end)
+}
+
+///|
+/// Parses the Request ID and Track Name shared by PUBLISH decoding and
+/// `peek_publish_identity_view`.
+fn read_publish_identity_at(
+  input : BytesView,
+  start : Int32,
+  end : Int32,
+  limits : CodecLimits,
+) -> Result[(UInt64, TrackName, Int32), DecodeError] {
+  guard read_vi64_view(input, start, end) is Some((request_id, offset)) else {
+    return Err(
+      DecodeError::new(MalformedControlMessage, ControlMessageField, start),
+    )
+  }
+  let (track, offset) = match read_track_at(input, offset, end, limits) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  Ok((request_id, track, offset))
 }
 
 ///|
@@ -34,15 +81,11 @@ pub fn control_frame_length(input : Bytes) -> DecodeResult[Int32] {
 ///|
 #warnings("-missing_doc")
 pub fn control_frame_length_view(input : BytesView) -> DecodeResult[Int32] {
-  guard read_vi64_view(input, 0, input.length()) is Some((_, header)) else {
-    return Incomplete(vi64_required(input, 0))
+  match read_control_frame_header_view(input) {
+    Complete((_, _, end), _) => Complete(end, end)
+    Incomplete(needed) => Incomplete(needed)
+    Invalid(error) => Invalid(error)
   }
-  if input.length() - header < control_frame_length_bytes {
-    return Incomplete(header + control_frame_length_bytes)
-  }
-  let length = (input[header].to_int() << 8) | input[header + 1].to_int()
-  let end = header + control_frame_length_bytes + length
-  Complete(end, end)
 }
 
 ///|
@@ -51,28 +94,22 @@ pub fn control_frame_length_view(input : BytesView) -> DecodeResult[Int32] {
 /// when the prefix is not a PUBLISH, is truncated, or its Track Name is
 /// malformed. Used to attribute a malformed Track Properties list to a track
 /// (Draft 22 §12.1).
-pub fn peek_publish_identity_view(input : BytesView) -> (UInt64, TrackName)? {
-  guard read_vi64_view(input, 0, input.length()) is Some((kind, header)) else {
-    return None
-  }
-  if kind != message_publish {
-    return None
-  }
-  if input.length() - header < control_frame_length_bytes {
-    return None
-  }
-  let length = (input[header].to_int() << 8) | input[header + 1].to_int()
-  let start = header + control_frame_length_bytes
-  let end = start + length
-  if input.length() < end {
-    return None
-  }
-  guard read_vi64_view(input, start, end) is Some((request_id, offset)) else {
-    return None
-  }
-  match read_track_at(input, offset, end) {
-    Ok((track, _)) => Some((request_id, track))
-    Err(_) => None
+pub fn peek_publish_identity_view(
+  input : BytesView,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> (UInt64, TrackName)? {
+  match read_control_frame_header_view(input) {
+    Complete((kind, start, end), _) =>
+      if kind != message_publish || input.length() < end {
+        None
+      } else {
+        match read_publish_identity_at(input, start, end, limits) {
+          Ok((request_id, track, _)) => Some((request_id, track))
+          Err(_) => None
+        }
+      }
+    Incomplete(_) => None
+    Invalid(_) => None
   }
 }
 
@@ -83,8 +120,9 @@ pub fn peek_publish_identity_view(input : BytesView) -> (UInt64, TrackName)? {
 pub fn decode_control_with_context(
   input : Bytes,
   context : ControlStreamContext,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> DecodeResult[ControlMessage] {
-  decode_control_with_context_view(input, context)
+  decode_control_with_context_view(input, context, limits~)
 }
 
 ///|
@@ -92,18 +130,18 @@ pub fn decode_control_with_context(
 pub fn decode_control_with_context_view(
   input : BytesView,
   context : ControlStreamContext,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> DecodeResult[ControlMessage] {
-  guard read_vi64_view(input, 0, input.length()) is Some((kind, header)) else {
-    return Incomplete(vi64_required(input, 0))
+  let (kind, start, end) = match read_control_frame_header_view(input) {
+    Complete(value, _) => value
+    Incomplete(needed) => return Incomplete(needed)
+    Invalid(error) => return Invalid(error)
   }
-  if input.length() - header < control_frame_length_bytes {
-    return Incomplete(header + control_frame_length_bytes)
-  }
-  let length = (input[header].to_int() << 8) | input[header + 1].to_int()
-  let start = header + control_frame_length_bytes
-  let end = start + length
   if input.length() < end {
     return Incomplete(end)
+  }
+  if end - start > control_frame_payload_limit(limits) {
+    return control_error(MessageTooLarge, ControlMessageField, start)
   }
   if kind == message_subscribe {
     if context == ControlStream {
@@ -112,16 +150,16 @@ pub fn decode_control_with_context_view(
     guard read_vi64_view(input, start, end) is Some((request_id, offset)) else {
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
-    let (track, offset) = match read_track_at(input, offset, end) {
+    let (track, offset) = match read_track_at(input, offset, end, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
     let (parameters, offset) = match
-      read_parameters_at(input, offset, end, true) {
+      read_parameters_at(input, offset, end, true, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
-    match validate_parameters_scope(parameters, Subscribe) {
+    match validate_parameters_scope(parameters, ScopeSubscribe) {
       Ok(_) => ()
       Err(error) => return control_error(error, ParameterField, start)
     }
@@ -133,10 +171,8 @@ pub fn decode_control_with_context_view(
     if context == ControlStream {
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
-    guard read_vi64_view(input, start, end) is Some((request_id, offset)) else {
-      return control_error(MalformedControlMessage, ControlMessageField, start)
-    }
-    let (track, offset) = match read_track_at(input, offset, end) {
+    let (request_id, track, offset) = match
+      read_publish_identity_at(input, start, end, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
@@ -144,16 +180,16 @@ pub fn decode_control_with_context_view(
       return control_error(MalformedControlMessage, ControlMessageField, offset)
     }
     let (parameters, offset) = match
-      read_parameters_at(input, offset, end, true) {
+      read_parameters_at(input, offset, end, true, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
-    match validate_parameters_scope(parameters, Publish) {
+    match validate_parameters_scope(parameters, ScopePublish) {
       Ok(_) => ()
       Err(error) => return control_error(error, ParameterField, start)
     }
     let properties = input[offset:end].to_owned()
-    match validate_object_properties(properties) {
+    match validate_object_properties(properties, limits) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
@@ -176,16 +212,16 @@ pub fn decode_control_with_context_view(
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
     let (parameters, offset) = match
-      read_parameters_at(input, offset, end, true) {
+      read_parameters_at(input, offset, end, true, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
-    match validate_parameters_scope(parameters, SubscribeOk) {
+    match validate_parameters_scope(parameters, ScopeSubscribeOk) {
       Ok(_) => ()
       Err(error) => return control_error(error, ParameterField, start)
     }
     let properties = input[offset:end].to_owned()
-    match validate_object_properties(properties) {
+    match validate_object_properties(properties, limits) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
@@ -199,7 +235,7 @@ pub fn decode_control_with_context_view(
     Complete(SubscribeOk({ track_alias, parameters, properties, }), end)
   } else if kind == message_request_ok {
     let (parameters, offset) = match
-      read_parameters_at(input, start, end, true) {
+      read_parameters_at(input, start, end, true, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
@@ -230,6 +266,11 @@ pub fn decode_control_with_context_view(
           Err(error) => return control_error(error, ControlMessageField, start)
         }
     }
+    match validate_object_properties(message.properties, limits) {
+      Ok(_) => ()
+      Err(error) =>
+        return control_error(error.cause(), ControlMessageField, start)
+    }
     Complete(RequestOk(message), end)
   } else if kind == message_request_update {
     if context == ControlStream {
@@ -239,14 +280,14 @@ pub fn decode_control_with_context_view(
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
     let (parameters, offset) = match
-      read_parameters_at(input, offset, end, true) {
+      read_parameters_at(input, offset, end, true, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
     let update_context : ParameterScope = if context == FetchRequestStream {
-      FetchUpdate
+      ScopeFetchUpdate
     } else {
-      RequestUpdate
+      ScopeRequestUpdate
     }
     match validate_parameters_scope(parameters, update_context) {
       Ok(_) => ()
@@ -263,16 +304,16 @@ pub fn decode_control_with_context_view(
     guard read_vi64_view(input, start, end) is Some((request_id, offset)) else {
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
-    let (track, offset) = match read_track_at(input, offset, end) {
+    let (track, offset) = match read_track_at(input, offset, end, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
     let (parameters, offset) = match
-      read_parameters_at(input, offset, end, true) {
+      read_parameters_at(input, offset, end, true, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
-    match validate_parameters_scope(parameters, TrackStatus) {
+    match validate_parameters_scope(parameters, ScopeTrackStatus) {
       Ok(_) => ()
       Err(error) => return control_error(error, ParameterField, start)
     }
@@ -287,16 +328,16 @@ pub fn decode_control_with_context_view(
     guard read_vi64_view(input, start, end) is Some((request_id, offset)) else {
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
-    let (track, offset) = match read_track_at(input, offset, end) {
+    let (track, offset) = match read_track_at(input, offset, end, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
     let (parameters, offset) = match
-      read_parameters_at(input, offset, end, true) {
+      read_parameters_at(input, offset, end, true, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
-    match validate_parameters_scope(parameters, Fetch) {
+    match validate_parameters_scope(parameters, ScopeFetch) {
       Ok(_) => ()
       Err(error) => return control_error(error, ParameterField, start)
     }
@@ -335,16 +376,16 @@ pub fn decode_control_with_context_view(
       return control_error(MalformedControlMessage, ControlMessageField, offset)
     }
     let (parameters, offset) = match
-      read_parameters_at(input, offset, end, true) {
+      read_parameters_at(input, offset, end, true, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
-    match validate_parameters_scope(parameters, FetchOk) {
+    match validate_parameters_scope(parameters, ScopeFetchOk) {
       Ok(_) => ()
       Err(error) => return control_error(error, ParameterField, start)
     }
     let track_properties = input[offset:end].to_owned()
-    match validate_object_properties(track_properties) {
+    match validate_object_properties(track_properties, limits) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
@@ -370,7 +411,7 @@ pub fn decode_control_with_context_view(
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
-    if uri.length() > max_goaway_uri {
+    if uri.length() > goaway_uri_limit(limits) {
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
     guard read_vi64_view(input, offset, end) is Some((timeout_ms, offset)) else {
@@ -390,7 +431,7 @@ pub fn decode_control_with_context_view(
     guard read_vi64_view(input, offset, end) is Some((retry_interval, offset)) else {
       return control_error(MalformedControlMessage, ControlMessageField, offset)
     }
-    let (reason, offset) = match read_reason_at(input, offset, end) {
+    let (reason, offset) = match read_reason_at(input, offset, end, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
@@ -416,7 +457,7 @@ pub fn decode_control_with_context_view(
     guard read_vi64_view(input, offset, end) is Some((stream_count, offset)) else {
       return control_error(MalformedControlMessage, ControlMessageField, offset)
     }
-    let (reason, offset) = match read_reason_at(input, offset, end) {
+    let (reason, offset) = match read_reason_at(input, offset, end, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
@@ -434,19 +475,19 @@ pub fn decode_control_with_context_view(
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
     let (track_namespace, offset) = match
-      read_track_namespace_at(input, offset, end) {
+      read_track_namespace_at(input, offset, end, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
     let (parameters, offset) = match
-      read_parameters_at(input, offset, end, true) {
+      read_parameters_at(input, offset, end, true, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
     let scope = if kind == message_subscribe_tracks {
-      ParameterScope::SubscribeTracks
+      ScopeSubscribeTracks
     } else {
-      NamespaceRequest
+      ScopeNamespaceRequest
     }
     match validate_parameters_scope(parameters, scope) {
       Ok(_) => ()
@@ -472,7 +513,7 @@ pub fn decode_control_with_context_view(
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
     let (track_namespace, offset) = match
-      read_track_namespace_at(input, start, end) {
+      read_track_namespace_at(input, start, end, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
@@ -489,12 +530,12 @@ pub fn decode_control_with_context_view(
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
     let (track_namespace_suffix, offset) = match
-      read_track_namespace_at(input, start, end) {
+      read_track_namespace_at(input, start, end, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
     let (track_name, offset) = match
-      read_bytes_view(input, offset, end, ControlMessageField) {
+      read_track_name_bytes(input, offset, end, ControlMessageField, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
@@ -507,11 +548,11 @@ pub fn decode_control_with_context_view(
       return control_error(MalformedControlMessage, ControlMessageField, start)
     }
     let (parameters, offset) = match
-      read_parameters_at(input, start, end, true) {
+      read_parameters_at(input, start, end, true, limits) {
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
-    match validate_parameters_scope(parameters, PublishStateNotify) {
+    match validate_parameters_scope(parameters, ScopePublishStateNotify) {
       Ok(_) => ()
       Err(error) => return control_error(error, ParameterField, start)
     }

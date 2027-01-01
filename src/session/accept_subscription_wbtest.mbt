@@ -60,7 +60,15 @@ test "accept_subscription leaves state unchanged when SUBSCRIBE_OK encoding fail
   let request = InboundRequest::new(2UL, stream)
   assert_eq(
     server.accept_subscription(request, publisher=Some(bad_publisher)),
-    Err(Encoding(@protocol.EncodeError::new(InvalidTrackProperties))),
+    Err(
+      Encoding(
+        @protocol.EncodeError::at(
+          InvalidTrackProperties,
+          ObjectPropertiesField,
+          0,
+        ),
+      ),
+    ),
   )
   let inbound = server.requests.inbound_subscription(stream).unwrap()
   assert_true(inbound.core.state.is_pending())

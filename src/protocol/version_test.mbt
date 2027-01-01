@@ -28,3 +28,21 @@ test "ALPN negotiation result maps back to the version table" {
     Some(Draft22),
   )
 }
+
+///|
+test "supported version table drives ALPN and validation" {
+  let versions = @protocol.supported_versions()
+  assert_eq(versions, [Draft22])
+  for version in versions {
+    let alpn = @protocol.alpn_for(version)
+    assert_true(alpn.length() > 0)
+    assert_eq(@protocol.version_from_alpn(alpn), Some(version))
+    assert_eq(
+      @protocol.version_from_alpn_bytes(@protocol.alpn_bytes_for(version)),
+      Some(version),
+    )
+    assert_true(@protocol.is_supported_version_alpn(alpn))
+  }
+  assert_false(@protocol.is_supported_version_alpn("moqt-21"))
+  assert_false(@protocol.is_supported_version_alpn(""))
+}

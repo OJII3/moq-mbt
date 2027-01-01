@@ -3,7 +3,6 @@ package "OJII3/moq-mbt/replay"
 
 import {
   "OJII3/moq-mbt/driver",
-  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
 }
@@ -34,7 +33,7 @@ pub fn TrackHistory::contains(Self, @protocol.TrackName) -> Bool
 pub fn TrackHistory::latest(Self, @protocol.TrackName) -> (UInt64, UInt64)?
 pub fn TrackHistory::new(config? : TrackHistoryConfig) -> Self
 pub fn TrackHistory::object_count(Self) -> Int32
-pub fn TrackHistory::range(Self, @protocol.TrackName, @primitives.FetchLocation, @primitives.FetchLocation, descending? : Bool) -> Array[@protocol.FetchObject]
+pub fn TrackHistory::range(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, descending? : Bool) -> Array[@protocol.FetchObject]
 pub fn TrackHistory::remove(Self, @protocol.TrackName) -> Unit
 pub fn TrackHistory::total_bytes(Self) -> Int64
 

@@ -50,10 +50,11 @@ pub let default_priority : Byte = 128
 /// `default_publisher_group_order`.
 pub fn default_publisher_priority(
   track_properties : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Byte, DecodeError] {
   match
     find_track_property_varint_at(
-      track_properties, track_property_default_publisher_priority,
+      track_properties, track_property_default_publisher_priority, limits,
     ) {
     Err(error) => Err(error)
     Ok(None) => Ok(default_priority)
@@ -80,10 +81,11 @@ pub fn default_publisher_priority(
 /// the byte offset of the offending value within `properties`.
 pub fn default_publisher_group_order(
   properties : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[FetchGroupOrder?, DecodeError] {
   match
     find_track_property_varint_at(
-      properties, track_property_default_publisher_group_order,
+      properties, track_property_default_publisher_group_order, limits,
     ) {
     Err(error) => Err(error)
     Ok(None) => Ok(None)
@@ -104,8 +106,10 @@ pub fn default_publisher_group_order(
 pub fn effective_group_order(
   parameters : Array[MessageParameter],
   track_properties : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[FetchGroupOrder, DecodeError] {
-  let property_order = match default_publisher_group_order(track_properties) {
+  let property_order = match
+    default_publisher_group_order(track_properties, limits~) {
     Err(error) => return Err(error)
     Ok(value) => value
   }
@@ -125,18 +129,25 @@ pub fn effective_group_order(
 /// Draft 22 §10.7), or None when the property is absent. Errors report a
 /// duplicate or nested Immutable Properties, or a nested list that cannot be
 /// parsed.
-pub fn immutable_properties(properties : Bytes) -> Result[Bytes?, DecodeError] {
+pub fn immutable_properties(
+  properties : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> Result[Bytes?, DecodeError] {
   let mut found : Bytes? = None
   match
-    walk_properties(properties, fn(kind, value, _offset) {
-      if kind == property_immutable_properties_kind {
-        match value {
-          Blob(start, end) => found = Some(properties[start:end].to_owned())
-          VarInt(_) => ()
+    walk_properties(
+      properties,
+      fn(kind, value, _offset) {
+        if kind == property_immutable_properties_kind {
+          match value {
+            Blob(start, end) => found = Some(properties[start:end].to_owned())
+            VarInt(_) => ()
+          }
         }
-      }
-      false
-    }) {
+        false
+      },
+      limits,
+    ) {
     Err(error) => Err(error)
     Ok(_) => Ok(found)
   }
@@ -147,29 +158,34 @@ fn prior_gap_property_at(
   properties : Bytes,
   wanted : UInt64,
   cause : CodecError,
+  limits : CodecLimits,
 ) -> Result[(UInt64, Int32)?, DecodeError] {
   let mut first : (UInt64, Int32)? = None
   let mut failure : DecodeError? = None
   match
-    walk_properties(properties, fn(kind, value, offset) {
-      if kind == wanted && failure is None {
-        match value {
-          VarInt(number) =>
-            match first {
-              None => first = Some((number, offset))
-              Some(_) =>
-                failure = Some(
-                  DecodeError::new(cause, ObjectPropertiesField, offset),
-                )
-            }
-          Blob(_, _) =>
-            failure = Some(
-              DecodeError::new(cause, ObjectPropertiesField, offset),
-            )
+    walk_properties(
+      properties,
+      fn(kind, value, offset) {
+        if kind == wanted && failure is None {
+          match value {
+            VarInt(number) =>
+              match first {
+                None => first = Some((number, offset))
+                Some(_) =>
+                  failure = Some(
+                    DecodeError::new(cause, ObjectPropertiesField, offset),
+                  )
+              }
+            Blob(_, _) =>
+              failure = Some(
+                DecodeError::new(cause, ObjectPropertiesField, offset),
+              )
+          }
         }
-      }
-      false
-    }) {
+        false
+      },
+      limits,
+    ) {
     Err(error) => Err(error)
     Ok(_) =>
       match failure {
@@ -183,12 +199,16 @@ fn prior_gap_property_at(
 /// Returns Prior Group ID Gap (0x3C, Draft 22 §10.8) found in either the
 /// mutable properties or Immutable Properties, or None when absent. Errors
 /// report more than one instance, a non-varint value, or a malformed list.
-pub fn prior_group_id_gap(properties : Bytes) -> Result[UInt64?, DecodeError] {
+pub fn prior_group_id_gap(
+  properties : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> Result[UInt64?, DecodeError] {
   match
     prior_gap_property_at(
       properties,
       object_property_prior_group_id_gap_kind,
       MalformedPriorGroupIdGap,
+      limits,
     ) {
     Err(error) => Err(error)
     Ok(Some((value, _))) => Ok(Some(value))
@@ -200,12 +220,16 @@ pub fn prior_group_id_gap(properties : Bytes) -> Result[UInt64?, DecodeError] {
 /// Returns Prior Object ID Gap (0x3E, Draft 22 §10.9) found in either the
 /// mutable properties or Immutable Properties, or None when absent. Errors
 /// report more than one instance, a non-varint value, or a malformed list.
-pub fn prior_object_id_gap(properties : Bytes) -> Result[UInt64?, DecodeError] {
+pub fn prior_object_id_gap(
+  properties : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> Result[UInt64?, DecodeError] {
   match
     prior_gap_property_at(
       properties,
       object_property_prior_object_id_gap_kind,
       MalformedPriorObjectIdGap,
+      limits,
     ) {
     Err(error) => Err(error)
     Ok(Some((value, _))) => Ok(Some(value))
@@ -220,12 +244,14 @@ pub fn validate_prior_gap_values(
   properties : Bytes,
   group_id : UInt64,
   object_id : UInt64,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Unit, DecodeError] {
   match
     prior_gap_property_at(
       properties,
       object_property_prior_group_id_gap_kind,
       MalformedPriorGroupIdGap,
+      limits,
     ) {
     Err(error) => return Err(error)
     Ok(Some((gap, offset))) =>
@@ -245,6 +271,7 @@ pub fn validate_prior_gap_values(
       properties,
       object_property_prior_object_id_gap_kind,
       MalformedPriorObjectIdGap,
+      limits,
     ) {
     Err(error) => return Err(error)
     Ok(Some((gap, offset))) =>
@@ -269,17 +296,22 @@ fn reject_track_property_occurrence(
   properties : Bytes,
   wanted : UInt64,
   cause : CodecError,
+  limits : CodecLimits,
 ) -> Result[Unit, DecodeError] {
   let mut found : Int32? = None
   match
-    walk_properties(properties, fn(kind, _value, offset) {
-      if kind == wanted {
-        found = Some(offset)
-        true
-      } else {
-        false
-      }
-    }) {
+    walk_properties(
+      properties,
+      fn(kind, _value, offset) {
+        if kind == wanted {
+          found = Some(offset)
+          true
+        } else {
+          false
+        }
+      },
+      limits,
+    ) {
     Err(error) => Err(error)
     Ok(_) =>
       match found {
@@ -296,12 +328,14 @@ fn reject_track_property_occurrence(
 /// Prior Gap properties (Draft 22 §10.7-§10.9).
 pub fn validate_track_properties(
   properties : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Unit, DecodeError] {
-  match walk_properties(properties, fn(_kind, _value, _offset) { false }) {
+  match
+    walk_properties(properties, fn(_kind, _value, _offset) { false }, limits) {
     Err(error) => return Err(error)
     Ok(_) => ()
   }
-  match default_publisher_group_order(properties) {
+  match default_publisher_group_order(properties, limits~) {
     Err(error) =>
       return Err(
         DecodeError::new(
@@ -312,7 +346,7 @@ pub fn validate_track_properties(
       )
     Ok(_) => ()
   }
-  match default_publisher_priority(properties) {
+  match default_publisher_priority(properties, limits~) {
     Err(error) =>
       return Err(
         DecodeError::new(
@@ -328,6 +362,7 @@ pub fn validate_track_properties(
       properties,
       object_property_prior_group_id_gap,
       MalformedPriorGroupIdGap,
+      limits,
     ) {
     Err(error) => return Err(error)
     Ok(_) => ()
@@ -337,6 +372,7 @@ pub fn validate_track_properties(
       properties,
       object_property_prior_object_id_gap,
       MalformedPriorObjectIdGap,
+      limits,
     ) {
     Err(error) => return Err(error)
     Ok(_) => ()

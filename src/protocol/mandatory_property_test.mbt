@@ -106,13 +106,13 @@ test "object datagram rejects mandatory track property kinds" {
   }
   assert_encode_cause(
     @protocol.encode_object_datagram(datagram),
-    InvalidDatagram,
+    InvalidTrackProperties,
   )
   let wire = b"\x0d\x01\x02" +
     @protocol.encode_vi64(properties.length().to_uint64()) +
     properties +
     b"payload"
-  assert_decode_cause(@protocol.decode_datagram(wire), InvalidDatagram)
+  assert_decode_cause(@protocol.decode_datagram(wire), InvalidTrackProperties)
 }
 
 ///|
@@ -129,7 +129,7 @@ test "FETCH object rejects mandatory track property kinds" {
   }
   assert_encode_cause(
     @protocol.FetchDataEncoder::new(Ascending).encode(FetchDataObject(object)),
-    InvalidFetchObject,
+    InvalidTrackProperties,
   )
   let wire = b"\x3c\x01\x02\x03" +
     @protocol.encode_vi64(properties.length().to_uint64()) +
@@ -137,7 +137,7 @@ test "FETCH object rejects mandatory track property kinds" {
     b"\x01x"
   assert_decode_cause(
     @protocol.FetchDataDecoder::new(Ascending).decode_next(wire),
-    InvalidFetchObject,
+    InvalidTrackProperties,
   )
 }
 

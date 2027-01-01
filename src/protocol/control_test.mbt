@@ -424,7 +424,7 @@ test "REQUEST_UPDATE validates parameter scope, order, and duplicates" {
       { request_id: 4, parameters: [SubscriberPriority(5), Forward(true)], },
       RequestStream,
     ),
-    OptionsOutOfOrder,
+    ParametersOutOfOrder,
   )
   let repeated_tokens = @protocol.RequestUpdateMessage::{
     request_id: 2,

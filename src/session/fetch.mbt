@@ -143,7 +143,7 @@ fn location_filter_from_fetch_range(
   start : @protocol.FetchLocation,
   end : @protocol.FetchLocation,
 ) -> Result[@protocol.LocationFilter, SessionError] {
-  if @primitives.fetch_range_invalid(start, end) {
+  if @protocol.fetch_range_invalid(start, end) {
     return Err(InvalidFetchRange)
   }
   if end.object == 0UL {
@@ -165,7 +165,7 @@ fn location_filter_from_fetch_range(
         start.group,
         start.object,
         end.group,
-        @primitives.previous_object(end.object),
+        @protocol.previous_object(end.object),
       ),
     )
   }
@@ -175,7 +175,7 @@ fn location_filter_from_fetch_range(
 fn exclusive_end_from_inclusive(
   location : @protocol.FetchLocation,
 ) -> @protocol.FetchLocation {
-  @primitives.exclusive_end_point(location)
+  @protocol.exclusive_end_point(location)
 }
 
 ///|
@@ -185,7 +185,7 @@ fn fetch_range_from_location_filter(
 ) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
   let open_end = fetch_location(0xffffffffffffffffUL, 0UL)
   let exclusive_end = fn(group : UInt64, object : UInt64) {
-    @primitives.exclusive_end_point({ group, object, })
+    @protocol.exclusive_end_point({ group, object, })
   }
   match filter {
     Unfiltered => Some((fetch_location(0UL, 0UL), open_end))
@@ -195,7 +195,7 @@ fn fetch_range_from_location_filter(
           Some(
             (
               fetch_location(
-                @primitives.relative_start_group(largest_group, groups_back),
+                @protocol.relative_start_group(largest_group, groups_back),
                 0UL,
               ),
               exclusive_end(largest_group, largest_object),
@@ -206,7 +206,7 @@ fn fetch_range_from_location_filter(
     NextObject =>
       match largest {
         Some((largest_group, largest_object)) => {
-          let start = @primitives.next_object_start(
+          let start = @protocol.next_object_start(
             Some({ group: largest_group, object: largest_object, }),
           )
           if start.impossible {
@@ -230,7 +230,7 @@ fn fetch_range_from_location_filter(
       Some(
         (
           fetch_location(group, object),
-          @primitives.exclusive_end_point({
+          @protocol.exclusive_end_point({
             group: end_group,
             object: end_object,
           }),
@@ -361,7 +361,7 @@ fn Session::fetch_track(
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
-  if @primitives.fetch_range_invalid(start, end) {
+  if @protocol.fetch_range_invalid(start, end) {
     return Err(InvalidFetchRange)
   }
   let filter = match location_filter_from_fetch_range(start, end) {
@@ -1231,7 +1231,7 @@ fn fetch_location_in_range(
   fetch : ClientFetch,
   location : @protocol.FetchLocation,
 ) -> Bool {
-  @primitives.fetch_location_in_range(
+  @protocol.fetch_location_in_range(
     fetch.start,
     fetch.end_location.unwrap_or(fetch.end),
     location,
@@ -1243,7 +1243,7 @@ fn fetch_location_not_after(
   end : @protocol.FetchLocation,
   requested_end : @protocol.FetchLocation,
 ) -> Bool {
-  @primitives.fetch_location_not_after(end, requested_end)
+  @protocol.fetch_location_not_after(end, requested_end)
 }
 
 ///|
@@ -1471,7 +1471,7 @@ fn Session::receive_fetch_response(
               return Err(UnexpectedPeerMessage)
             }
             fetch.pending_update_id = None
-            fetch.parameters = merge_subscription_parameters(
+            fetch.parameters = @protocol.merge_parameters(
               fetch.parameters,
               fetch.pending_update_parameters,
             )
@@ -1555,7 +1555,7 @@ fn Session::accept_fetch_update(
   }
   let pending = fetch.pending_peer_updates.remove(0)
   self.release_peer_update_id(update_id)
-  fetch.parameters = merge_subscription_parameters(
+  fetch.parameters = @protocol.merge_parameters(
     fetch.parameters,
     pending.parameters,
   )
@@ -1702,36 +1702,36 @@ fn resolve_fill_range(
   largest : (UInt64, UInt64)?,
 ) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
   guard largest is Some((largest_group, largest_object)) else { return None }
-  let largest_point = @primitives.FetchLocation::{
+  let largest_point = @protocol.FetchLocation::{
     group: largest_group,
     object: largest_object,
   }
   let window = match filter {
     Unfiltered =>
-      @primitives.fill_range_from_inclusive_bounds(
+      @protocol.fill_range_from_inclusive_bounds(
         { group: 0UL, object: 0UL, },
         largest_point,
       )
     RelativeStart(groups_back) => {
-      let group = @primitives.relative_start_group(largest_group, groups_back)
-      @primitives.fill_range_from_inclusive_bounds(
+      let group = @protocol.relative_start_group(largest_group, groups_back)
+      @protocol.fill_range_from_inclusive_bounds(
         { group, object: 0UL, },
         largest_point,
       )
     }
     NextObject => None
     AbsoluteStart(group, object) =>
-      @primitives.fill_range_from_inclusive_bounds(
+      @protocol.fill_range_from_inclusive_bounds(
         { group, object, },
         largest_point,
       )
     AbsoluteGroupRange(group, object, end_group) =>
-      @primitives.fill_range_from_inclusive_bounds({ group, object, }, {
+      @protocol.fill_range_from_inclusive_bounds({ group, object, }, {
         group: end_group,
         object: 0xffffffffffffffffUL,
       })
     AbsoluteRange(group, object, end_group, end_object) =>
-      @primitives.fill_range_from_inclusive_bounds({ group, object, }, {
+      @protocol.fill_range_from_inclusive_bounds({ group, object, }, {
         group: end_group,
         object: end_object,
       })
@@ -1838,7 +1838,7 @@ fn Session::restore_fill_fetch(self : Session, request_id : RequestId) -> Bool {
     None => return false
   }
   let parameters = without_fill_parameters(
-    merge_subscription_parameters(request.parameters, fill),
+    @protocol.merge_parameters(request.parameters, fill),
   )
   self.register_fill_fetch(
     request_id,

@@ -173,6 +173,10 @@ priv enum ParameterWire {
   LocationFilter
   FillParameters
   RangeFilter
+  /// Range Filter whose spans are capped at the priority range (0..255).
+  PriorityRangeFilter
+  /// Range Filter that requires an even Property Type.
+  PropertyRangeFilter
   NamespacePrefix
 }
 
@@ -324,7 +328,7 @@ let parameter_metas : Array[ParameterMeta] = [
   },
   {
     kind: parameter_priority_filter,
-    wire: RangeFilter,
+    wire: PriorityRangeFilter,
     repeatable: true,
     scopes: scope_subscribe |
     scope_publish |
@@ -335,7 +339,7 @@ let parameter_metas : Array[ParameterMeta] = [
   },
   {
     kind: parameter_object_property_filter,
-    wire: RangeFilter,
+    wire: PropertyRangeFilter,
     repeatable: true,
     scopes: scope_subscribe |
     scope_publish |
@@ -346,7 +350,7 @@ let parameter_metas : Array[ParameterMeta] = [
   },
   {
     kind: parameter_track_property_filter,
-    wire: RangeFilter,
+    wire: PropertyRangeFilter,
     repeatable: true,
     scopes: scope_request_update | scope_subscribe_tracks,
   },
@@ -450,6 +454,72 @@ pub fn forward_parameter(enabled : Bool) -> MessageParameter {
 }
 
 ///|
+/// Returns a new array sorted stably by ascending parameter type. Message
+/// Parameters are serialized in ascending Type order (Draft 22 §9.20), and
+/// repeated types (such as AUTHORIZATION TOKEN) keep their relative order.
+pub fn sort_parameters(
+  parameters : Array[MessageParameter],
+) -> Array[MessageParameter] {
+  let sorted = parameters.copy()
+  for i = 1; i < sorted.length(); i = i + 1 {
+    let value = sorted[i]
+    let kind = value.kind()
+    let mut j = i
+    while j > 0 && sorted[j - 1].kind() > kind {
+      sorted[j] = sorted[j - 1]
+      j = j - 1
+    }
+    sorted[j] = value
+  }
+  sorted
+}
+
+///|
+/// Merges `updates` into `current` by parameter type, producing an array sorted
+/// in ascending Type order. Every parameter type present in `updates` replaces
+/// all parameters of that type in `current`; other types are kept. Repeated
+/// types within `updates` are retained in their relative order.
+pub fn merge_parameters(
+  current : Array[MessageParameter],
+  updates : Array[MessageParameter],
+) -> Array[MessageParameter] {
+  let left = sort_parameters(current)
+  let right = sort_parameters(updates)
+  let merged : Array[MessageParameter] = []
+  let mut left_index = 0
+  let mut right_index = 0
+  while left_index < left.length() || right_index < right.length() {
+    if left_index == left.length() {
+      merged.push(right[right_index])
+      right_index = right_index + 1
+    } else if right_index == right.length() {
+      merged.push(left[left_index])
+      left_index = left_index + 1
+    } else {
+      let left_kind = left[left_index].kind()
+      let right_kind = right[right_index].kind()
+      if left_kind < right_kind {
+        merged.push(left[left_index])
+        left_index = left_index + 1
+      } else if right_kind < left_kind {
+        merged.push(right[right_index])
+        right_index = right_index + 1
+      } else {
+        while left_index < left.length() && left[left_index].kind() == left_kind {
+          left_index = left_index + 1
+        }
+        while right_index < right.length() &&
+              right[right_index].kind() == right_kind {
+          merged.push(right[right_index])
+          right_index = right_index + 1
+        }
+      }
+    }
+  }
+  merged
+}
+
+///|
 /// The value is the time in milliseconds the subscriber is willing to wait for
 /// a publisher.
 pub fn rendezvous_timeout_parameter(milliseconds : UInt64) -> MessageParameter {
@@ -460,25 +530,26 @@ pub fn rendezvous_timeout_parameter(milliseconds : UInt64) -> MessageParameter {
 fn write_track_name(
   writer : ByteWriter,
   track : TrackName,
-) -> Result[Unit, CodecError] {
-  if track.namespace_fields.length() > max_track_namespace_fields {
-    return Err(InvalidTrackName)
+  limits : CodecLimits,
+) -> Result[Unit, EncodeError] {
+  if track.namespace_fields.length() > track_namespace_fields_limit(limits) {
+    return Err(EncodeError::new(InvalidTrackName))
   }
   writer.write_vi64(track.namespace_fields.length().to_uint64())
   let mut total = track.name.length()
   for field in track.namespace_fields {
     if field.is_empty() {
-      return Err(InvalidTrackName)
+      return Err(EncodeError::new(InvalidTrackName))
     }
     total += field.length()
-    if total > max_track_name_bytes {
-      return Err(InvalidTrackName)
+    if total > track_name_bytes_limit(limits) {
+      return Err(EncodeError::new(InvalidTrackName))
     }
     writer.write_vi64(field.length().to_uint64())
     writer.write_bytes(field)
   }
-  if total > max_track_name_bytes {
-    return Err(InvalidTrackName)
+  if total > track_name_bytes_limit(limits) {
+    return Err(EncodeError::new(InvalidTrackName))
   }
   writer.write_vi64(track.name.length().to_uint64())
   writer.write_bytes(track.name)
@@ -489,18 +560,19 @@ fn write_track_name(
 fn write_namespace(
   writer : ByteWriter,
   track_namespace : TrackNamespace,
-) -> Result[Unit, CodecError] {
-  if track_namespace.fields.length() > max_track_namespace_fields {
-    return Err(InvalidTrackName)
+  limits : CodecLimits,
+) -> Result[Unit, EncodeError] {
+  if track_namespace.fields.length() > track_namespace_fields_limit(limits) {
+    return Err(EncodeError::new(InvalidTrackName))
   }
   let mut total = 0
   for field in track_namespace.fields {
     if field.is_empty() {
-      return Err(InvalidTrackName)
+      return Err(EncodeError::new(InvalidTrackName))
     }
     total += field.length()
-    if total > max_track_name_bytes {
-      return Err(InvalidTrackName)
+    if total > track_name_bytes_limit(limits) {
+      return Err(EncodeError::new(InvalidTrackName))
     }
   }
   writer.write_vi64(track_namespace.fields.length().to_uint64())
@@ -514,9 +586,10 @@ fn write_namespace(
 ///|
 fn encode_track_namespace(
   track_namespace : TrackNamespace,
-) -> Result[Bytes, CodecError] {
+  limits : CodecLimits,
+) -> Result[Bytes, EncodeError] {
   let writer = ByteWriter::new(capacity=64)
-  match write_namespace(writer, track_namespace) {
+  match write_namespace(writer, track_namespace, limits) {
     Ok(_) => Ok(writer.finish())
     Err(error) => Err(error)
   }
@@ -527,18 +600,19 @@ fn encode_track_namespace(
 pub fn join_track_namespace(
   prefix : TrackNamespace,
   suffix : TrackNamespace,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[TrackNamespace, EncodeError] {
   if prefix.fields.length() + suffix.fields.length() >
-    max_track_namespace_fields {
+    track_namespace_fields_limit(limits) {
     return Err(EncodeError::new(InvalidTrackName))
   }
   let fields = prefix.fields.copy()
   for field in suffix.fields {
     fields.push(field)
   }
-  match encode_track_namespace({ fields, }) {
+  match encode_track_namespace({ fields, }, limits) {
     Ok(_) => Ok({ fields, })
-    Err(error) => Err(EncodeError::new(error))
+    Err(error) => Err(error)
   }
 }
 
@@ -546,7 +620,7 @@ pub fn join_track_namespace(
 fn write_location_filter(
   writer : ByteWriter,
   filter : LocationFilter,
-) -> Result[Unit, CodecError] {
+) -> Result[Unit, EncodeError] {
   match filter {
     Unfiltered => writer.write_vi64(0UL)
     RelativeStart(start_group) => {
@@ -560,7 +634,9 @@ fn write_location_filter(
     }
     AbsoluteGroupRange(start_group, start_object, end_group) => {
       if end_group < start_group {
-        return Err(InvalidParameterValue(parameter_location_filter))
+        return Err(
+          EncodeError::new(InvalidParameterValue(parameter_location_filter)),
+        )
       }
       writer.write_vi64(3UL)
       writer.write_vi64(start_group)
@@ -569,7 +645,9 @@ fn write_location_filter(
     }
     AbsoluteRange(start_group, start_object, end_group, end_object) => {
       if end_group < start_group {
-        return Err(InvalidParameterValue(parameter_location_filter))
+        return Err(
+          EncodeError::new(InvalidParameterValue(parameter_location_filter)),
+        )
       }
       writer.write_vi64(4UL)
       writer.write_vi64(start_group)
@@ -753,35 +831,35 @@ fn read_location_filter(
 fn range_filter_body_length(
   kind : UInt64,
   filter : RangeFilter,
-) -> Result[Int32, CodecError] {
+) -> Result[Int32, EncodeError] {
   let mut length = 1
   if kind == parameter_object_property_filter ||
     kind == parameter_track_property_filter {
     match filter.property_type {
       Some(property_type) => length += vi64_width(property_type)
-      None => return Err(InvalidParameterValue(kind))
+      None => return Err(EncodeError::new(InvalidParameterValue(kind)))
     }
   } else if filter.property_type is Some(_) {
-    return Err(InvalidParameterValue(kind))
+    return Err(EncodeError::new(InvalidParameterValue(kind)))
   }
   let mut previous = 0UL
   for i in 0..<filter.ranges.length() {
     let range = filter.ranges[i]
     if range.start < previous {
-      return Err(InvalidParameterValue(kind))
+      return Err(EncodeError::new(InvalidParameterValue(kind)))
     }
     length += vi64_width(range.start - previous)
     match range.end {
       Some(value) => {
         if value < range.start {
-          return Err(InvalidParameterValue(kind))
+          return Err(EncodeError::new(InvalidParameterValue(kind)))
         }
         length += vi64_width(value - range.start)
         previous = value
       }
       None =>
         if i != filter.ranges.length() - 1 {
-          return Err(InvalidParameterValue(kind))
+          return Err(EncodeError::new(InvalidParameterValue(kind)))
         }
     }
   }
@@ -793,11 +871,11 @@ fn write_range_filter(
   writer : ByteWriter,
   kind : UInt64,
   filter : RangeFilter,
-) -> Result[Unit, CodecError] {
+) -> Result[Unit, EncodeError] {
   let set_id = match filter.set_id {
     None => {
       if !filter.ranges.is_empty() || filter.property_type is Some(_) {
-        return Err(InvalidParameterValue(kind))
+        return Err(EncodeError::new(InvalidParameterValue(kind)))
       }
       writer.write_vi64(0UL)
       return Ok(())
@@ -911,7 +989,8 @@ fn read_range_filter(
 fn write_parameter_value(
   writer : ByteWriter,
   parameter : MessageParameter,
-) -> Result[Unit, CodecError] {
+  limits : CodecLimits,
+) -> Result[Unit, EncodeError] {
   match parameter {
     ObjectDeliveryTimeout(value)
     | RendezvousTimeout(value)
@@ -940,12 +1019,12 @@ fn write_parameter_value(
     GroupOrder(Ascending) => writer.write_byte(b'\x01')
     GroupOrder(Descending) => writer.write_byte(b'\x02')
     FillParameters(inner) => {
-      match validate_parameters_scope(inner, FillParameters) {
+      match validate_parameters_scope(inner, ScopeFillParameters) {
         Ok(_) => ()
-        Err(error) => return Err(error)
+        Err(error) => return Err(EncodeError::new(error))
       }
       let body = ByteWriter::new(capacity=0)
-      match write_parameters(body, inner) {
+      match write_parameters(body, inner, limits) {
         Ok(_) => ()
         Err(error) => return Err(error)
       }
@@ -980,7 +1059,7 @@ fn write_parameter_value(
         Err(error) => return Err(error)
       }
     TrackNamespacePrefix(value) =>
-      match write_namespace(writer, value) {
+      match write_namespace(writer, value, limits) {
         Ok(_) => ()
         Err(error) => return Err(error)
       }
@@ -992,20 +1071,21 @@ fn write_parameter_value(
 fn write_parameters(
   writer : ByteWriter,
   parameters : Array[MessageParameter],
-) -> Result[Unit, CodecError] {
+  limits : CodecLimits,
+) -> Result[Unit, EncodeError] {
   writer.write_vi64(parameters.length().to_uint64())
   let mut previous = 0UL
   let mut first = true
   for parameter in parameters {
     let kind = parameter.kind()
     if kind < previous {
-      return Err(OptionsOutOfOrder)
+      return Err(EncodeError::new(ParametersOutOfOrder))
     }
     if !first && kind == previous && !parameter_repeatable(kind) {
-      return Err(DuplicateParameter(kind))
+      return Err(EncodeError::new(DuplicateParameter(kind)))
     }
     writer.write_vi64(kind - previous)
-    match write_parameter_value(writer, parameter) {
+    match write_parameter_value(writer, parameter, limits) {
       Ok(_) => ()
       Err(error) => return Err(error)
     }
@@ -1023,6 +1103,7 @@ fn read_parameter_value(
   kind : UInt64,
   wire : ParameterWire,
   allow_fill_parameters : Bool,
+  limits : CodecLimits,
 ) -> Result[(MessageParameter, Int32), DecodeError] {
   match wire {
     VarInt => {
@@ -1165,7 +1246,7 @@ fn read_parameter_value(
       }
       let body_start = next - body.length()
       let (inner, consumed) = match
-        read_parameters_at(body, 0, body.length(), false) {
+        read_parameters_at(body, 0, body.length(), false, limits) {
         Ok(value) => value
         Err(error) =>
           return Err(
@@ -1181,14 +1262,14 @@ fn read_parameter_value(
           DecodeError::new(MalformedControlMessage, ParameterField, body_start),
         )
       }
-      match validate_parameters_scope(inner, FillParameters) {
+      match validate_parameters_scope(inner, ScopeFillParameters) {
         Ok(_) => ()
         Err(error) =>
           return Err(DecodeError::new(error, ParameterField, body_start))
       }
       Ok((FillParameters(inner), next))
     }
-    RangeFilter => {
+    RangeFilter | PriorityRangeFilter | PropertyRangeFilter => {
       let (filter, next) = match read_range_filter(input, offset, end, kind) {
         Ok(value) => value
         Err(error) => return Err(error)
@@ -1212,7 +1293,7 @@ fn read_parameter_value(
     }
     NamespacePrefix => {
       let (track_namespace, next) = match
-        read_track_namespace_at(input, offset, end) {
+        read_track_namespace_at(input, offset, end, limits) {
         Ok(value) => value
         Err(error) => return Err(error)
       }
@@ -1227,6 +1308,7 @@ fn read_parameters_at(
   offset : Int32,
   end : Int32,
   allow_fill_parameters : Bool,
+  limits : CodecLimits,
 ) -> Result[(Array[MessageParameter], Int32), DecodeError] {
   guard read_vi64_view(input, offset, end) is Some((count, first_next)) else {
     return Err(
@@ -1277,6 +1359,7 @@ fn read_parameters_at(
         kind,
         meta.wire,
         allow_fill_parameters,
+        limits,
       ) {
       Ok(value) => value
       Err(error) => return Err(error)
@@ -1295,6 +1378,7 @@ fn read_namespace_fields_at(
   end : Int32,
   count : UInt64,
   field : DecodeField,
+  limits : CodecLimits,
 ) -> Result[(Array[Bytes], Int32, Int32), DecodeError] {
   let fields : Array[Bytes] = []
   let mut total = 0
@@ -1312,7 +1396,7 @@ fn read_namespace_fields_at(
     let field_end = after_length + length.to_int()
     let value = input[after_length:field_end].to_owned()
     total += value.length()
-    if total > max_track_name_bytes {
+    if total > track_name_bytes_limit(limits) {
       return Err(DecodeError::new(InvalidTrackName, field, next))
     }
     fields.push(value)
@@ -1326,13 +1410,14 @@ fn read_track_at(
   input : BytesView,
   offset : Int32,
   end : Int32,
+  limits : CodecLimits,
 ) -> Result[(TrackName, Int32), DecodeError] {
   guard read_vi64_view(input, offset, end) is Some((field_count, first_next)) else {
     return Err(
       DecodeError::new(MalformedControlMessage, TrackNameField, offset),
     )
   }
-  if field_count > max_track_namespace_fields.to_uint64() {
+  if field_count > track_namespace_fields_limit(limits).to_uint64() {
     return Err(DecodeError::new(InvalidTrackName, TrackNameField, offset))
   }
   let (namespace_fields, total, next) = match
@@ -1342,6 +1427,7 @@ fn read_track_at(
       end,
       field_count,
       TrackNameField,
+      limits,
     ) {
     Ok(value) => value
     Err(error) => return Err(error)
@@ -1351,7 +1437,7 @@ fn read_track_at(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  if total + name.length() > max_track_name_bytes {
+  if total + name.length() > track_name_bytes_limit(limits) {
     return Err(DecodeError::new(InvalidTrackName, TrackNameField, next))
   }
   Ok(({ namespace_fields, name, }, name_end))
@@ -1362,17 +1448,25 @@ fn read_track_namespace_at(
   input : BytesView,
   offset : Int32,
   end : Int32,
+  limits : CodecLimits,
 ) -> Result[(TrackNamespace, Int32), DecodeError] {
   guard read_vi64_view(input, offset, end) is Some((count, first_next)) else {
     return Err(
       DecodeError::new(MalformedControlMessage, TrackNamespaceField, offset),
     )
   }
-  if count > max_track_namespace_fields.to_uint64() {
+  if count > track_namespace_fields_limit(limits).to_uint64() {
     return Err(DecodeError::new(InvalidTrackName, TrackNamespaceField, offset))
   }
   let (fields, _, next) = match
-    read_namespace_fields_at(input, first_next, end, count, TrackNamespaceField) {
+    read_namespace_fields_at(
+      input,
+      first_next,
+      end,
+      count,
+      TrackNamespaceField,
+      limits,
+    ) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
@@ -1384,15 +1478,53 @@ fn read_reason_at(
   input : BytesView,
   offset : Int32,
   end : Int32,
+  limits : CodecLimits,
 ) -> Result[(Bytes, Int32), DecodeError] {
   let (reason, next) = match read_bytes_view(input, offset, end, ReasonField) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  if reason.length() > max_reason_length {
+  if reason.length() > reason_length_limit(limits) {
     return Err(DecodeError::new(MalformedControlMessage, ReasonField, offset))
   }
   Ok((reason, next))
+}
+
+///|
+/// Writes a length-prefixed Track Name byte string with the same
+/// \`max_track_name_bytes\` limit as a Full Track Name, shared by PUBLISH_SKIPPED
+/// and Track Name fields.
+fn write_track_name_bytes(
+  writer : ByteWriter,
+  name : Bytes,
+  limits : CodecLimits,
+) -> Result[Unit, EncodeError] {
+  if name.length() > track_name_bytes_limit(limits) {
+    return Err(EncodeError::new(InvalidTrackName))
+  }
+  writer.write_vi64(name.length().to_uint64())
+  writer.write_bytes(name)
+  Ok(())
+}
+
+///|
+/// Reads a length-prefixed Track Name byte string, applying the same
+/// \`max_track_name_bytes\` limit as a Full Track Name.
+fn read_track_name_bytes(
+  input : BytesView,
+  offset : Int32,
+  end : Int32,
+  field : DecodeField,
+  limits : CodecLimits,
+) -> Result[(Bytes, Int32), DecodeError] {
+  let (name, next) = match read_bytes_view(input, offset, end, field) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  if name.length() > track_name_bytes_limit(limits) {
+    return Err(DecodeError::new(InvalidTrackName, field, offset))
+  }
+  Ok((name, next))
 }
 
 ///|

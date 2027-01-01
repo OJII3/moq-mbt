@@ -174,7 +174,7 @@ fn Session::receive_peer_request(
               )
               continue
             }
-            if @primitives.fetch_range_invalid(start, end) {
+            if @protocol.fetch_range_invalid(start, end) {
               let error = @protocol.RequestErrorMessage::invalid_range()
               let error_bytes = match @protocol.encode_request_error(error) {
                 Ok(value) => value
@@ -637,7 +637,7 @@ fn Session::accept_subscription(
           end,
           false,
           without_fill_parameters(
-            merge_subscription_parameters(inbound.parameters, fill),
+            @protocol.merge_parameters(inbound.parameters, fill),
           ),
         )
         self.requests.track_requests.published_subscriptions[stream].opened_stream_count

@@ -1,16 +1,27 @@
 ///|
-/// Early Draft 22 codecs, using vi64 rather than QUIC's 62-bit varint.
+/// Draft 22 codecs, using vi64 rather than QUIC's 62-bit varint.
 ///
-/// Unknown control message types fail with `UnsupportedControlMessage` and
-/// unknown Message Parameter types with `UnsupportedParameter` (Draft 22 §9,
-/// §9.20). Unknown SETUP options are retained in `Setup.options` instead of
-/// failing decoding (Draft 22 §9.1).
+/// Unknown-extension policy by namespace (Draft 22):
+/// - Control message types: rejected with `UnsupportedControlMessage`
+///   (§9: an endpoint that receives an unknown message type MUST close the
+///   session).
+/// - Message Parameter types: rejected with `UnsupportedParameter` (§9.20: an
+///   endpoint that receives an unknown Message Parameter MUST close the session
+///   with PROTOCOL_VIOLATION; parameters have no length prefix to skip).
+/// - SETUP options: unknown options are ignored and retained generically as
+///   `SetupOption { kind, value }` in `Setup.options` (§9.1: receivers MUST
+///   ignore unrecognized Setup Options and MUST allow duplicates of unknown
+///   ones).
+/// - Track and Object Properties: unknown properties are ignored and retained
+///   in the raw `properties` bytes, which re-encode unchanged (§8.4, §10).
+///   Unknown Mandatory Track Properties are still rejected (§3.7).
+/// - Stream and datagram types: rejected with `InvalidSubgroup` /
+///   `InvalidDatagram` (§6.4.1, §11.2).
 ///
 /// Decoders borrow their input only for the duration of the call; decoded
 /// messages and frames always own their variable-length `properties` and
 /// `payload` bytes.
 #derive(Debug, Eq)
-#non_exhaustive
 pub(all) enum CodecError {
   UnexpectedMessageType(UInt64)
   MalformedOptions
@@ -19,6 +30,7 @@ pub(all) enum CodecError {
   DuplicateParameter(UInt64)
   InvalidOptionValue(UInt64)
   OptionsOutOfOrder
+  ParametersOutOfOrder
   MessageTooLarge
   MalformedControlMessage
   UnsupportedControlMessage(UInt64)
@@ -45,7 +57,6 @@ pub(all) enum CodecError {
 ///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
-#non_exhaustive
 pub(all) enum CodecErrorClass {
   Malformed
   UnsupportedControlMessage
@@ -79,7 +90,10 @@ pub fn CodecError::classification(self : CodecError) -> CodecErrorClass {
     | MalformedPriorObjectIdGap
     | InvalidTrackPropertyValue
     | OptionTypeOverflow => InvalidValue
-    DuplicateOption(_) | DuplicateParameter(_) | OptionsOutOfOrder => Ordering
+    DuplicateOption(_)
+    | DuplicateParameter(_)
+    | OptionsOutOfOrder
+    | ParametersOutOfOrder => Ordering
     MessageTooLarge => TooLarge
     UnexpectedMessageType(_)
     | MalformedOptions
@@ -108,21 +122,55 @@ pub fn CodecError::offending_type(self : CodecError) -> UInt64? {
 ///|
 /// An error found while encoding a locally constructed value. Encoding errors
 /// are local API misuse or invalid values, not peer protocol violations.
+/// `field` and `offset` locate the offending value inside the encoded content
+/// when the failure came from validating a property list or another nested
+/// structure; they are `None` and 0 for errors without a structural location.
 #derive(Debug, Eq)
 pub(all) struct EncodeError {
   cause : CodecError
+  field : DecodeField?
+  offset : Int32
 }
 
 ///|
-#warnings("-missing_doc")
+/// An encoding error without a structural location.
 pub fn EncodeError::new(cause : CodecError) -> EncodeError {
-  { cause, }
+  { cause, field: None, offset: 0, }
+}
+
+///|
+/// An encoding error located at a field and byte offset of the encoded content.
+pub fn EncodeError::at(
+  cause : CodecError,
+  field : DecodeField,
+  offset : Int32,
+) -> EncodeError {
+  { cause, field: Some(field), offset, }
+}
+
+///|
+/// Wraps a decode-time validation error without losing its cause, field, or
+/// offset.
+pub fn EncodeError::from_decode(error : DecodeError) -> EncodeError {
+  { cause: error.cause, field: Some(error.field), offset: error.offset, }
 }
 
 ///|
 #warnings("-missing_doc")
 pub fn EncodeError::cause(self : EncodeError) -> CodecError {
   self.cause
+}
+
+///|
+#warnings("-missing_doc")
+pub fn EncodeError::field(self : EncodeError) -> DecodeField? {
+  self.field
+}
+
+///|
+#warnings("-missing_doc")
+pub fn EncodeError::offset(self : EncodeError) -> Int32 {
+  self.offset
 }
 
 ///|
@@ -383,6 +431,7 @@ fn read_key_value_at(
   offset : Int32,
   end : Int32,
   previous : UInt64,
+  limits : CodecLimits,
 ) -> (UInt64, KeyValue, Int32)? {
   guard read_vi64(input, offset, end) is Some((delta, after_delta)) else {
     return None
@@ -397,7 +446,8 @@ fn read_key_value_at(
   if (kind & 1UL) == 0UL {
     Some((kind, VarInt(number), next))
   } else {
-    if number > max_track_property_blob || number > (end - next).to_uint64() {
+    if number > track_property_blob_limit(limits) ||
+      number > (end - next).to_uint64() {
       return None
     }
     let value_end = next + number.to_int()
@@ -416,12 +466,13 @@ fn walk_property_list(
   end : Int32,
   allow_immutable : Bool,
   visit : (UInt64, KeyValue, Int32) -> Bool,
+  limits : CodecLimits,
 ) -> Result[Bool, DecodeError] {
   let mut next = start
   let mut previous = 0UL
   let mut immutable_seen = false
   while next < end {
-    guard read_key_value_at(root, next, end, previous)
+    guard read_key_value_at(root, next, end, previous, limits)
       is Some((kind, value, after)) else {
       return Err(
         DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
@@ -454,7 +505,8 @@ fn walk_property_list(
       match value {
         Blob(blob_start, blob_end) => {
           let stop = visit(kind, value, value_offset)
-          match walk_property_list(root, blob_start, blob_end, false, visit) {
+          match
+            walk_property_list(root, blob_start, blob_end, false, visit, limits) {
             Err(error) => return Err(error)
             Ok(true) => return Ok(true)
             Ok(false) => ()
@@ -488,8 +540,10 @@ fn walk_property_list(
 fn walk_properties(
   properties : Bytes,
   visit : (UInt64, KeyValue, Int32) -> Bool,
+  limits : CodecLimits,
 ) -> Result[Unit, DecodeError] {
-  match walk_property_list(properties, 0, properties.length(), true, visit) {
+  match
+    walk_property_list(properties, 0, properties.length(), true, visit, limits) {
     Err(error) => Err(error)
     Ok(_) => Ok(())
   }
@@ -499,28 +553,33 @@ fn walk_properties(
 fn find_track_property_varint_at(
   properties : Bytes,
   wanted : UInt64,
+  limits : CodecLimits,
 ) -> Result[(UInt64, Int32)?, DecodeError] {
   let mut found : (UInt64, Int32)? = None
   let mut blob_offset : Int32 = 0
   let mut blob_found = false
   match
-    walk_properties(properties, fn(kind, value, offset) {
-      if kind == wanted {
-        match value {
-          VarInt(number) => {
-            found = Some((number, offset))
-            true
+    walk_properties(
+      properties,
+      fn(kind, value, offset) {
+        if kind == wanted {
+          match value {
+            VarInt(number) => {
+              found = Some((number, offset))
+              true
+            }
+            Blob(_, _) => {
+              blob_found = true
+              blob_offset = offset
+              true
+            }
           }
-          Blob(_, _) => {
-            blob_found = true
-            blob_offset = offset
-            true
-          }
+        } else {
+          false
         }
-      } else {
-        false
-      }
-    }) {
+      },
+      limits,
+    ) {
     Err(error) => Err(error)
     Ok(_) =>
       if blob_found {
@@ -542,8 +601,9 @@ fn find_track_property_varint_at(
 pub fn find_track_property_varint(
   properties : Bytes,
   wanted : UInt64,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[UInt64?, DecodeError] {
-  match find_track_property_varint_at(properties, wanted) {
+  match find_track_property_varint_at(properties, wanted, limits) {
     Ok(Some((value, _))) => Ok(Some(value))
     Ok(None) => Ok(None)
     Err(error) => Err(error)
@@ -555,18 +615,23 @@ pub fn find_track_property_varint(
 pub fn property_varint_values(
   properties : Bytes,
   wanted : UInt64,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Array[UInt64], DecodeError] {
   let values : Array[UInt64] = []
   match
-    walk_properties(properties, fn(kind, value, _offset) {
-      if kind == wanted {
-        match value {
-          VarInt(number) => values.push(number)
-          Blob(_, _) => ()
+    walk_properties(
+      properties,
+      fn(kind, value, _offset) {
+        if kind == wanted {
+          match value {
+            VarInt(number) => values.push(number)
+            Blob(_, _) => ()
+          }
         }
-      }
-      false
-    }) {
+        false
+      },
+      limits,
+    ) {
     Err(error) => Err(error)
     Ok(_) => Ok(values)
   }
@@ -577,22 +642,27 @@ pub fn property_varint_values(
 pub fn property_varint_matches_spans(
   properties : Bytes,
   wanted : UInt64,
-  spans : FixedArray[@primitives.FilterSpan],
+  spans : FixedArray[FilterSpan],
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bool, DecodeError] {
   let mut matched = false
   match
-    walk_properties(properties, fn(kind, value, _offset) {
-      if kind == wanted && !matched {
-        match value {
-          VarInt(number) =>
-            if @primitives.value_in_filter_spans(number, spans) {
-              matched = true
-            }
-          Blob(_, _) => ()
+    walk_properties(
+      properties,
+      fn(kind, value, _offset) {
+        if kind == wanted && !matched {
+          match value {
+            VarInt(number) =>
+              if value_in_filter_spans(number, spans) {
+                matched = true
+              }
+            Blob(_, _) => ()
+          }
         }
-      }
-      false
-    }) {
+        false
+      },
+      limits,
+    ) {
     Err(error) => Err(error)
     Ok(_) => Ok(matched)
   }
@@ -626,19 +696,24 @@ pub fn is_supported_track_property(kind : UInt64) -> Bool {
 /// mandatory property is supported.
 pub fn unknown_mandatory_track_property(
   properties : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[UInt64?, DecodeError] {
   let mut unknown : UInt64? = None
   match
-    walk_properties(properties, fn(kind, _value, _offset) {
-      if kind >= track_property_mandatory_min &&
-        kind <= track_property_mandatory_max &&
-        !is_supported_track_property(kind) {
-        unknown = Some(kind)
-        true
-      } else {
-        false
-      }
-    }) {
+    walk_properties(
+      properties,
+      fn(kind, _value, _offset) {
+        if kind >= track_property_mandatory_min &&
+          kind <= track_property_mandatory_max &&
+          !is_supported_track_property(kind) {
+          unknown = Some(kind)
+          true
+        } else {
+          false
+        }
+      },
+      limits,
+    ) {
     Err(error) => Err(error)
     Ok(_) => Ok(unknown)
   }
@@ -649,18 +724,23 @@ pub fn unknown_mandatory_track_property(
 /// (0x4000-0x7FFF). Such an object is malformed (Draft 22 §3.7).
 pub fn has_mandatory_object_property(
   properties : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bool, DecodeError] {
   let mut mandatory = false
   match
-    walk_properties(properties, fn(kind, _value, _offset) {
-      if kind >= track_property_mandatory_min &&
-        kind <= track_property_mandatory_max {
-        mandatory = true
-        true
-      } else {
-        false
-      }
-    }) {
+    walk_properties(
+      properties,
+      fn(kind, _value, _offset) {
+        if kind >= track_property_mandatory_min &&
+          kind <= track_property_mandatory_max {
+          mandatory = true
+          true
+        } else {
+          false
+        }
+      },
+      limits,
+    ) {
     Err(error) => Err(error)
     Ok(_) => Ok(mandatory)
   }

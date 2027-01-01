@@ -179,6 +179,121 @@ pub fn decode_subgroup_header(input : Bytes) -> DecodeResult[SubgroupHeader] {
 }
 
 ///|
+/// Structural header of one Subgroup frame (Object ID delta and Properties
+/// slice), shared by the frame scanner and the decoder.
+priv struct SubgroupFrameHeader {
+  object_id_delta : UInt64
+  after_delta : Int32
+  properties_start : Int32
+  properties_end : Int32
+  next : Int32
+}
+
+///|
+fn parse_subgroup_frame_header(
+  input : BytesView,
+  has_properties : Bool,
+) -> DecodeResult[SubgroupFrameHeader] {
+  guard read_vi64_view(input, 0, input.length()) is Some((delta, after_delta)) else {
+    return Incomplete(vi64_required(input, 0))
+  }
+  let mut next = after_delta
+  let mut properties_start = next
+  let mut properties_end = next
+  if has_properties {
+    guard read_vi64_view(input, next, input.length())
+      is Some((length, after_length)) else {
+      return Incomplete(vi64_required(input, next))
+    }
+    if length > (input.length() - after_length).to_uint64() {
+      return Incomplete(saturating_frame_end_offset(after_length, length))
+    }
+    properties_start = after_length
+    properties_end = properties_start + length.to_int()
+    next = properties_end
+  }
+  Complete(
+    {
+      object_id_delta: delta,
+      after_delta,
+      properties_start,
+      properties_end,
+      next,
+    },
+    next,
+  )
+}
+
+///|
+/// Structural payload layout of one Subgroup frame (Payload Length, optional
+/// zero-length Object Status, and the total frame extent).
+priv struct SubgroupFramePayload {
+  payload_length : UInt64
+  payload_start : Int32
+  status_value : UInt64?
+  header_validation_length : Int32
+  total_length : Int32
+}
+
+///|
+fn parse_subgroup_frame_payload(
+  input : BytesView,
+  header : SubgroupFrameHeader,
+) -> DecodeResult[SubgroupFramePayload] {
+  guard read_vi64_view(input, header.next, input.length())
+    is Some((payload_length, after_payload_length)) else {
+    return Incomplete(vi64_required(input, header.next))
+  }
+  if payload_length == 0UL {
+    guard read_vi64_view(input, after_payload_length, input.length())
+      is Some((status_value, after_status)) else {
+      return Incomplete(vi64_required(input, after_payload_length))
+    }
+    if status_value != object_status_normal &&
+      status_value != object_status_end_of_group &&
+      status_value != object_status_end_of_track {
+      return Invalid(
+        DecodeError::new(InvalidSubgroup, SubgroupFrameField, after_status),
+      )
+    }
+    if status_value != object_status_normal &&
+      header.properties_end > header.properties_start {
+      return Invalid(
+        DecodeError::new(
+          InvalidSubgroup,
+          SubgroupFrameField,
+          header.after_delta,
+        ),
+      )
+    }
+    Complete(
+      {
+        payload_length,
+        payload_start: after_status,
+        status_value: Some(status_value),
+        header_validation_length: after_status,
+        total_length: after_status,
+      },
+      after_status,
+    )
+  } else {
+    let total = saturating_frame_end_offset(
+      after_payload_length, payload_length,
+    )
+    Complete(
+      {
+        payload_length,
+        payload_start: after_payload_length,
+        status_value: None,
+        header_validation_length: after_payload_length,
+        total_length: total,
+      },
+      total,
+    )
+  }
+}
+
+///|
 /// Decoded frames own their `properties` and `payload` bytes; the input view is
 /// only borrowed for the call.
 #warnings("-missing_doc")
@@ -212,8 +327,9 @@ pub fn SubgroupDecoder::subgroup_id(self : SubgroupDecoder) -> UInt64? {
 pub fn SubgroupDecoder::decode_next(
   self : SubgroupDecoder,
   input : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> DecodeResult[SubgroupFrame] {
-  self.decode_next_view(input)
+  self.decode_next_view(input, limits~)
 }
 
 ///|
@@ -221,8 +337,9 @@ pub fn SubgroupDecoder::decode_next(
 pub fn SubgroupDecoder::decode_next_view(
   self : SubgroupDecoder,
   input : BytesView,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> DecodeResult[SubgroupFrame] {
-  self.decode_next_inner(input, None)
+  self.decode_next_inner(input, None, limits)
 }
 
 ///|
@@ -232,8 +349,9 @@ pub fn SubgroupDecoder::decode_next_with_payload(
   self : SubgroupDecoder,
   header : BytesView,
   payload : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> DecodeResult[SubgroupFrame] {
-  self.decode_next_inner(header, Some(payload))
+  self.decode_next_inner(header, Some(payload), limits)
 }
 
 ///|
@@ -241,111 +359,100 @@ fn SubgroupDecoder::decode_next_inner(
   self : SubgroupDecoder,
   input : BytesView,
   payload_override : Bytes?,
+  limits : CodecLimits,
 ) -> DecodeResult[SubgroupFrame] {
-  guard read_vi64_view(input, 0, input.length())
-    is Some((object_id_delta, after_delta)) else {
-    return Incomplete(vi64_required(input, 0))
+  let header = match
+    parse_subgroup_frame_header(input, self.header.has_properties) {
+    Complete(value, _) => value
+    Incomplete(needed) => return Incomplete(needed)
+    Invalid(error) => return Invalid(error)
   }
   let object_id = match self.previous_object_id {
-    None => object_id_delta
+    None => header.object_id_delta
     Some(previous) => {
       let max = max_vi64_value
-      if previous == max || object_id_delta > max - previous - 1UL {
+      if previous == max || header.object_id_delta > max - previous - 1UL {
         return Invalid(DecodeError::new(InvalidSubgroup, SubgroupFrameField, 0))
       }
-      previous + object_id_delta + 1UL
+      previous + header.object_id_delta + 1UL
     }
   }
-  let mut next = after_delta
   let properties = if self.header.has_properties {
-    guard read_vi64_view(input, next, input.length())
-      is Some((properties_length, after_properties_length)) else {
-      return Incomplete(vi64_required(input, next))
-    }
-    if properties_length >
-      (input.length() - after_properties_length).to_uint64() {
-      return Incomplete(
-        saturating_frame_end_offset(after_properties_length, properties_length),
-      )
-    }
-    let properties_start = after_properties_length
-    let properties_end = properties_start + properties_length.to_int()
-    let value = input[properties_start:properties_end].to_owned()
-    match validate_object_property_values(value) {
+    let value = input[header.properties_start:header.properties_end].to_owned()
+    match validate_object_property_values(value, limits) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
           DecodeError::new(
             error.cause(),
             ObjectPropertiesField,
-            properties_start + error.offset,
+            header.properties_start + error.offset,
           ),
         )
     }
-    match validate_prior_gap_values(value, self.header.group_id, object_id) {
+    match
+      validate_prior_gap_values(value, self.header.group_id, object_id, limits~) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
           DecodeError::new(
             error.cause(),
             ObjectPropertiesField,
-            properties_start + error.offset,
+            header.properties_start + error.offset,
           ),
         )
     }
-    next = properties_end
     value
   } else {
     b""
   }
-  guard read_vi64_view(input, next, input.length())
-    is Some((payload_length, after_payload_length)) else {
-    return Incomplete(vi64_required(input, next))
+  let payload_layout = match parse_subgroup_frame_payload(input, header) {
+    Complete(value, _) => value
+    Incomplete(needed) => return Incomplete(needed)
+    Invalid(error) => return Invalid(error)
   }
-  next = after_payload_length
-  let status = if payload_length == 0UL {
-    guard read_vi64_view(input, next, input.length())
-      is Some((status_value, after_status)) else {
-      return Incomplete(vi64_required(input, next))
-    }
-    next = after_status
-    if status_value == object_status_normal {
-      Normal
-    } else if status_value == object_status_end_of_group {
-      EndOfGroup
-    } else if status_value == object_status_end_of_track {
-      EndOfTrack
-    } else {
-      return Invalid(
-        DecodeError::new(InvalidSubgroup, SubgroupFrameField, next),
-      )
-    }
-  } else {
-    Normal
-  }
-  if status != Normal && !properties.is_empty() {
-    return Invalid(
-      DecodeError::new(InvalidSubgroup, SubgroupFrameField, after_delta),
-    )
+  let status = match payload_layout.status_value {
+    None => Normal
+    Some(value) =>
+      if value == object_status_normal {
+        Normal
+      } else if value == object_status_end_of_group {
+        EndOfGroup
+      } else {
+        EndOfTrack
+      }
   }
   let payload = match payload_override {
     None => {
-      if payload_length > (input.length() - next).to_uint64() {
-        return Incomplete(saturating_frame_end_offset(next, payload_length))
+      if payload_layout.payload_length >
+        (input.length() - payload_layout.payload_start).to_uint64() {
+        return Incomplete(
+          saturating_frame_end_offset(
+            payload_layout.payload_start,
+            payload_layout.payload_length,
+          ),
+        )
       }
-      let end = next + payload_length.to_int()
-      input[next:end].to_owned()
+      let end = payload_layout.payload_start +
+        payload_layout.payload_length.to_int()
+      input[payload_layout.payload_start:end].to_owned()
     }
     Some(value) => {
-      if payload_length != value.length().to_uint64() || next != input.length() {
+      if payload_layout.payload_length != value.length().to_uint64() ||
+        payload_layout.payload_start != input.length() {
         return Invalid(
-          DecodeError::new(InvalidSubgroup, SubgroupFrameField, next),
+          DecodeError::new(
+            InvalidSubgroup,
+            SubgroupFrameField,
+            payload_layout.payload_start,
+          ),
         )
       }
       value
     }
   }
-  let end = next + payload_length.to_int()
+  let end = payload_layout.payload_start +
+    payload_layout.payload_length.to_int()
   let frame = SubgroupFrame::{ object_id, status, properties, payload, }
   self.previous_object_id = Some(object_id)
   if self.resolved_subgroup_id is None {
@@ -368,12 +475,13 @@ fn object_header_delta(
   header : SubgroupHeader,
   previous_object_id : UInt64?,
   object_header : SubgroupObjectHeader,
-) -> Result[UInt64, CodecError] {
+  limits : CodecLimits,
+) -> Result[UInt64, EncodeError] {
   if !header.has_properties && !object_header.properties.is_empty() {
-    return Err(InvalidSubgroup)
+    return Err(EncodeError::new(InvalidSubgroup))
   }
-  match validate_object_property_values(object_header.properties) {
-    Err(_) => return Err(InvalidTrackProperties)
+  match validate_object_property_values(object_header.properties, limits) {
+    Err(error) => return Err(EncodeError::from_decode(error))
     Ok(_) => ()
   }
   match
@@ -381,8 +489,9 @@ fn object_header_delta(
       object_header.properties,
       header.group_id,
       object_header.object_id,
+      limits~,
     ) {
-    Err(_) => return Err(InvalidTrackProperties)
+    Err(error) => return Err(EncodeError::from_decode(error))
     Ok(_) => ()
   }
   if object_header.status != Normal &&
@@ -390,13 +499,13 @@ fn object_header_delta(
       object_header.payload_length != 0UL ||
       !object_header.properties.is_empty()
     ) {
-    return Err(InvalidSubgroup)
+    return Err(EncodeError::new(InvalidSubgroup))
   }
   match previous_object_id {
     None => Ok(object_header.object_id)
     Some(previous) => {
       if object_header.object_id <= previous {
-        return Err(InvalidSubgroup)
+        return Err(EncodeError::new(InvalidSubgroup))
       }
       Ok(object_header.object_id - previous - 1UL)
     }
@@ -408,14 +517,15 @@ fn subgroup_frame_delta(
   header : SubgroupHeader,
   previous_object_id : UInt64?,
   frame : SubgroupFrame,
-) -> Result[UInt64, CodecError] {
+  limits : CodecLimits,
+) -> Result[UInt64, EncodeError] {
   let object_header = SubgroupObjectHeader::{
     object_id: frame.object_id,
     status: frame.status,
     properties: frame.properties,
     payload_length: frame.payload.length().to_uint64(),
   }
-  object_header_delta(header, previous_object_id, object_header)
+  object_header_delta(header, previous_object_id, object_header, limits)
 }
 
 ///|
@@ -477,11 +587,12 @@ pub fn SubgroupEncoder::previous_object_id(self : SubgroupEncoder) -> UInt64? {
 pub fn SubgroupEncoder::encode(
   self : SubgroupEncoder,
   frame : SubgroupFrame,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
   let delta = match
-    subgroup_frame_delta(self.header, self.previous_object_id, frame) {
+    subgroup_frame_delta(self.header, self.previous_object_id, frame, limits) {
     Ok(value) => value
-    Err(error) => return Err(EncodeError::new(error))
+    Err(error) => return Err(error)
   }
   let writer = ByteWriter::new(
     capacity=32 + frame.properties.length() + frame.payload.length(),
@@ -497,11 +608,17 @@ pub fn SubgroupEncoder::encode(
 pub fn SubgroupEncoder::encode_object_header(
   self : SubgroupEncoder,
   object_header : SubgroupObjectHeader,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
   let delta = match
-    object_header_delta(self.header, self.previous_object_id, object_header) {
+    object_header_delta(
+      self.header,
+      self.previous_object_id,
+      object_header,
+      limits,
+    ) {
     Ok(value) => value
-    Err(error) => return Err(EncodeError::new(error))
+    Err(error) => return Err(error)
   }
   let writer = ByteWriter::new(capacity=32 + object_header.properties.length())
   write_subgroup_object_header(writer, self.header, delta, object_header)
@@ -514,11 +631,12 @@ pub fn SubgroupEncoder::encode_object_header(
 pub fn SubgroupEncoder::encoded_size(
   self : SubgroupEncoder,
   frame : SubgroupFrame,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Int32, EncodeError] {
   let delta = match
-    subgroup_frame_delta(self.header, self.previous_object_id, frame) {
+    subgroup_frame_delta(self.header, self.previous_object_id, frame, limits) {
     Ok(value) => value
-    Err(error) => return Err(EncodeError::new(error))
+    Err(error) => return Err(error)
   }
   let writer = ByteWriter::new_counter()
   write_subgroup_frame_with_delta(writer, self.header, delta, frame)
@@ -532,10 +650,12 @@ pub fn encode_subgroup_frame(
   header : SubgroupHeader,
   previous_object_id : UInt64?,
   frame : SubgroupFrame,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
-  let delta = match subgroup_frame_delta(header, previous_object_id, frame) {
+  let delta = match
+    subgroup_frame_delta(header, previous_object_id, frame, limits) {
     Ok(value) => value
-    Err(error) => return Err(EncodeError::new(error))
+    Err(error) => return Err(error)
   }
   let writer = ByteWriter::new(
     capacity=32 + frame.properties.length() + frame.payload.length(),
@@ -550,10 +670,12 @@ pub fn subgroup_frame_encoded_size(
   header : SubgroupHeader,
   previous_object_id : UInt64?,
   frame : SubgroupFrame,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Int32, EncodeError] {
-  let delta = match subgroup_frame_delta(header, previous_object_id, frame) {
+  let delta = match
+    subgroup_frame_delta(header, previous_object_id, frame, limits) {
     Ok(value) => value
-    Err(error) => return Err(EncodeError::new(error))
+    Err(error) => return Err(error)
   }
   let writer = ByteWriter::new_counter()
   write_subgroup_frame_with_delta(writer, header, delta, frame)
@@ -566,11 +688,12 @@ pub fn encode_subgroup_object_header(
   header : SubgroupHeader,
   previous_object_id : UInt64?,
   object_header : SubgroupObjectHeader,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
   let delta = match
-    object_header_delta(header, previous_object_id, object_header) {
+    object_header_delta(header, previous_object_id, object_header, limits) {
     Ok(value) => value
-    Err(error) => return Err(EncodeError::new(error))
+    Err(error) => return Err(error)
   }
   let writer = ByteWriter::new(capacity=32 + object_header.properties.length())
   write_subgroup_object_header(writer, header, delta, object_header)
@@ -583,14 +706,16 @@ pub fn encode_subgroup_object_header(
 pub fn encode_subgroup_stream(
   header : SubgroupHeader,
   frames : Array[SubgroupFrame],
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
   let writer = ByteWriter::new(capacity=64)
   write_subgroup_header(writer, header)
   let mut previous_object_id : UInt64? = None
   for frame in frames {
-    let delta = match subgroup_frame_delta(header, previous_object_id, frame) {
+    let delta = match
+      subgroup_frame_delta(header, previous_object_id, frame, limits) {
       Ok(value) => value
-      Err(error) => return Err(EncodeError::new(error))
+      Err(error) => return Err(error)
     }
     write_subgroup_frame_with_delta(writer, header, delta, frame)
     previous_object_id = Some(frame.object_id)

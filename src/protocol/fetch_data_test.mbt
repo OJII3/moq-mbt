@@ -389,11 +389,11 @@ test "FETCH object properties must be valid KVP lists" {
   }
   assert_encode_cause(
     @protocol.FetchDataEncoder::new(Ascending).encode(FetchDataObject(object)),
-    InvalidFetchObject,
+    InvalidTrackProperties,
   )
   let wire = b"\x3c\x01\x02\x03\x01\x02\x01x"
   assert_decode_cause(
     @protocol.FetchDataDecoder::new(Ascending).decode_next(wire),
-    InvalidFetchObject,
+    InvalidTrackProperties,
   )
 }
