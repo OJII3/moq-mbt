@@ -7,11 +7,31 @@ pub(all) enum Version {
 }
 
 ///|
+priv struct VersionInfo {
+  version : Version
+  alpn : String
+}
+
+///|
+let version_infos : Array[VersionInfo] = [
+  { version: Draft22, alpn: "moqt-22", },
+]
+
+///|
+/// All supported versions in table order.
+pub fn supported_versions() -> Array[Version] {
+  version_infos.map(fn(info) { info.version })
+}
+
+///|
 #warnings("-missing_doc")
 pub fn alpn_for(version : Version) -> String {
-  match version {
-    Draft22 => "moqt-22"
+  for info in version_infos {
+    if info.version == version {
+      return info.alpn
+    }
   }
+  ""
 }
 
 ///|
@@ -49,13 +69,35 @@ pub fn implementation_name_bytes(product : String) -> Bytes {
 }
 
 ///|
+/// Product name advertised in `MOQT_IMPLEMENTATION` by the native probes
+/// (`setup_probe`, `track_probe`) and the interop client. It is also the
+/// generated certificate common name and the MsQuic registration name.
+pub let native_probe_product_name : String = "moq-mbt"
+
+///|
+/// Product name advertised in `MOQT_IMPLEMENTATION` by the relay server.
+pub let relay_product_name : String = "moq-mbt-relay"
+
+///|
+/// Product name advertised in `MOQT_IMPLEMENTATION` by the native example.
+pub let native_example_product_name : String = "moq-mbt-example"
+
+///|
 /// Returns `None` for an identifier that does not name a supported version;
 /// callers must treat that as a fatal negotiation failure.
 pub fn version_from_alpn(alpn : String) -> Version? {
-  match alpn {
-    "moqt-22" => Some(Draft22)
-    _ => None
+  for info in version_infos {
+    if info.alpn == alpn {
+      return Some(info.version)
+    }
   }
+  None
+}
+
+///|
+#warnings("-missing_doc")
+pub fn is_supported_version_alpn(alpn : String) -> Bool {
+  version_from_alpn(alpn) is Some(_)
 }
 
 ///|

@@ -24,7 +24,7 @@ fn RelayCore::reject_track_status(
     reason: b"",
     redirect: b"",
   }
-  match conn.operations.reject_track_status(token, error) {
+  match self.stamp(conn).reject_track_status(token, error) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -68,7 +68,7 @@ fn RelayCore::handle_track_status_request(
         conn, token, @protocol.request_error_does_not_exist,
       )
     Some(message) =>
-      match conn.operations.accept_track_status(token, message) {
+      match self.stamp(conn).accept_track_status(token, message) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => {

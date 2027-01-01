@@ -1,44 +1,4 @@
 ///|
-fn merge_subscription_parameters(
-  current : Array[@protocol.MessageParameter],
-  updates : Array[@protocol.MessageParameter],
-) -> Array[@protocol.MessageParameter] {
-  let merged : Array[@protocol.MessageParameter] = []
-  let mut current_index = 0
-  let mut update_index = 0
-  while current_index < current.length() || update_index < updates.length() {
-    if current_index == current.length() {
-      merged.push(updates[update_index])
-      update_index = update_index + 1
-    } else if update_index == updates.length() {
-      merged.push(current[current_index])
-      current_index = current_index + 1
-    } else {
-      let current_kind = current[current_index].kind()
-      let update_kind = updates[update_index].kind()
-      if current_kind < update_kind {
-        merged.push(current[current_index])
-        current_index = current_index + 1
-      } else if update_kind < current_kind {
-        merged.push(updates[update_index])
-        update_index = update_index + 1
-      } else {
-        while current_index < current.length() &&
-              current[current_index].kind() == current_kind {
-          current_index = current_index + 1
-        }
-        while update_index < updates.length() &&
-              updates[update_index].kind() == update_kind {
-          merged.push(updates[update_index])
-          update_index = update_index + 1
-        }
-      }
-    }
-  }
-  merged
-}
-
-///|
 /// FILL_PARAMETERS (Draft 22) applies only to the message that carries it, so it
 /// is not retained as subscription state.
 fn without_fill_parameters(
@@ -73,6 +33,10 @@ fn Session::reject_published_subscription_updates(
     }
   } else if self.requests.inbound_subscription(stream) is Some(inbound) {
     inbound.core.state = Terminal
+    self.requests.relink_inbound_subscription(
+      stream,
+      inbound.publisher_request_id,
+    )
   }
   subscription.pending_failure = Some({
     code: 8UL,
@@ -193,7 +157,7 @@ fn Session::receive_peer_subscription_update(
     subscription.pending_updates[subscription.pending_updates.length() - 1].effective_parameters
   }
   let effective_parameters = without_fill_parameters(
-    merge_subscription_parameters(previous, parameters),
+    @protocol.merge_parameters(previous, parameters),
   )
   let pending = PendingSubscriptionUpdate::{
     request_id: update_id,
@@ -267,7 +231,10 @@ fn Session::update_subscription(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let update_id = self.allocate_request_id()
+  let update_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let bytes = match
     @protocol.encode_request_update(
       { request_id: update_id.to_uint64(), parameters: prepared.parameters, },
@@ -277,7 +244,7 @@ fn Session::update_subscription(
     Err(error) => return Err(Encoding(error))
   }
   let effective_parameters = without_fill_parameters(
-    merge_subscription_parameters(request.parameters, prepared.parameters),
+    @protocol.merge_parameters(request.parameters, prepared.parameters),
   )
   if range_filters_invalid(effective_parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
@@ -288,7 +255,7 @@ fn Session::update_subscription(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let desired_parameters = merge_subscription_parameters(
+  let desired_parameters = @protocol.merge_parameters(
     request.desired_parameters,
     normalized_update,
   )
@@ -313,7 +280,7 @@ fn Session::update_subscription(
       fetch_location(0xffffffffffffffffUL, 0UL),
       true,
       without_fill_parameters(
-        merge_subscription_parameters(effective_parameters, inner),
+        @protocol.merge_parameters(effective_parameters, inner),
       ),
     )
   }
@@ -412,7 +379,7 @@ fn Session::publish_state_notify(
         Some((explicit_group, explicit_object)) if explicit_group == group_id &&
           explicit_object == object_id => parameters
         _ =>
-          merge_subscription_parameters(parameters, [
+          @protocol.merge_parameters(parameters, [
             LargestObject(group_id, object_id),
           ])
       }
@@ -428,7 +395,7 @@ fn Session::publish_state_notify(
   let was_forwarding = subscription.forward
   let location_filter_updated = subscription_filter_parameter(wire_parameters)
     is Some(_)
-  let merged = merge_subscription_parameters(
+  let merged = @protocol.merge_parameters(
     subscription.parameters,
     without_fill_parameters(wire_parameters),
   )
@@ -526,10 +493,9 @@ fn Session::accept_subscription_update(
     subscription_largest_location(response.parameters) is None {
     match response_largest {
       Some((group_id, object_id)) =>
-        response_parameters = merge_subscription_parameters(
-          response_parameters,
-          [LargestObject(group_id, object_id)],
-        )
+        response_parameters = @protocol.merge_parameters(response_parameters, [
+          LargestObject(group_id, object_id),
+        ])
       None => ()
     }
   }
@@ -538,10 +504,9 @@ fn Session::accept_subscription_update(
     subscription_largest_location(response.parameters) is None {
     match response_largest {
       Some((group_id, object_id)) =>
-        response_parameters = merge_subscription_parameters(
-          response_parameters,
-          [LargestObject(group_id, object_id)],
-        )
+        response_parameters = @protocol.merge_parameters(response_parameters, [
+          LargestObject(group_id, object_id),
+        ])
       None => ()
     }
   }
@@ -584,6 +549,7 @@ fn Session::accept_subscription_update(
     subscription.parameters,
     @protocol.track_property_subgroup_delivery_timeout,
   )
+  self.refresh_pending_object_finish_deadlines(stream)
   if !was_forwarding && forwarding {
     subscription.joining_location = match response_largest {
       Some((group_id, object_id)) =>
@@ -628,7 +594,7 @@ fn Session::accept_subscription_update(
           end,
           false,
           without_fill_parameters(
-            merge_subscription_parameters(subscription.parameters, fill),
+            @protocol.merge_parameters(subscription.parameters, fill),
           ),
         )
         subscription.opened_stream_count = subscription.opened_stream_count +
@@ -689,7 +655,13 @@ fn Session::reject_subscription_update(
   match self.subscription_stream_publisher(stream) {
     Some(owner) if !owner.local_publish() =>
       match self.requests.inbound_subscription(stream) {
-        Some(inbound) => inbound.core.state = Terminal
+        Some(inbound) => {
+          inbound.core.state = Terminal
+          self.requests.relink_inbound_subscription(
+            stream,
+            inbound.publisher_request_id,
+          )
+        }
         None => ()
       }
     _ =>
@@ -716,11 +688,17 @@ fn Session::abort_subscription_object_streams(
   subscription_stream : StreamId,
   error_code : UInt64,
 ) -> (Array[StreamId], Array[SessionAction]) {
-  self.objects.cancel_pending_for_subscription(subscription_stream, error_code)
-  let streams = self.objects.outgoing_streams_for(subscription_stream)
+  for
+    token in self.objects.cancel_pending_for_subscription(
+      subscription_stream, error_code,
+    ) {
+    self.deadlines.clear_key(PendingObjectFinish(token))
+    self.objects.group_states.remove(token)
+  }
+  let streams = self.streams.outgoing_streams_for(subscription_stream)
   let actions : Array[SessionAction] = []
   for stream in streams {
-    if self.objects.outgoing(stream) is Some(outgoing) {
+    if self.streams.outgoing(stream) is Some(outgoing) {
       if !outgoing.abort_sent {
         outgoing.abort_sent = true
         actions.push(AbortSend(stream, error_code))

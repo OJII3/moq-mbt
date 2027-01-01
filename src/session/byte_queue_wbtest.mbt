@@ -19,26 +19,23 @@ test "ByteQueue appends chunks and consumes prefixes without changing bytes" {
 }
 
 ///|
-test "ByteQueue keeps compaction and chunk handoff consistent" {
+test "ByteQueue keeps compaction and remainder handoff consistent" {
   let source = ByteQueue::new()
   source.append(b"abcdef")
   source.consume(2)
   assert_eq(source.peek_range(1, 3), b"def")
   let destination = ByteQueue::new()
   destination.append(b"01")
-  destination.append_queue(source)
-  assert_true(source.is_empty())
-  assert_eq(destination.to_bytes(), b"01cdef")
-
   let remainder = destination.take_remainder()
   assert_true(destination.is_empty())
-  assert_eq(remainder.length(), 6)
+  assert_eq(remainder.length(), 2)
   let replacement = ByteQueue::new()
   replacement.append(b"xy")
   destination.replace_with(replacement)
   assert_true(replacement.is_empty())
   assert_eq(destination.to_bytes(), b"xy")
-  assert_eq(remainder.to_bytes(), b"01cdef")
+  assert_eq(remainder.to_bytes(), b"01")
+  assert_eq(source.to_bytes(), b"cdef")
 }
 
 ///|

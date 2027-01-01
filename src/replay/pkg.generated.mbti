@@ -3,7 +3,6 @@ package "OJII3/moq-mbt/replay"
 
 import {
   "OJII3/moq-mbt/driver",
-  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
 }
@@ -21,9 +20,9 @@ pub fn ReplayResponder::pending_fetches(Self) -> Int32
 pub fn ReplayResponder::poll(Self, @driver.SessionOperations) -> Unit
 
 pub(all) struct ReplayResponderConfig {
-  max_pending_fetches : Int32
-  max_pending_objects : Int32
-  max_pending_bytes : Int64
+  max_pending_fetches : UInt64
+  max_pending_objects : UInt64
+  max_pending_bytes : UInt64
   accept_subscriptions : Bool
 }
 pub fn ReplayResponderConfig::default() -> Self
@@ -34,15 +33,15 @@ pub fn TrackHistory::contains(Self, @protocol.TrackName) -> Bool
 pub fn TrackHistory::latest(Self, @protocol.TrackName) -> (UInt64, UInt64)?
 pub fn TrackHistory::new(config? : TrackHistoryConfig) -> Self
 pub fn TrackHistory::object_count(Self) -> Int32
-pub fn TrackHistory::range(Self, @protocol.TrackName, @primitives.FetchLocation, @primitives.FetchLocation, descending? : Bool) -> Array[@protocol.FetchObject]
+pub fn TrackHistory::range(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, descending? : Bool) -> Array[@protocol.FetchObject]
 pub fn TrackHistory::remove(Self, @protocol.TrackName) -> Unit
-pub fn TrackHistory::total_bytes(Self) -> Int64
+pub fn TrackHistory::total_bytes(Self) -> UInt64
 
 pub(all) struct TrackHistoryConfig {
-  max_objects_per_track : Int32
-  max_bytes_per_track : Int64
-  max_tracks : Int32
-  max_bytes_total : Int64
+  max_objects_per_track : UInt64
+  max_bytes_per_track : UInt64
+  max_tracks : UInt64
+  max_bytes_total : UInt64
 }
 pub fn TrackHistoryConfig::default() -> Self
 

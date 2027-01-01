@@ -2,7 +2,6 @@
 package "OJII3/moq-mbt/session"
 
 import {
-  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "moonbitlang/core/debug",
 }
@@ -11,6 +10,8 @@ import {
 pub fn fill_latest_parameters(UInt64) -> Array[@protocol.MessageParameter]
 
 pub fn initial_group_id_from_epoch_ms(UInt64) -> UInt64
+
+pub fn setup_for_webtransport(@protocol.Setup) -> @protocol.Setup
 
 // Errors
 
@@ -245,7 +246,7 @@ pub fn ObjectWriter::write_effects(Self, Bytes) -> Result[SessionEffects, Sessio
 #non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum PeerFetchBounds {
-  Resolved(@primitives.FetchLocation, @primitives.FetchLocation)
+  Resolved(@protocol.FetchLocation, @protocol.FetchLocation)
   Unresolved
 }
 
@@ -326,8 +327,8 @@ pub fn Session::close_effects(Self, UInt64, Bytes) -> SessionEffects
 pub fn Session::datagram_track(Self, DatagramToken) -> @protocol.TrackName?
 pub fn Session::desired_subscriptions(Self) -> Array[DesiredSubscription]
 pub fn Session::expire_auth_token_alias(Self, UInt64) -> Result[Unit, SessionError]
-pub fn Session::fetch_track_effects(Self, @protocol.TrackName, @primitives.FetchLocation, @primitives.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
-pub fn Session::fill_fetch_bounds(Self, RequestId) -> (@primitives.FetchLocation, @primitives.FetchLocation)?
+pub fn Session::fetch_track_effects(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
+pub fn Session::fill_fetch_bounds(Self, RequestId) -> (@protocol.FetchLocation, @protocol.FetchLocation)?
 pub fn Session::fill_fetch_timeout_ms(Self, RequestId) -> UInt64?
 pub fn Session::finish_fetch_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
 pub fn Session::finish_object_stream_effects(Self, StreamId) -> Result[SessionEffects, SessionError]
@@ -336,6 +337,8 @@ pub fn Session::forget_desired_subscriptions_effects(Self, @protocol.TrackName) 
 pub fn Session::goaway_deadline_ms(Self) -> UInt64?
 pub fn Session::goaway_received(Self) -> Bool
 pub fn Session::is_closed(Self) -> Bool
+pub fn Session::local_max_filter_ranges(Self) -> UInt64
+pub fn Session::local_max_request_updates(Self) -> UInt64
 pub fn Session::max_datagram_length(Self) -> Int32
 pub fn Session::new(SessionRole, @protocol.Version, @protocol.Setup, desired_subscriptions? : Array[DesiredSubscription], config? : SessionConfig) -> Result[Self, SessionError]
 pub fn Session::next_deadline_ms(Self) -> UInt64?
@@ -343,6 +346,7 @@ pub fn Session::next_group_id(Self, @protocol.TrackName) -> UInt64?
 pub fn Session::open_next_object_group_effects(Self, StreamId, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, SessionEffects), SessionError]
 pub fn Session::open_object_group_effects(Self, StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, SessionEffects), SessionError]
 pub fn Session::open_object_stream_effects(Self, StreamId, @protocol.SubgroupHeader) -> Result[(ObjectStreamToken, SessionEffects), SessionError]
+pub fn Session::peer_max_filter_ranges(Self) -> UInt64
 pub fn Session::peer_max_request_updates(Self) -> UInt64
 pub fn Session::publish_application_namespace_effects(Self, @protocol.TrackNamespace) -> Result[SessionEffects, SessionError]
 pub fn Session::publish_done_effects(Self, StreamId, UInt64, Bytes) -> Result[SessionEffects, SessionError]
@@ -397,7 +401,6 @@ pub fn Session::update_subscription_effects(Self, RequestId, Array[@protocol.Mes
 pub fn Session::update_subscription_latest_effects(Self, RequestId, UInt64, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::withdraw_application_namespace_effects(Self, @protocol.TrackNamespace) -> Result[SessionEffects, SessionError]
 
-#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionAction {
   OpenStream(StreamDirection, StreamPurpose)
@@ -490,6 +493,8 @@ pub(all) enum SessionError {
   DeliveryTimeoutUnsupported
   ClockNotInitialized
   GroupIdExhausted
+  RequestIdExhausted
+  ObjectStreamCountExhausted
   ObjectPayloadLengthMismatch
   BufferLimitExceeded
   TooManyRequestUpdates

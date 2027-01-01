@@ -11,7 +11,9 @@ fn relay_setup(config : RelayConfig) -> @protocol.Setup {
     },
     {
       kind: @protocol.setup_option_moqt_implementation,
-      value: Data(@protocol.implementation_name_bytes("moq-mbt-relay")),
+      value: Data(
+        @protocol.implementation_name_bytes(@protocol.relay_product_name),
+      ),
     },
   ]
   if config.session_config.max_request_updates > 0UL {
@@ -60,8 +62,7 @@ pub fn RelayCore::new(config : RelayConfig) -> RelayCore {
     cleanup_queue: [],
     retry_deadline_ms: None,
     retry_links: {},
-    cache_bytes: 0UL,
-    buffered_bytes: 0UL,
+    buffers: BufferBudget::new(),
     unexpected_session_errors: 0UL,
     stale_session_errors: 0UL,
     driver_failures: 0UL,
@@ -97,8 +98,8 @@ pub fn RelayCore::stats(self : RelayCore) -> RelayStats {
     dropped_datagrams: self.dropped_datagrams,
     link_overflows: self.link_overflows,
     cache_rejected_objects: self.cache_rejected_objects,
-    cache_bytes: self.cache_bytes,
-    buffered_bytes: self.buffered_bytes,
+    cache_bytes: self.buffers.cache_bytes(),
+    buffered_bytes: self.buffers.buffered_bytes(),
     retained_bytes: self.retained_bytes(),
     failure_overflows: self.failure_overflows,
   }
@@ -114,7 +115,7 @@ pub fn RelayCore::take_failures(self : RelayCore) -> Array[RelayFailure] {
 
 ///|
 fn RelayCore::retained_bytes(self : RelayCore) -> UInt64 {
-  self.buffered_bytes + self.cache_bytes
+  self.buffers.retained_bytes()
 }
 
 ///|
@@ -145,6 +146,75 @@ pub fn RelayCore::current_time_ms(self : RelayCore) -> UInt64 {
 }
 
 ///|
+fn RelayCore::stamp_time(self : RelayCore, conn : RelayConnection) -> Unit {
+  (conn.port.set_time)(self.now_ms)
+}
+
+///|
+fn RelayCore::stamp(
+  self : RelayCore,
+  conn : RelayConnection,
+) -> @driver.SessionOperations {
+  self.stamp_time(conn)
+  conn.operations
+}
+
+///|
+fn RelayCore::port_failed(self : RelayCore, conn : RelayConnection) -> Bool {
+  self.stamp_time(conn)
+  (conn.port.failed)()
+}
+
+///|
+fn RelayCore::port_receive(
+  self : RelayCore,
+  conn : RelayConnection,
+  event : @session.SessionEvent,
+) -> Unit {
+  self.stamp_time(conn)
+  (conn.port.receive)(event)
+}
+
+///|
+fn RelayCore::port_tick(self : RelayCore, conn : RelayConnection) -> Unit {
+  self.stamp_time(conn)
+  (conn.port.tick)()
+}
+
+///|
+fn RelayCore::port_next_deadline_ms(
+  self : RelayCore,
+  conn : RelayConnection,
+) -> UInt64? {
+  self.stamp_time(conn)
+  (conn.port.next_deadline_ms)()
+}
+
+///|
+fn RelayCore::port_take_notices(
+  self : RelayCore,
+  conn : RelayConnection,
+) -> Array[@session.SessionNotice] {
+  self.stamp_time(conn)
+  (conn.port.take_notices)()
+}
+
+///|
+fn RelayCore::port_take_opened_streams(
+  self : RelayCore,
+  conn : RelayConnection,
+) -> Array[(@session.StreamPurpose, @session.StreamId)] {
+  self.stamp_time(conn)
+  (conn.port.take_opened_streams)()
+}
+
+///|
+fn RelayCore::port_close(self : RelayCore, conn : RelayConnection) -> Unit {
+  self.stamp_time(conn)
+  (conn.port.close)()
+}
+
+///|
 /// Register a connection port and return the relay-assigned connection ID.
 /// If the core is already closed or draining, or the connection limit is
 /// reached, the port is closed and `None` is returned. The core delivers its
@@ -156,6 +226,7 @@ pub fn RelayCore::add_connection(
   if self.closed ||
     self.draining ||
     self.connections.length().to_uint64() >= self.config.max_connections {
+    (port.set_time)(self.now_ms)
     (port.close)()
     return None
   }
@@ -167,7 +238,6 @@ pub fn RelayCore::add_connection(
     id,
     port,
     operations,
-    buffered_bytes: 0UL,
     closing: false,
     started: false,
     draining: false,
@@ -202,7 +272,7 @@ pub fn RelayCore::add_connection(
 /// Whether connection `id` exists and is neither closing nor failed.
 pub fn RelayCore::connection_active(self : RelayCore, id : Int64) -> Bool {
   match self.connections.get(id) {
-    Some(conn) => !conn.closing && !conn.failed()
+    Some(conn) => !conn.closing && !self.port_failed(conn)
     None => false
   }
 }
@@ -229,7 +299,7 @@ pub fn RelayCore::connected(
   match self.connections.get(id) {
     None => ()
     Some(conn) => {
-      if conn.started || conn.closing || conn.failed() {
+      if conn.started || conn.closing || self.port_failed(conn) {
         return
       }
       if self.draining {
@@ -237,21 +307,22 @@ pub fn RelayCore::connected(
         return
       }
       conn.started = true
-      (conn.port.set_time)(self.now_ms)
+      self.stamp_time(conn)
       match capability {
         None => {
           self.queue_cleanup(id)
           return
         }
         Some(value) =>
-          (conn.port.receive)(
+          self.port_receive(
+            conn,
             DatagramSendCapabilityChanged(
               enabled=value.enabled,
               max_length=value.max_length,
             ),
           )
       }
-      match conn.operations.start() {
+      match self.stamp(conn).start() {
         Ok(_) => ()
         Err(Driver(_)) => self.note_driver_failed(conn)
         Err(Session(error)) => {
@@ -315,7 +386,7 @@ pub fn RelayCore::close(self : RelayCore) -> Unit {
     match self.connections.remove_and_get(id) {
       Some(conn) => {
         conn.closing = true
-        (conn.port.close)()
+        self.port_close(conn)
       }
       None => ()
     }
@@ -338,8 +409,8 @@ pub fn RelayCore::drain(self : RelayCore) -> Unit {
   self.draining = true
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.closing || conn.failed() {
-      if conn.failed() {
+    if conn.closing || self.port_failed(conn) {
+      if self.port_failed(conn) {
         self.note_driver_failed(conn)
       }
       self.queue_cleanup(id)
@@ -356,7 +427,7 @@ pub fn RelayCore::drain(self : RelayCore) -> Unit {
       uri: self.config.goaway_uri,
       timeout_ms: self.config.goaway_timeout_ms,
     }
-    match conn.operations.send_goaway(message) {
+    match self.stamp(conn).send_goaway(message) {
       Ok(_) => {
         conn.goaway_sent = true
         conn.drain_deadline_ms = if self.config.goaway_timeout_ms == 0UL {
@@ -404,8 +475,7 @@ fn RelayCore::release_all_relay_state(self : RelayCore) -> Unit {
   self.cleanup_queue.clear()
   self.retry_deadline_ms = None
   self.retry_links.clear()
-  self.cache_bytes = 0UL
-  self.buffered_bytes = 0UL
+  self.buffers.clear()
 }
 
 ///|
@@ -449,14 +519,13 @@ fn RelayCore::queue_cleanup(self : RelayCore, id : Int64) -> Unit {
 fn RelayCore::tick_drivers(self : RelayCore) -> Unit {
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.failed() {
+    if self.port_failed(conn) {
       self.note_driver_failed(conn)
       self.queue_cleanup(id)
       continue
     }
-    (conn.port.set_time)(self.now_ms)
-    (conn.port.tick)()
-    if conn.failed() {
+    self.port_tick(conn)
+    if self.port_failed(conn) {
       self.note_driver_failed(conn)
       self.queue_cleanup(id)
     }
@@ -469,18 +538,18 @@ fn RelayCore::drain_driver_outputs(self : RelayCore) -> Unit {
     let mut drained = false
     for id in self.connection_ids() {
       guard self.connections.get(id) is Some(conn) else { continue }
-      if conn.failed() {
+      if self.port_failed(conn) {
         self.discard_driver_outputs(conn)
         self.note_driver_failed(conn)
         self.queue_cleanup(id)
         continue
       }
-      let opened = (conn.port.take_opened_streams)()
+      let opened = self.port_take_opened_streams(conn)
       if !opened.is_empty() {
         drained = true
         if !conn.closing {
           for pair in opened {
-            if conn.failed() || !self.connections.contains(id) {
+            if self.port_failed(conn) || !self.connections.contains(id) {
               break
             }
             if conn.closing {
@@ -490,17 +559,17 @@ fn RelayCore::drain_driver_outputs(self : RelayCore) -> Unit {
           }
         }
       }
-      let notices = (conn.port.take_notices)()
+      let notices = self.port_take_notices(conn)
       if !notices.is_empty() {
         drained = true
         for notice in notices {
-          if conn.failed() || !self.connections.contains(id) {
+          if self.port_failed(conn) || !self.connections.contains(id) {
             break
           }
           self.handle_notice(conn, notice)
         }
       }
-      if conn.failed() {
+      if self.port_failed(conn) {
         self.discard_driver_outputs(conn)
         self.note_driver_failed(conn)
         self.queue_cleanup(id)
@@ -522,8 +591,8 @@ fn RelayCore::discard_driver_outputs(
   conn : RelayConnection,
 ) -> Unit {
   ignore(self)
-  ignore((conn.port.take_opened_streams)())
-  ignore((conn.port.take_notices)())
+  ignore(self.port_take_opened_streams(conn))
+  ignore(self.port_take_notices(conn))
 }
 
 ///|
@@ -592,15 +661,15 @@ fn RelayCore::record_dropped_datagram(
 fn RelayCore::flush_pending_outputs(self : RelayCore) -> Unit {
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    if conn.closing || conn.failed() {
+    if conn.closing || self.port_failed(conn) {
       continue
     }
     self.flush_connection_links(conn)
-    if conn.closing || conn.failed() {
+    if conn.closing || self.port_failed(conn) {
       continue
     }
     for request_id in sorted_request_id_keys(conn.fetch_responses) {
-      if conn.closing || conn.failed() {
+      if conn.closing || self.port_failed(conn) {
         break
       }
       self.flush_fetch_response(conn, request_id)
@@ -619,9 +688,9 @@ fn RelayCore::drain_opened_streams(
   self : RelayCore,
   conn : RelayConnection,
 ) -> Unit {
-  let opened = (conn.port.take_opened_streams)()
+  let opened = self.port_take_opened_streams(conn)
   for pair in opened {
-    if conn.closing || conn.failed() {
+    if conn.closing || self.port_failed(conn) {
       break
     }
     self.handle_opened_stream(conn, pair.0, pair.1)
@@ -641,7 +710,9 @@ fn RelayCore::handle_opened_stream(
         Some(target) =>
           if target.retired || target.dead {
             match
-              conn.operations.abort_object_stream(
+              self
+              .stamp(conn)
+              .abort_object_stream(
                 stream, @protocol.stream_reset_internal_error,
               ) {
               Ok(_) => ()
@@ -660,9 +731,9 @@ fn RelayCore::handle_opened_stream(
           }
         None =>
           match
-            conn.operations.abort_object_stream(
-              stream, @protocol.stream_reset_internal_error,
-            ) {
+            self
+            .stamp(conn)
+            .abort_object_stream(stream, @protocol.stream_reset_internal_error) {
             Ok(_) => ()
             Err(Driver(_)) => self.queue_cleanup(conn.id)
             Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -749,11 +820,15 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   for stream in sorted_stream_keys(conn.upstream_streams) {
     match conn.upstream_streams.remove_and_get(stream) {
       Some(state) =>
-        for target_id in state.targets {
-          match self.find_target(target_id) {
-            Some(target) =>
-              if !target.retired {
-                self.abort_downstream_target(target)
+        for entry in state.targets {
+          match self.connections.get(entry.0) {
+            Some(target_conn) =>
+              match target_conn.targets.get(entry.1) {
+                Some(target) =>
+                  if !target.retired {
+                    self.abort_downstream_target(target)
+                  }
+                None => ()
               }
             None => ()
           }
@@ -788,7 +863,7 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
         link.drain_deadline_ms = None
         link.retry_on_timer = false
         self.clear_publish_done_retry(link)
-        self.subtract_buffered_bytes(link.queued_datagram_bytes)
+        self.buffers.release(Connection(conn.id), link.queued_datagram_bytes)
         link.queued_datagram_bytes = 0UL
         link.scheduler.remove_datagrams()
         link.active_targets.clear()
@@ -842,8 +917,8 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   }
   conn.fetch_responses.clear()
   conn.fetch_response_bytes = 0UL
-  conn.buffered_bytes = 0UL
-  (conn.port.close)()
+  self.buffers.remove_connection(conn.id)
+  self.port_close(conn)
 }
 
 ///|
@@ -861,23 +936,7 @@ fn RelayCore::release_target_buffer(
     None => ()
   }
   target.buffered_bytes = 0UL
-  if bytes >= self.buffered_bytes {
-    self.buffered_bytes = 0UL
-  } else {
-    self.buffered_bytes = self.buffered_bytes - bytes
-  }
-  self.subtract_connection_buffered_bytes(target.connection_id, bytes)
-}
-
-///|
-fn RelayCore::connection_buffered_bytes(
-  self : RelayCore,
-  connection_id : Int64,
-) -> UInt64 {
-  match self.connections.get(connection_id) {
-    Some(conn) => conn.buffered_bytes
-    None => 0UL
-  }
+  self.buffers.release(Connection(target.connection_id), bytes)
 }
 
 ///|
@@ -886,10 +945,7 @@ fn RelayCore::add_connection_buffered_bytes(
   connection_id : Int64,
   bytes : UInt64,
 ) -> Unit {
-  match self.connections.get(connection_id) {
-    Some(conn) => conn.buffered_bytes = conn.buffered_bytes + bytes
-    None => ()
-  }
+  self.buffers.add(Connection(connection_id), bytes)
 }
 
 ///|
@@ -898,24 +954,37 @@ fn RelayCore::subtract_connection_buffered_bytes(
   connection_id : Int64,
   bytes : UInt64,
 ) -> Unit {
-  match self.connections.get(connection_id) {
-    Some(conn) =>
-      conn.buffered_bytes = if bytes >= conn.buffered_bytes {
-        0UL
-      } else {
-        conn.buffered_bytes - bytes
-      }
-    None => ()
-  }
+  self.buffers.release(Connection(connection_id), bytes)
 }
 
 ///|
-fn RelayCore::subtract_buffered_bytes(self : RelayCore, bytes : UInt64) -> Unit {
-  self.buffered_bytes = if bytes >= self.buffered_bytes {
-    0UL
-  } else {
-    self.buffered_bytes - bytes
-  }
+fn RelayCore::aggregate_buffer_would_exceed(
+  self : RelayCore,
+  connection_id : Int64,
+  bytes : UInt64,
+) -> Bool {
+  buffer_would_exceed(
+    self.buffers.connection_bytes(connection_id),
+    bytes,
+    self.config.max_buffered_bytes_per_connection,
+  ) ||
+  buffer_would_exceed(
+    self.retained_bytes(),
+    bytes,
+    self.config.max_buffered_bytes_total,
+  )
+}
+
+///|
+fn RelayCore::buffer_budget_would_exceed(
+  self : RelayCore,
+  connection_id : Int64,
+  destination_bytes : UInt64,
+  destination_cap : UInt64,
+  bytes : UInt64,
+) -> Bool {
+  buffer_would_exceed(destination_bytes, bytes, destination_cap) ||
+  self.aggregate_buffer_would_exceed(connection_id, bytes)
 }
 
 ///|
@@ -997,8 +1066,8 @@ fn RelayCore::abort_downstream_target_with_code(
     Some(stream) =>
       match self.connections.get(target.connection_id) {
         Some(target_conn) =>
-          if !target_conn.closing && !target_conn.failed() {
-            match target_conn.operations.abort_object_stream(stream, code) {
+          if !target_conn.closing && !self.port_failed(target_conn) {
+            match self.stamp(target_conn).abort_object_stream(stream, code) {
               Ok(_) => ()
               Err(Driver(_)) => self.queue_cleanup(target_conn.id)
               Err(Session(error)) =>
@@ -1038,7 +1107,8 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
   if self.draining && self.connections.is_empty() {
     return Some(self.now_ms)
   }
-  for (_, conn) in self.connections {
+  for id in self.connection_ids() {
+    guard self.connections.get(id) is Some(conn) else { continue }
     if conn.closing {
       return Some(self.now_ms)
     }
@@ -1050,7 +1120,8 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
   for pending in self.pending_subscriptions {
     result = @primitives.min_deadline(result, Some(pending.deadline_ms))
   }
-  for (_, job) in self.upstream_fetches {
+  for job_id in sorted_int64_keys(self.upstream_fetches) {
+    guard self.upstream_fetches.get(job_id) is Some(job) else { continue }
     if !job.closed {
       result = @primitives.min_deadline(result, job.deadline_ms)
       if !job.fill_timed_out {
@@ -1058,14 +1129,22 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
       }
     }
   }
-  for (_, conn) in self.connections {
-    for (_, state) in conn.outgoing_publishes {
+  for id in self.connection_ids() {
+    guard self.connections.get(id) is Some(conn) else { continue }
+    for request_id in sorted_request_id_keys(conn.outgoing_publishes) {
+      guard conn.outgoing_publishes.get(request_id) is Some(state) else {
+        continue
+      }
       result = @primitives.min_deadline(result, state.deadline_ms)
     }
-    for (_, subscription) in conn.upstream_subscriptions {
+    for request_id in sorted_request_id_keys(conn.upstream_subscriptions) {
+      guard conn.upstream_subscriptions.get(request_id) is Some(subscription) else {
+        continue
+      }
       result = @primitives.min_deadline(result, subscription.deadline_ms)
     }
-    for (_, job) in conn.fetch_responses {
+    for request_id in sorted_request_id_keys(conn.fetch_responses) {
+      guard conn.fetch_responses.get(request_id) is Some(job) else { continue }
       if !job.stream_open {
         result = @primitives.min_deadline(result, job.stream_open_deadline_ms)
       }
@@ -1080,9 +1159,13 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
     result = @primitives.min_deadline(result, conn.drain_deadline_ms)
     result = @primitives.min_deadline(result, conn.peer_drain_deadline_ms)
   }
-  for (_, conn) in self.connections {
+  for id in self.connection_ids() {
+    guard self.connections.get(id) is Some(conn) else { continue }
     if !conn.closing {
-      result = @primitives.min_deadline(result, (conn.port.next_deadline_ms)())
+      result = @primitives.min_deadline(
+        result,
+        self.port_next_deadline_ms(conn),
+      )
     }
   }
   result
@@ -1091,11 +1174,15 @@ pub fn RelayCore::next_deadline_ms(self : RelayCore) -> UInt64? {
 ///|
 fn RelayCore::has_queued_output(self : RelayCore) -> Bool {
   let priority_scheduling = self.config.priority_scheduling
-  for (_, conn) in self.connections {
-    if conn.closing || conn.failed() || conn.operations.backpressured() {
+  for id in self.connection_ids() {
+    guard self.connections.get(id) is Some(conn) else { continue }
+    if conn.closing ||
+      self.port_failed(conn) ||
+      self.stamp(conn).backpressured() {
       continue
     }
-    for (request_id, job) in conn.fetch_responses {
+    for request_id in sorted_request_id_keys(conn.fetch_responses) {
+      guard conn.fetch_responses.get(request_id) is Some(job) else { continue }
       if job.stream_open {
         if job.next < job.emissions.length() {
           return true
@@ -1105,13 +1192,15 @@ fn RelayCore::has_queued_output(self : RelayCore) -> Bool {
         }
       }
     }
-    for (_, link) in conn.links_by_id {
+    for link_id in sorted_int64_keys(conn.links_by_id) {
+      guard conn.links_by_id.get(link_id) is Some(link) else { continue }
       if link.scheduler.peek_best(conn, priority_scheduling) is Some(_) {
         return true
       }
     }
   }
-  for (_, job) in self.upstream_fetches {
+  for job_id in sorted_int64_keys(self.upstream_fetches) {
+    guard self.upstream_fetches.get(job_id) is Some(job) else { continue }
     if !job.closed &&
       !job.finished &&
       job.downstream_accepted &&
@@ -1119,7 +1208,9 @@ fn RelayCore::has_queued_output(self : RelayCore) -> Bool {
       !job.buffered.is_empty() {
       match self.connections.get(job.downstream_connection_id) {
         Some(conn) =>
-          if !conn.closing && !conn.failed() && !conn.operations.backpressured() {
+          if !conn.closing &&
+            !self.port_failed(conn) &&
+            !self.stamp(conn).backpressured() {
             return true
           }
         None => ()

@@ -42,7 +42,10 @@ fn RelayCore::matching_namespace_publishers_for_track(
     for source in ns_hub.publishers {
       match self.connections.get(source.connection_id) {
         Some(conn) =>
-          if !conn.closing && !conn.failed() && !conn.draining && !self.draining {
+          if !conn.closing &&
+            !self.port_failed(conn) &&
+            !conn.draining &&
+            !self.draining {
             result.push((source.connection_id, source.request_id))
           }
         None => ()
@@ -61,7 +64,7 @@ fn RelayCore::ensure_upstream_subscription(
   hub : HubTrack,
   downstream_parameters : Array[@protocol.MessageParameter],
 ) -> Unit {
-  if conn.closing || conn.failed() || conn.draining || self.draining {
+  if conn.closing || self.port_failed(conn) || conn.draining || self.draining {
     return
   }
   let key = track_key(track)
@@ -80,22 +83,16 @@ fn RelayCore::ensure_upstream_subscription(
     Some(value) => Some((value, largest_group))
     None => None
   }
-  match conn.operations.subscribe_track(track, parameters~) {
+  match self.stamp(conn).subscribe_track(track, parameters~) {
     Ok(request_id) => {
       let subscription = UpstreamSubscription::{
-        request_id,
         track_key: key,
         track,
         namespace_publisher_request_id,
         accepted: false,
-        dynamic_groups: false,
-        paused: false,
-        outstanding_new_group,
-        pending_forward: None,
-        pending_new_group: None,
         cache_duration_ms: None,
         deadline_ms: self.request_wait_deadline(),
-        rollback: None,
+        source: { ..SourceState::new(true, false), outstanding_new_group, },
       }
       conn.upstream_subscriptions[request_id] = subscription
       hub.upstream_by_connection[conn.id] = request_id
@@ -258,7 +255,10 @@ fn RelayCore::has_pending_upstream_subscription_for_track(
 ) -> Bool {
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    for (_, subscription) in conn.upstream_subscriptions {
+    for request_id in sorted_request_id_keys(conn.upstream_subscriptions) {
+      guard conn.upstream_subscriptions.get(request_id) is Some(subscription) else {
+        continue
+      }
       if subscription.track_key == key && !subscription.accepted {
         return true
       }
@@ -289,7 +289,7 @@ fn RelayCore::reject_pending_subscriptions_for_track(
   for pending in rejected {
     match self.connections.get(pending.connection_id) {
       Some(conn) =>
-        if !conn.closing && !conn.failed() {
+        if !conn.closing && !self.port_failed(conn) {
           self.reject_subscription(conn, pending.token, code)
         }
       None => ()
@@ -301,7 +301,8 @@ fn RelayCore::reject_pending_subscriptions_for_track(
 fn RelayCore::track_has_demand(self : RelayCore, key : String) -> Bool {
   match self.tracks.get(key) {
     Some(hub) => {
-      for (_, link) in hub.links {
+      for link_id in sorted_int64_keys(hub.links) {
+        guard hub.links.get(link_id) is Some(link) else { continue }
         if link.active && !link.done_sent {
           return true
         }
@@ -313,13 +314,17 @@ fn RelayCore::track_has_demand(self : RelayCore, key : String) -> Bool {
       }
       for id in self.connection_ids() {
         guard self.connections.get(id) is Some(conn) else { continue }
-        for (_, registration) in conn.subscribe_tracks {
+        for request_id in sorted_request_id_keys(conn.subscribe_tracks) {
+          guard conn.subscribe_tracks.get(request_id) is Some(registration) else {
+            continue
+          }
           if track_has_namespace_prefix(hub.track, registration.prefix) {
             return true
           }
         }
       }
-      for (_, job) in self.upstream_fetches {
+      for job_id in sorted_int64_keys(self.upstream_fetches) {
+        guard self.upstream_fetches.get(job_id) is Some(job) else { continue }
         if !job.closed && job.track_key == key {
           return true
         }
@@ -376,7 +381,10 @@ fn RelayCore::cancel_upstream_subscriptions_without_demand(
   let targets : Array[(Int64, @session.RequestId)] = []
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    for (request_id, subscription) in conn.upstream_subscriptions {
+    for request_id in sorted_request_id_keys(conn.upstream_subscriptions) {
+      guard conn.upstream_subscriptions.get(request_id) is Some(subscription) else {
+        continue
+      }
       if subscription.track_key == key {
         targets.push((id, request_id))
       }
@@ -389,8 +397,8 @@ fn RelayCore::cancel_upstream_subscriptions_without_demand(
     if !conn.upstream_subscriptions.contains(request_id) {
       continue
     }
-    if !conn.closing && !conn.failed() {
-      match conn.operations.cancel_request(request_id) {
+    if !conn.closing && !self.port_failed(conn) {
+      match self.stamp(conn).cancel_request(request_id) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -416,7 +424,10 @@ fn RelayCore::cancel_upstream_subscriptions_for_namespace_publisher(
 ) -> Unit {
   let keys : Array[String] = []
   let request_ids : Array[@session.RequestId] = []
-  for (subscription_id, subscription) in conn.upstream_subscriptions {
+  for subscription_id in sorted_request_id_keys(conn.upstream_subscriptions) {
+    guard conn.upstream_subscriptions.get(subscription_id) is Some(subscription) else {
+      continue
+    }
     match subscription.namespace_publisher_request_id {
       Some(owner) =>
         if owner == request_id {
@@ -431,8 +442,8 @@ fn RelayCore::cancel_upstream_subscriptions_for_namespace_publisher(
     }
     let key = subscription.track_key
     keys.push(key)
-    if !conn.closing && !conn.failed() {
-      match conn.operations.cancel_request(subscription_id) {
+    if !conn.closing && !self.port_failed(conn) {
+      match self.stamp(conn).cancel_request(subscription_id) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -466,7 +477,10 @@ fn RelayCore::cancel_upstream_subscription_for_inbound_publish(
 ) -> Unit {
   let target : @session.RequestId? = {
     let mut found : @session.RequestId? = None
-    for (request_id, subscription) in conn.upstream_subscriptions {
+    for request_id in sorted_request_id_keys(conn.upstream_subscriptions) {
+      guard conn.upstream_subscriptions.get(request_id) is Some(subscription) else {
+        continue
+      }
       if subscription.track_key == key {
         found = Some(request_id)
         break
@@ -476,8 +490,8 @@ fn RelayCore::cancel_upstream_subscription_for_inbound_publish(
   }
   match target {
     Some(request_id) => {
-      if !conn.closing && !conn.failed() {
-        match conn.operations.cancel_request(request_id) {
+      if !conn.closing && !self.port_failed(conn) {
+        match self.stamp(conn).cancel_request(request_id) {
           Ok(_) => ()
           Err(Driver(_)) => self.queue_cleanup(conn.id)
           Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -505,7 +519,10 @@ fn RelayCore::expire_upstream_subscriptions(self : RelayCore) -> Unit {
   let targets : Array[(Int64, @session.RequestId)] = []
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    for (request_id, subscription) in conn.upstream_subscriptions {
+    for request_id in sorted_request_id_keys(conn.upstream_subscriptions) {
+      guard conn.upstream_subscriptions.get(request_id) is Some(subscription) else {
+        continue
+      }
       match subscription.deadline_ms {
         Some(deadline) => if deadline <= now { targets.push((id, request_id)) }
         None => ()
@@ -518,8 +535,8 @@ fn RelayCore::expire_upstream_subscriptions(self : RelayCore) -> Unit {
       continue
     }
     let key = subscription.track_key
-    if !conn.closing && !conn.failed() {
-      match conn.operations.cancel_request(entry.1) {
+    if !conn.closing && !self.port_failed(conn) {
+      match self.stamp(conn).cancel_request(entry.1) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -555,7 +572,8 @@ fn RelayCore::expire_upstream_subscriptions(self : RelayCore) -> Unit {
 
 ///|
 fn hub_any_downstream_unpaused(hub : HubTrack) -> Bool {
-  for (_, link) in hub.links {
+  for link_id in sorted_int64_keys(hub.links) {
+    guard hub.links.get(link_id) is Some(link) else { continue }
     if link.active && !link.done_sent && !link.stopping && link.forward {
       return true
     }
@@ -564,68 +582,35 @@ fn hub_any_downstream_unpaused(hub : HubTrack) -> Bool {
 }
 
 ///|
-fn RelayCore::send_upstream_update(
-  self : RelayCore,
+priv enum SourceNotAcceptedBehavior {
+  RemoveSource
+  ClearPending
+}
+
+///|
+fn publisher_source_state(
   conn : RelayConnection,
-  subscription : UpstreamSubscription,
-  hub : HubTrack,
-  parameters : Array[@protocol.MessageParameter],
-) -> Unit {
-  let forward_value = forward_parameter_value(parameters)
-  let new_group = new_group_request_parameter(parameters)
-  let largest_group = match hub.largest_object {
-    Some((group, _)) => group
-    None => 0UL
-  }
-  match
-    conn.operations.update_subscription(subscription.request_id, parameters) {
-    Ok(_) => {
-      subscription.rollback = Some(
-        (subscription.paused, subscription.outstanding_new_group),
-      )
-      match forward_value {
-        Some(enabled) => subscription.paused = !enabled
-        None => ()
-      }
-      match new_group {
-        Some(value) =>
-          subscription.outstanding_new_group = Some((value, largest_group))
-        None => ()
-      }
-    }
-    Err(Driver(_)) => self.queue_cleanup(conn.id)
-    Err(Session(error)) =>
-      match error {
-        RequestUpdatePending => {
-          match forward_value {
-            Some(enabled) => subscription.pending_forward = Some(enabled)
-            None => ()
-          }
-          match new_group {
-            Some(value) => subscription.pending_new_group = Some(value)
-            None => ()
-          }
-        }
-        SubscriptionNotAccepted | UnknownRequest =>
-          self.remove_publisher_ref(
-            conn,
-            subscription.request_id,
-            @protocol.publish_done_track_ended,
-            b"",
-          )
-        _ => self.record_session_error(conn.id, error)
+  request_id : @session.RequestId,
+) -> SourceState? {
+  match conn.publishers.get(request_id) {
+    Some(publisher) => Some(publisher.source)
+    None =>
+      match conn.upstream_subscriptions.get(request_id) {
+        Some(subscription) => Some(subscription.source)
+        None => None
       }
   }
 }
 
 ///|
-fn RelayCore::send_publish_source_update(
+fn RelayCore::send_source_update(
   self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
-  publisher : PublisherRef,
+  source : SourceState,
   hub : HubTrack,
   parameters : Array[@protocol.MessageParameter],
+  on_not_accepted : SourceNotAcceptedBehavior,
 ) -> Unit {
   let forward_value = forward_parameter_value(parameters)
   let new_group = new_group_request_parameter(parameters)
@@ -633,18 +618,16 @@ fn RelayCore::send_publish_source_update(
     Some((group, _)) => group
     None => 0UL
   }
-  match conn.operations.update_subscription(request_id, parameters) {
+  match self.stamp(conn).update_subscription(request_id, parameters) {
     Ok(_) => {
-      publisher.rollback = Some(
-        (publisher.forward, publisher.outstanding_new_group),
-      )
+      source.rollback = Some((source.forward, source.outstanding_new_group))
       match forward_value {
-        Some(enabled) => publisher.forward = enabled
+        Some(enabled) => source.forward = enabled
         None => ()
       }
       match new_group {
         Some(value) =>
-          publisher.outstanding_new_group = Some((value, largest_group))
+          source.outstanding_new_group = Some((value, largest_group))
         None => ()
       }
     }
@@ -653,20 +636,27 @@ fn RelayCore::send_publish_source_update(
       match error {
         RequestUpdatePending => {
           match forward_value {
-            Some(enabled) => publisher.pending_forward = Some(enabled)
+            Some(enabled) => source.pending_forward = Some(enabled)
             None => ()
           }
           match new_group {
-            Some(value) => publisher.pending_new_group = Some(value)
+            Some(value) => source.pending_new_group = Some(value)
             None => ()
           }
         }
-        SubscriptionNotAccepted | UnknownRequest => {
-          publisher.pending_forward = None
-          publisher.pending_new_group = None
-          publisher.rollback = None
-          self.record_session_error(conn.id, error)
-        }
+        SubscriptionNotAccepted | UnknownRequest =>
+          match on_not_accepted {
+            RemoveSource =>
+              self.remove_publisher_ref(
+                conn, request_id, @protocol.publish_done_track_ended, b"",
+              )
+            ClearPending => {
+              source.pending_forward = None
+              source.pending_new_group = None
+              source.rollback = None
+              self.record_session_error(conn.id, error)
+            }
+          }
         _ => self.record_session_error(conn.id, error)
       }
   }
@@ -688,8 +678,15 @@ fn RelayCore::maybe_resume_upstream_subscriptions(
     }
     match conn.upstream_subscriptions.get(request_id) {
       Some(subscription) =>
-        if subscription.accepted && subscription.paused {
-          self.send_upstream_update(conn, subscription, hub, [Forward(true)])
+        if subscription.accepted && !subscription.source.forward {
+          self.send_source_update(
+            conn,
+            request_id,
+            subscription.source,
+            hub,
+            [Forward(true)],
+            RemoveSource,
+          )
         }
       None => ()
     }
@@ -700,18 +697,56 @@ fn RelayCore::maybe_resume_upstream_subscriptions(
     }
     match conn.publishers.get(source.request_id) {
       Some(publisher) =>
-        if !publisher.forward {
-          self.send_publish_source_update(
+        if !publisher.source.forward {
+          self.send_source_update(
             conn,
             source.request_id,
-            publisher,
+            publisher.source,
             hub,
             [Forward(true)],
+            ClearPending,
           )
         }
       None => ()
     }
   }
+}
+
+///|
+fn RelayCore::forward_new_group_request_to_source(
+  self : RelayCore,
+  conn : RelayConnection,
+  request_id : @session.RequestId,
+  source : SourceState,
+  hub : HubTrack,
+  value : UInt64,
+  on_not_accepted : SourceNotAcceptedBehavior,
+) -> Unit {
+  if !source.dynamic_groups {
+    return
+  }
+  let suppressed = (match source.outstanding_new_group {
+      Some((outstanding, _)) => outstanding >= value
+      None => false
+    }) ||
+    (match source.pending_new_group {
+      Some(pending) => pending >= value
+      None => false
+    })
+  if suppressed {
+    return
+  }
+  let parameters : Array[@protocol.MessageParameter] = []
+  match source.pending_forward {
+    Some(forward) => parameters.push(Forward(forward))
+    None => ()
+  }
+  source.pending_forward = None
+  source.pending_new_group = None
+  parameters.push(NewGroupRequest(value))
+  self.send_source_update(
+    conn, request_id, source, hub, parameters, on_not_accepted,
+  )
 }
 
 ///|
@@ -732,26 +767,15 @@ fn RelayCore::forward_new_group_request(
     }
     match conn.upstream_subscriptions.get(request_id) {
       Some(subscription) =>
-        if subscription.accepted && subscription.dynamic_groups {
-          let suppressed = (match subscription.outstanding_new_group {
-              Some((outstanding, _)) => outstanding >= value
-              None => false
-            }) ||
-            (match subscription.pending_new_group {
-              Some(pending) => pending >= value
-              None => false
-            })
-          if !suppressed {
-            let parameters : Array[@protocol.MessageParameter] = []
-            match subscription.pending_forward {
-              Some(forward) => parameters.push(Forward(forward))
-              None => ()
-            }
-            subscription.pending_forward = None
-            subscription.pending_new_group = None
-            parameters.push(NewGroupRequest(value))
-            self.send_upstream_update(conn, subscription, hub, parameters)
-          }
+        if subscription.accepted {
+          self.forward_new_group_request_to_source(
+            conn,
+            request_id,
+            subscription.source,
+            hub,
+            value,
+            RemoveSource,
+          )
         }
       None => ()
     }
@@ -762,33 +786,14 @@ fn RelayCore::forward_new_group_request(
     }
     match conn.publishers.get(source.request_id) {
       Some(publisher) =>
-        if publisher.dynamic_groups {
-          let suppressed = (match publisher.outstanding_new_group {
-              Some((outstanding, _)) => outstanding >= value
-              None => false
-            }) ||
-            (match publisher.pending_new_group {
-              Some(pending) => pending >= value
-              None => false
-            })
-          if !suppressed {
-            let parameters : Array[@protocol.MessageParameter] = []
-            match publisher.pending_forward {
-              Some(forward) => parameters.push(Forward(forward))
-              None => ()
-            }
-            publisher.pending_forward = None
-            publisher.pending_new_group = None
-            parameters.push(NewGroupRequest(value))
-            self.send_publish_source_update(
-              conn,
-              source.request_id,
-              publisher,
-              hub,
-              parameters,
-            )
-          }
-        }
+        self.forward_new_group_request_to_source(
+          conn,
+          source.request_id,
+          publisher.source,
+          hub,
+          value,
+          ClearPending,
+        )
       None => ()
     }
   }
@@ -815,26 +820,16 @@ fn RelayCore::handle_publish_state_notify(
     None => ()
   }
   match forward_parameter_value(notify.parameters) {
-    Some(enabled) => {
-      let mut paused = false
-      match conn.publishers.get(request_id) {
-        Some(publisher) => {
-          publisher.forward = enabled
-          paused = !enabled
-        }
-        None =>
-          match conn.upstream_subscriptions.get(request_id) {
-            Some(subscription) => {
-              subscription.paused = !enabled
-              paused = !enabled
-            }
-            None => ()
+    Some(enabled) =>
+      match publisher_source_state(conn, request_id) {
+        Some(source) => {
+          source.forward = enabled
+          if !enabled {
+            self.maybe_resume_upstream_subscriptions(hub)
           }
+        }
+        None => ()
       }
-      if paused {
-        self.maybe_resume_upstream_subscriptions(hub)
-      }
-    }
     None => ()
   }
 }
@@ -851,8 +846,8 @@ fn RelayCore::handle_local_subscribe_established(
   }
   if !self.tracks.contains(subscription.track_key) &&
     self.tracks.length().to_uint64() >= self.config.max_tracks {
-    if !conn.closing && !conn.failed() {
-      match conn.operations.cancel_request(request_id) {
+    if !conn.closing && !self.port_failed(conn) {
+      match self.stamp(conn).cancel_request(request_id) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -868,21 +863,23 @@ fn RelayCore::handle_local_subscribe_established(
   subscription.accepted = true
   subscription.deadline_ms = None
   let response_parameters = match
-    conn.operations.subscription_parameters(request_id) {
+    self.stamp(conn).subscription_parameters(request_id) {
     Some(value) => value
     None => []
   }
-  let properties = match conn.operations.subscription_properties(request_id) {
+  let properties = match self.stamp(conn).subscription_properties(request_id) {
     Some(value) => value
     None => b""
   }
-  subscription.dynamic_groups = track_properties_dynamic_groups(properties)
+  subscription.source.dynamic_groups = track_properties_dynamic_groups(
+    properties,
+  )
   subscription.cache_duration_ms = max_cache_duration_ms(properties)
   let forward = match forward_parameter_value(response_parameters) {
     Some(value) => value
     None => true
   }
-  subscription.paused = !forward
+  subscription.source.forward = forward
   let hub = self.ensure_hub_track(subscription.track)
   hub.upstream_by_connection[conn.id] = request_id
   if hub.publishers.is_empty() {
@@ -905,14 +902,15 @@ fn RelayCore::handle_local_subscribe_established(
       self.note_hub_largest_object(hub, group_id, object_id)
     None => ()
   }
-  for (_, link) in hub.links {
+  for link_id in sorted_int64_keys(hub.links) {
+    guard hub.links.get(link_id) is Some(link) else { continue }
     if link.active && !link.done_sent && !link.stopping {
       link.pending_done = None
       self.clear_publish_done_retry(link)
     }
   }
   self.fulfill_pending_for_track(subscription.track_key)
-  if subscription.paused {
+  if !subscription.source.forward {
     self.maybe_resume_upstream_subscriptions(hub)
   }
   self.publish_track_to_subscribe_tracks(subscription.track_key)
@@ -953,61 +951,23 @@ fn RelayCore::handle_local_subscribe_rejected(
 }
 
 ///|
-fn RelayCore::flush_pending_upstream_update(
-  self : RelayCore,
-  conn : RelayConnection,
-  subscription : UpstreamSubscription,
-  hub : HubTrack,
-) -> Unit {
-  let forward = subscription.pending_forward
-  let new_group = subscription.pending_new_group
-  subscription.pending_forward = None
-  subscription.pending_new_group = None
-  let effective_new_group = match new_group {
-    Some(value) =>
-      if new_group_request_suppressed(
-          hub,
-          subscription.outstanding_new_group,
-          None,
-          value,
-        ) {
-        None
-      } else {
-        Some(value)
-      }
-    None => None
-  }
-  if forward is Some(_) || effective_new_group is Some(_) {
-    let parameters : Array[@protocol.MessageParameter] = []
-    match forward {
-      Some(enabled) => parameters.push(Forward(enabled))
-      None => ()
-    }
-    match effective_new_group {
-      Some(value) => parameters.push(NewGroupRequest(value))
-      None => ()
-    }
-    self.send_upstream_update(conn, subscription, hub, parameters)
-  }
-}
-
-///|
-fn RelayCore::flush_pending_publish_source_update(
+fn RelayCore::flush_pending_source_update(
   self : RelayCore,
   conn : RelayConnection,
   request_id : @session.RequestId,
-  publisher : PublisherRef,
+  source : SourceState,
   hub : HubTrack,
+  on_not_accepted : SourceNotAcceptedBehavior,
 ) -> Unit {
-  let forward = publisher.pending_forward
-  let new_group = publisher.pending_new_group
-  publisher.pending_forward = None
-  publisher.pending_new_group = None
+  let forward = source.pending_forward
+  let new_group = source.pending_new_group
+  source.pending_forward = None
+  source.pending_new_group = None
   let effective_new_group = match new_group {
     Some(value) =>
       if new_group_request_suppressed(
           hub,
-          publisher.outstanding_new_group,
+          source.outstanding_new_group,
           None,
           value,
         ) {
@@ -1027,8 +987,8 @@ fn RelayCore::flush_pending_publish_source_update(
       Some(value) => parameters.push(NewGroupRequest(value))
       None => ()
     }
-    self.send_publish_source_update(
-      conn, request_id, publisher, hub, parameters,
+    self.send_source_update(
+      conn, request_id, source, hub, parameters, on_not_accepted,
     )
   }
 }
@@ -1053,29 +1013,27 @@ fn RelayCore::handle_local_subscription_update_accepted(
       self.note_hub_largest_object(hub, group_id, object_id)
     None => ()
   }
-  match conn.upstream_subscriptions.get(request_id) {
-    Some(subscription) => {
+  let is_publisher = conn.publishers.contains(request_id)
+  match publisher_source_state(conn, request_id) {
+    Some(source) => {
       match forward_parameter_value(response.parameters) {
-        Some(enabled) => subscription.paused = !enabled
+        Some(enabled) => source.forward = enabled
         None => ()
       }
-      subscription.rollback = None
-      self.flush_pending_upstream_update(conn, subscription, hub)
+      source.rollback = None
+      self.flush_pending_source_update(
+        conn,
+        request_id,
+        source,
+        hub,
+        if is_publisher {
+          ClearPending
+        } else {
+          RemoveSource
+        },
+      )
     }
-    None =>
-      match conn.publishers.get(request_id) {
-        Some(publisher) => {
-          match forward_parameter_value(response.parameters) {
-            Some(enabled) => publisher.forward = enabled
-            None => ()
-          }
-          publisher.rollback = None
-          self.flush_pending_publish_source_update(
-            conn, request_id, publisher, hub,
-          )
-        }
-        None => ()
-      }
+    None => ()
   }
 }
 
@@ -1086,34 +1044,19 @@ fn RelayCore::handle_local_subscription_update_rejected(
   request_id : @session.RequestId,
 ) -> Unit {
   ignore(self)
-  match conn.upstream_subscriptions.get(request_id) {
-    Some(subscription) => {
-      match subscription.rollback {
-        Some((previous_paused, previous_outstanding)) => {
-          subscription.paused = previous_paused
-          subscription.outstanding_new_group = previous_outstanding
+  match publisher_source_state(conn, request_id) {
+    Some(source) => {
+      match source.rollback {
+        Some((previous_forward, previous_outstanding)) => {
+          source.forward = previous_forward
+          source.outstanding_new_group = previous_outstanding
         }
         None => ()
       }
-      subscription.rollback = None
-      subscription.pending_forward = None
-      subscription.pending_new_group = None
+      source.rollback = None
+      source.pending_forward = None
+      source.pending_new_group = None
     }
-    None =>
-      match conn.publishers.get(request_id) {
-        Some(publisher) => {
-          match publisher.rollback {
-            Some((previous_forward, previous_outstanding)) => {
-              publisher.forward = previous_forward
-              publisher.outstanding_new_group = previous_outstanding
-            }
-            None => ()
-          }
-          publisher.rollback = None
-          publisher.pending_forward = None
-          publisher.pending_new_group = None
-        }
-        None => ()
-      }
+    None => ()
   }
 }

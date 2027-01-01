@@ -76,43 +76,6 @@ fn ByteQueue::append(self : ByteQueue, bytes : Bytes) -> Unit {
 }
 
 ///|
-fn ByteQueue::append_queue(self : ByteQueue, other : ByteQueue) -> Unit {
-  if other.is_empty() {
-    other.clear()
-    return
-  }
-  if self.is_empty() {
-    let moved = other.retained_total
-    self.chunks = other.chunks
-    self.head = other.head
-    self.head_offset = other.head_offset
-    self.total_length = other.total_length
-    self.retained_total = other.retained_total
-    match self.counter {
-      Some(counter) => counter.add(moved)
-      None => ()
-    }
-    match other.counter {
-      Some(counter) => counter.subtract(moved)
-      None => ()
-    }
-    other.retained_total = 0
-    other.clear()
-    return
-  }
-  for i = other.head; i < other.chunks.length(); i = i + 1 {
-    let chunk = other.chunks[i]
-    let start = if i == other.head { other.head_offset } else { 0 }
-    if start == 0 {
-      self.append(chunk)
-    } else if start < chunk.length() {
-      self.append(chunk[start:].to_owned())
-    }
-  }
-  other.clear()
-}
-
-///|
 fn ByteQueue::consume(self : ByteQueue, count : Int32) -> Unit {
   if count <= 0 {
     return
@@ -347,29 +310,6 @@ fn peek_next_control_frame(
     Incomplete(needed) => Incomplete(needed)
     Invalid(error) => Invalid(error)
   }
-}
-
-///|
-fn buffer_has_timed_goaway(buffer : ByteQueue) -> Bool {
-  let view = buffer.view()
-  let mut offset = 0
-  while offset < view.length() {
-    match @protocol.control_frame_length_view(view[offset:]) {
-      Complete(frame_length, _) => {
-        if view.length() - offset < frame_length {
-          return false
-        }
-        let frame = view[offset:offset + frame_length]
-        match @protocol.decode_control_with_context_view(frame, AnyStream) {
-          Complete(GoAway(goaway), _) if goaway.timeout_ms > 0UL => return true
-          _ => ()
-        }
-        offset += frame_length
-      }
-      _ => return false
-    }
-  }
-  false
 }
 
 ///|

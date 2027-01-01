@@ -71,8 +71,7 @@ fn Session::has_active_requests(self : Session) -> Bool {
   if self.has_active_request_family_work() {
     return true
   }
-  self.objects.has_active_work() ||
-  !self.requests.fetch.outgoing_fetch_streams.is_empty()
+  self.streams.has_active_work() || self.objects.has_pending_work()
 }
 
 ///|
@@ -105,11 +104,12 @@ fn Session::end_session(
 ///|
 fn Session::reset_connection_state(self : Session) -> Unit {
   self.control.clear()
+  self.deadlines.clear()
   self.handshake.clear_buffer()
   self.pending_sends.clear()
   self.pending_datagram_sends.clear()
-  self.router.clear()
-  self.clock_blocked_streams.clear()
+  self.streams.clear()
+  self.goaways.clear()
   self.release_all_request_response_buffers()
   self.requests.clear()
   self.objects.clear()
@@ -122,8 +122,7 @@ fn Session::reset_connection_state(self : Session) -> Unit {
   self.peer_max_auth_token_cache_size = 0UL
   self.auth_token_cache.clear()
   self.track_validations.clear()
-  self.track_validation_entries = 0UL
-  self.track_validation_order.clear()
+  self.track_validation_next_seq = 0UL
 }
 
 ///|
@@ -142,45 +141,70 @@ fn Session::current_time(self : Session) -> UInt64 {
 
 ///|
 fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
+  let was_initialized = self.clock.initialized
   self.update_time(now_ms)
   let actions : Array[SessionAction] = self.expire_object_streams()
-  actions.append(self.expire_publish_done_drains())
-  for stream in self.router.take_expired_request_goaways(self.clock.now_ms) {
-    for
-      action in self.end_request_stream(
-        stream,
-        Cancel(@protocol.stream_reset_going_away),
-      ) {
-      actions.push(action)
-    }
+  actions.append(self.expire_publish_done_drains(!was_initialized))
+  if !was_initialized {
+    self.arm_request_goaway_deadlines()
   }
-  for stream in self.router.take_expired_sent_request_goaways(self.clock.now_ms) {
-    for
-      action in self.end_request_stream(
-        stream,
-        Cancel(@protocol.stream_reset_going_away),
-      ) {
-      actions.push(action)
+  for key in self.deadlines.expired(self.clock.now_ms) {
+    if !self.deadlines.has(key) {
+      continue
     }
-  }
-  // Draft 22 §9.2/§9.3: a control GOAWAY timeout closes the session with
-  // GOAWAY_TIMEOUT only while open requests remain. Outstanding sends alone
-  // are allowed to drain to a normal NO_ERROR close via finish_actions.
-  match self.control.goaway_deadline() {
-    Some(deadline) if self.clock.now_ms >= deadline =>
-      if self.has_active_requests() {
-        return actions +
-          self.end_session(
-            Local(@protocol.session_error_goaway_timeout, b""),
-            Some(@protocol.session_error_goaway_timeout),
-            b"",
-          )
-      } else {
-        self.control.clear_goaway_deadline()
+    match key {
+      ReceivedRequestGoAway(stream) | SentRequestGoAway(stream) => {
+        self.goaways.clear_request_goaway(stream)
+        self.clear_request_goaway_deadlines(stream)
+        for
+          action in self.end_request_stream(
+            stream,
+            Cancel(@protocol.stream_reset_going_away),
+          ) {
+          actions.push(action)
+        }
       }
-    _ => ()
+      // Draft 22 §9.2/§9.3: a control GOAWAY timeout closes the session with
+      // GOAWAY_TIMEOUT only while open requests remain. Outstanding sends
+      // alone drain to a normal NO_ERROR close via finish_actions.
+      ControlGoAway =>
+        if self.has_active_requests() {
+          return actions +
+            self.end_session(
+              Local(@protocol.session_error_goaway_timeout, b""),
+              Some(@protocol.session_error_goaway_timeout),
+              b"",
+            )
+        } else {
+          self.deadlines.clear_key(ControlGoAway)
+        }
+      _ => ()
+    }
   }
   actions
+}
+
+///|
+fn Session::arm_request_goaway_deadlines(self : Session) -> Unit {
+  let now_ms = self.clock.now_ms
+  for (stream, message) in self.goaways.entries() {
+    if message.timeout_ms > 0UL &&
+      !self.deadlines.has(ReceivedRequestGoAway(stream)) {
+      self.deadlines.set(
+        ReceivedRequestGoAway(stream),
+        Some(@primitives.deadline_after(now_ms, message.timeout_ms)),
+      )
+    }
+  }
+}
+
+///|
+fn Session::clear_request_goaway_deadlines(
+  self : Session,
+  stream : StreamId,
+) -> Unit {
+  self.deadlines.clear_key(ReceivedRequestGoAway(stream))
+  self.deadlines.clear_key(SentRequestGoAway(stream))
 }
 
 ///|
@@ -191,17 +215,7 @@ pub fn Session::next_deadline_ms(self : Session) -> UInt64? {
   if self.lifecycle.is_closed() {
     return None
   }
-  let mut earliest = self.control.goaway_deadline()
-  earliest = self.router.earliest_request_goaway_deadline(earliest)
-  earliest = self.objects.earliest_outgoing_deadline(earliest)
-  earliest = self.objects.earliest_pending_deadline(earliest, fn(
-    subscription_stream,
-    time,
-  ) {
-    self.subgroup_deadline(subscription_stream, time)
-  })
-  earliest = self.earliest_publish_done_deadline(earliest)
-  earliest
+  self.deadlines.min_deadline()
 }
 
 ///|
@@ -242,11 +256,33 @@ pub fn Session::peer_max_request_updates(self : Session) -> UInt64 {
 }
 
 ///|
+/// Effective local MAX_REQUEST_UPDATES value enforced on inbound
+/// REQUEST_UPDATE messages: the explicit local SETUP option when present,
+/// otherwise `SessionConfig::max_request_updates`. Zero means unlimited.
+pub fn Session::local_max_request_updates(self : Session) -> UInt64 {
+  self.local_max_request_updates
+}
+
+///|
+/// Effective local maximum Range Filter range count advertised in SETUP and
+/// enforced on outbound parameters. Zero means no filter ranges are accepted.
+pub fn Session::local_max_filter_ranges(self : Session) -> UInt64 {
+  self.local_max_filter_ranges
+}
+
+///|
+/// Peer's advertised maximum Range Filter range count from its SETUP, or zero
+/// before the peer SETUP is received or after the session resets.
+pub fn Session::peer_max_filter_ranges(self : Session) -> UInt64 {
+  self.peer_max_filter_ranges
+}
+
+///|
 /// Absolute deadline in the session clock domain for a control GOAWAY sent by
 /// this session, or `None` when no GOAWAY was sent, its timeout was zero, or
 /// the session has since ended.
 pub fn Session::goaway_deadline_ms(self : Session) -> UInt64? {
-  self.control.goaway_deadline()
+  self.deadlines.deadline(ControlGoAway)
 }
 
 ///|
@@ -295,7 +331,8 @@ fn Session::send_goaway(
     Err(error) => return Err(error)
   }
   self.lifecycle = DrainingPhase
-  self.control.mark_goaway_sent(deadline)
+  self.control.mark_goaway_sent()
+  self.deadlines.set(ControlGoAway, deadline)
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
@@ -320,7 +357,7 @@ fn Session::send_request_goaway(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.router.owner(stream) is Some(owner) else {
+  guard self.streams.owner(stream) is Some(owner) else {
     return Err(UnknownStream)
   }
   match self.request_stream_route_lifetime(stream, owner) {
@@ -329,7 +366,7 @@ fn Session::send_request_goaway(
     Some(_) => ()
     None => return Err(UnknownStream)
   }
-  if self.router.has_sent_request_goaway(stream) {
+  if self.goaways.has_sent_request_goaway(stream) {
     return Err(UnexpectedMessage)
   }
   let bytes = match @protocol.encode_goaway(message) {
@@ -340,7 +377,8 @@ fn Session::send_request_goaway(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  self.router.mark_sent_request_goaway(stream, deadline)
+  self.goaways.mark_sent_request_goaway(stream)
+  self.deadlines.set(SentRequestGoAway(stream), deadline)
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
@@ -395,7 +433,7 @@ fn Session::receive_request_goaway(
   stream : StreamId,
   message : @protocol.GoAwayMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.router.has_request_goaway(stream) {
+  if self.goaways.has_request_goaway(stream) {
     return Ok(
       self.end_session(
         Local(@protocol.session_error_protocol_violation, b""),
@@ -417,11 +455,13 @@ fn Session::receive_request_goaway(
       }
     Client => ()
   }
-  let deadline = match self.deadline_after_timeout(message.timeout_ms) {
-    Ok(value) => value
-    Err(error) => return Err(error)
+  let deadline = if message.timeout_ms == 0UL || !self.clock.initialized {
+    None
+  } else {
+    Some(@primitives.deadline_after(self.current_time(), message.timeout_ms))
   }
-  self.router.mark_request_goaway(stream, message, deadline)
+  self.goaways.mark_request_goaway(stream, message)
+  self.deadlines.set(ReceivedRequestGoAway(stream), deadline)
   let request_id = self.request_stream_id(stream)
   self.emit_notice(
     Lifecycle(

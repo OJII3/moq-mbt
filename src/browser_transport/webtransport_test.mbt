@@ -32,7 +32,11 @@ test "webtransport setup drops native PATH and AUTHORITY options" {
       },
       {
         kind: @protocol.setup_option_moqt_implementation,
-        value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+        value: Data(
+          @protocol.implementation_name_bytes(
+            @protocol.native_probe_product_name,
+          ),
+        ),
       },
     ],
   }
@@ -48,7 +52,11 @@ test "webtransport setup drops native PATH and AUTHORITY options" {
       },
       {
         kind: @protocol.setup_option_moqt_implementation,
-        value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+        value: Data(
+          @protocol.implementation_name_bytes(
+            @protocol.native_probe_product_name,
+          ),
+        ),
       },
     ],
   })
@@ -618,6 +626,7 @@ async test "WebTransport connection and session lifecycle" {
   webtransport_session_driver_isolates_stream_errors_without_code()
   webtransport_session_driver_drops_only_overflowed_stream()
   webtransport_reports_event_byte_overflow()
+  webtransport_zero_config_limits()
   webtransport_session_driver_cleans_up_timers_and_streams()
   webtransport_session_driver_timer_follows_earliest_deadline()
   webtransport_stream_write_starts_without_waiting_for_ready()
@@ -627,6 +636,58 @@ async test "WebTransport connection and session lifecycle" {
   webtransport_session_driver_pauses_and_resumes_receiving()
   webtransport_session_driver_reports_handshake_timeout()
   webtransport_session_driver_reports_async_start_failure()
+}
+
+///|
+async fn webtransport_zero_config_limits() -> Unit {
+  ffi_install_fake_webtransport("moqt-22", false, false)
+  let config = @browser_transport.WebTransportConfig::{
+    max_stream_events: 0,
+    max_stream_event_bytes: 0,
+    max_pending_stream_opens: 0,
+    max_active_incoming_streams: 0,
+    max_active_outgoing_streams: 0,
+    max_pending_stream_sends: 0,
+    max_pending_stream_send_bytes: 0,
+    max_pending_datagram_sends: 0,
+    max_pending_datagram_send_bytes: 0,
+    max_pending_datagram_receives: 0,
+    max_pending_datagram_receive_bytes: 0,
+    handshake_timeout_ms: 0,
+  }
+  let connection = match
+    @browser_transport.WebTransportConnection::connect(
+      "moqt://example.test/zero-limits",
+      config~,
+    ) {
+    Ok(connection) => connection
+    Err(error) => fail(error.message())
+  }
+  assert_false(connection.has_outgoing_stream_capacity())
+  match connection.open_bidirectional().wait() {
+    Err(error) => assert_eq(error.name, "QuotaExceededError")
+    Ok(_) => fail("zero pending-open limit accepted a local open")
+  }
+  match connection.open_unidirectional().wait() {
+    Err(error) => assert_eq(error.name, "QuotaExceededError")
+    Ok(_) => fail("zero pending-open limit accepted a local open")
+  }
+  ffi_fake_push_peer_unidirectional_idle()
+  wait_until(
+    fn() { connection.stream_statistics().active_stream_limit_overflows == 1 },
+    "zero active incoming limit did not drop the peer stream",
+  )
+  let statistics = connection.stream_statistics()
+  assert_eq(statistics.active_incoming, 0)
+  assert_true(
+    statistics.last_overflow is Some({ reason: ActiveStreamLimit, .. }),
+  )
+  match connection.send_datagram(b"x").wait() {
+    Err(DatagramQueueFull) => ()
+    _ => fail("zero datagram send limit accepted a datagram")
+  }
+  ignore(connection.close(0L, "done"))
+  ignore(connection.closed().wait())
 }
 
 ///|
@@ -740,7 +801,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
       None => fail("transport failure ended without a SessionEnded notice")
     }
   }
-  assert_eq(failed_driver.failure(), Some(Transport(Unavailable)))
+  assert_eq(failed_driver.failure(), Some(Driver(Transport(Unavailable))))
   assert_eq(
     failed_driver.operations().start(),
     Err(Driver(Transport(Unavailable))),
@@ -1027,7 +1088,7 @@ async fn webtransport_session_driver_timer_follows_earliest_deadline() -> Unit {
     Some(_) => fail("expected control stream before GOAWAY")
     None => fail("session driver stopped before control stream opened")
   }
-  assert_eq(ffi_last_timer_delay(), 1000)
+  assert_eq(ffi_last_timer_delay(), 10000)
   match driver.operations().send_goaway({ uri: b"", timeout_ms: 5000UL, }) {
     Ok(_) => ()
     Err(error) => fail(error.message())
@@ -1071,8 +1132,8 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
     clean_conn, clean_session,
   )
   assert_true(clean_driver.start() is Ok(_))
-  assert_true(ffi_active_timer_count() > 0)
-  assert_eq(ffi_last_timer_delay(), 1000)
+  assert_eq(ffi_active_timer_count(), 1)
+  assert_eq(ffi_last_timer_delay(), 10000)
   ignore(clean_conn.close(0L, "done"))
   ignore(clean_conn.closed().wait())
   drain_driver_notices(clean_driver)
@@ -1095,7 +1156,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
     peer_conn, peer_session,
   )
   assert_true(peer_driver.start() is Ok(_))
-  assert_true(ffi_active_timer_count() > 0)
+  assert_eq(ffi_active_timer_count(), 1)
   ffi_fake_peer_close(37, "peer done")
   ignore(peer_conn.closed().wait())
   drain_driver_notices(peer_driver)
@@ -1925,12 +1986,12 @@ async fn webtransport_session_driver_reports_async_start_failure() -> Unit {
   assert_true(driver.start() is Ok(_))
   wait_until(
     fn() {
-      driver.failure() == Some(SessionError(UnexpectedMessage)) &&
+      driver.failure() == Some(Driver(SessionError(UnexpectedMessage))) &&
       driver.is_closed()
     },
     "asynchronous session start failure was not reported",
   )
-  assert_eq(driver.failure(), Some(SessionError(UnexpectedMessage)))
+  assert_eq(driver.failure(), Some(Driver(SessionError(UnexpectedMessage))))
   assert_true(driver.is_closed())
   ignore(connection.closed().wait())
 }

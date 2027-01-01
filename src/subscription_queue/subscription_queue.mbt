@@ -5,12 +5,15 @@ pub(all) struct SubscriptionQueueConfig {
   /// Delay in milliseconds before a request deferred by backpressure or a
   /// pending update is retried. Zero retries on the next poll without waiting.
   retry_interval_ms : UInt64
+  /// Maximum number of queued entries. Zero accepts no new entries. Updating an
+  /// existing queued entry is always allowed.
+  max_entries : UInt64
 }
 
 ///|
 #warnings("-missing_doc")
 pub fn SubscriptionQueueConfig::default() -> SubscriptionQueueConfig {
-  { retry_interval_ms: 100UL, }
+  { retry_interval_ms: 100UL, max_entries: 1024UL, }
 }
 
 ///|
@@ -33,6 +36,22 @@ priv enum QueueKey {
 }
 
 ///|
+fn queue_track_key(track : @protocol.TrackName) -> String {
+  "t:" + @primitives.track_name_key(track.namespace_fields, track.name)
+}
+
+///|
+fn queue_request_key(request_id : @session.RequestId) -> String {
+  "r:\{request_id.to_uint64()}"
+}
+
+///|
+priv enum RequestReadiness {
+  Awaiting
+  Established
+}
+
+///|
 priv struct QueueEntry {
   key : QueueKey
   mut parameters : Array[@protocol.MessageParameter]
@@ -46,7 +65,9 @@ priv struct QueueEntry {
 ///|
 struct SubscriptionQueue {
   config : SubscriptionQueueConfig
-  entries : Array[QueueEntry]
+  entries : Map[String, QueueEntry]
+  order : Array[String]
+  readiness : Map[String, RequestReadiness]
   mut stopped : Bool
 }
 
@@ -55,12 +76,13 @@ struct SubscriptionQueue {
 pub fn SubscriptionQueue::new(
   config~ : SubscriptionQueueConfig = SubscriptionQueueConfig::default(),
 ) -> SubscriptionQueue {
-  { config, entries: [], stopped: false, }
+  { config, entries: {}, order: [], readiness: {}, stopped: false, }
 }
 
 ///|
 /// A SUBSCRIBE that is still queued for the same track is replaced with the
-/// latest parameters, keeping its queue position.
+/// latest parameters, keeping its queue position. A new entry is ignored when
+/// `max_entries` is reached.
 pub fn SubscriptionQueue::subscribe(
   self : SubscriptionQueue,
   track : @protocol.TrackName,
@@ -85,6 +107,7 @@ pub fn SubscriptionQueue::subscribe_latest(
 /// A queued or in-flight update for the same subscription is replaced with the
 /// latest parameters, keeping its queue position. At most one update per
 /// subscription is in flight until its accepted or rejected notice arrives.
+/// A new entry is ignored when `max_entries` is reached.
 pub fn SubscriptionQueue::update(
   self : SubscriptionQueue,
   request_id : @session.RequestId,
@@ -111,10 +134,7 @@ pub fn SubscriptionQueue::cancel_subscribe(
   self : SubscriptionQueue,
   track : @protocol.TrackName,
 ) -> Unit {
-  match self.find_track(track) {
-    Some(index) => ignore(self.entries.remove(index))
-    None => ()
-  }
+  ignore(self.remove_key(queue_track_key(track)))
 }
 
 ///|
@@ -123,17 +143,15 @@ pub fn SubscriptionQueue::cancel_update(
   self : SubscriptionQueue,
   request_id : @session.RequestId,
 ) -> Unit {
-  match self.find_request(request_id) {
-    Some(index) => ignore(self.entries.remove(index))
-    None => ()
-  }
+  ignore(self.remove_key(queue_request_key(request_id)))
 }
 
 ///|
 /// Update accepted/rejected notices release the in-flight update only when
 /// their update ID matches the issued update, the subscribe established notice
-/// releases a deferred update, subscribe-ended and subscribe-rejected notices
-/// drop queued updates, and GOAWAY or session end stops issuance until `clear`.
+/// establishes readiness and releases a deferred update, subscribe-ended and
+/// subscribe-rejected notices drop queued updates and readiness, and GOAWAY or
+/// session end stops issuance until `clear`.
 pub fn SubscriptionQueue::on_notice(
   self : SubscriptionQueue,
   notice : @session.SessionNotice,
@@ -183,8 +201,9 @@ pub fn SubscriptionQueue::on_notice(
 /// queued entries are retained and the queue becomes stopped. While the driver
 /// is backpressured, unsent entries are deferred by `retry_interval_ms`. A
 /// `RequestUpdatePending` rejection defers that entry without emitting an
-/// event. An update whose subscription is not accepted yet is deferred until
-/// the subscribe established notice arrives.
+/// event. An update whose subscription was issued by this queue and has not
+/// received its established notice is skipped without a retry deadline until
+/// that notice arrives.
 pub fn SubscriptionQueue::poll(
   self : SubscriptionQueue,
   ops : @driver.SessionOperations,
@@ -205,12 +224,19 @@ pub fn SubscriptionQueue::poll(
     return events
   }
   let mut index = 0
-  while index < self.entries.length() {
+  while index < self.order.length() {
     if ops.is_closed() || ops.goaway_received() {
       self.stopped = true
       break
     }
-    let entry = self.entries[index]
+    let key_string = self.order[index]
+    let entry = match self.entries.get(key_string) {
+      Some(entry) => entry
+      None => {
+        ignore(self.order.remove(index))
+        continue
+      }
+    }
     if !entry.has_pending || entry.in_flight || entry.ready_at > now_ms {
       index = index + 1
       continue
@@ -223,14 +249,12 @@ pub fn SubscriptionQueue::poll(
     }
     match entry.key {
       Request(request_id) =>
-        if ops.track_alias_for_request(request_id) is None &&
-          ops.track_request_pending(request_id) {
-          entry.ready_at = @primitives.deadline_after(
-            now_ms,
-            self.config.retry_interval_ms,
-          )
-          index = index + 1
-          continue
+        match self.readiness.get(queue_request_key(request_id)) {
+          Some(Awaiting) => {
+            index = index + 1
+            continue
+          }
+          _ => ()
         }
       Track(_) => ()
     }
@@ -260,7 +284,8 @@ pub fn SubscriptionQueue::poll(
       Ok(sent_id) =>
         match entry.key {
           Track(track) => {
-            ignore(self.entries.remove(index))
+            self.readiness[queue_request_key(sent_id)] = Awaiting
+            ignore(self.remove_key(key_string))
             events.push(SubscribeSent(track, sent_id))
           }
           Request(request_id) => {
@@ -268,6 +293,7 @@ pub fn SubscriptionQueue::poll(
             entry.in_flight_update = Some(sent_id)
             entry.has_pending = false
             entry.parameters = []
+            entry.previous_groups = None
             events.push(UpdateSent(request_id, sent_id))
             index = index + 1
           }
@@ -291,7 +317,7 @@ pub fn SubscriptionQueue::poll(
               Request(request_id) =>
                 events.push(UpdateFailed(request_id, error))
             }
-            ignore(self.entries.remove(index))
+            ignore(self.remove_key(key_string))
           }
         }
     }
@@ -302,26 +328,45 @@ pub fn SubscriptionQueue::poll(
 ///|
 /// Earliest time at which a poll can issue a queued entry, or `None` when
 /// stopped, when the queue is empty, or when every entry with unsent
-/// parameters is an in-flight update.
+/// parameters is an in-flight update or awaits a subscription established
+/// notice. An entry that awaits its established notice is released by that
+/// notice, not by a timer.
 pub fn SubscriptionQueue::next_deadline_ms(self : SubscriptionQueue) -> UInt64? {
   if self.stopped {
     return None
   }
   let mut earliest : UInt64? = None
-  for entry in self.entries {
-    if entry.has_pending && !entry.in_flight {
-      earliest = match earliest {
-        None => Some(entry.ready_at)
-        Some(value) =>
-          if entry.ready_at < value {
-            Some(entry.ready_at)
-          } else {
-            Some(value)
+  for key_string in self.order {
+    match self.entries.get(key_string) {
+      Some(entry) =>
+        if entry.has_pending &&
+          !entry.in_flight &&
+          !self.request_awaits_established(key_string) {
+          earliest = match earliest {
+            None => Some(entry.ready_at)
+            Some(value) =>
+              if entry.ready_at < value {
+                Some(entry.ready_at)
+              } else {
+                Some(value)
+              }
           }
-      }
+        }
+      None => ()
     }
   }
   earliest
+}
+
+///|
+fn SubscriptionQueue::request_awaits_established(
+  self : SubscriptionQueue,
+  key_string : String,
+) -> Bool {
+  match self.readiness.get(key_string) {
+    Some(Awaiting) => true
+    _ => false
+  }
 }
 
 ///|
@@ -329,48 +374,41 @@ pub fn SubscriptionQueue::next_deadline_ms(self : SubscriptionQueue) -> UInt64? 
 /// that has newer parameters queued behind it.
 pub fn SubscriptionQueue::pending_count(self : SubscriptionQueue) -> Int32 {
   let mut count = 0
-  for entry in self.entries {
-    if entry.has_pending {
-      count = count + 1
+  for key_string in self.order {
+    match self.entries.get(key_string) {
+      Some(entry) => if entry.has_pending { count = count + 1 }
+      None => ()
     }
   }
   count
 }
 
 ///|
-/// Drop every queued entry and clear the stopped state. Call this after
-/// reconnecting a new session before queueing requests for it.
+/// Drop every queued entry, readiness state, and the stopped state. Call this
+/// after reconnecting a new session before queueing requests for it.
 pub fn SubscriptionQueue::clear(self : SubscriptionQueue) -> Unit {
   self.entries.clear()
+  self.order.clear()
+  self.readiness.clear()
   self.stopped = false
 }
 
 ///|
-fn SubscriptionQueue::find_track(
+fn SubscriptionQueue::remove_key(
   self : SubscriptionQueue,
-  track : @protocol.TrackName,
-) -> Int32? {
-  for index = 0; index < self.entries.length(); index = index + 1 {
-    match self.entries[index].key {
-      Track(candidate) if candidate == track => return Some(index)
-      _ => ()
+  key_string : String,
+) -> Bool {
+  let removed = match self.entries.remove_and_get(key_string) {
+    Some(_) => true
+    None => false
+  }
+  if removed {
+    match self.order.search(key_string) {
+      Some(index) => ignore(self.order.remove(index))
+      None => ()
     }
   }
-  None
-}
-
-///|
-fn SubscriptionQueue::find_request(
-  self : SubscriptionQueue,
-  request_id : @session.RequestId,
-) -> Int32? {
-  for index = 0; index < self.entries.length(); index = index + 1 {
-    match self.entries[index].key {
-      Request(candidate) if candidate == request_id => return Some(index)
-      _ => ()
-    }
-  }
-  None
+  removed
 }
 
 ///|
@@ -380,23 +418,26 @@ fn SubscriptionQueue::enqueue_subscribe(
   parameters : Array[@protocol.MessageParameter],
   previous_groups : UInt64?,
 ) -> Unit {
-  match self.find_track(track) {
-    Some(index) => {
-      let entry = self.entries[index]
+  let key_string = queue_track_key(track)
+  match self.entries.get(key_string) {
+    Some(entry) => {
       entry.parameters = parameters
       entry.previous_groups = previous_groups
       entry.has_pending = true
     }
     None =>
-      self.entries.push({
-        key: Track(track),
-        parameters,
-        previous_groups,
-        ready_at: 0UL,
-        in_flight: false,
-        in_flight_update: None,
-        has_pending: true,
-      })
+      if self.entries.length().to_uint64() < self.config.max_entries {
+        self.order.push(key_string)
+        self.entries[key_string] = {
+          key: Track(track),
+          parameters,
+          previous_groups,
+          ready_at: 0UL,
+          in_flight: false,
+          in_flight_update: None,
+          has_pending: true,
+        }
+      }
   }
 }
 
@@ -407,23 +448,26 @@ fn SubscriptionQueue::enqueue_update(
   parameters : Array[@protocol.MessageParameter],
   previous_groups : UInt64?,
 ) -> Unit {
-  match self.find_request(request_id) {
-    Some(index) => {
-      let entry = self.entries[index]
+  let key_string = queue_request_key(request_id)
+  match self.entries.get(key_string) {
+    Some(entry) => {
       entry.parameters = parameters
       entry.previous_groups = previous_groups
       entry.has_pending = true
     }
     None =>
-      self.entries.push({
-        key: Request(request_id),
-        parameters,
-        previous_groups,
-        ready_at: 0UL,
-        in_flight: false,
-        in_flight_update: None,
-        has_pending: true,
-      })
+      if self.entries.length().to_uint64() < self.config.max_entries {
+        self.order.push(key_string)
+        self.entries[key_string] = {
+          key: Request(request_id),
+          parameters,
+          previous_groups,
+          ready_at: 0UL,
+          in_flight: false,
+          in_flight_update: None,
+          has_pending: true,
+        }
+      }
   }
 }
 
@@ -432,13 +476,13 @@ fn SubscriptionQueue::release_established(
   self : SubscriptionQueue,
   request_id : @session.RequestId,
 ) -> Unit {
-  match self.find_request(request_id) {
-    Some(index) => {
-      let entry = self.entries[index]
+  let key_string = queue_request_key(request_id)
+  self.readiness[key_string] = Established
+  match self.entries.get(key_string) {
+    Some(entry) =>
       if entry.has_pending && !entry.in_flight {
         entry.ready_at = 0UL
       }
-    }
     None => ()
   }
 }
@@ -449,9 +493,9 @@ fn SubscriptionQueue::release_update(
   request_id : @session.RequestId,
   update_id : @session.RequestId,
 ) -> Unit {
-  match self.find_request(request_id) {
-    Some(index) => {
-      let entry = self.entries[index]
+  let key_string = queue_request_key(request_id)
+  match self.entries.get(key_string) {
+    Some(entry) =>
       match entry.in_flight_update {
         Some(in_flight_id) =>
           if in_flight_id == update_id {
@@ -460,12 +504,11 @@ fn SubscriptionQueue::release_update(
             if entry.has_pending {
               entry.ready_at = 0UL
             } else {
-              ignore(self.entries.remove(index))
+              ignore(self.remove_key(key_string))
             }
           }
         None => if entry.has_pending { entry.ready_at = 0UL }
       }
-    }
     None => ()
   }
 }
@@ -475,10 +518,9 @@ fn SubscriptionQueue::drop_update(
   self : SubscriptionQueue,
   request_id : @session.RequestId,
 ) -> Unit {
-  match self.find_request(request_id) {
-    Some(index) => ignore(self.entries.remove(index))
-    None => ()
-  }
+  let key_string = queue_request_key(request_id)
+  self.readiness.remove(key_string)
+  ignore(self.remove_key(key_string))
 }
 
 ///|
@@ -486,9 +528,10 @@ fn SubscriptionQueue::defer_unsent(
   self : SubscriptionQueue,
   ready_at : UInt64,
 ) -> Unit {
-  for entry in self.entries {
-    if entry.has_pending {
-      entry.ready_at = ready_at
+  for key_string in self.order {
+    match self.entries.get(key_string) {
+      Some(entry) => if entry.has_pending { entry.ready_at = ready_at }
+      None => ()
     }
   }
 }

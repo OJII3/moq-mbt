@@ -71,7 +71,7 @@ test "QUIC varint helpers round-trip RFC 9000 boundaries" {
     0UL, 63UL, 64UL, 16383UL, 16384UL, 1073741823UL, 1073741824UL, 4611686018427387903UL,
   ]
   for value in values {
-    let encoded = @vi64.encode_quic_varint(value)
+    let encoded = @vi64.encode_quic_varint(value).unwrap()
     assert_eq(
       @vi64.decode_quic_varint(encoded, 0),
       Some((value, encoded.length())),
@@ -85,4 +85,18 @@ test "validated width helpers agree with the proven width functions" {
   assert_eq(@vi64.Vi64Width::from_encoded(18446744073709551615UL).to_int(), 9)
   assert_eq(@vi64.Vi64Width::from_decoded(0x80).to_int(), 2)
   assert_eq(@vi64.Vi64Width::from_decoded(0xff).to_int(), 9)
+}
+
+///|
+test "QUIC varint rejects values above 2^62 - 1" {
+  assert_true(
+    @vi64.encode_quic_varint(0x4000000000000000UL) is Err(ValueOutOfRange),
+  )
+  assert_true(
+    @vi64.encode_quic_varint(0xffffffffffffffffUL) is Err(ValueOutOfRange),
+  )
+  assert_eq(
+    @vi64.encode_quic_varint(0x3fffffffffffffffUL),
+    Ok(b"\xff\xff\xff\xff\xff\xff\xff\xff"),
+  )
 }

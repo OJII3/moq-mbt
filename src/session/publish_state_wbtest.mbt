@@ -589,8 +589,8 @@ test "PUBLISH_STATE_NOTIFY rejects invalid parameters without changing state" {
       Forward(false),
       LargestObject(1UL, 2UL),
     ]) {
-    Err(Encoding(error)) => assert_eq(error.cause(), OptionsOutOfOrder)
-    _ => fail("expected OptionsOutOfOrder")
+    Err(Encoding(error)) => assert_eq(error.cause(), ParametersOutOfOrder)
+    _ => fail("expected ParametersOutOfOrder")
   }
   match
     publisher.publish_state_notify(StreamId(40), [

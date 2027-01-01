@@ -356,22 +356,31 @@ let subgroup_stream_type_max : UInt64 = 0x7f
 let control_frame_length_bytes : Int32 = 2
 
 ///|
-let max_control_frame_payload : Int32 = 65535
+/// Draft 22 control messages carry a 16-bit Length field (§9), so the message
+/// body cannot exceed 65,535 bytes.
+let draft22_max_control_frame_payload : Int32 = 65535
 
 ///|
-let max_setup_option_data : UInt64 = 65535
+/// Setup Options are Key-Value-Pairs (§9.1, §8.3); the KVP Length field is at
+/// most 2^16 - 1 bytes.
+let draft22_max_setup_option_data : UInt64 = 65535
 
 ///|
-let max_goaway_uri : Int32 = 8192
+/// Draft 22 §9.2 limits the GOAWAY New Session URI to 8,192 bytes.
+let draft22_max_goaway_uri : Int32 = 8192
 
 ///|
-let max_reason_length : Int32 = 1024
+/// Draft 22 §8.5 limits the Reason Phrase to 1,024 bytes.
+let draft22_max_reason_length : Int32 = 1024
 
 ///|
-let max_track_namespace_fields : Int32 = 32
+/// Draft 22 §8.7 limits a Track Namespace to 32 fields.
+let draft22_max_track_namespace_fields : Int32 = 32
 
 ///|
-let max_track_name_bytes : Int32 = 4096
+/// Draft 22 §8.7 limits the total Full Track Name length to 4,096 bytes.
+let draft22_max_track_name_bytes : Int32 = 4096
 
 ///|
-let max_track_property_blob : UInt64 = 65535
+/// Draft 22 §8.3 limits a Key-Value-Pair byte value to 2^16 - 1 bytes.
+let draft22_max_track_property_blob : UInt64 = 65535

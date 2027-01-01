@@ -1,36 +1,492 @@
-predicate encoded_width_loop_inv(
-  value : UInt64,
-  width : Int,
-  result : Int,
-) {
-  1 <= width &&
-  width <= 9 &&
-  1 <= result &&
-  result <= 9 &&
-  (2 <= result → pow128(result - 1) <= value) &&
-  (result < width → value < pow128(result))
-}
+#proof_import("moonbit_builtin_prelude.Byte")
+fn byte_to_int(value : Byte) -> Int32 = "to_int"
+
+#proof_import("moonbit_builtin_prelude.UInt64")
+fn vi64_u64_of_int32(value : Int32) -> UInt64 = "of_int"
+
+#proof_import("moonbit_builtin_prelude.UInt64")
+fn vi64_u64_of_int(value : Int) -> UInt64 = "of_int"
 
 predicate encoded_width_post(value : UInt64, width : Int) {
-  1 <= width &&
-  width <= 9 &&
-  (width <= 8 → value < pow128(width)) &&
-  (2 <= width → pow128(width - 1) <= value) &&
-  (width == 9 → pow128(8) <= value)
+  if width == 1 {
+    value < 128UL
+  } else {
+    if width == 2 {
+      128UL <= value && value < 16384UL
+    } else {
+      if width == 3 {
+        16384UL <= value && value < 2097152UL
+      } else {
+        if width == 4 {
+          2097152UL <= value && value < 268435456UL
+        } else {
+          if width == 5 {
+            268435456UL <= value && value < 34359738368UL
+          } else {
+            if width == 6 {
+              34359738368UL <= value && value < 4398046511104UL
+            } else {
+              if width == 7 {
+                4398046511104UL <= value && value < 562949953421312UL
+              } else {
+                if width == 8 {
+                  562949953421312UL <= value && value < 72057594037927936UL
+                } else {
+                  if width == 9 {
+                    72057594037927936UL <= value
+                  } else {
+                    false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 predicate decoded_width_post(first : Int, width : Int) {
-  0 <= first &&
-  first <= 255 &&
-  1 <= width &&
-  width <= 9 &&
-  (first < 128 → width == 1) &&
-  (128 <= first && first < 192 → width == 2) &&
-  (192 <= first && first < 224 → width == 3) &&
-  (224 <= first && first < 240 → width == 4) &&
-  (240 <= first && first < 248 → width == 5) &&
-  (248 <= first && first < 252 → width == 6) &&
-  (252 <= first && first < 254 → width == 7) &&
-  (first == 254 → width == 8) &&
-  (first == 255 → width == 9)
+  if width == 1 {
+    0 <= first && first < 128
+  } else {
+    if width == 2 {
+      128 <= first && first < 192
+    } else {
+      if width == 3 {
+        192 <= first && first < 224
+      } else {
+        if width == 4 {
+          224 <= first && first < 240
+        } else {
+          if width == 5 {
+            240 <= first && first < 248
+          } else {
+            if width == 6 {
+              248 <= first && first < 252
+            } else {
+              if width == 7 {
+                252 <= first && first < 254
+              } else {
+                if width == 8 {
+                  first == 254
+                } else {
+                  if width == 9 {
+                    first == 255
+                  } else {
+                    false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+predicate vi64_initial_value_is(first : Int, width : Int, value : Int) {
+  if width == 1 {
+    value == first
+  } else {
+    if width == 2 {
+      value == first - 128
+    } else {
+      if width == 3 {
+        value == first - 192
+      } else {
+        if width == 4 {
+          value == first - 224
+        } else {
+          if width == 5 {
+            value == first - 240
+          } else {
+            if width == 6 {
+              value == first - 248
+            } else {
+              if width == 7 {
+                value == first - 252
+              } else {
+                if width == 8 {
+                  value == first - 254
+                } else {
+                  if width == 9 {
+                    value == first - 255
+                  } else {
+                    false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+predicate vi64_encoded_byte_is(
+  value : UInt64,
+  width : Int,
+  index : Int,
+  byte : UInt64,
+) {
+  if index <= 0 {
+    if width == 1 {
+      byte == value
+    } else {
+      if width == 2 {
+        byte == 128UL + value / 256UL
+      } else {
+        if width == 3 {
+          byte == 192UL + value / 65536UL
+        } else {
+          if width == 4 {
+            byte == 224UL + value / 16777216UL
+          } else {
+            if width == 5 {
+              byte == 240UL + value / 4294967296UL
+            } else {
+              if width == 6 {
+                byte == 248UL + value / 1099511627776UL
+              } else {
+                if width == 7 {
+                  byte == 252UL + value / 281474976710656UL
+                } else {
+                  if width == 8 {
+                    byte == 254UL + value / 72057594037927936UL
+                  } else {
+                    byte == 255UL
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  } else {
+    if width - 1 - index <= 0 {
+      byte == value % 256UL
+    } else {
+      if width - 1 - index == 1 {
+        byte == (value / 256UL) % 256UL
+      } else {
+        if width - 1 - index == 2 {
+          byte == (value / 65536UL) % 256UL
+        } else {
+          if width - 1 - index == 3 {
+            byte == (value / 16777216UL) % 256UL
+          } else {
+            if width - 1 - index == 4 {
+              byte == (value / 4294967296UL) % 256UL
+            } else {
+              if width - 1 - index == 5 {
+                byte == (value / 1099511627776UL) % 256UL
+              } else {
+                if width - 1 - index == 6 {
+                  byte == (value / 281474976710656UL) % 256UL
+                } else {
+                  if width - 1 - index == 7 {
+                    byte == (value / 72057594037927936UL) % 256UL
+                  } else {
+                    byte == 0UL
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+predicate vi64_data_byte_is(
+  data : FixedArray[Byte],
+  offset : Int32,
+  j : Int32,
+  value : UInt64,
+  width : Int32,
+) {
+  vi64_encoded_byte_is(
+    value,
+    width,
+    j,
+    vi64_u64_of_int32(byte_to_int(data[offset + j])),
+  )
+}
+
+predicate vi64_write_loop_inv(
+  data : FixedArray[Byte],
+  offset : Int32,
+  value : UInt64,
+  width : Int32,
+  step : Int32,
+) {
+  0 <= offset &&
+  offset + width <= data.length() &&
+  1 <= step && step <= width &&
+  encoded_width_post(value, width) &&
+  (∀ j : Int, width - step < j && j < width →
+    vi64_data_byte_is(data, offset, j, value, width))
+}
+
+predicate vi64_write_post(
+  data : FixedArray[Byte],
+  offset : Int32,
+  value : UInt64,
+  result : Int32,
+) {
+  encoded_width_post(value, result) &&
+  (∀ j : Int, 0 <= j && j < result →
+    vi64_data_byte_is(data, offset, j, value, result))
+}
+
+predicate vi64_bytes_from_array_post(
+  data : FixedArray[Byte],
+  bytes : Bytes,
+) {
+  bytes.length() == data.length() &&
+  (∀ j : Int, 0 <= j && j < data.length() →
+    vi64_u64_of_int32(byte_to_int(bytes[j])) ==
+    vi64_u64_of_int32(byte_to_int(data[j])))
+}
+
+predicate vi64_bytes_byte_is(
+  bytes : Bytes,
+  j : Int32,
+  value : UInt64,
+  width : Int32,
+) {
+  vi64_encoded_byte_is(
+    value,
+    width,
+    j,
+    vi64_u64_of_int32(byte_to_int(bytes[j])),
+  )
+}
+
+predicate vi64_encode_post(value : UInt64, bytes : Bytes) {
+  encoded_width_post(value, bytes.length()) &&
+  (∀ j : Int, 0 <= j && j < bytes.length() →
+    vi64_bytes_byte_is(bytes, j, value, bytes.length()))
+}
+
+predicate vi64_decode_prefix(
+  init : Int,
+  view : BytesView,
+  offset : Int32,
+  count : Int32,
+  acc : UInt64,
+) {
+  if count <= 1 {
+    acc ==
+      vi64_u64_of_int(init)
+  } else {
+    if count == 2 {
+      acc ==
+        vi64_u64_of_int(init) * 256UL +
+      vi64_u64_of_int32(byte_to_int(view[offset + 1]))
+    } else {
+      if count == 3 {
+        acc ==
+          vi64_u64_of_int(init) * 65536UL +
+        vi64_u64_of_int32(byte_to_int(view[offset + 1])) * 256UL +
+        vi64_u64_of_int32(byte_to_int(view[offset + 2]))
+      } else {
+        if count == 4 {
+          acc ==
+            vi64_u64_of_int(init) * 16777216UL +
+          vi64_u64_of_int32(byte_to_int(view[offset + 1])) * 65536UL +
+          vi64_u64_of_int32(byte_to_int(view[offset + 2])) * 256UL +
+          vi64_u64_of_int32(byte_to_int(view[offset + 3]))
+        } else {
+          if count == 5 {
+            acc ==
+              vi64_u64_of_int(init) * 4294967296UL +
+            vi64_u64_of_int32(byte_to_int(view[offset + 1])) * 16777216UL +
+            vi64_u64_of_int32(byte_to_int(view[offset + 2])) * 65536UL +
+            vi64_u64_of_int32(byte_to_int(view[offset + 3])) * 256UL +
+            vi64_u64_of_int32(byte_to_int(view[offset + 4]))
+          } else {
+            if count == 6 {
+              acc ==
+                vi64_u64_of_int(init) * 1099511627776UL +
+              vi64_u64_of_int32(byte_to_int(view[offset + 1])) * 4294967296UL +
+              vi64_u64_of_int32(byte_to_int(view[offset + 2])) * 16777216UL +
+              vi64_u64_of_int32(byte_to_int(view[offset + 3])) * 65536UL +
+              vi64_u64_of_int32(byte_to_int(view[offset + 4])) * 256UL +
+              vi64_u64_of_int32(byte_to_int(view[offset + 5]))
+            } else {
+              if count == 7 {
+                acc ==
+                  vi64_u64_of_int(init) * 281474976710656UL +
+                vi64_u64_of_int32(byte_to_int(view[offset + 1])) * 1099511627776UL +
+                vi64_u64_of_int32(byte_to_int(view[offset + 2])) * 4294967296UL +
+                vi64_u64_of_int32(byte_to_int(view[offset + 3])) * 16777216UL +
+                vi64_u64_of_int32(byte_to_int(view[offset + 4])) * 65536UL +
+                vi64_u64_of_int32(byte_to_int(view[offset + 5])) * 256UL +
+                vi64_u64_of_int32(byte_to_int(view[offset + 6]))
+              } else {
+                if count == 8 {
+                  acc ==
+                    vi64_u64_of_int(init) * 72057594037927936UL +
+                  vi64_u64_of_int32(byte_to_int(view[offset + 1])) * 281474976710656UL +
+                  vi64_u64_of_int32(byte_to_int(view[offset + 2])) * 1099511627776UL +
+                  vi64_u64_of_int32(byte_to_int(view[offset + 3])) * 4294967296UL +
+                  vi64_u64_of_int32(byte_to_int(view[offset + 4])) * 16777216UL +
+                  vi64_u64_of_int32(byte_to_int(view[offset + 5])) * 65536UL +
+                  vi64_u64_of_int32(byte_to_int(view[offset + 6])) * 256UL +
+                  vi64_u64_of_int32(byte_to_int(view[offset + 7]))
+                } else {
+                  acc ==
+                    vi64_u64_of_int32(byte_to_int(view[offset + 1])) * 72057594037927936UL +
+                    vi64_u64_of_int32(byte_to_int(view[offset + 2])) * 281474976710656UL +
+                    vi64_u64_of_int32(byte_to_int(view[offset + 3])) * 1099511627776UL +
+                    vi64_u64_of_int32(byte_to_int(view[offset + 4])) * 4294967296UL +
+                    vi64_u64_of_int32(byte_to_int(view[offset + 5])) * 16777216UL +
+                    vi64_u64_of_int32(byte_to_int(view[offset + 6])) * 65536UL +
+                    vi64_u64_of_int32(byte_to_int(view[offset + 7])) * 256UL +
+                    vi64_u64_of_int32(byte_to_int(view[offset + 8]))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+predicate vi64_decode_bounded(
+  width : Int,
+  count : Int,
+  value : UInt64,
+) {
+  if width >= 8 {
+    if count <= 1 {
+      value < 256UL
+    } else {
+      if count == 2 {
+        value < 256UL
+      } else {
+        if count == 3 {
+          value < 65536UL
+        } else {
+          if count == 4 {
+            value < 16777216UL
+          } else {
+            if count == 5 {
+              value < 4294967296UL
+            } else {
+              if count == 6 {
+                value < 1099511627776UL
+              } else {
+                if count == 7 {
+                  value < 281474976710656UL
+                } else {
+                  value < 72057594037927936UL
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  } else {
+    if count <= 1 {
+      value < 256UL
+    } else {
+      if count == 2 {
+        value < 65536UL
+      } else {
+        if count == 3 {
+          value < 16777216UL
+        } else {
+          if count == 4 {
+            value < 4294967296UL
+          } else {
+            if count == 5 {
+              value < 1099511627776UL
+            } else {
+              if count == 6 {
+                value < 281474976710656UL
+              } else {
+                value < 72057594037927936UL
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+predicate vi64_decode_loop_inv(
+  view : BytesView,
+  offset : Int32,
+  limit : Int32,
+  width : Int32,
+  init : Int32,
+  i : Int32,
+  value : UInt64,
+) {
+  0 <= offset &&
+  offset + width <= limit &&
+  1 <= i && i <= width &&
+  decoded_width_post(byte_to_int(view[offset]), width) &&
+  vi64_initial_value_is(byte_to_int(view[offset]), width, init) &&
+  vi64_decode_prefix(init, view, offset, i, value) &&
+  value <= 0xffffffffffffffffUL &&
+  (i <= 8 → vi64_decode_bounded(width, i, value)) &&
+  (i == 1 && width >= 8 → value == 0)
+}
+
+predicate vi64_decode_some_post(
+  view : BytesView,
+  offset : Int32,
+  limit : Int32,
+  value : UInt64,
+  next : Int32,
+) {
+  ∃ width : Int,
+    ∃ init : Int,
+      0 <= offset &&
+      offset < limit &&
+      limit - offset >= width &&
+      1 <= width &&
+      width <= 9 &&
+      decoded_width_post(byte_to_int(view[offset]), width) &&
+      vi64_initial_value_is(byte_to_int(view[offset]), width, init) &&
+      next == offset + width &&
+      vi64_decode_prefix(init, view, offset, width, value) &&
+      value <= 0xffffffffffffffffUL
+}
+
+predicate vi64_decode_post(
+  view : BytesView,
+  offset : Int32,
+  limit : Int32,
+  result : Vi64Decoded,
+) {
+  match result {
+    Some(pair) =>
+      match pair {
+        (value, next) =>
+          vi64_decode_some_post(view, offset, limit, value, next)
+      }
+    None =>
+      offset < 0 ||
+      offset >= limit ||
+      (
+        0 <= offset &&
+        offset < limit &&
+        (∃ width : Int,
+          decoded_width_post(byte_to_int(view[offset]), width) &&
+          limit - offset < width)
+      )
+  }
 }

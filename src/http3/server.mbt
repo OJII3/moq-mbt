@@ -19,8 +19,6 @@ pub(all) enum Action {
 }
 
 ///|
-/// Event emitted by the HTTP/3 server for the relay adapter.
-///
 /// `Stream*` events describe WebTransport data streams only; HTTP/3 control
 /// streams, QPACK streams, and the CONNECT request stream are never reported
 /// as stream events. `Datagram` carries the WebTransport payload with the HTTP
@@ -40,78 +38,11 @@ pub(all) enum Event {
   SendStopped(stream_id~ : Int64, code~ : UInt64)
   StreamClosed(stream_id~ : Int64)
   Datagram(Bytes)
-  SessionClosed(error_code~ : UInt32, reason~ : String)
-}
-
-///|
-#derive(Eq)
-priv enum SessionState {
-  SessionIdle
-  SessionEstablished
-  SessionClosed
-}
-
-///|
-priv enum StreamRole {
-  UniTypePending
-  UniWTPreamble
-  BidiClassify
-  BidiWTPreamble
-  Control
-  QpackEncoder
-  QpackDecoder
-  Draining
-  Request
-  WTData
-}
-
-///|
-priv struct Request {
-  http_method : String
-  scheme : String
-  authority : String
-  path : String
-  protocol : String
-  available_protocols : Array[String]
-  has_available_protocols : Bool
-}
-
-///|
-priv struct StreamEntry {
-  id : Int64
-  direction : StreamDirection
-  mut role : StreamRole
-  q : ByteQueue
-  mut frame_active : Bool
-  mut frame_type : UInt64
-  mut frame_remaining : UInt64
-  mut got_headers : Bool
-  mut request : Request?
-  mut request_processed : Bool
-  mut peer_finished : Bool
-  mut peer_reset : Bool
-  mut peer_reset_code : UInt64
-  mut peer_closed : Bool
-  mut is_connect_session : Bool
-  mut control_first_frame_seen : Bool
-  mut control_settings_seen : Bool
-  cap_q : ByteQueue
-  mut cap_stage : Int32
-  mut cap_type : UInt64
-  mut cap_remaining : UInt64
-  mut cap_closed : Bool
-  mut wt_session_id : Int64
-  mut started : Bool
-  mut finish_emitted : Bool
-  mut reset_emitted : Bool
-  mut stop_emitted : Bool
-  mut closed : Bool
-  mut peer_stopped : Bool
-  mut peer_stop_code : UInt64
-  mut buffered : Array[Byte]
-  mut buffered_bytes : Int32
-  mut buffered_counted : Bool
-  mut session_reset_sent : Bool
+  /// `local_close` is true when this endpoint closed the session locally (for
+  /// example a protocol error or `close_webtransport_session`); peer-initiated
+  /// closes leave it false. Adapters must report local closes as
+  /// `LocalClosed` and peer closes as `PeerClosed`.
+  SessionClosed(error_code~ : UInt32, reason~ : String, local_close~ : Bool)
 }
 
 ///|
@@ -119,81 +50,81 @@ priv struct StreamEntry {
 ///
 /// The adapter feeds QUIC stream and datagram events through the `on_*`
 /// methods and applies the returned actions. `new` immediately queues the
-/// server control stream (type 0x00) and the HTTP/3 SETTINGS frame.
 #warnings("-pub_struct_all_private")
 pub struct Server {
-  priv mut actions : Array[Action]
-  priv mut events : Array[Event]
-  priv streams : Array[StreamEntry]
-  priv mut peer_control_stream_id : Int64?
-  priv mut client_settings_received : Bool
-  priv mut client_enable_webtransport : Bool
-  priv mut client_h3_datagram : Bool
-  priv mut session_state : SessionState
-  priv mut accepted_session_id : Int64?
-  priv mut buffered_stream_count : Int32
-  priv mut buffered_total_bytes : Int32
-  priv mut connection_closed : Bool
+  priv core : WtCore
 }
 
 ///|
 /// Create the server.
 ///
 /// `control_stream_id` must be a server-initiated unidirectional QUIC stream
-/// ID chosen by the adapter.
-pub fn Server::new(control_stream_id : Int64) -> Server {
-  let server = Server::{
+/// ID chosen by the adapter. `protocols` lists the WebTransport
+/// subprotocols this server accepts in `WT-Protocol` negotiation; an empty
+/// list rejects every extended CONNECT request.
+pub fn Server::new(
+  control_stream_id : Int64,
+  protocols~ : Array[String] = [],
+) -> Server {
+  let core = WtCore::{
+    role: WtServer,
     actions: [],
     events: [],
     streams: [],
     peer_control_stream_id: None,
-    client_settings_received: false,
-    client_enable_webtransport: false,
-    client_h3_datagram: false,
     session_state: SessionIdle,
-    accepted_session_id: None,
+    session_stream_id: None,
     buffered_stream_count: 0,
     buffered_total_bytes: 0,
     connection_closed: false,
+    peer_settings_received: false,
+    peer_enable_webtransport: false,
+    peer_h3_datagram: false,
+    request_stream_id: 0L,
+    authority: "",
+    path: "",
+    protocol: "",
+    request_sent: false,
+    protocols,
   }
-  server.actions.push(
+  core.actions.push(
     Send(
       stream_id=control_stream_id,
       data=server_control_stream_bytes(),
       fin=false,
     ),
   )
-  server
+  { core, }
 }
 
 ///|
 /// Return and clear queued actions.
 pub fn Server::take_actions(self : Server) -> Array[Action] {
-  let result = self.actions
-  self.actions = []
-  result
+  self.core.take_actions()
+}
+
+///|
+/// Number of queued HTTP/3 actions.
+pub fn Server::action_count(self : Server) -> Int32 {
+  self.core.action_count()
+}
+
+///|
+/// The oldest queued action without removing it, so adapters can retry it.
+pub fn Server::peek_action(self : Server) -> Action? {
+  self.core.peek_action()
+}
+
+///|
+/// Remove and return the oldest queued action.
+pub fn Server::pop_action(self : Server) -> Action? {
+  self.core.pop_action()
 }
 
 ///|
 /// Return and clear queued events.
 pub fn Server::take_events(self : Server) -> Array[Event] {
-  let result = self.events
-  self.events = []
-  result
-}
-
-///|
-/// Direction of a client-initiated stream ID, or `None` for server-initiated
-/// or negative IDs (RFC 9000 §2.1).
-fn stream_direction_from_id(id : Int64) -> StreamDirection? {
-  if id < 0L || (id & 1L) != 0L {
-    return None
-  }
-  if (id & 2L) == 0L {
-    Some(Bidirectional)
-  } else {
-    Some(Unidirectional)
-  }
+  self.core.take_events()
 }
 
 ///|
@@ -203,20 +134,7 @@ pub fn Server::on_stream_started(
   stream_id : Int64,
   direction : StreamDirection,
 ) -> Unit {
-  if self.connection_closed {
-    return
-  }
-  if stream_direction_from_id(stream_id) is None {
-    return
-  }
-  if self.find_stream(stream_id) is Some(_) {
-    return
-  }
-  let role = match direction {
-    Unidirectional => UniTypePending
-    Bidirectional => BidiClassify
-  }
-  self.streams.push(new_stream_entry(stream_id, direction, role))
+  self.core.on_stream_started(stream_id, direction)
 }
 
 ///|
@@ -226,39 +144,13 @@ pub fn Server::on_stream_data(
   stream_id : Int64,
   data : Bytes,
 ) -> Unit {
-  if self.connection_closed || data.is_empty() {
-    return
-  }
-  let entry = match self.find_stream(stream_id) {
-    Some(entry) => entry
-    None => {
-      let direction = match stream_direction_from_id(stream_id) {
-        Some(direction) => direction
-        None => return
-      }
-      let role = match direction {
-        Unidirectional => UniTypePending
-        Bidirectional => BidiClassify
-      }
-      let created = new_stream_entry(stream_id, direction, role)
-      self.streams.push(created)
-      created
-    }
-  }
-  entry.q.append(data)
-  self.pump_stream(entry)
+  self.core.on_stream_data(stream_id, data)
 }
 
 ///|
 #warnings("-missing_doc")
 pub fn Server::on_stream_finished(self : Server, stream_id : Int64) -> Unit {
-  if self.connection_closed {
-    return
-  }
-  match self.find_stream(stream_id) {
-    Some(entry) => self.handle_stream_finished(entry)
-    None => ()
-  }
+  self.core.on_stream_finished(stream_id)
 }
 
 ///|
@@ -268,13 +160,7 @@ pub fn Server::on_stream_reset(
   stream_id : Int64,
   code : UInt64,
 ) -> Unit {
-  if self.connection_closed {
-    return
-  }
-  match self.find_stream(stream_id) {
-    Some(entry) => self.handle_stream_reset(entry, code)
-    None => ()
-  }
+  self.core.on_stream_reset(stream_id, code)
 }
 
 ///|
@@ -284,45 +170,13 @@ pub fn Server::on_send_stopped(
   stream_id : Int64,
   code : UInt64,
 ) -> Unit {
-  if self.connection_closed {
-    return
-  }
-  match self.find_stream(stream_id) {
-    Some(entry) => self.handle_stream_stopped(entry, code)
-    None => ()
-  }
+  self.core.on_send_stopped(stream_id, code)
 }
 
 ///|
 #warnings("-missing_doc")
 pub fn Server::on_stream_closed(self : Server, stream_id : Int64) -> Unit {
-  if self.connection_closed {
-    return
-  }
-  let mut index = 0
-  let mut found = -1
-  while index < self.streams.length() {
-    if self.streams[index].id == stream_id {
-      found = index
-      break
-    }
-    index += 1
-  }
-  if found < 0 {
-    return
-  }
-  let entry = self.streams[found]
-  self.handle_stream_closed(entry)
-  let keep_buffered_until_session_opens = match entry.role {
-    WTData => !entry.started
-    _ => false
-  }
-  if !keep_buffered_until_session_opens &&
-    found < self.streams.length() &&
-    self.streams[found].id == stream_id {
-    self.release_buffered(entry)
-    let _ = self.streams.remove(found)
-  }
+  self.core.on_stream_closed(stream_id)
 }
 
 ///|
@@ -330,95 +184,161 @@ pub fn Server::on_stream_closed(self : Server, stream_id : Int64) -> Unit {
 /// any lower-level packet framing). Only datagrams whose Quarter Stream ID
 /// matches the accepted session are surfaced as `Event::Datagram`.
 pub fn Server::on_datagram(self : Server, datagram : Bytes) -> Unit {
-  if self.connection_closed || !self.datagrams_enabled() {
-    return
-  }
-  let session_id = match self.accepted_session_id {
-    Some(id) => id
-    None => return
-  }
-  let (quarter, offset) = match decode_quic_varint(datagram, 0) {
-    Some(pair) => pair
-    None => return
-  }
-  if quarter != (session_id / 4L).reinterpret_as_uint64() {
-    return
-  }
-  self.events.push(Datagram(datagram[offset:].to_owned()))
+  self.core.on_datagram(datagram)
 }
 
 ///|
 #warnings("-missing_doc")
 pub fn Server::session_established(self : Server) -> Bool {
-  match self.session_state {
-    SessionEstablished => true
-    _ => false
-  }
+  self.core.session_established_state()
 }
 
 ///|
 /// Stream ID of the accepted WebTransport session (the CONNECT stream ID), if
 /// any. It remains available after the session closes.
 pub fn Server::session_id(self : Server) -> Int64? {
-  self.accepted_session_id
+  self.core.session_stream_id
 }
 
 ///|
 #warnings("-missing_doc")
 pub fn Server::datagrams_enabled(self : Server) -> Bool {
-  self.client_h3_datagram && self.session_established()
+  self.core.peer_h3_datagram && self.core.session_established_state()
 }
 
 ///|
-fn Server::find_stream(self : Server, stream_id : Int64) -> StreamEntry? {
-  for entry in self.streams {
-    if entry.id == stream_id {
-      return Some(entry)
+/// Close the established WebTransport session from the server side.
+///
+/// Queues a DATA frame carrying a CLOSE_WEBTRANSPORT_SESSION capsule followed
+/// by FIN on the CONNECT stream, resets outstanding WebTransport data streams,
+/// and emits `SessionClosed`. Does nothing when the session is not established
+/// or is already closed.
+pub fn Server::close_webtransport_session(
+  self : Server,
+  error_code : UInt32,
+  reason : String,
+) -> Unit {
+  self.core.close_webtransport_session(error_code, reason)
+}
+
+///|
+fn WtCore::process_request(self : WtCore, entry : StreamEntry) -> Unit {
+  if entry.request_processed || !self.peer_settings_received {
+    return
+  }
+  let req = match entry.request {
+    Some(req) => req
+    None => return
+  }
+  match self.session_state {
+    SessionIdle => ()
+    _ => {
+      self.reject_request(entry, "400")
+      return
+    }
+  }
+  if !self.peer_enable_webtransport {
+    self.reject_request(entry, "400")
+    return
+  }
+  if req.http_method != "CONNECT" || req.protocol != "webtransport" {
+    self.reject_request(entry, "400")
+    return
+  }
+  if req.scheme != "https" || req.authority == "" || req.path == "" {
+    self.reject_request(entry, "400")
+    return
+  }
+  let protocol = match self.select_protocol(req) {
+    Some(value) => value
+    None => {
+      self.reject_request(entry, "400")
+      return
+    }
+  }
+  entry.request_processed = true
+  entry.is_connect_session = true
+  self.session_state = SessionEstablished
+  self.session_stream_id = Some(entry.id)
+  self.actions.push(
+    Send(
+      stream_id=entry.id,
+      data=response_headers_frame("200", Some(protocol)),
+      fin=false,
+    ),
+  )
+  self.events.push(
+    SessionOpened(
+      session_id=entry.id,
+      protocol~,
+      path=req.path,
+      authority=req.authority,
+    ),
+  )
+  self.flush_buffered_streams()
+  if entry.peer_finished {
+    self.close_session(0U, "", true)
+  }
+}
+
+///|
+fn WtCore::reject_request(
+  self : WtCore,
+  entry : StreamEntry,
+  status : String,
+) -> Unit {
+  if entry.request_processed {
+    return
+  }
+  entry.request_processed = true
+  self.actions.push(
+    Send(
+      stream_id=entry.id,
+      data=response_headers_frame(status, None),
+      fin=true,
+    ),
+  )
+}
+
+///|
+fn WtCore::select_protocol(self : WtCore, req : Request) -> String? {
+  if !req.has_available_protocols {
+    return None
+  }
+  for protocol in self.protocols {
+    if request_offers_protocol(req, protocol) {
+      return Some(protocol)
     }
   }
   None
 }
 
 ///|
-fn new_stream_entry(
-  id : Int64,
-  direction : StreamDirection,
-  role : StreamRole,
-) -> StreamEntry {
-  {
-    id,
-    direction,
-    role,
-    q: ByteQueue::new(),
-    frame_active: false,
-    frame_type: 0UL,
-    frame_remaining: 0UL,
-    got_headers: false,
-    request: None,
-    request_processed: false,
-    peer_finished: false,
-    peer_reset: false,
-    peer_reset_code: 0UL,
-    peer_closed: false,
-    is_connect_session: false,
-    control_first_frame_seen: false,
-    control_settings_seen: false,
-    cap_q: ByteQueue::new(),
-    cap_stage: 0,
-    cap_type: 0UL,
-    cap_remaining: 0UL,
-    cap_closed: false,
-    wt_session_id: 0L,
-    started: false,
-    finish_emitted: false,
-    reset_emitted: false,
-    stop_emitted: false,
-    closed: false,
-    peer_stopped: false,
-    peer_stop_code: 0UL,
-    buffered: [],
-    buffered_bytes: 0,
-    buffered_counted: false,
-    session_reset_sent: false,
+fn WtCore::process_pending_requests(self : WtCore) -> Unit {
+  let pending : Array[Int64] = []
+  for entry in self.streams {
+    match entry.role {
+      Request =>
+        if !entry.request_processed && entry.request is Some(_) {
+          pending.push(entry.id)
+        }
+      _ => ()
+    }
+  }
+  for id in pending {
+    if self.connection_closed {
+      return
+    }
+    match self.find_stream(id) {
+      Some(entry) =>
+        match entry.role {
+          Request =>
+            if !entry.request_processed && entry.request is Some(_) {
+              self.process_request(entry)
+            }
+          _ => ()
+        }
+      None => ()
+    }
   }
 }

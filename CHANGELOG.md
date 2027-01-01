@@ -4,6 +4,54 @@
 
 ### Breaking changes
 
+- **`SessionDriver::dispatch` now takes `SessionEffects` and `SessionAction` is exhaustive**
+  - Affected packages: `driver`, `session`, and callers of `SessionDriver::dispatch` or matches on `SessionAction` (including tests and `test_support`).
+  - Old API: `SessionDriver::dispatch(actions : Array[SessionAction]) -> DriverDispatchResult`; `SessionAction` was `#non_exhaustive` and driver/pending-queue matches used a wildcard fallback.
+  - New API: `SessionDriver::dispatch(effects : @session.SessionEffects) -> DriverDispatchResult` routes the notices into the driver's single notice queue before admitting the actions; the action-only form is package-private (`dispatch_actions`). `SessionAction` is exhaustive so every consumer must handle new actions at compile time.
+  - Migration: pass a complete `SessionEffects` (for example `session.start_effects().unwrap()` or `{ actions: [...], notices: [] }`) and replace wildcard matches on `SessionAction` with exhaustive arms.
+
+- **`SessionDriverFailureReason::HandshakeTimeout` moved to the browser facade**
+  - Affected packages: `driver`, `browser_transport`, and callers matching `SessionDriverFailureReason` or using `WebTransportSessionDriver::start` / `failure` and `BrowserClient::start` / `failure`.
+  - Old API: `SessionDriverFailureReason::HandshakeTimeout`; browser facade methods returned `Result[Unit, @driver.SessionDriverFailureReason]` / `@driver.SessionDriverFailureReason?`.
+  - New API: `WebTransportSessionFailure::{Driver(@driver.SessionDriverFailureReason), HandshakeTimeout}`; browser facade methods return `WebTransportSessionFailure`. `SessionDriverFailureReason` no longer has `HandshakeTimeout`. Session setup/start errors are recorded as `Driver(SessionError(error))` instead of `Transport(Internal)`.
+  - Migration: wrap driver failure values in `WebTransportSessionFailure::Driver(...)` and match `WebTransportSessionFailure::HandshakeTimeout` for the facade timeout.
+
+- **`TransportOpenOutcome::OpenRetry` and `TransportWriteOutcome::WriteReset` semantics**
+  - Affected packages: `driver`, `browser_transport`, and custom `SessionTransport` implementations.
+  - Old API: a local stream-open limit had to be reported as `OpenFailed(Unavailable)` (ending the session), and `WriteReset` was mapped to a peer `StreamReset`.
+  - New API: `TransportOpenOutcome::OpenRetry` reports a retryable local limit; the driver re-queues the open without ending the session. `WriteReset(code)` on a stream maps to `SendStopped(stream, code)` and on a datagram to `DatagramSendFailed(token, Backend(code))`.
+  - Migration: return `OpenRetry` for local limits (quota, active-stream limit, pending-open limit) and keep `OpenFailed` for connection-wide failures. The browser adapter already classifies `QuotaExceededError` as `OpenRetry`.
+
+- **Removed `WebTransportConfig::liveness_clock_poll_interval_ms`**
+  - Affected package: `browser_transport`, and callers constructing or reading `WebTransportConfig`.
+  - Old API: `liveness_clock_poll_interval_ms` scheduled a 1 s fallback timer even when no session deadline was pending; the timer also sampled `performance.now()` directly.
+  - New API: the browser timer is scheduled only from `SessionDriver::next_deadline_ms()` using the driver's effective time (`SessionDriver::effective_now_ms`), with no polling when there is no deadline. Negative `WebTransportConfig` limits are normalized to `0` by `WebTransportConnection::connect`; `0` means no capacity for queues/active streams as documented in `docs/architecture.md`.
+  - Migration: remove `liveness_clock_poll_interval_ms` from `WebTransportConfig` literals (use `{ ..WebTransportConfig::default(), ... }`).
+
+- **`SessionConfig::request_stream_buffer_limit` default derived from `protocol`**
+  - Affected packages: `session`, and tests or callers asserting the default value.
+  - Old API: default `65546` hard-coded.
+  - New API: default `@protocol.max_control_message_bytes()` (`65,545` = widest vi64 message type + 16-bit Length + 65,535-byte payload). `protocol` now exposes `max_control_message_bytes(limits?)`.
+  - Migration: compare against `@protocol.max_control_message_bytes()` or the documented `65,545` value.
+
+- **New `SessionError` exhaustion variants**
+  - Affected package: `session`.
+  - Old API: Request ID and Object stream count exhaustion were not representable.
+  - New API: `SessionError::RequestIdExhausted` and `SessionError::ObjectStreamCountExhausted` (both `LocalMisuse`, category `Limit`). Request IDs are allocated through `@lifecycle.RequestIdAllocator`, and `ObjectDrain` holds `@lifecycle.ObjectDrainState` directly.
+  - Migration: add arms when exhaustively matching `SessionError` (the enum remains `#non_exhaustive`).
+
+- **Added `http3` WebTransport close-limit constants**
+  - Affected packages: `http3`, `browser_transport`.
+  - Old API: `max_close_reason_bytes` was package-private and the 32-bit close-code limit was duplicated in `browser_transport`.
+  - New API: `@http3.max_close_reason_bytes` and `@http3.max_close_code` are public and are the single source for browser close validation.
+  - Migration: reference the `@http3` constants instead of local literals.
+
+- **Changed `vi64` and `http3` QUIC varint encoding to return `Result`**
+  - Affected packages: `vi64`, `http3`, and callers of `encode_quic_varint` (including tests).
+  - Old API: `vi64.encode_quic_varint(value : UInt64) -> Bytes` and `http3.encode_quic_varint(value : UInt64) -> Bytes`; values above `2^62 - 1` aborted.
+  - New API: `encode_quic_varint(value : UInt64) -> Result[Bytes, QuicVarintError]` in `vi64` and `Result[Bytes, @vi64.QuicVarintError]` in `http3`; `QuicVarintError::ValueOutOfRange` is returned instead of aborting. In-range values encode identically. `http3` frame builders keep their `Bytes`-returning signatures and abort only when an internal value is outside the range.
+  - Migration: match on the result, or call `.unwrap()` at call sites that already guarantee the value fits.
+
 - **Renamed packages and command directory**
   - Affected packages: `primitives` (was `moq_primitives`), `lifecycle` (was `moq_lifecycle`), `vi64` (was `moq_vi64`), `browser_transport` (was `webtransport_adapter`), and `cmd/browser_probe` (was `cmd/web_interop_probe`).
   - Old API: module imports `OJII3/moq-mbt/{moq_primitives,moq_lifecycle,moq_vi64,webtransport_adapter}` and aliases `@moq_primitives`, `@moq_lifecycle`, `@moq_vi64`, `@webtransport_adapter`; command package path `src/cmd/web_interop_probe` with import `mbt:OJII3/moq-mbt/cmd/web_interop_probe` and build path `_build/js/release/build/cmd/web_interop_probe/web_interop_probe.js`.
@@ -39,11 +87,21 @@
   - Old API: `request_error_internal`.
   - New API: `request_error_internal_error`. A deprecated `request_error_internal` constant alias is kept in `src/protocol/deprecated.mbt`.
   - Migration: rename uses to `request_error_internal_error`.
-- **Renamed `primitives` location and filter APIs**
-  - Affected packages: `primitives`, `protocol`, and callers in `session`.
-  - Old API: `FetchPoint` and `range_filters_invalid_spec(clauses, spans, max_ranges)`; `protocol.FetchLocation` was a separate struct type from `primitives.FetchLocation`.
-  - New API: `FetchLocation` and `range_filter_spec_invalid(clauses, spans, max_ranges)`. A deprecated `FetchPoint` type alias and `range_filters_invalid_spec` wrapper are kept in `src/primitives/deprecated.mbt`. `protocol.FetchLocation` is now a type alias of `primitives.FetchLocation`, and the `session` conversion helpers between the two types were removed.
-  - Migration: rename `FetchPoint` to `FetchLocation` and `range_filters_invalid_spec` to `range_filter_spec_invalid`. Values of `protocol.FetchLocation` and `primitives.FetchLocation` are interchangeable.
+- **Moved Draft 22 range, filter, and parameter-kind semantics from `primitives` to `protocol`**
+  - Affected packages: `primitives`, `protocol`, `session`, `relay_core`, `replay`, `driver` (generated wrappers), and their tests.
+  - Old API: `primitives.{FetchPoint, FetchLocation, NextObjectStart, FetchRangeWindow, FilterSpan, FilterClauseSpec, next_object_start, exclusive_end_point, previous_object, fetch_range_invalid, fetch_location_in_range, fetch_location_not_after, absolute_group_range_invalid, absolute_range_invalid, subscription_window_allows, fill_range_from_inclusive_bounds, relative_start_group, range_filter_kind_valid, range_filter_spec_invalid, range_filters_invalid_spec, value_in_filter_spans, optional_value_in_filter_spans, selected_publisher_priority}`; `protocol.FetchLocation` was an alias of `primitives.FetchLocation`.
+  - New API: the same range/filter APIs live in `protocol`, with `protocol.FetchLocation` and `protocol.FilterSpan` defined by `protocol`. Range Filter kinds and their per-kind rules are derived from `protocol`'s `parameter_metas` table. Deprecated `FetchPoint` and `range_filters_invalid_spec` aliases moved to `src/protocol/deprecated.mbt`; `protocol` no longer depends on `primitives`, and `primitives` keeps only generic pure primitives (deadlines, delivery time, pending budgets/limits, hex, sorting).
+  - Migration: replace `@primitives.X` with `@protocol.X` for the moved range/filter types and functions; use `@protocol.FetchLocation` / `@protocol.FilterSpan` in public signatures.
+- **Added `protocol` parameter ordering, scope, and merge APIs**
+  - Affected packages: `protocol`, `session`, `relay_core`, and callers matching `CodecError`.
+  - Old API: callers passed pre-sorted `Array[MessageParameter]` and maintained duplicated sorted-merge and scope-match implementations; out-of-order Message Parameters were reported as `CodecError::OptionsOutOfOrder`.
+  - New API: `protocol.sort_parameters`, `protocol.merge_parameters`, public `protocol.ParameterScope` (`ScopeSubscribe`, `ScopePublish`, ...), `parameter_allowed_in_scope`, `parameters_in_scope`, and `range_filter_kind_valid`. Out-of-order Message Parameters now report `CodecError::ParametersOutOfOrder`; `OptionsOutOfOrder` is reserved for SETUP options. `session` and `relay_core` use the protocol APIs.
+  - Migration: replace local parameter merge/scope logic with the protocol calls; match `ParametersOutOfOrder` instead of `OptionsOutOfOrder` for message parameters.
+- **Made `protocol.CodecError` and `CodecErrorClass` exhaustive classification enums**
+  - Affected packages: `protocol`, `session`, and callers matching these enums.
+  - Old API: both enums were `#non_exhaustive`; downstream matches needed a wildcard (and `session/error.mbt` used wildcard classification). `EncodeError` had only `cause`.
+  - New API: both enums are exhaustive; `EncodeError` now carries `field : DecodeField?` and `offset : Int32` with `EncodeError::at`, `EncodeError::from_decode`, `field()`, and `offset()`. Encode-side property validation preserves the underlying cause, field, and offset instead of collapsing to `InvalidTrackProperties` / `InvalidDatagram` / `InvalidFetchObject`. Wire close-code selection is unchanged.
+  - Migration: replace wildcard matches on `CodecError` / `CodecErrorClass` with exhaustive arms; use `EncodeError::cause()` or the new accessors when consuming encode errors.
 - **Changed `vi64` width constructors to methods**
   - Affected packages: `vi64`, and callers in `protocol`.
   - Old API: `encoded_width_of(value : UInt64) -> Vi64Width` and `decoded_width_of(first : Int32) -> Vi64Width`.
@@ -58,7 +116,87 @@
   - New API: `SessionConfig::max_track_validation_entries : UInt64` (default `4096`) bounds the entries retained across all tracks for malformed-track validation (received Object fingerprints, Subgroup priorities/finals, Group finals, Track final, and Prior Gap ranges). Each entry costs 64 bytes against `max_session_buffered_bytes`; past the bound the oldest entries are evicted FIFO, narrowing the duplicate, delivery-mode, priority, and Prior Gap detection window. `0` disables eviction and retains every entry for the session lifetime. See `docs/architecture.md`.
   - Migration: add `max_track_validation_entries: 4096UL` to explicit `SessionConfig` literals, or construct with `{ ..SessionConfig::default(), ... }`.
 
+- **Added `native_transport.Event::LocalClosed` and limited `PeerClosed` to peer-initiated closes**
+  - Affected packages: `native_transport`, `native_relay`, `interop_runner`, `cmd/setup_probe`, `cmd/track_probe`, and callers matching `Event`.
+  - Old API: local closes and local action failures were reported as `Event::PeerClosed(code)`.
+  - New API: local closes and local failures are reported as `Event::LocalClosed(code)`; `Event::PeerClosed(code)` is only emitted for peer-initiated shutdown. `QuicSessionPump` treats `LocalClosed` as terminal (abandons pending waiters without injecting a peer close into the session), and `NativeClient` records its code like `PeerClosed`.
+  - Migration: add a `LocalClosed(code)` arm where exhaustive matches previously handled `PeerClosed`; do not interpret `PeerClosed` as a local failure.
+- **Added `TransportConfig::max_pending_actions`**
+  - Affected packages: `native_transport`, `native_relay`, and callers with exhaustive `TransportConfig` struct literals.
+  - Old API: `TransportConfig` had no `max_pending_actions` field; the WebTransport adapter retried HTTP/3 actions from an unbounded queue.
+  - New API: `TransportConfig::max_pending_actions : Int32` (default `256`, must be positive) bounds the HTTP/3 action retry queue; exceeding it fails the WebTransport connection closed with `LocalClosed`. The adapter retries directly from the HTTP/3 action queue (`http3.Client`/`Server::peek_action`, `pop_action`, `action_count`) instead of keeping a second queue.
+  - Migration: add `max_pending_actions: 256` to explicit literals or construct with `{ ..TransportConfig::default(), ... }`.
+- **Configured `http3.Server` WebTransport subprotocols explicitly**
+  - Affected packages: `http3`, `native_transport`, and `http3` callers/tests.
+  - Old API: `http3.Server::new(control_stream_id)` always accepted the hard-coded `moqt-22` subprotocol and `http3` depended on `protocol`.
+  - New API: `http3.Server::new(control_stream_id, protocols~ : Array[String] = [])`; an empty list rejects every extended CONNECT with 400. `native_transport.WebTransportAdapter` passes the offered protocol. `http3` no longer depends on `protocol`. The HTTP/3 server still supports one WebTransport session per connection (documented in `docs/architecture.md`).
+  - Migration: pass `protocols=[@protocol.alpn_for(version)]` (or the accepted subprotocol list) when constructing `http3.Server`.
+- **`http3` `Event::SessionClosed` reports whether the close was local**
+  - Affected packages: `http3`, `native_transport`, and callers matching `Event::SessionClosed`.
+  - Old API: `Event::SessionClosed(error_code~, reason~)` carried no origin, so an adapter could not distinguish a locally generated protocol-error close from a peer-initiated close.
+  - New API: `Event::SessionClosed(error_code~, reason~, local_close~ : Bool)`. `local_close` is true for `close_webtransport_session`, `fail_session`, and local protocol errors such as an invalid `CLOSE_WEBTRANSPORT_SESSION` capsule; peer capsules, resets, stops, and FIN leave it false. `WebTransportAdapter` reports local closes as `LocalClosed` and closes the raw QUIC connection, while peer closes remain `PeerClosed`.
+  - Migration: add `local_close~` (or `..`) to `SessionClosed` patterns and constructors; handle `local_close=true` as a local close, not a peer close.
+- **Moved MoQ WebTransport error-code translation from `http3` to `native_transport`**
+  - Affected packages: `http3`, `native_transport`, `native_relay`.
+  - Old API: `@http3.moq_code_to_webtransport_error_code`, `@http3.webtransport_error_code_to_moq_code`, and `@http3.moq_code_to_application_error_code`.
+  - New API: `@native_transport.moq_code_to_webtransport_error_code`, `@native_transport.webtransport_error_code_to_moq_code`, and `@native_transport.moq_code_to_application_error_code`. Deprecated wrappers remain in `src/http3/deprecated.mbt` until 0.16.0.
+  - Migration: call the `native_transport` functions; `http3` keeps only the generic HTTP/3 WebTransport error-range mapping.
+- **Moved self-signed certificate generation to the new `tls_generate` package**
+  - Affected packages: `native_transport`, new `tls_generate`.
+  - Old API: `src/native_transport/tls_generate.mbt` with private `GeneratedCertificate` and `generate_self_signed_certificate(hosts, now_seconds)` using the native random FFI, raising `TransportError`.
+  - New API: package `OJII3/moq-mbt/tls_generate` with public `GeneratedCertificate`, `validate_generated_hosts`, and `generate_self_signed_certificate(hosts, now_seconds, random~ : (Int32) -> Bytes?)`, raising `TlsGenerateError`. `native_transport.Server::listen_tls` injects the native random source and maps errors to `TransportError`.
+  - Migration: import `OJII3/moq-mbt/tls_generate` for certificate generation and pass a random source.
+- **`NativeClient::connect` accepts `version~` and shares the handshake timeout with `TransportConfig`**
+  - Affected package: `native_transport`.
+  - Old API: `NativeClient::connect(host, port, setup, trust~, transport_config~, session_config~, driver_config~, handshake_timeout_ms~ : UInt64 = 10000UL, clock~)` with no `version~`.
+  - New API: `version~ : @protocol.Version = Draft22` is forwarded to `Connection::connect_with_trust`; `handshake_timeout_ms~ : UInt64? = None` defaults to `transport_config.handshake_timeout_ms`. `NativeClient::from_connection` defaults to `TransportConfig::default().handshake_timeout_ms`.
+  - Migration: pass `version~` when offering a non-default version and wrap explicit timeouts as `Some(ms)` (or omit to use the transport config).
+- **`native_relay.NativeConnection::new` takes the transport configuration**
+  - Affected package: `native_relay`.
+  - Old API: `NativeConnection::new(raw)`.
+  - New API: `NativeConnection::new(raw, transport_config)`, used to configure the shared `WebTransportAdapter` bound.
+  - Migration: pass the listener's `TransportConfig`.
+- **Changed `replay` limit configuration types to `UInt64` with zero-capacity semantics**
+  - Affected packages: `replay`, and callers constructing `TrackHistoryConfig` or `ReplayResponderConfig` with integer literals.
+  - Old API: `TrackHistoryConfig::{ max_objects_per_track : Int32, max_bytes_per_track : Int64, max_tracks : Int32, max_bytes_total : Int64 }` and `ReplayResponderConfig::{ max_pending_fetches : Int32, max_pending_objects : Int32, max_pending_bytes : Int64 }`, where zero count limits meant unlimited, zero byte limits meant no capacity, and negative values were treated as zero. `TrackHistory::total_bytes()` returned `Int64`.
+  - New API: all limit fields are `UInt64` and follow the `RelayConfig` convention: zero is a capacity of zero (a zero count limit stores no objects, tracks, or responses; a zero byte limit accepts no bytes; an empty response still fits `max_pending_bytes`). `TrackHistory::total_bytes()` returns `UInt64`. `TrackHistory` and `ReplayResponder` keep the same public methods.
+  - Migration: use `UL` literals and replace any unlimited-intent `0` count limit with a large explicit value (for example `1024UL` or `UInt64::max`), and update `total_bytes()` comparisons to `UInt64`. See `docs/architecture.md` and `src/replay/README.md`.
+
+- **Added `SubscriptionQueueConfig::max_entries` and notice-driven readiness**
+  - Affected packages: `subscription_queue`, and callers with exhaustive `SubscriptionQueueConfig` literals.
+  - Old API: `SubscriptionQueueConfig` had only `retry_interval_ms`, the queue had no entry limit, and `poll` consulted the session's `track_alias_for_request` / `track_request_pending` getters in addition to notices to defer updates.
+  - New API: `SubscriptionQueueConfig::max_entries : UInt64` (default `1024UL`; zero accepts no new entries; updating an existing entry is always allowed). Readiness is driven only by `LocalSubscribeEstablishedNotice` / update / ended / rejected notices: a queue-issued `SUBSCRIBE` starts as awaiting until its established notice arrives, and unknown request IDs are issued immediately so the session reports the terminal error. `clear` also clears readiness state.
+  - Migration: add `max_entries` to exhaustive `SubscriptionQueueConfig` literals or use `{ ..SubscriptionQueueConfig::default(), ... }`; forward driver notices to `on_notice` before polling when updates may be queued before acceptance.
+
+- **Added `protocol` range, filter, and group-order helpers and `primitives` key helpers**
+  - Affected packages: `protocol`, `primitives`, `relay_core`, `replay`, and tests.
+  - Old API: `relay_core` and `replay` duplicated location-in-range, inclusive/exclusive end clamping, peer FETCH bounds resolution, fill group order, and track-name key encoding.
+  - New API: `protocol.{inclusive_end_point, fetch_clamped_end_location, resolve_peer_fetch_window, location_filter, fill_parameters, without_fill_parameters, fill_group_order, fetch_group_order, range_filters_allow_object, range_filters_allow_track}` and `primitives.{track_name_key, object_location_key}`. `relay_core` and `replay` use these APIs so the same request produces the same response.
+  - Migration: replace local range/filter/group-order/key implementations with the shared helpers; callers matching `TrackHistoryConfig` / `ReplayResponderConfig` also need the `UInt64` migration above.
+
 ### Behavior changes
+
+- `session`: outgoing Object streams with zero Subgroup Delivery Timeout no longer require the transport's committed-delivery / abort-after-FIN capability. `open_object_group`, `open_next_object_group`, `open_object_stream`, `send_object`, and `finish_object_stream` accept zero-timeout streams even when `Session::set_stream_delivery_capability(committed=false, abort_after_fin=false)` (the default); a non-zero timeout still returns `DeliveryTimeoutUnsupported` unless both capabilities are set. Affected package: `session` (and callers relying on the old unconditional rejection). Migration: enable the capabilities when configuring a non-zero delivery timeout; zero-timeout callers no longer need to set them.
+- `session`: a received request-stream GOAWAY deadline is armed only on the first `Clock` transition and is not re-armed after it expires or after the request stream ends; `Session::next_deadline_ms()` becomes `None` and later `Clock` events produce no actions.
+- `session`: `ObjectGroupWriter::rotate` moves the group state to the new token and leaves the old token's state untouched (no in-place reset of `group_id`, `finished`, or `aborted`); `abort` and stream close remove the token's `ObjectGroupState`.
+- `session`: `ObjectGroupWriter::rotate` checks the current group's finish preconditions before allocating the next Group ID, and a failure after opening the next group rolls back the opened pending Object stream and its links, the Group ID cursor advance, and notices. A failed `rotate` no longer consumes a Group ID or leaves pending Object stream state behind.
+- `session`: pending inbound `SUBSCRIBE` requests link to a publishing track request only while that request is accepted and non-terminal, and newly inserted publishing requests link pending inbound subscriptions only when the new request is accepted and non-terminal. Pending or terminal publishing requests no longer retain subscription stream links, so they do not stay un-evictable until `max_completed_requests` pressure.
+- `session`: `begin_inbound_request` updates the peer request map only after all admission checks and REQUEST_ERROR encoding succeed, so an `Err` (including inbound PUBLISH `AliasInUse`) leaves no peer request mapping behind.
+- `native_transport`: `TrustRoots::system = false` no longer changes the process-wide `SSL_CERT_FILE` / `SSL_CERT_DIR` environment variables and no longer serializes credential loads. The presented server chain is verified in MoonBit against a private store built from the configured PEM roots (hostname included), and the result is reported through `QUIC_PARAM_CONN_PEER_CERTIFICATE_VALID`. `system = true` loads the configured roots into the MsQuic credential and also trusts OpenSSL default verify paths (reading `SSL_CERT_FILE` / `SSL_CERT_DIR` only, never modifying them).
+- `native_relay`: the relay engine no longer holds a driver handle next to `RelayConnectionPort`; all driver operations (time, transport event pump, close) go through the port (`RelayConnectionPort::poll_transport`, `set_time`, `close`). `RelayServer::listen_tls` clock~ now also reaches each connection's `QuicSessionPump`; the plain HTTP listener is created separately by `src/cmd/relay_server`, which passes the same clock to `CertificateHttpServer::listen(..., clock~)`.
+- `native_transport`: C<->MoonBit numeric contracts (event kinds, server listen status, file/TCP status, credential modes, send sentinel, TCP I/O results, datagram send states) are generated from `scripts/generate-native-contracts.py` into `native_contracts_generated.{h,mbt}`; stream-close event purging takes an explicit event-code list instead of a 32-bit mask.
+- `http3`: `Client` and `Server` now share one role-parameterized WebTransport connection core (`src/http3/core.mbt`) covering the stream role table, control/request frame loops, capsules, buffered streams, and session close. Apart from `Server::new(..., protocols~)` and the new `action_count` / `peek_action` / `pop_action` action-queue accessors on both types (used by the adapter to retry HTTP/3 actions without a second queue), the public `Client`/`Server` APIs are unchanged; only their role policy (server extended CONNECT acceptance, client response validation and CONNECT issuance) stays in the wrappers.
+- `native_transport`: the receive-queue pause/resume hysteresis decision now lives in MoonBit. `msquic.c` forwards raw events and the raw queue occupancy and exposes `StreamReceiveSetEnabled` as a primitive; MoonBit applies the `max_queued_*` / `resume_queued_*` thresholds on each popped event. The drained occupancy decides first, so a queue at or below the resume thresholds resumes paused streams and never pauses a new stream; a single event that alone reaches the limit no longer pauses an empty queue (which previously could stall the next blocking `next_event(-1)` until the idle timeout). The pause is applied when MoonBit observes the queue limit, so callbacks delivered before the pause takes effect can exceed the limit. Closing or dropping a stream also releases its pending send budget and pending-send count when queued send-completion events are purged.
+- `native_transport`: custom-root verification (`TrustRoots::system = false`) now passes the host-match mode, hostname matching flags, and verification time from MoonBit to the OpenSSL primitive, checks the OpenSSL parameter setup return values (fail closed), and reports the generated `MOQ_TLS_VERIFY_STATUS_*` status instead of an internal C code. TLS verify status and host flag constants are generated into `native_contracts_generated.{h,mbt}`.
+- `driver` / `browser_transport`: local browser stream-open limits (`QuotaExceededError`, active-stream limit, pending-open limit) no longer terminate the session; they surface as `TransportOpenOutcome::OpenRetry` and are retried. Oversized or per-datagram browser datagram failures are reported as `DatagramSendFailed` instead of `Fatal`.
+- `session`: peer input no longer returns `ClockNotInitialized`. A timed request-stream GOAWAY received before the clock is accepted immediately and its deadline is armed on the first `Clock` event (same pattern as the `PUBLISH_DONE` drain timer); the clock-blocked stream map and frame rescan were removed.
+- `session`: `accept_publication` and the subscription acceptance path no longer return `Err` after mutating state when draining early Object streams fails; a peer-caused failure is resolved into session-closing actions. On `Err`, operations leave protocol state and queued notices unchanged.
+- `session`: `ObjectGroupWriter` / `ObjectWriter` are thin `{ session, token }` handles; group and partial-Object state lives in the session (`ObjectGroupState` / `OutgoingObjectStream`), and `rotate` validates finish preconditions before mutating.
+- `session`: per-record `pending_send_count` counters were removed; unsent stream sends are owned only by `Session::pending_sends` and updated only by `finish_actions` / `SendCompleted` / `SendStopped`.
+- `session`: Track validation entries are owned per track as a bounded FIFO with sequence numbers; the session total is derived from those FIFOs, and eviction releases the buffer budget even when the map entry is already gone.
+- `session`: peer-initiated requests in all five families go through `begin_inbound_request`, fixing the order token resolution -> family early validation -> GOAWAY rejection and encoding `REQUEST_ERROR` before emitting notices.
+- `driver`: pending queue deadline/abort indexes are derived from the pending deque instead of a mirrored map/counter; zero pending limits consistently mean "no capacity" and negative limits are normalized to zero in `SessionDriver::new`.
+- `browser_transport`: `SendQueueBudget` is backed directly by `@primitives.PendingBudget`; `setup_for_webtransport` is implemented once in `session` and reused by `browser_transport` and `interop_runner`.
 
 - `session`: malformed Tracks follow Draft 22 §12.1 per-track handling instead of closing the session with `PROTOCOL_VIOLATION` (0x3). Conditions 1-7 (Subgroup priority mismatch, Object ID past the Subgroup/Group/Track final, Subgroup final mismatch, differing duplicate Object, and delivery-mode change) plus malformed Object/Track Properties, nested/duplicate Immutable Properties, and invalid Prior Group/Object ID Gaps mark the Track malformed, emit one `SessionNotice::Track` (`TrackNotice::MalformedSubscriptionTrackNotice` / `MalformedFetchTrackNotice`) for the triggering request/fetch, suppress the triggering Object, and cancel that peer's subscriptions, publications, and locally initiated FETCHes for the Track with `MALFORMED_TRACK` (0x12). Other Tracks, local Publishing requests, and the session stay active; later Objects for a malformed Track are cancelled without another notice. Non-property decode errors and invalid `DEFAULT_PUBLISHER_PRIORITY` / `DEFAULT_PUBLISHER_GROUP_ORDER` values still close the session with `PROTOCOL_VIOLATION`.
 - `session`: `SessionError::AliasInUse` now has `ConnectionClose` disposition at `DUPLICATE_TRACK_ALIAS` (0x5) instead of `PROTOCOL_VIOLATION` (0x3). Inbound `PUBLISH` and `SUBSCRIBE_OK` with an already-used Track Alias close the session with `DUPLICATE_TRACK_ALIAS`; local publish APIs still return `AliasInUse` without closing the session.
@@ -66,7 +204,20 @@
 - `relay_core`: malformed Tracks terminate downstream subscription links with `PUBLISH_DONE` `MALFORMED_TRACK` (0x12), reset open Object streams and fill fetch / FETCH data streams with stream reset `MALFORMED_TRACK`, reject unaccepted FETCH and pending SUBSCRIBE with `REQUEST_ERROR` `MALFORMED_TRACK`, and cancel the Track's upstream SUBSCRIBE, upstream FETCH, and outgoing PUBLISH while leaving other Tracks and publishers active. A cached Object with the same `(Group ID, Object ID)` but different immutable content is also treated as malformed; identical duplicates are accepted without adding another entry.
 - `relay_core`: downstream `SUBSCRIBE` for a Track covered by a client `PUBLISH_NAMESPACE` sends an upstream `SUBSCRIBE` on that connection (forwarding only `NEW_GROUP_REQUEST` and normalized Authorization Token) and holds the downstream subscription pending until `SUBSCRIBE_OK`, rejection, or timeout; the relay sends upstream `REQUEST_UPDATE` for pause/resume and `NEW_GROUP_REQUEST` on sources with `DYNAMIC_GROUPS=1`, reflects received `PUBLISH_STATE_NOTIFY` `FORWARD` / `LARGEST_OBJECT` in its state, and reverts optimistic pause state when an update is rejected. `MAX_CACHE_DURATION` (0x04) expires cached and queued Objects per source, `FILL_TIMEOUT` (0x0A) bounds relayed upstream FETCHes and produces Timed-Out range markers (explicit `FILL_TIMEOUT` on peer-origin fill fetches also produces Timed-Out gaps), empty FETCH ranges emit a range-end marker, namespace withdrawal ends links with `PUBLISH_DONE` `TRACK_ENDED`, status Objects advance `LARGEST_OBJECT`, cached Objects preserve Delivery Mode and Subgroup ID, and `LARGEST_OBJECT` is tracked monotonically separately from cache eviction.
 
+- `relay_core`: inbound `PUBLISH` and upstream `SUBSCRIBE` sources share one `SourceState` and one REQUEST_UPDATE / pending / rollback path; the only intentional difference is that a rejected upstream SUBSCRIBE update drops the source and ends downstream links while an inbound PUBLISH source keeps its publication and clears only pending optimistic state. Observable message order is deterministic for every map traversal (sorted keys), every `RelayConnectionPort` callback and `SessionOperations` call is preceded by `set_time` with the core clock (including `drain` and `next_deadline_ms`), buffer and cache accounting is centralized in `BufferBudget` with pre-checked per-destination / per-connection / aggregate budgets and returns to zero after cleanup, and `UpstreamFanout` stores `(connection_id, target_id)` instead of scanning all connections.
+- `replay`: `ReplayResponder` applies Range Filter parameters before accounting for a response, so filtered-out objects no longer trigger `EXCESSIVE_LOAD` or fill aborts; `TrackHistory` stores tracks in `Map[String, TrackEntry]` and `ReplayResponder` uses a single response record type.
+- `subscription_queue`: readiness is driven by session notices only, and `max_entries` bounds queued entries.
+
 ### Features
+
+- **Protocol codec limits, single frame parser, version table API, and unknown-extension policy**
+  - `protocol`: `CodecLimits` (defaults equal the Draft 22 maxima for control frame payload, SETUP option data, GOAWAY URI, Reason Phrase, Track Namespace fields, Full Track Name bytes, and KVP blob bytes; local values may lower a limit, values above Draft 22 maxima are clamped), accepted as `limits~` by encode/decode/encoded-size/property-validation APIs and applied to every path including `PUBLISH_SKIPPED` Track Name and nested `FILL_PARAMETERS`.
+  - `protocol`: `parse_subgroup_frame_header` / `parse_subgroup_frame_payload` and `parse_fetch_data_frame_header` / `parse_fetch_data_frame_payload` are shared by frame scanners and decoders; `read_control_frame_header_view`, `read_publish_identity_at`, and `parse_datagram_header_view` are shared by decoders and peeks. Parity property tests cover scanner/decoder and peek/decoder agreement.
+  - `protocol`: `supported_versions`, `is_supported_version_alpn`, and table-derived `alpn_for` / `version_from_alpn` from the single `version_infos` table.
+  - `protocol` / docs: unknown control message and Message Parameter types are rejected (Draft 22 §9, §9.20); unknown SETUP options are ignored, retained as `SetupOption { kind, value }`, and re-encoded; unknown Track/Object Properties are ignored, retained in raw `properties` bytes, and re-encoded; unknown Mandatory Track Properties and unknown stream/datagram types are rejected. See `docs/architecture.md`.
+- **Lifecycle state ownership and vi64 proof coverage**
+  - `lifecycle`: `ObjectDrainState` (private counters; total `note_open` / `note_close` returning `Result[ObjectDrainState, ObjectDrainError]`; `counters()` snapshot), `RequestIdRole`, `RequestIdError`, `RequestIdAllocator` (`new`, `peek`, `allocate`), and `allocate_request_id_for_role`. Existing `ObjectDrainCounters` and `allocate_request_id` APIs remain for compatibility.
+  - `vi64`: `QuicVarintError`; `.mbtp` contracts now cover `write_vi64_at` (written width and bytes), `encode_vi64` (length and bytes), and `decode_vi64_view` (`None` conditions, width/offset, decoded value and overflow bound). Primitive byte conversion and `unsafe_reinterpret_as_bytes` remain axiomatized helper boundaries.
 
 - **Draft 22 malformed Track, Immutable Properties, Prior Gap, and relay upstream subscription gaps**
   - `protocol`: `property_immutable_properties` (0x0B), `object_property_prior_group_id_gap` (0x3C), `object_property_prior_object_id_gap` (0x3E), `immutable_properties`, `prior_group_id_gap`, `prior_object_id_gap`, `validate_prior_gap_values`, `validate_track_properties`, `peek_publish_identity_view`, `peek_object_datagram_track_alias`, and the `CodecError` variants `NestedImmutableProperties`, `DuplicateImmutableProperties`, `MalformedPriorGroupIdGap`, `MalformedPriorObjectIdGap`, and `InvalidTrackPropertyValue`.
@@ -74,21 +225,24 @@
   - `driver`: `SessionOperations::fill_fetch_timeout_ms`, `SessionOperations::subscription_parameters`, and `SessionOperations::subscription_properties`.
   - `relay_core`: upstream SUBSCRIBE/REQUEST_UPDATE support (`src/relay_core/upstream_subscription.mbt`), malformed Track handling (`src/relay_core/malformed.mbt`), Draft 22 property helpers (`src/relay_core/draft22.mbt`), `MAX_CACHE_DURATION`, `FILL_TIMEOUT` / Timed-Out gaps, `LARGEST_OBJECT` tracking, and the cache duplicate guard.
   - Docs: `docs/architecture.md` and `docs/native-relay.md` document the new behavior, configuration default, and remaining out-of-scope items.
+- **`protocol` product-name constants and version-sync source coverage**
+  - `protocol`: `native_probe_product_name` (`moq-mbt`), `relay_product_name` (`moq-mbt-relay`), and `native_example_product_name` (`moq-mbt-example`). Relay SETUP, probes, interop client TAP header, native example, generated certificate CN, and the MsQuic registration name use these constants with `implementation_name` / `implementation_name_bytes` instead of string literals.
+  - `scripts/check-version-sync.sh`: scans every source kind under `src/` (`*.mbt`, `*.mbtp`, `*.c`, `*.h`, `*.js`, `*.cjs`, `*.mjs`, `*.ts`) for hardcoded product names, implementation name/version, and ALPN, while documenting `docs/` and standalone `scripts/` as exclusions.
 
 ### Deprecations
 
 - The following deprecated aliases are kept for at least one minor release and will be removed in `0.16.0`:
   - `native_transport`: `NativeClient::open` -> `NativeClient::connect`.
-  - `http3`: `Client::on_stream_stopped` and `Server::on_stream_stopped` -> `on_send_stopped`; `moq_code_application_error_code` -> `moq_code_to_application_error_code`.
+  - `http3`: `Client::on_stream_stopped` and `Server::on_stream_stopped` -> `on_send_stopped`; `moq_code_application_error_code` -> `moq_code_to_application_error_code`. MoQ WebTransport error-code translation moved to `native_transport` (`moq_code_to_webtransport_error_code`, `webtransport_error_code_to_moq_code`, `moq_code_to_application_error_code`).
   - `browser_transport`: `WebTransportStreamDirection` -> `StreamDirection`.
   - `protocol`: `request_error_internal` -> `request_error_internal_error`.
-  - `primitives`: `FetchPoint` -> `FetchLocation`; `range_filters_invalid_spec` -> `range_filter_spec_invalid`.
+  - `protocol`: `FetchPoint` -> `FetchLocation`; `range_filters_invalid_spec` -> `range_filter_spec_invalid` (the aliases moved from `primitives` to `protocol`; see the breaking change above).
   - `vi64`: `encoded_width_of` -> `Vi64Width::from_encoded`; `decoded_width_of` -> `Vi64Width::from_decoded`.
 - `native_transport` event/error variants, `http3` `Event::StreamStopped`, and `browser_transport` event variants cannot be aliased and are removed without wrappers.
 
 ### Documentation
 
-- Added READMEs for `cmd/setup_probe`, `cmd/browser_probe`, and `examples/native`; documented package and file naming rules in `docs/architecture.md`; fixed the `browser_transport` and `test_support` README headings; updated package READMEs and docs for the renamed packages, APIs, and paths.
+- Added the dependency-free `test_fakes` leaf package with `FakeClock`; `test_support` re-exports it and `session` / `driver` tests can use it without a dependency cycle.
 
 ### Other changes
 

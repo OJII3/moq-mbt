@@ -46,7 +46,7 @@ pub fn BrowserClient::backpressured(Self) -> Bool
 pub fn BrowserClient::close(Self, Int64, String) -> Result[Unit, WebTransportError]
 pub fn BrowserClient::closed(Self) -> @js_core.Promise[WebTransportClose]
 pub fn BrowserClient::connect(String, @protocol.Setup, certificate_hashes? : Array[@arraybuffer.Uint8Array], desired_subscriptions? : Array[@session.DesiredSubscription], config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, transport_config? : WebTransportConfig) -> Result[Self, BrowserClientError]
-pub fn BrowserClient::failure(Self) -> @driver.SessionDriverFailureReason?
+pub fn BrowserClient::failure(Self) -> WebTransportSessionFailure?
 pub fn BrowserClient::input_backpressured(Self) -> Bool
 pub fn BrowserClient::is_closed(Self) -> Bool
 pub fn BrowserClient::negotiated_version(Self) -> @protocol.Version?
@@ -55,7 +55,7 @@ pub fn BrowserClient::next_opened_stream(Self) -> @js_core.Promise[(@session.Str
 pub fn BrowserClient::offered_version(Self) -> @protocol.Version
 pub fn BrowserClient::operations(Self) -> @driver.SessionOperations
 pub fn BrowserClient::receiving_paused(Self) -> Bool
-pub fn BrowserClient::start(Self) -> Result[Unit, @driver.SessionDriverFailureReason]
+pub fn BrowserClient::start(Self) -> Result[Unit, WebTransportSessionFailure]
 pub fn BrowserClient::stream_statistics(Self) -> WebTransportStreamStatistics
 pub fn BrowserClient::was_closed_locally(Self) -> Bool
 
@@ -106,11 +106,11 @@ pub(all) struct WebTransportConfig {
   max_pending_datagram_receives : Int32
   max_pending_datagram_receive_bytes : Int32
   handshake_timeout_ms : Int32
-  liveness_clock_poll_interval_ms : Int32
 }
 pub fn WebTransportConfig::default() -> Self
 pub fn WebTransportConfig::equal(Self, Self) -> Bool
 pub fn WebTransportConfig::not_equal(Self, Self) -> Bool
+pub fn WebTransportConfig::sanitized(Self) -> Self
 pub fn WebTransportConfig::to_repr(Self) -> @debug.Repr
 
 type WebTransportConnection
@@ -169,7 +169,7 @@ pub(all) struct WebTransportFailure {
 
 type WebTransportSessionDriver
 pub fn WebTransportSessionDriver::backpressured(Self) -> Bool
-pub fn WebTransportSessionDriver::failure(Self) -> @driver.SessionDriverFailureReason?
+pub fn WebTransportSessionDriver::failure(Self) -> WebTransportSessionFailure?
 pub fn WebTransportSessionDriver::from_setup(WebTransportConnection, @protocol.Setup, desired_subscriptions? : Array[@session.DesiredSubscription], config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig) -> Result[Self, @session.SessionError]
 pub fn WebTransportSessionDriver::input_backpressured(Self) -> Bool
 pub fn WebTransportSessionDriver::is_closed(Self) -> Bool
@@ -180,9 +180,19 @@ pub fn WebTransportSessionDriver::next_opened_stream(Self) -> @js_core.Promise[(
 pub fn WebTransportSessionDriver::offered_version(Self) -> @protocol.Version
 pub fn WebTransportSessionDriver::operations(Self) -> @driver.SessionOperations
 pub fn WebTransportSessionDriver::receiving_paused(Self) -> Bool
-pub fn WebTransportSessionDriver::start(Self) -> Result[Unit, @driver.SessionDriverFailureReason]
+pub fn WebTransportSessionDriver::start(Self) -> Result[Unit, WebTransportSessionFailure]
 pub fn WebTransportSessionDriver::stream_statistics(Self) -> WebTransportStreamStatistics
 pub fn WebTransportSessionDriver::was_closed_locally(Self) -> Bool
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum WebTransportSessionFailure {
+  Driver(@driver.SessionDriverFailureReason)
+  HandshakeTimeout
+}
+pub fn WebTransportSessionFailure::equal(Self, Self) -> Bool
+pub fn WebTransportSessionFailure::not_equal(Self, Self) -> Bool
+pub fn WebTransportSessionFailure::to_repr(Self) -> @debug.Repr
 
 #non_exhaustive
 pub(all) enum WebTransportStreamEvent {

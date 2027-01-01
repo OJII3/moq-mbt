@@ -116,6 +116,41 @@ fn decide_stream_event(
 }
 
 ///|
+priv enum ReceiveFlowDecision {
+  Keep
+  PauseStream
+  ResumeStreams
+}
+
+///|
+fn decide_receive_flow(
+  queued_bytes : Int32,
+  queued_events : Int32,
+  event_bytes : Int32,
+  is_stream_data : Bool,
+  has_paused_streams : Bool,
+  config : TransportConfig,
+) -> ReceiveFlowDecision {
+  if queued_bytes <= config.resume_queued_bytes &&
+    queued_events <= config.resume_queued_events {
+    if has_paused_streams {
+      ResumeStreams
+    } else {
+      Keep
+    }
+  } else if is_stream_data &&
+    (
+      queued_bytes.to_int64() + event_bytes.to_int64() >=
+      config.max_queued_bytes.to_int64() ||
+      queued_events.to_int64() + 1L >= config.max_queued_events.to_int64()
+    ) {
+    PauseStream
+  } else {
+    Keep
+  }
+}
+
+///|
 fn validate_datagram_send(
   length : Int32,
   capability : DatagramSendCapability,
@@ -150,13 +185,59 @@ fn datagram_send_result_error(
 }
 
 ///|
-fn Connection::record_send_complete(self : Connection, stream : Int64) -> Unit {
-  guard self.send_sizes.get(stream) is Some(queue) else { return }
-  guard queue.pop_front() is Some(size) else { return }
-  self.pending_send_bytes -= size
-  self.pending_sends -= 1
-  if queue.is_empty() {
+fn Connection::record_send_complete(
+  self : Connection,
+  stream : Int64,
+  length : Int32,
+) -> Unit {
+  guard self.send_sizes.get(stream) is Some(pending) else { return }
+  let requested = if length < 0 { 0 } else { length }
+  let released = if requested > pending { pending } else { requested }
+  self.pending_send_bytes -= released
+  if self.pending_send_bytes < 0 {
+    self.pending_send_bytes = 0
+  }
+  if self.pending_sends > 0 {
+    self.pending_sends -= 1
+  }
+  match self.send_counts.get(stream) {
+    Some(count) =>
+      if count <= 1 {
+        self.send_counts.remove(stream)
+      } else {
+        self.send_counts[stream] = count - 1
+      }
+    None => ()
+  }
+  let remaining = pending - released
+  if remaining <= 0 {
     self.send_sizes.remove(stream)
+  } else {
+    self.send_sizes[stream] = remaining
+  }
+}
+
+///|
+fn Connection::release_stream_sends(self : Connection, stream : Int64) -> Unit {
+  match self.send_sizes.get(stream) {
+    Some(pending) => {
+      self.pending_send_bytes -= pending
+      if self.pending_send_bytes < 0 {
+        self.pending_send_bytes = 0
+      }
+      self.send_sizes.remove(stream)
+    }
+    None => ()
+  }
+  match self.send_counts.get(stream) {
+    Some(count) => {
+      self.pending_sends -= count
+      if self.pending_sends < 0 {
+        self.pending_sends = 0
+      }
+      self.send_counts.remove(stream)
+    }
+    None => ()
   }
 }
 
@@ -194,9 +275,11 @@ struct Connection {
   mut close_observers : Array[() -> Unit]
   streams : Map[Int64, RawStream]
   stream_origins : Map[Int64, StreamOrigin]
+  paused_receive_streams : Map[Int64, RawStream]
   mut active_incoming : Int32
   mut active_outgoing : Int32
-  send_sizes : Map[Int64, @deque.Deque[Int32]]
+  send_sizes : Map[Int64, Int32]
+  send_counts : Map[Int64, Int32]
   datagram_send_sizes : Map[Int64, Int32]
   mut next_datagram_id : Int64
   mut pending_sends : Int32
@@ -204,6 +287,8 @@ struct Connection {
   mut pending_datagram_bytes : Int32
   mut pending_datagrams : Int32
   fingerprint_pins : Array[Bytes]
+  verify_roots_pem : Bytes?
+  server_name : String
 }
 
 ///|
@@ -268,11 +353,6 @@ pub fn Connection::connect_with_alpn(
     credential.mode,
     credential.ca_path,
     credential.ca_path.length(),
-    credential.exclude_system_roots,
-    config.max_queued_bytes,
-    config.max_queued_events,
-    config.resume_queued_bytes,
-    config.resume_queued_events,
     config.max_peer_bidi_streams,
     config.max_peer_unidi_streams,
     config.handshake_timeout_ms,
@@ -291,7 +371,14 @@ pub fn Connection::connect_with_alpn(
   if !native_connection_valid(raw) {
     raise TransportError("MsQuic connection initialization failed")
   }
-  Connection::from_raw(raw, config, version, pins=credential.pins)
+  Connection::from_raw(
+    raw,
+    config,
+    version,
+    pins=credential.pins,
+    verify_roots_pem=credential.verify_roots_pem,
+    server_name=host,
+  )
 }
 
 ///|
@@ -321,6 +408,8 @@ fn Connection::from_raw(
   config : TransportConfig,
   version : @protocol.Version,
   pins~ : Array[Bytes] = [],
+  verify_roots_pem~ : Bytes? = None,
+  server_name~ : String = "",
 ) -> Connection {
   {
     raw: Some(raw),
@@ -336,9 +425,11 @@ fn Connection::from_raw(
     close_observers: [],
     streams: {},
     stream_origins: {},
+    paused_receive_streams: {},
     active_incoming: 0,
     active_outgoing: 0,
     send_sizes: {},
+    send_counts: {},
     datagram_send_sizes: {},
     next_datagram_id: 1L,
     pending_sends: 0,
@@ -346,6 +437,8 @@ fn Connection::from_raw(
     pending_datagram_bytes: 0,
     pending_datagrams: 0,
     fingerprint_pins: pins,
+    verify_roots_pem,
+    server_name,
   }
 }
 
@@ -356,16 +449,14 @@ fn Connection::handle(self : Connection) -> RawConnection raise TransportError {
 }
 
 ///|
-fn stream_event_purge_mask() -> Int32 {
-  let codes = NativeEventCodes::new()
-  let mask : Int32 = (1 << codes.stream_data) |
-    (1 << codes.stream_peer_send_shutdown) |
-    (1 << codes.stream_peer_send_aborted) |
-    (1 << codes.stream_send_complete) |
-    (1 << codes.stream_peer_receive_aborted) |
-    (1 << codes.stream_shutdown_complete) |
-    (1 << codes.stream_send_shutdown_complete)
-  mask
+fn stream_event_purge_codes() -> Bytes {
+  NativeEventCodes::new().purge_codes()
+}
+
+///|
+fn close_stream_handle(raw : RawConnection, stream : RawStream) -> Unit {
+  let purge = stream_event_purge_codes()
+  native_stream_close(raw, stream, purge, purge.length())
 }
 
 ///|
@@ -458,7 +549,7 @@ pub fn Connection::open_uni(self : Connection) -> Int64 raise TransportError {
   let stream = native_open_uni(raw)
   let id = native_stream_id(raw, stream)
   if id < 0L {
-    native_stream_close(raw, stream, stream_event_purge_mask())
+    close_stream_handle(raw, stream)
     raise TransportError("cannot open unidirectional stream")
   }
   self.streams[id] = stream
@@ -478,7 +569,7 @@ pub fn Connection::open_bidi(self : Connection) -> Int64 raise TransportError {
   let stream = native_open_bidi(raw)
   let id = native_stream_id(raw, stream)
   if id < 0L {
-    native_stream_close(raw, stream, stream_event_purge_mask())
+    close_stream_handle(raw, stream)
     raise TransportError("cannot open bidirectional stream")
   }
   self.streams[id] = stream
@@ -486,11 +577,6 @@ pub fn Connection::open_bidi(self : Connection) -> Int64 raise TransportError {
   self.active_outgoing += 1
   id
 }
-
-///|
-/// Sentinel returned by `native_send` when the stream send side is already
-/// aborted or closed, for example after the peer sent STOP_SENDING.
-let native_send_aborted_status : Int32 = -2147483647 - 1
 
 ///|
 let stream_send_side_closed_message : String = "stream send side closed"
@@ -538,12 +624,12 @@ pub fn Connection::send(
   self.pending_send_bytes += length
   self.pending_sends += 1
   match self.send_sizes.get(stream) {
-    Some(queue) => queue.push_back(length)
-    None => {
-      let queue = @deque.from_array([])
-      queue.push_back(length)
-      self.send_sizes[stream] = queue
-    }
+    Some(pending) => self.send_sizes[stream] = pending + length
+    None => self.send_sizes[stream] = length
+  }
+  match self.send_counts.get(stream) {
+    Some(count) => self.send_counts[stream] = count + 1
+    None => self.send_counts[stream] = 1
   }
 }
 
@@ -636,11 +722,13 @@ fn Connection::apply_stream_lifecycle_event(
       self.config,
     ) {
     Some(Closed(origin)) => {
+      self.paused_receive_streams.remove(id)
       match self.streams.get(id) {
         Some(handle) => {
           self.streams.remove(id)
           self.stream_origins.remove(id)
-          native_stream_close(raw, handle, stream_event_purge_mask())
+          close_stream_handle(raw, handle)
+          self.release_stream_sends(id)
         }
         None => ()
       }
@@ -660,10 +748,53 @@ fn Connection::apply_stream_lifecycle_event(
     }
     Some(Dropped) => {
       let handle = native_event_stream(raw)
-      native_stream_close(raw, handle, stream_event_purge_mask())
+      self.paused_receive_streams.remove(id)
+      close_stream_handle(raw, handle)
+      self.release_stream_sends(id)
       Some(StreamDropped(StreamId(id), ActiveStreamLimit))
     }
     None => None
+  }
+}
+
+///|
+fn Connection::apply_receive_flow(
+  self : Connection,
+  raw : RawConnection,
+  is_stream_data : Bool,
+  event_id : Int64,
+  event_bytes : Int32,
+) -> Unit {
+  let state = Bytes::make(8, 0)
+  native_event_queue_state(raw, state)
+  let queued_bytes = read_i32_le(state, 0)
+  let queued_events = read_i32_le(state, 4)
+  match
+    decide_receive_flow(
+      queued_bytes,
+      queued_events,
+      event_bytes,
+      is_stream_data,
+      self.paused_receive_streams.length() > 0,
+      self.config,
+    ) {
+    ResumeStreams => {
+      for _, handle in self.paused_receive_streams {
+        ignore(native_stream_receive_enabled(raw, handle, true))
+      }
+      self.paused_receive_streams.clear()
+    }
+    PauseStream =>
+      if !self.paused_receive_streams.contains(event_id) {
+        match self.streams.get(event_id) {
+          Some(handle) => {
+            ignore(native_stream_receive_enabled(raw, handle, false))
+            self.paused_receive_streams[event_id] = handle
+          }
+          None => ()
+        }
+      }
+    Keep => ()
   }
 }
 
@@ -717,8 +848,21 @@ pub fn Connection::next_event(
     }
     let kind = native_pop_wait(raw, wait_ms)
     if kind == 0 {
+      self.apply_receive_flow(raw, false, 0L, 0)
       return Timeout
-    } else if kind == codes.event_queue_failed {
+    }
+    let is_stream_data = kind == codes.stream_data
+    self.apply_receive_flow(
+      raw,
+      is_stream_data,
+      if is_stream_data {
+        native_event_id(raw)
+      } else {
+        0L
+      },
+      native_event_size(raw),
+    )
+    if kind == codes.event_queue_failed {
       self.event_queue_failed = true
       native_shutdown(raw, self.config.internal_shutdown_code)
       return AllocationFailed
@@ -738,7 +882,7 @@ pub fn Connection::next_event(
       return StreamReset(StreamId(native_event_id(raw)), native_event_code(raw))
     } else if kind == codes.stream_send_complete {
       let id = native_event_id(raw)
-      self.record_send_complete(id)
+      self.record_send_complete(id, native_event_aux(raw).to_int())
       return SendCompleted(StreamId(id), native_event_code(raw) != 0L)
     } else if kind == codes.stream_peer_receive_aborted {
       return SendStopped(StreamId(native_event_id(raw)), native_event_code(raw))
@@ -771,36 +915,71 @@ pub fn Connection::next_event(
     } else if kind == codes.connection_shutdown_complete {
       return ShutdownComplete
     } else if kind == codes.connection_peer_certificate_received {
-      let der = native_event_data(raw)
-      if der.length() == 0 {
+      let blob = native_event_data(raw)
+      if blob.length() < 4 {
         ignore(native_set_peer_certificate_valid(raw, false))
+        raise TransportError("malformed peer certificate event")
       }
-      reject_empty_peer_certificate(der)
-      let digest = @sha256.sum256(der)
-      let accepted = fingerprint_pins_match(self.fingerprint_pins, digest)
+      let leaf_len = read_i32_le(blob, 0)
+      if leaf_len <= 0 || 4 + leaf_len > blob.length() {
+        ignore(native_set_peer_certificate_valid(raw, false))
+        raise TransportError("malformed peer certificate event")
+      }
+      let leaf = blob[4:4 + leaf_len].to_owned()
+      let chain = blob[4 + leaf_len:].to_owned()
+      let failure : String? = match self.verify_roots_pem {
+        Some(roots) => {
+          let result = Bytes::make(8, 0)
+          let host_bytes = @utf8.encode(self.server_name)
+          native_tls_verify_server_chain(
+            leaf,
+            leaf.length(),
+            chain,
+            chain.length(),
+            roots,
+            roots.length(),
+            host_bytes,
+            host_bytes.length(),
+            tls_host_is_ip(self.server_name),
+            tls_host_flag_no_partial_wildcards,
+            native_unix_time_seconds(),
+            result,
+          )
+          let status = read_i32_le(result, 0)
+          let detail = read_i32_le(result, 4)
+          if status == tls_verify_status_ok {
+            None
+          } else {
+            Some(tls_verify_failure_message(status, detail))
+          }
+        }
+        None => {
+          let digest = @sha256.sum256(leaf)
+          if fingerprint_pins_match(self.fingerprint_pins, digest) {
+            None
+          } else {
+            Some(
+              "server certificate SHA-256 fingerprint \{@hex.encode(digest)} does not match any configured fingerprint",
+            )
+          }
+        }
+      }
+      let accepted = failure is None
       let status = native_set_peer_certificate_valid(raw, accepted)
       if status != 0 {
         raise TransportError(
           "could not report TLS certificate validation result (status \{status})",
         )
       }
-      if !accepted {
-        raise TransportError(
-          "server certificate SHA-256 fingerprint \{@hex.encode(digest)} does not match any configured fingerprint",
-        )
+      match failure {
+        Some(message) => raise TransportError(message)
+        None => ()
       }
     } else {
       raise TransportError("unknown native event kind \{kind}")
     }
   } nobreak {
     Timeout
-  }
-}
-
-///|
-fn reject_empty_peer_certificate(der : Bytes) -> Unit raise TransportError {
-  if der.length() == 0 {
-    raise TransportError("server provided an empty TLS certificate")
   }
 }
 
@@ -913,11 +1092,13 @@ pub fn Connection::poll_close(
       // MsQuic delivers QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE as the last
       // connection callback, so the handle and stream handles can be freed:
       // https://microsoft.github.io/msquic/msquicdocs/docs/api/QUIC_CONNECTION_EVENT.html
-      for _, stream in self.streams {
-        native_stream_close(raw, stream, stream_event_purge_mask())
+      for id, stream in self.streams {
+        close_stream_handle(raw, stream)
+        self.release_stream_sends(id)
       }
       self.streams.clear()
       self.stream_origins.clear()
+      self.paused_receive_streams.clear()
       self.active_incoming = 0
       self.active_outgoing = 0
       self.raw = None
@@ -931,8 +1112,12 @@ pub fn Connection::poll_close(
     }
     Abandon => {
       native_abandon_keep_context(raw)
+      for id, _ in self.streams {
+        self.release_stream_sends(id)
+      }
       self.streams.clear()
       self.stream_origins.clear()
+      self.paused_receive_streams.clear()
       self.active_incoming = 0
       self.active_outgoing = 0
       self.raw = None

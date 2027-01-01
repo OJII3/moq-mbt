@@ -176,6 +176,7 @@ test "transport config defaults preserve existing limits and policy" {
   assert_eq(config.handshake_timeout_ms, 10000)
   assert_eq(config.idle_timeout_ms, 30000)
   assert_eq(config.max_datagram_sends, 64)
+  assert_eq(config.max_pending_actions, 256)
   assert_true(config.execution_profile == LowLatency)
   assert_true(!config.send_buffering)
   assert_true(config.datagram_receive)
@@ -203,6 +204,7 @@ test "transport config validation rejects unusable limits" {
     { ..base, handshake_timeout_ms: 0, },
     { ..base, idle_timeout_ms: 0, },
     { ..base, max_datagram_sends: 0, },
+    { ..base, max_pending_actions: 0, },
     { ..base, internal_shutdown_code: -1L, },
     { ..base, internal_shutdown_code: 4611686018427387904L, },
     { ..base, close_timeout_ms: 0, },
@@ -234,8 +236,12 @@ test "bind address family preferences map to stable native codes" {
 }
 
 ///|
-test "stream close purge mask selects only stream-scoped native events" {
-  let mask = stream_event_purge_mask()
+test "stream close purge codes select only stream-scoped native events" {
+  let purge = stream_event_purge_codes()
+  let listed : Array[Int32] = []
+  for index in 0..<(purge.length() / 4) {
+    listed.push(read_i32_le(purge, index * 4))
+  }
   let codes = NativeEventCodes::new()
   for
     event_type in [
@@ -247,9 +253,10 @@ test "stream close purge mask selects only stream-scoped native events" {
       codes.stream_shutdown_complete,
       codes.stream_send_shutdown_complete,
     ] {
-    assert_true((mask & (1 << event_type)) != 0)
+    assert_true(listed.contains(event_type))
   }
-  assert_true((mask & (1 << codes.connection_peer_stream_started)) == 0)
+  assert_false(listed.contains(codes.connection_peer_stream_started))
+  assert_false(listed.contains(codes.connection_connected))
 }
 
 ///|
@@ -268,9 +275,11 @@ fn closed_connection() -> Connection {
     close_observers: [],
     streams: {},
     stream_origins: {},
+    paused_receive_streams: {},
     active_incoming: 0,
     active_outgoing: 0,
     send_sizes: {},
+    send_counts: {},
     datagram_send_sizes: {},
     next_datagram_id: 1L,
     pending_sends: 0,
@@ -278,6 +287,8 @@ fn closed_connection() -> Connection {
     pending_datagram_bytes: 0,
     pending_datagrams: 0,
     fingerprint_pins: [],
+    verify_roots_pem: None,
+    server_name: "",
   }
 }
 
@@ -336,20 +347,6 @@ test "native event codes are unique and fit the purge mask" {
 }
 
 ///|
-test "empty peer certificate DER is rejected" {
-  let rejected = try {
-    reject_empty_peer_certificate(b"")
-    false
-  } catch {
-    TransportError(message) =>
-      message == "server provided an empty TLS certificate"
-    _ => false
-  }
-  assert_true(rejected)
-  reject_empty_peer_certificate(b"\x30")
-}
-
-///|
 test "connect_with_alpn rejects an empty primary ALPN before networking" {
   let rejected = try {
     ignore(Connection::connect_with_alpn("127.0.0.1", 443, alpn=b""))
@@ -359,4 +356,367 @@ test "connect_with_alpn rejects an empty primary ALPN before networking" {
     _ => false
   }
   assert_true(rejected)
+}
+
+///|
+test "single receive event at the queue limit does not pause the stream" {
+  let config = {
+    ..TransportConfig::default(),
+    max_queued_events: 1,
+    resume_queued_events: 0,
+  }
+  let server = Server::listen_tls(
+    ServerTls::generate(["localhost", "127.0.0.1"]),
+    "127.0.0.1",
+    0,
+    config~,
+  )
+  defer server.close()
+  let port = server.port()
+  let client = Connection::connect_with_trust(
+    "127.0.0.1",
+    port,
+    trust=Trust::fingerprints([server.certificate_sha256()]),
+    config~,
+  )
+  defer client.close()
+  let deadline = monotonic_now_ms() + 5000UL
+  let mut client_connected = false
+  while !client_connected && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch { _ => break }
+    match event {
+      Connected => client_connected = true
+      _ => ()
+    }
+  }
+  assert_true(client_connected)
+  let mut accepted : Connection? = None
+  while accepted is None && monotonic_now_ms() < deadline {
+    accepted = server.accept(50)
+  }
+  let server_conn = accepted.unwrap()
+  defer server_conn.close()
+  let mut server_connected = false
+  while !server_connected && monotonic_now_ms() < deadline {
+    let event = server_conn.next_event(50) catch { _ => break }
+    match event {
+      Connected => server_connected = true
+      _ => ()
+    }
+  }
+  assert_true(server_connected)
+  let stream = server_conn.open_uni() catch {
+    _ => fail("server could not open a stream")
+  }
+  server_conn.send(stream, b"first") catch {
+    _ => fail("server could not send the first chunk")
+  }
+  let mut received_first = false
+  while !received_first && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch { _ => break }
+    match event {
+      StreamData(_, data) if data == b"first" => received_first = true
+      _ => ()
+    }
+  }
+  assert_true(received_first)
+  assert_eq(client.paused_receive_streams.length(), 0)
+  let mut first_complete = false
+  while !first_complete && monotonic_now_ms() < deadline {
+    let event = server_conn.next_event(50) catch { _ => break }
+    match event {
+      SendCompleted(_, _) => first_complete = true
+      _ => ()
+    }
+  }
+  server_conn.send(stream, b"second", fin=true) catch {
+    _ => fail("server could not send the second chunk")
+  }
+  let mut received_second = false
+  while !received_second && monotonic_now_ms() < deadline {
+    let event = client.next_event(-1) catch { _ => break }
+    match event {
+      StreamData(_, data) if data == b"second" => received_second = true
+      _ => ()
+    }
+  }
+  assert_true(received_second)
+}
+
+///|
+test "live receive flow pauses above the limits and resumes after draining" {
+  let config = TransportConfig::default()
+  let server = Server::listen_tls(
+    ServerTls::generate(["localhost", "127.0.0.1"]),
+    "127.0.0.1",
+    0,
+    config~,
+  )
+  defer server.close()
+  let port = server.port()
+  let client = Connection::connect_with_trust(
+    "127.0.0.1",
+    port,
+    trust=Trust::fingerprints([server.certificate_sha256()]),
+    config~,
+  )
+  defer client.close()
+  let deadline = monotonic_now_ms() + 10000UL
+  let mut client_connected = false
+  while !client_connected && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch { _ => break }
+    match event {
+      Connected => client_connected = true
+      _ => ()
+    }
+  }
+  assert_true(client_connected)
+  let mut accepted : Connection? = None
+  while accepted is None && monotonic_now_ms() < deadline {
+    accepted = server.accept(50)
+  }
+  let server_conn = accepted.unwrap()
+  defer server_conn.close()
+  let mut server_connected = false
+  while !server_connected && monotonic_now_ms() < deadline {
+    let event = server_conn.next_event(50) catch { _ => break }
+    match event {
+      Connected => server_connected = true
+      _ => ()
+    }
+  }
+  assert_true(server_connected)
+  let stream = server_conn.open_uni() catch {
+    _ => fail("server could not open a stream")
+  }
+  let chunk_size = 600 * 1024
+  let chunk = Bytes::make(chunk_size, b'a')
+  server_conn.send(stream, chunk) catch {
+    _ => fail("server could not send the first chunk")
+  }
+  let mut first_complete = false
+  while !first_complete && monotonic_now_ms() < deadline {
+    let event = server_conn.next_event(50) catch { _ => break }
+    match event {
+      SendCompleted(_, _) => first_complete = true
+      _ => ()
+    }
+  }
+  assert_true(first_complete)
+  server_conn.send(stream, chunk, fin=true) catch {
+    _ => fail("server could not send the second chunk")
+  }
+  let mut second_complete = false
+  while !second_complete && monotonic_now_ms() < deadline {
+    let event = server_conn.next_event(50) catch { _ => break }
+    match event {
+      SendCompleted(_, _) => second_complete = true
+      _ => ()
+    }
+  }
+  assert_true(second_complete)
+  native_sleep_ms(100)
+  let mut saw_paused = false
+  let mut saw_resumed = false
+  let mut finished = false
+  let mut total_bytes = 0
+  while !finished && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch { _ => break }
+    match event {
+      StreamData(_, data) => total_bytes += data.length()
+      StreamFinished(_) => finished = true
+      _ => ()
+    }
+    if client.paused_receive_streams.length() > 0 {
+      saw_paused = true
+    } else if saw_paused {
+      saw_resumed = true
+    }
+  }
+  assert_true(saw_paused)
+  assert_true(saw_resumed)
+  assert_true(finished)
+  assert_eq(total_bytes, 2 * chunk_size)
+}
+
+///|
+fn receive_flow_name(decision : ReceiveFlowDecision) -> String {
+  match decision {
+    Keep => "keep"
+    PauseStream => "pause"
+    ResumeStreams => "resume"
+  }
+}
+
+///|
+test "receive flow pauses at the queue limits and resumes only after draining" {
+  let config = TransportConfig::default()
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(0, 0, config.max_queued_bytes, true, false, config),
+    ),
+    "keep",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(0, 0, config.max_queued_events, true, false, config),
+    ),
+    "keep",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.max_queued_bytes - 1,
+        0,
+        1,
+        true,
+        false,
+        config,
+      ),
+    ),
+    "pause",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.max_queued_bytes - 1,
+        0,
+        0,
+        true,
+        false,
+        config,
+      ),
+    ),
+    "keep",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        0,
+        config.max_queued_events - 1,
+        0,
+        true,
+        false,
+        config,
+      ),
+    ),
+    "pause",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        0,
+        config.max_queued_events - 2,
+        0,
+        true,
+        false,
+        config,
+      ),
+    ),
+    "keep",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.max_queued_bytes,
+        config.max_queued_events,
+        1024,
+        false,
+        false,
+        config,
+      ),
+    ),
+    "keep",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.resume_queued_bytes + 1,
+        0,
+        config.max_queued_bytes,
+        true,
+        true,
+        config,
+      ),
+    ),
+    "pause",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.resume_queued_bytes,
+        0,
+        config.max_queued_bytes,
+        true,
+        true,
+        config,
+      ),
+    ),
+    "resume",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        0,
+        config.resume_queued_events + 1,
+        0,
+        true,
+        true,
+        config,
+      ),
+    ),
+    "keep",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(0, config.resume_queued_events, 0, true, true, config),
+    ),
+    "resume",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.resume_queued_bytes,
+        config.resume_queued_events,
+        0,
+        true,
+        false,
+        config,
+      ),
+    ),
+    "keep",
+  )
+  let tight = { ..config, resume_queued_events: config.max_queued_events, }
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(0, config.max_queued_events, 0, true, true, tight),
+    ),
+    "resume",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        0,
+        config.max_queued_events - 1,
+        0,
+        true,
+        false,
+        tight,
+      ),
+    ),
+    "keep",
+  )
+  let single = { ..config, max_queued_events: 1, resume_queued_events: 0, }
+  assert_eq(
+    receive_flow_name(decide_receive_flow(0, 0, 1, true, false, single)),
+    "keep",
+  )
+  assert_eq(
+    receive_flow_name(decide_receive_flow(0, 1, 1, true, false, single)),
+    "pause",
+  )
+  assert_eq(
+    receive_flow_name(decide_receive_flow(0, 0, 1, true, true, single)),
+    "resume",
+  )
 }

@@ -1,26 +1,127 @@
 ///|
-#proof_pure
-fn pow128(n : Int32) -> UInt64 {
-  if n <= 0 {
-    1UL
-  } else if n == 1 {
-    128UL
-  } else if n == 2 {
-    16384UL
-  } else if n == 3 {
-    2097152UL
-  } else if n == 4 {
-    268435456UL
-  } else if n == 5 {
-    34359738368UL
-  } else if n == 6 {
-    4398046511104UL
-  } else if n == 7 {
-    562949953421312UL
-  } else if n == 8 {
-    72057594037927936UL
+type Vi64Decoded = (UInt64, Int32)?
+
+///|
+fn byte_to_uint64(
+  value : Byte,
+) -> UInt64 where {
+  proof_ensure: result => result == vi64_u64_of_int32(byte_to_int(value)),
+  proof_axiomatized: true,
+} {
+  value.to_uint64()
+}
+
+///|
+fn uint64_to_byte(
+  value : UInt64,
+) -> Byte where {
+  proof_require: value <= 255UL,
+  proof_ensure: result => vi64_u64_of_int32(byte_to_int(result)) == value,
+  proof_axiomatized: true,
+} {
+  value.to_byte()
+}
+
+///|
+fn int32_to_uint64(
+  value : Int32,
+) -> UInt64 where {
+  proof_require: 0 <= value,
+  proof_ensure: result => result == vi64_u64_of_int32(value),
+  proof_axiomatized: true,
+} {
+  value.to_uint64()
+}
+
+///|
+#trust_unsafe
+fn fixed_array_to_bytes(
+  data : FixedArray[Byte],
+) -> Bytes where {
+  proof_ensure: result => vi64_bytes_from_array_post(data, result),
+  proof_axiomatized: true,
+} {
+  data.unsafe_reinterpret_as_bytes()
+}
+
+///|
+fn vi64_byte_code(
+  value : UInt64,
+  width : Int32,
+  index : Int32,
+) -> UInt64 where {
+  proof_require: encoded_width_post(value, width),
+  proof_ensure: result => vi64_encoded_byte_is(value, width, index, result),
+  proof_ensure: result => result <= 255UL,
+} {
+  if index <= 0 {
+    if width == 1 {
+      value
+    } else if width == 2 {
+      128UL + value / 256UL
+    } else if width == 3 {
+      192UL + value / 65536UL
+    } else if width == 4 {
+      224UL + value / 16777216UL
+    } else if width == 5 {
+      240UL + value / 4294967296UL
+    } else if width == 6 {
+      248UL + value / 1099511627776UL
+    } else if width == 7 {
+      252UL + value / 281474976710656UL
+    } else if width == 8 {
+      254UL + value / 72057594037927936UL
+    } else {
+      255UL
+    }
+  } else if width - 1 - index <= 0 {
+    value % 256UL
+  } else if width - 1 - index == 1 {
+    value / 256UL % 256UL
+  } else if width - 1 - index == 2 {
+    value / 65536UL % 256UL
+  } else if width - 1 - index == 3 {
+    value / 16777216UL % 256UL
+  } else if width - 1 - index == 4 {
+    value / 4294967296UL % 256UL
+  } else if width - 1 - index == 5 {
+    value / 1099511627776UL % 256UL
+  } else if width - 1 - index == 6 {
+    value / 281474976710656UL % 256UL
+  } else if width - 1 - index == 7 {
+    value / 72057594037927936UL % 256UL
   } else {
-    9223372036854775808UL
+    0UL
+  }
+}
+
+///|
+fn vi64_initial_code(
+  first : Int32,
+  width : Int32,
+) -> Int32 where {
+  proof_require: decoded_width_post(first, width),
+  proof_ensure: result => vi64_initial_value_is(first, width, result),
+  proof_ensure: result => 0 <= result,
+} {
+  if width == 1 {
+    first
+  } else if width == 2 {
+    first - 128
+  } else if width == 3 {
+    first - 192
+  } else if width == 4 {
+    first - 224
+  } else if width == 5 {
+    first - 240
+  } else if width == 6 {
+    first - 248
+  } else if width == 7 {
+    first - 252
+  } else if width == 8 {
+    first - 254
+  } else {
+    first - 255
   }
 }
 
@@ -31,16 +132,24 @@ pub fn encoded_width(
 ) -> Int32 where {
   proof_ensure: result => encoded_width_post(value, result),
 } {
-  let mut result = 1
-  for width = 1; width < 9; {
-    if value >= pow128(width) {
-      result = width + 1
-    }
-    continue width + 1
-  } nobreak {
-    result
-  } where {
-    proof_invariant: encoded_width_loop_inv(value, width, result),
+  if value < 128UL {
+    1
+  } else if value < 16384UL {
+    2
+  } else if value < 2097152UL {
+    3
+  } else if value < 268435456UL {
+    4
+  } else if value < 34359738368UL {
+    5
+  } else if value < 4398046511104UL {
+    6
+  } else if value < 562949953421312UL {
+    7
+  } else if value < 72057594037927936UL {
+    8
+  } else {
+    9
   }
 }
 
@@ -105,37 +214,20 @@ pub fn write_vi64_at(
   data : FixedArray[Byte],
   offset : Int32,
   value : UInt64,
-) -> Int32 {
+) -> Int32 where {
+  proof_require: 0 <= offset &&
+  (∃ width : Int32,
+    encoded_width_post(value, width) && offset + width <= data.length()),
+  proof_ensure: result => vi64_write_post(data, offset, value, result),
+} {
   let width = encoded_width(value)
-  match width {
-    1 => data[offset] = value.to_byte()
-    2 => {
-      data[offset] = (0x80UL | (value >> 8)).to_byte()
-      data[offset + 1] = value.to_byte()
-    }
-    3 => {
-      data[offset] = (0xc0UL | (value >> 16)).to_byte()
-      data[offset + 1] = (value >> 8).to_byte()
-      data[offset + 2] = value.to_byte()
-    }
-    4 => {
-      data[offset] = (0xe0UL | (value >> 24)).to_byte()
-      data[offset + 1] = (value >> 16).to_byte()
-      data[offset + 2] = (value >> 8).to_byte()
-      data[offset + 3] = value.to_byte()
-    }
-    _ => {
-      for i = width - 1; i > 0; i = i - 1 {
-        data[offset + i] = (value >> (8 * (width - 1 - i))).to_byte()
-      }
-      data[offset] = if width == 9 {
-        0xff
-      } else {
-        let prefix = (0xff << (9 - width)) & 0xff
-        (prefix | (value >> (8 * (width - 1))).to_int()).to_byte()
-      }
-    }
+  for step = 1; step < width; step = step + 1 {
+    let i = width - step
+    data[offset + i] = uint64_to_byte(vi64_byte_code(value, width, i))
+  } where {
+    proof_invariant: vi64_write_loop_inv(data, offset, value, width, step),
   }
+  data[offset] = uint64_to_byte(vi64_byte_code(value, width, 0))
   width
 }
 
@@ -143,11 +235,16 @@ pub fn write_vi64_at(
 /// Encode `value` with the Draft 22 variable-length prefix form. The shortest
 /// width is always chosen.
 #trust_unsafe
-pub fn encode_vi64(value : UInt64) -> Bytes {
+pub fn encode_vi64(
+  value : UInt64,
+) -> Bytes where {
+  proof_ensure: result => vi64_encode_post(value, result),
+} {
   let width = encoded_width(value)
   let data = FixedArray::make(width, b'\x00')
-  ignore(write_vi64_at(data, 0, value))
-  data.unsafe_reinterpret_as_bytes()
+  let written = write_vi64_at(data, 0, value)
+  proof_assert written == width
+  fixed_array_to_bytes(data)
 }
 
 ///|
@@ -159,29 +256,35 @@ pub fn encode_vi64(value : UInt64) -> Bytes {
 pub fn decode_vi64_view(
   input : BytesView,
   offset : Int32,
-  end : Int32,
-) -> (UInt64, Int32)? {
-  if offset < 0 || offset >= end {
-    return None
+  limit : Int32,
+) -> Vi64Decoded where {
+  proof_require: limit <= input.length(),
+  proof_ensure: result => vi64_decode_post(input, offset, limit, result),
+} {
+  if offset < 0 || offset >= limit {
+    None
+  } else {
+    let first = input[offset].to_int()
+    let width = decoded_width(first)
+    if limit - offset < width {
+      None
+    } else {
+      let init = vi64_initial_code(first, width)
+      let mut value = int32_to_uint64(init)
+      for i = 1; i < width; i = i + 1 {
+        value = value * 256UL + byte_to_uint64(input[offset + i])
+      } where {
+        proof_invariant: vi64_decode_loop_inv(
+          input, offset, limit, width, init, i, value,
+        ),
+      }
+      Some((value, offset + width))
+    }
   }
-  let first = input[offset].to_int()
-  let width = decoded_width(first)
-  if end - offset < width {
-    return None
-  }
-  let mut value = (first & (0xff >> width)).to_uint64()
-  for i = 1; i < width; i = i + 1 {
-    value = (value << 8) | input[offset + i].to_uint64()
-  }
-  Some((value, offset + width))
 }
 
 ///|
 /// See `decode_vi64_view` for the truncation and overlong-encoding rules.
-pub fn decode_vi64(
-  input : Bytes,
-  offset : Int32,
-  end : Int32,
-) -> (UInt64, Int32)? {
-  decode_vi64_view(input, offset, end)
+pub fn decode_vi64(input : Bytes, offset : Int32, limit : Int32) -> Vi64Decoded {
+  decode_vi64_view(input, offset, limit)
 }

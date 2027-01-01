@@ -62,15 +62,16 @@ fn RelayCore::remove_malformed_sources(
   key : String,
 ) -> Unit {
   let publisher_ids : Array[@session.RequestId] = []
-  for (request_id, publisher) in conn.publishers {
+  for request_id in sorted_request_id_keys(conn.publishers) {
+    guard conn.publishers.get(request_id) is Some(publisher) else { continue }
     if publisher.track_key == key {
       publisher_ids.push(request_id)
     }
   }
   for request_id in sorted_request_ids(publisher_ids) {
     conn.publishers.remove(request_id)
-    if !conn.closing && !conn.failed() {
-      match conn.operations.cancel_request(request_id) {
+    if !conn.closing && !self.port_failed(conn) {
+      match self.stamp(conn).cancel_request(request_id) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -85,15 +86,18 @@ fn RelayCore::remove_malformed_sources(
     )
   }
   let subscription_ids : Array[@session.RequestId] = []
-  for (request_id, subscription) in conn.upstream_subscriptions {
+  for request_id in sorted_request_id_keys(conn.upstream_subscriptions) {
+    guard conn.upstream_subscriptions.get(request_id) is Some(subscription) else {
+      continue
+    }
     if subscription.track_key == key {
       subscription_ids.push(request_id)
     }
   }
   for request_id in sorted_request_ids(subscription_ids) {
     conn.upstream_subscriptions.remove(request_id)
-    if !conn.closing && !conn.failed() {
-      match conn.operations.cancel_request(request_id) {
+    if !conn.closing && !self.port_failed(conn) {
+      match self.stamp(conn).cancel_request(request_id) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -136,7 +140,10 @@ fn RelayCore::terminate_malformed_outgoing_publishes(
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
     let request_ids : Array[@session.RequestId] = []
-    for (request_id, state) in conn.outgoing_publishes {
+    for request_id in sorted_request_id_keys(conn.outgoing_publishes) {
+      guard conn.outgoing_publishes.get(request_id) is Some(state) else {
+        continue
+      }
       if state.track_key == key && !state.link_created {
         request_ids.push(request_id)
       }
@@ -152,13 +159,13 @@ fn RelayCore::terminate_malformed_outgoing_publishes(
       match stream {
         Some(stream) => {
           conn.outgoing_publishes.remove(request_id)
-          if conn.closing || conn.failed() {
+          if conn.closing || self.port_failed(conn) {
             continue
           }
           match
-            conn.operations.publish_done(
-              stream, @protocol.publish_done_malformed_track, b"",
-            ) {
+            self
+            .stamp(conn)
+            .publish_done(stream, @protocol.publish_done_malformed_track, b"") {
             Ok(_) => ()
             Err(Driver(_)) => self.queue_cleanup(conn.id)
             Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -176,7 +183,8 @@ fn RelayCore::cancel_malformed_upstream_fetches(
   key : String,
 ) -> Unit {
   let job_ids : Array[Int64] = []
-  for (job_id, job) in self.upstream_fetches {
+  for job_id in sorted_int64_keys(self.upstream_fetches) {
+    guard self.upstream_fetches.get(job_id) is Some(job) else { continue }
     if !job.closed && job.track_key == key {
       job_ids.push(job_id)
     }
@@ -189,10 +197,12 @@ fn RelayCore::cancel_malformed_upstream_fetches(
     self.cancel_upstream_fetch_request(job)
     match self.connections.get(job.downstream_connection_id) {
       Some(downstream) =>
-        if !downstream.closing && !downstream.failed() {
+        if !downstream.closing && !self.port_failed(downstream) {
           if job.downstream_accepted {
             match
-              downstream.operations.abort_fetch(
+              self
+              .stamp(downstream)
+              .abort_fetch(
                 job.downstream_request_id,
                 @protocol.stream_reset_malformed_track,
               ) {
@@ -238,11 +248,11 @@ fn RelayCore::terminate_malformed_links(
         )
         let fill_request_ids = remove_fill_mappings_for_link(conn, link.id)
         for request_id in fill_request_ids {
-          if !conn.closing && !conn.failed() {
+          if !conn.closing && !self.port_failed(conn) {
             match
-              conn.operations.abort_fetch(
-                request_id, @protocol.stream_reset_malformed_track,
-              ) {
+              self
+              .stamp(conn)
+              .abort_fetch(request_id, @protocol.stream_reset_malformed_track) {
               Ok(_) => ()
               Err(Driver(_)) => self.queue_cleanup(conn.id)
               Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -267,7 +277,7 @@ fn RelayCore::reset_malformed_downstream_fetches(
 ) -> Unit {
   for connection_id in self.connection_ids() {
     guard self.connections.get(connection_id) is Some(conn) else { continue }
-    if conn.closing || conn.failed() {
+    if conn.closing || self.port_failed(conn) {
       continue
     }
     let request_ids : Array[@session.RequestId] = []
@@ -282,7 +292,7 @@ fn RelayCore::reset_malformed_downstream_fetches(
             None => false
           }
         None =>
-          match conn.operations.track_for_request(request_id) {
+          match self.stamp(conn).track_for_request(request_id) {
             Some(track) => track_key(track) == key
             None => false
           }
@@ -293,9 +303,9 @@ fn RelayCore::reset_malformed_downstream_fetches(
     }
     for request_id in request_ids {
       match
-        conn.operations.abort_fetch(
-          request_id, @protocol.stream_reset_malformed_track,
-        ) {
+        self
+        .stamp(conn)
+        .abort_fetch(request_id, @protocol.stream_reset_malformed_track) {
         Ok(_) => ()
         Err(Driver(_)) => self.queue_cleanup(conn.id)
         Err(Session(error)) => self.record_session_error(conn.id, error)

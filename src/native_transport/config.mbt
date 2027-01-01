@@ -60,7 +60,10 @@ fn BindAddressFamily::code(self : BindAddressFamily) -> Int32 {
 }
 
 ///|
-let native_registration_name : Bytes = b"moq-mbt\x00"
+let native_registration_name : Bytes = @utf8.encode(
+    @protocol.native_probe_product_name,
+  ) +
+  b"\x00"
 
 ///|
 /// Operational limits for one native QUIC connection or listener.
@@ -68,7 +71,9 @@ let native_registration_name : Bytes = b"moq-mbt\x00"
 /// Exhausting `max_local_streams` or `max_active_outgoing_streams` refuses a
 /// local open; exhausting `max_active_incoming_streams` drops only that peer
 /// stream with `StreamDropped(ActiveStreamLimit)`. Reaching a queue limit pauses
-/// receive callbacks until the queue drains to the resume thresholds.
+/// receive callbacks until the queue drains to the resume thresholds. The
+/// native stub forwards raw events and queue occupancy; MoonBit applies this
+/// pause/resume decision.
 #derive(Debug, Eq)
 pub(all) struct TransportConfig {
   /// Maximum bytes queued for receive events and local pending sends. Default
@@ -113,6 +118,11 @@ pub(all) struct TransportConfig {
   /// datagram send buffers; datagrams are best-effort, so a small queue is
   /// preferable to unbounded memory.
   max_datagram_sends : Int32
+  /// Maximum HTTP/3 / WebTransport actions queued while a transport send is
+  /// retried. Default 256 bounds the adapter retry queue; when HTTP/3 queues
+  /// more actions than this the adapter fails the connection closed instead of
+  /// buffering without limit.
+  max_pending_actions : Int32
   /// MsQuic execution profile. Default `LowLatency` favors control-message and
   /// Object-chunk latency.
   execution_profile : ExecutionProfile
@@ -162,6 +172,7 @@ pub fn TransportConfig::default() -> TransportConfig {
     handshake_timeout_ms: 10000,
     idle_timeout_ms: 30000,
     max_datagram_sends: 64,
+    max_pending_actions: 256,
     execution_profile: LowLatency,
     send_buffering: false,
     datagram_receive: true,
@@ -202,6 +213,9 @@ fn TransportConfig::validate(
   }
   if self.max_datagram_sends <= 0 {
     raise TransportError("transport datagram send limit must be positive")
+  }
+  if self.max_pending_actions <= 0 {
+    raise TransportError("transport pending action limit must be positive")
   }
   if self.internal_shutdown_code < 0L ||
     self.internal_shutdown_code > 4611686018427387903L {

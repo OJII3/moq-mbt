@@ -67,3 +67,79 @@ predicate object_drain_has_work_pred(
 ) {
   c.active_streams() > 0UL || has_pending_done
 }
+predicate object_drain_state_inv(s : ObjectDrainState) {
+  s.active_streams() <= s.observed_streams()
+}
+
+predicate object_drain_state_new_post(s : ObjectDrainState) {
+  object_drain_state_inv(s) &&
+  s.observed_streams() == 0UL &&
+  s.active_streams() == 0UL
+}
+
+predicate object_drain_state_open_post(
+  before : ObjectDrainState,
+  result : ObjectDrainOpenOutcome,
+) {
+  match result {
+    Opened(after) =>
+      object_drain_state_inv(after) &&
+      after.observed_streams() == before.observed_streams() + 1UL &&
+      after.active_streams() == before.active_streams() + 1UL
+    OpenExhausted => before.observed_streams() == 0xffffffffffffffffUL
+  }
+}
+
+predicate object_drain_state_close_post(
+  before : ObjectDrainState,
+  result : ObjectDrainCloseOutcome,
+) {
+  match result {
+    Closed(after) =>
+      object_drain_state_inv(after) &&
+      after.observed_streams() == before.observed_streams() &&
+      after.active_streams() == before.active_streams() - 1UL
+    CloseNoActiveStream => before.active_streams() == 0UL
+  }
+}
+
+predicate object_drain_state_counters_post(
+  s : ObjectDrainState,
+  c : ObjectDrainCounters,
+) {
+  object_drain_inv(c) &&
+  c.observed_streams() == s.observed_streams() &&
+  c.active_streams() == s.active_streams()
+}
+
+predicate object_drain_state_can_observe_stream_pred(
+  s : ObjectDrainState,
+  done_stream_count : UInt64,
+) {
+  s.observed_streams() < done_stream_count
+}
+
+predicate object_drain_state_can_begin_pred(
+  s : ObjectDrainState,
+  done_stream_count : UInt64,
+) {
+  done_stream_count >= s.observed_streams()
+}
+
+predicate object_drain_state_ready_pred(
+  s : ObjectDrainState,
+  done_stream_count : UInt64,
+) {
+  (
+    done_stream_count == 0xffffffffffffffffUL ||
+    s.observed_streams() == done_stream_count
+  ) &&
+  s.active_streams() == 0UL
+}
+
+predicate object_drain_state_has_work_pred(
+  s : ObjectDrainState,
+  has_pending_done : Bool,
+) {
+  s.active_streams() > 0UL || has_pending_done
+}

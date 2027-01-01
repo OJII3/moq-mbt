@@ -6,6 +6,42 @@ pub struct ObjectDrainCounters {
 }
 
 ///|
+/// Accounting state for the Object streams of a request that received
+/// `PUBLISH_DONE`. The fields are private; `note_open` and `note_close` return
+/// `Err` instead of wrapping, so `active_streams` never exceeds
+/// `observed_streams`.
+pub(all) struct ObjectDrainState {
+  priv observed_streams : UInt64
+  priv active_streams : UInt64
+}
+
+///|
+/// The state is unchanged when a transition fails.
+#non_exhaustive
+pub(all) enum ObjectDrainError {
+  /// The observed stream count is already `2^64 - 1`.
+  StreamCountExhausted
+  /// `note_close` was called while no stream was active.
+  NoActiveStream
+}
+
+///|
+/// Proven outcome of an open transition. The proof prelude does not provide
+/// the Why3 `result` constructors in logic, so the contracts attach to this
+/// outcome type and the public `Result` API maps it directly.
+priv enum ObjectDrainOpenOutcome {
+  Opened(ObjectDrainState)
+  OpenExhausted
+}
+
+///|
+/// Proven outcome of a close transition; see `ObjectDrainOpenOutcome`.
+priv enum ObjectDrainCloseOutcome {
+  Closed(ObjectDrainState)
+  CloseNoActiveStream
+}
+
+///|
 #proof_pure
 fn ObjectDrainCounters::observed_streams(self : ObjectDrainCounters) -> UInt64 {
   self.observed_streams
@@ -14,6 +50,20 @@ fn ObjectDrainCounters::observed_streams(self : ObjectDrainCounters) -> UInt64 {
 ///|
 #proof_pure
 fn ObjectDrainCounters::active_streams(self : ObjectDrainCounters) -> UInt64 {
+  self.active_streams
+}
+
+///|
+#warnings("-missing_doc")
+#proof_pure
+pub fn ObjectDrainState::observed_streams(self : ObjectDrainState) -> UInt64 {
+  self.observed_streams
+}
+
+///|
+#warnings("-missing_doc")
+#proof_pure
+pub fn ObjectDrainState::active_streams(self : ObjectDrainState) -> UInt64 {
   self.active_streams
 }
 
@@ -128,6 +178,148 @@ pub fn ObjectDrainCounters::has_work(
 ) -> Bool where {
   proof_ensure: result => {
     result == object_drain_has_work_pred(self, has_pending_done)
+  },
+} {
+  self.active_streams > 0UL || has_pending_done
+}
+
+///|
+#warnings("-missing_doc")
+pub fn ObjectDrainState::new() -> ObjectDrainState where {
+  proof_ensure: result => object_drain_state_new_post(result),
+} {
+  { observed_streams: 0UL, active_streams: 0UL, }
+}
+
+///|
+fn ObjectDrainState::open_outcome(
+  self : ObjectDrainState,
+) -> ObjectDrainOpenOutcome where {
+  proof_require: object_drain_state_inv(self),
+  proof_ensure: result => object_drain_state_open_post(self, result),
+} {
+  if self.observed_streams == 0xffffffffffffffffUL {
+    OpenExhausted
+  } else {
+    Opened({
+      observed_streams: self.observed_streams + 1UL,
+      active_streams: self.active_streams + 1UL,
+    })
+  }
+}
+
+///|
+/// Returns `Err(StreamCountExhausted)` when `observed_streams` is already
+/// `2^64 - 1`; the state is unchanged in that case.
+pub fn ObjectDrainState::note_open(
+  self : ObjectDrainState,
+) -> Result[ObjectDrainState, ObjectDrainError] {
+  match self.open_outcome() {
+    Opened(next) => Ok(next)
+    OpenExhausted => Err(StreamCountExhausted)
+  }
+}
+
+///|
+fn ObjectDrainState::close_outcome(
+  self : ObjectDrainState,
+) -> ObjectDrainCloseOutcome where {
+  proof_require: object_drain_state_inv(self),
+  proof_ensure: result => object_drain_state_close_post(self, result),
+} {
+  if self.active_streams == 0UL {
+    CloseNoActiveStream
+  } else {
+    Closed({
+      observed_streams: self.observed_streams,
+      active_streams: self.active_streams - 1UL,
+    })
+  }
+}
+
+///|
+/// Returns `Err(NoActiveStream)` when no stream is active; the state is
+/// unchanged in that case.
+pub fn ObjectDrainState::note_close(
+  self : ObjectDrainState,
+) -> Result[ObjectDrainState, ObjectDrainError] {
+  match self.close_outcome() {
+    Closed(next) => Ok(next)
+    CloseNoActiveStream => Err(NoActiveStream)
+  }
+}
+
+///|
+#warnings("-missing_doc")
+pub fn ObjectDrainState::counters(
+  self : ObjectDrainState,
+) -> ObjectDrainCounters where {
+  proof_require: object_drain_state_inv(self),
+  proof_ensure: result => object_drain_state_counters_post(self, result),
+} {
+  ObjectDrainCounters::from_counts(self.observed_streams, self.active_streams)
+}
+
+///|
+#warnings("-missing_doc")
+pub fn ObjectDrainState::can_observe_stream(
+  self : ObjectDrainState,
+  done_stream_count : UInt64,
+) -> Bool where {
+  proof_require: object_drain_state_inv(self),
+  proof_ensure: result => {
+    result ==
+    object_drain_state_can_observe_stream_pred(self, done_stream_count)
+  },
+} {
+  self.observed_streams < done_stream_count
+}
+
+///|
+#warnings("-missing_doc")
+pub fn ObjectDrainState::can_begin(
+  self : ObjectDrainState,
+  done_stream_count : UInt64,
+) -> Bool where {
+  proof_require: object_drain_state_inv(self),
+  proof_ensure: result => {
+    result == object_drain_state_can_begin_pred(self, done_stream_count)
+  },
+} {
+  done_stream_count >= self.observed_streams
+}
+
+///|
+/// Whether a PUBLISH_DONE with `done_stream_count` can release subscription
+/// state. `2^64-1` means the publisher could not compute Stream Count; it
+/// releases as soon as `active_streams` is 0 because waiting for the maximum is
+/// impossible (Draft 22 §9.9 allows a timer or other mechanism), and streams
+/// opened after release are discarded.
+pub fn ObjectDrainState::ready(
+  self : ObjectDrainState,
+  done_stream_count : UInt64,
+) -> Bool where {
+  proof_require: object_drain_state_inv(self),
+  proof_ensure: result => {
+    result == object_drain_state_ready_pred(self, done_stream_count)
+  },
+} {
+  (
+    done_stream_count == 0xffffffffffffffffUL ||
+    self.observed_streams == done_stream_count
+  ) &&
+  self.active_streams == 0UL
+}
+
+///|
+#warnings("-missing_doc")
+pub fn ObjectDrainState::has_work(
+  self : ObjectDrainState,
+  has_pending_done : Bool,
+) -> Bool where {
+  proof_require: object_drain_state_inv(self),
+  proof_ensure: result => {
+    result == object_drain_state_has_work_pred(self, has_pending_done)
   },
 } {
   self.active_streams > 0UL || has_pending_done

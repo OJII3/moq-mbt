@@ -1,71 +1,4 @@
 ///|
-priv struct ObjectStreamHost {
-  send_frame_op : (ObjectStreamToken, @protocol.SubgroupFrame) -> Result[
-    Array[SessionAction],
-    SessionError,
-  ]
-  finish_group_op : (ObjectStreamToken) -> Result[
-    Array[SessionAction],
-    SessionError,
-  ]
-  check_abort_op : (ObjectStreamToken) -> Result[Unit, SessionError]
-  abort_group_op : (ObjectStreamToken, Bool, UInt64) -> Result[
-    Array[SessionAction],
-    SessionError,
-  ]
-  open_group_op : (StreamId, UInt64, Bool) -> Result[
-    (ObjectStreamToken, Array[SessionAction]),
-    SessionError,
-  ]
-  allocate_group_op : (StreamId) -> Result[UInt64?, SessionError]
-  begin_object_op : (ObjectStreamToken, UInt64, UInt64, Bytes) -> Result[
-    (StreamId, Array[SessionAction]),
-    SessionError,
-  ]
-  write_chunk_op : (StreamId, UInt64, Bytes) -> Result[
-    Array[SessionAction],
-    SessionError,
-  ]
-  finish_object_op : (StreamId, UInt64) -> Result[
-    Array[SessionAction],
-    SessionError,
-  ]
-  notice_mark_op : () -> Int32
-  rollback_notices_op : (Int32) -> Unit
-  effects_since_op : (Int32, Array[SessionAction]) -> SessionEffects
-}
-
-///|
-fn Session::object_stream_host(self : Session) -> ObjectStreamHost {
-  {
-    send_frame_op: fn(token, frame) { self.send_object_for_token(token, frame) },
-    finish_group_op: fn(token) { self.finish_group_for_token(token) },
-    check_abort_op: fn(token) { self.check_abort_group(token) },
-    abort_group_op: fn(token, finished, code) {
-      self.abort_group(token, finished, code)
-    },
-    open_group_op: fn(subscription_stream, group_id, has_properties) {
-      self.open_group(subscription_stream, group_id, false, has_properties)
-    },
-    allocate_group_op: fn(subscription_stream) {
-      self.allocate_group_id_for_subscription_stream(subscription_stream)
-    },
-    begin_object_op: fn(token, object_id, payload_length, properties) {
-      self.begin_object_on_token(token, object_id, payload_length, properties)
-    },
-    write_chunk_op: fn(stream, object_id, chunk) {
-      self.write_object_chunk(stream, object_id, chunk)
-    },
-    finish_object_op: fn(stream, object_id) {
-      self.finish_object_chunk(stream, object_id)
-    },
-    notice_mark_op: fn() { self.notices.length() },
-    rollback_notices_op: fn(start) { self.rollback_notices(start) },
-    effects_since_op: fn(start, actions) { self.effects_since(start, actions) },
-  }
-}
-
-///|
 fn Session::open_group(
   self : Session,
   subscription_stream : StreamId,
@@ -121,13 +54,56 @@ fn Session::finish_group_for_token(
 }
 
 ///|
+fn Session::check_finish_group(
+  self : Session,
+  token : ObjectStreamToken,
+) -> Result[Unit, SessionError] {
+  match self.objects.stream_for_token(token) {
+    Some(stream) =>
+      match self.streams.outgoing(stream) {
+        Some(outgoing) => {
+          match self.ensure_open() {
+            Ok(_) => ()
+            Err(error) => return Err(error)
+          }
+          if outgoing.finishing || outgoing.partial_object is Some(_) {
+            return Err(UnexpectedMessage)
+          }
+          match
+            self.require_delivery_timeout_capability(
+              outgoing.subscription_stream,
+              @protocol.track_property_subgroup_delivery_timeout,
+            ) {
+            Err(error) => Err(error)
+            Ok(_) => self.ensure_delivery_clock(outgoing.subscription_stream)
+          }
+        }
+        None => Err(UnknownStream)
+      }
+    None =>
+      match self.objects.pending(token) {
+        Some(pending) =>
+          match
+            self.require_delivery_timeout_capability(
+              pending.subscription_stream,
+              @protocol.track_property_subgroup_delivery_timeout,
+            ) {
+            Err(error) => Err(error)
+            Ok(_) => self.ensure_delivery_clock(pending.subscription_stream)
+          }
+        None => Err(UnknownStream)
+      }
+  }
+}
+
+///|
 fn Session::check_abort_group(
   self : Session,
   token : ObjectStreamToken,
 ) -> Result[Unit, SessionError] {
   match self.objects.stream_for_token(token) {
     Some(stream) =>
-      match self.objects.outgoing(stream) {
+      match self.streams.outgoing(stream) {
         Some(outgoing) =>
           if outgoing.finishing && !self.capabilities.abort_after_fin_supported {
             Err(DeliveryTimeoutUnsupported)
@@ -173,7 +149,7 @@ fn Session::begin_object_on_token(
   guard self.objects.stream_for_token(token) is Some(stream) else {
     return Err(ObjectStreamNotReady)
   }
-  let outgoing = match self.objects.outgoing(stream) {
+  let outgoing = match self.streams.outgoing(stream) {
     Some(outgoing) => outgoing
     None => return Err(UnknownStream)
   }
@@ -222,7 +198,6 @@ fn Session::begin_object_on_token(
     write: @lifecycle.ObjectWriteState::new(payload_length),
     first_byte_ms: None,
   })
-  outgoing.pending_send_count = outgoing.pending_send_count + 1UL
   Ok((stream, self.finish_actions([SendChunk(stream, bytes)])))
 }
 
@@ -237,7 +212,7 @@ fn Session::write_object_chunk(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard self.objects.outgoing(stream) is Some(outgoing) else {
+  guard self.streams.outgoing(stream) is Some(outgoing) else {
     return Err(UnknownStream)
   }
   let subscription = match
@@ -276,7 +251,6 @@ fn Session::write_object_chunk(
     Ok(next) => partial.write = next
     Err(_) => return Err(ObjectPayloadLengthMismatch)
   }
-  outgoing.pending_send_count = outgoing.pending_send_count + 1UL
   Ok(
     self.finish_actions([
       object_chunk_action_with_timeout(
@@ -295,7 +269,7 @@ fn Session::finish_object_chunk(
   stream : StreamId,
   object_id : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  guard self.objects.outgoing(stream) is Some(outgoing) else {
+  guard self.streams.outgoing(stream) is Some(outgoing) else {
     return Err(UnknownStream)
   }
   let partial = match outgoing.partial_object {

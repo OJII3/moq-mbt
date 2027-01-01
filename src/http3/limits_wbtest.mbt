@@ -106,7 +106,7 @@ test "oversized field section closes connection" {
   server.on_stream_started(0L, Bidirectional)
   let data = test_concat([
     b"\x01",
-    encode_quic_varint((max_field_section_bytes + 1).to_uint64()),
+    encode_quic_varint((max_field_section_bytes + 1).to_uint64()).unwrap(),
   ])
   server.on_stream_data(0L, data)
   let actions = server.take_actions()
@@ -121,16 +121,47 @@ test "oversized field section closes connection" {
 test "oversized close capsule aborts the connect stream" {
   let server = established_server()
   let header = test_concat([
-    encode_quic_varint(0x2843UL),
-    encode_quic_varint((max_close_capsule_bytes + 1).to_uint64()),
+    encode_quic_varint(0x2843UL).unwrap(),
+    encode_quic_varint((max_close_capsule_bytes + 1).to_uint64()).unwrap(),
   ])
   server.on_stream_data(0L, http3_data_frame(header))
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, local_close~) => {
       assert_eq(error_code, 0U)
       assert_eq(reason, "")
+      assert_true(local_close)
+    }
+    _ => assert_true(false)
+  }
+  let actions = server.take_actions()
+  assert_eq(actions.length(), 1)
+  match actions[0] {
+    ResetStream(stream_id~, code~) => {
+      assert_eq(stream_id, 0L)
+      assert_eq(code, 0x010eUL)
+    }
+    _ => assert_true(false)
+  }
+}
+
+///|
+test "close capsule shorter than the error code aborts the connect stream" {
+  let server = established_server()
+  let capsule = test_concat([
+    encode_quic_varint(0x2843UL).unwrap(),
+    encode_quic_varint(3UL).unwrap(),
+    b"abc",
+  ])
+  server.on_stream_data(0L, http3_data_frame(capsule))
+  let events = server.take_events()
+  assert_eq(events.length(), 1)
+  match events[0] {
+    SessionClosed(error_code~, reason~, local_close~) => {
+      assert_eq(error_code, 0U)
+      assert_eq(reason, "")
+      assert_true(local_close)
     }
     _ => assert_true(false)
   }
@@ -154,10 +185,43 @@ test "close capsule accepts the maximum reason length" {
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, local_close~) => {
       assert_eq(error_code, 11U)
       assert_eq(reason.length(), max_close_reason_bytes)
+      assert_false(local_close)
     }
     _ => assert_true(false)
   }
+}
+
+///|
+test "oversized control frame closes the connection" {
+  let server = idle_server()
+  let header = test_concat([
+    b"\x00",
+    encode_quic_varint(h3_frame_settings).unwrap(),
+    encode_quic_varint((max_control_frame_bytes + 1).to_uint64()).unwrap(),
+  ])
+  server.on_stream_started(2L, Unidirectional)
+  server.on_stream_data(2L, header)
+  let actions = server.take_actions()
+  assert_eq(actions.length(), 1)
+  match actions[0] {
+    CloseConnection(code~) => assert_eq(code, 0x0107UL)
+    _ => assert_true(false)
+  }
+}
+
+///|
+test "control frame at the byte limit waits for the full payload" {
+  let server = idle_server()
+  let header = test_concat([
+    b"\x00",
+    encode_quic_varint(h3_frame_settings).unwrap(),
+    encode_quic_varint(max_control_frame_bytes.to_uint64()).unwrap(),
+  ])
+  server.on_stream_started(2L, Unidirectional)
+  server.on_stream_data(2L, header)
+  assert_true(server.take_actions().is_empty())
+  assert_true(server.take_events().is_empty())
 }

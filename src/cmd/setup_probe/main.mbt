@@ -57,7 +57,11 @@ fn probe(
         },
         {
           kind: @protocol.setup_option_moqt_implementation,
-          value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+          value: Data(
+            @protocol.implementation_name_bytes(
+              @protocol.native_probe_product_name,
+            ),
+          ),
         },
       ],
     }) {
@@ -121,6 +125,10 @@ fn probe(
       }
       PeerClosed(code) =>
         fail("peer closed before SETUP (application code \{code})")
+      LocalClosed(code) =>
+        fail(
+          "connection closed locally before SETUP (application code \{code})",
+        )
       TransportClosed(status) =>
         fail("QUIC failed before SETUP (MsQuic status \{status})")
       AllocationFailed => fail("transport allocation failed")

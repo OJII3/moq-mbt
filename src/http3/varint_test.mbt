@@ -12,7 +12,7 @@ test "quic varint boundary encodings" {
   ]
   for pair in cases {
     let (value, expected) = pair
-    assert_eq(@http3.encode_quic_varint(value), expected)
+    assert_eq(@http3.encode_quic_varint(value).unwrap(), expected)
     assert_eq(
       @http3.decode_quic_varint(expected, 0),
       Some((value, expected.length())),

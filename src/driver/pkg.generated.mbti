@@ -2,7 +2,6 @@
 package "OJII3/moq-mbt/driver"
 
 import {
-  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "moonbitlang/core/debug",
@@ -38,8 +37,10 @@ pub fn DriverReceiveResult::not_equal(Self, Self) -> Bool
 pub fn DriverReceiveResult::to_repr(Self) -> @debug.Repr
 
 type SessionDriver[T]
+pub fn[T : SessionTransport] SessionDriver::abort_with_session_error(Self[T], @session.SessionError) -> Unit
 pub fn[T] SessionDriver::backpressured(Self[T]) -> Bool
-pub fn[T : SessionTransport] SessionDriver::dispatch(Self[T], Array[@session.SessionAction]) -> DriverDispatchResult
+pub fn[T : SessionTransport] SessionDriver::dispatch(Self[T], @session.SessionEffects) -> DriverDispatchResult
+pub fn[T] SessionDriver::effective_now_ms(Self[T]) -> UInt64
 pub fn[T] SessionDriver::failed(Self[T]) -> Bool
 pub fn[T] SessionDriver::failure(Self[T]) -> SessionDriverFailureReason?
 pub fn[T] SessionDriver::has_pending_sends(Self[T], @session.StreamId) -> Bool
@@ -78,6 +79,7 @@ pub(all) struct SessionDriverConfig {
 pub fn SessionDriverConfig::default() -> Self
 pub fn SessionDriverConfig::equal(Self, Self) -> Bool
 pub fn SessionDriverConfig::not_equal(Self, Self) -> Bool
+pub fn SessionDriverConfig::sanitized(Self) -> Self
 pub fn SessionDriverConfig::to_repr(Self) -> @debug.Repr
 
 #non_exhaustive
@@ -86,7 +88,6 @@ pub(all) enum SessionDriverFailureReason {
   SessionError(@session.SessionError)
   Transport(@session.TransportFailure)
   PendingOverflow
-  HandshakeTimeout
 }
 pub fn SessionDriverFailureReason::equal(Self, Self) -> Bool
 pub fn SessionDriverFailureReason::not_equal(Self, Self) -> Bool
@@ -152,8 +153,8 @@ pub fn SessionOperations::datagram_track(Self, @session.DatagramToken) -> @proto
 pub fn SessionOperations::desired_subscriptions(Self) -> Array[@session.DesiredSubscription]
 pub fn SessionOperations::expire_auth_token_alias(Self, UInt64) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::failed(Self) -> Bool
-pub fn SessionOperations::fetch_track(Self, @protocol.TrackName, @primitives.FetchLocation, @primitives.FetchLocation, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
-pub fn SessionOperations::fill_fetch_bounds(Self, @session.RequestId) -> (@primitives.FetchLocation, @primitives.FetchLocation)?
+pub fn SessionOperations::fetch_track(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[@session.RequestId, SessionOperationError]
+pub fn SessionOperations::fill_fetch_bounds(Self, @session.RequestId) -> (@protocol.FetchLocation, @protocol.FetchLocation)?
 pub fn SessionOperations::fill_fetch_timeout_ms(Self, @session.RequestId) -> UInt64?
 pub fn SessionOperations::finish_fetch(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::finish_object_stream(Self, @session.StreamId) -> Result[Unit, SessionOperationError]
@@ -162,11 +163,14 @@ pub fn SessionOperations::forget_desired_subscriptions(Self, @protocol.TrackName
 pub fn SessionOperations::goaway_deadline_ms(Self) -> UInt64?
 pub fn SessionOperations::goaway_received(Self) -> Bool
 pub fn SessionOperations::is_closed(Self) -> Bool
+pub fn SessionOperations::local_max_filter_ranges(Self) -> UInt64
+pub fn SessionOperations::local_max_request_updates(Self) -> UInt64
 pub fn SessionOperations::max_datagram_length(Self) -> Int32
 pub fn SessionOperations::next_group_id(Self, @protocol.TrackName) -> UInt64?
 pub fn SessionOperations::open_next_object_group(Self, @session.StreamId, end_of_group? : Bool, has_properties? : Bool) -> Result[SessionObjectGroupWriter, SessionOperationError]
 pub fn SessionOperations::open_object_group(Self, @session.StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[SessionObjectGroupWriter, SessionOperationError]
 pub fn SessionOperations::open_object_stream(Self, @session.StreamId, @protocol.SubgroupHeader) -> Result[@session.ObjectStreamToken, SessionOperationError]
+pub fn SessionOperations::peer_max_filter_ranges(Self) -> UInt64
 pub fn SessionOperations::peer_max_request_updates(Self) -> UInt64
 pub fn SessionOperations::publish_application_namespace(Self, @protocol.TrackNamespace) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::publish_done(Self, @session.StreamId, UInt64, Bytes) -> Result[Unit, SessionOperationError]
@@ -235,6 +239,7 @@ pub fn TransportAcceptance::to_repr(Self) -> @debug.Repr
 pub(all) enum TransportOpenOutcome {
   Opened(@session.StreamId)
   OpenFailed(@session.TransportFailure)
+  OpenRetry
 }
 pub fn TransportOpenOutcome::equal(Self, Self) -> Bool
 pub fn TransportOpenOutcome::not_equal(Self, Self) -> Bool

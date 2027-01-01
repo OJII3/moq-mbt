@@ -16,7 +16,7 @@ fn Session::namespace_request_id_for_stream(
   self : Session,
   stream : StreamId,
 ) -> RequestId? {
-  match self.router.owner(stream) {
+  match self.streams.owner(stream) {
     Some(owner) if owner.family() == NamespaceRequestFamily =>
       Some(owner.request_id())
     _ => None
@@ -29,57 +29,30 @@ fn Session::receive_peer_namespace_publication(
   stream : StreamId,
   message : @protocol.NamespaceRequestMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.request_stream_exists(stream) {
-    return Err(UnexpectedPeerMessage)
-  }
-  if !self.peer_request_id_valid(message.request_id) {
-    return Err(InvalidRequestId)
-  }
-  let request_id = RequestId(message.request_id)
-  if self.peer_request_id_seen(request_id) {
-    return Err(DuplicateRequestId)
-  }
-  self.router.map_peer_request(request_id, stream)
-  let token = InboundRequest::new(request_id, stream)
-  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
+  let start = match
+    self.begin_inbound_request(
+      stream,
+      message.request_id,
+      message.parameters,
+      message.track_namespace.is_reserved(),
+      true,
+      fn(token, error) {
+        self.emit_notice(
+          Namespace(PeerNamespacePublicationRejectedNotice(token, error)),
+        )
+      },
+      fn(_parameters) { Proceed },
+    ) {
     Ok(value) => value
-    Err(Close(error)) => return Err(error)
-    Err(Reject(code)) => {
-      let error = auth_token_request_error(code)
-      let bytes = match @protocol.encode_request_error(error) {
-        Ok(value) => value
-        Err(error) => return Err(Encoding(error))
-      }
-      self.emit_notice(
-        Namespace(PeerNamespacePublicationRejectedNotice(token, error)),
-      )
-      return Ok([SendFin(stream, bytes)])
-    }
+    Err(error) => return Err(error)
   }
-  if message.track_namespace.is_reserved() ||
-    @protocol.parameters_reference_reserved_namespace(parameters) {
-    let error = @protocol.RequestErrorMessage::does_not_exist()
-    let bytes = match @protocol.encode_request_error(error) {
-      Ok(value) => value
-      Err(error) => return Err(Encoding(error))
-    }
-    self.emit_notice(
-      Namespace(PeerNamespacePublicationRejectedNotice(token, error)),
-    )
-    return Ok([SendFin(stream, bytes)])
+  let (token, parameters) = match start {
+    Started(token, parameters) => (token, parameters)
+    Rejected(actions) => return Ok(actions)
   }
-  if self.control.goaway_sent() || self.control.goaway_received() {
-    let error = @protocol.RequestErrorMessage::going_away()
-    let bytes = match @protocol.encode_request_error(error) {
-      Ok(value) => value
-      Err(codec_error) => return Err(Encoding(codec_error))
-    }
-    self.emit_notice(
-      Namespace(PeerNamespacePublicationRejectedNotice(token, error)),
-    )
-    return Ok([SendFin(stream, bytes)])
-  }
-  self.requests.namespaces.namespace_requests[request_id] = {
+  let request_id = token.request_id()
+  self.requests.map_peer_request(request_id, stream)
+  self.requests.insert_namespace_request(request_id, {
     track_namespace: message.track_namespace,
     parameters,
     locally_initiated: false,
@@ -89,7 +62,7 @@ fn Session::receive_peer_namespace_publication(
     pending_updates: [],
     pending_local_update_id: None,
     pending_local_update_parameters: [],
-  }
+  })
   self.set_request_stream_owner(stream, PeerNamespacePublication(request_id))
   self.emit_notice(
     Namespace(
@@ -108,7 +81,7 @@ fn Session::ignore_late_namespace_peer_request(
   self : Session,
   stream : StreamId,
 ) -> Bool {
-  match self.router.owner(stream) {
+  match self.streams.owner(stream) {
     Some(owner) =>
       match owner.family() {
         NamespaceRequestFamily =>
@@ -273,8 +246,11 @@ fn Session::publish_namespace(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let request_id = self.allocate_request_id()
-  self.requests.namespaces.namespace_requests[request_id] = {
+  let request_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  self.requests.insert_namespace_request(request_id, {
     track_namespace,
     parameters,
     locally_initiated: true,
@@ -284,7 +260,7 @@ fn Session::publish_namespace(
     pending_updates: [],
     pending_local_update_id: None,
     pending_local_update_parameters: [],
-  }
+  })
   Ok(
     (
       request_id,
@@ -323,7 +299,10 @@ fn Session::update_published_namespace(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let update_id = self.allocate_request_id()
+  let update_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let bytes = match
     @protocol.encode_request_update(
       { request_id: update_id.to_uint64(), parameters: prepared.parameters, },
@@ -558,11 +537,6 @@ fn Session::receive_namespace_response(
     Err(error) => return Err(error)
   }
   request.core.response_buffer.append(bytes)
-  match
-    self.ensure_clock_for_buffered_frames(stream, request.core.response_buffer) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
   let actions : Array[SessionAction] = []
   while true {
     let context = if request.core.state.is_pending() {
@@ -842,7 +816,7 @@ fn Session::end_namespace_request(
   request.pending_local_update_id = None
   request.pending_local_update_parameters = []
   self.release_inbound_buffer(stream)
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let actions : Array[SessionAction] = []
   if was_active {
     match self.broadcast_namespace_done(request.track_namespace) {

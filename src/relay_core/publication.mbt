@@ -33,7 +33,7 @@ fn RelayCore::handle_publication(
   if track.is_reserved_namespace() ||
     @protocol.parameters_reference_reserved_namespace(parameters) {
     let error = @protocol.RequestErrorMessage::does_not_exist()
-    match conn.operations.reject_publication(token, error) {
+    match self.stamp(conn).reject_publication(token, error) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
       Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -42,7 +42,7 @@ fn RelayCore::handle_publication(
   }
   if relay_has_unknown_mandatory_track_property(properties) {
     let error = @protocol.RequestErrorMessage::unsupported_extension()
-    match conn.operations.reject_publication(token, error) {
+    match self.stamp(conn).reject_publication(token, error) {
       Ok(_) => ()
       Err(Driver(_)) => self.queue_cleanup(conn.id)
       Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -57,7 +57,7 @@ fn RelayCore::handle_publication(
       Some(victim) => retained_victim = Some(victim)
       None => {
         let error = @protocol.RequestErrorMessage::excessive_load()
-        match conn.operations.reject_publication(token, error) {
+        match self.stamp(conn).reject_publication(token, error) {
           Ok(_) => ()
           Err(Driver(_)) => self.queue_cleanup(conn.id)
           Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -66,7 +66,7 @@ fn RelayCore::handle_publication(
       }
     }
   }
-  match conn.operations.accept_publication(token) {
+  match self.stamp(conn).accept_publication(token) {
     Ok(_) => ()
     Err(Driver(_)) => {
       self.queue_cleanup(conn.id)
@@ -118,19 +118,18 @@ fn RelayCore::handle_publication(
   conn.publishers[token.request_id()] = {
     track_key: key,
     cache_duration_ms: max_cache_duration_ms(properties),
-    forward,
-    dynamic_groups: track_properties_dynamic_groups(properties),
-    pending_forward: None,
-    pending_new_group: None,
-    outstanding_new_group: None,
-    rollback: None,
+    source: SourceState::new(
+      forward,
+      track_properties_dynamic_groups(properties),
+    ),
   }
   match largest_object_parameter(parameters) {
     Some((group_id, object_id)) =>
       self.note_hub_largest_object(hub, group_id, object_id)
     None => ()
   }
-  for (_, link) in hub.links {
+  for link_id in sorted_int64_keys(hub.links) {
+    guard hub.links.get(link_id) is Some(link) else { continue }
     if link.active && !link.done_sent && !link.stopping {
       link.pending_done = None
       self.clear_publish_done_retry(link)
@@ -164,7 +163,7 @@ fn RelayCore::fulfill_pending_for_track(self : RelayCore, key : String) -> Unit 
   for pending in fulfilled {
     match self.connections.get(pending.connection_id) {
       Some(conn) =>
-        if !conn.closing && !conn.failed() {
+        if !conn.closing && !self.port_failed(conn) {
           ignore(
             self.accept_subscription_for(
               conn,
@@ -260,8 +259,8 @@ fn RelayCore::end_track_links(
   code : UInt64,
   reason : Bytes,
 ) -> Unit {
-  let links = track.links.copy()
-  for (_, link) in links {
+  for link_id in sorted_int64_keys(track.links) {
+    guard track.links.get(link_id) is Some(link) else { continue }
     if !link.active || link.done_sent {
       continue
     }
@@ -288,15 +287,13 @@ fn RelayCore::try_complete_link(
     return
   }
   guard self.connections.get(link.connection_id) is Some(conn) else { return }
-  if conn.closing || conn.failed() {
+  if conn.closing || self.port_failed(conn) {
     return
   }
   match
-    conn.operations.publish_done(
-      link.subscription_stream,
-      done.code,
-      done.reason,
-    ) {
+    self
+    .stamp(conn)
+    .publish_done(link.subscription_stream, done.code, done.reason) {
     Ok(_) => self.retire_subscription_link(conn, link)
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) =>

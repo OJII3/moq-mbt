@@ -1,48 +1,20 @@
 ///|
-priv struct ResolvedRangeFilterClause {
-  kind : UInt64
-  property_type : UInt64?
-  ranges : FixedArray[@primitives.FilterSpan]
-}
-
-///|
-priv struct ResolvedRangeFilterSet {
-  set_id : Byte
-  clauses : Array[ResolvedRangeFilterClause]
-}
-
-///|
 priv struct ResolvedRangeFilters {
-  object_sets : Array[ResolvedRangeFilterSet]
-  track_sets : Array[ResolvedRangeFilterSet]
+  object_sets : Array[@protocol.RangeFilterSet]
+  track_sets : Array[@protocol.RangeFilterSet]
   default_publisher_priority : Byte
 }
 
 ///|
 fn range_filter_parameter(kind : UInt64) -> Bool {
-  @primitives.range_filter_kind_valid(kind)
-}
-
-///|
-fn filter_spans_from_protocol(
-  ranges : Array[@protocol.PropertyRange],
-) -> FixedArray[@primitives.FilterSpan] {
-  let result = FixedArray::make(ranges.length(), @primitives.FilterSpan::{
-    start: 0UL,
-    end: None,
-  })
-  for i = 0; i < ranges.length(); i = i + 1 {
-    let range = ranges[i]
-    result[i] = { start: range.start, end: range.end, }
-  }
-  result
+  @protocol.range_filter_kind_valid(kind)
 }
 
 ///|
 fn fixed_filter_spans(
-  spans : Array[@primitives.FilterSpan],
-) -> FixedArray[@primitives.FilterSpan] {
-  let result = FixedArray::make(spans.length(), @primitives.FilterSpan::{
+  spans : Array[@protocol.FilterSpan],
+) -> FixedArray[@protocol.FilterSpan] {
+  let result = FixedArray::make(spans.length(), @protocol.FilterSpan::{
     start: 0UL,
     end: None,
   })
@@ -54,9 +26,9 @@ fn fixed_filter_spans(
 
 ///|
 fn fixed_clause_specs(
-  clauses : Array[@primitives.FilterClauseSpec],
-) -> FixedArray[@primitives.FilterClauseSpec] {
-  let result = FixedArray::make(clauses.length(), @primitives.FilterClauseSpec::{
+  clauses : Array[@protocol.FilterClauseSpec],
+) -> FixedArray[@protocol.FilterClauseSpec] {
+  let result = FixedArray::make(clauses.length(), @protocol.FilterClauseSpec::{
     kind: 0UL,
     is_range_filter: false,
     set_id: None,
@@ -80,51 +52,14 @@ fn filter_range_budget(max_ranges : UInt64) -> Int32 {
 }
 
 ///|
-fn append_filter_clause(
-  sets : Array[ResolvedRangeFilterSet],
-  set_id : Byte,
-  clause : ResolvedRangeFilterClause,
-) -> Unit {
-  for set in sets {
-    if set.set_id == set_id {
-      set.clauses.push(clause)
-      return
-    }
-  }
-  sets.push({ set_id, clauses: [clause], })
-}
-
-///|
 fn resolve_range_filters(
   parameters : Array[@protocol.MessageParameter],
   track_properties : Bytes,
 ) -> ResolvedRangeFilters? {
-  let object_sets : Array[ResolvedRangeFilterSet] = []
-  let track_sets : Array[ResolvedRangeFilterSet] = []
-  for parameter in parameters {
-    if !range_filter_parameter(parameter.kind()) {
-      continue
-    }
-    let filter = match parameter {
-      SubgroupFilter(filter)
-      | ObjectIdFilter(filter)
-      | PriorityFilter(filter)
-      | ObjectPropertyFilter(filter)
-      | TrackPropertyFilter(filter) => filter
-      _ => continue
-    }
-    guard filter.set_id is Some(set_id) else { continue }
-    let clause = ResolvedRangeFilterClause::{
-      kind: parameter.kind(),
-      property_type: filter.property_type,
-      ranges: filter_spans_from_protocol(filter.ranges),
-    }
-    if parameter is TrackPropertyFilter(_) {
-      append_filter_clause(track_sets, set_id, clause)
-    } else {
-      append_filter_clause(object_sets, set_id, clause)
-    }
-  }
+  let object_sets = @protocol.range_filter_sets_from_parameters(
+    parameters, false,
+  )
+  let track_sets = @protocol.range_filter_sets_from_parameters(parameters, true)
   if object_sets.is_empty() && track_sets.is_empty() {
     return None
   }
@@ -138,19 +73,6 @@ fn resolve_range_filters(
 }
 
 ///|
-fn property_values_match(
-  properties : Bytes,
-  property_type : UInt64,
-  ranges : FixedArray[@primitives.FilterSpan],
-) -> Bool {
-  match
-    @protocol.property_varint_matches_spans(properties, property_type, ranges) {
-    Ok(matched) => matched
-    Err(_) => false
-  }
-}
-
-///|
 fn ResolvedRangeFilters::allows_object(
   self : ResolvedRangeFilters,
   subgroup_id : UInt64?,
@@ -161,39 +83,20 @@ fn ResolvedRangeFilters::allows_object(
   if self.object_sets.is_empty() {
     return true
   }
-  let priority = @primitives.selected_publisher_priority(
+  let priority = @protocol.selected_publisher_priority(
     match publisher_priority {
       Some(value) => Some(value.to_uint64())
       None => None
     },
     self.default_publisher_priority.to_uint64(),
   )
-  for set in self.object_sets {
-    let mut set_matches = true
-    for clause in set.clauses {
-      let matches = match clause.kind {
-        0x25UL =>
-          @primitives.optional_value_in_filter_spans(subgroup_id, clause.ranges)
-        0x26UL => @primitives.value_in_filter_spans(object_id, clause.ranges)
-        0x27UL => @primitives.value_in_filter_spans(priority, clause.ranges)
-        0x28UL =>
-          match clause.property_type {
-            Some(property_type) =>
-              property_values_match(properties, property_type, clause.ranges)
-            None => false
-          }
-        _ => true
-      }
-      if !matches {
-        set_matches = false
-        break
-      }
-    }
-    if set_matches {
-      return true
-    }
-  }
-  false
+  @protocol.range_filter_sets_allow_object(
+    self.object_sets,
+    subgroup_id,
+    object_id,
+    priority,
+    properties,
+  )
 }
 
 ///|
@@ -201,27 +104,7 @@ fn ResolvedRangeFilters::allows_track(
   self : ResolvedRangeFilters,
   track_properties : Bytes,
 ) -> Bool {
-  if self.track_sets.is_empty() {
-    return true
-  }
-  for set in self.track_sets {
-    let mut set_matches = true
-    for clause in set.clauses {
-      let matches = match clause.property_type {
-        Some(property_type) =>
-          property_values_match(track_properties, property_type, clause.ranges)
-        None => false
-      }
-      if !matches {
-        set_matches = false
-        break
-      }
-    }
-    if set_matches {
-      return true
-    }
-  }
-  false
+  @protocol.range_filter_sets_allow_track(self.track_sets, track_properties)
 }
 
 ///|
@@ -241,8 +124,8 @@ fn range_filters_invalid(
   parameters : Array[@protocol.MessageParameter],
   max_ranges : UInt64,
 ) -> Bool {
-  let clauses : Array[@primitives.FilterClauseSpec] = []
-  let flat_spans : Array[@primitives.FilterSpan] = []
+  let clauses : Array[@protocol.FilterClauseSpec] = []
+  let flat_spans : Array[@protocol.FilterSpan] = []
   for parameter in parameters {
     if !range_filter_parameter(parameter.kind()) {
       continue
@@ -280,7 +163,7 @@ fn range_filters_invalid(
         })
     }
   }
-  @primitives.range_filter_spec_invalid(
+  @protocol.range_filter_spec_invalid(
     fixed_clause_specs(clauses),
     fixed_filter_spans(flat_spans),
     filter_range_budget(max_ranges),

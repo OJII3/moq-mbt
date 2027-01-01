@@ -38,11 +38,12 @@ pub extend ObjectDatagram with Eq::{equal, not_equal}
 #warnings("-missing_doc")
 pub fn encode_object_datagram(
   datagram : ObjectDatagram,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
   let writer = ByteWriter::new(capacity=32)
-  match write_object_datagram(writer, datagram) {
+  match write_object_datagram(writer, datagram, limits) {
     Ok(_) => Ok(writer.finish())
-    Err(error) => Err(EncodeError::new(error))
+    Err(error) => Err(error)
   }
 }
 
@@ -50,11 +51,12 @@ pub fn encode_object_datagram(
 #warnings("-missing_doc")
 pub fn ObjectDatagram::encoded_size(
   self : ObjectDatagram,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Int32, EncodeError] {
   let writer = ByteWriter::new_counter()
-  match write_object_datagram(writer, self) {
+  match write_object_datagram(writer, self, limits) {
     Ok(_) => Ok(writer.length())
-    Err(error) => Err(EncodeError::new(error))
+    Err(error) => Err(error)
   }
 }
 
@@ -62,25 +64,30 @@ pub fn ObjectDatagram::encoded_size(
 fn write_object_datagram(
   writer : ByteWriter,
   datagram : ObjectDatagram,
-) -> Result[Unit, CodecError] {
-  if !valid_object_property_values(datagram.properties) {
-    return Err(InvalidDatagram)
+  limits : CodecLimits,
+) -> Result[Unit, EncodeError] {
+  match validate_object_property_values(datagram.properties, limits) {
+    Err(error) => return Err(EncodeError::from_decode(error))
+    Ok(_) => ()
   }
-  if !valid_prior_gap_values(
+  match
+    validate_prior_gap_values(
       datagram.properties,
       datagram.group_id,
       datagram.object_id,
+      limits~,
     ) {
-    return Err(InvalidDatagram)
+    Err(error) => return Err(EncodeError::from_decode(error))
+    Ok(_) => ()
   }
   let has_properties = !datagram.properties.is_empty()
   let has_status = datagram.status != Normal || datagram.payload.is_empty()
   if has_status && datagram.end_of_group {
-    return Err(InvalidDatagram)
+    return Err(EncodeError::new(InvalidDatagram))
   }
   if datagram.status != Normal &&
     (!datagram.payload.is_empty() || has_properties) {
-    return Err(InvalidDatagram)
+    return Err(EncodeError::new(InvalidDatagram))
   }
   let mut kind = 0UL
   if has_properties {
@@ -125,21 +132,24 @@ fn write_object_datagram(
 }
 
 ///|
-#warnings("-missing_doc")
-pub fn decode_datagram(input : Bytes) -> DecodeResult[ReceivedDatagram] {
-  decode_datagram_view(input)
+priv struct DatagramHeader {
+  kind : UInt64
+  track_alias : UInt64
+  group_id : UInt64
+  object_id : UInt64
+  publisher_priority : Byte?
+  next : Int32
 }
 
 ///|
-#warnings("-missing_doc")
-pub fn decode_datagram_view(
+fn parse_datagram_header_view(
   input : BytesView,
-) -> DecodeResult[ReceivedDatagram] {
+) -> DecodeResult[DatagramHeader?] {
   guard read_vi64_view(input, 0, input.length()) is Some((kind, after_kind)) else {
     return Incomplete(vi64_required(input, 0))
   }
   if kind == datagram_padding_type {
-    return Complete(Padding, input.length())
+    return Complete(None, input.length())
   }
   if kind > datagram_type_max ||
     (kind & datagram_flag_reserved_mask) != 0UL ||
@@ -178,6 +188,39 @@ pub fn decode_datagram_view(
     next = next + 1
     value
   }
+  Complete(
+    Some({ kind, track_alias, group_id, object_id, publisher_priority, next, }),
+    next,
+  )
+}
+
+///|
+#warnings("-missing_doc")
+pub fn decode_datagram(
+  input : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> DecodeResult[ReceivedDatagram] {
+  decode_datagram_view(input, limits~)
+}
+
+///|
+#warnings("-missing_doc")
+pub fn decode_datagram_view(
+  input : BytesView,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> DecodeResult[ReceivedDatagram] {
+  let header = match parse_datagram_header_view(input) {
+    Complete(Some(header), _) => header
+    Complete(None, consumed) => return Complete(Padding, consumed)
+    Incomplete(needed) => return Incomplete(needed)
+    Invalid(error) => return Invalid(error)
+  }
+  let kind = header.kind
+  let track_alias = header.track_alias
+  let group_id = header.group_id
+  let object_id = header.object_id
+  let publisher_priority = header.publisher_priority
+  let mut next = header.next
   let properties = if (kind & datagram_flag_has_properties) != 0UL {
     guard read_vi64_view(input, next, input.length())
       is Some((length, after_length)) else {
@@ -188,23 +231,23 @@ pub fn decode_datagram_view(
     }
     let end = after_length + length.to_int()
     let value = input[after_length:end].to_owned()
-    match validate_object_property_values(value) {
+    match validate_object_property_values(value, limits) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
           DecodeError::new(
-            object_property_decode_cause(error, InvalidDatagram),
+            error.cause(),
             ObjectPropertiesField,
             after_length + error.offset,
           ),
         )
     }
-    match validate_prior_gap_values(value, group_id, object_id) {
+    match validate_prior_gap_values(value, group_id, object_id, limits~) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
           DecodeError::new(
-            object_property_decode_cause(error, InvalidDatagram),
+            error.cause(),
             ObjectPropertiesField,
             after_length + error.offset,
           ),
@@ -264,33 +307,23 @@ pub fn decode_datagram_view(
 }
 
 ///|
-/// Preserves the specific malformed-track property causes through datagram and
-/// FETCH object decoding; other property errors keep the caller's wire error.
-fn object_property_decode_cause(
-  error : DecodeError,
-  fallback : CodecError,
-) -> CodecError {
-  match error.cause() {
-    NestedImmutableProperties
-    | DuplicateImmutableProperties
-    | MalformedPriorGroupIdGap
-    | MalformedPriorObjectIdGap => error.cause()
-    _ => fallback
-  }
+fn validate_object_properties(
+  input : Bytes,
+  limits : CodecLimits,
+) -> Result[Unit, DecodeError] {
+  validate_track_properties(input, limits~)
 }
 
 ///|
-fn validate_object_properties(input : Bytes) -> Result[Unit, DecodeError] {
-  validate_track_properties(input)
-}
-
-///|
-fn validate_object_property_values(input : Bytes) -> Result[Unit, DecodeError] {
-  match validate_property_list(input) {
+fn validate_object_property_values(
+  input : Bytes,
+  limits : CodecLimits,
+) -> Result[Unit, DecodeError] {
+  match validate_property_list(input, limits) {
     Err(error) => return Err(error)
     Ok(_) => ()
   }
-  match has_mandatory_object_property(input) {
+  match has_mandatory_object_property(input, limits~) {
     Err(error) => return Err(error)
     Ok(true) =>
       return Err(
@@ -298,11 +331,11 @@ fn validate_object_property_values(input : Bytes) -> Result[Unit, DecodeError] {
       )
     Ok(false) => ()
   }
-  match prior_group_id_gap(input) {
+  match prior_group_id_gap(input, limits~) {
     Err(error) => return Err(error)
     Ok(_) => ()
   }
-  match prior_object_id_gap(input) {
+  match prior_object_id_gap(input, limits~) {
     Err(error) => return Err(error)
     Ok(_) => ()
   }
@@ -310,36 +343,11 @@ fn validate_object_property_values(input : Bytes) -> Result[Unit, DecodeError] {
 }
 
 ///|
-fn validate_property_list(input : Bytes) -> Result[Unit, DecodeError] {
-  walk_properties(input, fn(_kind, _value, _offset) { false })
-}
-
-///|
-fn valid_object_properties(input : Bytes) -> Bool {
-  match validate_object_properties(input) {
-    Ok(_) => true
-    Err(_) => false
-  }
-}
-
-///|
-fn valid_object_property_values(input : Bytes) -> Bool {
-  match validate_object_property_values(input) {
-    Ok(_) => true
-    Err(_) => false
-  }
-}
-
-///|
-fn valid_prior_gap_values(
-  properties : Bytes,
-  group_id : UInt64,
-  object_id : UInt64,
-) -> Bool {
-  match validate_prior_gap_values(properties, group_id, object_id) {
-    Ok(_) => true
-    Err(_) => false
-  }
+fn validate_property_list(
+  input : Bytes,
+  limits : CodecLimits,
+) -> Result[Unit, DecodeError] {
+  walk_properties(input, fn(_kind, _value, _offset) { false }, limits)
 }
 
 ///|
@@ -348,36 +356,28 @@ fn valid_prior_gap_values(
 /// attributed to a track (Draft 22 §12.1). Returns None for padding, an
 /// invalid kind, or a truncated prefix.
 pub fn peek_object_datagram_track_alias(input : Bytes) -> UInt64? {
-  guard read_vi64(input, 0, input.length()) is Some((kind, after_kind)) else {
-    return None
-  }
-  if kind == datagram_padding_type ||
-    kind > datagram_type_max ||
-    (kind & datagram_flag_reserved_mask) != 0UL ||
-    (
-      (kind & datagram_flag_has_status) != 0UL &&
-      (kind & datagram_flag_end_of_group) != 0UL
-    ) {
-    return None
-  }
-  match read_vi64(input, after_kind, input.length()) {
-    Some((track_alias, _)) => Some(track_alias)
-    None => None
+  match parse_datagram_header_view(input) {
+    Complete(Some(header), _) => Some(header.track_alias)
+    _ => None
   }
 }
 
 ///|
 #warnings("-missing_doc")
-pub fn decode_object_datagram(input : Bytes) -> DecodeResult[ObjectDatagram] {
-  decode_object_datagram_view(input)
+pub fn decode_object_datagram(
+  input : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> DecodeResult[ObjectDatagram] {
+  decode_object_datagram_view(input, limits~)
 }
 
 ///|
 #warnings("-missing_doc")
 pub fn decode_object_datagram_view(
   input : BytesView,
+  limits~ : CodecLimits = CodecLimits::default(),
 ) -> DecodeResult[ObjectDatagram] {
-  match decode_datagram_view(input) {
+  match decode_datagram_view(input, limits~) {
     Complete(Object(datagram), consumed) => Complete(datagram, consumed)
     Complete(Padding, _) =>
       Invalid(DecodeError::new(InvalidDatagram, DatagramField, 0))

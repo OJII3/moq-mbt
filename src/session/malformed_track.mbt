@@ -9,7 +9,7 @@ fn Session::cancel_malformed_track_requests(
   let code = @protocol.stream_reset_malformed_track
   let actions : Array[SessionAction] = []
   let request_ids : Array[RequestId] = []
-  for (request_id, request) in self.requests.track_requests.requests {
+  for (request_id, request) in self.requests.all_track_requests() {
     if request.kind == Subscribing &&
       request.track == track &&
       !request.core.lifetime.cancelled &&
@@ -39,7 +39,7 @@ fn Session::cancel_malformed_track_requests(
     }
   }
   let fetch_ids : Array[RequestId] = []
-  for (fetch_id, fetch) in self.requests.fetch.fetches {
+  for (fetch_id, fetch) in self.requests.all_fetches() {
     if fetch.track == track &&
       fetch.locally_initiated &&
       !fetch.fill &&

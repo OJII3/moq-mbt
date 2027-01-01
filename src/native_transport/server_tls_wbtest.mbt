@@ -142,3 +142,40 @@ test "connect_with_alpn offers the extra ALPN after the primary" {
   let negotiated = client.negotiated_alpn() catch { _ => None }
   assert_eq(negotiated, Some(@protocol.alpn_bytes_for(Draft22)))
 }
+
+///|
+test "ServerTls validates sources before listening" {
+  let empty_files = try {
+    ServerTls::files("", "key.pem").validate()
+    ""
+  } catch {
+    TransportError(message) => message
+    _ => "unexpected error"
+  }
+  assert_eq(empty_files, "invalid certificate path")
+  let empty_key = try {
+    ServerTls::files("cert.pem", "").validate()
+    ""
+  } catch {
+    TransportError(message) => message
+    _ => "unexpected error"
+  }
+  assert_eq(empty_key, "invalid private key path")
+  let empty_hosts = try {
+    ServerTls::generate([]).validate()
+    ""
+  } catch {
+    TransportError(message) => message
+    _ => "unexpected error"
+  }
+  assert_true(empty_hosts.contains("at least one host"))
+  let bad_host = try {
+    ServerTls::generate(["host name"]).validate()
+    ""
+  } catch {
+    TransportError(message) => message
+    _ => "unexpected error"
+  }
+  assert_true(bad_host.contains("invalid TLS host name"))
+  ServerTls::generate(["localhost", "127.0.0.1", "::1"]).validate()
+}

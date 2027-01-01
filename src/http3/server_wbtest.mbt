@@ -46,7 +46,7 @@ fn connect_request_frame() -> Bytes {
 
 ///|
 fn established_server() -> Server {
-  let server = Server::new(3L)
+  let server = Server::new(3L, protocols=["moqt-22"])
   let _ = server.take_actions()
   server.on_stream_started(2L, Unidirectional)
   server.on_stream_data(2L, client_control_bytes(datagram_settings()))
@@ -59,7 +59,7 @@ fn established_server() -> Server {
 
 ///|
 fn idle_server() -> Server {
-  let server = Server::new(3L)
+  let server = Server::new(3L, protocols=["moqt-22"])
   let _ = server.take_actions()
   server
 }
@@ -105,7 +105,7 @@ fn capsule_for_test(capsule_type : UInt64, payload : Bytes) -> Bytes {
 
 ///|
 test "server queues control stream and settings" {
-  let server = Server::new(3L)
+  let server = Server::new(3L, protocols=["moqt-22"])
   let actions = server.take_actions()
   assert_eq(actions.length(), 1)
   match actions[0] {
@@ -161,4 +161,19 @@ test "stream direction comes from the stream id" {
     StreamStarted(stream_id=10L, direction=Unidirectional),
     StreamStarted(stream_id=8L, direction=Bidirectional),
   ])
+}
+
+///|
+test "queued actions are peeked and popped in order without draining" {
+  let server = Server::new(3L, protocols=["moqt-22"])
+  assert_eq(server.action_count(), 1)
+  match server.peek_action() {
+    Some(Send(stream_id~, ..)) => assert_eq(stream_id, 3L)
+    _ => fail("expected the control stream send action")
+  }
+  assert_eq(server.action_count(), 1)
+  assert_true(server.pop_action() is Some(_))
+  assert_eq(server.action_count(), 0)
+  assert_true(server.peek_action() is None)
+  assert_true(server.pop_action() is None)
 }

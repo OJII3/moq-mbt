@@ -194,7 +194,7 @@ test "driver retries a refused send in order until it is accepted" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([
+  let _ = driver.dispatch_actions([
     SendChunk(StreamId(4L), b"first"),
     SendChunk(StreamId(5L), b"other"),
   ])
@@ -217,13 +217,13 @@ test "driver keeps per-stream order after a temporary refusal" {
     driver_config(8, 8, 8),
   )
   transport.retry_streams.push(4L)
-  let _ = driver.dispatch([
+  let _ = driver.dispatch_actions([
     SendChunk(StreamId(4L), b"first"),
     SendChunk(StreamId(4L), b"second"),
   ])
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.pending_action_count(), 2)
-  let _ = driver.dispatch([SendChunk(StreamId(5L), b"other")])
+  let _ = driver.dispatch_actions([SendChunk(StreamId(5L), b"other")])
   assert_eq(transport.sends.length(), 3)
   assert_eq(transport.sends[2].0, 5L)
   assert_eq(driver.pending_action_count(), 2)
@@ -238,7 +238,7 @@ test "driver drops queued sends for an aborted stream" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([
+  let _ = driver.dispatch_actions([
     SendChunk(StreamId(4L), b"queued"),
     AbortSend(StreamId(4L), 7UL),
     SendChunk(StreamId(5L), b"kept"),
@@ -259,7 +259,7 @@ test "driver respects the configured in-flight send limit" {
     driver_session(),
     driver_config(8, 1, 8),
   )
-  let _ = driver.dispatch([
+  let _ = driver.dispatch_actions([
     SendChunk(StreamId(4L), b"first"),
     SendChunk(StreamId(5L), b"second"),
   ])
@@ -279,7 +279,7 @@ test "driver frees a send slot when abort synchronously abandons the in-flight s
     driver_config(8, 1, 8),
   )
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       SendChunk(StreamId(4L), b"first"),
       SendChunk(StreamId(5L), b"second"),
     ]),
@@ -288,7 +288,7 @@ test "driver frees a send slot when abort synchronously abandons the in-flight s
   assert_eq(transport.sends, [(4L, b"first", false)])
   assert_eq(driver.pending_action_count(), 1)
   transport.abandon_sends_on_abort = true
-  assert_eq(driver.dispatch([AbortSend(StreamId(4L), 2UL)]), Accepted)
+  assert_eq(driver.dispatch_actions([AbortSend(StreamId(4L), 2UL)]), Accepted)
   assert_eq(transport.aborts, [(4L, 2UL)])
   assert_eq(transport.sends, [(4L, b"first", false), (5L, b"second", false)])
   assert_eq(driver.pending_action_count(), 0)
@@ -307,7 +307,7 @@ test "driver frees a synchronous Abandoned last-chunk send slot without an event
     driver_config(8, 1, 8),
   )
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       SendChunk(StreamId(4L), b"first"),
       SendChunk(StreamId(5L), b"second"),
     ]),
@@ -325,7 +325,7 @@ test "driver reports an opened stream and forwards its purpose" {
   let transport = FakeTransport::new()
   let session = driver_session()
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
-  let _ = driver.dispatch(session.start_effects().unwrap().actions())
+  let _ = driver.dispatch_actions(session.start_effects().unwrap().actions())
   assert_eq(transport.opens.length(), 1)
   assert_eq(transport.opens[0].1, Control)
   transport.complete_open(Opened(StreamId(10L)))
@@ -339,7 +339,7 @@ test "driver terminates on an asynchronous stream open failure" {
   let transport = FakeTransport::new()
   let session = driver_session()
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
-  let _ = driver.dispatch(session.start_effects().unwrap().actions())
+  let _ = driver.dispatch_actions(session.start_effects().unwrap().actions())
   transport.complete_open(OpenFailed(Backend(-10L)))
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(Transport(Backend(-10L))))
@@ -356,7 +356,7 @@ test "driver terminates on an asynchronous stream write failure" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendChunk(StreamId(4L), b"payload")])
+  let _ = driver.dispatch_actions([SendChunk(StreamId(4L), b"payload")])
   transport.complete_send(StreamId(4L), WriteFailed(Backend(-11L)))
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(Transport(Backend(-11L))))
@@ -397,7 +397,7 @@ test "driver opens stay within the in-flight limit with synchronous completions"
   let transport = FakeTransport::new()
   transport.sync_opens = true
   let driver = SessionDriver::new(transport, session, driver_config(1, 8, 8))
-  assert_eq(driver.dispatch(first + second), Accepted)
+  assert_eq(driver.dispatch_actions(first + second), Accepted)
   assert_eq(transport.opens.length(), 2)
   assert_eq(driver.take_opened_streams(), [
     (Request(RequestId(0UL)), 101L),
@@ -414,7 +414,7 @@ test "driver turns a fatal transport result into a session end" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendChunk(StreamId(4L), b"payload")])
+  let _ = driver.dispatch_actions([SendChunk(StreamId(4L), b"payload")])
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(Transport(Backend(-9L))))
   assert_eq(driver.take_notices(), [
@@ -431,7 +431,7 @@ test "driver retries datagrams independently of sends" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([
+  let _ = driver.dispatch_actions([
     SendDatagram(DatagramToken(0UL), b"datagram"),
     SendChunk(StreamId(4L), b"payload"),
   ])
@@ -448,7 +448,7 @@ test "driver caps datagrams independently" {
     driver_session(),
     driver_config(8, 8, 1),
   )
-  let _ = driver.dispatch([
+  let _ = driver.dispatch_actions([
     SendDatagram(DatagramToken(0UL), b"one"),
     SendDatagram(DatagramToken(1UL), b"two"),
   ])
@@ -467,7 +467,7 @@ test "driver reports datagram write failure without failing the session" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendDatagram(DatagramToken(7UL), b"payload")])
+  let _ = driver.dispatch_actions([SendDatagram(DatagramToken(7UL), b"payload")])
   assert_eq(transport.datagrams.length(), 1)
   transport.datagram_callbacks[0](WriteFailed(Unavailable))
   assert_false(driver.failed())
@@ -485,7 +485,7 @@ test "driver reports a canceled datagram send as closed" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendDatagram(DatagramToken(8UL), b"payload")])
+  let _ = driver.dispatch_actions([SendDatagram(DatagramToken(8UL), b"payload")])
   transport.datagram_callbacks[0](WriteCanceled)
   assert_false(driver.failed())
   assert_eq(driver.take_notices(), [
@@ -502,7 +502,7 @@ test "driver releases the in-flight slot of a synchronous send" {
     driver_session(),
     driver_config(8, 8, 8),
   )
-  let _ = driver.dispatch([SendChunk(StreamId(4L), b"payload")])
+  let _ = driver.dispatch_actions([SendChunk(StreamId(4L), b"payload")])
   assert_eq(driver.pending_action_count(), 0)
   assert_false(driver.has_pending_sends(StreamId(4L)))
 }
@@ -517,13 +517,16 @@ test "driver dispatch enforces the pending action count boundary" {
     max_pending_bytes: 100L,
   })
   assert_eq(
-    driver.dispatch([SendChunk(StreamId(4L), b""), SendChunk(StreamId(5L), b"")]),
+    driver.dispatch_actions([
+      SendChunk(StreamId(4L), b""),
+      SendChunk(StreamId(5L), b""),
+    ]),
     Accepted,
   )
   assert_eq(driver.pending_action_count(), 2)
-  assert_eq(driver.dispatch([SendChunk(StreamId(6L), b"")]), QueueFull)
+  assert_eq(driver.dispatch_actions([SendChunk(StreamId(6L), b"")]), QueueFull)
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       SendChunk(StreamId(7L), b""),
       SendChunk(StreamId(8L), b""),
       SendChunk(StreamId(9L), b""),
@@ -533,7 +536,7 @@ test "driver dispatch enforces the pending action count boundary" {
   transport.send_acceptance = Accepted
   driver.pump()
   assert_eq(driver.pending_action_count(), 0)
-  assert_eq(driver.dispatch([SendChunk(StreamId(6L), b"")]), Accepted)
+  assert_eq(driver.dispatch_actions([SendChunk(StreamId(6L), b"")]), Accepted)
 }
 
 ///|
@@ -544,9 +547,9 @@ test "driver clamps non-positive chunk limits to one byte and sends empty fin" {
     ..driver_config(8, 8, 8),
     max_send_chunk_bytes: 0,
   })
-  assert_eq(driver.dispatch([SendFin(StreamId(4L), b"ab")]), Accepted)
+  assert_eq(driver.dispatch_actions([SendFin(StreamId(4L), b"ab")]), Accepted)
   assert_eq(transport.sends, [(4L, b"a", false), (4L, b"b", true)])
-  assert_eq(driver.dispatch([SendFin(StreamId(5L), b"")]), Accepted)
+  assert_eq(driver.dispatch_actions([SendFin(StreamId(5L), b"")]), Accepted)
   assert_eq(transport.sends, [
     (4L, b"a", false),
     (4L, b"b", true),
@@ -565,11 +568,17 @@ test "driver rejects queue overflow atomically and permits abort" {
     max_pending_bytes: 4L,
   }
   let driver = SessionDriver::new(transport, session, config)
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"1234")]), Accepted)
-  assert_eq(driver.dispatch([SendChunk(StreamId(5L), b"x")]), QueueFull)
-  assert_eq(driver.dispatch([SendChunk(StreamId(5L), b"12345")]), TooLarge)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"1234")]),
+    Accepted,
+  )
+  assert_eq(driver.dispatch_actions([SendChunk(StreamId(5L), b"x")]), QueueFull)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(5L), b"12345")]),
+    TooLarge,
+  )
   assert_eq(driver.pending_action_count(), 1)
-  assert_eq(driver.dispatch([AbortSend(StreamId(4L), 2UL)]), Accepted)
+  assert_eq(driver.dispatch_actions([AbortSend(StreamId(4L), 2UL)]), Accepted)
   assert_eq(driver.pending_action_count(), 0)
   assert_eq(transport.aborts, [(4L, 2UL)])
 }
@@ -581,7 +590,10 @@ test "driver chunks writes and attaches fin only to final chunk" {
     ..driver_config(1, 1, 1),
     max_send_chunk_bytes: 3,
   })
-  assert_eq(driver.dispatch([SendFin(StreamId(4L), b"1234567")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendFin(StreamId(4L), b"1234567")]),
+    Accepted,
+  )
   assert_eq(transport.sends, [(4L, b"123", false)])
   let (_, done) = transport.send_callbacks.remove(0)
   done(Written)
@@ -603,7 +615,10 @@ test "driver handles synchronous chunk completion without stalling" {
     ..driver_config(1, 1, 1),
     max_send_chunk_bytes: 3,
   })
-  assert_eq(driver.dispatch([SendFin(StreamId(4L), b"1234567")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendFin(StreamId(4L), b"1234567")]),
+    Accepted,
+  )
   assert_eq(transport.sends.length(), 3)
   assert_eq(driver.pending_action_count(), 0)
 }
@@ -616,7 +631,7 @@ test "driver keeps later writes behind every chunk of the same stream" {
     max_send_chunk_bytes: 3,
   })
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       SendChunk(StreamId(4L), b"1234567"),
       SendFin(StreamId(4L), b"end"),
     ]),
@@ -645,7 +660,7 @@ test "driver abort discards even following writes in the same batch" {
     driver_config(1, 1, 1),
   )
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       AbortSend(StreamId(4L), 2UL),
       SendFin(StreamId(4L), b"never"),
     ]),
@@ -666,7 +681,7 @@ test "driver expires queued object writes using the latest clock value" {
   )
   driver.set_clock(fn() { 10UL })
   assert_eq(
-    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
+    driver.dispatch_actions([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
     Accepted,
   )
   assert_eq(transport.sends.length(), 1)
@@ -696,7 +711,9 @@ test "driver reports queued object datagram expiry as a neutral deadline event" 
   )
   driver.set_now_ms(10UL)
   assert_eq(
-    driver.dispatch([SendObjectDatagram(DatagramToken(7UL), b"body", 20UL)]),
+    driver.dispatch_actions([
+      SendObjectDatagram(DatagramToken(7UL), b"body", 20UL),
+    ]),
     Accepted,
   )
   assert_eq(transport.datagrams.length(), 1)
@@ -726,7 +743,7 @@ test "driver keeps untimed and unexpired queued actions when the clock advances"
   )
   driver.set_now_ms(100UL)
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       SendChunk(StreamId(4L), b"untimed"),
       SendDatagram(DatagramToken(0UL), b"plain"),
       SendObjectChunk(StreamId(5L), b"later", 500UL),
@@ -750,10 +767,13 @@ test "driver applies queued abort before earlier data and preserves other stream
     driver_session(),
     driver_config(1, 4, 1),
   )
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"queued")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"queued")]),
+    Accepted,
+  )
   transport.send_acceptance = Accepted
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       SendChunk(StreamId(5L), b"other"),
       AbortSend(StreamId(4L), 2UL),
     ]),
@@ -787,7 +807,10 @@ test "driver handles terminal transport event before retrying queued data" {
     driver_session(),
     driver_config(1, 4, 1),
   )
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"queued")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"queued")]),
+    Accepted,
+  )
   transport.send_acceptance = Accepted
   ignore(driver.receive(TransportFailed(Backend(-10L))))
   assert_eq(transport.sends.length(), 1)
@@ -938,7 +961,7 @@ test "driver queue deadlines use the same clamped monotonic time as the session"
   )
   driver.set_now_ms(100UL)
   assert_eq(
-    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 200UL)]),
+    driver.dispatch_actions([SendObjectChunk(StreamId(4L), b"body", 200UL)]),
     Accepted,
   )
   driver.set_now_ms(150UL)
@@ -1044,7 +1067,7 @@ test "driver set_now_ms expires queued object writes on tick" {
   )
   driver.set_now_ms(10UL)
   assert_eq(
-    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
+    driver.dispatch_actions([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
     Accepted,
   )
   assert_eq(transport.sends.length(), 1)
@@ -1124,7 +1147,10 @@ test "driver delivers notices from rejected action batches without duplication" 
   let driver = SessionDriver::new(transport, session, config)
   let updates = Ref(0)
   driver.set_update_handler(fn() { updates.val = updates.val + 1 })
-  assert_eq(driver.dispatch([SendChunk(StreamId(6L), b"fill")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(6L), b"fill")]),
+    Accepted,
+  )
   assert_eq(updates.val, 0)
   assert_eq(driver.pending_action_count(), 1)
   let track = @protocol.TrackName::{
@@ -1148,7 +1174,7 @@ test "driver delivers notices from rejected action batches without duplication" 
     .accept_subscription_effects(@session.InboundRequest::new(3UL, 42))
     .unwrap()
   route_session_notices(driver, effects)
-  assert_eq(driver.dispatch(effects.actions()), QueueFull)
+  assert_eq(driver.dispatch_actions(effects.actions()), QueueFull)
   assert_eq(updates.val, 1)
   assert_eq(driver.take_notices(), [
     Subscribe(
@@ -1162,7 +1188,7 @@ test "driver delivers notices from rejected action batches without duplication" 
   transport.send_acceptance = Accepted
   driver.pump()
   assert_eq(driver.pending_action_count(), 0)
-  assert_eq(driver.dispatch(effects.actions()), Accepted)
+  assert_eq(driver.dispatch_actions(effects.actions()), Accepted)
   assert_eq(driver.take_notices(), [])
   assert_eq(updates.val, 1)
   assert_eq(transport.sends.length(), 3)
@@ -1170,7 +1196,7 @@ test "driver delivers notices from rejected action batches without duplication" 
 }
 
 ///|
-test "driver keeps a clock-blocked timed GOAWAY non-fatal and resumes buffered frames on Clock" {
+test "driver accepts a timed peer GOAWAY before the clock and arms its deadline on tick" {
   let session = driver_ready_session()
   let prefix = @protocol.TrackNamespace::{ fields: [b"example"], }
   let (request_id, _) = session.subscribe_namespace_effects(prefix).unwrap()
@@ -1194,18 +1220,17 @@ test "driver keeps a clock-blocked timed GOAWAY non-fatal and resumes buffered f
   let chunk = namespace_frame + goaway
   assert_eq(driver.receive(StreamData(StreamId(30), chunk)), Accepted)
   assert_false(driver.failed())
-  assert_eq(driver.take_notices(), [])
-  assert_eq(driver.next_deadline_ms(), None)
-  let now = Ref(100UL)
-  driver.set_clock(fn() { now.val })
-  driver.tick()
-  assert_false(driver.failed())
   assert_eq(driver.take_notices(), [
     Namespace(
       LocalNamespaceDiscoveredNotice(request_id, { fields: [b"example", b"a"], }),
     ),
     Lifecycle(RequestGoAwayReceivedNotice(request_id, StreamId(30), b"", 5UL)),
   ])
+  assert_eq(driver.next_deadline_ms(), None)
+  let now = Ref(100UL)
+  driver.set_clock(fn() { now.val })
+  driver.tick()
+  assert_false(driver.failed())
   assert_eq(driver.next_deadline_ms(), Some(105UL))
 }
 
@@ -1218,7 +1243,10 @@ test "driver next_deadline_ms includes deadlines staged in deferred actions" {
     max_pending_actions: 1,
   })
   driver.set_now_ms(100UL)
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"fill")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"fill")]),
+    Accepted,
+  )
   driver.route_session_actions([SendObjectChunk(StreamId(5L), b"body", 150UL)])
   assert_eq(driver.deferred_actions.length(), 1)
   assert_eq(driver.next_deadline_ms(), Some(150UL))
@@ -1237,7 +1265,10 @@ test "driver deferred staging overflow is terminal" {
     max_pending_actions: 1,
     max_deferred_actions: 1,
   })
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"fill")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"fill")]),
+    Accepted,
+  )
   driver.route_session_actions([
     SendChunk(StreamId(5L), b"a"),
     SendChunk(StreamId(6L), b"b"),
@@ -1259,7 +1290,10 @@ test "driver treats zero or negative deferred limits as disabled staging" {
       max_deferred_actions: max_actions,
       max_deferred_bytes: max_bytes,
     })
-    assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"fill")]), Accepted)
+    assert_eq(
+      driver.dispatch_actions([SendChunk(StreamId(4L), b"fill")]),
+      Accepted,
+    )
     driver.route_session_actions([SendChunk(StreamId(5L), b"a")])
     assert_true(driver.failed())
     assert_eq(driver.failure(), Some(PendingOverflow))
@@ -1280,10 +1314,16 @@ test "driver update handler fires for too-large dispatches that drain notices" {
   let effects = session.receive_effects(PeerClosed(1UL)).unwrap()
   route_session_notices(driver, effects)
   assert_eq(effects.actions(), [])
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"12345")]), TooLarge)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"12345")]),
+    TooLarge,
+  )
   assert_eq(updates.val, 1)
   assert_eq(driver.take_notices(), [Lifecycle(SessionEndedNotice(Peer(1UL)))])
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"12345")]), TooLarge)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"12345")]),
+    TooLarge,
+  )
   assert_eq(updates.val, 1)
 }
 
@@ -1316,7 +1356,10 @@ test "driver update handler fires on failed event and dispatch boundaries" {
     .unwrap()
   route_session_notices(driver, effects)
   assert_eq(effects.actions(), [])
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"x")]), DriverFailed)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"x")]),
+    DriverFailed,
+  )
   assert_eq(updates.val, 3)
   assert_eq(driver.take_notices(), [
     Datagram(DatagramLocalWriteFailedNotice(DatagramToken(2UL), Closed)),
@@ -1372,12 +1415,14 @@ test "driver next_deadline_ms combines session and pending object deadlines" {
   assert_eq(ops.send_goaway({ uri: b"", timeout_ms: 100UL, }), Ok(()))
   assert_eq(driver.next_deadline_ms(), Some(200UL))
   assert_eq(
-    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 150UL)]),
+    driver.dispatch_actions([SendObjectChunk(StreamId(4L), b"body", 150UL)]),
     Accepted,
   )
   assert_eq(driver.next_deadline_ms(), Some(150UL))
   assert_eq(
-    driver.dispatch([SendObjectDatagram(DatagramToken(1UL), b"d", 130UL)]),
+    driver.dispatch_actions([
+      SendObjectDatagram(DatagramToken(1UL), b"d", 130UL),
+    ]),
     Accepted,
   )
   assert_eq(driver.next_deadline_ms(), Some(130UL))
@@ -1504,12 +1549,15 @@ test "driver opened stream overflow fails terminally and preserves admitted stre
     max_pending_opened_streams: 1,
   })
   assert_eq(
-    driver.dispatch(session.start_effects().unwrap().actions()),
+    driver.dispatch_actions(session.start_effects().unwrap().actions()),
     Accepted,
   )
   assert_eq(transport.opens.length(), 1)
   transport.complete_open(Opened(StreamId(10L)))
-  assert_eq(driver.dispatch([OpenStream(Unidirectional, Control)]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([OpenStream(Unidirectional, Control)]),
+    Accepted,
+  )
   assert_eq(transport.opens.length(), 2)
   transport.complete_open(Opened(StreamId(11L)))
   assert_true(driver.failed())
@@ -1578,7 +1626,7 @@ test "driver notice and opened stream queues drain FIFO and clear" {
     opened_session,
     driver_config(8, 8, 8),
   )
-  assert_eq(opened_driver.dispatch(first + second), Accepted)
+  assert_eq(opened_driver.dispatch_actions(first + second), Accepted)
   assert_eq(
     opened_driver.pop_opened_stream(),
     Some((Request(RequestId(0UL)), 101L)),
@@ -1601,7 +1649,7 @@ test "driver update handler fires when direct dispatch adds and removes a timed 
   let updates = Ref(0)
   driver.set_update_handler(fn() { updates.val = updates.val + 1 })
   assert_eq(
-    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
+    driver.dispatch_actions([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
     Accepted,
   )
   assert_eq(updates.val, 1)
@@ -1626,7 +1674,7 @@ test "driver update handler fires when a queued timed action expires" {
   let updates = Ref(0)
   driver.set_update_handler(fn() { updates.val = updates.val + 1 })
   assert_eq(
-    driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
+    driver.dispatch_actions([SendObjectChunk(StreamId(4L), b"body", 20UL)]),
     Accepted,
   )
   assert_eq(updates.val, 1)
@@ -1905,7 +1953,7 @@ test "driver delivers a PublishDone notice larger than the notice byte budget" {
     .publish_done_effects(StreamId(40L), 0UL, b"12345")
     .unwrap()
   route_session_notices(driver, effects)
-  assert_eq(driver.dispatch(effects.actions()), Accepted)
+  assert_eq(driver.dispatch_actions(effects.actions()), Accepted)
   assert_false(driver.failed())
   let notices = driver.take_notices()
   assert_eq(notices.length(), 1)
@@ -1968,7 +2016,7 @@ test "driver deadline cache handles duplicate removals and session fallback" {
   assert_eq(ops.send_goaway({ uri: b"", timeout_ms: 100UL, }), Ok(()))
   assert_eq(driver.next_deadline_ms(), Some(200UL))
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       SendObjectChunk(StreamId(4L), b"a", 150UL),
       SendObjectChunk(StreamId(5L), b"b", 150UL),
       SendObjectChunk(StreamId(6L), b"c", 180UL),
@@ -1976,9 +2024,9 @@ test "driver deadline cache handles duplicate removals and session fallback" {
     Accepted,
   )
   assert_eq(driver.next_deadline_ms(), Some(150UL))
-  assert_eq(driver.dispatch([AbortSend(StreamId(4L), 1UL)]), Accepted)
+  assert_eq(driver.dispatch_actions([AbortSend(StreamId(4L), 1UL)]), Accepted)
   assert_eq(driver.next_deadline_ms(), Some(150UL))
-  assert_eq(driver.dispatch([AbortSend(StreamId(5L), 1UL)]), Accepted)
+  assert_eq(driver.dispatch_actions([AbortSend(StreamId(5L), 1UL)]), Accepted)
   assert_eq(driver.next_deadline_ms(), Some(180UL))
   transport.send_acceptance = Accepted
   driver.pump()
@@ -1999,7 +2047,7 @@ test "driver deadline cache drops expired pending actions" {
   let now = Ref(10UL)
   driver.set_clock(fn() { now.val })
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       SendObjectChunk(StreamId(4L), b"a", 20UL),
       SendObjectDatagram(DatagramToken(1UL), b"d", 30UL),
     ]),
@@ -2030,7 +2078,7 @@ test "driver deadline cache persists across send chunks" {
     max_send_chunk_bytes: 3,
   })
   assert_eq(
-    driver.dispatch([SendObjectChunk(StreamId(4L), b"1234567", 100UL)]),
+    driver.dispatch_actions([SendObjectChunk(StreamId(4L), b"1234567", 100UL)]),
     Accepted,
   )
   assert_eq(driver.pending_action_count(), 1)
@@ -2054,7 +2102,7 @@ test "driver pending accounting stays exact after abort filtering" {
   )
   driver.set_now_ms(0UL)
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       SendChunk(StreamId(4L), b"aa"),
       SendObjectChunk(StreamId(5L), b"bbb", 50UL),
       SendChunk(StreamId(4L), b"cc"),
@@ -2200,7 +2248,7 @@ test "driver stages a session action batch beyond the pending action limit" {
     max_pending_actions: 2,
   })
   assert_eq(
-    driver.dispatch(session.start_effects().unwrap().actions()),
+    driver.dispatch_actions(session.start_effects().unwrap().actions()),
     Accepted,
   )
   assert_eq(driver.pending_action_count(), 1)
@@ -2219,7 +2267,7 @@ test "driver stages a session action batch beyond the pending action limit" {
   assert_eq(transport.closes, [])
   assert_eq(driver.pending_action_count(), 2)
   assert_eq(driver.deferred_actions.length(), 7)
-  assert_eq(driver.dispatch([SendChunk(StreamId(99), b"x")]), QueueFull)
+  assert_eq(driver.dispatch_actions([SendChunk(StreamId(99), b"x")]), QueueFull)
   assert_eq(driver.pending_action_count(), 2)
   assert_eq(driver.deferred_actions.length(), 7)
   transport.open_acceptance = Accepted
@@ -2229,7 +2277,7 @@ test "driver stages a session action batch beyond the pending action limit" {
   assert_false(driver.backpressured())
   assert_false(driver.failed())
   assert_eq(transport.open_callbacks.length(), 9)
-  assert_eq(driver.dispatch([SendChunk(StreamId(99), b"x")]), Accepted)
+  assert_eq(driver.dispatch_actions([SendChunk(StreamId(99), b"x")]), Accepted)
 }
 
 ///|
@@ -2255,7 +2303,7 @@ test "driver accepts events while output is staged without spinning" {
     max_pending_actions: 2,
   })
   assert_eq(
-    driver.dispatch(session.start_effects().unwrap().actions()),
+    driver.dispatch_actions(session.start_effects().unwrap().actions()),
     Accepted,
   )
   assert_eq(driver.receive(StreamOpened(Control, StreamId(10))), Accepted)
@@ -2295,7 +2343,7 @@ test "driver processes events and send completions while output is staged" {
     max_pending_actions: 2,
     max_in_flight_sends: 1,
   })
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"a")]), Accepted)
+  assert_eq(driver.dispatch_actions([SendChunk(StreamId(4L), b"a")]), Accepted)
   assert_eq(transport.sends.length(), 1)
   assert_eq(driver.in_flight_sends, 1)
   driver.route_session_actions([
@@ -2335,7 +2383,7 @@ test "driver observes session closure without draining notices" {
   })
   driver.set_now_ms(100UL)
   assert_eq(
-    driver.dispatch([SendObjectChunk(StreamId(4L), b"x", 200UL)]),
+    driver.dispatch_actions([SendObjectChunk(StreamId(4L), b"x", 200UL)]),
     Accepted,
   )
   assert_eq(driver.next_deadline_ms(), Some(200UL))
@@ -2443,18 +2491,20 @@ test "notice size charges a conservative bound for unencodable protocol values" 
 
 ///|
 test "notice queue admits one notice over the byte budget only when empty" {
-  assert_true(admits_single_notice_over_byte_budget(0L, 1L))
-  assert_false(admits_single_notice_over_byte_budget(1L, 1L))
-  assert_false(admits_single_notice_over_byte_budget(0L, 0L))
-  assert_false(admits_single_notice_over_byte_budget(0L, -1L))
+  assert_true(admits_single_notice_over_byte_budget(0L, 1L, 1L))
+  assert_false(admits_single_notice_over_byte_budget(1L, 1L, 1L))
+  assert_false(admits_single_notice_over_byte_budget(0L, 0L, 1L))
+  assert_false(admits_single_notice_over_byte_budget(0L, -1L, 1L))
+  assert_false(admits_single_notice_over_byte_budget(0L, 1L, 0L))
 }
 
 ///|
 test "deferred action flush admits one action over the byte budget only when pending is empty" {
-  assert_true(admits_single_action_over_byte_budget(true, 1L, 1L))
-  assert_false(admits_single_action_over_byte_budget(false, 1L, 1L))
-  assert_false(admits_single_action_over_byte_budget(true, 2L, 1L))
-  assert_false(admits_single_action_over_byte_budget(true, 0L, 1L))
+  assert_true(admits_single_action_over_byte_budget(true, 1L, 1L, 1L))
+  assert_false(admits_single_action_over_byte_budget(false, 1L, 1L, 1L))
+  assert_false(admits_single_action_over_byte_budget(true, 2L, 1L, 1L))
+  assert_false(admits_single_action_over_byte_budget(true, 0L, 1L, 1L))
+  assert_false(admits_single_action_over_byte_budget(true, 1L, 1L, 0L))
 }
 
 ///|
@@ -2466,7 +2516,10 @@ test "driver admits a deferred action over the byte budget once pending is empty
     max_pending_actions: 1,
     max_pending_bytes: 4L,
   })
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"1234")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"1234")]),
+    Accepted,
+  )
   driver.route_session_actions([SendChunk(StreamId(5L), b"12345678")])
   assert_eq(driver.deferred_actions.length(), 1)
   assert_eq(driver.pending_action_count(), 1)
@@ -2490,23 +2543,29 @@ test "driver refuses a data batch while deferred actions wait and keeps order" {
     max_pending_actions: 1,
     max_pending_bytes: 4,
   })
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"a")]), Accepted)
+  assert_eq(driver.dispatch_actions([SendChunk(StreamId(4L), b"a")]), Accepted)
   driver.route_session_actions([
     SendChunk(StreamId(5L), b"b"),
     SendChunk(StreamId(6L), b"c"),
   ])
   assert_eq(driver.pending_action_count(), 1)
   assert_eq(driver.deferred_actions.length(), 2)
-  assert_eq(driver.dispatch([SendChunk(StreamId(7L), b"d")]), QueueFull)
-  assert_eq(driver.dispatch([SendChunk(StreamId(8L), b"12345")]), TooLarge)
-  assert_eq(driver.dispatch([StopReceiving(StreamId(99L), 0UL)]), Accepted)
+  assert_eq(driver.dispatch_actions([SendChunk(StreamId(7L), b"d")]), QueueFull)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(8L), b"12345")]),
+    TooLarge,
+  )
+  assert_eq(
+    driver.dispatch_actions([StopReceiving(StreamId(99L), 0UL)]),
+    Accepted,
+  )
   assert_eq(transport.sends.length(), 2)
   assert_eq(driver.pending_action_count(), 1)
   assert_eq(driver.deferred_actions.length(), 2)
   transport.send_acceptance = Accepted
   transport.sends.clear()
   driver.pump()
-  assert_eq(driver.dispatch([SendChunk(StreamId(7L), b"d")]), Accepted)
+  assert_eq(driver.dispatch_actions([SendChunk(StreamId(7L), b"d")]), Accepted)
   assert_eq(transport.sends.length(), 4)
   assert_eq(transport.sends[0].0, 4L)
   assert_eq(transport.sends[1].0, 5L)
@@ -2522,10 +2581,13 @@ test "driver applies a queued abort before deferred sends for the same stream" {
     ..driver_config(8, 8, 8),
     max_pending_actions: 1,
   })
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"first")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"first")]),
+    Accepted,
+  )
   driver.route_session_actions([SendChunk(StreamId(4L), b"deferred")])
   assert_eq(driver.deferred_actions.length(), 1)
-  assert_eq(driver.dispatch([AbortSend(StreamId(4L), 2UL)]), Accepted)
+  assert_eq(driver.dispatch_actions([AbortSend(StreamId(4L), 2UL)]), Accepted)
   assert_eq(driver.deferred_actions.length(), 0)
   assert_eq(transport.aborts, [(4L, 2UL)])
   assert_eq(transport.sends, [(4L, b"first", false)])
@@ -2543,7 +2605,7 @@ test "driver delivers a synchronous completion before attempting the next pendin
     driver_config(8, 8, 8),
   )
   assert_eq(
-    driver.dispatch([
+    driver.dispatch_actions([
       SendChunk(StreamId(4L), b"a"),
       SendChunk(StreamId(5L), b"b"),
     ]),
@@ -2577,7 +2639,10 @@ test "driver processes pending actions while queued events wait on input backpre
   )
   assert_true(driver.input_backpressured())
   assert_eq(driver.events.length(), 1)
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"payload")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"payload")]),
+    Accepted,
+  )
   assert_eq(transport.sends, [(4L, b"payload", false)])
   assert_eq(driver.pending_action_count(), 0)
   assert_eq(driver.events.length(), 1)
@@ -2603,7 +2668,10 @@ test "driver deferred staging byte overflow is terminal" {
     max_deferred_actions: 8,
     max_deferred_bytes: 1L,
   })
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"fill")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(4L), b"fill")]),
+    Accepted,
+  )
   driver.route_session_actions([SendChunk(StreamId(5L), b"ab")])
   assert_true(driver.failed())
   assert_eq(driver.failure(), Some(PendingOverflow))
@@ -2625,7 +2693,10 @@ test "driver delivers deferred deadline expiry to the timed session on tick" {
   transport.complete_open(Opened(StreamId(50L)))
   ignore(driver.take_opened_streams())
   transport.send_acceptance = Retry
-  assert_eq(driver.dispatch([SendChunk(StreamId(6L), b"fill")]), Accepted)
+  assert_eq(
+    driver.dispatch_actions([SendChunk(StreamId(6L), b"fill")]),
+    Accepted,
+  )
   driver.route_session_actions([
     SendObjectChunk(StreamId(50L), b"payload", 105UL),
   ])
@@ -2716,4 +2787,115 @@ test "driver operations expose auth_tokens and expire_auth_token_alias" {
     ops.expire_auth_token_alias(9UL),
     Err(Session(UnknownAuthTokenAlias)),
   )
+}
+
+///|
+test "driver requeues an open after a retryable local-limit outcome" {
+  let transport = FakeTransport::new()
+  let session = driver_session()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let effects = session.start_effects().unwrap()
+  assert_eq(driver.dispatch(effects), Accepted)
+  assert_eq(transport.opens.length(), 1)
+  assert_eq(driver.pending_action_count(), 0)
+  transport.complete_open(OpenRetry)
+  assert_false(driver.failed())
+  assert_eq(transport.opens.length(), 1)
+  assert_eq(driver.pending_action_count(), 1)
+  driver.pump()
+  assert_eq(transport.opens.length(), 2)
+  assert_eq(driver.pending_action_count(), 0)
+  transport.complete_open(Opened(StreamId(77L)))
+  assert_eq(driver.take_opened_streams(), [(Control, StreamId(77L))])
+  assert_false(driver.failed())
+}
+
+///|
+test "driver maps a stream WriteReset to SendStopped instead of StreamReset" {
+  let transport = FakeTransport::new()
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  driver.set_clock(fn() { 100UL })
+  let ops = driver.operations()
+  let group = ops.open_object_group(StreamId(40), 0UL).unwrap()
+  transport.complete_open(Opened(StreamId(50L)))
+  ignore(driver.take_opened_streams())
+  assert_eq(group.send(b"payload"), Ok(()))
+  transport.complete_send(StreamId(50L), WriteReset(3UL))
+  assert_eq(transport.aborts, [(50L, 3UL)])
+  assert_eq(driver.take_notices(), [
+    Stream(StreamSendFinishedNotice(StreamId(50L), Reset)),
+  ])
+  assert_false(driver.failed())
+}
+
+///|
+test "driver zero pending byte limit admits no data action" {
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(transport, driver_session(), {
+    ..driver_config(8, 8, 8),
+    max_pending_bytes: 0L,
+  })
+  assert_eq(driver.dispatch_actions([SendChunk(StreamId(4L), b"x")]), TooLarge)
+  assert_eq(transport.sends.length(), 0)
+  assert_eq(driver.pending_action_count(), 0)
+}
+
+///|
+test "driver normalizes negative limits to the documented zero semantics" {
+  let driver = SessionDriver::new(FakeTransport::new(), driver_session(), {
+    ..driver_config(8, 8, 8),
+    max_pending_actions: -1,
+    max_pending_bytes: -5L,
+    max_pending_notices: -2,
+    max_pending_notice_bytes: -3L,
+    max_pending_opened_streams: -4,
+    max_deferred_actions: -5,
+    max_deferred_bytes: -6L,
+  })
+  assert_eq(driver.config.max_pending_actions, 0)
+  assert_eq(driver.config.max_pending_bytes, 0L)
+  assert_eq(driver.config.max_pending_notices, 0)
+  assert_eq(driver.config.max_pending_notice_bytes, 0L)
+  assert_eq(driver.config.max_pending_opened_streams, 0)
+  assert_eq(driver.config.max_deferred_actions, 0)
+  assert_eq(driver.config.max_deferred_bytes, 0L)
+}
+
+///|
+test "driver zero notice capacity defers notices under backpressure" {
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(transport, driver_session(), {
+    ..driver_config(8, 8, 8),
+    max_pending_notices: 0,
+  })
+  let result = driver.dispatch({
+    actions: [],
+    notices: [
+      Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
+    ],
+  })
+  assert_eq(result, Accepted)
+  assert_true(driver.input_backpressured())
+  assert_false(driver.failed())
+  assert_eq(driver.take_notices(), [])
+  assert_true(driver.input_backpressured())
+}
+
+///|
+test "driver zero notice capacity fails under FailSession" {
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(transport, driver_session(), {
+    ..driver_config(8, 8, 8),
+    max_pending_notices: 0,
+    pending_overflow: FailSession,
+  })
+  let result = driver.dispatch({
+    actions: [],
+    notices: [
+      Datagram(DatagramLocalWriteFailedNotice(DatagramToken(1UL), Unavailable)),
+    ],
+  })
+  assert_eq(result, DriverFailed)
+  assert_eq(driver.failure(), Some(PendingOverflow))
 }

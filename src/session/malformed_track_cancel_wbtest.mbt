@@ -335,10 +335,10 @@ test "malformed track: validation entries are evicted past the configured bound"
     ),
     Ok([]),
   )
-  assert_true(subscriber.track_validation_entries <= 1UL)
+  assert_true(subscriber.track_validation_entries() <= 1UL)
   assert_eq(
     subscriber.buffer_counter.bytes,
-    subscriber.track_validation_entries * session_retained_entry_cost,
+    subscriber.track_validation_entries() * session_retained_entry_cost,
   )
   ignore(subscriber.take_notices())
   let second = mt_datagram(1UL, 7UL, 1UL, b"", b"b")
@@ -348,7 +348,7 @@ test "malformed track: validation entries are evicted past the configured bound"
     ),
     Ok([]),
   )
-  assert_true(subscriber.track_validation_entries <= 1UL)
+  assert_true(subscriber.track_validation_entries() <= 1UL)
   let notices = subscriber.take_notices()
   assert_true(mt_has_datagram_notice(notices))
   let duplicate = mt_datagram(1UL, 7UL, 0UL, b"", b"c")
@@ -358,10 +358,10 @@ test "malformed track: validation entries are evicted past the configured bound"
     ),
     Ok([]),
   )
-  assert_true(subscriber.track_validation_entries <= 1UL)
+  assert_true(subscriber.track_validation_entries() <= 1UL)
   assert_eq(
     subscriber.buffer_counter.bytes,
-    subscriber.track_validation_entries * session_retained_entry_cost,
+    subscriber.track_validation_entries() * session_retained_entry_cost,
   )
   let notices = subscriber.take_notices()
   assert_true(mt_has_datagram_notice(notices))
@@ -398,7 +398,7 @@ test "malformed track: early malformed datagram drain releases all held early by
   assert_eq(subscriber.state(), Active)
   assert_eq(subscriber.objects.early.datagram_count, 0UL)
   assert_true(subscriber.objects.early.datagrams.is_empty())
-  assert_eq(subscriber.track_validation_entries, 0UL)
+  assert_eq(subscriber.track_validation_entries(), 0UL)
   assert_eq(subscriber.buffer_counter.bytes, 0UL)
   let notices = subscriber.take_notices()
   assert_true(
@@ -431,7 +431,7 @@ test "malformed track: malformed SUBSCRIBE_OK track properties clear the respons
   assert_eq(client.state(), Active)
   let request = client.requests.track_request(RequestId(0UL)).unwrap()
   assert_true(request.core.response_buffer.is_empty())
-  assert_eq(client.track_validation_entries, 0UL)
+  assert_eq(client.track_validation_entries(), 0UL)
   assert_eq(client.buffer_counter.bytes, 0UL)
   let notices = client.take_notices()
   assert_true(
@@ -471,7 +471,7 @@ test "malformed track: malformed FETCH_OK track properties clear the response bu
   assert_eq(client.state(), Active)
   let fetch = client.requests.fetch_record(fetch_id).unwrap()
   assert_true(fetch.core.response_buffer.is_empty())
-  assert_eq(client.track_validation_entries, 0UL)
+  assert_eq(client.track_validation_entries(), 0UL)
   assert_eq(client.buffer_counter.bytes, 0UL)
   let notices = client.take_notices()
   assert_true(

@@ -94,7 +94,12 @@ let max_field_section_bytes : Int32 = 16384
 let max_control_frame_bytes : Int32 = 16384
 
 ///|
-let max_close_reason_bytes : Int32 = 1024
+/// Maximum UTF-8 byte length of a WebTransport close reason (Web API limit).
+pub let max_close_reason_bytes : Int32 = 1024
+
+///|
+/// Largest WebTransport application close code (unsigned 32-bit).
+pub let max_close_code : Int64 = 4294967295L
 
 ///|
 let max_close_capsule_bytes : Int32 = 1028

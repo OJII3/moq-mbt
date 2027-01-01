@@ -2,14 +2,7 @@
 /// Return a copy of `setup` without the Native-only PATH and AUTHORITY
 /// options. WebTransport carries them in the CONNECT URL instead.
 fn setup_for_webtransport(setup : @protocol.Setup) -> @protocol.Setup {
-  let options : Array[@protocol.SetupOption] = []
-  for option in setup.options {
-    if option.kind != @protocol.setup_option_path &&
-      option.kind != @protocol.setup_option_authority {
-      options.push(option)
-    }
-  }
-  { options, }
+  @session.setup_for_webtransport(setup)
 }
 
 ///|
@@ -170,7 +163,11 @@ pub fn setup_client(
       },
       {
         kind: @protocol.setup_option_moqt_implementation,
-        value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+        value: Data(
+          @protocol.implementation_name_bytes(
+            @protocol.native_probe_product_name,
+          ),
+        ),
       },
     ],
   }
@@ -254,6 +251,13 @@ pub fn setup_client(
         let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)
         fail("peer closed during SETUP (application code \{code})")
+      }
+      LocalClosed(code) => {
+        let (notices, _) = drive_probe_transport_event(driver, event)
+        ignore(notices)
+        fail(
+          "connection closed locally during SETUP (application code \{code})",
+        )
       }
       TransportClosed(status) => {
         let (notices, _) = drive_probe_transport_event(driver, event)

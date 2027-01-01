@@ -54,8 +54,8 @@ fn blackbox_qpack_literal_fields(fields : Array[(String, String)]) -> Bytes {
 ///|
 fn blackbox_frame(frame_type : UInt64, payload : Bytes) -> Bytes {
   blackbox_concat([
-    @http3.encode_quic_varint(frame_type),
-    @http3.encode_quic_varint(payload.length().to_uint64()),
+    @http3.encode_quic_varint(frame_type).unwrap(),
+    @http3.encode_quic_varint(payload.length().to_uint64()).unwrap(),
     payload,
   ])
 }
@@ -65,8 +65,8 @@ fn blackbox_settings(entries : Array[(UInt64, UInt64)]) -> Bytes {
   let payload : Array[Byte] = []
   for entry in entries {
     let (identifier, value) = entry
-    let id_bytes = @http3.encode_quic_varint(identifier)
-    let value_bytes = @http3.encode_quic_varint(value)
+    let id_bytes = @http3.encode_quic_varint(identifier).unwrap()
+    let value_bytes = @http3.encode_quic_varint(value).unwrap()
     for index in 0..<id_bytes.length() {
       payload.push(id_bytes[index])
     }
@@ -104,7 +104,7 @@ fn blackbox_response_headers() -> Bytes {
 
 ///|
 test "public api webtransport handshake" {
-  let server = @http3.Server::new(3L)
+  let server = @http3.Server::new(3L, protocols=["moqt-22"])
   let initial = server.take_actions()
   assert_eq(initial.length(), 1)
   match initial[0] {
@@ -166,7 +166,7 @@ test "public api webtransport handshake" {
 
 ///|
 test "public api data streams and datagrams" {
-  let server = @http3.Server::new(3L)
+  let server = @http3.Server::new(3L, protocols=["moqt-22"])
   let _ = server.take_actions()
   let control = blackbox_concat([
     b"\x00",
@@ -191,7 +191,9 @@ test "public api data streams and datagrams" {
   server.on_datagram(datagram)
   assert_eq(server.take_events(), [Datagram(b"payload")])
   server.on_stream_data(0L, @http3.close_webtransport_data_frame(5U, "bye"))
-  assert_eq(server.take_events(), [SessionClosed(error_code=5U, reason="bye")])
+  assert_eq(server.take_events(), [
+    SessionClosed(error_code=5U, reason="bye", local_close=false),
+  ])
   assert_true(!server.session_established())
 }
 
@@ -247,7 +249,9 @@ test "public api webtransport client handshake" {
   client.on_datagram(datagram)
   assert_eq(client.take_events(), [Datagram(b"payload")])
   client.close_webtransport_session(5U, "bye")
-  assert_eq(client.take_events(), [SessionClosed(error_code=5U, reason="bye")])
+  assert_eq(client.take_events(), [
+    SessionClosed(error_code=5U, reason="bye", local_close=true),
+  ])
   let close_actions = client.take_actions()
   assert_eq(close_actions.length(), 1)
   match close_actions[0] {

@@ -1,4 +1,14 @@
 ///|
+#warnings("-missing_doc")
+#derive(Debug)
+pub(all) suberror TlsGenerateError {
+  TlsGenerateError(String)
+}
+
+///|
+pub extend TlsGenerateError with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
 let generated_certificate_backdate_seconds : UInt64 = 24 * 60 * 60
 
 ///|
@@ -15,7 +25,7 @@ let generated_certificate_scalar_bytes : Int32 = 32
 /// Fixed subject common name. The Subject Alternative Name extension carries
 /// the requested hosts; this stays within the 64-character X.509 CN limit
 /// regardless of the host list.
-let generated_certificate_common_name : String = "moq-mbt"
+let generated_certificate_common_name : String = @protocol.native_probe_product_name
 
 ///|
 fn bytes_from_hex(hex : String) -> Bytes {
@@ -256,25 +266,29 @@ fn p256_scalar_mult(
 }
 
 ///|
-fn secure_random_bytes(length : Int32) -> Bytes raise TransportError {
-  let out = Bytes::make(length, 0)
-  let status = native_secure_random(out, length)
-  if status != 0 {
-    raise TransportError("secure random generator failed (errno \{status})")
+fn random_bytes(
+  random : (Int32) -> Bytes?,
+  length : Int32,
+) -> Bytes raise TlsGenerateError {
+  match random(length) {
+    Some(bytes) => bytes
+    None => raise TlsGenerateError("secure random generator failed")
   }
-  out
 }
 
 ///|
-fn random_p256_scalar(c : P256Curve) -> @bigint.BigInt raise TransportError {
+fn random_p256_scalar(
+  c : P256Curve,
+  random : (Int32) -> Bytes?,
+) -> @bigint.BigInt raise TlsGenerateError {
   while true {
-    let bytes = secure_random_bytes(generated_certificate_scalar_bytes)
+    let bytes = random_bytes(random, generated_certificate_scalar_bytes)
     let scalar = @bigint.BigInt::from_octets(bytes).mod(c.n)
     if !scalar.is_zero() {
       return scalar
     }
   }
-  raise TransportError("could not generate a P-256 scalar")
+  raise TlsGenerateError("could not generate a P-256 scalar")
 }
 
 ///|
@@ -534,15 +548,15 @@ fn parse_ipv6_bytes(text : String) -> Bytes? {
 }
 
 ///|
-fn validate_dns_host(host : String) -> Unit raise TransportError {
+fn validate_dns_host(host : String) -> Unit raise TlsGenerateError {
   if host.length() == 0 || host.length() > 253 {
-    raise TransportError("invalid TLS host name: \{host}")
+    raise TlsGenerateError("invalid TLS host name: \{host}")
   }
   let labels = host.split(".").map(fn(part) { part.to_owned() }).collect()
   for label in labels {
     let bytes = @utf8.encode(label)
     if bytes.length() == 0 || bytes.length() > 63 {
-      raise TransportError("invalid TLS host name: \{host}")
+      raise TlsGenerateError("invalid TLS host name: \{host}")
     }
     for index in 0..<bytes.length() {
       let code = bytes[index].to_int()
@@ -550,24 +564,24 @@ fn validate_dns_host(host : String) -> Unit raise TransportError {
         (code >= 0x41 && code <= 0x5a) ||
         (code >= 0x61 && code <= 0x7a)
       if !(alphanumeric || code == 0x2d) {
-        raise TransportError("invalid TLS host name: \{host}")
+        raise TlsGenerateError("invalid TLS host name: \{host}")
       }
       if (index == 0 || index + 1 == bytes.length()) && code == 0x2d {
-        raise TransportError("invalid TLS host name: \{host}")
+        raise TlsGenerateError("invalid TLS host name: \{host}")
       }
     }
   }
 }
 
 ///|
-fn classify_server_host(host : String) -> ServerHostKind raise TransportError {
+fn classify_server_host(host : String) -> ServerHostKind raise TlsGenerateError {
   if host.is_empty() || host.length() > 253 || host.contains("\u0000") {
-    raise TransportError("invalid TLS host name: \{host}")
+    raise TlsGenerateError("invalid TLS host name: \{host}")
   }
   if host.contains(":") {
     match parse_ipv6_bytes(host) {
       Some(ip) => return Ip(ip)
-      None => raise TransportError("invalid TLS host name: \{host}")
+      None => raise TlsGenerateError("invalid TLS host name: \{host}")
     }
   }
   let bytes = @utf8.encode(host)
@@ -581,7 +595,7 @@ fn classify_server_host(host : String) -> ServerHostKind raise TransportError {
   if numeric_only {
     match parse_ipv4_bytes(host) {
       Some(ip) => return Ip(ip)
-      None => raise TransportError("invalid TLS host name: \{host}")
+      None => raise TlsGenerateError("invalid TLS host name: \{host}")
     }
   }
   validate_dns_host(host)
@@ -589,9 +603,13 @@ fn classify_server_host(host : String) -> ServerHostKind raise TransportError {
 }
 
 ///|
-fn validate_generated_hosts(hosts : Array[String]) -> Unit raise TransportError {
+/// Validate that `hosts` is non-empty and every entry is a DNS name or an IPv4
+/// or IPv6 literal.
+pub fn validate_generated_hosts(
+  hosts : Array[String],
+) -> Unit raise TlsGenerateError {
   if hosts.is_empty() {
-    raise TransportError(
+    raise TlsGenerateError(
       "TLS certificate generation requires at least one host",
     )
   }
@@ -601,7 +619,9 @@ fn validate_generated_hosts(hosts : Array[String]) -> Unit raise TransportError 
 }
 
 ///|
-fn subject_alt_name_value(hosts : Array[String]) -> Bytes raise TransportError {
+fn subject_alt_name_value(
+  hosts : Array[String],
+) -> Bytes raise TlsGenerateError {
   let names : Array[Bytes] = []
   for host in hosts {
     match classify_server_host(host) {
@@ -678,11 +698,12 @@ fn ecdsa_sign_p256(
   c : P256Curve,
   private_key : @bigint.BigInt,
   message : Bytes,
-) -> Bytes raise TransportError {
+  random : (Int32) -> Bytes?,
+) -> Bytes raise TlsGenerateError {
   let digest = @sha256.sum256(message)
   let e = p256_scalar_mod(c, @bigint.BigInt::from_octets(digest))
   while true {
-    let k = random_p256_scalar(c)
+    let k = random_p256_scalar(c, random)
     let (rx, _) = p256_scalar_mult(c, k, c.gx, c.gy)
     let r = p256_scalar_mod(c, rx)
     if r.is_zero() {
@@ -696,11 +717,12 @@ fn ecdsa_sign_p256(
     }
     return der_sequence([der_integer_uint(r), der_integer_uint(s)])
   }
-  raise TransportError("could not sign certificate")
+  raise TlsGenerateError("could not sign certificate")
 }
 
 ///|
-priv struct GeneratedCertificate {
+/// Generated self-signed leaf certificate and its PKCS#8 private key.
+pub(all) struct GeneratedCertificate {
   cert_der : Bytes
   cert_pem : Bytes
   key_pem : Bytes
@@ -731,20 +753,25 @@ fn pkcs8_private_key_der(
 }
 
 ///|
-fn generate_self_signed_certificate(
+/// Generate a self-signed ECDSA P-256 certificate for `hosts`. `now_seconds`
+/// is the Unix time used for the validity window; `random` supplies the random
+/// bytes for the private key, nonce, and serial number and is injected by the
+/// caller so this package stays free of platform I/O.
+pub fn generate_self_signed_certificate(
   hosts : Array[String],
   now_seconds : UInt64,
-) -> GeneratedCertificate raise TransportError {
+  random~ : (Int32) -> Bytes?,
+) -> GeneratedCertificate raise TlsGenerateError {
   validate_generated_hosts(hosts)
   let c = p256_curve
-  let private_key = random_p256_scalar(c)
+  let private_key = random_p256_scalar(c, random)
   let (pub_x, pub_y) = p256_scalar_mult(c, private_key, c.gx, c.gy)
   let point = concat_der([
     b"\x04",
     pub_x.to_octets(length=32),
     pub_y.to_octets(length=32),
   ])
-  let serial_bytes = secure_random_bytes(generated_certificate_serial_bytes)
+  let serial_bytes = random_bytes(random, generated_certificate_serial_bytes)
   let serial_raw : Array[Byte] = []
   for byte in serial_bytes {
     serial_raw.push(byte)
@@ -796,7 +823,7 @@ fn generate_self_signed_certificate(
     spki,
     extensions,
   ])
-  let signature = ecdsa_sign_p256(c, private_key, tbs)
+  let signature = ecdsa_sign_p256(c, private_key, tbs, random)
   let cert_der = der_sequence([
     tbs,
     sig_alg,

@@ -114,7 +114,8 @@ fn connection_has_inbound_publisher_for_track(
   conn : RelayConnection,
   key : String,
 ) -> Bool {
-  for (_, publisher) in conn.publishers {
+  for request_id in sorted_request_id_keys(conn.publishers) {
+    guard conn.publishers.get(request_id) is Some(publisher) else { continue }
     if publisher.track_key == key {
       return true
     }
@@ -127,7 +128,10 @@ fn connection_has_upstream_subscription_for_track(
   conn : RelayConnection,
   key : String,
 ) -> Bool {
-  for (_, subscription) in conn.upstream_subscriptions {
+  for request_id in sorted_request_id_keys(conn.upstream_subscriptions) {
+    guard conn.upstream_subscriptions.get(request_id) is Some(subscription) else {
+      continue
+    }
     if subscription.track_key == key {
       return true
     }
@@ -164,11 +168,14 @@ fn RelayCore::clear_outstanding_new_groups(
   self : RelayCore,
   hub : HubTrack,
 ) -> Unit {
-  for (connection_id, request_id) in hub.upstream_by_connection {
+  for connection_id in sorted_int64_keys(hub.upstream_by_connection) {
+    guard hub.upstream_by_connection.get(connection_id) is Some(request_id) else {
+      continue
+    }
     match self.connections.get(connection_id) {
       Some(conn) =>
         match conn.upstream_subscriptions.get(request_id) {
-          Some(subscription) => subscription.outstanding_new_group = None
+          Some(subscription) => subscription.source.outstanding_new_group = None
           None => ()
         }
       None => ()
@@ -178,7 +185,7 @@ fn RelayCore::clear_outstanding_new_groups(
     match self.connections.get(source.connection_id) {
       Some(conn) =>
         match conn.publishers.get(source.request_id) {
-          Some(publisher) => publisher.outstanding_new_group = None
+          Some(publisher) => publisher.source.outstanding_new_group = None
           None => ()
         }
       None => ()

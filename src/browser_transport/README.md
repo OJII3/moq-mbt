@@ -77,11 +77,10 @@ Stream opens check the adapter's pending-open and active-outgoing limits
 synchronously before returning `Accepted`. The browser's
 [`createUnidirectionalStream` / `createBidirectionalStream`](https://www.w3.org/TR/webtransport/)
 can still reject asynchronously with a local quota or stream-state error (for
-example `QuotaExceededError`). Because `SessionTransport::open_stream` has
-already returned `Accepted` and its completion callback has no retry outcome,
-such an asynchronous failure maps to `OpenFailed` and terminates the session
-through `TransportFailed` rather than retrying. Callers should keep concurrent
-stream opens within the adapter's limit.
+example `QuotaExceededError`). The completion callback classifies
+`QuotaExceededError` as `OpenRetry`, so the driver re-queues the open without
+terminating the session; only a connection-wide failure maps to `OpenFailed`
+and ends the session through `TransportFailed`.
 
 `SendCompleted` represents the backend's completion point; see `write_stream`
 and `StreamDataCommitted` for local acceptance and close semantics. A

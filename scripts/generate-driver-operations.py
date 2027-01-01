@@ -43,13 +43,25 @@ SESSION_SPECIAL_CASES = {
     "goaway_deadline_ms": "direct",
     "request_migration": "direct",
     "peer_max_request_updates": "direct",
+    "local_max_request_updates": "direct",
+    "local_max_filter_ranges": "direct",
+    "peer_max_filter_ranges": "direct",
     "datagram_track": "direct",
     "next_group_id": "direct",
     "auth_tokens": "direct",
     "register_published_track": "query",
+    "allocate_track_alias": "query",
+    "allocate_group_id": "query",
+    "expire_auth_token_alias": "query",
 }
 
 WRITER_EXCLUSIONS: dict[tuple[str, str], str] = {}
+
+# instead of generated from a `/// @effects-api` action-only method.
+HAND_WRITTEN_EFFECTS = {
+    ("Session", "subscribe_latest"),
+    ("Session", "update_subscription_latest"),
+}
 
 WRITER_SPECIAL_CASES = {
     ("ObjectGroupWriter", "token"): "direct",
@@ -250,6 +262,24 @@ def parse_source_params() -> dict[tuple[str, str], tuple[SourceParam, ...]]:
     return declarations
 
 
+def parse_effects_api_methods() -> set[tuple[str, str]]:
+    """Return the (receiver, name) pairs of private methods marked @effects-api."""
+    marked: set[tuple[str, str]] = set()
+    pattern = re.compile(
+        r"^/// @effects-api\nfn (Session|ObjectGroupWriter|ObjectWriter)::([A-Za-z0-9_]+)\(",
+        re.MULTILINE,
+    )
+    for path in sorted(SESSION_SRC_DIR.glob("*.mbt")):
+        if path.name.endswith("_test.mbt") or path.name.endswith("_wbtest.mbt"):
+            continue
+        if path.name == "session_effects_generated.mbt":
+            continue
+        text = path.read_text(encoding="utf-8")
+        for match in pattern.finditer(text):
+            marked.add((match.group(1), match.group(2)))
+    return marked
+
+
 def parse_session_type_names(text: str) -> set[str]:
     names: set[str] = set()
     pattern = re.compile(
@@ -292,7 +322,7 @@ def split_tuple_type(type_text: str) -> tuple[str, ...] | None:
 
 
 def classify_session_method(
-    method: MbtiMethod, qualify
+    method: MbtiMethod, qualify, use_effects: bool
 ) -> tuple[str, str]:
     name = method.name
     return_type = method.return_type
@@ -346,6 +376,13 @@ def classify_session_method(
             return "query", f"Result[{qualify(result[0])}, SessionOperationError]"
         raise ValueError(f"unknown special case kind {kind!r} for Session::{name}")
 
+    if not use_effects:
+        raise ValueError(
+            f"public Session method {name!r} has no @effects-api action-only method and is "
+            "not in SESSION_SPECIAL_CASES or SESSION_EXCLUSIONS in "
+            "scripts/generate-driver-operations.py; classify it explicitly"
+        )
+
     result = split_result_type(return_type)
     if result is None:
         raise ValueError(
@@ -381,7 +418,7 @@ def classify_session_method(
 
 
 def classify_writer_method(
-    method: MbtiMethod, qualify
+    method: MbtiMethod, qualify, use_effects: bool
 ) -> tuple[str, str]:
     key = (method.receiver, method.name)
     if key in WRITER_EXCLUSIONS:
@@ -403,6 +440,13 @@ def classify_writer_method(
                 )
             return "wrap_object_writer", "Result[SessionObjectWriter, SessionOperationError]"
         raise ValueError(f"unknown writer special case kind {kind!r} for {key}")
+
+    if not use_effects:
+        raise ValueError(
+            f"public {method.receiver} method {method.name!r} has no @effects-api "
+            "action-only method and is not in WRITER_SPECIAL_CASES or WRITER_EXCLUSIONS "
+            "in scripts/generate-driver-operations.py; classify it explicitly"
+        )
 
     result = split_result_type(method.return_type)
     if result is None:
@@ -535,7 +579,7 @@ def generate_session_method(
     qualify,
     use_effects: bool,
 ) -> str:
-    kind, return_type = classify_session_method(method, qualify)
+    kind, return_type = classify_session_method(method, qualify, use_effects)
     param_lines, args = build_params(method, source_params, qualify)
     name = method.name
     call_name = name + "_effects" if use_effects else name
@@ -628,7 +672,7 @@ def generate_writer_method(
     qualify,
     use_effects: bool,
 ) -> str:
-    kind, return_type = classify_writer_method(method, qualify)
+    kind, return_type = classify_writer_method(method, qualify, use_effects)
     param_lines, args = build_params(method, source_params, qualify)
     wrapper, _ = RECEIVER_WRAPPERS[method.receiver]
     name = method.name
@@ -710,6 +754,22 @@ def generate() -> str:
         (operation.receiver, operation.name): source_key
         for operation, _, source_key in operations
     }
+    effects_api_methods = parse_effects_api_methods()
+    for operation, use_effects, source_key in operations:
+        if (
+            use_effects
+            and (operation.receiver, operation.name) not in effects_api_methods
+            and (operation.receiver, operation.name) not in HAND_WRITTEN_EFFECTS
+        ):
+            raise ValueError(
+                f"public {operation.receiver}::{source_key[1]} has no matching private "
+                f"{operation.receiver}::{operation.name} marked with /// @effects-api"
+            )
+        if not use_effects and (operation.receiver, operation.name) in effects_api_methods:
+            raise ValueError(
+                f"{operation.receiver}::{operation.name} is marked @effects-api but also "
+                "declared public; remove one of the declarations"
+            )
 
     session_names = {method.name for method in methods if method.receiver == "Session"}
     unknown_exclusions = sorted(set(SESSION_EXCLUSIONS) - session_names)

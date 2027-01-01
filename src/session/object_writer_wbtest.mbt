@@ -188,7 +188,7 @@ test "incremental Object delivers two MiB using independent bounded chunks" {
 test "Object receive buffer rejects configured limit" {
   let config = SessionConfig::{
     control_stream_buffer_limit: 1024UL * 1024UL,
-    request_stream_buffer_limit: 65546UL,
+    request_stream_buffer_limit: @protocol.max_control_message_bytes(),
     fetch_data_buffer_limit: 1024UL * 1024UL,
     unclassified_stream_buffer_limit: 1024UL * 1024UL,
     max_object_buffer_bytes: 8UL,

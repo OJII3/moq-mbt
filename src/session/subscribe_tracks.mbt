@@ -47,86 +47,39 @@ fn Session::receive_peer_subscribe_tracks(
   stream : StreamId,
   message : @protocol.NamespaceRequestMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if !self.peer_request_id_valid(message.request_id) {
-    return Err(InvalidRequestId)
-  }
-  let request_id = RequestId(message.request_id)
-  if self.peer_request_id_seen(request_id) {
-    return Err(DuplicateRequestId)
-  }
-  self.router.map_peer_request(request_id, stream)
-  let token = InboundRequest::new(request_id, stream)
-  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
+  let start = match
+    self.begin_inbound_request(
+      stream,
+      message.request_id,
+      message.parameters,
+      message.track_namespace.is_reserved(),
+      false,
+      fn(token, error) {
+        self.emit_notice(
+          SubscribeTracks(PeerSubscribeTracksRejectedNotice(token, error)),
+        )
+      },
+      fn(parameters) {
+        if range_filters_invalid(parameters, self.local_max_filter_ranges) {
+          return Reject(@protocol.RequestErrorMessage::invalid_filter())
+        }
+        for (_, existing) in self.requests.all_inbound_subscribe_tracks() {
+          if existing.core.state.is_accepted() &&
+            namespace_prefixes_overlap(existing.prefix, message.track_namespace) {
+            return Reject(@protocol.RequestErrorMessage::prefix_overlap())
+          }
+        }
+        Proceed
+      },
+    ) {
     Ok(value) => value
-    Err(Close(error)) => return Err(error)
-    Err(Reject(code)) => {
-      let error = auth_token_request_error(code)
-      let bytes = match @protocol.encode_request_error(error) {
-        Ok(value) => value
-        Err(error) => return Err(Encoding(error))
-      }
-      self.emit_notice(
-        SubscribeTracks(PeerSubscribeTracksRejectedNotice(token, error)),
-      )
-      return Ok([SendFin(stream, bytes)])
-    }
+    Err(error) => return Err(error)
   }
-  if message.track_namespace.is_reserved() ||
-    @protocol.parameters_reference_reserved_namespace(parameters) {
-    let error = @protocol.RequestErrorMessage::does_not_exist()
-    let bytes = match @protocol.encode_request_error(error) {
-      Ok(value) => value
-      Err(error) => return Err(Encoding(error))
-    }
-    self.emit_notice(
-      SubscribeTracks(PeerSubscribeTracksRejectedNotice(token, error)),
-    )
-    return Ok([SendFin(stream, bytes)])
+  let (token, parameters) = match start {
+    Started(token, parameters) => (token, parameters)
+    Rejected(actions) => return Ok(actions)
   }
-  if self.control.goaway_sent() || self.control.goaway_received() {
-    let error = @protocol.RequestErrorMessage::going_away()
-    let bytes = match @protocol.encode_request_error(error) {
-      Ok(value) => value
-      Err(codec_error) => return Err(Encoding(codec_error))
-    }
-    self.emit_notice(
-      SubscribeTracks(PeerSubscribeTracksRejectedNotice(token, error)),
-    )
-    return Ok([SendFin(stream, bytes)])
-  }
-  if range_filters_invalid(parameters, self.local_max_filter_ranges) {
-    let error = match
-      @protocol.encode_request_error(
-        @protocol.RequestErrorMessage::invalid_filter(),
-      ) {
-      Ok(value) => value
-      Err(error) => return Err(Encoding(error))
-    }
-    self.emit_notice(
-      SubscribeTracks(
-        PeerSubscribeTracksRejectedNotice(
-          token,
-          @protocol.RequestErrorMessage::invalid_filter(),
-        ),
-      ),
-    )
-    return Ok([SendFin(stream, error)])
-  }
-  for
-    (_, existing) in self.requests.subscription_tracks.inbound_subscribe_tracks {
-    if existing.core.state.is_accepted() &&
-      namespace_prefixes_overlap(existing.prefix, message.track_namespace) {
-      let error = @protocol.RequestErrorMessage::prefix_overlap()
-      let bytes = match @protocol.encode_request_error(error) {
-        Ok(value) => value
-        Err(error) => return Err(Encoding(error))
-      }
-      self.emit_notice(
-        SubscribeTracks(PeerSubscribeTracksRejectedNotice(token, error)),
-      )
-      return Ok([SendFin(stream, bytes)])
-    }
-  }
+  let request_id = token.request_id()
   let inbound = InboundSubscribeTracks::{
     request_id,
     prefix: message.track_namespace,
@@ -136,7 +89,8 @@ fn Session::receive_peer_subscribe_tracks(
     skipped: [],
     end_notified: false,
   }
-  self.requests.subscription_tracks.inbound_subscribe_tracks[stream] = inbound
+  self.requests.map_peer_request(request_id, stream)
+  self.requests.insert_inbound_subscribe_tracks(stream, inbound)
   self.set_request_stream_owner(
     stream,
     InboundSubscribeTracks(inbound.request_id),
@@ -220,7 +174,7 @@ fn Session::receive_peer_subscribe_tracks_update(
   if self.peer_request_id_seen(update_id) {
     return Err(DuplicateRequestId)
   }
-  match self.router.owner(stream) {
+  match self.streams.owner(stream) {
     Some(owner) if owner.family() == InboundSubscribeTracksFamily => ()
     _ => return Err(UnknownStream)
   }
@@ -269,7 +223,7 @@ fn Session::receive_peer_subscribe_tracks_update(
       @protocol.RequestErrorMessage::does_not_exist(),
     )
   }
-  for (_, other) in self.requests.subscription_tracks.inbound_subscribe_tracks {
+  for (_, other) in self.requests.all_inbound_subscribe_tracks() {
     if other.request_id != inbound.request_id &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, prefix) {
@@ -328,13 +282,16 @@ fn Session::subscribe_tracks(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let request_id = self.allocate_request_id()
-  self.requests.subscription_tracks.subscribe_tracks_requests[request_id] = {
+  let request_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  self.requests.insert_subscribe_tracks_request(request_id, {
     prefix,
     parameters,
     core: RequestCore::new(self.buffer_counter, None),
     pending_update: None,
-  }
+  })
   Ok(
     (
       request_id,
@@ -418,11 +375,6 @@ fn Session::receive_subscribe_tracks_response(
     Err(error) => return Err(error)
   }
   request.core.response_buffer.append(bytes)
-  match
-    self.ensure_clock_for_buffered_frames(stream, request.core.response_buffer) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
   let actions : Array[SessionAction] = []
   while true {
     let context = if request.core.state.is_accepted() &&
@@ -576,7 +528,10 @@ fn Session::update_subscribe_tracks(
     Err(error) => return Err(error)
   }
   prepared.parameters.push(TrackNamespacePrefix(prefix))
-  let update_id = self.allocate_request_id()
+  let update_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let bytes = match
     @protocol.encode_request_update(
       { request_id: update_id.to_uint64(), parameters: prepared.parameters, },
@@ -616,8 +571,7 @@ fn Session::accept_subscribe_tracks(
   if !inbound.core.state.is_pending() {
     return Err(UnexpectedMessage)
   }
-  for
-    (other_stream, other) in self.requests.subscription_tracks.inbound_subscribe_tracks {
+  for (other_stream, other) in self.requests.all_inbound_subscribe_tracks() {
     if other_stream != stream &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, inbound.prefix) {
@@ -710,8 +664,7 @@ fn Session::accept_subscribe_tracks_update(
     return Err(RequestUpdatePending)
   }
   let (_, prefix) = inbound.pending_updates[0]
-  for
-    (other_stream, other) in self.requests.subscription_tracks.inbound_subscribe_tracks {
+  for (other_stream, other) in self.requests.all_inbound_subscribe_tracks() {
     if other_stream != stream &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, prefix) {
@@ -898,7 +851,7 @@ fn Session::end_subscribe_tracks_local_request(
   request_id : RequestId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let request = match self.requests.subscribe_tracks_request(request_id) {
     Some(value) => value
     None => return []
@@ -921,7 +874,7 @@ fn Session::end_inbound_subscribe_tracks_request(
   stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let inbound = match self.requests.inbound_subscribe_tracks(stream) {
     Some(value) => value
     None => return []

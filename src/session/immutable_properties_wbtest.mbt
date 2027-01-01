@@ -47,14 +47,18 @@ test "SUBSCRIBE_OK immutable track properties are honored" {
 ///|
 test "property filters match values inside immutable properties" {
   let properties = mt_immutable(mt_varint_property(0x02UL, 5UL))
-  let matching : FixedArray[@primitives.FilterSpan] = [
+  let matching : FixedArray[@protocol.FilterSpan] = [
     { start: 5UL, end: Some(5UL), },
   ]
-  let other : FixedArray[@primitives.FilterSpan] = [
+  let other : FixedArray[@protocol.FilterSpan] = [
     { start: 6UL, end: Some(6UL), },
   ]
-  assert_true(property_values_match(properties, 0x02UL, matching))
-  assert_false(property_values_match(properties, 0x02UL, other))
+  assert_true(
+    @protocol.property_varint_values_match(properties, 0x02UL, matching),
+  )
+  assert_false(
+    @protocol.property_varint_values_match(properties, 0x02UL, other),
+  )
 }
 
 ///|

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source scripts/lib/test-tls.sh
 
 task_tmp=$(mktemp -d)
 relay_pid=
@@ -69,13 +70,10 @@ fi
 scenario_timeout=${MOQ_RELAY_SCENARIO_TIMEOUT:-60s}
 browser_timeout=${MOQ_RELAY_BROWSER_TIMEOUT:-180s}
 
-if ! openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \
-  >"$task_tmp/cert.log" 2>&1; then
+if ! test_tls_generate_key "$task_tmp/key.pem" "$task_tmp/cert.log"; then
   fail "certificate key generation" "$task_tmp/cert.log"
 fi
-if ! openssl req -x509 -new -key "$task_tmp/key.pem" -sha256 -days 1 \
-  -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
-  -out "$task_tmp/cert.pem" >>"$task_tmp/cert.log" 2>&1; then
+if ! test_tls_generate_self_signed_cert "$task_tmp/key.pem" "$task_tmp/cert.pem" "$task_tmp/cert.log"; then
   fail "certificate generation" "$task_tmp/cert.log"
 fi
 if ! fingerprint=$(openssl x509 -in "$task_tmp/cert.pem" -outform DER \

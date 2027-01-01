@@ -279,6 +279,7 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
     SendStopped(stream, code) =>
       Some(SendStopped(stream, code.reinterpret_as_uint64()))
     PeerClosed(code) => Some(PeerClosed(code.reinterpret_as_uint64()))
+    LocalClosed(_) => None
     TransportClosed(status) => Some(TransportFailed(Backend(status.to_int64())))
     AllocationFailed => Some(TransportFailed(Internal))
     Connected
@@ -555,7 +556,11 @@ pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(
       self.driver.tick()
       self.completion_result()
     }
-    PeerClosed(_) | TransportClosed(_) | AllocationFailed | ShutdownComplete => {
+    PeerClosed(_)
+    | LocalClosed(_)
+    | TransportClosed(_)
+    | AllocationFailed
+    | ShutdownComplete => {
       let result = match session_event_from_transport_event(event) {
         Some(session_event) => self.driver.receive(session_event)
         None => self.completion_result()

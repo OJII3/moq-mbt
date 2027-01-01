@@ -4,7 +4,7 @@ pkgtype(kind: "library")
 
 options(
   "native-stub": [ "msquic.c", "posix_support.c" ],
-  link: { "native": { "cc-link-flags": "-lmsquic -lpthread" } },
+  link: { "native": { "cc-link-flags": "-lmsquic -lpthread -lssl -lcrypto" } },
 )
 
 import {
@@ -12,7 +12,7 @@ import {
   "OJII3/moq-mbt/http3",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
-  "moonbitlang/core/bigint",
+  "OJII3/moq-mbt/tls_generate",
   "moonbitlang/core/crypto/sha256",
   "moonbitlang/core/debug",
   "moonbitlang/core/deque",

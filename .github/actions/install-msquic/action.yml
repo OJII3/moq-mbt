@@ -1,0 +1,32 @@
+name: Install MsQuic native dependencies
+description: Install libmsquic and its headers for native MoonBit builds
+
+inputs:
+  msquic-version:
+    description: MsQuic release version to install
+    required: false
+    default: "2.6.4"
+
+runs:
+  using: composite
+  steps:
+    - name: Install MsQuic
+      shell: bash
+      env:
+        MSQUIC_VERSION: ${{ inputs.msquic-version }}
+      run: |
+        curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://packages.microsoft.com/ubuntu/24.04/prod/pool/main/libm/libmsquic/libmsquic_${MSQUIC_VERSION}_amd64.deb" -o "$RUNNER_TEMP/libmsquic.deb"
+        if ! sudo dpkg -i "$RUNNER_TEMP/libmsquic.deb"; then
+          sudo apt-get update
+          sudo apt-get install -f -y
+        fi
+        rm "$RUNNER_TEMP/libmsquic.deb"
+        for header in msquic.h msquic_posix.h quic_sal_stub.h; do
+          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/microsoft/msquic/v${MSQUIC_VERSION}/src/inc/$header" -o "$RUNNER_TEMP/$header"
+        done
+        sudo install -m 0644 "$RUNNER_TEMP"/*.h /usr/local/include/
+        sudo ldconfig
+        msquic_lib="$(ldconfig -p | awk '$1 == "libmsquic.so.2" { print $NF; exit }')"
+        test -n "$msquic_lib"
+        sudo ln -sf "$msquic_lib" /usr/local/lib/libmsquic.so
+        sudo ldconfig

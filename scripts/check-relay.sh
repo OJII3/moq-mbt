@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source scripts/lib/test-tls.sh
 
 task_tmp=$(mktemp -d)
 relay_pid=
@@ -50,11 +51,8 @@ elif ! moon build --target native src/cmd/relay_server src/cmd/setup_probe src/c
   fail "build" "$task_tmp/build.log"
 fi
 
-openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \
-  >"$task_tmp/openssl.log" 2>&1
-openssl req -x509 -new -key "$task_tmp/key.pem" -sha256 -days 1 \
-  -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
-  -out "$task_tmp/cert.pem" >>"$task_tmp/openssl.log" 2>&1
+test_tls_generate_key "$task_tmp/key.pem" "$task_tmp/openssl.log"
+test_tls_generate_self_signed_cert "$task_tmp/key.pem" "$task_tmp/cert.pem" "$task_tmp/openssl.log"
 
 port_arg=${MOQ_RELAY_PORT:-0}
 port=

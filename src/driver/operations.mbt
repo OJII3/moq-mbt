@@ -22,7 +22,6 @@ pub fn SessionOperationError::message(self : SessionOperationError) -> String {
         @session.TransportFailure::.. => "Transport failed"
       }
     Driver(PendingOverflow) => "Driver pending queue overflow"
-    Driver(HandshakeTimeout) => "Handshake timed out"
   }
 }
 

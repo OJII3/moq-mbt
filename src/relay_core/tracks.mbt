@@ -9,7 +9,8 @@ fn hub_track_is_removable(track : HubTrack) -> Bool {
 
 ///|
 fn RelayCore::maybe_remove_empty_track(self : RelayCore, key : String) -> Unit {
-  for (_, job) in self.upstream_fetches {
+  for job_id in sorted_int64_keys(self.upstream_fetches) {
+    guard self.upstream_fetches.get(job_id) is Some(job) else { continue }
     if job.track_key == key && !job.closed {
       return
     }
@@ -20,7 +21,10 @@ fn RelayCore::maybe_remove_empty_track(self : RelayCore, key : String) -> Unit {
   }
   for id in self.connection_ids() {
     guard self.connections.get(id) is Some(conn) else { continue }
-    for (_, subscription) in conn.upstream_subscriptions {
+    for request_id in sorted_request_id_keys(conn.upstream_subscriptions) {
+      guard conn.upstream_subscriptions.get(request_id) is Some(subscription) else {
+        continue
+      }
       if subscription.track_key == key {
         return
       }
@@ -56,7 +60,8 @@ fn RelayCore::has_active_upstream_fetch_for_track(
   self : RelayCore,
   key : String,
 ) -> Bool {
-  for (_, job) in self.upstream_fetches {
+  for job_id in sorted_int64_keys(self.upstream_fetches) {
+    guard self.upstream_fetches.get(job_id) is Some(job) else { continue }
     if !job.closed && job.track_key == key {
       return true
     }
@@ -68,7 +73,8 @@ fn RelayCore::has_active_upstream_fetch_for_track(
 fn RelayCore::find_reclaimable_retained_track(self : RelayCore) -> String? {
   let mut oldest_key : String? = None
   let mut oldest_seq = 0UL
-  for (key, track) in self.tracks {
+  for key in sorted_string_keys(self.tracks) {
+    guard self.tracks.get(key) is Some(track) else { continue }
     if !track.publishers.is_empty() || !track.links.is_empty() {
       continue
     }
@@ -91,7 +97,10 @@ fn RelayCore::find_reclaimable_retained_track(self : RelayCore) -> String? {
     let mut has_upstream = false
     for id in self.connection_ids() {
       guard self.connections.get(id) is Some(conn) else { continue }
-      for (_, subscription) in conn.upstream_subscriptions {
+      for request_id in sorted_request_id_keys(conn.upstream_subscriptions) {
+        guard conn.upstream_subscriptions.get(request_id) is Some(subscription) else {
+          continue
+        }
         if subscription.track_key == key {
           has_upstream = true
         }

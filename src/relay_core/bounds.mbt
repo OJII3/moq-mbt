@@ -10,6 +10,114 @@ fn buffer_would_exceed(current : UInt64, added : UInt64, cap : UInt64) -> Bool {
 }
 
 ///|
+priv enum BufferScope {
+  Connection(Int64)
+  Cache
+}
+
+///|
+priv struct BufferBudget {
+  mut buffered : UInt64
+  mut cached : UInt64
+  connections : Map[Int64, UInt64]
+}
+
+///|
+fn BufferBudget::new() -> BufferBudget {
+  { buffered: 0UL, cached: 0UL, connections: {}, }
+}
+
+///|
+fn saturating_sub(current : UInt64, bytes : UInt64) -> UInt64 {
+  if bytes >= current {
+    0UL
+  } else {
+    current - bytes
+  }
+}
+
+///|
+fn BufferBudget::add(
+  self : BufferBudget,
+  scope : BufferScope,
+  bytes : UInt64,
+) -> Unit {
+  if bytes == 0UL {
+    return
+  }
+  match scope {
+    Connection(connection_id) => {
+      self.buffered = self.buffered + bytes
+      let current = self.connections.get(connection_id).unwrap_or(0UL)
+      self.connections[connection_id] = current + bytes
+    }
+    Cache => self.cached = self.cached + bytes
+  }
+}
+
+///|
+fn BufferBudget::release(
+  self : BufferBudget,
+  scope : BufferScope,
+  bytes : UInt64,
+) -> Unit {
+  match scope {
+    Connection(connection_id) => {
+      self.buffered = saturating_sub(self.buffered, bytes)
+      let current = self.connections.get(connection_id).unwrap_or(0UL)
+      let remaining = saturating_sub(current, bytes)
+      if remaining == 0UL {
+        self.connections.remove(connection_id)
+      } else {
+        self.connections[connection_id] = remaining
+      }
+    }
+    Cache => self.cached = saturating_sub(self.cached, bytes)
+  }
+}
+
+///|
+fn BufferBudget::remove_connection(
+  self : BufferBudget,
+  connection_id : Int64,
+) -> Unit {
+  match self.connections.remove_and_get(connection_id) {
+    Some(bytes) => self.buffered = saturating_sub(self.buffered, bytes)
+    None => ()
+  }
+}
+
+///|
+fn BufferBudget::connection_bytes(
+  self : BufferBudget,
+  connection_id : Int64,
+) -> UInt64 {
+  self.connections.get(connection_id).unwrap_or(0UL)
+}
+
+///|
+fn BufferBudget::buffered_bytes(self : BufferBudget) -> UInt64 {
+  self.buffered
+}
+
+///|
+fn BufferBudget::cache_bytes(self : BufferBudget) -> UInt64 {
+  self.cached
+}
+
+///|
+fn BufferBudget::retained_bytes(self : BufferBudget) -> UInt64 {
+  self.buffered + self.cached
+}
+
+///|
+fn BufferBudget::clear(self : BufferBudget) -> Unit {
+  self.buffered = 0UL
+  self.cached = 0UL
+  self.connections.clear()
+}
+
+///|
 fn subgroup_frame_bytes(frame : @protocol.SubgroupFrame) -> UInt64 {
   frame_buffer_overhead_bytes +
   frame.properties.length().to_uint64() +

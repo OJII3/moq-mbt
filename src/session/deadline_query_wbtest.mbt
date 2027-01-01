@@ -103,21 +103,35 @@ test "send_goaway with a timeout sets a deadline after the clock is initialized"
 }
 
 ///|
-test "timed request GOAWAY requires an initialized clock and keeps the frame buffered" {
+test "timed peer request GOAWAY is accepted before the clock and armed on Clock" {
   let subscriber = subscriber_pending()
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
-  assert_eq(
-    subscriber.receive(StreamData(StreamId(30), goaway)),
-    Err(ClockNotInitialized),
-  )
-  assert_eq(subscriber.take_notices(), [])
-  assert_eq(subscriber.next_deadline_ms(), None)
-  ignore(subscriber.receive(Clock(100UL)))
-  assert_eq(subscriber.receive(StreamData(StreamId(30), b"")), Ok([]))
+  assert_eq(subscriber.receive(StreamData(StreamId(30), goaway)), Ok([]))
   assert_eq(subscriber.take_notices(), [
     Lifecycle(
       RequestGoAwayReceivedNotice(RequestId(0UL), StreamId(30), b"", 5UL),
     ),
   ])
+  assert_eq(subscriber.next_deadline_ms(), None)
+  ignore(subscriber.receive(Clock(100UL)))
+  assert_eq(subscriber.receive(StreamData(StreamId(30), b"")), Ok([]))
   assert_eq(subscriber.next_deadline_ms(), Some(105UL))
+}
+
+///|
+test "expired request GOAWAY deadline does not re-arm on later clocks" {
+  let subscriber = subscriber_pending()
+  assert_eq(subscriber.receive(Clock(100UL)), Ok([]))
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
+  assert_eq(subscriber.receive(StreamData(StreamId(30), goaway)), Ok([]))
+  ignore(subscriber.take_notices())
+  assert_eq(subscriber.next_deadline_ms(), Some(105UL))
+  assert_eq(
+    subscriber.receive(Clock(105UL)),
+    Ok([AbortSend(StreamId(30), 4UL), StopReceiving(StreamId(30), 4UL)]),
+  )
+  assert_eq(subscriber.next_deadline_ms(), None)
+  assert_eq(subscriber.receive(Clock(106UL)), Ok([]))
+  assert_eq(subscriber.receive(Clock(200UL)), Ok([]))
+  assert_eq(subscriber.next_deadline_ms(), None)
 }

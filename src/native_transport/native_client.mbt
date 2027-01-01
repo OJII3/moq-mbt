@@ -121,20 +121,26 @@ struct NativeClient[C] {
 }
 
 ///|
+let native_client_handshake_slice_ms : Int32 = 100
+
+///|
 /// Connect to a native MoQ endpoint, negotiate the version from the ALPN, and
 /// wait until the peer's SETUP has been received. `setup` is the local client
 /// SETUP.
 ///
-/// `trust` selects how the server certificate is verified.
+/// `trust` selects how the server certificate is verified. `version` is the
+/// MoQ version offered in TLS ALPN and passed to `Connection::connect_with_trust`.
+/// `handshake_timeout_ms` defaults to `transport_config.handshake_timeout_ms`.
 pub fn NativeClient::connect(
   host : String,
   port : Int32,
   setup : @protocol.Setup,
   trust~ : Trust = System,
+  version~ : @protocol.Version = Draft22,
   transport_config~ : TransportConfig = TransportConfig::default(),
   session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
-  handshake_timeout_ms~ : UInt64 = 10000UL,
+  handshake_timeout_ms~ : UInt64? = None,
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[Connection], NativeClientError] {
   let connection = Connection::connect_with_trust(
@@ -142,15 +148,20 @@ pub fn NativeClient::connect(
     port,
     trust~,
     config=transport_config,
+    version~,
   ) catch {
     error => return Err(Connection(error))
+  }
+  let handshake_timeout = match handshake_timeout_ms {
+    Some(value) => value
+    None => transport_config.handshake_timeout_ms.to_uint64()
   }
   NativeClient::from_connection(
     connection,
     setup,
     session_config~,
     driver_config~,
-    handshake_timeout_ms~,
+    handshake_timeout_ms=handshake_timeout,
     clock~,
   )
 }
@@ -165,7 +176,7 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
   setup : @protocol.Setup,
   session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
-  handshake_timeout_ms~ : UInt64 = 10000UL,
+  handshake_timeout_ms~ : UInt64 = TransportConfig::default().handshake_timeout_ms.to_uint64(),
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[C], NativeClientError] {
   let deadline = clock() + handshake_timeout_ms
@@ -175,7 +186,7 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
       connection.close_connection_now(0)
       return Err(Timeout)
     }
-    let event = connection.next_event(100) catch {
+    let event = connection.next_event(native_client_handshake_slice_ms) catch {
       error => {
         connection.close_connection_now(0)
         return Err(Connection(error))
@@ -282,7 +293,12 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
       return Err(Timeout)
     }
     let remaining = deadline - now
-    let wait : Int32 = if remaining > 100UL { 100 } else { remaining.to_int() }
+    let wait : Int32 = if remaining >
+      native_client_handshake_slice_ms.to_uint64() {
+      native_client_handshake_slice_ms
+    } else {
+      remaining.to_int()
+    }
     match client.next_notice(timeout_ms=wait) {
       Ok(Value(notice)) =>
         match notice {
@@ -526,6 +542,14 @@ fn[C : NativeConnectionOps] NativeClient::pump_once(
   match event {
     Timeout => Ok(TimedOut)
     PeerClosed(code) => {
+      self.close_code = Some(code)
+      let result = self.deliver_event(event)
+      match result {
+        Err(error) => Err(error)
+        Ok(_) => Ok(Progressed)
+      }
+    }
+    LocalClosed(code) => {
       self.close_code = Some(code)
       let result = self.deliver_event(event)
       match result {

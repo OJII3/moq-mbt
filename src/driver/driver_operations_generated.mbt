@@ -274,8 +274,8 @@ pub fn SessionOperations::expire_auth_token_alias(
 pub fn SessionOperations::fetch_track(
   self : SessionOperations,
   track : @protocol.TrackName,
-  start : @primitives.FetchLocation,
-  end : @primitives.FetchLocation,
+  start : @protocol.FetchLocation,
+  end : @protocol.FetchLocation,
   parameters : Array[@protocol.MessageParameter],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
@@ -289,7 +289,7 @@ pub fn SessionOperations::fetch_track(
 pub fn SessionOperations::fill_fetch_bounds(
   self : SessionOperations,
   request_id : @session.RequestId,
-) -> (@primitives.FetchLocation, @primitives.FetchLocation)? {
+) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
   self.session.fill_fetch_bounds(request_id)
 }
 
@@ -362,6 +362,22 @@ pub fn SessionOperations::goaway_received(self : SessionOperations) -> Bool {
 /// Whether the owning driver or its session has reached a terminal closed state.
 pub fn SessionOperations::is_closed(self : SessionOperations) -> Bool {
   (self.is_driver_closed)()
+}
+
+///|
+/// Forward `Session::local_max_filter_ranges` to the underlying session state.
+pub fn SessionOperations::local_max_filter_ranges(
+  self : SessionOperations,
+) -> UInt64 {
+  self.session.local_max_filter_ranges()
+}
+
+///|
+/// Forward `Session::local_max_request_updates` to the underlying session state.
+pub fn SessionOperations::local_max_request_updates(
+  self : SessionOperations,
+) -> UInt64 {
+  self.session.local_max_request_updates()
 }
 
 ///|
@@ -438,6 +454,14 @@ pub fn SessionOperations::open_object_stream(
   self.run_with_effects(fn() {
     session.open_object_stream_effects(subscription_stream, header)
   })
+}
+
+///|
+/// Forward `Session::peer_max_filter_ranges` to the underlying session state.
+pub fn SessionOperations::peer_max_filter_ranges(
+  self : SessionOperations,
+) -> UInt64 {
+  self.session.peer_max_filter_ranges()
 }
 
 ///|

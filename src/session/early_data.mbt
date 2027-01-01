@@ -3,19 +3,11 @@ priv struct EarlyDataState {
   datagrams : Map[TrackAlias, Array[Bytes]]
   mut datagram_count : UInt64
   mut datagram_bytes : UInt64
-  early_streams : Array[StreamId]
-  mut early_stream_count : UInt64
 }
 
 ///|
 fn EarlyDataState::new() -> EarlyDataState {
-  {
-    datagrams: {},
-    datagram_count: 0UL,
-    datagram_bytes: 0UL,
-    early_streams: [],
-    early_stream_count: 0UL,
-  }
+  { datagrams: {}, datagram_count: 0UL, datagram_bytes: 0UL, }
 }
 
 ///|
@@ -23,32 +15,6 @@ fn EarlyDataState::clear(self : EarlyDataState) -> Unit {
   self.datagrams.clear()
   self.datagram_count = 0UL
   self.datagram_bytes = 0UL
-  self.early_streams.clear()
-  self.early_stream_count = 0UL
-}
-
-///|
-fn EarlyDataState::add_stream(self : EarlyDataState, stream : StreamId) -> Unit {
-  self.early_streams.push(stream)
-  self.early_stream_count = self.early_stream_count + 1UL
-}
-
-///|
-fn EarlyDataState::remove_stream(
-  self : EarlyDataState,
-  stream : StreamId,
-) -> Unit {
-  let mut index = 0
-  while index < self.early_streams.length() {
-    if self.early_streams[index] == stream {
-      ignore(self.early_streams.remove(index))
-      if self.early_stream_count > 0UL {
-        self.early_stream_count = self.early_stream_count - 1UL
-      }
-      return
-    }
-    index = index + 1
-  }
 }
 
 ///|
@@ -235,14 +201,14 @@ fn Session::stop_early_streams_in(
 ) -> Array[SessionAction] {
   let actions : Array[SessionAction] = []
   for stream in candidates {
-    match self.objects.incoming(stream) {
+    match self.streams.incoming(stream) {
       Some(state) if state.early => {
         let peer_finished = state.peer_finished
         self.release_incoming_object_stream(stream)
         if peer_finished {
-          self.router.clear_stream_kind(stream)
+          self.streams.clear_stream_kind(stream)
         } else {
-          self.objects.ignore_stream(stream, request_id, false)
+          self.streams.ignore_stream(stream, request_id, false)
           match stop_code {
             Some(code) => actions.push(StopReceiving(stream, code))
             None => ()
@@ -263,8 +229,8 @@ fn Session::stop_early_object_streams_for_alias(
   stop_code : UInt64?,
 ) -> Array[SessionAction] {
   let candidates : Array[StreamId] = []
-  for stream in self.objects.early.early_streams {
-    match self.objects.incoming(stream) {
+  for stream in self.streams.early_streams() {
+    match self.streams.incoming(stream) {
       Some(state) if state.early && state.early_alias == Some(track_alias) =>
         candidates.push(stream)
       _ => ()
@@ -280,8 +246,8 @@ fn Session::stop_unclaimed_early_object_streams(
   stop_code : UInt64?,
 ) -> Array[SessionAction] {
   let candidates : Array[StreamId] = []
-  for stream in self.objects.early.early_streams {
-    match self.objects.incoming(stream) {
+  for stream in self.streams.early_streams() {
+    match self.streams.incoming(stream) {
       Some(state) if state.early =>
         match state.early_alias {
           Some(track_alias) if self.requests.track_alias_request(track_alias)
@@ -298,11 +264,11 @@ fn Session::stop_unclaimed_early_object_streams(
 fn Session::drain_early_object_streams_for_alias(
   self : Session,
   track_alias : TrackAlias,
-) -> Result[Array[SessionAction], SessionError] {
+) -> Array[SessionAction] {
   let actions : Array[SessionAction] = []
   let candidates : Array[StreamId] = []
-  for stream in self.objects.early.early_streams {
-    match self.objects.incoming(stream) {
+  for stream in self.streams.early_streams() {
+    match self.streams.incoming(stream) {
       Some(state) if state.early && state.early_alias == Some(track_alias) =>
         candidates.push(stream)
       _ => ()
@@ -312,7 +278,7 @@ fn Session::drain_early_object_streams_for_alias(
     if self.lifecycle.is_closed() {
       break
     }
-    match self.objects.incoming(stream) {
+    match self.streams.incoming(stream) {
       Some(state) if state.early && state.early_alias == Some(track_alias) => {
         let notice_start = self.notices.length()
         match self.process_incoming_object_stream(stream, state) {
@@ -321,14 +287,20 @@ fn Session::drain_early_object_streams_for_alias(
             self.rollback_notices(notice_start)
             match self.resolve_error_actions(StreamData(stream, b""), error) {
               Some(handled) => actions.append(handled)
-              None => return Err(error)
+              None => {
+                let code = @protocol.session_error_protocol_violation
+                actions.append(
+                  self.end_session(Local(code, b""), Some(code), b""),
+                )
+                return actions
+              }
             }
           }
         }
         if self.lifecycle.is_closed() {
           break
         }
-        match self.objects.incoming(stream) {
+        match self.streams.incoming(stream) {
           Some(state) if state.route is Some(_) && state.peer_finished => {
             let notice_start = self.notices.length()
             match self.finish_routed_object_stream(stream, state) {
@@ -338,7 +310,13 @@ fn Session::drain_early_object_streams_for_alias(
                 match
                   self.resolve_error_actions(StreamData(stream, b""), error) {
                   Some(handled) => actions.append(handled)
-                  None => return Err(error)
+                  None => {
+                    let code = @protocol.session_error_protocol_violation
+                    actions.append(
+                      self.end_session(Local(code, b""), Some(code), b""),
+                    )
+                    return actions
+                  }
                 }
               }
             }
@@ -349,7 +327,7 @@ fn Session::drain_early_object_streams_for_alias(
       _ => ()
     }
   }
-  Ok(actions)
+  actions
 }
 
 ///|

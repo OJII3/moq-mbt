@@ -6,8 +6,11 @@
   and new API, the migration path, and the affected package.
 - Keep `moon.mod` `version` and `protocol/version.mbt` `implementation_version`
   in sync. `scripts/check-version-sync.sh` verifies this in CI; do not hardcode
-  the version or `product/version` implementation names outside
-  `protocol/version.mbt`.
+  the version, ALPN, or `product/version` implementation names outside
+  `protocol/version.mbt`. Use the product name constants
+  (`native_probe_product_name`, `relay_product_name`,
+  `native_example_product_name`) with `implementation_name` /
+  `implementation_name_bytes`.
 - Prefer keeping a deprecated API over removing it immediately. Put deprecated
   blocks in the package's `deprecated.mbt` with `#deprecated("...")` and a
   pointer to the replacement, keep them for at least one minor release, and

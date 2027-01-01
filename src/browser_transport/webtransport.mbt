@@ -40,7 +40,7 @@ pub fn WebTransportError::message(self : WebTransportError) -> String {
     InvalidCloseCode(code) =>
       "WebTransport close code must be an unsigned 32-bit integer, got \{code}"
     CloseReasonTooLong(length) =>
-      "WebTransport close reason is \{length} UTF-8 bytes; the limit is 1024"
+      "WebTransport close reason is \{length} UTF-8 bytes; the limit is \{@http3.max_close_reason_bytes}"
   }
 }
 
@@ -106,6 +106,7 @@ pub fn WebTransportConnection::connect(
     Ok(url) => url
     Err(error) => return Err(error)
   }
+  let config = config.sanitized()
   let connection_box : Ref[WebTransportConnection?] = Ref(None)
   let raw_box : Ref[@js.Any?] = Ref(None)
   let api_unavailable = Ref(false)
@@ -583,11 +584,11 @@ pub fn WebTransportConnection::close(
   close_code : Int64,
   reason : String,
 ) -> Result[Unit, WebTransportError] {
-  if close_code < 0L || close_code > 4294967295L {
+  if close_code < 0L || close_code > @http3.max_close_code {
     return Err(InvalidCloseCode(close_code))
   }
   let reason_bytes = @utf8.encode(reason).length()
-  if reason_bytes > 1024 {
+  if reason_bytes > @http3.max_close_reason_bytes {
     return Err(CloseReasonTooLong(reason_bytes))
   }
   if !self.locally_closed.val {

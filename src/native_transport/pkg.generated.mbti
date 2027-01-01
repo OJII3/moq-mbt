@@ -13,6 +13,12 @@ pub fn is_stream_send_side_closed(TransportError) -> Bool
 
 pub fn monotonic_now_ms() -> UInt64
 
+pub fn moq_code_to_application_error_code(Int64) -> UInt32
+
+pub fn moq_code_to_webtransport_error_code(Int64) -> Int64
+
+pub fn webtransport_error_code_to_moq_code(UInt64) -> Int64
+
 // Errors
 #derive(@debug.Debug)
 pub(all) suberror TransportError {
@@ -43,7 +49,7 @@ pub fn BindAddressFamily::to_repr(Self) -> @debug.Repr
 
 type CertificateHttpServer
 pub fn CertificateHttpServer::close(Self) -> Unit
-pub fn CertificateHttpServer::listen(String, Int32, Bytes) -> Self raise TransportError
+pub fn CertificateHttpServer::listen(String, Int32, Bytes, clock? : () -> UInt64) -> Self raise TransportError
 pub fn CertificateHttpServer::poll(Self) -> Unit
 pub fn CertificateHttpServer::port(Self) -> Int32
 
@@ -119,6 +125,7 @@ pub(all) enum Event {
   SendCompleted(@session.StreamId, Bool)
   StreamDataCommitted(@session.StreamId)
   PeerClosed(Int64)
+  LocalClosed(Int64)
   TransportClosed(Int32)
   ShutdownComplete
   AllocationFailed
@@ -141,7 +148,7 @@ pub fn ExecutionProfile::to_repr(Self) -> @debug.Repr
 type NativeClient[C]
 pub fn[C] NativeClient::backpressured(Self[C]) -> Bool
 pub fn[C : NativeConnectionOps] NativeClient::close(Self[C], error_code? : Int64) -> Unit
-pub fn NativeClient::connect(String, Int32, @protocol.Setup, trust? : Trust, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
+pub fn NativeClient::connect(String, Int32, @protocol.Setup, trust? : Trust, version? : @protocol.Version, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::from_connection(C, @protocol.Setup, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[C], NativeClientError]
 pub fn[C] NativeClient::input_backpressured(Self[C]) -> Bool
 pub fn[C] NativeClient::is_closed(Self[C]) -> Bool
@@ -182,9 +189,6 @@ pub(all) enum NativeClientWait[T] {
 pub fn[T : Eq] NativeClientWait::equal(Self[T], Self[T]) -> Bool
 pub fn[T : Eq] NativeClientWait::not_equal(Self[T], Self[T]) -> Bool
 pub fn[T : @debug.Debug] NativeClientWait::to_repr(Self[T]) -> @debug.Repr
-
-#derive(Eq, @debug.Debug)
-type NativeEventCodes
 
 type QuicSessionDriver[T]
 pub fn[T] QuicSessionDriver::backpressured(Self[T]) -> Bool
@@ -242,9 +246,6 @@ pub fn Server::listen_tls(ServerTls, String, Int32, config? : TransportConfig, v
 pub fn Server::port(Self) -> Int32 raise TransportError
 pub fn Server::wait(Self, UInt64, Int32) -> UInt64 raise TransportError
 
-#derive(Eq, @debug.Debug)
-type ServerStatusCodes
-
 #non_exhaustive
 #derive(@debug.Debug)
 pub(all) enum ServerTls {
@@ -290,6 +291,7 @@ pub(all) struct TransportConfig {
   handshake_timeout_ms : Int32
   idle_timeout_ms : Int32
   max_datagram_sends : Int32
+  max_pending_actions : Int32
   execution_profile : ExecutionProfile
   send_buffering : Bool
   datagram_receive : Bool
@@ -327,6 +329,37 @@ pub(all) struct TrustRoots {
   system : Bool
 }
 
+pub struct WebTransportAdapter {
+  // private fields
+}
+pub fn WebTransportAdapter::abort_send_stream(Self, Int64, Int64) -> Unit raise TransportError
+pub fn WebTransportAdapter::close(Self, error_code? : Int64) -> Unit
+pub fn WebTransportAdapter::close_connection(Self, Int64) -> Unit
+pub fn WebTransportAdapter::close_connection_now(Self, Int64) -> Unit
+pub fn WebTransportAdapter::datagram_send_capability(Self) -> DatagramSendCapability
+pub fn WebTransportAdapter::handshake_error(Self) -> String?
+pub fn WebTransportAdapter::initial_destination_connection_id(Self) -> Bytes? raise TransportError
+pub fn WebTransportAdapter::is_terminal(Self) -> Bool
+pub fn WebTransportAdapter::negotiated_alpn(Self) -> Bytes? raise TransportError
+pub fn WebTransportAdapter::negotiated_protocol(Self) -> String?
+pub fn WebTransportAdapter::negotiated_version(Self) -> @protocol.Version?
+pub fn WebTransportAdapter::new_client(Connection, String, String, String, TransportConfig) -> Self
+pub fn WebTransportAdapter::new_server(Connection, Int64, String, TransportConfig, initial_capability? : DatagramSendCapability?) -> Self
+pub fn WebTransportAdapter::next_event(Self, Int32) -> Event raise TransportError
+pub fn WebTransportAdapter::on_close(Self, () -> Unit) -> Unit
+pub fn WebTransportAdapter::on_raw_event(Self, Event) -> Unit
+pub fn WebTransportAdapter::open_bidi_stream(Self) -> Int64 raise TransportError
+pub fn WebTransportAdapter::open_uni_stream(Self) -> Int64 raise TransportError
+pub fn WebTransportAdapter::poll_close_connection(Self, UInt64, UInt64) -> Bool
+pub fn WebTransportAdapter::pump(Self) -> Unit
+pub fn WebTransportAdapter::raw_connected(Self) -> Bool
+pub fn WebTransportAdapter::send_bytes(Self, Int64, Bytes, fin~ : Bool) -> Unit raise TransportError
+pub fn WebTransportAdapter::send_datagram_bytes(Self, Bytes) -> DatagramSendId raise TransportError
+pub fn WebTransportAdapter::session_established(Self) -> Bool
+pub fn WebTransportAdapter::session_id(Self) -> Int64?
+pub fn WebTransportAdapter::stop_receiving_stream(Self, Int64, Int64) -> Unit raise TransportError
+pub fn WebTransportAdapter::stream_capacity(Self) -> Bool raise TransportError
+
 pub struct WebTransportConnection {
   // private fields
 }
@@ -343,6 +376,12 @@ pub fn WebTransportConnection::offered_version(Self) -> @protocol.Version
 pub fn WebTransportConnection::session_established(Self) -> Bool
 pub impl ConnectionOps for WebTransportConnection
 pub impl NativeConnectionOps for WebTransportConnection
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WebTransportRole {
+  ClientRole
+  ServerRole
+}
 
 // Type aliases
 

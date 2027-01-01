@@ -46,10 +46,13 @@ test "datagram send preflight reports disabled, size, and queue limits" {
 }
 
 ///|
-test "stream send completion releases only its matching queued buffer" {
-  let send_sizes : Map[Int64, @deque.Deque[Int32]] = Map([])
-  send_sizes[7L] = @deque.from_array([4, 5])
-  send_sizes[11L] = @deque.from_array([6])
+test "stream send completion releases the reported buffer length in any order" {
+  let send_sizes : Map[Int64, Int32] = Map([])
+  send_sizes[7L] = 9
+  send_sizes[11L] = 6
+  let send_counts : Map[Int64, Int32] = Map([])
+  send_counts[7L] = 2
+  send_counts[11L] = 1
   let connection = Connection::{
     raw: None,
     config: TransportConfig::default(),
@@ -64,9 +67,11 @@ test "stream send completion releases only its matching queued buffer" {
     close_observers: [],
     streams: {},
     stream_origins: {},
+    paused_receive_streams: {},
     active_incoming: 0,
     active_outgoing: 0,
     send_sizes,
+    send_counts,
     datagram_send_sizes: {},
     next_datagram_id: 1L,
     pending_sends: 3,
@@ -74,24 +79,78 @@ test "stream send completion releases only its matching queued buffer" {
     pending_datagram_bytes: 0,
     pending_datagrams: 0,
     fingerprint_pins: [],
+    verify_roots_pem: None,
+    server_name: "",
   }
-  connection.record_send_complete(11L)
+  connection.record_send_complete(11L, 6)
   assert_eq(connection.pending_send_bytes, 9)
   assert_eq(connection.pending_sends, 2)
   assert_true(connection.send_sizes.get(11L) is None)
-  assert_eq(connection.send_sizes.get(7L).unwrap().to_array(), [4, 5])
+  assert_eq(connection.send_sizes.get(7L), Some(9))
 
-  connection.record_send_complete(7L)
-  assert_eq(connection.pending_send_bytes, 5)
+  connection.record_send_complete(7L, 5)
+  assert_eq(connection.pending_send_bytes, 4)
   assert_eq(connection.pending_sends, 1)
-  assert_eq(connection.send_sizes.get(7L).unwrap().to_array(), [5])
+  assert_eq(connection.send_sizes.get(7L), Some(4))
 
-  connection.record_send_complete(7L)
+  connection.record_send_complete(7L, 4)
   assert_eq(connection.pending_send_bytes, 0)
   assert_eq(connection.pending_sends, 0)
   assert_true(connection.send_sizes.get(7L) is None)
 
-  connection.record_send_complete(99L)
+  connection.record_send_complete(99L, 1)
+  assert_eq(connection.pending_send_bytes, 0)
+  assert_eq(connection.pending_sends, 0)
+}
+
+///|
+test "closing a stream releases its purged pending send accounting" {
+  let send_sizes : Map[Int64, Int32] = Map([])
+  send_sizes[7L] = 9
+  send_sizes[11L] = 6
+  let send_counts : Map[Int64, Int32] = Map([])
+  send_counts[7L] = 2
+  send_counts[11L] = 1
+  let connection = Connection::{
+    raw: None,
+    config: TransportConfig::default(),
+    version: Draft22,
+    closing: false,
+    close_started_ms: None,
+    force_shutdown_requested: false,
+    force_shutdown_ms: None,
+    event_queue_failed: false,
+    negotiated_alpn: None,
+    datagram_capability: { enabled: false, max_length: 0, },
+    close_observers: [],
+    streams: {},
+    stream_origins: {},
+    paused_receive_streams: {},
+    active_incoming: 0,
+    active_outgoing: 0,
+    send_sizes,
+    send_counts,
+    datagram_send_sizes: {},
+    next_datagram_id: 1L,
+    pending_sends: 3,
+    pending_send_bytes: 15,
+    pending_datagram_bytes: 0,
+    pending_datagrams: 0,
+    fingerprint_pins: [],
+    verify_roots_pem: None,
+    server_name: "",
+  }
+  connection.release_stream_sends(7L)
+  assert_eq(connection.pending_send_bytes, 6)
+  assert_eq(connection.pending_sends, 1)
+  assert_true(connection.send_sizes.get(7L) is None)
+  assert_true(connection.send_counts.get(7L) is None)
+  assert_eq(connection.send_sizes.get(11L), Some(6))
+  assert_eq(connection.send_counts.get(11L), Some(1))
+  connection.release_stream_sends(7L)
+  assert_eq(connection.pending_send_bytes, 6)
+  assert_eq(connection.pending_sends, 1)
+  connection.release_stream_sends(11L)
   assert_eq(connection.pending_send_bytes, 0)
   assert_eq(connection.pending_sends, 0)
 }
@@ -112,9 +171,11 @@ test "interim datagram states retain buffers and final states release them" {
     close_observers: [],
     streams: {},
     stream_origins: {},
+    paused_receive_streams: {},
     active_incoming: 0,
     active_outgoing: 0,
     send_sizes: {},
+    send_counts: {},
     datagram_send_sizes: {},
     next_datagram_id: 3L,
     pending_sends: 0,
@@ -122,6 +183,8 @@ test "interim datagram states retain buffers and final states release them" {
     pending_datagram_bytes: 9,
     pending_datagrams: 2,
     fingerprint_pins: [],
+    verify_roots_pem: None,
+    server_name: "",
   }
   connection.datagram_send_sizes[1L] = 5
   connection.datagram_send_sizes[2L] = 4

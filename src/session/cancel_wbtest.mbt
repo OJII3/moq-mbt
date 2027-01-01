@@ -245,6 +245,50 @@ test "cancellation of a peer SUBSCRIBE is idempotent and leaves its PUBLISH acti
 }
 
 ///|
+test "ending an accepted inbound subscription unlinks it from the publisher" {
+  let publisher = publisher_announced()
+  let track = publisher_track()
+  cancellation_accept_peer_subscription(publisher, 1UL, 40, track, 1UL)
+  let owner = publisher.requests
+    .record(TrackRequestRecord(RequestId(0UL)))
+    .unwrap()
+  assert_eq(owner.subscription_streams, [StreamId(20), StreamId(40)])
+  ignore(publisher.cancel_request(1UL))
+  ignore(publisher.take_notices())
+  assert_true(publisher.requests.published_subscription(StreamId(40)) is None)
+  assert_eq(owner.subscription_streams, [StreamId(20)])
+}
+
+///|
+test "ending a pending inbound subscription unlinks it from the publisher" {
+  let publisher = publisher_announced()
+  let track = publisher_track()
+  ignore(
+    publisher
+    .receive(InboundStreamStarted(StreamId(40), Bidirectional))
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subscribe({ request_id: 1UL, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(publisher.take_notices())
+  let owner = publisher.requests
+    .record(TrackRequestRecord(RequestId(0UL)))
+    .unwrap()
+  assert_eq(owner.subscription_streams, [StreamId(20), StreamId(40)])
+  ignore(publisher.cancel_request(1UL))
+  ignore(publisher.take_notices())
+  assert_eq(owner.subscription_streams, [StreamId(20)])
+}
+
+///|
 fn cancellation_publish_track(
   publisher : Session,
   track : @protocol.TrackName,

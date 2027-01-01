@@ -121,6 +121,18 @@ fn test_verify_cert_signature(
 }
 
 ///|
+fn test_random_bytes(length : Int32) -> Bytes? {
+  if length <= 0 {
+    return None
+  }
+  let out : Array[Byte] = []
+  for index in 0..<length {
+    out.push(((index * 7 + 1) & 0xff).to_byte())
+  }
+  Some(Bytes::from_array(out))
+}
+
+///|
 test "generated certificate carries SAN, validity, ECDSA P-256 and a valid signature" {
   let utc_node = test_der_node(x509_time_der(1767225600UL), 0).unwrap()
   assert_eq(utc_node.tag, 0x17)
@@ -138,6 +150,7 @@ test "generated certificate carries SAN, validity, ECDSA P-256 and a valid signa
   let generated = generate_self_signed_certificate(
     ["localhost", "127.0.0.1", "::1"],
     1767225600UL,
+    random=test_random_bytes,
   )
   let cert = generated.cert_der
   let root = test_der_node(cert, 0).unwrap()
@@ -175,7 +188,7 @@ test "generated certificate carries SAN, validity, ECDSA P-256 and a valid signa
     test_node_bytes(cert, attribute_children[1]),
   )
   assert_true(common_name.length() <= 64)
-  assert_eq(common_name, "moq-mbt")
+  assert_eq(common_name, @protocol.native_probe_product_name)
   let validity = tbs_children[4]
   let validity_children = test_der_children(cert, validity)
   assert_eq(
@@ -290,61 +303,21 @@ test "server host parsing distinguishes IP literals and DNS names" {
     ignore(classify_server_host("-bad"))
     false
   } catch {
-    TransportError(_) => true
-    _ => false
+    TlsGenerateError(_) => true
   }
   assert_true(bad_dns)
   let bad_ip = try {
     ignore(classify_server_host("999.1.1.1"))
     false
   } catch {
-    TransportError(_) => true
-    _ => false
+    TlsGenerateError(_) => true
   }
   assert_true(bad_ip)
   let empty_hosts = try {
     validate_generated_hosts([])
     false
   } catch {
-    TransportError(_) => true
-    _ => false
+    TlsGenerateError(_) => true
   }
   assert_true(empty_hosts)
-}
-
-///|
-test "ServerTls validates sources before listening" {
-  let empty_files = try {
-    ServerTls::files("", "key.pem").validate()
-    ""
-  } catch {
-    TransportError(message) => message
-    _ => "unexpected error"
-  }
-  assert_eq(empty_files, "invalid certificate path")
-  let empty_key = try {
-    ServerTls::files("cert.pem", "").validate()
-    ""
-  } catch {
-    TransportError(message) => message
-    _ => "unexpected error"
-  }
-  assert_eq(empty_key, "invalid private key path")
-  let empty_hosts = try {
-    ServerTls::generate([]).validate()
-    ""
-  } catch {
-    TransportError(message) => message
-    _ => "unexpected error"
-  }
-  assert_true(empty_hosts.contains("at least one host"))
-  let bad_host = try {
-    ServerTls::generate(["host name"]).validate()
-    ""
-  } catch {
-    TransportError(message) => message
-    _ => "unexpected error"
-  }
-  assert_true(bad_host.contains("invalid TLS host name"))
-  ServerTls::generate(["localhost", "127.0.0.1", "::1"]).validate()
 }

@@ -17,7 +17,7 @@ pub fn decoded_width(Int32) -> Int32
 #deprecated
 pub fn decoded_width_of(Int32) -> Vi64Width
 
-pub fn encode_quic_varint(UInt64) -> Bytes
+pub fn encode_quic_varint(UInt64) -> Result[Bytes, QuicVarintError]
 
 pub fn encode_vi64(UInt64) -> Bytes
 
@@ -31,6 +31,12 @@ pub fn write_vi64_at(FixedArray[Byte], Int32, UInt64) -> Int32
 // Errors
 
 // Types and methods
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum QuicVarintError {
+  ValueOutOfRange
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct Vi64Width {
   // private fields

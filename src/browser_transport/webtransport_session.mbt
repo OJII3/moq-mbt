@@ -4,15 +4,6 @@ priv struct WebTransportTransport {
 }
 
 ///|
-let webtransport_max_close_code : Int64 = 4294967295L
-
-///|
-let webtransport_max_close_reason_bytes : Int32 = 1024
-
-///|
-let webtransport_internal_error_close_code : Int64 = 1L
-
-///|
 fn truncate_utf8_bytes_on_char_boundary(
   text : String,
   max_bytes : Int32,
@@ -33,18 +24,15 @@ fn webtransport_close_code_and_truncated_reason(
   code : UInt64,
   reason : Bytes,
 ) -> (Int64, String) {
-  let close_code = if code <=
-    webtransport_max_close_code.reinterpret_as_uint64() {
+  let close_code = if code <= @http3.max_close_code.reinterpret_as_uint64() {
     code.reinterpret_as_int64()
   } else {
-    webtransport_internal_error_close_code
+    @protocol.session_error_internal_error.reinterpret_as_int64()
   }
   let text = @utf8.decode_lossy(reason)
   (
     close_code,
-    truncate_utf8_bytes_on_char_boundary(
-      text, webtransport_max_close_reason_bytes,
-    ),
+    truncate_utf8_bytes_on_char_boundary(text, @http3.max_close_reason_bytes),
   )
 }
 
@@ -72,6 +60,17 @@ fn open_failure_outcome(
   match failure.source {
     Some("session") => Closed
     _ => Unavailable
+  }
+}
+
+///|
+fn open_outcome_from_failure(
+  failure : WebTransportFailure,
+) -> @driver.TransportOpenOutcome {
+  if failure.name == "QuotaExceededError" {
+    OpenRetry
+  } else {
+    OpenFailed(open_failure_outcome(failure))
   }
 }
 
@@ -136,7 +135,7 @@ impl @driver.SessionTransport for WebTransportTransport with fn open_stream(
     .then(fn(result) {
       match result {
         Ok(stream) => settle(Opened(StreamId(stream)))
-        Err(failure) => settle(OpenFailed(open_failure_outcome(failure)))
+        Err(failure) => settle(open_outcome_from_failure(failure))
       }
       @js.Promise::resolve(())
     })
@@ -198,8 +197,10 @@ impl @driver.SessionTransport for WebTransportTransport with fn send_datagram(
     Some(DatagramQueueFull) => return Retry
     Some(DatagramUnavailable) => return Fatal(Unavailable)
     Some(DatagramConnectionClosed) => return Fatal(Closed)
-    Some(DatagramTooLarge(_, _)) => return Fatal(Internal)
-    Some(DatagramWriteFailed(_)) => return Fatal(Internal)
+    Some(error) => {
+      on_done(datagram_write_failure_outcome(error))
+      return Accepted
+    }
     None => ()
   }
   let sending = self.connection.send_datagram(bytes)
@@ -275,6 +276,19 @@ impl @driver.SessionTransport for WebTransportTransport with fn close_connection
 }
 
 ///|
+
+///|
+/// Terminal failure of a browser session facade. Driver failures keep their
+/// driver classification; facade-owned waits such as the WebTransport
+/// handshake timeout are reported by the facade error type instead.
+#derive(Debug, Eq)
+#non_exhaustive
+pub(all) enum WebTransportSessionFailure {
+  Driver(@driver.SessionDriverFailureReason)
+  HandshakeTimeout
+}
+
+///|
 struct WebTransportSessionDriver {
   connection : WebTransportConnection
   driver : @driver.SessionDriver[WebTransportTransport]
@@ -292,7 +306,7 @@ struct WebTransportSessionDriver {
   mut clock_scheduled_deadline : UInt64?
   mut datagram_read_ended : Bool
   mut datagram_capability : WebTransportDatagramCapability?
-  mut failure_reason : @driver.SessionDriverFailureReason?
+  mut failure_reason : WebTransportSessionFailure?
   mut handshake_timer : Int32?
   mut ready_resolved : Bool
 }
@@ -348,14 +362,7 @@ pub fn WebTransportSessionDriver::new(
 /// Return a copy of `setup` without the Native-only PATH and AUTHORITY options.
 /// WebTransport supplies these values through the connection URL instead.
 pub fn setup_for_webtransport(setup : @protocol.Setup) -> @protocol.Setup {
-  let options : Array[@protocol.SetupOption] = []
-  for option in setup.options {
-    if option.kind != @protocol.setup_option_path &&
-      option.kind != @protocol.setup_option_authority {
-      options.push(option)
-    }
-  }
-  { options, }
+  @session.setup_for_webtransport(setup)
 }
 
 ///|
@@ -418,7 +425,7 @@ fn WebTransportSessionDriver::fail_unavailable(
 /// handshake deadline.
 pub fn WebTransportSessionDriver::start(
   self : WebTransportSessionDriver,
-) -> Result[Unit, @driver.SessionDriverFailureReason] {
+) -> Result[Unit, WebTransportSessionFailure] {
   if self.active {
     return Ok(())
   }
@@ -474,18 +481,11 @@ pub fn WebTransportSessionDriver::start(
             match self.operations().start() {
               Ok(_) => ()
               Err(Session(error)) => {
-                self.failure_reason = Some(SessionError(error))
-                self.receive_event(TransportFailed(Internal))
-                self.fail_close()
+                self.driver.abort_with_session_error(error)
+                self.finish()
               }
-              Err(Driver(PendingOverflow)) => {
-                self.receive_event(TransportFailed(QueueOverflow))
-                self.fail_close()
-              }
-              Err(Driver(_)) => {
-                self.receive_event(TransportFailed(Internal))
-                self.fail_close()
-              }
+              Err(Driver(PendingOverflow)) => self.fail_close()
+              Err(Driver(_)) => self.fail_close()
             }
           }
           Err(_) => {
@@ -509,10 +509,14 @@ pub fn WebTransportSessionDriver::start(
 /// session start, or `None` when no failure occurred.
 pub fn WebTransportSessionDriver::failure(
   self : WebTransportSessionDriver,
-) -> @driver.SessionDriverFailureReason? {
+) -> WebTransportSessionFailure? {
   match self.failure_reason {
     Some(reason) => Some(reason)
-    None => self.driver.failure()
+    None =>
+      match self.driver.failure() {
+        Some(reason) => Some(Driver(reason))
+        None => None
+      }
   }
 }
 
@@ -957,25 +961,20 @@ let max_clock_timer_delay_ms : UInt64 = 2147483647UL
 ///|
 fn WebTransportSessionDriver::next_clock_delay_ms(
   self : WebTransportSessionDriver,
-) -> Int32 {
+) -> Int32? {
   match self.driver.next_deadline_ms() {
     Some(deadline) => {
-      let now = ffi_webtransport_monotonic_now().to_uint64()
+      let now = self.driver.effective_now_ms()
       let delay = if deadline <= now { 0UL } else { deadline - now }
-      if delay > max_clock_timer_delay_ms {
-        max_clock_timer_delay_ms.to_int()
-      } else {
-        delay.to_int()
-      }
+      Some(
+        if delay > max_clock_timer_delay_ms {
+          max_clock_timer_delay_ms.to_int()
+        } else {
+          delay.to_int()
+        },
+      )
     }
-    None => {
-      let interval = self.connection.config.liveness_clock_poll_interval_ms
-      if interval < 1 {
-        1
-      } else {
-        interval
-      }
-    }
+    None => None
   }
 }
 
@@ -992,12 +991,12 @@ fn WebTransportSessionDriver::schedule_clock(
     return
   }
   let deadline = self.driver.next_deadline_ms()
-  let unchanged = self.clock_timer is Some(_) &&
-    (match (self.clock_scheduled_deadline, deadline) {
-      (None, None) => true
-      (Some(scheduled), Some(next)) => scheduled == next
-      _ => false
-    })
+  let unchanged = match
+    (self.clock_timer, self.clock_scheduled_deadline, deadline) {
+    (Some(_), Some(scheduled), Some(next)) => scheduled == next
+    (None, _, None) => true
+    _ => false
+  }
   if unchanged {
     return
   }
@@ -1006,21 +1005,24 @@ fn WebTransportSessionDriver::schedule_clock(
   }
   self.clock_timer = None
   self.clock_scheduled_deadline = deadline
-  let delay = self.next_clock_delay_ms()
-  self.clock_timer = Some(
-    ffi_webtransport_set_timeout(
-      fn() {
-        self.clock_timer = None
-        self.clock_scheduled_deadline = None
-        if self.active {
-          self.driver.tick()
-          self.refresh_datagram_capability()
-          self.flush()
-        }
-      },
-      delay,
-    ),
-  )
+  match self.next_clock_delay_ms() {
+    None => ()
+    Some(delay) =>
+      self.clock_timer = Some(
+        ffi_webtransport_set_timeout(
+          fn() {
+            self.clock_timer = None
+            self.clock_scheduled_deadline = None
+            if self.active {
+              self.driver.tick()
+              self.refresh_datagram_capability()
+              self.flush()
+            }
+          },
+          delay,
+        ),
+      )
+  }
 }
 
 ///|
@@ -1065,10 +1067,19 @@ fn WebTransportSessionDriver::fail_close(
   self.finish()
   ignore(
     self.connection.close(
-      webtransport_internal_error_close_code, "session driver failed",
+      @protocol.session_error_internal_error.reinterpret_as_int64(),
+      "session driver failed",
     ),
   )
 }
+
+///|
+pub extend WebTransportSessionFailure with @moonbitlang/core/debug.Debug::{
+  to_repr,
+}
+
+///|
+pub extend WebTransportSessionFailure with Eq::{equal, not_equal}
 
 ///|
 extern "js" fn ffi_webtransport_monotonic_now() -> Double =

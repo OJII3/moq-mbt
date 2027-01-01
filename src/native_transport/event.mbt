@@ -98,14 +98,20 @@ pub extend DatagramSendId with Eq::{equal, not_equal}
 
 ///|
 fn datagram_send_state_from_code(code : Int32) -> DatagramSendState {
-  match code {
-    1 => Sent
-    2 => LostSuspect
-    3 => LostDiscarded
-    4 => Acknowledged
-    5 => AcknowledgedSpurious
-    6 => Canceled
-    _ => Unknown(code)
+  if code == datagram_send_state_sent_code {
+    Sent
+  } else if code == datagram_send_state_lost_suspect_code {
+    LostSuspect
+  } else if code == datagram_send_state_lost_discarded_code {
+    LostDiscarded
+  } else if code == datagram_send_state_acknowledged_code {
+    Acknowledged
+  } else if code == datagram_send_state_acknowledged_spurious_code {
+    AcknowledgedSpurious
+  } else if code == datagram_send_state_canceled_code {
+    Canceled
+  } else {
+    Unknown(code)
   }
 }
 
@@ -134,6 +140,10 @@ pub(all) enum Event {
   StreamDataCommitted(@session.StreamId)
   /// The peer initiated connection shutdown with this application error code.
   PeerClosed(Int64)
+  /// The local adapter closed the connection with this application error
+  /// code, for example after a local transport failure or an explicit local
+  /// close. This is not a peer-initiated close.
+  LocalClosed(Int64)
   /// The QUIC transport failed with this MsQuic status.
   TransportClosed(Int32)
   /// The connection finished shutting down. This is a transport lifecycle

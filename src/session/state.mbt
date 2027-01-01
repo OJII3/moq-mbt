@@ -7,7 +7,6 @@ priv struct ControlState {
   mut control_goaway_sent : Bool
   mut control_goaway_received : Bool
   mut peer_goaway_boundary : UInt64?
-  mut control_goaway_deadline : UInt64?
 }
 
 ///|
@@ -20,7 +19,6 @@ fn ControlState::new() -> ControlState {
     control_goaway_sent: false,
     control_goaway_received: false,
     peer_goaway_boundary: None,
-    control_goaway_deadline: None,
   }
 }
 
@@ -29,7 +27,9 @@ fn ControlState::clear(self : ControlState) -> Unit {
   self.outbound_control_stream = None
   self.peer_control_stream = None
   self.start_requested = false
-  self.control_goaway_deadline = None
+  self.control_goaway_sent = false
+  self.control_goaway_received = false
+  self.peer_goaway_boundary = None
   self.control_buffer.clear()
 }
 
@@ -88,12 +88,8 @@ fn ControlState::goaway_received(self : ControlState) -> Bool {
 }
 
 ///|
-fn ControlState::mark_goaway_sent(
-  self : ControlState,
-  deadline : UInt64?,
-) -> Unit {
+fn ControlState::mark_goaway_sent(self : ControlState) -> Unit {
   self.control_goaway_sent = true
-  self.control_goaway_deadline = deadline
 }
 
 ///|
@@ -105,16 +101,6 @@ fn ControlState::mark_goaway_received(self : ControlState) -> Unit {
 ///|
 fn ControlState::peer_goaway_received(self : ControlState) -> Bool {
   self.peer_goaway_boundary is Some(_)
-}
-
-///|
-fn ControlState::goaway_deadline(self : ControlState) -> UInt64? {
-  self.control_goaway_deadline
-}
-
-///|
-fn ControlState::clear_goaway_deadline(self : ControlState) -> Unit {
-  self.control_goaway_deadline = None
 }
 
 ///|

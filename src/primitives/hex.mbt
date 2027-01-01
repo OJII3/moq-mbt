@@ -10,3 +10,19 @@ pub fn hex_encode(bytes : Bytes) -> String {
   }
   @utf8.decode_lossy(Bytes::from_array(encoded))
 }
+
+///|
+/// Order-preserving, unambiguous key for a Track Namespace and Name.
+pub fn track_name_key(namespace_fields : Array[Bytes], name : Bytes) -> String {
+  let fields : Array[String] = []
+  for field in namespace_fields {
+    fields.push("\{field.length()}:\{hex_encode(field)}")
+  }
+  "\{namespace_fields.length()}[\{fields.join("/")}]|\{name.length()}:\{hex_encode(name)}"
+}
+
+///|
+/// Order-preserving key for an Object location.
+pub fn object_location_key(group_id : UInt64, object_id : UInt64) -> String {
+  "\{group_id}:\{object_id}"
+}

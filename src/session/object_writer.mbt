@@ -6,12 +6,10 @@ priv struct PartialObject {
 }
 
 ///|
-/// Writes do not retain payload bytes in the session.
 struct ObjectWriter {
-  host : ObjectStreamHost
+  session : Session
   stream : StreamId
   object_id : UInt64
-  mut finished : Bool
 }
 
 ///|
@@ -27,12 +25,16 @@ fn ObjectGroupWriter::begin_object(
   payload_length : UInt64,
   properties~ : Bytes = b"",
 ) -> Result[(ObjectWriter, Array[SessionAction]), SessionError] {
-  if self.finished || self.aborted {
+  let state = match self.session.objects.group_states.get(self.token) {
+    Some(value) => value
+    None => return Err(ObjectStreamNotReady)
+  }
+  if state.finished || state.aborted {
     return Err(UnexpectedMessage)
   }
-  let object_id = self.next_object_id
+  let object_id = state.next_object_id
   let (stream, actions) = match
-    (self.host.begin_object_op)(
+    self.session.begin_object_on_token(
       self.token,
       object_id,
       payload_length,
@@ -41,8 +43,8 @@ fn ObjectGroupWriter::begin_object(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  self.next_object_id = object_id + 1UL
-  Ok(({ host: self.host, stream, object_id, finished: false, }, actions))
+  state.next_object_id = object_id + 1UL
+  Ok(({ session: self.session, stream, object_id, }, actions))
 }
 
 ///|
@@ -54,10 +56,15 @@ fn ObjectWriter::write(
   self : ObjectWriter,
   chunk : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.finished {
-    return Err(UnexpectedMessage)
+  match self.session.streams.outgoing(self.stream) {
+    Some(outgoing) =>
+      match outgoing.partial_object {
+        Some(partial) if partial.object_id == self.object_id =>
+          self.session.write_object_chunk(self.stream, self.object_id, chunk)
+        _ => Err(UnexpectedMessage)
+      }
+    None => Err(UnknownStream)
   }
-  (self.host.write_chunk_op)(self.stream, self.object_id, chunk)
 }
 
 ///|
@@ -68,12 +75,13 @@ fn ObjectWriter::write(
 fn ObjectWriter::finish(
   self : ObjectWriter,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.finished {
-    return Err(UnexpectedMessage)
+  match self.session.streams.outgoing(self.stream) {
+    Some(outgoing) =>
+      match outgoing.partial_object {
+        Some(partial) if partial.object_id == self.object_id =>
+          self.session.finish_object_chunk(self.stream, self.object_id)
+        _ => Err(UnexpectedMessage)
+      }
+    None => Err(UnknownStream)
   }
-  let result = (self.host.finish_object_op)(self.stream, self.object_id)
-  if result is Ok(_) {
-    self.finished = true
-  }
-  result
 }

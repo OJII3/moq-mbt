@@ -20,7 +20,12 @@ fn action_pending_cache_info(
     SendObjectChunk(_, _, deadline) | SendObjectDatagram(_, _, deadline) =>
       (Some(deadline), false)
     AbortSend(_, _) => (None, true)
-    _ => (None, false)
+    SendChunk(_, _)
+    | SendFin(_, _)
+    | SendDatagram(_, _)
+    | OpenStream(_, _)
+    | StopReceiving(_, _)
+    | CloseConnection(_, _) => (None, false)
   }
 }
 
@@ -37,7 +42,7 @@ fn action_pending_metadata(
       (1L, data.length().to_int64(), Some(deadline), false)
     OpenStream(_, _) => (1L, 0L, None, false)
     AbortSend(_, _) => (0L, 0L, None, true)
-    _ => (0L, 0L, None, false)
+    StopReceiving(_, _) | CloseConnection(_, _) => (0L, 0L, None, false)
   }
 }
 
@@ -150,8 +155,9 @@ fn admits_single_action_over_byte_budget(
   pending_empty : Bool,
   count : Int64,
   max_actions : Int64,
+  max_bytes : Int64,
 ) -> Bool {
-  pending_empty && count > 0L && count <= max_actions
+  pending_empty && count > 0L && count <= max_actions && max_bytes > 0L
 }
 
 ///|
@@ -176,7 +182,7 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
   let mut blocked_data = false
   while !self.deferred_actions.is_empty() {
     let action = self.deferred_actions.pop_front().unwrap()
-    let (count, bytes, deadline, abort) = action_pending_metadata(action)
+    let (count, bytes, deadline, _) = action_pending_metadata(action)
     let is_data = count > 0L || bytes > 0L
     if is_data && blocked_data {
       self.deferred_scratch.push_back(action)
@@ -197,6 +203,7 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
       self.pending.is_empty(),
       count,
       max_actions,
+      max_bytes,
     )
     if single_over_byte_budget || (fits_batch && fits_total) {
       self.pending.push_back({
@@ -208,7 +215,6 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
       })
       self.pending_accounted_count = self.pending_accounted_count + count
       self.pending_accounted_bytes = self.pending_accounted_bytes + bytes
-      self.pending_note_add(deadline, abort)
       if deadline is Some(_) {
         self.mark_update()
       }
@@ -240,118 +246,33 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
 }
 
 ///|
-fn[T] SessionDriver::pending_advance_min_deadline(
-  self : SessionDriver[T],
-) -> Unit {
-  if self.pending_deadline_counts.is_empty() {
-    self.pending_min_deadline = None
-    self.pending_min_deadline_count = 0
-    return
-  }
+fn[T] SessionDriver::pending_min_deadline(self : SessionDriver[T]) -> UInt64? {
   let mut earliest : UInt64? = None
-  for (deadline, count) in self.pending_deadline_counts {
-    if count > 0 {
-      earliest = match earliest {
-        None => Some(deadline)
-        Some(current) =>
-          if deadline < current {
-            Some(deadline)
-          } else {
-            Some(current)
-          }
-      }
+  for item in self.pending {
+    let (deadline, _) = action_pending_cache_info(item.action)
+    match deadline {
+      Some(value) => earliest = @primitives.min_deadline(earliest, Some(value))
+      None => ()
     }
   }
-  match earliest {
-    Some(deadline) => {
-      let count = self.pending_deadline_counts.get(deadline).unwrap_or(0)
-      self.pending_deadline_counts.remove(deadline)
-      self.pending_min_deadline = Some(deadline)
-      self.pending_min_deadline_count = count
-    }
-    None => {
-      self.pending_min_deadline = None
-      self.pending_min_deadline_count = 0
-    }
-  }
+  earliest
 }
 
 ///|
-fn[T] SessionDriver::pending_note_add(
+fn[T] SessionDriver::pending_requeue_front(
   self : SessionDriver[T],
-  deadline : UInt64?,
-  abort : Bool,
+  action : @session.SessionAction,
 ) -> Unit {
-  if abort {
-    self.pending_abort_count = self.pending_abort_count + 1
-  }
-  match deadline {
-    Some(deadline) => {
-      self.pending_timed_count = self.pending_timed_count + 1
-      match self.pending_min_deadline {
-        None => {
-          self.pending_min_deadline = Some(deadline)
-          self.pending_min_deadline_count = 1
-        }
-        Some(current) =>
-          if deadline == current {
-            self.pending_min_deadline_count = self.pending_min_deadline_count +
-              1
-          } else if deadline < current {
-            let previous_count = self.pending_min_deadline_count
-            self.pending_deadline_counts[current] = self.pending_deadline_counts
-              .get(current)
-              .unwrap_or(0) +
-              previous_count
-            self.pending_min_deadline = Some(deadline)
-            self.pending_min_deadline_count = 1
-          } else {
-            self.pending_deadline_counts[deadline] = self.pending_deadline_counts
-              .get(deadline)
-              .unwrap_or(0) +
-              1
-          }
-      }
-    }
-    None => ()
-  }
-}
-
-///|
-fn[T] SessionDriver::pending_note_remove(
-  self : SessionDriver[T],
-  deadline : UInt64?,
-  abort : Bool,
-) -> Unit {
-  if abort && self.pending_abort_count > 0 {
-    self.pending_abort_count = self.pending_abort_count - 1
-  }
-  match deadline {
-    Some(deadline) => {
-      if self.pending_timed_count > 0 {
-        self.pending_timed_count = self.pending_timed_count - 1
-      }
-      match self.pending_min_deadline {
-        Some(current) =>
-          if deadline == current {
-            self.pending_min_deadline_count = self.pending_min_deadline_count -
-              1
-            if self.pending_min_deadline_count <= 0 {
-              self.pending_advance_min_deadline()
-            }
-          } else {
-            match self.pending_deadline_counts.get(deadline) {
-              Some(count) if count > 1 =>
-                self.pending_deadline_counts[deadline] = count - 1
-              Some(_) => self.pending_deadline_counts.remove(deadline)
-              None => ()
-            }
-          }
-        None => ()
-      }
-    }
-    None => ()
-  }
+  let (count, bytes, _, _) = action_pending_metadata(action)
+  self.pending.push_front({
+    action,
+    offset: 0,
+    state: { failed: false, },
+    accounted_count: count,
+    accounted_bytes: bytes,
+  })
+  self.pending_accounted_count = self.pending_accounted_count + count
+  self.pending_accounted_bytes = self.pending_accounted_bytes + bytes
 }
 
 ///|
@@ -363,8 +284,6 @@ fn[T] SessionDriver::pending_forget(
     item.accounted_count
   self.pending_accounted_bytes = self.pending_accounted_bytes -
     item.accounted_bytes
-  let (deadline, abort) = action_pending_cache_info(item.action)
-  self.pending_note_remove(deadline, abort)
 }
 
 ///|
@@ -375,11 +294,6 @@ fn[T] SessionDriver::clear_pending(self : SessionDriver[T]) -> Unit {
   self.deferred_scratch.clear()
   self.pending_accounted_count = 0L
   self.pending_accounted_bytes = 0L
-  self.pending_timed_count = 0
-  self.pending_abort_count = 0
-  self.pending_deadline_counts.clear()
-  self.pending_min_deadline = None
-  self.pending_min_deadline_count = 0
 }
 
 ///|

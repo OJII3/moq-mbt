@@ -83,7 +83,7 @@ test "connect request FIN before client settings closes after acceptance" {
     _ => assert_true(false)
   }
   match events[1] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 0U)
       assert_eq(reason, "")
     }
@@ -204,7 +204,7 @@ test "malformed client settings closes connection" {
 test "oversized control frame closes connection" {
   let server = idle_server()
   let header : Array[Byte] = [0x00, 0x04]
-  let length = encode_quic_varint(16385UL)
+  let length = encode_quic_varint(16385UL).unwrap()
   append_bytes_into(header, length)
   server.on_stream_started(2L, Unidirectional)
   server.on_stream_data(2L, Bytes::from_array(header))

@@ -37,12 +37,15 @@ fn Session::track_status(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let request_id = self.allocate_request_id()
-  self.requests.track_status.track_status_requests[request_id] = {
+  let request_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  self.requests.insert_track_status_request(request_id, {
     track,
     parameters,
     core: RequestCore::new(self.buffer_counter, None),
-  }
+  })
   Ok(
     (
       request_id,
@@ -126,11 +129,6 @@ fn Session::receive_track_status_response(
     Err(error) => return Err(error)
   }
   request.core.response_buffer.append(bytes)
-  match
-    self.ensure_clock_for_buffered_frames(stream, request.core.response_buffer) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
   let actions : Array[SessionAction] = []
   while true {
     match
@@ -270,54 +268,36 @@ fn Session::receive_peer_track_status(
   stream : StreamId,
   message : @protocol.SubscribeMessage,
 ) -> Result[Array[SessionAction], SessionError] {
-  if !self.peer_request_id_valid(message.request_id) {
-    return Err(InvalidRequestId)
-  }
-  let request_id = RequestId(message.request_id)
-  if self.peer_request_id_seen(request_id) {
-    return Err(DuplicateRequestId)
-  }
-  self.router.map_peer_request(request_id, stream)
-  let token = InboundRequest::new(request_id, stream)
-  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
+  let start = match
+    self.begin_inbound_request(
+      stream,
+      message.request_id,
+      message.parameters,
+      message.track.is_reserved_namespace(),
+      false,
+      fn(token, error) {
+        self.emit_notice(
+          TrackStatus(PeerTrackStatusRejectedNotice(token, error)),
+        )
+      },
+      fn(_parameters) { Proceed },
+    ) {
     Ok(value) => value
-    Err(Close(error)) => return Err(error)
-    Err(Reject(code)) => {
-      let error = auth_token_request_error(code)
-      let bytes = match @protocol.encode_request_error(error) {
-        Ok(value) => value
-        Err(error) => return Err(Encoding(error))
-      }
-      self.emit_notice(TrackStatus(PeerTrackStatusRejectedNotice(token, error)))
-      return Ok([SendFin(stream, bytes)])
-    }
+    Err(error) => return Err(error)
   }
-  if message.track.is_reserved_namespace() ||
-    @protocol.parameters_reference_reserved_namespace(parameters) {
-    let error = @protocol.RequestErrorMessage::does_not_exist()
-    let bytes = match @protocol.encode_request_error(error) {
-      Ok(value) => value
-      Err(error) => return Err(Encoding(error))
-    }
-    self.emit_notice(TrackStatus(PeerTrackStatusRejectedNotice(token, error)))
-    return Ok([SendFin(stream, bytes)])
+  let (token, parameters) = match start {
+    Started(token, parameters) => (token, parameters)
+    Rejected(actions) => return Ok(actions)
   }
-  if self.control.goaway_sent() || self.control.goaway_received() {
-    let error = @protocol.RequestErrorMessage::going_away()
-    let bytes = match @protocol.encode_request_error(error) {
-      Ok(value) => value
-      Err(codec_error) => return Err(Encoding(codec_error))
-    }
-    self.emit_notice(TrackStatus(PeerTrackStatusRejectedNotice(token, error)))
-    return Ok([SendFin(stream, bytes)])
-  }
+  let request_id = token.request_id()
   let inbound = InboundTrackStatus::{
     request_id,
     track: message.track,
     parameters,
     core: RequestCore::new(self.buffer_counter, Some(stream)),
   }
-  self.requests.track_status.inbound_track_status[stream] = inbound
+  self.requests.map_peer_request(request_id, stream)
+  self.requests.insert_inbound_track_status(stream, inbound)
   self.set_request_stream_owner(stream, InboundTrackStatus(inbound.request_id))
   self.emit_notice(
     TrackStatus(
@@ -334,7 +314,7 @@ fn Session::end_track_status_local_request(
   request_id : RequestId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let request = match self.requests.track_status_request(request_id) {
     Some(value) => value
     None => return []
@@ -356,7 +336,7 @@ fn Session::end_inbound_track_status_request(
   stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let inbound = match self.requests.inbound_track_status(stream) {
     Some(value) => value
     None => return []

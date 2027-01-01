@@ -157,7 +157,7 @@ test "unknown frames on control and request streams are ignored" {
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 3U)
       assert_eq(reason, "done")
     }

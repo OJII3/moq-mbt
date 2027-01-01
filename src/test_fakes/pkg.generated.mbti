@@ -1,0 +1,20 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/test_fakes"
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct FakeClock {
+  // private fields
+}
+pub fn FakeClock::advance(Self, UInt64) -> UInt64
+pub fn FakeClock::clock(Self) -> () -> UInt64
+pub fn FakeClock::new(now_ms? : UInt64) -> Self
+pub fn FakeClock::now(Self) -> UInt64
+pub fn FakeClock::set(Self, UInt64) -> UInt64
+
+// Type aliases
+
+// Traits

@@ -34,14 +34,9 @@ test "accept_subscription leaves state unchanged when SUBSCRIBE_OK encoding fail
     namespace_fields: [b"demo"],
     name: b"video",
   }
-  let (bad_publisher, _) = server.insert_local_published_track(
-    track,
-    0UL,
-    b"\xff",
-    [],
-    false,
-    false,
-  )
+  let (bad_publisher, _) = server
+    .insert_local_published_track(track, 0UL, b"\xff", [], false, false)
+    .unwrap()
   let (good_publisher, good_alias) = server
     .register_published_track(track)
     .unwrap()
@@ -60,7 +55,15 @@ test "accept_subscription leaves state unchanged when SUBSCRIBE_OK encoding fail
   let request = InboundRequest::new(2UL, stream)
   assert_eq(
     server.accept_subscription(request, publisher=Some(bad_publisher)),
-    Err(Encoding(@protocol.EncodeError::new(InvalidTrackProperties))),
+    Err(
+      Encoding(
+        @protocol.EncodeError::at(
+          InvalidTrackProperties,
+          ObjectPropertiesField,
+          0,
+        ),
+      ),
+    ),
   )
   let inbound = server.requests.inbound_subscription(stream).unwrap()
   assert_true(inbound.core.state.is_pending())
@@ -117,11 +120,11 @@ test "accept_subscription previews namespace publisher allocation before committ
     Ok([]),
   )
   ignore(server.take_notices())
-  let next_request_id = server.next_request_id
-  let next_track_alias = server.requests.track_requests.next_track_alias
+  let next_request_id = server.request_ids.peek()
+  let next_track_alias = server.requests.next_track_alias
   let (preview_id, preview_alias) = server.preview_namespace_publisher()
-  assert_eq(server.next_request_id, next_request_id)
-  assert_eq(server.requests.track_requests.next_track_alias, next_track_alias)
+  assert_eq(server.request_ids.peek(), next_request_id)
+  assert_eq(server.requests.next_track_alias, next_track_alias)
   let actions = server
     .accept_subscription(InboundRequest::new(2UL, stream))
     .unwrap()

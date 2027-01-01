@@ -41,6 +41,11 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// `max_failures` bounds the queued `RelayFailure` records drained by
 /// `take_failures`; overflow increments `RelayStats::failure_overflows` instead
 /// of growing the queue (zero records no failure details).
+/// Count and byte limits treat zero as a capacity of zero: `max_cache_bytes_per_track`,
+/// `max_cached_objects_per_track`, `max_cache_bytes_total`,
+/// `max_buffered_bytes_per_destination`, `max_link_queued_bytes`, and
+/// `max_filter_ranges` retain or queue nothing; `max_tracks`, `max_connections`,
+/// `max_namespaces`, and `max_upstream_fetch_jobs` accept no new entry.
 /// `max_connections`, `max_namespaces`, and
 /// `max_upstream_fetch_jobs` bound aggregate relay state;
 /// `max_pending_subscriptions` bounds pending rendezvous subscriptions (0
@@ -228,8 +233,7 @@ struct RelayCore {
   cleanup_queue : Array[Int64]
   mut retry_deadline_ms : UInt64?
   retry_links : Map[Int64, Int64]
-  mut cache_bytes : UInt64
-  mut buffered_bytes : UInt64
+  buffers : BufferBudget
   mut unexpected_session_errors : UInt64
   mut stale_session_errors : UInt64
   mut driver_failures : UInt64
@@ -239,6 +243,18 @@ struct RelayCore {
   mut cache_rejected_objects : UInt64
   mut failure_overflows : UInt64
   mut failures : Array[RelayFailure]
+}
+
+///|
+#warnings("-missing_doc")
+pub(all) enum RelayTransportPoll {
+  Progressed
+  Idle
+  /// Input backpressure blocks pulling until notices are drained.
+  Blocked
+  /// The transport completed its handshake with this datagram capability.
+  Connected(RelayDatagramCapability?)
+  Closed
 }
 
 ///|
@@ -256,6 +272,8 @@ struct RelayConnectionPort {
   take_notices : () -> Array[@session.SessionNotice]
   take_opened_streams : () -> Array[(@session.StreamPurpose, @session.StreamId)]
   close : () -> Unit
+  poll_transport : () -> RelayTransportPoll
+  input_backpressured : () -> Bool
 }
 
 ///|
@@ -292,7 +310,84 @@ pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(
     take_notices: fn() { driver.take_notices() },
     take_opened_streams: fn() { driver.take_opened_streams() },
     close: fn() { driver.close() },
+    poll_transport: fn() { Idle },
+    input_backpressured: fn() { false },
   }
+}
+
+///|
+#warnings("-missing_doc")
+pub fn[D : RelayConnectionDriver] RelayConnectionPort::with_transport_poll(
+  driver~ : D,
+  poll_transport~ : () -> RelayTransportPoll,
+  input_backpressured~ : () -> Bool = fn() { false },
+) -> RelayConnectionPort {
+  let port = RelayConnectionPort::from_driver(driver~)
+  {
+    operations: port.operations,
+    failed: port.failed,
+    receive: port.receive,
+    set_time: port.set_time,
+    tick: port.tick,
+    next_deadline_ms: port.next_deadline_ms,
+    take_notices: port.take_notices,
+    take_opened_streams: port.take_opened_streams,
+    close: port.close,
+    poll_transport,
+    input_backpressured,
+  }
+}
+
+///|
+#warnings("-missing_doc")
+pub fn RelayConnectionPort::poll_transport(
+  self : RelayConnectionPort,
+) -> RelayTransportPoll {
+  (self.poll_transport)()
+}
+
+///|
+#warnings("-missing_doc")
+pub fn RelayConnectionPort::set_time(
+  self : RelayConnectionPort,
+  now_ms : UInt64,
+) -> Unit {
+  (self.set_time)(now_ms)
+}
+
+///|
+/// Begin a non-blocking close of the connection through the driver.
+pub fn RelayConnectionPort::close(self : RelayConnectionPort) -> Unit {
+  (self.close)()
+}
+
+///|
+#warnings("-missing_doc")
+pub fn RelayConnectionPort::operations(
+  self : RelayConnectionPort,
+) -> @driver.SessionOperations {
+  self.operations
+}
+
+///|
+/// Whether the driver is holding staged output that does not fit its queues.
+pub fn RelayConnectionPort::backpressured(self : RelayConnectionPort) -> Bool {
+  self.operations.backpressured()
+}
+
+///|
+/// Whether the driver needs notices drained before consuming more transport
+/// events.
+pub fn RelayConnectionPort::input_backpressured(
+  self : RelayConnectionPort,
+) -> Bool {
+  (self.input_backpressured)()
+}
+
+///|
+#warnings("-missing_doc")
+pub fn RelayConnectionPort::failed(self : RelayConnectionPort) -> Bool {
+  (self.failed)()
 }
 
 ///|
@@ -363,7 +458,6 @@ priv struct RelayConnection {
   id : Int64
   port : RelayConnectionPort
   operations : @driver.SessionOperations
-  mut buffered_bytes : UInt64
   mut closing : Bool
   mut started : Bool
   mut draining : Bool
@@ -390,11 +484,6 @@ priv struct RelayConnection {
   downstream_fetch_jobs : Map[@session.RequestId, Int64]
   fetch_responses : Map[@session.RequestId, FetchResponseJob]
   mut fetch_response_bytes : UInt64
-}
-
-///|
-fn RelayConnection::failed(self : RelayConnection) -> Bool {
-  (self.port.failed)()
 }
 
 ///|
@@ -445,18 +534,9 @@ fn HubTrack::advance_largest_object(
 
 ///|
 fn publish_scope_parameter(parameter : @protocol.MessageParameter) -> Bool {
-  match parameter {
-    ObjectDeliveryTimeout(_)
-    | AuthorizationToken(_)
-    | SubgroupDeliveryTimeout(_)
-    | Expires(_)
-    | LargestObject(_, _)
-    | Forward(_)
-    | SubscriberPriority(_)
-    | LocationFilter(_)
-    | GroupOrder(_) => true
-    _ => false
-  }
+  let kind = parameter.kind()
+  @protocol.parameter_allowed_in_scope(kind, ScopePublish) &&
+  !@protocol.range_filter_kind_valid(kind)
 }
 
 ///|
@@ -501,84 +581,11 @@ fn link_group_order(
 }
 
 ///|
-fn fill_group_order_from_parameters(
-  parameters : Array[@protocol.MessageParameter],
-  track_properties : Bytes,
-) -> @protocol.FetchGroupOrder {
-  let mut inner_order : @protocol.FetchGroupOrder? = None
-  let mut outer_order : @protocol.FetchGroupOrder? = None
-  for parameter in parameters {
-    if parameter is GroupOrder(order) {
-      outer_order = Some(order)
-    }
-    if parameter is FillParameters(inner) {
-      for entry in inner {
-        if entry is GroupOrder(order) {
-          inner_order = Some(order)
-        }
-      }
-    }
-  }
-  match inner_order {
-    Some(order) => order
-    None =>
-      match outer_order {
-        Some(order) => order
-        None =>
-          match @protocol.default_publisher_group_order(track_properties) {
-            Ok(Some(order)) => order
-            _ => Ascending
-          }
-      }
-  }
-}
-
-///|
-fn merge_parameters_by_kind(
-  current : Array[@protocol.MessageParameter],
-  updates : Array[@protocol.MessageParameter],
-) -> Array[@protocol.MessageParameter] {
-  let merged : Array[@protocol.MessageParameter] = []
-  let mut current_index = 0
-  let mut update_index = 0
-  while current_index < current.length() || update_index < updates.length() {
-    if current_index == current.length() {
-      merged.push(updates[update_index])
-      update_index = update_index + 1
-    } else if update_index == updates.length() {
-      merged.push(current[current_index])
-      current_index = current_index + 1
-    } else {
-      let current_kind = current[current_index].kind()
-      let update_kind = updates[update_index].kind()
-      if current_kind < update_kind {
-        merged.push(current[current_index])
-        current_index = current_index + 1
-      } else if update_kind < current_kind {
-        merged.push(updates[update_index])
-        update_index = update_index + 1
-      } else {
-        while current_index < current.length() &&
-              current[current_index].kind() == current_kind {
-          current_index = current_index + 1
-        }
-        while update_index < updates.length() &&
-              updates[update_index].kind() == update_kind {
-          merged.push(updates[update_index])
-          update_index = update_index + 1
-        }
-      }
-    }
-  }
-  merged
-}
-
-///|
 fn effective_subscription_parameters(
   hub_parameters : Array[@protocol.MessageParameter],
   subscription_parameters : Array[@protocol.MessageParameter],
 ) -> Array[@protocol.MessageParameter] {
-  merge_parameters_by_kind(
+  @protocol.merge_parameters(
     publish_scope_parameters(hub_parameters),
     publish_scope_parameters(subscription_parameters),
   )
@@ -689,7 +696,8 @@ fn outgoing_publish_map_has_track(
   publishes : Map[@session.RequestId, OutgoingPublish],
   track_key : String,
 ) -> Bool {
-  for (_, state) in publishes {
+  for request_id in sorted_request_id_keys(publishes) {
+    guard publishes.get(request_id) is Some(state) else { continue }
     if state.track_key == track_key {
       return true
     }
@@ -704,11 +712,9 @@ priv struct PublisherSource {
 }
 
 ///|
-priv struct PublisherRef {
-  track_key : String
-  cache_duration_ms : UInt64?
+priv struct SourceState {
   mut forward : Bool
-  dynamic_groups : Bool
+  mut dynamic_groups : Bool
   mut pending_forward : Bool?
   mut pending_new_group : UInt64?
   mut outstanding_new_group : (UInt64, UInt64)?
@@ -716,20 +722,33 @@ priv struct PublisherRef {
 }
 
 ///|
+fn SourceState::new(forward : Bool, dynamic_groups : Bool) -> SourceState {
+  {
+    forward,
+    dynamic_groups,
+    pending_forward: None,
+    pending_new_group: None,
+    outstanding_new_group: None,
+    rollback: None,
+  }
+}
+
+///|
+priv struct PublisherRef {
+  track_key : String
+  cache_duration_ms : UInt64?
+  source : SourceState
+}
+
+///|
 priv struct UpstreamSubscription {
-  request_id : @session.RequestId
   track_key : String
   track : @protocol.TrackName
   namespace_publisher_request_id : @session.RequestId?
   mut accepted : Bool
-  mut dynamic_groups : Bool
-  mut paused : Bool
-  mut outstanding_new_group : (UInt64, UInt64)?
-  mut pending_forward : Bool?
-  mut pending_new_group : UInt64?
   mut cache_duration_ms : UInt64?
   mut deadline_ms : UInt64?
-  mut rollback : (Bool, (UInt64, UInt64)?)?
+  source : SourceState
 }
 
 ///|
@@ -796,7 +815,7 @@ priv struct OutgoingTarget {
 
 ///|
 priv struct UpstreamFanout {
-  targets : Array[Int64]
+  targets : Array[(Int64, Int64)]
 }
 
 ///|

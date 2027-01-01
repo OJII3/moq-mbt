@@ -2,12 +2,15 @@
 /// Custom root files and whether the MsQuic/OpenSSL default verify paths are
 /// also trusted.
 ///
-/// `system = false` is implemented by temporarily changing the process-wide
-/// `SSL_CERT_FILE` and `SSL_CERT_DIR` environment variables around the MsQuic
-/// credential load and restoring them afterward; client and server MsQuic
-/// credential loads are serialized internally. Do not use `system = false` in
-/// a process where other threads or libraries concurrently load OpenSSL's
-/// default trust store, since they may observe the temporary values.
+/// `system = false` trusts only `paths`: MoonBit owns the verification policy
+/// (roots, host name and DNS/IP mode, hostname matching flags, and verification
+/// time) and the OpenSSL primitive verifies the presented chain, signature,
+/// validity window, and host name against a private store built from those PEM
+/// bytes, so no process-wide state is touched and OpenSSL's default verify
+/// paths are never consulted. `system = true` loads `paths` into MsQuic's credential
+/// together with the OpenSSL default verify paths, which OpenSSL reads from
+/// `SSL_CERT_FILE` / `SSL_CERT_DIR` (or its compiled-in defaults) at
+/// credential load time; the process environment is only read, never changed.
 ///
 /// `system = true` delegates to OpenSSL's default verify paths through MsQuic
 /// and does not validate whether those default paths exist or load
@@ -18,8 +21,7 @@ pub(all) struct TrustRoots {
   /// `CERTIFICATE` block.
   paths : Array[String]
   /// Also verify against the MsQuic/OpenSSL default verify paths. When
-  /// `system = false`, those defaults are excluded during credential loading
-  /// so only `paths` are trusted. An empty `paths` list with `system = true`
+  /// `system = false`, only `paths` are trusted. An empty `paths` list with `system = true`
   /// is equivalent to `System`; an empty list with `system = false` is
   /// rejected because no certificate could ever verify.
   system : Bool
@@ -47,8 +49,8 @@ pub(all) enum Trust {
   /// `TrustRoots::system` is true. Custom roots are supported on Linux with
   /// the MsQuic OpenSSL backend; other platforms fail closed with an
   /// unsupported error instead of falling back to system roots. See
-  /// `TrustRoots` for the process-environment and default-verify-path
-  /// constraints of `system = false` and `system = true`.
+  /// `TrustRoots` for the default-verify-path behavior of `system = false`
+  /// and `system = true`.
   Roots(TrustRoots)
   /// Accept only a leaf certificate whose DER-encoded SHA-256 digest equals
   /// one of `TrustFingerprints::sha256`. Fingerprint pinning bypasses the CA
@@ -90,20 +92,22 @@ fn transport_error_from_file_status(
   action : String,
   path : String,
 ) -> TransportError {
-  if code == 1 {
+  if code == file_status_open {
     TransportError("\{action}: \{path} (open failed, errno \{detail})")
-  } else if code == 2 {
+  } else if code == file_status_stat {
     TransportError("\{action}: \{path} (stat failed, errno \{detail})")
-  } else if code == 3 {
+  } else if code == file_status_not_regular {
     TransportError("\{action}: \{path} is not a regular file")
-  } else if code == 4 {
+  } else if code == file_status_too_large {
     TransportError(
       "\{action}: \{path} is larger than \{max_tls_material_bytes} bytes",
     )
-  } else if code == 5 {
+  } else if code == file_status_read {
     TransportError("\{action}: \{path} (read failed, errno \{detail})")
-  } else if code == 6 {
+  } else if code == file_status_out_of_memory {
     TransportError("\{action}: out of memory reading \{path}")
+  } else if code == file_status_write {
+    TransportError("\{action}: \{path} (write failed, errno \{detail})")
   } else {
     TransportError("\{action}: \{path} (error \{code}/\{detail})")
   }
@@ -301,22 +305,9 @@ priv struct ClientCredential {
   mode : Int32
   ca_path : Bytes
   temp_path : String?
-  exclude_system_roots : Bool
   pins : Array[Bytes]
+  verify_roots_pem : Bytes?
 }
-
-///|
-/// Credential modes shared with `msquic.c`.
-let credential_mode_system : Int32 = 0
-
-///|
-let credential_mode_roots : Int32 = 1
-
-///|
-let credential_mode_fingerprints : Int32 = 2
-
-///|
-let credential_mode_insecure : Int32 = 3
 
 ///|
 fn prepare_client_credential(
@@ -329,24 +320,24 @@ fn prepare_client_credential(
         mode: credential_mode_system,
         ca_path: b"",
         temp_path: None,
-        exclude_system_roots: false,
         pins: [],
+        verify_roots_pem: None,
       }
     Insecure =>
       {
         mode: credential_mode_insecure,
         ca_path: b"",
         temp_path: None,
-        exclude_system_roots: false,
         pins: [],
+        verify_roots_pem: None,
       }
     Fingerprints({ sha256, }) =>
       {
         mode: credential_mode_fingerprints,
         ca_path: b"",
         temp_path: None,
-        exclude_system_roots: false,
         pins: sha256,
+        verify_roots_pem: None,
       }
     Roots({ paths, system, }) =>
       if paths.is_empty() {
@@ -354,8 +345,8 @@ fn prepare_client_credential(
           mode: credential_mode_system,
           ca_path: b"",
           temp_path: None,
-          exclude_system_roots: false,
           pins: [],
+          verify_roots_pem: None,
         }
       } else {
         if !native_tls_custom_roots_supported() {
@@ -369,13 +360,21 @@ fn prepare_client_credential(
           validate_pem_certificates(path, data)
           chunks.push(data)
         }
-        if paths.length() == 1 {
+        if !system {
+          {
+            mode: credential_mode_roots_deferred,
+            ca_path: b"",
+            temp_path: None,
+            pins: [],
+            verify_roots_pem: Some(concat_pem_chunks(chunks)),
+          }
+        } else if paths.length() == 1 {
           {
             mode: credential_mode_roots,
             ca_path: @utf8.encode(paths[0]) + b"\x00",
             temp_path: None,
-            exclude_system_roots: !system,
             pins: [],
+            verify_roots_pem: None,
           }
         } else {
           let bundle = concat_pem_chunks(chunks)
@@ -384,8 +383,8 @@ fn prepare_client_credential(
             mode: credential_mode_roots,
             ca_path: @utf8.encode(temp_path) + b"\x00",
             temp_path: Some(temp_path),
-            exclude_system_roots: !system,
             pins: [],
+            verify_roots_pem: None,
           }
         }
       }
@@ -409,4 +408,30 @@ fn fingerprint_pins_match(pins : Array[Bytes], digest : Bytes) -> Bool {
     }
   }
   matched
+}
+
+///|
+fn tls_host_is_ip(host : String) -> Bool {
+  let bytes = @utf8.encode(host)
+  let mut has_colon = false
+  let mut has_dot = false
+  let mut digits_and_dots = true
+  for byte in bytes {
+    let code = byte.to_int()
+    if code == 0x3a {
+      has_colon = true
+    }
+    if code == 0x2e {
+      has_dot = true
+    }
+    if !((code >= 0x30 && code <= 0x39) || code == 0x2e) {
+      digits_and_dots = false
+    }
+  }
+  has_colon || (has_dot && digits_and_dots)
+}
+
+///|
+fn tls_verify_failure_message(status : Int32, detail : Int32) -> String {
+  "server certificate verification failed against configured roots (status \{status}, detail \{detail})"
 }

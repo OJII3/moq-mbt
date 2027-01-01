@@ -193,7 +193,7 @@ priv struct TrackValidationState {
   prior_group_gap_by_group : Map[UInt64, UInt64]
   communicated_group_gaps : GapIntervalSet
   communicated_object_gaps : Map[UInt64, GapIntervalSet]
-  mut retained_entries : UInt64
+  mut order : Array[(UInt64, TrackValidationEntry)]
 }
 
 ///|
@@ -210,7 +210,60 @@ fn TrackValidationState::new() -> TrackValidationState {
     prior_group_gap_by_group: {},
     communicated_group_gaps: GapIntervalSet::new(),
     communicated_object_gaps: {},
-    retained_entries: 0UL,
+    order: [],
+  }
+}
+
+///|
+fn TrackValidationState::charge(
+  self : TrackValidationState,
+  seq : UInt64,
+  entry : TrackValidationEntry,
+) -> Unit {
+  self.order.push((seq, entry))
+}
+
+///|
+fn TrackValidationState::remove_charged(
+  self : TrackValidationState,
+  entry : TrackValidationEntry,
+) -> Bool {
+  let kept : Array[(UInt64, TrackValidationEntry)] = []
+  let mut removed = false
+  for item in self.order {
+    if !removed && item.1 == entry {
+      removed = true
+    } else {
+      kept.push(item)
+    }
+  }
+  if removed {
+    self.order = kept
+  }
+  ignore(self.remove_entry(entry))
+  removed
+}
+
+///|
+fn TrackValidationState::evict_front(self : TrackValidationState) -> Bool {
+  if self.order.is_empty() {
+    return false
+  }
+  let (_, entry) = self.order.remove(0)
+  ignore(self.remove_entry(entry))
+  true
+}
+
+///|
+fn TrackValidationState::entry_count(self : TrackValidationState) -> UInt64 {
+  self.order.length().to_uint64()
+}
+
+///|
+fn TrackValidationState::oldest_seq(self : TrackValidationState) -> UInt64? {
+  match self.order.get(0) {
+    Some(item) => Some(item.0)
+    None => None
   }
 }
 
@@ -274,13 +327,13 @@ fn Session::track_validation_state(
 fn Session::charge_track_validation_entry(
   self : Session,
   state : TrackValidationState,
-  key : String,
+  _key : String,
   entry : TrackValidationEntry,
 ) -> Unit {
-  state.retained_entries = state.retained_entries + 1UL
-  self.track_validation_entries = self.track_validation_entries + 1UL
+  let seq = self.track_validation_next_seq
+  self.track_validation_next_seq = seq + 1UL
+  state.charge(seq, entry)
   self.buffer_counter.add_u64(session_retained_entry_cost)
-  self.track_validation_order.push((key, entry))
   self.evict_track_validation_if_needed()
 }
 
@@ -288,35 +341,20 @@ fn Session::charge_track_validation_entry(
 fn Session::uncharge_track_validation_entry(
   self : Session,
   state : TrackValidationState,
+  entry : TrackValidationEntry,
 ) -> Unit {
-  if state.retained_entries > 0UL {
-    state.retained_entries = state.retained_entries - 1UL
+  if state.remove_charged(entry) {
+    self.buffer_counter.subtract_u64(session_retained_entry_cost)
   }
-  if self.track_validation_entries > 0UL {
-    self.track_validation_entries = self.track_validation_entries - 1UL
-  }
-  self.buffer_counter.subtract_u64(session_retained_entry_cost)
 }
 
 ///|
-fn Session::remove_track_validation_order_entry(
-  self : Session,
-  key : String,
-  entry : TrackValidationEntry,
-) -> Unit {
-  let kept : Array[(String, TrackValidationEntry)] = []
-  let mut removed = false
-  for candidate in self.track_validation_order {
-    let (candidate_key, candidate_entry) = candidate
-    if !removed && candidate_key == key && candidate_entry == entry {
-      removed = true
-    } else {
-      kept.push(candidate)
-    }
+fn Session::track_validation_entries(self : Session) -> UInt64 {
+  let mut total = 0UL
+  for (_, state) in self.track_validations {
+    total = total + state.entry_count()
   }
-  if removed {
-    self.track_validation_order = kept
-  }
+  total
 }
 
 ///|
@@ -437,11 +475,10 @@ fn Session::record_gap_range(
     GapInserted(new_start, new_end, removed) => {
       for range in removed {
         let (removed_start, removed_end) = range
-        self.remove_track_validation_order_entry(
-          key,
+        self.uncharge_track_validation_entry(
+          state,
           gap_range_entry(kind, removed_start, removed_end),
         )
-        self.uncharge_track_validation_entry(state)
       }
       self.charge_track_validation_entry(
         state,
@@ -458,15 +495,38 @@ fn Session::evict_track_validation_if_needed(self : Session) -> Unit {
   if limit == 0UL {
     return
   }
-  while self.track_validation_entries > limit &&
-        !self.track_validation_order.is_empty() {
-    let (key, entry) = self.track_validation_order.remove(0)
-    match self.track_validations.get(key) {
-      Some(state) =>
-        if state.remove_entry(entry) {
-          self.uncharge_track_validation_entry(state)
+  while self.track_validation_entries() > limit {
+    let mut oldest_key : String? = None
+    let mut oldest_seq = 0UL
+    for (key, state) in self.track_validations {
+      match state.oldest_seq() {
+        Some(seq) =>
+          match oldest_key {
+            None => {
+              oldest_key = Some(key)
+              oldest_seq = seq
+            }
+            Some(_) =>
+              if seq < oldest_seq {
+                oldest_key = Some(key)
+                oldest_seq = seq
+              }
+          }
+        None => ()
+      }
+    }
+    match oldest_key {
+      Some(key) =>
+        match self.track_validations.get(key) {
+          Some(state) =>
+            if state.evict_front() {
+              self.buffer_counter.subtract_u64(session_retained_entry_cost)
+            } else {
+              return
+            }
+          None => return
         }
-      None => ()
+      None => return
     }
   }
 }
@@ -476,7 +536,7 @@ fn Session::track_validation_in_use(
   self : Session,
   track : @protocol.TrackName,
 ) -> Bool {
-  for (_, request) in self.requests.track_requests.requests {
+  for (_, request) in self.requests.all_track_requests() {
     if request.kind == Subscribing &&
       request.track == track &&
       !request.core.lifetime.cancelled &&
@@ -484,7 +544,7 @@ fn Session::track_validation_in_use(
       return true
     }
   }
-  for (_, fetch) in self.requests.fetch.fetches {
+  for (_, fetch) in self.requests.all_fetches() {
     if fetch.track == track &&
       fetch.locally_initiated &&
       !fetch.core.lifetime.cancelled &&
@@ -511,24 +571,10 @@ fn Session::prune_track_validation(
   match self.track_validations.get(key) {
     Some(state) => {
       self.track_validations.remove(key)
-      if state.retained_entries > 0UL {
-        self.buffer_counter.subtract_u64(
-          state.retained_entries * session_retained_entry_cost,
-        )
-        if self.track_validation_entries >= state.retained_entries {
-          self.track_validation_entries = self.track_validation_entries -
-            state.retained_entries
-        } else {
-          self.track_validation_entries = 0UL
-        }
+      let entries = state.entry_count()
+      if entries > 0UL {
+        self.buffer_counter.subtract_u64(entries * session_retained_entry_cost)
       }
-      let kept : Array[(String, TrackValidationEntry)] = []
-      for entry in self.track_validation_order {
-        if entry.0 != key {
-          kept.push(entry)
-        }
-      }
-      self.track_validation_order = kept
     }
     None => ()
   }

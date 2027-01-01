@@ -16,51 +16,6 @@ pub fn initial_group_id_from_epoch_ms(epoch_ms : UInt64) -> UInt64 {
 }
 
 ///|
-fn TrackRequestsState::group_id_cursor(
-  self : TrackRequestsState,
-  track : @protocol.TrackName,
-) -> UInt64? {
-  let mut index = 0
-  while index < self.group_id_cursors.length() {
-    let cursor = self.group_id_cursors[index]
-    if cursor.track == track {
-      return Some(cursor.next)
-    }
-    index = index + 1
-  }
-  None
-}
-
-///|
-fn TrackRequestsState::set_group_id_cursor(
-  self : TrackRequestsState,
-  track : @protocol.TrackName,
-  next : UInt64,
-) -> Unit {
-  let mut index = 0
-  while index < self.group_id_cursors.length() {
-    if self.group_id_cursors[index].track == track {
-      self.group_id_cursors[index].next = next
-      return
-    }
-    index = index + 1
-  }
-  self.group_id_cursors.push({ track, next, })
-}
-
-///|
-fn TrackRequestsState::raise_group_id_cursor(
-  self : TrackRequestsState,
-  track : @protocol.TrackName,
-  next : UInt64,
-) -> Unit {
-  match self.group_id_cursor(track) {
-    Some(current) => if next > current { self.set_group_id_cursor(track, next) }
-    None => self.set_group_id_cursor(track, next)
-  }
-}
-
-///|
 fn Session::observe_group_id(
   self : Session,
   request_id : RequestId,
@@ -69,15 +24,9 @@ fn Session::observe_group_id(
   match self.requests.track_request(request_id) {
     Some(request) if request.locally_initiated && request.kind == Publishing =>
       if group_id == 0xffffffffffffffffUL {
-        self.requests.track_requests.raise_group_id_cursor(
-          request.track,
-          group_id,
-        )
+        self.requests.raise_group_id_cursor(request.track, group_id)
       } else {
-        self.requests.track_requests.raise_group_id_cursor(
-          request.track,
-          group_id + 1UL,
-        )
+        self.requests.raise_group_id_cursor(request.track, group_id + 1UL)
       }
     _ => ()
   }
@@ -127,7 +76,7 @@ fn Session::local_publishing_request_ids(
   track : @protocol.TrackName,
 ) -> Array[RequestId] {
   let ids : Array[RequestId] = []
-  for (request_id, request) in self.requests.track_requests.requests {
+  for (request_id, request) in self.requests.all_track_requests() {
     if request.locally_initiated &&
       request.kind == Publishing &&
       !request.is_terminal() &&
@@ -146,15 +95,28 @@ fn Session::allocate_group_id_for_track_requests(
   if self.local_publishing_request_ids(track).is_empty() {
     return Err(UnknownRequest)
   }
-  let next = match self.requests.track_requests.group_id_cursor(track) {
+  let next = match self.requests.group_id_cursor(track) {
     Some(value) => value
     None => return Err(UnknownRequest)
   }
   if next == 0xffffffffffffffffUL {
     return Err(GroupIdExhausted)
   }
-  self.requests.track_requests.set_group_id_cursor(track, next + 1UL)
+  self.requests.set_group_id_cursor(track, next + 1UL)
   Ok(next)
+}
+
+///|
+fn Session::restore_group_id_cursor(
+  self : Session,
+  track : @protocol.TrackName?,
+  previous : UInt64?,
+) -> Unit {
+  match (track, previous) {
+    (Some(track), Some(value)) =>
+      self.requests.set_group_id_cursor(track, value)
+    _ => ()
+  }
 }
 
 ///|
@@ -168,7 +130,7 @@ pub fn Session::next_group_id(
   self : Session,
   track : @protocol.TrackName,
 ) -> UInt64? {
-  self.requests.track_requests.group_id_cursor(track)
+  self.requests.group_id_cursor(track)
 }
 
 ///|

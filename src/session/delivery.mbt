@@ -153,23 +153,50 @@ fn object_datagram_action_with_timeout(
 
 ///|
 fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
-  let expired = self.objects.expire_outgoing_streams(self.clock.now_ms)
-  self.objects.expire_pending_finishes(
-    self.clock.now_ms,
-    fn(subscription_stream, time) {
-      self.subgroup_deadline(subscription_stream, time)
-    },
-    delivery_timeout_error_code,
-  )
+  let now_ms = self.clock.now_ms
   let actions : Array[SessionAction] = []
-  for stream in expired {
-    match
-      self.abort_outgoing_object_stream(stream, delivery_timeout_error_code) {
-      Ok(extra) => actions.append(extra)
-      Err(_) => ()
+  for key in self.deadlines.expired(now_ms) {
+    match key {
+      OutgoingObjectDelivery(stream) => {
+        self.deadlines.clear_key(key)
+        match
+          self.abort_outgoing_object_stream(stream, delivery_timeout_error_code) {
+          Ok(extra) => actions.append(extra)
+          Err(_) => ()
+        }
+      }
+      PendingObjectFinish(token) => {
+        self.deadlines.clear_key(key)
+        match self.objects.pending(token) {
+          Some(pending) if pending.cancelled_error_code is None =>
+            pending.cancelled_error_code = Some(delivery_timeout_error_code)
+          _ => ()
+        }
+      }
+      _ => ()
     }
   }
   actions
+}
+
+///|
+fn Session::refresh_pending_object_finish_deadlines(
+  self : Session,
+  subscription_stream : StreamId,
+) -> Unit {
+  for (token, pending) in self.objects.pending_object_streams {
+    if pending.subscription_stream == subscription_stream &&
+      pending.cancelled_error_code is None {
+      match pending.finish_time_ms {
+        Some(time) =>
+          self.deadlines.set(
+            PendingObjectFinish(token),
+            self.subgroup_deadline(subscription_stream, time),
+          )
+        None => ()
+      }
+    }
+  }
 }
 
 ///|
@@ -177,7 +204,7 @@ fn Session::object_stream_committed(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError] {
-  match self.objects.outgoing(stream) {
+  match self.streams.outgoing(stream) {
     Some(outgoing) if outgoing.finishing => {
       let subscription_stream = outgoing.subscription_stream
       self.close_outgoing_object_stream(stream)
@@ -199,6 +226,23 @@ pub fn Session::set_stream_delivery_capability(
 ) -> Unit {
   self.capabilities.stream_committed_supported = committed
   self.capabilities.abort_after_fin_supported = abort_after_fin
+}
+
+///|
+fn Session::require_delivery_timeout_capability(
+  self : Session,
+  subscription_stream : StreamId,
+  property : UInt64,
+) -> Result[Unit, SessionError] {
+  if self.delivery_timeout(subscription_stream, property) != 0UL &&
+    (
+      !self.capabilities.stream_committed_supported ||
+      !self.capabilities.abort_after_fin_supported
+    ) {
+    Err(DeliveryTimeoutUnsupported)
+  } else {
+    Ok(())
+  }
 }
 
 ///|
@@ -237,7 +281,7 @@ fn Session::active_published_subscription(
   self : Session,
   subscription_stream : StreamId,
 ) -> PublishedSubscription? {
-  let active = match self.router.owner(subscription_stream) {
+  let active = match self.streams.owner(subscription_stream) {
     Some(owner) =>
       match owner.family() {
         InboundSubscriptionFamily =>

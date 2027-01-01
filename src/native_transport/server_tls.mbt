@@ -56,6 +56,9 @@ pub fn ServerTls::validate(self : ServerTls) -> Unit raise TransportError {
         raise TransportError("invalid private key path")
       }
     }
-    Generate({ hosts, }) => validate_generated_hosts(hosts)
+    Generate({ hosts, }) =>
+      @tls_generate.validate_generated_hosts(hosts) catch {
+        TlsGenerateError(message) => raise TransportError(message)
+      }
   }
 }

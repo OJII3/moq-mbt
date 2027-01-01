@@ -19,20 +19,44 @@ if [[ "$module_version" != "$implementation_version" ]]; then
   exit 1
 fi
 
-if matches=$(grep -RInE --include='*.mbt' \
-  '"moq-mbt[^"]*/[0-9]+\.[0-9]+\.[0-9]+"' src); then
-  echo "$matches" >&2
-  echo "hardcoded implementation name/version found; use protocol implementation_name/implementation_version" >&2
+source_includes=(
+  --include='*.mbt'
+  --include='*.mbtp'
+  --include='*.c'
+  --include='*.h'
+  --include='*.js'
+  --include='*.cjs'
+  --include='*.mjs'
+  --include='*.ts'
+)
+
+version_matches=$(grep -RInE "${source_includes[@]}" \
+  '"moq-mbt[^"]*/[0-9]+\.[0-9]+\.[0-9]+"' src \
+  | grep -v '^src/protocol/version.mbt:' || true)
+if [[ -n "$version_matches" ]]; then
+  echo "$version_matches" >&2
+  echo "hardcoded implementation name/version found; use protocol implementation_name/implementation_version and the product name constants" >&2
   exit 1
 fi
 
-if matches=$(grep -RInE --include='*.mbt' --exclude='*_test.mbt' --exclude='*_wbtest.mbt' \
-  '"moqt-22"' src | grep -v '^src/protocol/version.mbt:' || true); then
-  if [[ -n "$matches" ]]; then
-    echo "$matches" >&2
-    echo "hardcoded ALPN found; use protocol alpn_for/alpn_bytes_for" >&2
-    exit 1
-  fi
+product_matches=$(grep -RInE "${source_includes[@]}" \
+  "[\"']moq-mbt(-relay|-example)?" src \
+  | grep -v '^src/protocol/version.mbt:' \
+  | grep -v '^src/protocol/version_test.mbt:' || true)
+if [[ -n "$product_matches" ]]; then
+  echo "$product_matches" >&2
+  echo "hardcoded product name found; use protocol native_probe_product_name, relay_product_name, or native_example_product_name" >&2
+  exit 1
+fi
+
+alpn_matches=$(grep -RInE "${source_includes[@]}" \
+  --exclude='*_test.mbt' --exclude='*_wbtest.mbt' \
+  '"moqt-22"' src \
+  | grep -v '^src/protocol/version.mbt:' || true)
+if [[ -n "$alpn_matches" ]]; then
+  echo "$alpn_matches" >&2
+  echo "hardcoded ALPN found; use protocol alpn_for/alpn_bytes_for" >&2
+  exit 1
 fi
 
 echo "version sync OK: $module_version"

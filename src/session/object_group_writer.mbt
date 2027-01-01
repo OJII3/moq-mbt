@@ -1,14 +1,7 @@
 ///|
-#warnings("-missing_doc")
 struct ObjectGroupWriter {
-  host : ObjectStreamHost
-  subscription_stream : StreamId
-  mut group_id : UInt64
+  session : Session
   mut token : ObjectStreamToken
-  mut next_object_id : UInt64
-  mut finished : Bool
-  has_properties : Bool
-  mut aborted : Bool
 }
 
 ///|
@@ -21,7 +14,10 @@ pub fn ObjectGroupWriter::token(self : ObjectGroupWriter) -> ObjectStreamToken {
 ///|
 /// The Group ID this writer currently targets.
 pub fn ObjectGroupWriter::group_id(self : ObjectGroupWriter) -> UInt64 {
-  self.group_id
+  match self.session.objects.group_states.get(self.token) {
+    Some(state) => state.group_id
+    None => 0UL
+  }
 }
 
 ///|
@@ -32,16 +28,15 @@ fn Session::new_object_group_writer(
   token : ObjectStreamToken,
   has_properties : Bool,
 ) -> ObjectGroupWriter {
-  {
-    host: self.object_stream_host(),
+  self.objects.group_states[token] = {
     subscription_stream,
     group_id,
-    token,
+    has_properties,
     next_object_id: 0UL,
     finished: false,
     aborted: false,
-    has_properties,
   }
+  { session: self, token, }
 }
 
 ///|
@@ -122,12 +117,11 @@ fn ObjectGroupWriter::send(
   self : ObjectGroupWriter,
   payload : Bytes,
 ) -> Result[Array[SessionAction], SessionError] {
-  self.send_frame({
-    object_id: self.next_object_id,
-    status: Normal,
-    properties: b"",
-    payload,
-  })
+  let object_id = match self.session.objects.group_states.get(self.token) {
+    Some(state) => state.next_object_id
+    None => return Err(ObjectStreamNotReady)
+  }
+  self.send_frame({ object_id, status: Normal, properties: b"", payload, })
 }
 
 ///|
@@ -138,17 +132,20 @@ fn ObjectGroupWriter::send_frame(
   self : ObjectGroupWriter,
   frame : @protocol.SubgroupFrame,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.finished || self.aborted {
+  let state = match self.session.objects.group_states.get(self.token) {
+    Some(state) => state
+    None => return Err(ObjectStreamNotReady)
+  }
+  if state.finished || state.aborted {
     return Err(UnexpectedMessage)
   }
-  if frame.object_id != self.next_object_id {
+  if frame.object_id != state.next_object_id {
     return Err(Track(ObjectIdNotIncreasing))
   }
-  let actions = (self.host.send_frame_op)(self.token, frame)
-  match actions {
-    Ok(value) => {
-      self.next_object_id = self.next_object_id + 1UL
-      Ok(value)
+  match self.session.send_object_for_token(self.token, frame) {
+    Ok(actions) => {
+      state.next_object_id = state.next_object_id + 1UL
+      Ok(actions)
     }
     Err(error) => Err(error)
   }
@@ -157,44 +154,71 @@ fn ObjectGroupWriter::send_frame(
 ///|
 /// The returned actions contain the FIN and the next `OpenStream`. For a local
 /// publication the next Group ID comes from the session cursor; other writers
-/// continue with `group_id + 1`. Exhaustion is reported before the current group
-/// is finished, leaving the writer usable.
+/// continue with `group_id + 1`. The finish preconditions are checked before
+/// the Group ID cursor is advanced, and a failure after the next group is
+/// opened rolls back its pending stream, links, cursor advance, and notices,
+/// leaving the writer usable on error.
 /// @effects-api
 fn ObjectGroupWriter::rotate(
   self : ObjectGroupWriter,
 ) -> Result[Array[SessionAction], SessionError] {
-  let notice_start = (self.host.notice_mark_op)()
+  let state = match self.session.objects.group_states.get(self.token) {
+    Some(state) => state
+    None => return Err(ObjectStreamNotReady)
+  }
+  let subscription_stream = state.subscription_stream
+  let has_properties = state.has_properties
+  let notice_start = self.session.notices.length()
+  match self.session.check_finish_group(self.token) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
+  }
+  let cursor_track = self.session.subscription_track(subscription_stream)
+  let previous_cursor = match cursor_track {
+    Some(track) => self.session.requests.group_id_cursor(track)
+    None => None
+  }
   let next_group_id = match
-    (self.host.allocate_group_op)(self.subscription_stream) {
+    self.session.allocate_group_id_for_subscription_stream(subscription_stream) {
     Ok(Some(value)) => value
     Ok(None) =>
-      if self.group_id == 0xffffffffffffffffUL {
+      if state.group_id == 0xffffffffffffffffUL {
         return Err(GroupIdExhausted)
       } else {
-        self.group_id + 1UL
+        state.group_id + 1UL
       }
     Err(error) => return Err(error)
   }
-  let finish_actions = match self.finish() {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
   let (next_token, open_actions) = match
-    (self.host.open_group_op)(
-      self.subscription_stream,
-      next_group_id,
-      self.has_properties,
+    self.session.open_group(
+      subscription_stream, next_group_id, false, has_properties,
     ) {
     Ok(value) => value
     Err(error) => {
-      (self.host.rollback_notices_op)(notice_start)
+      self.session.restore_group_id_cursor(cursor_track, previous_cursor)
+      self.session.rollback_notices(notice_start)
       return Err(error)
     }
   }
-  self.group_id = next_group_id
+  let finish_actions = match self.session.finish_group_for_token(self.token) {
+    Ok(value) => value
+    Err(error) => {
+      ignore(self.session.remove_pending_object_token(next_token))
+      self.session.restore_group_id_cursor(cursor_track, previous_cursor)
+      self.session.rollback_notices(notice_start)
+      return Err(error)
+    }
+  }
+  self.session.objects.group_states.remove(self.token)
+  self.session.objects.group_states[next_token] = {
+    subscription_stream,
+    group_id: next_group_id,
+    has_properties,
+    next_object_id: 0UL,
+    finished: false,
+    aborted: false,
+  }
   self.token = next_token
-  self.next_object_id = 0UL
-  self.finished = false
   Ok(finish_actions + open_actions)
 }
 
@@ -205,14 +229,20 @@ fn ObjectGroupWriter::rotate(
 fn ObjectGroupWriter::finish(
   self : ObjectGroupWriter,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.finished || self.aborted {
+  let state = match self.session.objects.group_states.get(self.token) {
+    Some(state) => state
+    None => return Err(ObjectStreamNotReady)
+  }
+  if state.finished || state.aborted {
     return Err(UnexpectedMessage)
   }
-  let result = (self.host.finish_group_op)(self.token)
-  if result is Ok(_) {
-    self.finished = true
+  match self.session.finish_group_for_token(self.token) {
+    Ok(actions) => {
+      state.finished = true
+      Ok(actions)
+    }
+    Err(error) => Err(error)
   }
-  result
 }
 
 ///|
@@ -224,15 +254,19 @@ fn ObjectGroupWriter::abort(
   self : ObjectGroupWriter,
   code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  if self.aborted {
+  let state = match self.session.objects.group_states.get(self.token) {
+    Some(state) => state
+    None => return Ok([])
+  }
+  if state.aborted {
     return Ok([])
   }
-  match (self.host.check_abort_op)(self.token) {
+  match self.session.check_abort_group(self.token) {
     Err(error) => return Err(error)
     Ok(_) => ()
   }
-  self.aborted = true
-  (self.host.abort_group_op)(self.token, self.finished, code)
+  state.aborted = true
+  self.session.abort_group(self.token, state.finished, code)
 }
 
 ///|
@@ -242,23 +276,25 @@ fn Session::finish_pending_group(
 ) -> Result[Array[SessionAction], SessionError] {
   match self.objects.pending(token) {
     Some(pending) => {
-      if self.delivery_timeout(
+      match
+        self.require_delivery_timeout_capability(
           pending.subscription_stream,
           @protocol.track_property_subgroup_delivery_timeout,
-        ) !=
-        0UL &&
-        (
-          !self.capabilities.stream_committed_supported ||
-          !self.capabilities.abort_after_fin_supported
         ) {
-        return Err(DeliveryTimeoutUnsupported)
+        Ok(_) => ()
+        Err(error) => return Err(error)
       }
       match self.ensure_delivery_clock(pending.subscription_stream) {
         Ok(_) => ()
         Err(error) => return Err(error)
       }
       pending.finish_requested = true
-      pending.finish_time_ms = Some(self.current_time())
+      let now_ms = self.current_time()
+      pending.finish_time_ms = Some(now_ms)
+      self.deadlines.set(
+        PendingObjectFinish(token),
+        self.subgroup_deadline(pending.subscription_stream, now_ms),
+      )
       Ok([])
     }
     None => Err(UnknownStream)
@@ -274,6 +310,8 @@ fn Session::cancel_pending_group(
   match self.objects.pending(token) {
     Some(pending) => {
       pending.cancelled_error_code = Some(code)
+      self.deadlines.clear_key(PendingObjectFinish(token))
+      self.objects.group_states.remove(token)
       Ok([])
     }
     None => Err(UnknownStream)
@@ -286,7 +324,7 @@ fn Session::abort_outgoing_object_stream(
   stream : StreamId,
   code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  guard self.objects.outgoing(stream) is Some(outgoing) else {
+  guard self.streams.outgoing(stream) is Some(outgoing) else {
     return Err(UnknownStream)
   }
   let subscription_stream = outgoing.subscription_stream

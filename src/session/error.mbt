@@ -44,9 +44,10 @@ pub fn SessionError::message(self : SessionError) -> String {
         (Ordering, Some(kind)) =>
           "Message element \{kind} is out of order or duplicated"
         (Ordering, None) => "Protocol message is out of order or duplicated"
-        (TooLarge, _) => "Protocol message exceeds its size limit"
-        (Malformed, _) => "Cannot decode a protocol message"
-        (@protocol.CodecErrorClass::.., _) => "Cannot decode a protocol message"
+        (TooLarge, Some(_)) | (TooLarge, None) =>
+          "Protocol message exceeds its size limit"
+        (Malformed, Some(_)) | (Malformed, None) =>
+          "Cannot decode a protocol message"
       }
     HandshakeNotComplete => "The session handshake has not completed"
     InvalidRequestId => "Request ID is invalid for this operation"
@@ -75,6 +76,9 @@ pub fn SessionError::message(self : SessionError) -> String {
     ClockNotInitialized =>
       "Supply a monotonic Clock event before timed publisher operations"
     GroupIdExhausted => "No Group ID remains for this track"
+    RequestIdExhausted => "No Request ID remains for this role"
+    ObjectStreamCountExhausted =>
+      "No Object stream count remains for this request"
     ObjectStreamNotReady =>
       "Object stream is still opening; retry after StreamOpened"
     ObjectPayloadLengthMismatch =>
@@ -181,6 +185,8 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | TooManyRequestUpdates
     | AuthTokenCacheOverflow
     | GroupIdExhausted
+    | RequestIdExhausted
+    | ObjectStreamCountExhausted
     | ObjectPayloadLengthMismatch
     | DatagramSendUnavailable
     | DatagramTooLarge(_, _) => Limit
@@ -231,7 +237,35 @@ pub fn SessionError::disposition(
       match error.cause() {
         InvalidAuthTokenStructure =>
           ConnectionClose(@protocol.session_error_key_value_formatting_error)
-        _ => ConnectionClose(@protocol.session_error_protocol_violation)
+        UnexpectedMessageType(_)
+        | MalformedOptions
+        | OptionTypeOverflow
+        | DuplicateOption(_)
+        | DuplicateParameter(_)
+        | InvalidOptionValue(_)
+        | OptionsOutOfOrder
+        | ParametersOutOfOrder
+        | MessageTooLarge
+        | MalformedControlMessage
+        | UnsupportedControlMessage(_)
+        | UnsupportedParameter(_)
+        | InvalidParameterScope(_)
+        | InvalidParameterValue(_)
+        | InvalidRequestOkProperties
+        | InvalidFetchRange
+        | InvalidEndOfTrack
+        | InvalidTrackProperties
+        | InvalidGoAwayUri
+        | InvalidTrackName
+        | InvalidSubgroup
+        | InvalidFetchObject
+        | InvalidDatagram
+        | NestedImmutableProperties
+        | DuplicateImmutableProperties
+        | MalformedPriorGroupIdGap
+        | MalformedPriorObjectIdGap
+        | InvalidTrackPropertyValue =>
+          ConnectionClose(@protocol.session_error_protocol_violation)
       }
     HandshakeNotComplete => LocalMisuse
     InvalidRequestId | DuplicateRequestId =>
@@ -264,6 +298,8 @@ pub fn SessionError::disposition(
     DeliveryTimeoutUnsupported => LocalMisuse
     ClockNotInitialized => LocalMisuse
     GroupIdExhausted => LocalMisuse
+    RequestIdExhausted => LocalMisuse
+    ObjectStreamCountExhausted => LocalMisuse
     ObjectPayloadLengthMismatch => LocalMisuse
     BufferLimitExceeded =>
       StreamScoped(@protocol.session_error_protocol_violation)
