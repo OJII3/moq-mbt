@@ -457,6 +457,10 @@ pub(all) enum SessionError {
   MalformedAuthToken
   UnknownAuthTokenAlias
   ExpiredAuthToken
+  AuthTokenAliasUnacknowledged
+  OutboundDuplicateAuthTokenAlias
+  OutboundUnknownAuthTokenAlias
+  OutboundMalformedAuthToken
   DatagramSendUnavailable
   DatagramTooLarge(Int32, Int32)
 }

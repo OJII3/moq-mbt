@@ -182,17 +182,35 @@
   closes with `AUTH_TOKEN_CACHE_OVERFLOW` (0x13); duplicate aliases close with
   `DUPLICATE_AUTH_TOKEN_ALIAS` (0x14); unknown aliases close with
   `UNKNOWN_AUTH_TOKEN_ALIAS` (0x17); malformed well-formed tokens reject the
-  request with REQUEST_ERROR `MALFORMED_AUTH_TOKEN` (0x4) or close 0x16; an
+  request with REQUEST_ERROR `MALFORMED_AUTH_TOKEN` (0x4) or close 0x16;
+  duplicate resolved Token Type/Value pairs within SETUP close 0x16; an
   expired alias rejects USE_ALIAS with REQUEST_ERROR `EXPIRED_AUTH_TOKEN`
   (0x5); a server receiving SETUP DELETE/USE_ALIAS closes with
   `PROTOCOL_VIOLATION` (0x3). Inbound Authorization Tokens resolve to
   `UseValue` parameters in notices and still register aliases when the message
   is later rejected for a non-session reason.
 - `session`: outbound Authorization Token aliases are tracked separately from
-  inbound aliases. SETUP aliases that fail to register under the peer's
-  `MAX_AUTH_TOKEN_CACHE_SIZE` are purged, and later USE_ALIAS is rewritten to
-  USE_VALUE; outbound REGISTER that cannot fit the peer's cache is sent as
-  USE_VALUE.
+  inbound aliases. Outbound alias cache changes are committed only after the
+  message encoding and send action succeed; an encode failure leaves no
+  registered alias. SETUP aliases that fail to register under the peer's
+  `MAX_AUTH_TOKEN_CACHE_SIZE` are purged (the mapping is dropped and a later
+  USE_ALIAS returns `OutboundUnknownAuthTokenAlias`); outbound REGISTER that
+  cannot fit the peer's cache is sent as USE_VALUE and not retained. SETUP
+  aliases are acknowledged when the handshake completes; message-registered
+  aliases stay unacknowledged until a response is received on the REGISTER
+  stream. USE_ALIAS on a different stream before that response is rewritten to
+  USE_VALUE, and DELETE is rejected with `AuthTokenAliasUnacknowledged` while
+  the alias has an unacknowledged REGISTER or USE_ALIAS. Local outbound token
+  errors use `OutboundDuplicateAuthTokenAlias`,
+  `OutboundUnknownAuthTokenAlias`, and `OutboundMalformedAuthToken` and are
+  returned as local errors rather than session close. Rejecting an
+  Authorization Token in a pending `REQUEST_UPDATE` rejects all pending updates
+  for that request and records the rejected update IDs in the duplicate
+  history; inbound token resolution runs before early request-state checks so
+  REGISTER is retained when the message is rejected for a non-session reason.
+  `PeerSubscriptionRejectedNotice` keeps its existing payload (no error code);
+  rejected REQUEST_UPDATE notices and the `REQUEST_ERROR` send actions carry the
+  token error code.
 - `session`: peer `REQUEST_UPDATE` overflow now closes the session with
   `TOO_MANY_REQUEST_UPDATES` (0x1B) instead of rejecting the update with
   `REQUEST_ERROR` `EXCESSIVE_LOAD` (0x9). Inbound FETCH updates are queued
@@ -243,6 +261,13 @@
     normalized to `UseValue` (`Register` becomes `UseValue`; `UseAlias` and
     `Delete` are dropped), and `SUBSCRIBE_TRACKS`-derived `PUBLISH` still omits
     `AUTHORIZATION_TOKEN`.
+  - `relay_core`: `RelayConfig::max_auth_token_cache_size` is configurable from
+    `relay_server --max-auth-token-cache-size=N`.
+  - `driver`: `PeerNamespaceSubscriptionUpdateRequestedNotice` and
+    `PeerSubscribeTracksUpdateRequestedNotice` notice cost counts the update
+    parameters once (the parameters already contain the Track Namespace
+    Prefix). `register_published_track` normalizes local Authorization Token
+    metadata to `UseValue`.
 - **`Session` and driver PUBLISH_STATE_NOTIFY send API**
   - `session`: `Session::publish_state_notify_effects(subscription_stream, parameters)`
     sends Draft 22 §9.10 `PUBLISH_STATE_NOTIFY` on an accepted publisher-side

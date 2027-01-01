@@ -150,15 +150,21 @@ fn Session::open_namespace_stream(
           Ok([AbortSend(stream, error_code), StopReceiving(stream, error_code)]),
         )
       }
+      let prepared = match
+        self.prepare_outbound_parameters(stream, request.parameters) {
+        Ok(value) => value
+        Err(error) => return Some(Err(error))
+      }
       let bytes = match
         @protocol.encode_subscribe_namespace({
           request_id: request_id.to_uint64(),
           track_namespace: request.prefix,
-          parameters: request.parameters,
+          parameters: prepared.parameters,
         }) {
         Ok(value) => value
         Err(error) => return Some(Err(Encoding(error)))
       }
+      self.commit_outbound_parameters(prepared)
       Some(Ok([SendChunk(stream, bytes)]))
     }
     Some(_) => Some(Err(DuplicateStream))
@@ -194,15 +200,22 @@ fn Session::open_namespace_stream(
             }
             return Some(Ok([]))
           }
+          let prepared = match
+            self.prepare_outbound_parameters(stream, request.parameters) {
+            Ok(value) => value
+            Err(error) => return Some(Err(error))
+          }
           let bytes = match
             @protocol.encode_publish_namespace({
               request_id: request_id.to_uint64(),
               track_namespace: request.track_namespace,
-              parameters: request.parameters,
+              parameters: prepared.parameters,
             }) {
             Ok(value) => value
             Err(error) => return Some(Err(Encoding(error)))
           }
+          self.commit_outbound_parameters(prepared)
+          request.parameters = prepared.parameters
           request.announced = true
           Some(Ok([SendChunk(stream, bytes)]))
         }
@@ -225,10 +238,6 @@ fn Session::publish_namespace(
   }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
-  }
-  let parameters = match self.prepare_outbound_parameters(parameters) {
-    Ok(value) => value
-    Err(error) => return Err(error)
   }
   let request_id = self.allocate_request_id()
   self.requests.namespaces.namespace_requests[request_id] = {
@@ -275,22 +284,23 @@ fn Session::update_published_namespace(
       return Err(UnexpectedMessage)
     }
   }
-  let parameters = match self.prepare_outbound_parameters(parameters) {
+  guard request.core.stream is Some(stream) else { return Err(UnknownRequest) }
+  let prepared = match self.prepare_outbound_parameters(stream, parameters) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  guard request.core.stream is Some(stream) else { return Err(UnknownRequest) }
   let update_id = self.allocate_request_id()
   let bytes = match
     @protocol.encode_request_update(
-      { request_id: update_id.to_uint64(), parameters, },
+      { request_id: update_id.to_uint64(), parameters: prepared.parameters, },
       RequestStreamFor(Namespace),
     ) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  self.commit_outbound_parameters(prepared)
   request.pending_local_update_id = Some(update_id)
-  request.pending_local_update_parameters = parameters
+  request.pending_local_update_parameters = prepared.parameters
   Ok((update_id, self.finish_actions([SendChunk(stream, bytes)])))
 }
 
@@ -534,6 +544,7 @@ fn Session::receive_namespace_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
+        self.acknowledge_outbound_auth_tokens(stream)
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match (request.core.state, message) {
           (Pending, RequestOk(_)) => {
@@ -658,24 +669,37 @@ fn Session::receive_peer_namespace_update(
   if self.peer_request_id_seen(update_id) {
     return Err(DuplicateRequestId)
   }
-  if request.locally_initiated {
-    return Err(UnexpectedPeerMessage)
-  }
   match self.ensure_request_update_allowed(request.pending_updates.length()) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match self.resolve_inbound_auth_tokens(update.parameters) {
+  let resolved = self.resolve_inbound_auth_tokens(update.parameters)
+  let mut token_reject : UInt64? = None
+  let parameters = match resolved {
     Ok(value) => value
     Err(Close(error)) => return Err(error)
-    Err(Reject(code)) =>
-      return self.reject_namespace_updates(
-        stream,
-        request_id,
-        request,
-        [update_id],
-        auth_token_request_error(code),
-      )
+    Err(Reject(code)) => {
+      token_reject = Some(code)
+      []
+    }
+  }
+  if request.locally_initiated {
+    return Err(UnexpectedPeerMessage)
+  }
+  if token_reject is Some(code) {
+    match self.register_peer_update_id(update_id, stream) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
+    }
+    let rejected_updates = request.pending_updates.map(fn(pending) { pending.0 })
+    rejected_updates.push(update_id)
+    return self.reject_namespace_updates(
+      stream,
+      request_id,
+      request,
+      rejected_updates,
+      auth_token_request_error(code),
+    )
   }
   match self.register_peer_update_id(update_id, stream) {
     Ok(_) => ()

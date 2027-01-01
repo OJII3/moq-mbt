@@ -118,6 +118,10 @@ pub fn Session::register_published_track(
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
+  let parameters = match self.normalize_local_auth_tokens(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   Ok(
     self.insert_local_published_track(
       track, initial_group_id, properties, parameters, dynamic_groups, false,

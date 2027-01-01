@@ -1786,6 +1786,42 @@ test "driver notice size matches protocol measurements across notice kinds" {
     track_namespace.encoded_size().unwrap().to_int64() +
     @protocol.parameters_encoded_size([]).unwrap().to_int64(),
   )
+  let update_parameters : Array[@protocol.MessageParameter] = [
+    AuthorizationToken(UseValue(7, b"u")),
+    TrackNamespacePrefix(track_namespace),
+  ]
+  assert_eq(
+    notice_size_bytes(
+      Namespace(
+        PeerNamespaceSubscriptionUpdateRequestedNotice(
+          @session.InboundRequestUpdate::new(
+            RequestId(1UL),
+            RequestId(3UL),
+            StreamId(20),
+          ),
+          track_namespace,
+          update_parameters,
+        ),
+      ),
+    ),
+    @protocol.parameters_encoded_size(update_parameters).unwrap().to_int64(),
+  )
+  assert_eq(
+    notice_size_bytes(
+      SubscribeTracks(
+        PeerSubscribeTracksUpdateRequestedNotice(
+          @session.InboundRequestUpdate::new(
+            RequestId(1UL),
+            RequestId(3UL),
+            StreamId(20),
+          ),
+          track_namespace,
+          update_parameters,
+        ),
+      ),
+    ),
+    @protocol.parameters_encoded_size(update_parameters).unwrap().to_int64(),
+  )
   assert_eq(
     notice_size_bytes(Lifecycle(SessionEndedNotice(Local(0UL, b"bye")))),
     3L,
@@ -2600,4 +2636,48 @@ fn route_session_notices(
   for notice in effects.notices() {
     driver.deferred_notices.push_back(notice)
   }
+}
+
+///|
+test "driver operations expose auth_tokens and expire_auth_token_alias" {
+  let session = @session.Session::new(Server, Draft22, {
+    options: [
+      {
+        kind: @protocol.setup_option_max_auth_token_cache_size,
+        value: Integer(100),
+      },
+    ],
+  }).unwrap()
+  session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
+  ignore(
+    session.receive_effects(
+      DatagramSendCapabilityChanged(enabled=true, max_length=65535),
+    ),
+  )
+  ignore(session.start_effects().unwrap().actions())
+  ignore(session.receive_effects(StreamOpened(Control, StreamId(10))))
+  ignore(
+    session.receive_effects(InboundStreamStarted(StreamId(11), Unidirectional)),
+  )
+  let peer_setup = @protocol.Setup::{
+    options: [@protocol.auth_token_setup_option(Register(1, 7, b"x"))],
+  }
+  ignore(
+    session.receive_effects(
+      StreamData(StreamId(11), @protocol.encode_setup(peer_setup).unwrap()),
+    ),
+  )
+  ignore(session.receive_effects(SendCompleted(StreamId(10), Sent)))
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
+  assert_eq(ops.auth_tokens(), [
+    { token_alias: 1UL, token_type: 7UL, value: b"x", expired: false, },
+  ])
+  assert_eq(ops.expire_auth_token_alias(1UL), Ok(()))
+  assert_true(ops.auth_tokens()[0].expired)
+  assert_eq(
+    ops.expire_auth_token_alias(9UL),
+    Err(Session(UnknownAuthTokenAlias)),
+  )
 }

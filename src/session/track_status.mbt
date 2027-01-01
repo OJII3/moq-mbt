@@ -1,7 +1,7 @@
 ///|
 priv struct TrackStatusRequest {
   track : @protocol.TrackName
-  parameters : Array[@protocol.MessageParameter]
+  mut parameters : Array[@protocol.MessageParameter]
   core : RequestCore
 }
 
@@ -29,10 +29,6 @@ fn Session::track_status(
   }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
-  }
-  let parameters = match self.prepare_outbound_parameters(parameters) {
-    Ok(value) => value
-    Err(error) => return Err(error)
   }
   let request_id = self.allocate_request_id()
   self.requests.track_status.track_status_requests[request_id] = {
@@ -73,15 +69,22 @@ fn Session::open_track_status_stream(
     }
     return Some(Ok([]))
   }
+  let prepared = match
+    self.prepare_outbound_parameters(stream, request.parameters) {
+    Ok(value) => value
+    Err(error) => return Some(Err(error))
+  }
   let bytes = match
     @protocol.encode_track_status({
       request_id: request_id.to_uint64(),
       track: request.track,
-      parameters: request.parameters,
+      parameters: prepared.parameters,
     }) {
     Ok(value) => value
     Err(error) => return Some(Err(Encoding(error)))
   }
+  self.commit_outbound_parameters(prepared)
+  request.parameters = prepared.parameters
   Some(Ok([SendChunk(stream, bytes)]))
 }
 
@@ -130,6 +133,7 @@ fn Session::receive_track_status_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
+        self.acknowledge_outbound_auth_tokens(stream)
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match message {
           RequestOk(response) => {

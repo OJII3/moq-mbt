@@ -239,15 +239,22 @@ fn Session::open_request_stream(
           StopReceiving(stream, error_code),
         ])
       }
+      let prepared = match
+        self.prepare_outbound_parameters(stream, fetch.parameters) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
       let encoded = @protocol.encode_fetch({
         request_id: request_id.to_uint64(),
         track: fetch.track,
-        parameters: fetch.parameters,
+        parameters: prepared.parameters,
       })
       let bytes = match encoded {
         Ok(value) => value
         Err(error) => return Err(Encoding(error))
       }
+      self.commit_outbound_parameters(prepared)
+      fetch.parameters = prepared.parameters
       return Ok([SendChunk(stream, bytes)])
     }
     Some(fetch) if !fetch.fill => return Err(DuplicateStream)
@@ -276,6 +283,11 @@ fn Session::open_request_stream(
     }
     return Ok([])
   }
+  let prepared = match
+    self.prepare_outbound_parameters(stream, request.parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let encoded = match request.kind {
     Publishing => {
       let track_alias = match request.track_alias {
@@ -286,7 +298,7 @@ fn Session::open_request_stream(
         request_id: request_id.to_uint64(),
         track: request.track,
         track_alias: track_alias.to_uint64(),
-        parameters: request.parameters,
+        parameters: prepared.parameters,
         properties: request.properties,
       })
     }
@@ -294,13 +306,15 @@ fn Session::open_request_stream(
       @protocol.encode_subscribe({
         request_id: request_id.to_uint64(),
         track: request.track,
-        parameters: request.parameters,
+        parameters: prepared.parameters,
       })
   }
   let bytes = match encoded {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  self.commit_outbound_parameters(prepared)
+  request.parameters = prepared.parameters
   Ok([SendChunk(stream, bytes)])
 }
 

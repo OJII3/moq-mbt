@@ -85,23 +85,38 @@ fn Session::receive_peer_namespace_subscription_update(
   if self.peer_request_id_seen(update_id) {
     return Err(DuplicateRequestId)
   }
-  if !inbound.core.state.is_accepted() {
-    return Err(SubscriptionNotAccepted)
-  }
   match self.ensure_request_update_allowed(inbound.pending_updates.length()) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match self.resolve_inbound_auth_tokens(update.parameters) {
+  let resolved = self.resolve_inbound_auth_tokens(update.parameters)
+  let mut token_reject : UInt64? = None
+  let parameters = match resolved {
     Ok(value) => value
     Err(Close(error)) => return Err(error)
-    Err(Reject(code)) =>
-      return self.reject_namespace_subscription_updates(
-        stream,
-        inbound,
-        [update_id],
-        auth_token_request_error(code),
-      )
+    Err(Reject(code)) => {
+      token_reject = Some(code)
+      []
+    }
+  }
+  if !inbound.core.state.is_accepted() {
+    return Err(SubscriptionNotAccepted)
+  }
+  if token_reject is Some(code) {
+    match self.register_peer_update_id(update_id, stream) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
+    }
+    let rejected = inbound.pending_updates.map(fn(pending) {
+      pending.request_id
+    })
+    rejected.push(update_id)
+    return self.reject_namespace_subscription_updates(
+      stream,
+      inbound,
+      rejected,
+      auth_token_request_error(code),
+    )
   }
   let prefix = match namespace_parameter_prefix(parameters) {
     Ok(value) => value
@@ -230,10 +245,6 @@ fn Session::subscribe_namespace(
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
-  let parameters = match self.prepare_outbound_parameters(parameters) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
   let request_id = self.allocate_request_id()
   self.requests.namespaces.namespace_subscriptions[request_id] = {
     prefix,
@@ -287,20 +298,21 @@ fn Session::update_namespace_subscription(
   guard request.core.stream is Some(stream) else {
     return Err(SubscriptionNotAccepted)
   }
-  let parameters = match self.prepare_outbound_parameters(parameters) {
+  let prepared = match self.prepare_outbound_parameters(stream, parameters) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  parameters.push(TrackNamespacePrefix(prefix))
+  prepared.parameters.push(TrackNamespacePrefix(prefix))
   let update_id = self.allocate_request_id()
   let bytes = match
     @protocol.encode_request_update(
-      { request_id: update_id.to_uint64(), parameters, },
+      { request_id: update_id.to_uint64(), parameters: prepared.parameters, },
       RequestStream,
     ) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  self.commit_outbound_parameters(prepared)
   request.pending_update = Some({ request_id: update_id, prefix, })
   Ok((update_id, self.finish_actions([SendChunk(stream, bytes)])))
 }
@@ -928,6 +940,7 @@ fn Session::receive_namespace_subscription_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
+        self.acknowledge_outbound_auth_tokens(stream)
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match (request.core.state, message) {
           (Pending, RequestOk(_)) => {

@@ -19,6 +19,7 @@ fn usage() -> String {
   "    --max-link-queued-bytes=N --max-request-wait-ms=N\n" +
   "    --max-pending-subscriptions=N --max-rendezvous-timeout-ms=N\n" +
   "    --max-upstream-fetch-jobs=N --max-filter-ranges=N\n" +
+  "    --max-auth-token-cache-size=N\n" +
   "    --goaway-timeout-ms=N --publish-done-retry-ms=N\n" +
   "    --publish-done-retry-max-ms=N\n" +
   "  session/driver limits: --max-session-buffered-bytes=N\n" +
@@ -321,6 +322,15 @@ fn main {
           config = {
             ..config,
             relay: { ..config.relay, max_filter_ranges: value, },
+          }
+        None => valid = false
+      }
+    } else if option_value(arg, "max-auth-token-cache-size") is Some(text) {
+      match parse_u64(text) {
+        Some(value) =>
+          config = {
+            ..config,
+            relay: { ..config.relay, max_auth_token_cache_size: value, },
           }
         None => valid = false
       }

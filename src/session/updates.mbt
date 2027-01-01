@@ -111,6 +111,27 @@ fn Session::receive_peer_subscription_update(
   if self.peer_request_id_seen(update_id) {
     return Err(DuplicateRequestId)
   }
+  match self.requests.published_subscription(stream) {
+    Some(subscription) =>
+      match
+        self.ensure_request_update_allowed(
+          subscription.pending_updates.length(),
+        ) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+    None => ()
+  }
+  let resolved = self.resolve_inbound_auth_tokens(message.parameters)
+  let mut token_reject : UInt64? = None
+  let parameters = match resolved {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) => {
+      token_reject = Some(code)
+      []
+    }
+  }
   let owner = match self.active_subscription_publisher(stream) {
     Ok(value) => value
     Err(error) => return Err(error)
@@ -119,22 +140,22 @@ fn Session::receive_peer_subscription_update(
   guard self.requests.published_subscription(stream) is Some(subscription) else {
     return Err(SubscriptionNotAccepted)
   }
-  match
-    self.ensure_request_update_allowed(subscription.pending_updates.length()) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
-  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
-    Ok(value) => value
-    Err(Close(error)) => return Err(error)
-    Err(Reject(code)) =>
-      return self.reject_published_subscription_updates(
-        stream,
-        subscription,
-        owner,
-        [update_id],
-        auth_token_request_error(code),
-      )
+  if token_reject is Some(code) {
+    match self.register_peer_update_id(update_id, stream) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
+    }
+    let rejected_updates = subscription.pending_updates.map(fn(pending) {
+      pending.request_id
+    })
+    rejected_updates.push(update_id)
+    return self.reject_published_subscription_updates(
+      stream,
+      subscription,
+      owner,
+      rejected_updates,
+      auth_token_request_error(code),
+    )
   }
   match self.register_peer_update_id(update_id, stream) {
     Ok(_) => ()
@@ -230,32 +251,35 @@ fn Session::update_subscription(
   guard request.core.stream is Some(stream) else {
     return Err(SubscriptionNotAccepted)
   }
-  let parameters = match self.prepare_outbound_parameters(parameters) {
+  let prepared = match self.prepare_outbound_parameters(stream, parameters) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
   let update_id = self.allocate_request_id()
   let bytes = match
     @protocol.encode_request_update(
-      { request_id: update_id.to_uint64(), parameters, },
+      { request_id: update_id.to_uint64(), parameters: prepared.parameters, },
       RequestStream,
     ) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
   let effective_parameters = without_fill_parameters(
-    merge_subscription_parameters(request.parameters, parameters),
+    merge_subscription_parameters(request.parameters, prepared.parameters),
   )
   if range_filters_invalid(effective_parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
-  let fill = fill_parameter_list(parameters)
+  let fill = fill_parameter_list(prepared.parameters)
+  self.commit_outbound_parameters(prepared)
   request.pending_local_update = Some({
     request_id: update_id,
     effective_parameters,
-    location_filter_updated: subscription_filter_parameter(parameters)
+    location_filter_updated: subscription_filter_parameter(prepared.parameters)
     is Some(_),
-    range_filter_updated: subscription_has_range_filter_update(parameters),
+    range_filter_updated: subscription_has_range_filter_update(
+      prepared.parameters,
+    ),
     fill,
   })
   if fill is Some(inner) {

@@ -1,7 +1,7 @@
 ///|
 priv struct SubscribeTracksRequest {
   mut prefix : @protocol.TrackNamespace
-  parameters : Array[@protocol.MessageParameter]
+  mut parameters : Array[@protocol.MessageParameter]
   core : RequestCore
   mut pending_update : (RequestId, @protocol.TrackNamespace)?
 }
@@ -228,23 +228,34 @@ fn Session::receive_peer_subscribe_tracks_update(
     Some(value) => value
     None => return Ok([])
   }
-  if !inbound.core.state.is_accepted() {
-    return Err(SubscriptionNotAccepted)
-  }
   match self.ensure_request_update_allowed(inbound.pending_updates.length()) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let parameters = match self.resolve_inbound_auth_tokens(update.parameters) {
+  let resolved = self.resolve_inbound_auth_tokens(update.parameters)
+  let mut token_reject : UInt64? = None
+  let parameters = match resolved {
     Ok(value) => value
     Err(Close(error)) => return Err(error)
-    Err(Reject(code)) =>
-      return self.reject_inbound_subscribe_tracks_updates(
-        inbound,
-        stream,
-        Some(update_id),
-        auth_token_request_error(code),
-      )
+    Err(Reject(code)) => {
+      token_reject = Some(code)
+      []
+    }
+  }
+  if !inbound.core.state.is_accepted() {
+    return Err(SubscriptionNotAccepted)
+  }
+  if token_reject is Some(code) {
+    match self.register_peer_update_id(update_id, stream) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
+    }
+    return self.reject_inbound_subscribe_tracks_updates(
+      inbound,
+      stream,
+      Some(update_id),
+      auth_token_request_error(code),
+    )
   }
   guard namespace_parameter_prefix(parameters) is Ok(prefix) else {
     return Err(UnexpectedPeerMessage)
@@ -307,10 +318,6 @@ fn Session::subscribe_tracks(
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
-  let parameters = match self.prepare_outbound_parameters(parameters) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
   let request_id = self.allocate_request_id()
   self.requests.subscription_tracks.subscribe_tracks_requests[request_id] = {
     prefix,
@@ -351,15 +358,22 @@ fn Session::open_subscribe_tracks_stream(
     }
     return Some(Ok([]))
   }
+  let prepared = match
+    self.prepare_outbound_parameters(stream, request.parameters) {
+    Ok(value) => value
+    Err(error) => return Some(Err(error))
+  }
   let bytes = match
     @protocol.encode_subscribe_tracks({
       request_id: request_id.to_uint64(),
       track_namespace: request.prefix,
-      parameters: request.parameters,
+      parameters: prepared.parameters,
     }) {
     Ok(value) => value
     Err(error) => return Some(Err(Encoding(error)))
   }
+  self.commit_outbound_parameters(prepared)
+  request.parameters = prepared.parameters
   Some(Ok([SendChunk(stream, bytes)]))
 }
 
@@ -413,6 +427,7 @@ fn Session::receive_subscribe_tracks_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
+        self.acknowledge_outbound_auth_tokens(stream)
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match (request.core.state, message) {
           (Pending, RequestOk(_)) => {
@@ -539,20 +554,21 @@ fn Session::update_subscribe_tracks(
   guard request.core.stream is Some(stream) else {
     return Err(SubscriptionNotAccepted)
   }
-  let parameters = match self.prepare_outbound_parameters(parameters) {
+  let prepared = match self.prepare_outbound_parameters(stream, parameters) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  parameters.push(TrackNamespacePrefix(prefix))
+  prepared.parameters.push(TrackNamespacePrefix(prefix))
   let update_id = self.allocate_request_id()
   let bytes = match
     @protocol.encode_request_update(
-      { request_id: update_id.to_uint64(), parameters, },
+      { request_id: update_id.to_uint64(), parameters: prepared.parameters, },
       RequestStream,
     ) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  self.commit_outbound_parameters(prepared)
   request.pending_update = Some((update_id, prefix))
   Ok((update_id, self.finish_actions([SendChunk(stream, bytes)])))
 }

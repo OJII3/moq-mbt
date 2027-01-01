@@ -87,6 +87,14 @@ pub fn SessionError::message(self : SessionError) -> String {
     MalformedAuthToken => "Authorization Token is malformed"
     UnknownAuthTokenAlias => "Authorization Token alias is not registered"
     ExpiredAuthToken => "Authorization Token has expired"
+    AuthTokenAliasUnacknowledged =>
+      "Authorization Token alias has an unacknowledged use"
+    OutboundDuplicateAuthTokenAlias =>
+      "Outbound Authorization Token alias is already registered"
+    OutboundUnknownAuthTokenAlias =>
+      "Outbound Authorization Token alias is not registered"
+    OutboundMalformedAuthToken =>
+      "Outbound Authorization Token parameters are malformed"
     DatagramSendUnavailable =>
       "Datagram sending is unavailable on this transport"
     DatagramTooLarge(length, limit) =>
@@ -150,7 +158,11 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | DuplicateAuthTokenAlias
     | MalformedAuthToken
     | UnknownAuthTokenAlias
-    | ExpiredAuthToken => Request
+    | ExpiredAuthToken
+    | AuthTokenAliasUnacknowledged
+    | OutboundDuplicateAuthTokenAlias
+    | OutboundUnknownAuthTokenAlias
+    | OutboundMalformedAuthToken => Request
     BufferLimitExceeded
     | TooManyRequestUpdates
     | AuthTokenCacheOverflow
@@ -238,6 +250,10 @@ pub fn SessionError::disposition(
     MalformedAuthToken => ConnectionClose(close_malformed_auth_token)
     UnknownAuthTokenAlias => ConnectionClose(close_unknown_auth_token_alias)
     ExpiredAuthToken => ConnectionClose(close_expired_auth_token)
+    AuthTokenAliasUnacknowledged => RequestRejected
+    OutboundDuplicateAuthTokenAlias => RequestRejected
+    OutboundUnknownAuthTokenAlias => RequestRejected
+    OutboundMalformedAuthToken => RequestRejected
     DatagramSendUnavailable => LocalMisuse
     DatagramTooLarge(_, _) => LocalMisuse
   }

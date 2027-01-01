@@ -437,6 +437,7 @@ fn Session::receive_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
+        self.acknowledge_outbound_auth_tokens(stream)
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match (request.kind, message) {
           (Publishing, RequestOk(response)) if !request.is_accepted() => {
@@ -1049,10 +1050,6 @@ fn Session::publish_track(
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
-  let parameters = match self.prepare_outbound_parameters(parameters) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
   let request_id = self.allocate_request_id()
   self.requests.track_requests.requests[request_id] = {
     kind: Publishing,
@@ -1125,10 +1122,6 @@ fn Session::start_subscription_request(
   }
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
-  }
-  let parameters = match self.prepare_outbound_parameters(parameters) {
-    Ok(value) => value
-    Err(error) => return Err(error)
   }
   let request_id = self.allocate_request_id()
   self.requests.track_requests.requests[request_id] = {
