@@ -206,7 +206,8 @@ pub fn SubscriptionQueue::on_notice(
 /// is backpressured, unsent entries are deferred by `retry_interval_ms`. A
 /// `RequestUpdatePending` rejection defers that entry without emitting an
 /// event. An update whose subscription was issued by this queue and has not
-/// received its established notice is deferred until that notice arrives.
+/// received its established notice is skipped without a retry deadline until
+/// that notice arrives.
 pub fn SubscriptionQueue::poll(
   self : SubscriptionQueue,
   ops : @driver.SessionOperations,
@@ -254,10 +255,6 @@ pub fn SubscriptionQueue::poll(
       Request(request_id) =>
         match self.readiness.get(queue_request_key(request_id)) {
           Some(Awaiting) => {
-            entry.ready_at = @primitives.deadline_after(
-              now_ms,
-              self.config.retry_interval_ms,
-            )
             index = index + 1
             continue
           }
@@ -335,7 +332,9 @@ pub fn SubscriptionQueue::poll(
 ///|
 /// Earliest time at which a poll can issue a queued entry, or `None` when
 /// stopped, when the queue is empty, or when every entry with unsent
-/// parameters is an in-flight update.
+/// parameters is an in-flight update or awaits a subscription established
+/// notice. An entry that awaits its established notice is released by that
+/// notice, not by a timer.
 pub fn SubscriptionQueue::next_deadline_ms(self : SubscriptionQueue) -> UInt64? {
   if self.stopped {
     return None
@@ -344,7 +343,9 @@ pub fn SubscriptionQueue::next_deadline_ms(self : SubscriptionQueue) -> UInt64? 
   for key_string in self.order {
     match self.entries.get(key_string) {
       Some(entry) =>
-        if entry.has_pending && !entry.in_flight {
+        if entry.has_pending &&
+          !entry.in_flight &&
+          !self.request_awaits_established(key_string) {
           earliest = match earliest {
             None => Some(entry.ready_at)
             Some(value) =>
@@ -359,6 +360,17 @@ pub fn SubscriptionQueue::next_deadline_ms(self : SubscriptionQueue) -> UInt64? 
     }
   }
   earliest
+}
+
+///|
+fn SubscriptionQueue::request_awaits_established(
+  self : SubscriptionQueue,
+  key_string : String,
+) -> Bool {
+  match self.readiness.get(key_string) {
+    Some(Awaiting) => true
+    _ => false
+  }
 }
 
 ///|

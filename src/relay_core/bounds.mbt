@@ -22,7 +22,8 @@ priv enum BufferScope {
 /// Single accounting owner for the relay's aggregate send-buffer bytes, its
 /// per-connection send-buffer bytes, and its track-cache bytes. Owners keep
 /// their per-destination sub-budget fields and update them together with this
-/// budget through `add` / `release`.
+/// budget through `add` / `release`. Per-connection entries exist only while
+/// that connection holds a non-zero send-buffer charge.
 priv struct BufferBudget {
   mut buffered : UInt64
   mut cached : UInt64
@@ -49,6 +50,9 @@ fn BufferBudget::add(
   scope : BufferScope,
   bytes : UInt64,
 ) -> Unit {
+  if bytes == 0UL {
+    return
+  }
   match scope {
     Connection(connection_id) => {
       self.buffered = self.buffered + bytes
@@ -69,9 +73,28 @@ fn BufferBudget::release(
     Connection(connection_id) => {
       self.buffered = saturating_sub(self.buffered, bytes)
       let current = self.connections.get(connection_id).unwrap_or(0UL)
-      self.connections[connection_id] = saturating_sub(current, bytes)
+      let remaining = saturating_sub(current, bytes)
+      if remaining == 0UL {
+        self.connections.remove(connection_id)
+      } else {
+        self.connections[connection_id] = remaining
+      }
     }
     Cache => self.cached = saturating_sub(self.cached, bytes)
+  }
+}
+
+///|
+/// Releases any send-buffer bytes still recorded for `connection_id` and drops
+/// its entry. Connection cleanup calls this after releasing the connection's
+/// own buffers so no per-connection accounting entry survives the connection.
+fn BufferBudget::remove_connection(
+  self : BufferBudget,
+  connection_id : Int64,
+) -> Unit {
+  match self.connections.remove_and_get(connection_id) {
+    Some(bytes) => self.buffered = saturating_sub(self.buffered, bytes)
+    None => ()
   }
 }
 

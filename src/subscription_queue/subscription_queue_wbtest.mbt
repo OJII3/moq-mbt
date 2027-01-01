@@ -409,7 +409,7 @@ test "update is deferred until the subscription is accepted" {
   queue.update(RequestId(0UL), [@protocol.forward_parameter(true)])
   assert_eq(queue.poll(ops, 10UL), [])
   assert_eq(queue.pending_count(), 1)
-  assert_eq(queue.next_deadline_ms(), Some(110UL))
+  assert_eq(queue.next_deadline_ms(), None)
   assert_true(harness.transport.take_calls().is_empty())
   assert_true(harness.transport.complete_open(Opened(StreamId(20L))))
   assert_eq(sent_frames(harness.transport.take_calls()).length(), 1)
@@ -439,6 +439,47 @@ test "update is deferred until the subscription is accepted" {
       ).unwrap(),
     ),
   ])
+}
+
+///|
+test "awaiting subscription sets no deadline with zero retry interval" {
+  let harness = ready_harness()
+  let queue = SubscriptionQueue::new(config={
+    ..SubscriptionQueueConfig::default(),
+    retry_interval_ms: 0UL,
+  })
+  let track = queue_track(b"video")
+  queue.subscribe(track)
+  let ops = harness.driver.operations()
+  assert_eq(queue.poll(ops, 0UL), [SubscribeSent(track, RequestId(0UL))])
+  ignore(harness.transport.take_calls())
+  queue.update(RequestId(0UL), [@protocol.forward_parameter(true)])
+  assert_eq(queue.pending_count(), 1)
+  assert_eq(queue.next_deadline_ms(), None)
+  assert_eq(queue.poll(ops, 0UL), [])
+  assert_eq(queue.next_deadline_ms(), None)
+  assert_eq(queue.poll(ops, 100UL), [])
+  assert_true(harness.transport.take_calls().is_empty())
+  assert_true(harness.transport.complete_open(Opened(StreamId(20L))))
+  assert_true(harness.transport.complete_send(StreamId(20L), Written))
+  ignore(harness.transport.take_calls())
+  ignore(
+    harness.driver.receive(
+      StreamData(
+        StreamId(20L),
+        @protocol.encode_subscribe_ok({
+          track_alias: 1UL,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    ),
+  )
+  forward_notices(queue, harness.driver)
+  assert_eq(queue.next_deadline_ms(), Some(0UL))
+  assert_eq(queue.poll(ops, 100UL), [UpdateSent(RequestId(0UL), RequestId(2UL))])
+  assert_eq(queue.pending_count(), 0)
+  assert_eq(queue.next_deadline_ms(), None)
 }
 
 ///|
