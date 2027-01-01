@@ -234,7 +234,7 @@
   - `http3`: `Client::on_stream_stopped` and `Server::on_stream_stopped` -> `on_send_stopped`; `moq_code_application_error_code` -> `moq_code_to_application_error_code`. MoQ WebTransport error-code translation moved to `native_transport` (`moq_code_to_webtransport_error_code`, `webtransport_error_code_to_moq_code`, `moq_code_to_application_error_code`).
   - `browser_transport`: `WebTransportStreamDirection` -> `StreamDirection`.
   - `protocol`: `request_error_internal` -> `request_error_internal_error`.
-  - `primitives`: `FetchPoint` -> `FetchLocation`; `range_filters_invalid_spec` -> `range_filter_spec_invalid`.
+  - `protocol`: `FetchPoint` -> `FetchLocation`; `range_filters_invalid_spec` -> `range_filter_spec_invalid` (the aliases moved from `primitives` to `protocol`; see the breaking change above).
   - `vi64`: `encoded_width_of` -> `Vi64Width::from_encoded`; `decoded_width_of` -> `Vi64Width::from_decoded`.
 - `native_transport` event/error variants, `http3` `Event::StreamStopped`, and `browser_transport` event variants cannot be aliased and are removed without wrappers.
 

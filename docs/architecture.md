@@ -189,7 +189,7 @@ Object の送信は Stream の開設後に受け付ける。大きな Object は
 
 `replay` の `TrackHistoryConfig` と `ReplayResponderConfig` の count / byte 上限は `RelayConfig` と同じく `UInt64` で、0 は容量 0（Object / track / 応答 / bytes を保持しない）を意味する。`ReplayResponder` は応答を会計する前に `protocol.range_filters_allow_object` で Range Filter を適用し、session が実際に送る Object 集合と同じ集合で上限を判定する。`TrackHistory` は `Map[String, TrackEntry]`、`ReplayResponder` は単一の応答レコード型で状態を持つ。
 
-`subscription_queue` の readiness は session 通知だけで決める。キューが発行した `SUBSCRIBE` は established 通知まで `Awaiting`、`LocalSubscriptionEstablished` で `Established` になり、update は `Awaiting` の間だけ defer される。未知の request ID は即座に session へ渡して terminal error を返す。キューは pending 作業だけを保持し、受理済みの desired subscription は `Session` が所有する。`SubscriptionQueueConfig::max_entries` はキューのエントリ上限で、0 は新規エントリを受け付けない。
+`subscription_queue` の readiness は session 通知だけで決める。キューが発行した `SUBSCRIBE` は established 通知まで `Awaiting`、`LocalSubscribeEstablishedNotice` で `Established` になり、update は `Awaiting` の間だけ defer される。未知の request ID は即座に session へ渡して terminal error を返す。キューは pending 作業だけを保持し、受理済みの desired subscription は `Session` が所有する。`SubscriptionQueueConfig::max_entries` はキューのエントリ上限で、0 は新規エントリを受け付けない。
 
 fill fetch は subscription の受理後に `LargestObject` が未確定でも保持し、data stream が届いたときに初期 fill fetch を復元して配送する（REQUEST_UPDATE 由来の fill fetch は更新の Request ID を持ち、evict 後は復元しない）。`fill_latest_parameters(previous_groups)` は Draft 22 §9.20.9 の `RelativeStart(n)` が `largest_group + 1 - n` を意味することを吸収し、`RelativeStart(previous_groups + 1)` を返す（`UInt64::max` で飽和）。`previous_groups = 0` は最大グループのみ、`previous_groups = 1` は最大グループとその 1 つ前のグループを要求する。`Session::subscribe_latest_effects` と `Session::update_subscription_latest_effects`（および driver の `SessionOperations::subscribe_latest` / `update_subscription_latest`）は呼び出し側の `FILL_PARAMETERS` をこの値で置き換える。
 
@@ -205,7 +205,7 @@ Authorization Token（Draft 22 §8.9）は `@protocol.AuthToken` で表し、`Se
 
 fill fetch は subscription のパラメータ（`GROUP_ORDER`、range filters など）を継承し、inner `FILL_PARAMETERS` が同じ種別を override する。`Session::abort_fetch_effects` は受理済みの peer FETCH / fill fetch の FETCH data stream を `AbortSend` でリセットし、fill fetch の subscription は維持する。peer の standalone `FETCH` の `RelativeStart(n)` は `largest_published_location` から `{largest_group + 1 - n, 0}` に解決し、end は largest object とする。解決した start が largest object より後になる相対指定（通常の group では `NextObject` や `RelativeStart(0)`）や、local publisher はあるが largest が存在しない場合は `INVALID_RANGE` で拒否する。FETCH 到着時に確定した bounds は `PeerFetchBounds::Resolved` として通知し、アプリケーションは再解決しない。local publisher が存在しない track では `PeerFetchBounds::Unresolved` を通知し、アプリケーション（`relay_core` など）が自身の状態から解決する。
 
-`TrackHistoryConfig` と `ReplayResponderConfig` の既定値はそれぞれの `default()` だけに置く。count 上限の `0` は無制限、byte 上限の `0` は容量 0 を意味する。
+`TrackHistoryConfig` と `ReplayResponderConfig` の既定値はそれぞれの `default()` だけに置く。上限はすべて `UInt64` で、count / byte とも `0` は容量 0（Object・track・応答・bytes を保持しない）を意味し、`RelayConfig` と同じ規約に従う。
 
 ## セッション設定
 
