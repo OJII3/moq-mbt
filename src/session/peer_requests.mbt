@@ -737,10 +737,14 @@ fn Session::end_inbound_subscription(
   }
   let error_code = inbound.core.lifetime.cancel_error_code.unwrap_or(1UL)
   inbound.core.state = Terminal
-  self.requests.relink_inbound_subscription(
-    stream,
-    inbound.publisher_request_id,
-  )
+  // Removing the published subscription record below unlinks this stream from
+  // every publisher, so relinking it here would only be undone immediately.
+  if self.requests.published_subscription(stream) is None {
+    self.requests.relink_inbound_subscription(
+      stream,
+      inbound.publisher_request_id,
+    )
+  }
   self.release_inbound_buffer(stream)
   let actions : Array[SessionAction] = self.remove_fill_fetches(
     inbound.request_id,

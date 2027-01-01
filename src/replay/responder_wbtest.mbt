@@ -1392,6 +1392,7 @@ test "ReplayResponder drops a fill fallback that exceeds max_pending_fetches whe
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
   assert_eq(responder.pending_bytes, 0UL)
+  assert_eq(harness.transport.take_calls(), [])
 }
 
 ///|

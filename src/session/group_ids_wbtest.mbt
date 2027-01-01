@@ -191,6 +191,24 @@ test "rotate reports exhaustion before finishing the current group" {
 }
 
 ///|
+test "failed rotate does not advance the group id cursor" {
+  let publisher = publisher_started(initial_group_id=5UL)
+  let (group, actions) = publisher.open_next_object_group(StreamId(40)).unwrap()
+  let token = match actions {
+    [OpenStream(Unidirectional, Object(token))] => token
+    _ => fail("expected one object stream open")
+  }
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))))
+  ignore(publisher.take_notices())
+  assert_eq(group.finish(), Ok([SendFin(StreamId(50), b"")]))
+  assert_eq(publisher.next_group_id(publisher_track()), Some(6UL))
+  assert_eq(group.rotate(), Err(UnexpectedMessage))
+  assert_eq(publisher.next_group_id(publisher_track()), Some(6UL))
+  assert_eq(publisher.take_notices(), [])
+  assert_true(publisher.objects.pending_object_streams.is_empty())
+}
+
+///|
 test "initial_group_id_from_epoch_ms reserves 1024 groups per millisecond" {
   assert_eq(initial_group_id_from_epoch_ms(1UL), 1024UL)
   assert_eq(initial_group_id_from_epoch_ms(3UL), 3072UL)

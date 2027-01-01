@@ -124,7 +124,7 @@ fn RequestTable::on_record_inserted(
       match record.payload {
         TrackRequestPayload(request) =>
           if request.kind == Publishing {
-            self.link_publishing_track_to_pending_inbound(record, request.track)
+            self.link_publishing_track_to_pending_inbound(record, request)
           }
         _ => ()
       }
@@ -166,7 +166,10 @@ fn RequestTable::link_pending_inbound_subscription(
       TrackRequestRecord(_) =>
         match record.payload {
           TrackRequestPayload(request) =>
-            if request.kind == Publishing && request.track == track {
+            if request.kind == Publishing &&
+              request.track == track &&
+              request.is_accepted() &&
+              !request.is_terminal() {
               add_unique_stream(record.subscription_streams, stream)
             }
           _ => ()
@@ -180,16 +183,19 @@ fn RequestTable::link_pending_inbound_subscription(
 fn RequestTable::link_publishing_track_to_pending_inbound(
   self : RequestTable,
   record : RequestRecord,
-  track : @protocol.TrackName,
+  request : ClientRequest,
 ) -> Unit {
+  if !request.is_accepted() || request.is_terminal() {
+    return
+  }
   for (key, other) in self.records {
     match key {
       InboundSubscriptionRecord(stream) =>
         match other.payload {
           InboundSubscriptionPayload(inbound) =>
             if inbound.publisher_request_id is None &&
-              inbound.track == track &&
-              !inbound.core.state.is_terminal() {
+              inbound.track == request.track &&
+              inbound.core.state.is_pending() {
               add_unique_stream(record.subscription_streams, stream)
             }
           _ => ()
@@ -207,6 +213,15 @@ fn RequestTable::unlink_subscription_stream(
   for (_, record) in self.records {
     remove_stream_value(record.subscription_streams, stream)
   }
+}
+
+///|
+fn RequestTable::unlink_stream_links(
+  self : RequestTable,
+  stream : StreamId,
+) -> Unit {
+  self.unlink_child_stream(stream)
+  self.unlink_subscription_stream(stream)
 }
 
 ///|
@@ -803,17 +818,14 @@ fn RequestTable::remove_record(
     _ => None
   }
   match stream {
-    Some(stream) => {
-      self.unlink_child_stream(stream)
-      self.unlink_subscription_stream(stream)
-    }
+    Some(stream) => self.unlink_stream_links(stream)
     None => ()
   }
   match key_stream {
-    Some(stream) => {
-      self.unlink_child_stream(stream)
-      self.unlink_subscription_stream(stream)
-    }
+    Some(key_stream) =>
+      if stream != Some(key_stream) {
+        self.unlink_stream_links(key_stream)
+      }
     None => ()
   }
   match record.request_id {
