@@ -64,7 +64,11 @@ fn tracks_send_update(
     Ok([]),
   )
   match session.take_notices() {
-    [SubscribeTracks(PeerSubscribeTracksUpdateRequestedNotice(token, actual))] => {
+    [
+      SubscribeTracks(
+        PeerSubscribeTracksUpdateRequestedNotice(token, actual, _parameters),
+      ),
+    ] => {
       assert_eq(actual, prefix)
       token
     }

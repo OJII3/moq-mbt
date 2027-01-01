@@ -517,7 +517,7 @@ test "publish scope filter keeps allowed parameters in order" {
 test "subscribe tracks publish filter strips authorization tokens" {
   let parameters : Array[@protocol.MessageParameter] = [
     ObjectDeliveryTimeout(1UL),
-    AuthorizationToken(b"token"),
+    AuthorizationToken(UseValue(7, b"token")),
     SubgroupDeliveryTimeout(2UL),
     Expires(3UL),
     LargestObject(4UL, 5UL),
@@ -537,6 +537,24 @@ test "subscribe tracks publish filter strips authorization tokens" {
     publish_scope_parameters(parameters).map(fn(parameter) { parameter.kind() }),
     [0x02UL, 0x03UL, 0x06UL, 0x08UL, 0x09UL, 0x10UL, 0x20UL, 0x21UL, 0x22UL],
   )
+}
+
+///|
+test "relay normalizes forwarded authorization tokens to use value" {
+  let parameters : Array[@protocol.MessageParameter] = [
+    AuthorizationToken(Register(1, 7, b"x")),
+    AuthorizationToken(UseAlias(1)),
+    AuthorizationToken(Delete(1)),
+    AuthorizationToken(UseValue(7, b"y")),
+  ]
+  assert_eq(upstream_fetch_parameters(parameters), [
+    AuthorizationToken(UseValue(7, b"x")),
+    AuthorizationToken(UseValue(7, b"y")),
+  ])
+  assert_eq(publish_scope_parameters(parameters), [
+    AuthorizationToken(UseValue(7, b"x")),
+    AuthorizationToken(UseValue(7, b"y")),
+  ])
 }
 
 ///|
@@ -575,7 +593,7 @@ test "subscribe tracks registration carries include properties and push paramete
     StreamId(30),
     prefix,
     [
-      AuthorizationToken(b"token"),
+      AuthorizationToken(UseValue(7, b"token")),
       RendezvousTimeout(100UL),
       SubgroupDeliveryTimeout(2UL),
       Expires(3UL),
@@ -677,7 +695,7 @@ test "fetch update parameters accept only Draft 22 FetchUpdate kinds" {
   assert_true(fetch_update_parameters_supported([]))
   assert_true(
     fetch_update_parameters_supported([
-      AuthorizationToken(b"token"),
+      AuthorizationToken(UseValue(7, b"token")),
       SubscriberPriority(4),
     ]),
   )
@@ -688,7 +706,7 @@ test "fetch update parameters accept only Draft 22 FetchUpdate kinds" {
 test "upstream fetch parameters preserve fetch scope and strip message-scoped kinds" {
   let parameters : Array[@protocol.MessageParameter] = [
     ObjectDeliveryTimeout(1UL),
-    AuthorizationToken(b"token"),
+    AuthorizationToken(UseValue(7, b"token")),
     RendezvousTimeout(100UL),
     FillTimeout(1UL),
     Forward(true),

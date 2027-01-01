@@ -197,6 +197,14 @@ pub fn SessionOperations::allocate_track_alias(
 }
 
 ///|
+/// Forward `Session::auth_tokens` to the underlying session state.
+pub fn SessionOperations::auth_tokens(
+  self : SessionOperations,
+) -> Array[@session.AuthTokenEntry] {
+  self.session.auth_tokens()
+}
+
+///|
 /// Run `Session::cancel_fetch` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::cancel_fetch(
   self : SessionOperations,
@@ -249,6 +257,16 @@ pub fn SessionOperations::desired_subscriptions(
   self : SessionOperations,
 ) -> Array[@session.DesiredSubscription] {
   self.session.desired_subscriptions()
+}
+
+///|
+/// Run the session operation through the driver without routing emitted actions.
+pub fn SessionOperations::expire_auth_token_alias(
+  self : SessionOperations,
+  token_alias : UInt64,
+) -> Result[Unit, SessionOperationError] {
+  let session = self.session
+  self.run_query(fn() { session.expire_auth_token_alias(token_alias) })
 }
 
 ///|
@@ -805,9 +823,12 @@ pub fn SessionOperations::subscribe_latest(
 pub fn SessionOperations::subscribe_namespace(
   self : SessionOperations,
   prefix : @protocol.TrackNamespace,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
-  self.run_with_effects(fn() { session.subscribe_namespace_effects(prefix) })
+  self.run_with_effects(fn() {
+    session.subscribe_namespace_effects(prefix, parameters~)
+  })
 }
 
 ///|
@@ -917,10 +938,15 @@ pub fn SessionOperations::update_namespace_subscription(
   self : SessionOperations,
   request_id : @session.RequestId,
   prefix : @protocol.TrackNamespace,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
   self.run_with_effects(fn() {
-    session.update_namespace_subscription_effects(request_id, prefix)
+    session.update_namespace_subscription_effects(
+      request_id,
+      prefix,
+      parameters~,
+    )
   })
 }
 
@@ -943,10 +969,11 @@ pub fn SessionOperations::update_subscribe_tracks(
   self : SessionOperations,
   request_id : @session.RequestId,
   prefix : @protocol.TrackNamespace,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
   self.run_with_effects(fn() {
-    session.update_subscribe_tracks_effects(request_id, prefix)
+    session.update_subscribe_tracks_effects(request_id, prefix, parameters~)
   })
 }
 

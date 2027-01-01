@@ -19,6 +19,14 @@ test "webtransport setup drops native PATH and AUTHORITY options" {
     options: [
       { kind: @protocol.setup_option_path, value: Data(b"/moq?interop=1"), },
       {
+        kind: @protocol.setup_option_auth_token,
+        value: Data(@protocol.encode_auth_token(UseValue(7, b"t"))),
+      },
+      {
+        kind: @protocol.setup_option_max_auth_token_cache_size,
+        value: Integer(100),
+      },
+      {
         kind: @protocol.setup_option_authority,
         value: Data(b"example.test:443"),
       },
@@ -30,6 +38,14 @@ test "webtransport setup drops native PATH and AUTHORITY options" {
   }
   assert_eq(@webtransport_adapter.setup_for_webtransport(setup), {
     options: [
+      {
+        kind: @protocol.setup_option_auth_token,
+        value: Data(@protocol.encode_auth_token(UseValue(7, b"t"))),
+      },
+      {
+        kind: @protocol.setup_option_max_auth_token_cache_size,
+        value: Integer(100),
+      },
       {
         kind: @protocol.setup_option_moqt_implementation,
         value: Data(@protocol.implementation_name_bytes("moq-mbt")),

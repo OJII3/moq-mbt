@@ -245,6 +245,56 @@ pub fn decode_setup_view(input : BytesView) -> DecodeResult[Setup] {
 }
 
 ///|
+/// Build an AUTHORIZATION TOKEN SETUP option (Option Type 0x03).
+pub fn auth_token_setup_option(token : AuthToken) -> SetupOption {
+  { kind: setup_option_auth_token_kind, value: Data(encode_auth_token(token)), }
+}
+
+///|
+/// Decode all AUTHORIZATION TOKEN SETUP options in wire order. Returns
+/// `InvalidAuthTokenStructure` when any option value is not a decodable Token.
+pub fn setup_auth_tokens(
+  setup : Setup,
+) -> Result[Array[AuthToken], DecodeError] {
+  let tokens : Array[AuthToken] = []
+  for option in setup.options {
+    if option.kind == setup_option_auth_token_kind {
+      match option.value {
+        Data(bytes) =>
+          match decode_auth_token(bytes) {
+            Ok(token) => tokens.push(token)
+            Err(error) =>
+              return Err(
+                DecodeError::new(error.cause(), SetupOptionField, error.offset),
+              )
+          }
+        _ =>
+          return Err(
+            DecodeError::new(InvalidAuthTokenStructure, SetupOptionField, 0),
+          )
+      }
+    }
+  }
+  Ok(tokens)
+}
+
+///|
+/// Returns the peer's advertised MAX_AUTH_TOKEN_CACHE_SIZE, or 0 when the
+/// option is absent (Draft 22 §9.1.3). Zero prohibits token aliases.
+pub fn setup_max_auth_token_cache_size(setup : Setup) -> UInt64 {
+  let mut result = 0UL
+  for option in setup.options {
+    if option.kind == setup_option_max_auth_token_cache_size_kind {
+      match option.value {
+        Integer(value) => result = value
+        _ => ()
+      }
+    }
+  }
+  result
+}
+
+///|
 pub extend OptionValue with Debug::{to_repr}
 
 ///|

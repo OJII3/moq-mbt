@@ -1,6 +1,7 @@
 ///|
 priv struct NamespaceSubscription {
   mut prefix : @protocol.TrackNamespace
+  parameters : Array[@protocol.MessageParameter]
   core : RequestCore
   mut active_namespaces : Array[@protocol.TrackNamespace]
   mut pending_update : PendingNamespaceSubscriptionUpdate?
@@ -53,6 +54,7 @@ fn namespace_parameter_prefix(
   for parameter in parameters {
     match parameter {
       TrackNamespacePrefix(value) if prefix is None => prefix = Some(value)
+      AuthorizationToken(_) => ()
       _ => return Err(UnexpectedPeerMessage)
     }
   }
@@ -90,7 +92,18 @@ fn Session::receive_peer_namespace_subscription_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let prefix = match namespace_parameter_prefix(update.parameters) {
+  let parameters = match self.resolve_inbound_auth_tokens(update.parameters) {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) =>
+      return self.reject_namespace_subscription_updates(
+        stream,
+        inbound,
+        [update_id],
+        auth_token_request_error(code),
+      )
+  }
+  let prefix = match namespace_parameter_prefix(parameters) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
@@ -110,7 +123,9 @@ fn Session::receive_peer_namespace_subscription_update(
     return self.reject_namespace_subscription_update(token, error)
   }
   self.emit_notice(
-    Namespace(PeerNamespaceSubscriptionUpdateRequestedNotice(token, prefix)),
+    Namespace(
+      PeerNamespaceSubscriptionUpdateRequestedNotice(token, prefix, parameters),
+    ),
   )
   Ok([])
 }
@@ -133,6 +148,21 @@ fn Session::receive_peer_namespace_subscription(
   }
   self.router.map_peer_request(request_id, stream)
   let token = InboundRequest::new(request_id, stream)
+  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) => {
+      let error = auth_token_request_error(code)
+      let bytes = match @protocol.encode_request_error(error) {
+        Ok(value) => value
+        Err(error) => return Err(Encoding(error))
+      }
+      self.emit_notice(
+        Namespace(PeerNamespaceSubscriptionRejectedNotice(token, error)),
+      )
+      return Ok([SendFin(stream, bytes)])
+    }
+  }
   let mut overlaps = false
   for (_, existing) in self.requests.namespaces.inbound_namespace_subscriptions {
     if existing.core.state.is_accepted() &&
@@ -175,17 +205,23 @@ fn Session::receive_peer_namespace_subscription(
   )
   self.emit_notice(
     Namespace(
-      PeerNamespaceSubscriptionRequestedNotice(token, message.track_namespace),
+      PeerNamespaceSubscriptionRequestedNotice(
+        token,
+        message.track_namespace,
+        parameters,
+      ),
     ),
   )
   Ok([])
 }
 
 ///|
+#warnings("-unused_default_value")
 /// @effects-api
 fn Session::subscribe_namespace(
   self : Session,
   prefix : @protocol.TrackNamespace,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
@@ -194,9 +230,14 @@ fn Session::subscribe_namespace(
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let request_id = self.allocate_request_id()
   self.requests.namespaces.namespace_subscriptions[request_id] = {
     prefix,
+    parameters,
     core: RequestCore::new(self.buffer_counter, None),
     active_namespaces: [],
     pending_update: None,
@@ -210,11 +251,13 @@ fn Session::subscribe_namespace(
 }
 
 ///|
+#warnings("-unused_default_value")
 /// @effects-api
 fn Session::update_namespace_subscription(
   self : Session,
   request_id : RequestId,
   prefix : @protocol.TrackNamespace,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
@@ -244,9 +287,11 @@ fn Session::update_namespace_subscription(
   guard request.core.stream is Some(stream) else {
     return Err(SubscriptionNotAccepted)
   }
-  let parameters : Array[@protocol.MessageParameter] = [
-    TrackNamespacePrefix(prefix),
-  ]
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  parameters.push(TrackNamespacePrefix(prefix))
   let update_id = self.allocate_request_id()
   let bytes = match
     @protocol.encode_request_update(

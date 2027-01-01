@@ -284,6 +284,7 @@ test "peer namespace subscriptions enumerate app names and reject tuple prefix o
       PeerNamespaceSubscriptionRequestedNotice(
         InboundRequest::new(1UL, 40),
         prefix,
+        [],
       ),
     ),
   ])
@@ -485,6 +486,7 @@ test "peer namespace prefix update is accepted and re-enumerates under new prefi
       PeerNamespaceSubscriptionUpdateRequestedNotice(
         InboundRequestUpdate::new(1UL, update_id, 72),
         new_prefix,
+        [TrackNamespacePrefix(new_prefix)],
       ),
     ),
   ])
@@ -918,6 +920,7 @@ test "namespace prefix matching treats sibling tuple branches as disjoint" {
       PeerNamespaceSubscriptionRequestedNotice(
         InboundRequest::new(3UL, 52),
         right,
+        [],
       ),
     ),
   ])

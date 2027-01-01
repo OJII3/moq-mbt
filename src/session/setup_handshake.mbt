@@ -12,6 +12,8 @@ pub(all) enum HandshakeError {
   MalformedAuthority
   AlreadyCompleted
   BufferLimitExceeded
+  InvalidAuthTokenStructure
+  InvalidAuthTokenAlias
 }
 
 ///|
@@ -23,6 +25,8 @@ pub fn HandshakeError::close_code(self : HandshakeError) -> UInt64 {
     MalformedPath => 0x9
     MalformedAuthority => 0x1a
     AlreadyCompleted => 0x1
+    InvalidAuthTokenStructure => 0x6
+    InvalidAuthTokenAlias => 0x3
     InvalidSetup(_)
     | DuplicateControlStream
     | ControlStreamClosed
@@ -187,6 +191,10 @@ fn SetupHandshakeState::receive(
 
 ///|
 fn validate_server_setup(setup : @protocol.Setup) -> HandshakeError? {
+  match @protocol.setup_auth_tokens(setup) {
+    Ok(_) => ()
+    Err(_) => return Some(InvalidAuthTokenStructure)
+  }
   for option in setup.options {
     if option.kind == @protocol.setup_option_path {
       return Some(InvalidServerPath)
@@ -200,6 +208,16 @@ fn validate_server_setup(setup : @protocol.Setup) -> HandshakeError? {
 
 ///|
 fn validate_client_peer_setup(setup : @protocol.Setup) -> HandshakeError? {
+  let tokens = match @protocol.setup_auth_tokens(setup) {
+    Ok(value) => value
+    Err(_) => return Some(InvalidAuthTokenStructure)
+  }
+  for token in tokens {
+    match token {
+      Delete(_) | UseAlias(_) => return Some(InvalidAuthTokenAlias)
+      _ => ()
+    }
+  }
   for option in setup.options {
     if option.kind == @protocol.setup_option_path {
       match option.value {

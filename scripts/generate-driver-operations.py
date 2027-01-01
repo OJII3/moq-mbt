@@ -41,6 +41,7 @@ SESSION_SPECIAL_CASES = {
     "peer_max_request_updates": "direct",
     "datagram_track": "direct",
     "next_group_id": "direct",
+    "auth_tokens": "direct",
     "register_published_track": "query",
 }
 

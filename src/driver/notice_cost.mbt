@@ -144,14 +144,22 @@ fn notice_size_bytes(notice : @session.SessionNotice) -> Int64 {
     ) =>
       notice_track_namespace_bytes(track_namespace) +
       notice_parameters_bytes(parameters)
-    Namespace(PeerNamespaceSubscriptionRequestedNotice(_, track_namespace))
+    Namespace(
+      PeerNamespaceSubscriptionRequestedNotice(_, track_namespace, parameters),
+    )
     | Namespace(
-      PeerNamespaceSubscriptionUpdateRequestedNotice(_, track_namespace),
+      PeerNamespaceSubscriptionUpdateRequestedNotice(
+        _,
+        track_namespace,
+        parameters,
+      ),
     )
     | SubscribeTracks(
-      PeerSubscribeTracksUpdateRequestedNotice(_, track_namespace),
-    )
-    | Namespace(LocalNamespaceDiscoveredNotice(_, track_namespace))
+      PeerSubscribeTracksUpdateRequestedNotice(_, track_namespace, parameters),
+    ) =>
+      notice_track_namespace_bytes(track_namespace) +
+      notice_parameters_bytes(parameters)
+    Namespace(LocalNamespaceDiscoveredNotice(_, track_namespace))
     | Namespace(PeerNamespaceDiscoveredNotice(_, track_namespace))
     | Namespace(LocalNamespaceNoLongerAvailableNotice(_, track_namespace))
     | Namespace(PeerNamespaceNoLongerAvailableNotice(_, track_namespace)) =>

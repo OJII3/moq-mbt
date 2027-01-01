@@ -1049,6 +1049,10 @@ fn Session::publish_track(
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let request_id = self.allocate_request_id()
   self.requests.track_requests.requests[request_id] = {
     kind: Publishing,
@@ -1121,6 +1125,10 @@ fn Session::start_subscription_request(
   }
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
+  }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
   let request_id = self.allocate_request_id()
   self.requests.track_requests.requests[request_id] = {

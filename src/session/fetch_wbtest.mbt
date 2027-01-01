@@ -590,7 +590,7 @@ test "concurrent FETCH requests route independent data streams and local updates
   ignore(client.take_notices())
 
   let priority = @protocol.SubscriberPriority(1)
-  let authorization = @protocol.AuthorizationToken(b"\x03\x01\x00\x01x")
+  let authorization = @protocol.AuthorizationToken(UseValue(7, b"x"))
   assert_eq(
     client.update_fetch(first_id, [authorization, priority]),
     Ok(

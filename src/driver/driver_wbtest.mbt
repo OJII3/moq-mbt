@@ -1640,7 +1640,7 @@ test "driver notice size matches protocol measurements across notice kinds" {
     name: b"video",
   }
   let parameters : Array[@protocol.MessageParameter] = [
-    AuthorizationToken(b"abc"),
+    AuthorizationToken(UseValue(7, b"abc")),
     SubscriberPriority(3),
     LocationFilter(NextObject),
   ]
@@ -1679,7 +1679,7 @@ test "driver notice size matches protocol measurements across notice kinds" {
     track_bytes,
   )
   let publish_parameters : Array[@protocol.MessageParameter] = [
-    AuthorizationToken(b"ab"),
+    AuthorizationToken(UseValue(7, b"ab")),
   ]
   assert_eq(
     notice_size_bytes(
@@ -1766,7 +1766,7 @@ test "driver notice size matches protocol measurements across notice kinds" {
     .to_int64(),
   )
   let setup = @protocol.Setup::{
-    options: [{ kind: 3UL, value: Data(b"token"), }],
+    options: [{ kind: 3UL, value: Data(b"\x03\x07t"), }],
   }
   assert_eq(
     notice_size_bytes(Control(HandshakeCompleteNotice(setup))),
@@ -1779,10 +1779,12 @@ test "driver notice size matches protocol measurements across notice kinds" {
         PeerNamespaceSubscriptionRequestedNotice(
           @session.InboundRequest::new(RequestId(1UL), StreamId(20)),
           track_namespace,
+          [],
         ),
       ),
     ),
-    track_namespace.encoded_size().unwrap().to_int64(),
+    track_namespace.encoded_size().unwrap().to_int64() +
+    @protocol.parameters_encoded_size([]).unwrap().to_int64(),
   )
   assert_eq(
     notice_size_bytes(Lifecycle(SessionEndedNotice(Local(0UL, b"bye")))),
@@ -1850,7 +1852,7 @@ test "driver notice cost uses protocol sizes for peer fetch request parameters" 
     name: b"video",
   }
   let parameters : Array[@protocol.MessageParameter] = [
-    AuthorizationToken(b"12345"),
+    AuthorizationToken(UseValue(7, b"12345")),
     SubscriberPriority(3),
   ]
   let notice : @session.SessionNotice = Fetch(

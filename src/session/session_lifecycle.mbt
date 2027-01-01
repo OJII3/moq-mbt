@@ -17,6 +17,30 @@ let close_goaway_timeout : UInt64 = 0x10UL
 let close_too_many_request_updates : UInt64 = 0x1BUL
 
 ///|
+let request_error_malformed_auth_token : UInt64 = 0x4UL
+
+///|
+let request_error_expired_auth_token : UInt64 = 0x5UL
+
+///|
+let close_key_value_formatting_error : UInt64 = 0x6UL
+
+///|
+let close_auth_token_cache_overflow : UInt64 = 0x13UL
+
+///|
+let close_duplicate_auth_token_alias : UInt64 = 0x14UL
+
+///|
+let close_malformed_auth_token : UInt64 = 0x16UL
+
+///|
+let close_unknown_auth_token_alias : UInt64 = 0x17UL
+
+///|
+let close_expired_auth_token : UInt64 = 0x18UL
+
+///|
 fn Session::ensure_open(self : Session) -> Result[Unit, SessionError] {
   if self.lifecycle.is_closed() {
     Err(SessionClosed)
@@ -137,6 +161,8 @@ fn Session::reset_connection_state(self : Session) -> Unit {
   self.clock.reset()
   self.peer_max_filter_ranges = 0UL
   self.peer_max_request_updates = 0UL
+  self.peer_max_auth_token_cache_size = 0UL
+  self.auth_token_cache.clear()
 }
 
 ///|

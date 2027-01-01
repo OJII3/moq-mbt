@@ -30,6 +30,10 @@ fn Session::track_status(
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let request_id = self.allocate_request_id()
   self.requests.track_status.track_status_requests[request_id] = {
     track,
@@ -254,6 +258,20 @@ fn Session::receive_peer_track_status(
     return Err(DuplicateRequestId)
   }
   self.router.map_peer_request(request_id, stream)
+  let token = InboundRequest::new(request_id, stream)
+  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) => {
+      let error = auth_token_request_error(code)
+      let bytes = match @protocol.encode_request_error(error) {
+        Ok(value) => value
+        Err(error) => return Err(Encoding(error))
+      }
+      self.emit_notice(TrackStatus(PeerTrackStatusRejectedNotice(token, error)))
+      return Ok([SendFin(stream, bytes)])
+    }
+  }
   if self.control.goaway_sent() {
     let error = match
       @protocol.encode_request_error({
@@ -270,18 +288,14 @@ fn Session::receive_peer_track_status(
   let inbound = InboundTrackStatus::{
     request_id,
     track: message.track,
-    parameters: message.parameters,
+    parameters,
     core: RequestCore::new(self.buffer_counter, Some(stream)),
   }
   self.requests.track_status.inbound_track_status[stream] = inbound
   self.set_request_stream_owner(stream, InboundTrackStatus(inbound.request_id))
   self.emit_notice(
     TrackStatus(
-      PeerTrackStatusRequestedNotice(
-        InboundRequest::new(inbound.request_id, stream),
-        inbound.track,
-        inbound.parameters,
-      ),
+      PeerTrackStatusRequestedNotice(token, inbound.track, inbound.parameters),
     ),
   )
   Ok([])

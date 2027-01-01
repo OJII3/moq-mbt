@@ -124,6 +124,18 @@ fn Session::receive_peer_subscription_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) =>
+      return self.reject_published_subscription_updates(
+        stream,
+        subscription,
+        owner,
+        [update_id],
+        auth_token_request_error(code),
+      )
+  }
   match self.register_peer_update_id(update_id, stream) {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -152,17 +164,15 @@ fn Session::receive_peer_subscription_update(
     subscription.pending_updates[subscription.pending_updates.length() - 1].effective_parameters
   }
   let effective_parameters = without_fill_parameters(
-    merge_subscription_parameters(previous, message.parameters),
+    merge_subscription_parameters(previous, parameters),
   )
   let pending = PendingSubscriptionUpdate::{
     request_id: update_id,
     effective_parameters,
-    location_filter_updated: subscription_filter_parameter(message.parameters)
+    location_filter_updated: subscription_filter_parameter(parameters)
     is Some(_),
-    range_filter_updated: subscription_has_range_filter_update(
-      message.parameters,
-    ),
-    fill: fill_parameter_list(message.parameters),
+    range_filter_updated: subscription_has_range_filter_update(parameters),
+    fill: fill_parameter_list(parameters),
   }
   if range_filters_invalid(effective_parameters, self.local_max_filter_ranges) {
     subscription.pending_updates.push(pending)
@@ -176,7 +186,7 @@ fn Session::receive_peer_subscription_update(
     Subscribe(
       PeerSubscriptionUpdateRequestedNotice(
         InboundRequestUpdate::new(request_id, update_id, stream),
-        message.parameters,
+        parameters,
         effective_parameters,
       ),
     ),
@@ -219,6 +229,10 @@ fn Session::update_subscription(
   }
   guard request.core.stream is Some(stream) else {
     return Err(SubscriptionNotAccepted)
+  }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
   let update_id = self.allocate_request_id()
   let bytes = match

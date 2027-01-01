@@ -392,6 +392,10 @@ fn Session::fetch_track(
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   match
     @protocol.encode_fetch({
       request_id: @moq_lifecycle.peek_request_id(self.next_request_id),
@@ -722,6 +726,10 @@ fn Session::update_fetch(
   }
   if fetch.pending_update_id is Some(_) {
     return Err(RequestUpdatePending)
+  }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
   let update_id = RequestId(
     @moq_lifecycle.peek_request_id(self.next_request_id),
@@ -1282,6 +1290,38 @@ fn Session::receive_fetch_response(
               Ok(_) => ()
               Err(error) => return Err(error)
             }
+            let parameters = match
+              self.resolve_inbound_auth_tokens(update.parameters) {
+              Ok(value) => value
+              Err(Close(error)) => return Err(error)
+              Err(Reject(code)) => {
+                let error = auth_token_request_error(code)
+                let error_bytes = match @protocol.encode_request_error(error) {
+                  Ok(value) => value
+                  Err(codec_error) => return Err(Encoding(codec_error))
+                }
+                match self.register_peer_update_id(update_request_id, stream) {
+                  Ok(_) => ()
+                  Err(error) => return Err(error)
+                }
+                self.release_peer_update_id(update_request_id)
+                self.emit_notice(
+                  Fetch(
+                    PeerFetchUpdateRejectedNotice(
+                      InboundRequestUpdate::new(
+                        request_id, update_request_id, stream,
+                      ),
+                      error,
+                    ),
+                  ),
+                )
+                return Ok(
+                  self.finish_actions(
+                    actions + [SendChunk(stream, error_bytes)],
+                  ),
+                )
+              }
+            }
             if self.control.goaway_sent() {
               let error = @protocol.RequestErrorMessage::{
                 code: request_error_going_away,
@@ -1306,7 +1346,7 @@ fn Session::receive_fetch_response(
               }
               fetch.pending_peer_updates.push({
                 request_id: update_request_id,
-                parameters: update.parameters,
+                parameters,
               })
               self.emit_notice(
                 Fetch(
@@ -1314,7 +1354,7 @@ fn Session::receive_fetch_response(
                     InboundRequestUpdate::new(
                       request_id, update_request_id, stream,
                     ),
-                    update.parameters,
+                    parameters,
                   ),
                 ),
               )

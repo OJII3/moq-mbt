@@ -14,6 +14,10 @@ pub fn SessionError::message(self : SessionError) -> String {
     Handshake(AlreadyCompleted) => "The handshake has already completed"
     Handshake(BufferLimitExceeded) =>
       "Control stream receive buffer limit exceeded during SETUP"
+    Handshake(InvalidAuthTokenStructure) =>
+      "SETUP Authorization Token structure is malformed"
+    Handshake(InvalidAuthTokenAlias) =>
+      "SETUP must not contain Authorization Token DELETE or USE_ALIAS"
     Track(AliasMismatch) => "Track alias does not match the request"
     Track(UnexpectedMessage) =>
       "Track message is unexpected in the current state"
@@ -78,6 +82,11 @@ pub fn SessionError::message(self : SessionError) -> String {
     BufferLimitExceeded => "Session receive buffer limit exceeded"
     TooManyRequestUpdates =>
       "Peer exceeded the MAX_REQUEST_UPDATES limit on a request stream"
+    AuthTokenCacheOverflow => "Authorization Token cache limit exceeded"
+    DuplicateAuthTokenAlias => "Authorization Token alias is already registered"
+    MalformedAuthToken => "Authorization Token is malformed"
+    UnknownAuthTokenAlias => "Authorization Token alias is not registered"
+    ExpiredAuthToken => "Authorization Token has expired"
     DatagramSendUnavailable =>
       "Datagram sending is unavailable on this transport"
     DatagramTooLarge(length, limit) =>
@@ -137,9 +146,14 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | AliasInUse
     | SubscriptionNotAccepted
     | PrefixOverlap
-    | InvalidFilter => Request
+    | InvalidFilter
+    | DuplicateAuthTokenAlias
+    | MalformedAuthToken
+    | UnknownAuthTokenAlias
+    | ExpiredAuthToken => Request
     BufferLimitExceeded
     | TooManyRequestUpdates
+    | AuthTokenCacheOverflow
     | GroupIdExhausted
     | ObjectPayloadLengthMismatch
     | DatagramSendUnavailable
@@ -187,7 +201,12 @@ pub fn SessionError::disposition(
         ObjectStreamsStillOpen => RequestRejected
       }
     Encoding(_) => EncodeFailure
-    Decode(_) => ConnectionClose(close_protocol_violation)
+    Decode(error) =>
+      match error.cause() {
+        InvalidAuthTokenStructure =>
+          ConnectionClose(close_key_value_formatting_error)
+        _ => ConnectionClose(close_protocol_violation)
+      }
     HandshakeNotComplete => LocalMisuse
     InvalidRequestId | DuplicateRequestId =>
       ConnectionClose(close_invalid_request_id)
@@ -214,6 +233,11 @@ pub fn SessionError::disposition(
     ObjectPayloadLengthMismatch => LocalMisuse
     BufferLimitExceeded => StreamScoped(close_protocol_violation)
     TooManyRequestUpdates => ConnectionClose(close_too_many_request_updates)
+    AuthTokenCacheOverflow => ConnectionClose(close_auth_token_cache_overflow)
+    DuplicateAuthTokenAlias => ConnectionClose(close_duplicate_auth_token_alias)
+    MalformedAuthToken => ConnectionClose(close_malformed_auth_token)
+    UnknownAuthTokenAlias => ConnectionClose(close_unknown_auth_token_alias)
+    ExpiredAuthToken => ConnectionClose(close_expired_auth_token)
     DatagramSendUnavailable => LocalMisuse
     DatagramTooLarge(_, _) => LocalMisuse
   }

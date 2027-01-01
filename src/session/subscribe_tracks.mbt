@@ -56,6 +56,21 @@ fn Session::receive_peer_subscribe_tracks(
   }
   self.router.map_peer_request(request_id, stream)
   let token = InboundRequest::new(request_id, stream)
+  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) => {
+      let error = auth_token_request_error(code)
+      let bytes = match @protocol.encode_request_error(error) {
+        Ok(value) => value
+        Err(error) => return Err(Encoding(error))
+      }
+      self.emit_notice(
+        SubscribeTracks(PeerSubscribeTracksRejectedNotice(token, error)),
+      )
+      return Ok([SendFin(stream, bytes)])
+    }
+  }
   if self.control.goaway_sent() {
     let error = match
       @protocol.encode_request_error({
@@ -69,7 +84,7 @@ fn Session::receive_peer_subscribe_tracks(
     }
     return Ok([SendFin(stream, error)])
   }
-  if range_filters_invalid(message.parameters, self.local_max_filter_ranges) {
+  if range_filters_invalid(parameters, self.local_max_filter_ranges) {
     let error = match
       @protocol.encode_request_error({
         code: 0x36UL,
@@ -115,7 +130,7 @@ fn Session::receive_peer_subscribe_tracks(
   let inbound = InboundSubscribeTracks::{
     request_id,
     prefix: message.track_namespace,
-    parameters: message.parameters,
+    parameters,
     core: RequestCore::new(self.buffer_counter, Some(stream)),
     pending_updates: [],
     skipped: [],
@@ -220,7 +235,18 @@ fn Session::receive_peer_subscribe_tracks_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  guard namespace_parameter_prefix(update.parameters) is Ok(prefix) else {
+  let parameters = match self.resolve_inbound_auth_tokens(update.parameters) {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) =>
+      return self.reject_inbound_subscribe_tracks_updates(
+        inbound,
+        stream,
+        Some(update_id),
+        auth_token_request_error(code),
+      )
+  }
+  guard namespace_parameter_prefix(parameters) is Ok(prefix) else {
     return Err(UnexpectedPeerMessage)
   }
   let token = InboundRequestUpdate::new(inbound.request_id, update_id, stream)
@@ -256,7 +282,9 @@ fn Session::receive_peer_subscribe_tracks_update(
     })
   }
   self.emit_notice(
-    SubscribeTracks(PeerSubscribeTracksUpdateRequestedNotice(token, prefix)),
+    SubscribeTracks(
+      PeerSubscribeTracksUpdateRequestedNotice(token, prefix, parameters),
+    ),
   )
   Ok([])
 }
@@ -278,6 +306,10 @@ fn Session::subscribe_tracks(
   }
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
+  }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
   let request_id = self.allocate_request_id()
   self.requests.subscription_tracks.subscribe_tracks_requests[request_id] = {
@@ -478,12 +510,15 @@ fn Session::receive_subscribe_tracks_response(
 }
 
 ///|
-#warnings("-missing_doc")
+/// Update the prefix of an accepted SUBSCRIBE_TRACKS request. Optional
+/// parameters carry Authorization Token parameters.
+#warnings("-unused_default_value")
 /// @effects-api
 fn Session::update_subscribe_tracks(
   self : Session,
   request_id : RequestId,
   prefix : @protocol.TrackNamespace,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(RequestId, Array[SessionAction]), SessionError] {
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
@@ -504,13 +539,15 @@ fn Session::update_subscribe_tracks(
   guard request.core.stream is Some(stream) else {
     return Err(SubscriptionNotAccepted)
   }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  parameters.push(TrackNamespacePrefix(prefix))
   let update_id = self.allocate_request_id()
   let bytes = match
     @protocol.encode_request_update(
-      {
-        request_id: update_id.to_uint64(),
-        parameters: [TrackNamespacePrefix(prefix)],
-      },
+      { request_id: update_id.to_uint64(), parameters, },
       RequestStream,
     ) {
     Ok(value) => value

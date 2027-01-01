@@ -2,6 +2,10 @@
 fn relay_setup(config : RelayConfig) -> @protocol.Setup {
   let options : Array[@protocol.SetupOption] = [
     {
+      kind: @protocol.setup_option_max_auth_token_cache_size,
+      value: Integer(config.max_auth_token_cache_size),
+    },
+    {
       kind: @protocol.setup_option_max_filter_ranges,
       value: Integer(config.max_filter_ranges),
     },

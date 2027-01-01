@@ -85,7 +85,7 @@ test "parameters_encoded_size matches encoded length for every parameter kind" {
   ]
   let parameters : Array[@protocol.MessageParameter] = [
     ObjectDeliveryTimeout(1),
-    AuthorizationToken(b"token"),
+    AuthorizationToken(UseValue(7, b"token")),
     SubgroupDeliveryTimeout(130),
     Forward(true),
     SubscriberPriority(9),
@@ -117,7 +117,7 @@ test "Setup::encoded_size matches encode_setup for known and unknown options" {
   let setup = @protocol.Setup::{
     options: [
       { kind: 1, value: Data(b"/moq?interop=1"), },
-      { kind: 3, value: Data(b"token"), },
+      { kind: 3, value: Data(b"\x03\x07t"), },
       { kind: 4, value: Integer(100), },
       { kind: 5, value: Data(b"example.test:443"), },
       { kind: 6, value: Integer(64), },
@@ -144,7 +144,7 @@ test "ControlMessage::encoded_size matches every control encoder" {
   let track_status = @protocol.SubscribeMessage::{
     request_id: 2,
     track,
-    parameters: [AuthorizationToken(b"t")],
+    parameters: [AuthorizationToken(UseValue(7, b"t"))],
   }
   let publish = @protocol.PublishMessage::{
     request_id: 3,
@@ -169,7 +169,10 @@ test "ControlMessage::encoded_size matches every control encoder" {
   let fetch = @protocol.FetchMessage::{
     request_id: 6,
     track,
-    parameters: [AuthorizationToken(b"f"), LocationFilter(NextObject)],
+    parameters: [
+      AuthorizationToken(UseValue(7, b"f")),
+      LocationFilter(NextObject),
+    ],
   }
   let fetch_ok = @protocol.FetchOkMessage::{
     end_of_track: 0,
@@ -195,12 +198,12 @@ test "ControlMessage::encoded_size matches every control encoder" {
   let publish_namespace = @protocol.NamespaceRequestMessage::{
     request_id: 7,
     track_namespace: ns,
-    parameters: [AuthorizationToken(b"a")],
+    parameters: [AuthorizationToken(UseValue(7, b"a"))],
   }
   let subscribe_namespace = @protocol.NamespaceRequestMessage::{
     request_id: 8,
     track_namespace: ns,
-    parameters: [AuthorizationToken(b"b")],
+    parameters: [AuthorizationToken(UseValue(7, b"b"))],
   }
   let subscribe_tracks = @protocol.NamespaceRequestMessage::{
     request_id: 9,

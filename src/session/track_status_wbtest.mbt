@@ -3,7 +3,7 @@ test "local TRACK_STATUS sends the request and reports LARGEST_OBJECT" {
   let client = client_session_with_filter_budget()
   let track = client_track(b"video")
   let (request_id, actions) = client
-    .track_status(track, parameters=[AuthorizationToken(b"token")])
+    .track_status(track, parameters=[AuthorizationToken(UseValue(7, b"token"))])
     .unwrap()
   assert_eq(request_id, RequestId(0))
   assert_eq(actions, [OpenStream(Bidirectional, Request(0))])
@@ -14,7 +14,7 @@ test "local TRACK_STATUS sends the request and reports LARGEST_OBJECT" {
     Complete(TrackStatus(request), _) => {
       assert_eq(request.request_id, 0UL)
       assert_eq(request.track, track)
-      assert_eq(request.parameters, [AuthorizationToken(b"token")])
+      assert_eq(request.parameters, [AuthorizationToken(UseValue(7, b"token"))])
     }
     _ => fail("expected TRACK_STATUS")
   }

@@ -117,9 +117,71 @@
     option in `Setup` to override the advertised and enforced limit. Replace
     expectations of `REQUEST_ERROR` `EXCESSIVE_LOAD` for update overflow
     with session closure at `TOO_MANY_REQUEST_UPDATES` (0x1B).
+- **`MessageParameter::AuthorizationToken` now carries a structured `AuthToken`**
+  - Affected package: `protocol` (and every caller of `AuthorizationToken`).
+  - Old API: `MessageParameter::AuthorizationToken(Bytes)` carried the raw
+    Draft 22 Token structure bytes without validation.
+  - New API: `MessageParameter::AuthorizationToken(@protocol.AuthToken)` with
+    `AuthToken::{Delete(UInt64), Register(UInt64, UInt64, Bytes),
+    UseAlias(UInt64), UseValue(UInt64, Bytes)}`. New protocol helpers:
+    `encode_auth_token`, `decode_auth_token`, `auth_token_setup_option`,
+    `setup_auth_tokens`, `setup_max_auth_token_cache_size`, and
+    `AuthToken::encoded_size` / `cache_entry_size`. Decoding validates the
+    Token structure; an undecodable structure yields
+    `CodecError::InvalidAuthTokenStructure` (session close
+    `KEY_VALUE_FORMATTING_ERROR` 0x6).
+  - Migration: replace `AuthorizationToken(raw)` with
+    `AuthorizationToken(UseValue(token_type, token_value))`; decode an old raw
+    Token structure with `@protocol.decode_auth_token(raw)`, and build SETUP
+    option 0x03 with `@protocol.auth_token_setup_option(token)`. Raw byte
+    literals such as `b"token"` are not valid Token structures.
+- **Added `RelayConfig::max_auth_token_cache_size`**
+  - Affected package: `relay_core`.
+  - Old API: `RelayConfig` had no Authorization Token cache limit and relay
+    SETUP advertised only `MAX_FILTER_RANGES`, `MOQT_IMPLEMENTATION`, and
+    (when nonzero) `MAX_REQUEST_UPDATES`.
+  - New API: `RelayConfig::max_auth_token_cache_size : UInt64` (default `0`,
+    bytes) is advertised in SETUP as Draft 22 §9.1.3
+    `MAX_AUTH_TOKEN_CACHE_SIZE` (Option 0x04), in ascending option order
+    `[4, 6, 7, 8]`. Zero follows the Draft 22 default and prohibits token
+    aliases. See `docs/architecture.md` and `docs/relay.md`.
+  - Migration: add `max_auth_token_cache_size: 0UL` to exhaustive
+    `RelayConfig` literals, or construct with `{ ..RelayConfig::default(), ... }`.
+- **Namespace subscription and SUBSCRIBE_TRACKS update notices now carry parameters**
+  - Affected packages: `session`, `relay_core`, `driver`.
+  - Old API: `PeerNamespaceSubscriptionRequestedNotice(InboundRequest,
+    TrackNamespace)`, `PeerNamespaceSubscriptionUpdateRequestedNotice(
+    InboundRequestUpdate, TrackNamespace)`, and
+    `PeerSubscribeTracksUpdateRequestedNotice(InboundRequestUpdate,
+    TrackNamespace)`.
+  - New API: each notice carries a trailing
+    `Array[@protocol.MessageParameter]` with the resolved request/update
+    parameters (including Authorization Token `UseValue` values and
+    `TrackNamespacePrefix` for updates).
+  - Migration: add the parameters argument to constructors and pattern
+    matches; use the parameters for authorization decisions instead of
+    re-reading the request message.
 
 ### Behavior changes
 
+- `protocol`, `session`: AUTHORIZATION TOKEN parameters and SETUP option 0x03
+  are validated against Draft 22 §8.9. Undecodable Token structures close the
+  session with `KEY_VALUE_FORMATTING_ERROR` (0x6); SETUP REGISTER over the
+  local cache limit is treated as USE_VALUE; non-SETUP REGISTER over the limit
+  closes with `AUTH_TOKEN_CACHE_OVERFLOW` (0x13); duplicate aliases close with
+  `DUPLICATE_AUTH_TOKEN_ALIAS` (0x14); unknown aliases close with
+  `UNKNOWN_AUTH_TOKEN_ALIAS` (0x17); malformed well-formed tokens reject the
+  request with REQUEST_ERROR `MALFORMED_AUTH_TOKEN` (0x4) or close 0x16; an
+  expired alias rejects USE_ALIAS with REQUEST_ERROR `EXPIRED_AUTH_TOKEN`
+  (0x5); a server receiving SETUP DELETE/USE_ALIAS closes with
+  `PROTOCOL_VIOLATION` (0x3). Inbound Authorization Tokens resolve to
+  `UseValue` parameters in notices and still register aliases when the message
+  is later rejected for a non-session reason.
+- `session`: outbound Authorization Token aliases are tracked separately from
+  inbound aliases. SETUP aliases that fail to register under the peer's
+  `MAX_AUTH_TOKEN_CACHE_SIZE` are purged, and later USE_ALIAS is rewritten to
+  USE_VALUE; outbound REGISTER that cannot fit the peer's cache is sent as
+  USE_VALUE.
 - `session`: peer `REQUEST_UPDATE` overflow now closes the session with
   `TOO_MANY_REQUEST_UPDATES` (0x1B) instead of rejecting the update with
   `REQUEST_ERROR` `EXCESSIVE_LOAD` (0x9). Inbound FETCH updates are queued
@@ -156,6 +218,20 @@
 
 ### Features
 
+- **Draft 22 Authorization Token cache and alias compression**
+  - `session`: `Session::auth_tokens()` returns peer-registered alias entries
+    (`AuthTokenEntry` with `token_alias`, `token_type`, `value`, `expired`) in
+    ascending alias order, and `Session::expire_auth_token_alias(alias)` marks
+    an inbound alias expired while retaining it and its cache size until the
+    peer deletes it. Local `subscribe_namespace`,
+    `update_namespace_subscription`, and `update_subscribe_tracks` accept
+    optional `parameters` (for Authorization Tokens).
+  - `protocol`: `setup_auth_tokens` decodes SETUP option 0x03 in wire order and
+    `setup_max_auth_token_cache_size` reads option 0x04 (default 0).
+  - `relay_core`: Authorization Tokens forwarded to another session are
+    normalized to `UseValue` (`Register` becomes `UseValue`; `UseAlias` and
+    `Delete` are dropped), and `SUBSCRIBE_TRACKS`-derived `PUBLISH` still omits
+    `AUTHORIZATION_TOKEN`.
 - **`Session` and driver PUBLISH_STATE_NOTIFY send API**
   - `session`: `Session::publish_state_notify_effects(subscription_stream, parameters)`
     sends Draft 22 §9.10 `PUBLISH_STATE_NOTIFY` on an accepted publisher-side

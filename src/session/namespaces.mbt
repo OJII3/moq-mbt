@@ -40,6 +40,22 @@ fn Session::receive_peer_namespace_publication(
     return Err(DuplicateRequestId)
   }
   self.router.map_peer_request(request_id, stream)
+  let token = InboundRequest::new(request_id, stream)
+  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) => {
+      let error = auth_token_request_error(code)
+      let bytes = match @protocol.encode_request_error(error) {
+        Ok(value) => value
+        Err(error) => return Err(Encoding(error))
+      }
+      self.emit_notice(
+        Namespace(PeerNamespacePublicationRejectedNotice(token, error)),
+      )
+      return Ok([SendFin(stream, bytes)])
+    }
+  }
   if self.control.goaway_sent() {
     let error = match
       @protocol.encode_request_error({
@@ -55,7 +71,7 @@ fn Session::receive_peer_namespace_publication(
   }
   self.requests.namespaces.namespace_requests[request_id] = {
     track_namespace: message.track_namespace,
-    parameters: message.parameters,
+    parameters,
     locally_initiated: false,
     announced: true,
     core: RequestCore::new(self.buffer_counter, Some(stream)),
@@ -68,9 +84,9 @@ fn Session::receive_peer_namespace_publication(
   self.emit_notice(
     Namespace(
       PeerNamespacePublicationRequestedNotice(
-        InboundRequest::new(request_id, stream),
+        token,
         message.track_namespace,
-        message.parameters,
+        parameters,
       ),
     ),
   )
@@ -138,7 +154,7 @@ fn Session::open_namespace_stream(
         @protocol.encode_subscribe_namespace({
           request_id: request_id.to_uint64(),
           track_namespace: request.prefix,
-          parameters: [],
+          parameters: request.parameters,
         }) {
         Ok(value) => value
         Err(error) => return Some(Err(Encoding(error)))
@@ -210,6 +226,10 @@ fn Session::publish_namespace(
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let request_id = self.allocate_request_id()
   self.requests.namespaces.namespace_requests[request_id] = {
     track_namespace,
@@ -254,6 +274,10 @@ fn Session::update_published_namespace(
     if !(parameter is AuthorizationToken(_)) {
       return Err(UnexpectedMessage)
     }
+  }
+  let parameters = match self.prepare_outbound_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
   guard request.core.stream is Some(stream) else { return Err(UnknownRequest) }
   let update_id = self.allocate_request_id()
@@ -641,6 +665,18 @@ fn Session::receive_peer_namespace_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  let parameters = match self.resolve_inbound_auth_tokens(update.parameters) {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) =>
+      return self.reject_namespace_updates(
+        stream,
+        request_id,
+        request,
+        [update_id],
+        auth_token_request_error(code),
+      )
+  }
   match self.register_peer_update_id(update_id, stream) {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -678,12 +714,12 @@ fn Session::receive_peer_namespace_update(
     self.release_peer_update_ids(rejected_updates)
     return Ok(self.finish_actions([SendFin(stream, bytes)] + actions))
   }
-  request.pending_updates.push((update_id, update.parameters))
+  request.pending_updates.push((update_id, parameters))
   self.emit_notice(
     Namespace(
       PeerNamespaceUpdateRequestedNotice(
         InboundRequestUpdate::new(request_id, update_id, stream),
-        update.parameters,
+        parameters,
       ),
     ),
   )

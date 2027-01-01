@@ -148,6 +148,7 @@ test "zero max_request_updates disables the pending update bound" {
       PeerNamespaceSubscriptionUpdateRequestedNotice(
         InboundRequestUpdate::new(1UL, 5UL, 72),
         prefix,
+        [TrackNamespacePrefix(prefix)],
       ),
     ),
   ])

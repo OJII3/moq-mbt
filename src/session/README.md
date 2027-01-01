@@ -7,6 +7,7 @@ Sans-I/O Draft 22 MoQ session state machine; no MsQuic, WebTransport, or JavaScr
 - `SessionNotice` families (`Local*` / `Peer*` for requests), `InboundRequest` / `InboundRequestUpdate` tokens, and `SessionAction`.
 - Subscription restoration via `desired_subscriptions`, request/alias/track queries, Group ID allocation (`allocate_group_id`, `open_next_object_group`), `ObjectGroupWriter` / `ObjectWriter`, FETCH and fill fetch helpers.
 - `SessionConfig` bounds memory and retention; `ClientHandshake` / `ServerHandshake` handle SETUP exchange.
+- Authorization Token cache: local `MAX_AUTH_TOKEN_CACHE_SIZE` comes from local SETUP option 0x04 (default 0), inbound tokens resolve to `UseValue` parameters in notices, and `Session::auth_tokens()` / `Session::expire_auth_token_alias()` expose and expire peer-registered aliases. Outbound aliases are purged or downgraded to `UseValue` when the peer's advertised limit cannot hold them.
 
 Package `OJII3/moq-mbt/session` (`@session`). Targets: all supported targets.
 Depends on `moq_lifecycle`, `moq_primitives`, `moq_vi64`, and `protocol`.

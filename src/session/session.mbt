@@ -371,6 +371,11 @@ pub(all) enum SessionError {
   ObjectPayloadLengthMismatch
   BufferLimitExceeded
   TooManyRequestUpdates
+  AuthTokenCacheOverflow
+  DuplicateAuthTokenAlias
+  MalformedAuthToken
+  UnknownAuthTokenAlias
+  ExpiredAuthToken
   DatagramSendUnavailable
   DatagramTooLarge(Int32, Int32)
 }
@@ -472,6 +477,8 @@ struct Session {
   mut peer_max_filter_ranges : UInt64
   local_max_request_updates : UInt64
   mut peer_max_request_updates : UInt64
+  mut peer_max_auth_token_cache_size : UInt64
+  auth_token_cache : AuthTokenCache
   pending_sends : Map[StreamId, UInt64]
   pending_datagram_sends : Map[DatagramToken, Bool]
   capabilities : SessionCapabilities
@@ -525,6 +532,11 @@ pub fn Session::new(
       }
   }
   let buffer_counter = BufferCounter::new()
+  let auth_token_cache = match
+    AuthTokenCache::from_local_setup(role, effective_setup) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   Ok({
     handshake,
     config,
@@ -542,6 +554,8 @@ pub fn Session::new(
     peer_max_filter_ranges: 0UL,
     local_max_request_updates: setup_max_request_updates(effective_setup),
     peer_max_request_updates: 0UL,
+    peer_max_auth_token_cache_size: 0UL,
+    auth_token_cache,
     pending_sends: {},
     pending_datagram_sends: {},
     buffer_counter,
@@ -854,6 +868,18 @@ fn Session::receive_control(
         self.control.bind_peer_stream(stream)
         self.peer_max_filter_ranges = setup_max_filter_ranges(setup)
         self.peer_max_request_updates = setup_max_request_updates(setup)
+        self.peer_max_auth_token_cache_size = @protocol.setup_max_auth_token_cache_size(
+          setup,
+        )
+        let peer_tokens = match @protocol.setup_auth_tokens(setup) {
+          Ok(value) => value
+          Err(_) => return Err(Handshake(InvalidAuthTokenStructure))
+        }
+        match self.apply_peer_setup_auth_tokens(peer_tokens) {
+          Ok(_) => ()
+          Err(error) => return Err(error)
+        }
+        self.purge_local_setup_auth_aliases()
         match self.lifecycle {
           Handshaking => self.lifecycle = Ready
           _ => ()

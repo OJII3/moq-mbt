@@ -98,7 +98,7 @@ pub fn RangeFilter::removal() -> RangeFilter {
 #non_exhaustive
 pub(all) enum MessageParameter {
   ObjectDeliveryTimeout(UInt64)
-  AuthorizationToken(Bytes)
+  AuthorizationToken(AuthToken)
   RendezvousTimeout(UInt64)
   SubgroupDeliveryTimeout(UInt64)
   Expires(UInt64)
@@ -123,7 +123,7 @@ pub(all) enum MessageParameter {
 priv enum ParameterWire {
   VarInt
   Byte
-  Bytes
+  AuthToken
   Location
   LocationFilter
   FillParameters
@@ -152,7 +152,7 @@ let parameter_metas : Array[ParameterMeta] = [
   },
   {
     kind: parameter_authorization_token,
-    wire: Bytes,
+    wire: AuthToken,
     repeatable: true,
     scopes: scope_subscribe |
     scope_track_status |
@@ -874,9 +874,9 @@ fn write_parameter_value(
     | Expires(value)
     | FillTimeout(value)
     | NewGroupRequest(value) => writer.write_vi64(value)
-    AuthorizationToken(value) => {
-      writer.write_vi64(value.length().to_uint64())
-      writer.write_bytes(value)
+    AuthorizationToken(token) => {
+      writer.write_vi64(token.encoded_size().to_uint64())
+      write_auth_token(writer, token)
     }
     LargestObject(group, object) => {
       writer.write_vi64(group)
@@ -1058,13 +1058,34 @@ fn read_parameter_value(
       }
       Ok((parameter, next))
     }
-    Bytes => {
-      let (value, next) = match
-        read_bytes_view(input, offset, end, ParameterField) {
-        Ok(value) => value
-        Err(error) => return Err(error)
+    AuthToken => {
+      guard read_vi64_view(input, offset, end) is Some((length, value_start)) else {
+        return Err(
+          DecodeError::new(MalformedControlMessage, ParameterField, offset),
+        )
       }
-      Ok((AuthorizationToken(value), next))
+      if length > (end - value_start).to_uint64() {
+        return Err(
+          DecodeError::new(MalformedControlMessage, ParameterField, offset),
+        )
+      }
+      let value_end = value_start + length.to_int()
+      match
+        read_auth_token_view(input, value_start, value_end, ParameterField) {
+        Ok((token, consumed)) =>
+          if consumed != value_end {
+            Err(
+              DecodeError::new(
+                InvalidAuthTokenStructure,
+                ParameterField,
+                consumed,
+              ),
+            )
+          } else {
+            Ok((AuthorizationToken(token), value_end))
+          }
+        Err(error) => Err(error)
+      }
     }
     Location => {
       guard read_vi64_view(input, offset, end) is Some((group, after_group)) else {
