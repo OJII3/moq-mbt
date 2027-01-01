@@ -395,9 +395,6 @@ fn read_key_value_at(
 }
 
 ///|
-/// Walks a Track or Object Property list in order, calling `visit(kind, value,
-/// value_offset)`; stops early when `visit` returns true. `Err` reports a
-/// malformed list.
 fn walk_properties(
   properties : Bytes,
   visit : (UInt64, KeyValue, Int32) -> Bool,
@@ -425,8 +422,6 @@ fn walk_properties(
 }
 
 ///|
-/// Returns the first value for `wanted` with the byte offset where its value
-/// starts. `Err` reports a malformed list; `Ok(None)` means the kind is absent.
 fn find_track_property_varint_at(
   properties : Bytes,
   wanted : UInt64,
@@ -540,7 +535,7 @@ pub let supported_track_property_kinds : FixedArray[UInt64] = [
 ]
 
 ///|
-/// Whether this implementation supports the Track Property kind.
+#warnings("-missing_doc")
 pub fn is_supported_track_property(kind : UInt64) -> Bool {
   for entry in supported_track_property_kinds {
     if entry == kind {
@@ -553,7 +548,7 @@ pub fn is_supported_track_property(kind : UInt64) -> Bool {
 ///|
 /// Returns the first Mandatory Track Property kind (0x4000-0x7FFF) absent from
 /// the supported set (`supported_track_property_kinds`), or `None` when every
-/// mandatory property is supported. `Err` reports a malformed property list.
+/// mandatory property is supported.
 pub fn unknown_mandatory_track_property(
   properties : Bytes,
 ) -> Result[UInt64?, DecodeError] {
@@ -576,8 +571,7 @@ pub fn unknown_mandatory_track_property(
 
 ///|
 /// Whether an Object Property list contains a Mandatory Track Property kind
-/// (0x4000-0x7FFF). Such an object is malformed (Draft 22 §3.7). `Err`
-/// reports a malformed property list.
+/// (0x4000-0x7FFF). Such an object is malformed (Draft 22 §3.7).
 pub fn has_mandatory_object_property(
   properties : Bytes,
 ) -> Result[Bool, DecodeError] {

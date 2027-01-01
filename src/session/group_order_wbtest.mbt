@@ -195,7 +195,7 @@ test "FETCH defaults to Ascending even when track properties prefer Descending" 
 }
 
 ///|
-test "peer SUBSCRIBE with FILL inherits the published track group order" {
+test "peer SUBSCRIBE with FILL inherits the published descending track group order" {
   let publisher = client_session_ready()
   ignore(
     publisher
@@ -226,8 +226,6 @@ test "peer SUBSCRIBE with FILL inherits the published track group order" {
     .unwrap(),
   )
   ignore(publisher.take_notices())
-  // Descending order: group 1 then group 0 is valid; ascending would reject
-  // the second object.
   assert_true(
     publisher.send_fetch_object(RequestId(3UL), fill_fetch_object(1UL)) is Ok(_),
   )

@@ -474,9 +474,6 @@ fn link_group_order(
 }
 
 ///|
-/// Fill fetch order: an explicit GROUP_ORDER in FILL_PARAMETERS wins, then an
-/// explicit GROUP_ORDER on the enclosing request, then
-/// DEFAULT_PUBLISHER_GROUP_ORDER, then Ascending.
 fn fill_group_order_from_parameters(
   parameters : Array[@protocol.MessageParameter],
   track_properties : Bytes,
@@ -550,10 +547,6 @@ fn merge_parameters_by_kind(
 }
 
 ///|
-/// Effective parameters for the local published track created for a
-/// downstream subscription: the publisher's publish-scope parameters, with the
-/// subscription's publish-scope parameters (Subscriber Priority, Group Order,
-/// Forward, filters, timeouts) taking precedence.
 fn effective_subscription_parameters(
   hub_parameters : Array[@protocol.MessageParameter],
   subscription_parameters : Array[@protocol.MessageParameter],

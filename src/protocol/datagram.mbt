@@ -246,8 +246,6 @@ pub fn decode_datagram_view(
 }
 
 ///|
-/// Validates a Track Property list: key/value framing, blob length limits, and
-/// DEFAULT_PUBLISHER_GROUP_ORDER / DEFAULT_PUBLISHER_PRIORITY values.
 fn validate_object_properties(input : Bytes) -> Result[Unit, DecodeError] {
   match validate_property_list(input) {
     Err(error) => return Err(error)
@@ -265,8 +263,6 @@ fn validate_object_properties(input : Bytes) -> Result[Unit, DecodeError] {
 }
 
 ///|
-/// Validates an Object Property list, rejecting any Mandatory Track Property
-/// kind (0x4000-0x7FFF), which is malformed on an Object (Draft 22 §3.7).
 fn validate_object_property_values(input : Bytes) -> Result[Unit, DecodeError] {
   match has_mandatory_object_property(input) {
     Err(error) => Err(error)

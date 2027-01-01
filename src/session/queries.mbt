@@ -174,9 +174,7 @@ fn Session::local_request_migration_source(
 
 ///|
 /// The request-stream GOAWAY that asked a local request to migrate, or `None`
-/// when the request has not received one. The application reconnects to `uri`
-/// and re-issues the request; Session does not dial new URIs and resets the
-/// old stream with GOING_AWAY at the GOAWAY deadline.
+/// when the request has not received one.
 pub fn Session::request_migration(
   self : Session,
   request_id : RequestId,

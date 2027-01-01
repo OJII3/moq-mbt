@@ -120,8 +120,6 @@ fn priority_harness(
 }
 
 ///|
-/// Occupy the single pending slot with a retried send, then stage a second
-/// send so the driver reports output backpressure.
 fn trigger_relay_backpressure(
   harness : RelayHarness,
   track : @protocol.TrackName,

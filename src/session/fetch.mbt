@@ -1573,9 +1573,6 @@ fn Session::fetch_group_order(
 }
 
 ///|
-/// Effective Group Order of a fill fetch's owning subscription: a local
-/// request's stored order, or a peer inbound subscription's stored order (a
-/// peer SUBSCRIBE Request ID is not in the local request table).
 fn Session::fill_owner_group_order(
   self : Session,
   owner : RequestId,

@@ -156,14 +156,12 @@ let track_property_subgroup_delivery_timeout_kind : UInt64 = 0x06
 let track_property_default_publisher_priority_kind : UInt64 = 0x0e
 
 ///|
-/// DEFAULT_PUBLISHER_GROUP_ORDER is a Track-scoped property (Draft 22 §10.5).
 let track_property_default_publisher_group_order_kind : UInt64 = 0x22
 
 ///|
 let track_property_dynamic_groups_kind : UInt64 = 0x30
 
 ///|
-/// Inclusive bounds of the Mandatory Track Property kind range (Draft 22 §3.7).
 let track_property_mandatory_min : UInt64 = 0x4000
 
 ///|

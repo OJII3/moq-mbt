@@ -180,8 +180,7 @@ fn schedule_group_key(item : ScheduleItem) -> UInt64 {
 /// subscription delivery, group order direction and group ID, fill before
 /// subscription, datagrams before subgroups, then subgroup ID, object ID,
 /// arrival sequence, and link ID. Equal keys preserve FIFO order per link and
-/// link ID order across links. When `priority_scheduling` is false, queues
-/// drain in global arrival order (FIFO).
+/// link ID order across links.
 fn compare_schedule_items(
   a : ScheduleItem,
   b : ScheduleItem,
@@ -284,8 +283,6 @@ fn schedule_item_ready(conn : RelayConnection, item : ScheduleItem) -> Bool {
 }
 
 ///|
-/// Returns the best ready item in this link, caching the scan result until the
-/// link queue or the readiness state it depends on changes.
 fn LinkScheduler::peek_best(
   self : LinkScheduler,
   conn : RelayConnection,

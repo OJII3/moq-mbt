@@ -48,16 +48,16 @@ pub(all) struct TrackNamespace {
 }
 
 ///|
-/// Whether the first field is exactly `.` (Draft 22 §2.4.3). Namespaces whose
-/// first field is `.` are reserved: endpoints must not publish under them and
-/// must reject requests referencing them with DOES_NOT_EXIST. Decoding accepts
-/// them so the session can apply that rejection.
+/// `.` is a reserved namespace first field: endpoints must not publish under
+/// such namespaces and must reject requests referencing them with
+/// DOES_NOT_EXIST (Draft 22 §2.4.3). Decoding accepts them so the session can
+/// apply that rejection.
 pub fn TrackNamespace::first_field_is_dot(self : TrackNamespace) -> Bool {
   self.fields.length() > 0 && self.fields[0] == b"."
 }
 
 ///|
-/// Whether the first field is exactly `.session` (Draft 22 §6.5). Unknown
+/// `.session` is a reserved namespace first field (Draft 22 §6.5): unknown
 /// `.session` requests must be rejected with DOES_NOT_EXIST and never passed
 /// to the application.
 pub fn TrackNamespace::is_session_namespace(self : TrackNamespace) -> Bool {
@@ -65,23 +65,20 @@ pub fn TrackNamespace::is_session_namespace(self : TrackNamespace) -> Bool {
 }
 
 ///|
-/// Whether the namespace is reserved: its first field is exactly `.` or
-/// `.session` (Draft 22 §2.4.3, §6.5).
+#warnings("-missing_doc")
 pub fn TrackNamespace::is_reserved(self : TrackNamespace) -> Bool {
   self.first_field_is_dot() || self.is_session_namespace()
 }
 
 ///|
-/// Whether the Track Name lies in a reserved namespace: its first namespace
-/// field is exactly `.` or `.session` (Draft 22 §2.4.3, §6.5).
+#warnings("-missing_doc")
 pub fn TrackName::is_reserved_namespace(self : TrackName) -> Bool {
   self.namespace_fields.length() > 0 &&
   (self.namespace_fields[0] == b"." || self.namespace_fields[0] == b".session")
 }
 
 ///|
-/// Whether any TRACK_NAMESPACE_PREFIX parameter references a reserved Track
-/// Namespace (Draft 22 §2.4.3, §6.5).
+#warnings("-missing_doc")
 pub fn parameters_reference_reserved_namespace(
   parameters : Array[MessageParameter],
 ) -> Bool {

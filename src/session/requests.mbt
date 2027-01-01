@@ -18,9 +18,6 @@ priv struct ClientRequest {
   mut desired_parameters : Array[@protocol.MessageParameter]
   mut forward : Bool
   mut properties : Bytes
-  /// Effective Group Order for this subscription (Draft 22 §9.20.8): explicit
-  /// GROUP_ORDER parameter, then DEFAULT_PUBLISHER_GROUP_ORDER Track Property,
-  /// then Ascending. FETCH defaults to Ascending instead.
   mut group_order : @protocol.FetchGroupOrder
   mut object_timeout : UInt64
   mut subgroup_timeout : UInt64
@@ -209,8 +206,6 @@ priv struct InboundSubscription {
   mut publisher_request_id : RequestId?
   parameters : Array[@protocol.MessageParameter]
   core : RequestCore
-  /// Effective Group Order of this inbound subscription, resolved from the
-  /// subscriber's GROUP_ORDER parameter and the publisher's Track Properties.
   mut group_order : @protocol.FetchGroupOrder
 }
 
