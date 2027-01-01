@@ -107,6 +107,21 @@ fn Session::allocate_group_id_for_track_requests(
 }
 
 ///|
+/// Restores a previously observed Group ID cursor after a failed operation
+/// that advanced it.
+fn Session::restore_group_id_cursor(
+  self : Session,
+  track : @protocol.TrackName?,
+  previous : UInt64?,
+) -> Unit {
+  match (track, previous) {
+    (Some(track), Some(value)) =>
+      self.requests.set_group_id_cursor(track, value)
+    _ => ()
+  }
+}
+
+///|
 /// The session's Group ID cursor for `track`, or `None` when the session has no
 /// local publication history for `track`. The cursor survives the end of a
 /// publication and is kept until the session closes, so callers can persist it

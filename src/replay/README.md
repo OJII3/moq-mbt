@@ -50,6 +50,14 @@ objects excluded by a filter do not count toward `max_pending_objects`,
 responder tries the matching reject operation with `INTERNAL_ERROR` (`0x0`) and
 ignores a reject failure.
 
+A fill fetch response that would exceed a pending limit is aborted with
+`EXCESSIVE_LOAD` (`0x9`). If that abort fails and `max_pending_fetches` still
+has room, the responder queues an empty response instead. If the abort fails
+and `max_pending_fetches` has no room (including zero), the responder drops the
+response without sending a response or an abort; the accepted fill fetch then
+stays unanswered until the peer or session cancels it, and the responder has no
+session-level fallback.
+
 `TrackHistoryConfig` and `ReplayResponderConfig` limits are `UInt64` and treat
 zero as a capacity of zero: a zero count limit stores no objects, tracks, or
 responses, and a zero byte limit accepts no bytes (an empty response still

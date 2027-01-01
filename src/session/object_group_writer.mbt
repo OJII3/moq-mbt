@@ -157,9 +157,10 @@ fn ObjectGroupWriter::send_frame(
 ///|
 /// The returned actions contain the FIN and the next `OpenStream`. For a local
 /// publication the next Group ID comes from the session cursor; other writers
-/// continue with `group_id + 1`. Exhaustion and finish preconditions are
-/// checked before the current group is finished, leaving the writer usable on
-/// error.
+/// continue with `group_id + 1`. The finish preconditions are checked before
+/// the Group ID cursor is advanced, and a failure after the next group is
+/// opened rolls back its pending stream, links, cursor advance, and notices,
+/// leaving the writer usable on error.
 /// @effects-api
 fn ObjectGroupWriter::rotate(
   self : ObjectGroupWriter,
@@ -171,6 +172,15 @@ fn ObjectGroupWriter::rotate(
   let subscription_stream = state.subscription_stream
   let has_properties = state.has_properties
   let notice_start = self.session.notices.length()
+  match self.session.check_finish_group(self.token) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
+  }
+  let cursor_track = self.session.subscription_track(subscription_stream)
+  let previous_cursor = match cursor_track {
+    Some(track) => self.session.requests.group_id_cursor(track)
+    None => None
+  }
   let next_group_id = match
     self.session.allocate_group_id_for_subscription_stream(subscription_stream) {
     Ok(Some(value)) => value
@@ -182,16 +192,13 @@ fn ObjectGroupWriter::rotate(
       }
     Err(error) => return Err(error)
   }
-  match self.session.check_finish_group(self.token) {
-    Err(error) => return Err(error)
-    Ok(_) => ()
-  }
   let (next_token, open_actions) = match
     self.session.open_group(
       subscription_stream, next_group_id, false, has_properties,
     ) {
     Ok(value) => value
     Err(error) => {
+      self.session.restore_group_id_cursor(cursor_track, previous_cursor)
       self.session.rollback_notices(notice_start)
       return Err(error)
     }
@@ -199,6 +206,8 @@ fn ObjectGroupWriter::rotate(
   let finish_actions = match self.session.finish_group_for_token(self.token) {
     Ok(value) => value
     Err(error) => {
+      ignore(self.session.remove_pending_object_token(next_token))
+      self.session.restore_group_id_cursor(cursor_track, previous_cursor)
       self.session.rollback_notices(notice_start)
       return Err(error)
     }

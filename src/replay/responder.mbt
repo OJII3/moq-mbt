@@ -5,20 +5,25 @@
 pub(all) struct ReplayResponderConfig {
   /// Maximum queued FETCH responses. This limit is used for standalone FETCH
   /// accept decisions and for the fill fetch limit check. A fill fetch whose
-  /// response would exceed it is aborted after accept (or queued as an empty
-  /// response if the abort fails and the fetch limit still has room). Zero
+  /// response would exceed a limit is aborted after accept. If the abort fails
+  /// and this limit still has room, the responder queues an empty response
+  /// instead. If the abort also fails when this limit has no room (including
+  /// zero), the responder drops the response and sends neither a response nor
+  /// an abort, so the accepted fill fetch stays unanswered until the peer or
+  /// session cancels it; the responder has no session-level fallback. Zero
   /// accepts no response.
   max_pending_fetches : UInt64
   /// Maximum queued objects across responses that have not been sent yet.
   /// A fill fetch response that would exceed this limit is aborted after accept
-  /// (or queued as an empty response if the abort fails and the fetch limit
-  /// still has room). Zero accepts no objects.
+  /// (or queued as an empty response if the abort fails and max_pending_fetches
+  /// still has room; otherwise dropped as documented there). Zero accepts no
+  /// objects.
   max_pending_objects : UInt64
   /// Maximum queued bytes across responses, counting each queued object's
   /// properties and payload bytes. A fill fetch response that would exceed this
   /// limit is aborted after accept (or queued as an empty response if the abort
-  /// fails and the fetch limit still has room). Zero accepts no response with
-  /// objects.
+  /// fails and max_pending_fetches still has room; otherwise dropped as
+  /// documented there). Zero accepts no response with objects.
   max_pending_bytes : UInt64
   /// Whether peer SUBSCRIBE and REQUEST_UPDATE notices are answered. When
   /// false, `handle_notice` returns false and leaves those requests pending.
@@ -214,6 +219,9 @@ fn ReplayResponder::queue_fill_response(
         if self.has_pending_fetch_capacity() {
           self.enqueue_response(request_id, [], fill_owner=Some(fill_owner))
         }
+      // With no fetch capacity the empty fallback cannot be queued; drop the
+      // response without sending a response or an abort (documented on
+      // ReplayResponderConfig::max_pending_fetches).
     }
   } else {
     self.enqueue_response(request_id, objects, fill_owner=Some(fill_owner))

@@ -589,16 +589,6 @@ fn StreamTable::remove_outgoing_fetch(
 }
 
 ///|
-fn StreamTable::has_outgoing_fetch(self : StreamTable) -> Bool {
-  for (_, entry) in self.entries {
-    if entry.outbound_fetch is Some(_) {
-      return true
-    }
-  }
-  false
-}
-
-///|
 fn StreamTable::add_early_stream(self : StreamTable, stream : StreamId) -> Unit {
   if !self.early_streams.contains(stream) {
     self.early_streams.push(stream)

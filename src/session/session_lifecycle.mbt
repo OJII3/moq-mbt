@@ -71,9 +71,7 @@ fn Session::has_active_requests(self : Session) -> Bool {
   if self.has_active_request_family_work() {
     return true
   }
-  self.streams.has_active_work() ||
-  self.objects.has_pending_work() ||
-  self.streams.has_outgoing_fetch()
+  self.streams.has_active_work() || self.objects.has_pending_work()
 }
 
 ///|

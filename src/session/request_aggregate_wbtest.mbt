@@ -120,6 +120,78 @@ test "record removal owns alias, location, joining, and child cleanup" {
 }
 
 ///|
+fn aggregate_test_inbound_subscription(
+  request_id : RequestId,
+  stream : StreamId,
+  track : @protocol.TrackName,
+) -> InboundSubscription {
+  {
+    request_id,
+    track,
+    publisher_request_id: None,
+    parameters: [],
+    core: RequestCore::new(BufferCounter::new(), Some(stream)),
+    group_order: Ascending,
+  }
+}
+
+///|
+test "pending inbound subscriptions link only to accepted active publishers" {
+  let table = RequestTable::new()
+  let track = @protocol.TrackName::{ namespace_fields: [], name: b"t", }
+  let pending_publisher = aggregate_test_track_request(Publishing)
+  table.insert_track_request(RequestId(2UL), pending_publisher)
+  table.insert_inbound_subscription(
+    StreamId(40),
+    aggregate_test_inbound_subscription(RequestId(1UL), StreamId(40), track),
+  )
+  let pending_record = table.record(TrackRequestRecord(RequestId(2UL))).unwrap()
+  assert_true(pending_record.subscription_streams.is_empty())
+  let terminal_publisher = aggregate_test_track_request(Publishing)
+  terminal_publisher.mark_terminal()
+  table.insert_track_request(RequestId(4UL), terminal_publisher)
+  let terminal_record = table
+    .record(TrackRequestRecord(RequestId(4UL)))
+    .unwrap()
+  assert_true(terminal_record.subscription_streams.is_empty())
+  let accepted_publisher = aggregate_test_track_request(Publishing)
+  accepted_publisher.mark_accepted()
+  table.insert_track_request(RequestId(6UL), accepted_publisher)
+  let accepted_record = table
+    .record(TrackRequestRecord(RequestId(6UL)))
+    .unwrap()
+  assert_eq(accepted_record.subscription_streams, [StreamId(40)])
+  let later_pending_publisher = aggregate_test_track_request(Publishing)
+  table.insert_track_request(RequestId(8UL), later_pending_publisher)
+  let later_pending_record = table
+    .record(TrackRequestRecord(RequestId(8UL)))
+    .unwrap()
+  assert_true(later_pending_record.subscription_streams.is_empty())
+  let inbound = table.inbound_subscription(StreamId(40)).unwrap()
+  inbound.publisher_request_id = Some(RequestId(6UL))
+  inbound.core.mark_accepted()
+  let later_accepted_publisher = aggregate_test_track_request(Publishing)
+  later_accepted_publisher.mark_accepted()
+  table.insert_track_request(RequestId(10UL), later_accepted_publisher)
+  let later_accepted_record = table
+    .record(TrackRequestRecord(RequestId(10UL)))
+    .unwrap()
+  assert_true(later_accepted_record.subscription_streams.is_empty())
+  table.insert_inbound_subscription(
+    StreamId(42),
+    aggregate_test_inbound_subscription(RequestId(3UL), StreamId(42), track),
+  )
+  assert_true(pending_record.subscription_streams.is_empty())
+  assert_true(terminal_record.subscription_streams.is_empty())
+  assert_true(later_pending_record.subscription_streams.is_empty())
+  assert_eq(accepted_record.subscription_streams, [StreamId(40), StreamId(42)])
+  assert_eq(later_accepted_record.subscription_streams, [StreamId(42)])
+  table.relink_inbound_subscription(StreamId(42), Some(RequestId(10UL)))
+  assert_eq(accepted_record.subscription_streams, [StreamId(40)])
+  assert_eq(later_accepted_record.subscription_streams, [StreamId(42)])
+}
+
+///|
 test "fill fetch ownership is derived from the owner record" {
   let session = client_session_ready()
   let track = client_track(b"archive")
