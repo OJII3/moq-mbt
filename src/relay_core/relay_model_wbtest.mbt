@@ -507,30 +507,38 @@ test "fetch end location clamps to the largest object" {
   let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
   let requested = @protocol.FetchLocation::{ group: 1UL, object: 2UL, }
   assert_eq(
-    clamp_fetch_end_location(start, requested, Some((0UL, 1UL))),
+    @protocol.fetch_clamped_end_location(
+      start,
+      requested,
+      Some({ group: 0UL, object: 1UL, }),
+    ),
     Some({ group: 0UL, object: 1UL, }),
   )
   assert_eq(
-    clamp_fetch_end_location(start, requested, Some((2UL, 0UL))),
+    @protocol.fetch_clamped_end_location(
+      start,
+      requested,
+      Some({ group: 2UL, object: 0UL, }),
+    ),
     Some({ group: 1UL, object: 1UL, }),
   )
-  assert_eq(clamp_fetch_end_location(start, requested, None), None)
+  assert_eq(@protocol.fetch_clamped_end_location(start, requested, None), None)
   assert_eq(
-    clamp_fetch_end_location(
+    @protocol.fetch_clamped_end_location(
       { group: 1UL, object: 0UL, },
       requested,
-      Some((0UL, 5UL)),
+      Some({ group: 0UL, object: 5UL, }),
     ),
     None,
   )
-  assert_eq(fetch_internal_end({ group: 1UL, object: 1UL, }), {
+  assert_eq(@protocol.exclusive_end_point({ group: 1UL, object: 1UL, }), {
     group: 1UL,
     object: 2UL,
   })
-  assert_eq(fetch_internal_end({ group: 1UL, object: 0xffffffffffffffffUL, }), {
-    group: 1UL,
-    object: 0UL,
-  })
+  assert_eq(
+    @protocol.exclusive_end_point({ group: 1UL, object: 0xffffffffffffffffUL, }),
+    { group: 1UL, object: 0UL, },
+  )
 }
 
 ///|

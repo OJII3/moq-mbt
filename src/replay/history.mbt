@@ -1,38 +1,42 @@
 ///|
-/// Count limits treat zero as unlimited. Byte limits treat zero as a capacity
-/// of zero, so no object fits.
+/// Count and byte limits treat zero as a capacity of zero: a zero count limit
+/// stores no objects or tracks, and a zero byte limit stores no bytes.
 pub(all) struct TrackHistoryConfig {
-  /// Maximum stored objects per track. Zero means unlimited.
-  max_objects_per_track : Int32
+  /// Maximum stored objects per track. Zero stores no objects.
+  max_objects_per_track : UInt64
   /// Maximum stored bytes per track, counting each object's properties and
-  /// payload bytes. Zero means no object fits.
-  max_bytes_per_track : Int64
-  /// Maximum number of tracks. Zero means unlimited.
-  max_tracks : Int32
+  /// payload bytes. Zero stores no bytes.
+  max_bytes_per_track : UInt64
+  /// Maximum number of tracks. Zero stores no tracks.
+  max_tracks : UInt64
   /// Maximum stored bytes across all tracks with the same size accounting as
-  /// `max_bytes_per_track`. Zero means no object fits.
-  max_bytes_total : Int64
+  /// `max_bytes_per_track`. Zero stores no bytes.
+  max_bytes_total : UInt64
 }
 
 ///|
 #warnings("-missing_doc")
 pub fn TrackHistoryConfig::default() -> TrackHistoryConfig {
   {
-    max_objects_per_track: 1024,
-    max_bytes_per_track: 4L * 1024L * 1024L,
-    max_tracks: 64,
-    max_bytes_total: 32L * 1024L * 1024L,
+    max_objects_per_track: 1024UL,
+    max_bytes_per_track: 4UL * 1024UL * 1024UL,
+    max_tracks: 64UL,
+    max_bytes_total: 32UL * 1024UL * 1024UL,
   }
+}
+
+///|
+priv struct TrackEntry {
+  objects : Map[String, @protocol.FetchObject]
+  mut bytes : UInt64
+  mut latest : (UInt64, UInt64)
 }
 
 ///|
 struct TrackHistory {
   config : TrackHistoryConfig
-  track_keys : Array[String]
-  track_objects : Array[Array[@protocol.FetchObject]]
-  track_bytes : Array[Int64]
-  track_latest : Array[(UInt64, UInt64)]
-  mut bytes : Int64
+  tracks : Map[String, TrackEntry]
+  mut bytes : UInt64
   mut object_total : Int32
 }
 
@@ -41,66 +45,33 @@ struct TrackHistory {
 pub fn TrackHistory::new(
   config~ : TrackHistoryConfig = TrackHistoryConfig::default(),
 ) -> TrackHistory {
-  {
-    config,
-    track_keys: [],
-    track_objects: [],
-    track_bytes: [],
-    track_latest: [],
-    bytes: 0L,
-    object_total: 0,
-  }
+  { config, tracks: {}, bytes: 0UL, object_total: 0, }
 }
 
 ///|
 fn history_track_key(track : @protocol.TrackName) -> String {
-  let fields : Array[String] = []
-  for field in track.namespace_fields {
-    fields.push("\{field.length()}:\{@primitives.hex_encode(field)}")
-  }
-  "\{track.namespace_fields.length()}[\{fields.join("/")}]|\{track.name.length()}:\{@primitives.hex_encode(track.name)}"
+  @primitives.track_name_key(track.namespace_fields, track.name)
 }
 
 ///|
-fn history_object_size(object : @protocol.FetchObject) -> Int64 {
-  object.properties.length().to_int64() + object.payload.length().to_int64()
+fn history_object_key(group_id : UInt64, object_id : UInt64) -> String {
+  @primitives.object_location_key(group_id, object_id)
 }
 
 ///|
-fn history_objects_bytes(objects : Array[@protocol.FetchObject]) -> Int64 {
-  let mut total = 0L
-  for object in objects {
-    total = total + history_object_size(object)
-  }
-  total
+fn history_object_size(object : @protocol.FetchObject) -> UInt64 {
+  object.properties.length().to_uint64() + object.payload.length().to_uint64()
 }
 
 ///|
 fn history_location_greater(
   group_id : UInt64,
   object_id : UInt64,
-  latest : (UInt64, UInt64)?,
+  latest : (UInt64, UInt64),
 ) -> Bool {
-  match latest {
-    None => true
-    Some((latest_group, latest_object)) =>
-      group_id > latest_group ||
-      (group_id == latest_group && object_id > latest_object)
-  }
-}
-
-///|
-fn history_location_in_range(
-  group_id : UInt64,
-  object_id : UInt64,
-  start : @protocol.FetchLocation,
-  end : @protocol.FetchLocation,
-) -> Bool {
-  let after_start = group_id > start.group ||
-    (group_id == start.group && object_id >= start.object)
-  let before_end = group_id < end.group ||
-    (group_id == end.group && (end.object == 0UL || object_id < end.object))
-  after_start && before_end
+  let (latest_group, latest_object) = latest
+  group_id > latest_group ||
+  (group_id == latest_group && object_id > latest_object)
 }
 
 ///|
@@ -133,93 +104,81 @@ fn history_compare_objects(
 }
 
 ///|
-fn history_find_object(
-  objects : Array[@protocol.FetchObject],
-  group_id : UInt64,
-  object_id : UInt64,
-) -> Int32? {
-  for index = 0; index < objects.length(); index = index + 1 {
-    let object = objects[index]
-    if object.group_id == group_id && object.object_id == object_id {
-      return Some(index)
-    }
-  }
-  None
-}
-
-///|
 /// Replacing an existing location counts only the size delta against the byte
 /// limits. Returns false without changing the history when the object would
 /// exceed the per-track object limit, either byte limit, or `max_tracks` for a
-/// new track.
+/// new track. Zero limits allow no objects or tracks.
 pub fn TrackHistory::append(
   self : TrackHistory,
   track : @protocol.TrackName,
   object : @protocol.FetchObject,
 ) -> Bool {
   let track_key = history_track_key(track)
+  let object_key = history_object_key(object.group_id, object.object_id)
   let size = history_object_size(object)
   let config = self.config
-  if config.max_bytes_per_track <= 0L || config.max_bytes_total <= 0L {
+  if config.max_bytes_per_track == 0UL || config.max_bytes_total == 0UL {
     return false
   }
-  match self.track_keys.search(track_key) {
-    Some(track_index) => {
-      let objects = self.track_objects[track_index]
-      let existing = history_find_object(
-        objects,
-        object.group_id,
-        object.object_id,
-      )
+  match self.tracks.get(track_key) {
+    Some(entry) => {
+      let existing = entry.objects.get(object_key)
       let old_size = match existing {
-        Some(object_index) => history_object_size(objects[object_index])
-        None => 0L
+        Some(old) => history_object_size(old)
+        None => 0UL
       }
-      let delta = size - old_size
-      let new_track_bytes = self.track_bytes[track_index] + delta
-      let new_total_bytes = self.bytes + delta
-      let new_count = objects.length() + (if existing is None { 1 } else { 0 })
-      if config.max_objects_per_track > 0 &&
-        new_count > config.max_objects_per_track.to_int() {
+      let new_track_bytes = match existing {
+        Some(_) => entry.bytes - old_size + size
+        None => entry.bytes + size
+      }
+      let new_total_bytes = match existing {
+        Some(_) => self.bytes - old_size + size
+        None => self.bytes + size
+      }
+      let new_count = entry.objects.length() +
+        (if existing is None { 1 } else { 0 })
+      if config.max_objects_per_track == 0UL ||
+        new_count.to_uint64() > config.max_objects_per_track {
         return false
       }
-      if new_track_bytes > config.max_bytes_per_track {
+      if new_track_bytes > config.max_bytes_per_track ||
+        new_total_bytes > config.max_bytes_total {
         return false
       }
-      if new_total_bytes > config.max_bytes_total {
-        return false
+      entry.objects[object_key] = object
+      if existing is None {
+        self.object_total = self.object_total + 1
       }
-      match existing {
-        Some(object_index) => objects[object_index] = object
-        None => {
-          objects.push(object)
-          self.object_total = self.object_total + 1
-        }
-      }
-      self.track_bytes[track_index] = new_track_bytes
+      entry.bytes = new_track_bytes
       self.bytes = new_total_bytes
       if history_location_greater(
           object.group_id,
           object.object_id,
-          Some(self.track_latest[track_index]),
+          entry.latest,
         ) {
-        self.track_latest[track_index] = (object.group_id, object.object_id)
+        entry.latest = (object.group_id, object.object_id)
       }
       true
     }
     None => {
-      if config.max_tracks > 0 &&
-        self.track_keys.length() >= config.max_tracks.to_int() {
+      if config.max_tracks == 0UL ||
+        self.tracks.length().to_uint64() >= config.max_tracks {
+        return false
+      }
+      if config.max_objects_per_track == 0UL {
         return false
       }
       if size > config.max_bytes_per_track ||
         self.bytes + size > config.max_bytes_total {
         return false
       }
-      self.track_keys.push(track_key)
-      self.track_objects.push([object])
-      self.track_bytes.push(size)
-      self.track_latest.push((object.group_id, object.object_id))
+      let objects : Map[String, @protocol.FetchObject] = Map([])
+      objects[object_key] = object
+      self.tracks[track_key] = {
+        objects,
+        bytes: size,
+        latest: (object.group_id, object.object_id),
+      }
       self.object_total = self.object_total + 1
       self.bytes = self.bytes + size
       true
@@ -234,8 +193,8 @@ pub fn TrackHistory::latest(
   self : TrackHistory,
   track : @protocol.TrackName,
 ) -> (UInt64, UInt64)? {
-  match self.track_keys.search(history_track_key(track)) {
-    Some(track_index) => Some(self.track_latest[track_index])
+  match self.tracks.get(history_track_key(track)) {
+    Some(entry) => Some(entry.latest)
     None => None
   }
 }
@@ -246,7 +205,7 @@ pub fn TrackHistory::contains(
   self : TrackHistory,
   track : @protocol.TrackName,
 ) -> Bool {
-  self.track_keys.search(history_track_key(track)) is Some(_)
+  self.tracks.contains(history_track_key(track))
 }
 
 ///|
@@ -255,14 +214,10 @@ pub fn TrackHistory::remove(
   self : TrackHistory,
   track : @protocol.TrackName,
 ) -> Unit {
-  match self.track_keys.search(history_track_key(track)) {
-    Some(track_index) => {
-      let objects = self.track_objects.remove(track_index)
-      ignore(self.track_keys.remove(track_index))
-      ignore(self.track_bytes.remove(track_index))
-      ignore(self.track_latest.remove(track_index))
-      self.bytes = self.bytes - history_objects_bytes(objects)
-      self.object_total = self.object_total - objects.length()
+  match self.tracks.remove_and_get(history_track_key(track)) {
+    Some(entry) => {
+      self.bytes = self.bytes - entry.bytes
+      self.object_total = self.object_total - entry.objects.length()
     }
     None => ()
   }
@@ -283,18 +238,23 @@ pub fn TrackHistory::range(
   descending~ : Bool = false,
 ) -> Array[@protocol.FetchObject] {
   let result : Array[@protocol.FetchObject] = []
-  match self.track_keys.search(history_track_key(track)) {
-    Some(track_index) =>
-      for object in self.track_objects[track_index] {
-        if history_location_in_range(
-            object.group_id,
-            object.object_id,
-            start,
-            end,
-          ) {
+  match self.tracks.get(history_track_key(track)) {
+    Some(entry) => {
+      let keys : Array[String] = []
+      for (key, _) in entry.objects {
+        keys.push(key)
+      }
+      keys.sort_by(fn(a, b) { a.compare(b) })
+      for key in keys {
+        guard entry.objects.get(key) is Some(object) else { continue }
+        if @protocol.fetch_location_in_range(start, end, {
+            group: object.group_id,
+            object: object.object_id,
+          }) {
           result.push(object)
         }
       }
+    }
     None => ()
   }
   result.sort_by(fn(a, b) { history_compare_objects(a, b, descending) })
@@ -309,6 +269,6 @@ pub fn TrackHistory::object_count(self : TrackHistory) -> Int32 {
 
 ///|
 #warnings("-missing_doc")
-pub fn TrackHistory::total_bytes(self : TrackHistory) -> Int64 {
+pub fn TrackHistory::total_bytes(self : TrackHistory) -> UInt64 {
   self.bytes
 }

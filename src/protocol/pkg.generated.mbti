@@ -126,7 +126,11 @@ pub fn encode_vi64(UInt64) -> Bytes
 
 pub fn exclusive_end_point(FetchLocation) -> FetchLocation
 
+pub fn fetch_clamped_end_location(FetchLocation, FetchLocation, FetchLocation?) -> FetchLocation?
+
 pub let fetch_group_delta_flag : UInt64
+
+pub fn fetch_group_order(Array[MessageParameter]) -> FetchGroupOrder
 
 pub fn fetch_location_in_range(FetchLocation, FetchLocation, FetchLocation) -> Bool
 
@@ -137,6 +141,10 @@ pub let fetch_object_delta_flag : UInt64
 pub fn fetch_range_end_kind(UInt64) -> FetchRangeKind?
 
 pub fn fetch_range_invalid(FetchLocation, FetchLocation) -> Bool
+
+pub fn fill_group_order(Array[MessageParameter], Bytes, fallback? : Array[MessageParameter]) -> FetchGroupOrder
+
+pub fn fill_parameters(Array[MessageParameter]) -> Array[MessageParameter]?
 
 pub fn fill_range_from_inclusive_bounds(FetchLocation, FetchLocation) -> FetchRangeWindow?
 
@@ -164,6 +172,8 @@ pub let implementation_version : String
 
 pub fn include_properties_requested(Array[MessageParameter]) -> Bool
 
+pub fn inclusive_end_point(FetchLocation) -> FetchLocation
+
 pub fn is_subgroup_stream_type(UInt64) -> Bool
 
 pub fn is_supported_track_property(UInt64) -> Bool
@@ -171,6 +181,8 @@ pub fn is_supported_track_property(UInt64) -> Bool
 pub fn is_supported_version_alpn(String) -> Bool
 
 pub fn join_track_namespace(TrackNamespace, TrackNamespace, limits? : CodecLimits) -> Result[TrackNamespace, EncodeError]
+
+pub fn location_filter(Array[MessageParameter]) -> LocationFilter
 
 pub fn merge_parameters(Array[MessageParameter], Array[MessageParameter]) -> Array[MessageParameter]
 
@@ -234,6 +246,10 @@ pub fn range_filter_kind_valid(UInt64) -> Bool
 
 pub fn range_filter_spec_invalid(FixedArray[FilterClauseSpec], FixedArray[FilterSpan], Int32) -> Bool
 
+pub fn range_filters_allow_object(Array[MessageParameter], Bytes, UInt64?, UInt64, Byte?, Bytes) -> Bool
+
+pub fn range_filters_allow_track(Array[MessageParameter], Bytes) -> Bool
+
 #deprecated
 pub fn range_filters_invalid_spec(FixedArray[FilterClauseSpec], FixedArray[FilterSpan], Int32) -> Bool
 
@@ -279,6 +295,8 @@ pub let request_error_unauthorized : UInt64
 pub let request_error_uninterested : UInt64
 
 pub let request_error_unsupported_extension : UInt64
+
+pub fn resolve_peer_fetch_window(LocationFilter, FetchLocation?) -> FetchRangeWindow?
 
 pub fn scan_fetch_data_frame_view(BytesView) -> DecodeResult[FrameExtent]
 
@@ -409,6 +427,8 @@ pub fn value_in_filter_spans(UInt64, FixedArray[FilterSpan]) -> Bool
 pub fn version_from_alpn(String) -> Version?
 
 pub fn version_from_alpn_bytes(Bytes) -> Version?
+
+pub fn without_fill_parameters(Array[MessageParameter]) -> Array[MessageParameter]
 
 // Errors
 

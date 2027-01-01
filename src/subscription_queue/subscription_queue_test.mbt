@@ -259,6 +259,30 @@ test "accepted subscription releases updates and sends merged parameters" {
 }
 
 ///|
+test "max_entries bounds queued entries and zero accepts none" {
+  let video = queue_track(b"video")
+  let audio = queue_track(b"audio")
+  let zero = @subscription_queue.SubscriptionQueue::new(config={
+    ..@subscription_queue.SubscriptionQueueConfig::default(),
+    max_entries: 0UL,
+  })
+  zero.subscribe(video)
+  zero.update(RequestId(0UL), [@protocol.forward_parameter(true)])
+  assert_eq(zero.pending_count(), 0)
+  assert_eq(zero.next_deadline_ms(), None)
+  let limited = @subscription_queue.SubscriptionQueue::new(config={
+    ..@subscription_queue.SubscriptionQueueConfig::default(),
+    max_entries: 1UL,
+  })
+  limited.subscribe(video)
+  limited.subscribe(audio)
+  assert_eq(limited.pending_count(), 1)
+  limited.subscribe(video, parameters=[@protocol.forward_parameter(false)])
+  assert_eq(limited.pending_count(), 1)
+  assert_eq(limited.next_deadline_ms(), Some(0UL))
+}
+
+///|
 test "GOAWAY stops issuance and clear resets queued entries" {
   let (transport, driver, ops) = ready_harness()
   let queue = @subscription_queue.SubscriptionQueue::new()

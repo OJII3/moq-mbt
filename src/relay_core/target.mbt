@@ -18,20 +18,6 @@ fn RelayCore::handle_object_notice(
 }
 
 ///|
-fn RelayCore::find_target(
-  self : RelayCore,
-  target_id : Int64,
-) -> OutgoingTarget? {
-  for (_, conn) in self.connections {
-    match conn.targets.get(target_id) {
-      Some(target) => return Some(target)
-      None => ()
-    }
-  }
-  None
-}
-
-///|
 fn RelayCore::handle_object_received(
   self : RelayCore,
   conn : RelayConnection,
@@ -122,14 +108,14 @@ fn RelayCore::handle_object_received(
   let state = match conn.upstream_streams.get(upstream_stream) {
     Some(existing) => existing
     None => {
-      let targets : Array[Int64] = []
+      let targets : Array[(Int64, Int64)] = []
       for link_id in sorted_int64_keys(hub.links) {
         guard hub.links.get(link_id) is Some(link) else { continue }
         if !link.active || link.done_sent || link.stopping || !link.forward {
           continue
         }
         match self.open_downstream_target(link, header, subgroup_id, priority) {
-          Some(target) => targets.push(target.id)
+          Some(target) => targets.push((target.connection_id, target.id))
           None => ()
         }
       }
@@ -138,23 +124,27 @@ fn RelayCore::handle_object_received(
       created
     }
   }
-  for target_id in state.targets {
-    match self.find_target(target_id) {
-      Some(target) => {
-        if target.retired || target.dead {
-          continue
-        }
-        for index = 0; index < forward_frames.length(); index = index + 1 {
-          if target.retired || target.dead {
-            break
+  for entry in state.targets {
+    match self.connections.get(entry.0) {
+      Some(target_conn) =>
+        match target_conn.targets.get(entry.1) {
+          Some(target) => {
+            if target.retired || target.dead {
+              continue
+            }
+            for index = 0; index < forward_frames.length(); index = index + 1 {
+              if target.retired || target.dead {
+                break
+              }
+              self.forward_frame_to_target(
+                target,
+                forward_frames[index],
+                frame_expiries[index],
+              )
+            }
           }
-          self.forward_frame_to_target(
-            target,
-            forward_frames[index],
-            frame_expiries[index],
-          )
+          None => ()
         }
-      }
       None => ()
     }
   }
@@ -171,7 +161,7 @@ fn RelayCore::open_downstream_target(
   guard self.connections.get(link.connection_id) is Some(conn) else {
     return None
   }
-  if conn.closing || conn.failed() {
+  if conn.closing || self.port_failed(conn) {
     return None
   }
   if link.stopping {
@@ -187,7 +177,7 @@ fn RelayCore::open_downstream_target(
     has_properties: header.has_properties,
   }
   match
-    conn.operations.open_object_stream(link.subscription_stream, rewritten) {
+    self.stamp(conn).open_object_stream(link.subscription_stream, rewritten) {
     Ok(token) => {
       let target_id = self.next_target_id
       self.next_target_id = target_id + 1L
@@ -249,7 +239,7 @@ fn RelayCore::forward_frame_to_target(
     if target.finish_sent {
       return
     }
-    if conn.closing || conn.failed() {
+    if conn.closing || self.port_failed(conn) {
       return
     }
   }
@@ -259,22 +249,12 @@ fn RelayCore::forward_frame_to_target(
   } else {
     self.config.max_buffered_bytes_per_destination
   }
-  let connection_bytes = self.connection_buffered_bytes(target.connection_id)
-  let exceeded = buffer_would_exceed(
-      target.buffered_bytes,
-      bytes,
-      per_destination,
-    ) ||
-    buffer_would_exceed(
-      connection_bytes,
-      bytes,
-      self.config.max_buffered_bytes_per_connection,
-    ) ||
-    buffer_would_exceed(
-      self.buffered_bytes,
-      bytes,
-      self.config.max_buffered_bytes_total,
-    )
+  let exceeded = self.buffer_budget_would_exceed(
+    target.connection_id,
+    target.buffered_bytes,
+    per_destination,
+    bytes,
+  )
   if exceeded {
     self.link_overflows = self.link_overflows + 1UL
     if stream_open && self.config.link_overflow_policy == DropFrames {
@@ -285,7 +265,6 @@ fn RelayCore::forward_frame_to_target(
     return
   }
   target.buffered_bytes = target.buffered_bytes + bytes
-  self.buffered_bytes = self.buffered_bytes + bytes
   self.add_connection_buffered_bytes(target.connection_id, bytes)
   self.push_schedule_item(link, {
     kind: SubgroupFrameItem,
@@ -318,13 +297,13 @@ fn RelayCore::flush_connection_links(
   self : RelayCore,
   conn : RelayConnection,
 ) -> Unit {
-  if conn.closing || conn.failed() {
+  if conn.closing || self.port_failed(conn) {
     return
   }
   let link_ids = sorted_int64_keys(conn.links_by_id)
   let priority_scheduling = self.config.priority_scheduling
-  while !conn.operations.backpressured() {
-    if conn.closing || conn.failed() {
+  while !self.stamp(conn).backpressured() {
+    if conn.closing || self.port_failed(conn) {
       return
     }
     let mut best_link_id : Int64? = None
@@ -388,16 +367,7 @@ fn RelayCore::send_scheduled_subgroup_frame(
     None => return
   }
   let bytes = item.bytes
-  target.buffered_bytes = if bytes >= target.buffered_bytes {
-    0UL
-  } else {
-    target.buffered_bytes - bytes
-  }
-  self.buffered_bytes = if bytes >= self.buffered_bytes {
-    0UL
-  } else {
-    self.buffered_bytes - bytes
-  }
+  target.buffered_bytes = saturating_sub(target.buffered_bytes, bytes)
   self.subtract_connection_buffered_bytes(target.connection_id, bytes)
   let forward = match conn.links_by_id.get(item.link_id) {
     Some(link) => link.forward
@@ -416,7 +386,7 @@ fn RelayCore::send_scheduled_subgroup_frame(
       }
     None => ()
   }
-  match conn.operations.send_object(stream, frame) {
+  match self.stamp(conn).send_object(stream, frame) {
     Ok(_) => ()
     Err(Driver(_)) => {
       self.queue_cleanup(conn.id)
@@ -441,12 +411,7 @@ fn RelayCore::send_scheduled_datagram(
     None => return
   }
   let bytes = item.bytes
-  link.queued_datagram_bytes = if bytes >= link.queued_datagram_bytes {
-    0UL
-  } else {
-    link.queued_datagram_bytes - bytes
-  }
-  self.subtract_buffered_bytes(bytes)
+  link.queued_datagram_bytes = saturating_sub(link.queued_datagram_bytes, bytes)
   self.subtract_connection_buffered_bytes(link.connection_id, bytes)
   if !link.forward {
     return
@@ -456,7 +421,7 @@ fn RelayCore::send_scheduled_datagram(
     None => ()
   }
   match
-    conn.operations.send_object_datagram(link.subscription_stream, datagram) {
+    self.stamp(conn).send_object_datagram(link.subscription_stream, datagram) {
     Ok(_) => ()
     Err(Driver(_)) => self.queue_cleanup(conn.id)
     Err(Session(error)) =>
@@ -541,8 +506,8 @@ fn RelayCore::finish_target_stream(
         }
         match self.connections.get(target.connection_id) {
           Some(conn) =>
-            if !conn.closing && !conn.failed() {
-              match conn.operations.finish_object_stream(stream) {
+            if !conn.closing && !self.port_failed(conn) {
+              match self.stamp(conn).finish_object_stream(stream) {
                 Ok(_) => ()
                 Err(Driver(_)) => {
                   self.queue_cleanup(conn.id)
@@ -570,12 +535,16 @@ fn RelayCore::handle_object_stream_finished(
     Some(value) => value
     None => return
   }
-  for target_id in state.targets {
-    match self.find_target(target_id) {
-      Some(target) =>
-        if !target.retired && !target.dead {
-          target.finish_requested = true
-          self.finish_target_stream(target)
+  for entry in state.targets {
+    match self.connections.get(entry.0) {
+      Some(target_conn) =>
+        match target_conn.targets.get(entry.1) {
+          Some(target) =>
+            if !target.retired && !target.dead {
+              target.finish_requested = true
+              self.finish_target_stream(target)
+            }
+          None => ()
         }
       None => ()
     }
@@ -592,11 +561,15 @@ fn RelayCore::handle_object_stream_reset(
     Some(value) => value
     None => return
   }
-  for target_id in state.targets {
-    match self.find_target(target_id) {
-      Some(target) =>
-        if !target.retired {
-          self.abort_downstream_target(target)
+  for entry in state.targets {
+    match self.connections.get(entry.0) {
+      Some(target_conn) =>
+        match target_conn.targets.get(entry.1) {
+          Some(target) =>
+            if !target.retired {
+              self.abort_downstream_target(target)
+            }
+          None => ()
         }
       None => ()
     }

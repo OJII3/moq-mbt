@@ -30,9 +30,11 @@ priv struct ReplayHarness {
 ///|
 fn ReplayHarness::new(
   config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
+  setup~ : @protocol.Setup = { options: [], },
+  session_setup~ : @protocol.Setup = { options: [], },
 ) -> ReplayHarness raise {
   let transport = @test_support.ScriptedTransport::new()
-  let session = @test_support.server_session()
+  let session = @test_support.server_session(setup=session_setup)
   session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   let driver = @driver.SessionDriver::new(transport, session, config)
   let ops = driver.operations()
@@ -47,10 +49,7 @@ fn ReplayHarness::new(
   ignore(driver.receive(InboundStreamStarted(StreamId(11), Unidirectional)))
   ignore(
     driver.receive(
-      StreamData(
-        StreamId(11),
-        @protocol.encode_setup({ options: [], }).unwrap(),
-      ),
+      StreamData(StreamId(11), @protocol.encode_setup(setup).unwrap()),
     ),
   )
   ignore(driver.take_notices())
@@ -655,7 +654,7 @@ test "ReplayResponder rejects FETCH before accepting when queue limits are excee
   assert_true(history.append(track, history_test_object(0UL, 1UL, b"bb")))
   let object_limit = ReplayResponder::new(history, config={
     ..ReplayResponderConfig::default(),
-    max_pending_objects: 1,
+    max_pending_objects: 1UL,
   })
   harness.peer_fetch(30, 2UL, track, [LocationFilter(AbsoluteStart(0UL, 0UL))])
   assert_eq(harness.handle_notices(object_limit), 1)
@@ -665,7 +664,7 @@ test "ReplayResponder rejects FETCH before accepting when queue limits are excee
   assert_eq(object_limit.pending_fetches(), 0)
   let byte_limit = ReplayResponder::new(history, config={
     ..ReplayResponderConfig::default(),
-    max_pending_bytes: 2L,
+    max_pending_bytes: 2UL,
   })
   harness.peer_fetch(32, 4UL, track, [LocationFilter(AbsoluteStart(0UL, 0UL))])
   assert_eq(harness.handle_notices(byte_limit), 1)
@@ -674,7 +673,7 @@ test "ReplayResponder rejects FETCH before accepting when queue limits are excee
   ])
   let zero_byte_limit = ReplayResponder::new(history, config={
     ..ReplayResponderConfig::default(),
-    max_pending_bytes: 0L,
+    max_pending_bytes: 0UL,
   })
   harness.peer_fetch(34, 6UL, track, [LocationFilter(AbsoluteStart(0UL, 0UL))])
   assert_eq(harness.handle_notices(zero_byte_limit), 1)
@@ -683,7 +682,7 @@ test "ReplayResponder rejects FETCH before accepting when queue limits are excee
   ])
   let fetch_limit = ReplayResponder::new(history, config={
     ..ReplayResponderConfig::default(),
-    max_pending_fetches: 1,
+    max_pending_fetches: 1UL,
   })
   harness.peer_fetch(36, 8UL, track, [LocationFilter(AbsoluteStart(0UL, 0UL))])
   assert_eq(harness.handle_notices(fetch_limit), 1)
@@ -946,7 +945,7 @@ test "ReplayResponder aborts an unopened fill fetch stream when pending limits w
   }
   let responder = ReplayResponder::new(history, config={
     ..ReplayResponderConfig::default(),
-    max_pending_objects: 1,
+    max_pending_objects: 1UL,
   })
   harness.peer_subscribe(40, 2UL, track, parameters=[
     FillParameters([LocationFilter(AbsoluteStart(0UL, 0UL))]),
@@ -954,7 +953,7 @@ test "ReplayResponder aborts an unopened fill fetch stream when pending limits w
   assert_eq(harness.handle_notices(responder), 1)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   let before_open = harness.transport.take_calls()
   assert_eq(replay_aborts_on(before_open, 50), [])
   assert_eq(replay_sends_on(before_open, 50), [])
@@ -965,7 +964,7 @@ test "ReplayResponder aborts an unopened fill fetch stream when pending limits w
   responder.poll(harness.ops)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   assert_eq(harness.transport.take_calls(), [])
 }
 
@@ -977,7 +976,7 @@ test "ReplayResponder accepts a valid empty FETCH range and finishes with an emp
   assert_true(history.append(track, history_test_object(5UL, 0UL, b"a")))
   let responder = ReplayResponder::new(history, config={
     ..ReplayResponderConfig::default(),
-    max_pending_bytes: 0L,
+    max_pending_bytes: 0UL,
   })
   harness.peer_fetch(30, 2UL, track, [
     LocationFilter(AbsoluteRange(0UL, 0UL, 0UL, 0UL)),
@@ -996,6 +995,85 @@ test "ReplayResponder accepts a valid empty FETCH range and finishes with an emp
   responder.poll(harness.ops)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(replay_sends_on(harness.transport.take_calls(), 50), [(b"", true)])
+}
+
+///|
+test "ReplayResponder applies range filters before accounting for a FETCH response" {
+  let harness = ReplayHarness::new(
+    setup={
+      options: [
+        {
+          kind: @protocol.setup_option_max_filter_ranges,
+          value: Integer(64UL),
+        },
+      ],
+    },
+    session_setup={
+      options: [
+        {
+          kind: @protocol.setup_option_max_filter_ranges,
+          value: Integer(64UL),
+        },
+      ],
+    },
+  )
+  let track = history_test_track(b"video")
+  let history = TrackHistory::new()
+  assert_true(history.append(track, history_test_object(0UL, 0UL, b"a")))
+  assert_true(history.append(track, history_test_object(0UL, 1UL, b"bb")))
+  let responder = ReplayResponder::new(history, config={
+    ..ReplayResponderConfig::default(),
+    max_pending_bytes: 0UL,
+  })
+  harness.peer_fetch(30, 2UL, track, [
+    LocationFilter(AbsoluteRange(0UL, 0UL, 0UL, 1UL)),
+    ObjectIdFilter({
+      set_id: Some(1),
+      property_type: None,
+      ranges: [{ start: 5UL, end: None, }],
+    }),
+  ])
+  assert_eq(harness.handle_notices(responder), 1)
+  assert_eq(responder.pending_fetches(), 1)
+  assert_eq(responder.pending_objects, 0UL)
+  assert_eq(responder.pending_bytes, 0UL)
+  let calls = harness.transport.take_calls()
+  assert_eq(replay_sends_on(calls, 30), [
+    (replay_fetch_ok_bytes({ group: 0UL, object: 1UL, }), false),
+  ])
+  assert_true(harness.transport.complete_open(Opened(StreamId(50))))
+  assert_eq(replay_sends_on(harness.transport.take_calls(), 50), [
+    (@protocol.encode_fetch_header({ request_id: 2UL, }), false),
+  ])
+  responder.poll(harness.ops)
+  assert_eq(responder.pending_fetches(), 0)
+  assert_eq(replay_sends_on(harness.transport.take_calls(), 50), [(b"", true)])
+}
+
+///|
+test "ReplayResponder treats zero pending limits as zero capacity" {
+  let harness = ReplayHarness::new()
+  let track = history_test_track(b"video")
+  let history = TrackHistory::new()
+  assert_true(history.append(track, history_test_object(0UL, 0UL, b"a")))
+  let zero_fetches = ReplayResponder::new(history, config={
+    ..ReplayResponderConfig::default(),
+    max_pending_fetches: 0UL,
+  })
+  harness.peer_fetch(30, 2UL, track, [LocationFilter(AbsoluteStart(0UL, 0UL))])
+  assert_eq(harness.handle_notices(zero_fetches), 1)
+  assert_eq(harness.transport.take_calls(), [
+    Send(StreamId(30), replay_request_error_bytes(0x9UL), true),
+  ])
+  let zero_objects = ReplayResponder::new(history, config={
+    ..ReplayResponderConfig::default(),
+    max_pending_objects: 0UL,
+  })
+  harness.peer_fetch(32, 4UL, track, [LocationFilter(AbsoluteStart(0UL, 0UL))])
+  assert_eq(harness.handle_notices(zero_objects), 1)
+  assert_eq(harness.transport.take_calls(), [
+    Send(StreamId(32), replay_request_error_bytes(0x9UL), true),
+  ])
 }
 
 ///|
@@ -1138,7 +1216,7 @@ test "ReplayResponder cancels a standalone fetch stream when send_fetch_object f
   responder.poll(harness.ops)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   let calls = harness.transport.take_calls()
   assert_eq(replay_sends_on(calls, 50), [])
   assert_eq(replay_aborts_on(calls, 30), [])
@@ -1167,7 +1245,7 @@ test "ReplayResponder cancels a standalone fetch stream when finish_fetch fails"
   responder.poll(harness.ops)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   let calls = harness.transport.take_calls()
   assert_eq(replay_sends_on(calls, 50), [])
   assert_eq(replay_aborts_on(calls, 30), [])
@@ -1201,7 +1279,7 @@ test "ReplayResponder aborts a fill fetch stream when send_fetch_object fails" {
   responder.poll(harness.ops)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   let calls = harness.transport.take_calls()
   assert_eq(replay_sends_on(calls, 50), [])
 }
@@ -1216,7 +1294,7 @@ test "ReplayResponder aborts an already-open fill fetch stream when pending limi
   )
   let responder = ReplayResponder::new(replay_fill_history(track), config={
     ..ReplayResponderConfig::default(),
-    max_pending_objects: 1,
+    max_pending_objects: 1UL,
   })
   harness.peer_subscribe(40, 2UL, track, [
     FillParameters([LocationFilter(AbsoluteStart(0UL, 0UL))]),
@@ -1224,7 +1302,7 @@ test "ReplayResponder aborts an already-open fill fetch stream when pending limi
   assert_eq(harness.handle_notices(responder), 1)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   let calls = harness.transport.take_calls()
   assert_eq(replay_aborts_on(calls, 51), [0x9UL])
   assert_eq(replay_sends_on(calls, 51), [
@@ -1245,7 +1323,7 @@ test "ReplayResponder aborts a REQUEST_UPDATE fill fetch stream when pending lim
   )
   let responder = ReplayResponder::new(replay_fill_history(track), config={
     ..ReplayResponderConfig::default(),
-    max_pending_objects: 1,
+    max_pending_objects: 1UL,
   })
   harness.peer_subscribe(40, 2UL, track)
   assert_eq(harness.handle_notices(responder), 1)
@@ -1256,7 +1334,7 @@ test "ReplayResponder aborts a REQUEST_UPDATE fill fetch stream when pending lim
   assert_eq(harness.handle_notices(responder), 1)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   ignore(harness.transport.take_calls())
   assert_true(harness.transport.complete_open(Opened(StreamId(50))))
   let after_open = harness.transport.take_calls()
@@ -1331,12 +1409,12 @@ test "ReplayResponder clear ends queued fetch streams before dropping responses"
   assert_eq(harness.handle_notices(responder), 1)
   assert_eq(responder.pending_fetches(), 2)
   assert_eq(responder.pending_objects, 4)
-  assert_true(responder.pending_bytes > 0L)
+  assert_true(responder.pending_bytes > 0UL)
   ignore(harness.transport.take_calls())
   responder.clear(harness.ops)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   ignore(harness.transport.take_calls())
   assert_true(harness.transport.complete_open(Opened(StreamId(50))))
   assert_true(harness.transport.complete_open(Opened(StreamId(51))))
@@ -1370,7 +1448,7 @@ test "ReplayResponder discards a queued response on PeerFetchResetNotice" {
   assert_eq(harness.handle_notices(responder), 1)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   assert_eq(harness.transport.take_calls(), [])
 }
 
@@ -1391,7 +1469,7 @@ test "ReplayResponder discards a queued response on PeerFetchCancelledNotice" {
   assert_eq(harness.handle_notices(responder), 1)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   assert_eq(harness.transport.take_calls(), [])
 }
 
@@ -1485,7 +1563,7 @@ test "ReplayResponder discards fill responses when the peer ends the subscriptio
   assert_eq(harness.handle_notices(responder), 1)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   assert_eq(harness.transport.take_calls(), [])
   let ended : @session.SessionNotice = Subscribe(
     PeerSubscriptionEndedNotice(
@@ -1520,7 +1598,7 @@ test "ReplayResponder discards REQUEST_UPDATE fill responses owned by the ended 
   assert_eq(harness.handle_notices(responder), 1)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   assert_eq(harness.transport.take_calls(), [])
 }
 
@@ -1534,7 +1612,7 @@ test "ReplayResponder aborts a fill fetch stream when max_pending_bytes would be
   )
   let responder = ReplayResponder::new(replay_fill_history(track), config={
     ..ReplayResponderConfig::default(),
-    max_pending_bytes: 5L,
+    max_pending_bytes: 5UL,
   })
   harness.peer_subscribe(40, 2UL, track, parameters=[
     FillParameters([LocationFilter(AbsoluteStart(0UL, 0UL))]),
@@ -1542,7 +1620,7 @@ test "ReplayResponder aborts a fill fetch stream when max_pending_bytes would be
   assert_eq(harness.handle_notices(responder), 1)
   assert_eq(responder.pending_fetches(), 0)
   assert_eq(responder.pending_objects, 0)
-  assert_eq(responder.pending_bytes, 0L)
+  assert_eq(responder.pending_bytes, 0UL)
   ignore(harness.transport.take_calls())
   assert_true(harness.transport.complete_open(Opened(StreamId(50))))
   let after_open = harness.transport.take_calls()
@@ -1563,7 +1641,7 @@ test "ReplayResponder aborts a fill fetch stream when max_pending_fetches would 
   assert_true(history.append(track, history_test_object(0UL, 1UL, b"bb")))
   let responder = ReplayResponder::new(history, config={
     ..ReplayResponderConfig::default(),
-    max_pending_fetches: 1,
+    max_pending_fetches: 1UL,
   })
   harness.peer_fetch(30, 2UL, track, [LocationFilter(AbsoluteStart(0UL, 0UL))])
   assert_eq(harness.handle_notices(responder), 1)

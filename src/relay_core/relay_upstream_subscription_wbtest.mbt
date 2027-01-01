@@ -174,7 +174,9 @@ test "paused PUBLISH resumes via upstream REQUEST_UPDATE" {
   publisher.request_ok(41)
   core.cycle(0UL)
   let publisher_conn = core.connections.get(publisher.id).unwrap()
-  assert_true(publisher_conn.publishers.get(RequestId(0UL)).unwrap().forward)
+  assert_true(
+    publisher_conn.publishers.get(RequestId(0UL)).unwrap().source.forward,
+  )
   assert_eq(core.stats().unexpected_session_errors, 0UL)
 }
 

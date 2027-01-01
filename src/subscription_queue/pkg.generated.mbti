@@ -30,6 +30,7 @@ pub fn SubscriptionQueue::update_latest(Self, @session.RequestId, UInt64, parame
 #derive(Eq, @debug.Debug)
 pub(all) struct SubscriptionQueueConfig {
   retry_interval_ms : UInt64
+  max_entries : UInt64
 }
 pub fn SubscriptionQueueConfig::default() -> Self
 

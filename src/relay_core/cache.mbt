@@ -84,7 +84,8 @@ fn TrackCache::clear(self : TrackCache) -> Unit {
 /// number of bytes freed. The Largest Published Location is retained.
 fn TrackCache::purge_expired(self : TrackCache, now_ms : UInt64) -> UInt64 {
   let expired : Array[String] = []
-  for (key, object) in self.objects {
+  for key in sorted_string_keys(self.objects) {
+    guard self.objects.get(key) is Some(object) else { continue }
     match object.expires_at_ms {
       Some(deadline) => if deadline <= now_ms { expired.push(key) }
       None => ()
@@ -237,20 +238,6 @@ fn TrackCache::replace_cached_object(
 }
 
 ///|
-fn location_in_fetch_range(
-  group_id : UInt64,
-  object_id : UInt64,
-  start : @protocol.FetchLocation,
-  end : @protocol.FetchLocation,
-) -> Bool {
-  let after_start = group_id > start.group ||
-    (group_id == start.group && object_id >= start.object)
-  let before_end = group_id < end.group ||
-    (group_id == end.group && (end.object == 0UL || object_id < end.object))
-  after_start && before_end
-}
-
-///|
 fn sort_objects_for_fetch(
   objects : Array[CachedObject],
   descending : Bool,
@@ -286,8 +273,12 @@ fn TrackCache::range_objects(
   descending : Bool,
 ) -> Array[CachedObject] {
   let objects : Array[CachedObject] = []
-  for (_, object) in self.objects {
-    if location_in_fetch_range(object.group_id, object.object_id, start, end) {
+  for key in sorted_string_keys(self.objects) {
+    guard self.objects.get(key) is Some(object) else { continue }
+    if @protocol.fetch_location_in_range(start, end, {
+        group: object.group_id,
+        object: object.object_id,
+      }) {
       objects.push(object)
     }
   }
@@ -298,7 +289,8 @@ fn TrackCache::range_objects(
 ///|
 fn TrackCache::oldest_location(self : TrackCache) -> (UInt64, UInt64)? {
   let mut result : (UInt64, UInt64)? = None
-  for (_, object) in self.objects {
+  for key in sorted_string_keys(self.objects) {
+    guard self.objects.get(key) is Some(object) else { continue }
     result = match result {
       None => Some((object.group_id, object.object_id))
       Some((group_id, object_id)) =>
@@ -317,10 +309,7 @@ fn TrackCache::oldest_location(self : TrackCache) -> (UInt64, UInt64)? {
 fn fetch_group_order_descending(
   parameters : Array[@protocol.MessageParameter],
 ) -> Bool {
-  match @protocol.effective_group_order(parameters, b"") {
-    Ok(order) => order == Descending
-    Err(_) => false
-  }
+  @protocol.fetch_group_order(parameters) == Descending
 }
 
 ///|
@@ -340,7 +329,7 @@ fn fill_descending_from_parameters(
   parameters : Array[@protocol.MessageParameter],
   track_properties : Bytes,
 ) -> Bool {
-  fill_group_order_from_parameters(parameters, track_properties) == Descending
+  @protocol.fill_group_order(parameters, track_properties) == Descending
 }
 
 ///|
@@ -353,32 +342,31 @@ fn fill_descending_for_subscription_update(
   merged_parameters : Array[@protocol.MessageParameter],
   track_properties : Bytes,
 ) -> Bool {
-  let mut inner : @protocol.FetchGroupOrder? = None
-  for parameter in update_parameters {
-    if parameter is FillParameters(entries) {
-      for entry in entries {
-        if entry is GroupOrder(order) {
-          inner = Some(order)
-        }
-      }
-    }
-  }
-  match inner {
-    Some(order) => order == Descending
-    None =>
-      fill_group_order_from_parameters(merged_parameters, track_properties) ==
-      Descending
-  }
+  @protocol.fill_group_order(
+    update_parameters,
+    track_properties,
+    fallback=merged_parameters,
+  ) ==
+  Descending
 }
 
 ///|
 fn RelayCore::clear_track_cache(self : RelayCore, hub : HubTrack) -> Unit {
   let bytes = hub.cache.bytes
   hub.cache.clear()
-  if bytes >= self.cache_bytes {
-    self.cache_bytes = 0UL
+  self.buffers.release(Cache, bytes)
+}
+
+///|
+fn RelayCore::apply_cache_delta(
+  self : RelayCore,
+  before : UInt64,
+  after : UInt64,
+) -> Unit {
+  if after >= before {
+    self.buffers.add(Cache, after - before)
   } else {
-    self.cache_bytes = self.cache_bytes - bytes
+    self.buffers.release(Cache, before - after)
   }
 }
 
@@ -400,7 +388,7 @@ fn RelayCore::propagate_largest_published_location(
       Some(value) => value
       None => continue
     }
-    if conn.closing || conn.failed() {
+    if conn.closing || self.port_failed(conn) {
       continue
     }
     let target_request_id = match link.kind {
@@ -414,11 +402,9 @@ fn RelayCore::propagate_largest_published_location(
     match target_request_id {
       Some(request_id) =>
         match
-          conn.operations.set_largest_published_location(
-            request_id,
-            tail.0,
-            tail.1,
-          ) {
+          self
+          .stamp(conn)
+          .set_largest_published_location(request_id, tail.0, tail.1) {
           Ok(_) => ()
           Err(Driver(_)) => self.queue_cleanup(conn.id)
           Err(Session(error)) => self.record_session_error(conn.id, error)
@@ -432,17 +418,14 @@ fn RelayCore::propagate_largest_published_location(
 fn RelayCore::purge_expired_cache(self : RelayCore, hub : HubTrack) -> Unit {
   let freed = hub.cache.purge_expired(self.now_ms)
   if freed > 0UL {
-    if freed >= self.cache_bytes {
-      self.cache_bytes = 0UL
-    } else {
-      self.cache_bytes = self.cache_bytes - freed
-    }
+    self.buffers.release(Cache, freed)
   }
 }
 
 ///|
 fn RelayCore::purge_all_expired_caches(self : RelayCore) -> Unit {
-  for (_, hub) in self.tracks {
+  for key in sorted_string_keys(self.tracks) {
+    guard self.tracks.get(key) is Some(hub) else { continue }
     self.purge_expired_cache(hub)
   }
 }
@@ -510,16 +493,7 @@ fn RelayCore::cache_put(
             properties: object.properties,
           })
           let after = hub.cache.bytes
-          if after >= before {
-            self.cache_bytes = self.cache_bytes + (after - before)
-          } else {
-            let freed = before - after
-            self.cache_bytes = if freed >= self.cache_bytes {
-              0UL
-            } else {
-              self.cache_bytes - freed
-            }
-          }
+          self.apply_cache_delta(before, after)
           self.note_received_object_location(
             hub,
             object.group_id,
@@ -542,7 +516,7 @@ fn RelayCore::cache_put(
   let cacheable = hub.cache.max_objects > 0UL && size <= hub.cache.max_bytes
   if cacheable {
     if buffer_would_exceed(
-        self.cache_bytes,
+        self.buffers.cache_bytes(),
         size,
         self.config.max_cache_bytes_total,
       ) ||
@@ -559,16 +533,7 @@ fn RelayCore::cache_put(
   let before = hub.cache.bytes
   hub.cache.put(object)
   let after = hub.cache.bytes
-  if after >= before {
-    self.cache_bytes = self.cache_bytes + (after - before)
-  } else {
-    let freed = before - after
-    self.cache_bytes = if freed >= self.cache_bytes {
-      0UL
-    } else {
-      self.cache_bytes - freed
-    }
-  }
+  self.apply_cache_delta(before, after)
   self.note_received_object_location(hub, object.group_id, object.object_id)
   Stored
 }

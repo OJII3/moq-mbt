@@ -42,7 +42,7 @@ test "per-connection buffer budget retires a pending-open target" {
   harness.core.cycle(0UL)
   let conn = harness.core.connections.get(harness.id).unwrap()
   assert_eq(conn.targets.length(), 0)
-  assert_eq(conn.buffered_bytes, 0UL)
+  assert_eq(harness.core.buffers.connection_bytes(harness.id), 0UL)
   let stats = harness.core.stats()
   assert_eq(stats.buffered_bytes, 0UL)
   assert_eq(stats.link_overflows, 1UL)
@@ -82,7 +82,7 @@ test "per-connection buffer budget applies to opened link queues" {
   )
   assert_eq(conn.targets.length(), 1)
   assert_eq(target.buffered_bytes, 36UL)
-  assert_eq(conn.buffered_bytes, 36UL)
+  assert_eq(harness.core.buffers.connection_bytes(harness.id), 36UL)
   let stats = harness.core.stats()
   assert_eq(stats.dropped_frames, 1UL)
   assert_eq(stats.link_overflows, 1UL)
@@ -137,7 +137,7 @@ test "per-connection buffer budget aborts a relayed upstream FETCH job" {
   }
   harness.core.handle_upstream_fetch_object(conn, upstream_request, small)
   assert_eq(job.buffered_bytes, 20UL)
-  assert_eq(conn.buffered_bytes, 20UL)
+  assert_eq(harness.core.buffers.connection_bytes(harness.id), 20UL)
   let big = @protocol.FetchObject::{
     ..small,
     object_id: 1UL,
@@ -146,7 +146,7 @@ test "per-connection buffer budget aborts a relayed upstream FETCH job" {
   harness.core.handle_upstream_fetch_object(conn, upstream_request, big)
   assert_eq(harness.core.upstream_fetches.length(), 0)
   assert_true(job.closed)
-  assert_eq(conn.buffered_bytes, 0UL)
+  assert_eq(harness.core.buffers.connection_bytes(harness.id), 0UL)
   assert_eq(harness.core.stats().buffered_bytes, 0UL)
   assert_eq(harness.core.stats().link_overflows, 0UL)
   let calls = harness.transport.take_calls()
@@ -183,7 +183,7 @@ test "per-connection buffer budget aggregates target and FETCH job buffers" {
   }
   harness.core.handle_upstream_fetch_object(conn, upstream_request, small)
   assert_eq(job.buffered_bytes, 16UL)
-  assert_eq(conn.buffered_bytes, 16UL)
+  assert_eq(harness.core.buffers.connection_bytes(harness.id), 16UL)
   feed_object_stream(harness, 50, [
     test_object_frame(1UL, Bytes::make(20, b'a')),
   ])
@@ -191,7 +191,7 @@ test "per-connection buffer budget aggregates target and FETCH job buffers" {
   assert_eq(conn.targets.length(), 0)
   assert_false(job.closed)
   assert_eq(job.buffered_bytes, 16UL)
-  assert_eq(conn.buffered_bytes, 16UL)
+  assert_eq(harness.core.buffers.connection_bytes(harness.id), 16UL)
   assert_eq(harness.core.stats().buffered_bytes, 16UL)
   assert_eq(harness.core.stats().link_overflows, 1UL)
   assert_true(harness.core.connection_active(harness.id))

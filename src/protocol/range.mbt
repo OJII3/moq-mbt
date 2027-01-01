@@ -63,6 +63,72 @@ pub fn exclusive_end_point(inclusive : FetchLocation) -> FetchLocation {
 }
 
 ///|
+/// Inverse of `exclusive_end_point`: the inclusive end for an exclusive end
+/// point. Object 0 (the open group end) maps to the last Object of the group.
+pub fn inclusive_end_point(exclusive : FetchLocation) -> FetchLocation {
+  if exclusive.object == 0UL {
+    { group: exclusive.group, object: 0xffffffffffffffffUL, }
+  } else {
+    { group: exclusive.group, object: exclusive.object - 1UL, }
+  }
+}
+
+///|
+/// Clamp a requested exclusive fetch end to the Largest Published Location.
+/// Returns the inclusive end location reported in `FETCH_OK`, or `None` when
+/// the Largest Published Location precedes `start`.
+pub fn fetch_clamped_end_location(
+  start : FetchLocation,
+  end_exclusive : FetchLocation,
+  largest : FetchLocation?,
+) -> FetchLocation? {
+  let requested = inclusive_end_point(end_exclusive)
+  let largest = match largest {
+    Some(value) => value
+    None => return None
+  }
+  if largest.group < start.group ||
+    (largest.group == start.group && largest.object < start.object) {
+    return None
+  }
+  if largest.group < requested.group ||
+    (largest.group == requested.group && largest.object < requested.object) {
+    Some(largest)
+  } else {
+    Some(requested)
+  }
+}
+
+///|
+/// Resolve an unresolved peer FETCH request window from its Location Filter
+/// and the Largest Published Location. `RelativeStart` starts at the group
+/// `relative_start_group` computes and ends after the Largest Published Object;
+/// other filters cannot be resolved from a largest location and return `None`.
+pub fn resolve_peer_fetch_window(
+  filter : LocationFilter,
+  largest : FetchLocation?,
+) -> FetchRangeWindow? {
+  match filter {
+    RelativeStart(groups_back) =>
+      match largest {
+        Some(value) => {
+          let start_group = relative_start_group(value.group, groups_back)
+          if start_group > value.group {
+            None
+          } else {
+            Some({
+              start: { group: start_group, object: 0UL, },
+              end: exclusive_end_point(value),
+            })
+          }
+        }
+        None => None
+      }
+    _ => None
+  }
+}
+
+///|
 /// Decrements a positive object ID without underflow.
 pub fn previous_object(value : UInt64) -> UInt64 {
   value - 1UL

@@ -1,21 +1,23 @@
 ///|
-/// Count limits treat zero as unlimited. `max_pending_bytes` treats zero as a
-/// capacity of zero, so no response with objects fits.
+/// Count and byte limits treat zero as a capacity of zero: zero queued fetches
+/// accepts no response, zero queued objects accepts no objects, and zero
+/// queued bytes accepts no response with objects.
 pub(all) struct ReplayResponderConfig {
   /// Maximum queued FETCH responses. This limit is used for standalone FETCH
   /// accept decisions and for the fill fetch limit check. A fill fetch whose
   /// response would exceed it is aborted after accept (or queued as an empty
-  /// response if the abort fails). Zero means unlimited.
-  max_pending_fetches : Int32
+  /// response if the abort fails). Zero accepts no response.
+  max_pending_fetches : UInt64
   /// Maximum queued objects across responses that have not been sent yet.
   /// A fill fetch response that would exceed this limit is aborted after accept
-  /// (or queued as an empty response if the abort fails). Zero means unlimited.
-  max_pending_objects : Int32
+  /// (or queued as an empty response if the abort fails). Zero accepts no
+  /// objects.
+  max_pending_objects : UInt64
   /// Maximum queued bytes across responses, counting each queued object's
   /// properties and payload bytes. A fill fetch response that would exceed this
   /// limit is aborted after accept (or queued as an empty response if the abort
-  /// fails). Zero means no response with objects fits.
-  max_pending_bytes : Int64
+  /// fails). Zero accepts no response with objects.
+  max_pending_bytes : UInt64
   /// Whether peer SUBSCRIBE and REQUEST_UPDATE notices are answered. When
   /// false, `handle_notice` returns false and leaves those requests pending.
   accept_subscriptions : Bool
@@ -25,24 +27,29 @@ pub(all) struct ReplayResponderConfig {
 #warnings("-missing_doc")
 pub fn ReplayResponderConfig::default() -> ReplayResponderConfig {
   {
-    max_pending_fetches: 64,
-    max_pending_objects: 4096,
-    max_pending_bytes: 16L * 1024L * 1024L,
+    max_pending_fetches: 64UL,
+    max_pending_objects: 4096UL,
+    max_pending_bytes: 16UL * 1024UL * 1024UL,
     accept_subscriptions: true,
   }
+}
+
+///|
+priv struct ResponseEntry {
+  request_id : @session.RequestId
+  objects : Array[@protocol.FetchObject]
+  mut next : Int32
+  mut bytes : UInt64
+  fill_owner : @session.RequestId?
 }
 
 ///|
 struct ReplayResponder {
   history : TrackHistory
   config : ReplayResponderConfig
-  response_ids : Array[@session.RequestId]
-  response_objects : Array[Array[@protocol.FetchObject]]
-  response_next : Array[Int32]
-  response_bytes : Array[Int64]
-  response_fill_owner : Array[@session.RequestId?]
-  mut pending_objects : Int32
-  mut pending_bytes : Int64
+  responses : Array[ResponseEntry]
+  mut pending_objects : UInt64
+  mut pending_bytes : UInt64
 }
 
 ///|
@@ -51,17 +58,7 @@ pub fn ReplayResponder::new(
   history : TrackHistory,
   config~ : ReplayResponderConfig = ReplayResponderConfig::default(),
 ) -> ReplayResponder {
-  {
-    history,
-    config,
-    response_ids: [],
-    response_objects: [],
-    response_next: [],
-    response_bytes: [],
-    response_fill_owner: [],
-    pending_objects: 0,
-    pending_bytes: 0L,
-  }
+  { history, config, responses: [], pending_objects: 0UL, pending_bytes: 0UL, }
 }
 
 ///|
@@ -70,128 +67,49 @@ fn replay_request_error(code : UInt64) -> @protocol.RequestErrorMessage {
 }
 
 ///|
-fn replay_has_fill_parameters(
+fn replay_object_size(object : @protocol.FetchObject) -> UInt64 {
+  object.properties.length().to_uint64() + object.payload.length().to_uint64()
+}
+
+///|
+fn replay_objects_bytes(objects : Array[@protocol.FetchObject]) -> UInt64 {
+  let mut total = 0UL
+  for object in objects {
+    total = total + replay_object_size(object)
+  }
+  total
+}
+
+///|
+/// Applies the Range Filter parameters before the responder accounts for a
+/// response, matching the objects the session will actually send.
+fn replay_filter_objects(
+  objects : Array[@protocol.FetchObject],
   parameters : Array[@protocol.MessageParameter],
-) -> Bool {
-  for parameter in parameters {
-    if parameter is FillParameters(_) {
-      return true
+) -> Array[@protocol.FetchObject] {
+  let filtered : Array[@protocol.FetchObject] = []
+  for object in objects {
+    if @protocol.range_filters_allow_object(
+        parameters,
+        b"",
+        object.subgroup_id,
+        object.object_id,
+        Some(object.publisher_priority),
+        object.properties,
+      ) {
+      filtered.push(object)
     }
   }
-  false
+  filtered
 }
 
 ///|
-fn replay_parameter_group_order(
-  parameters : Array[@protocol.MessageParameter],
-) -> @protocol.FetchGroupOrder? {
-  for parameter in parameters {
-    if parameter is GroupOrder(order) {
-      return Some(order)
-    }
-  }
-  None
-}
-
-///|
-fn replay_fill_group_order(
-  outer : Array[@protocol.MessageParameter],
-  fallback : Array[@protocol.MessageParameter],
-) -> @protocol.FetchGroupOrder {
-  for parameter in outer {
-    if parameter is FillParameters(inner) {
-      match replay_parameter_group_order(inner) {
-        Some(order) => return order
-        None => ()
-      }
-    }
-  }
-  match replay_parameter_group_order(fallback) {
-    Some(order) => order
-    None => Ascending
-  }
-}
-
-///|
-fn replay_fetch_descending(
-  parameters : Array[@protocol.MessageParameter],
-) -> Bool {
-  match replay_parameter_group_order(parameters) {
-    Some(order) => order is Descending
-    None => false
-  }
-}
-
-///|
-fn replay_location_filter(
-  parameters : Array[@protocol.MessageParameter],
-) -> @protocol.LocationFilter {
-  for parameter in parameters {
-    if parameter is LocationFilter(filter) {
-      return filter
-    }
-  }
-  Unfiltered
-}
-
-///|
-fn replay_inclusive_end(
-  end : @protocol.FetchLocation,
-) -> @protocol.FetchLocation {
-  {
-    group: end.group,
-    object: if end.object == 0UL {
-      0xffffffffffffffffUL
-    } else {
-      end.object - 1UL
-    },
-  }
-}
-
-///|
-fn replay_exclusive_end(
-  inclusive : @protocol.FetchLocation,
-) -> @protocol.FetchLocation {
-  {
-    group: inclusive.group,
-    object: if inclusive.object == 0xffffffffffffffffUL {
-      0UL
-    } else {
-      inclusive.object + 1UL
-    },
-  }
-}
-
-///|
-fn replay_location_after(
-  start : @protocol.FetchLocation,
-  latest : (UInt64, UInt64),
-) -> Bool {
-  let (latest_group, latest_object) = latest
-  start.group > latest_group ||
-  (start.group == latest_group && start.object > latest_object)
-}
-
-///|
-fn replay_clamp_fetch_end_location(
-  start : @protocol.FetchLocation,
-  end : @protocol.FetchLocation,
+fn replay_largest_location(
   latest : (UInt64, UInt64)?,
 ) -> @protocol.FetchLocation? {
-  let requested = replay_inclusive_end(end)
-  let (latest_group, latest_object) = match latest {
-    Some(value) => value
-    None => return None
-  }
-  if latest_group < start.group ||
-    (latest_group == start.group && latest_object < start.object) {
-    return None
-  }
-  if latest_group < requested.group ||
-    (latest_group == requested.group && latest_object < requested.object) {
-    Some({ group: latest_group, object: latest_object, })
-  } else {
-    Some(requested)
+  match latest {
+    Some((group_id, object_id)) => Some({ group: group_id, object: object_id, })
+    None => None
   }
 }
 
@@ -202,13 +120,9 @@ fn ReplayResponder::enqueue_response(
   objects : Array[@protocol.FetchObject],
   fill_owner~ : @session.RequestId?,
 ) -> Unit {
-  let bytes = history_objects_bytes(objects)
-  self.response_ids.push(request_id)
-  self.response_objects.push(objects)
-  self.response_next.push(0)
-  self.response_bytes.push(bytes)
-  self.response_fill_owner.push(fill_owner)
-  self.pending_objects = self.pending_objects + objects.length()
+  let bytes = replay_objects_bytes(objects)
+  self.responses.push({ request_id, objects, next: 0, bytes, fill_owner, })
+  self.pending_objects = self.pending_objects + objects.length().to_uint64()
   self.pending_bytes = self.pending_bytes + bytes
 }
 
@@ -217,13 +131,10 @@ fn ReplayResponder::discard_response(
   self : ReplayResponder,
   index : Int32,
 ) -> Unit {
-  let objects = self.response_objects.remove(index)
-  let next = self.response_next.remove(index)
-  ignore(self.response_ids.remove(index))
-  let bytes = self.response_bytes.remove(index)
-  ignore(self.response_fill_owner.remove(index))
-  self.pending_objects = self.pending_objects - (objects.length() - next)
-  self.pending_bytes = self.pending_bytes - bytes
+  let entry = self.responses.remove(index)
+  let remaining = (entry.objects.length() - entry.next).to_uint64()
+  self.pending_objects = self.pending_objects - remaining
+  self.pending_bytes = self.pending_bytes - entry.bytes
 }
 
 ///|
@@ -231,8 +142,8 @@ fn ReplayResponder::discard_response_for_request(
   self : ReplayResponder,
   request_id : @session.RequestId,
 ) -> Bool {
-  for index = 0; index < self.response_ids.length(); index = index + 1 {
-    if self.response_ids[index] == request_id {
+  for index = 0; index < self.responses.length(); index = index + 1 {
+    if self.responses[index].request_id == request_id {
       self.discard_response(index)
       return true
     }
@@ -247,8 +158,8 @@ fn ReplayResponder::discard_fill_responses_for_owner(
 ) -> Bool {
   let mut discarded = false
   let mut index = 0
-  while index < self.response_ids.length() {
-    match self.response_fill_owner[index] {
+  while index < self.responses.length() {
+    match self.responses[index].fill_owner {
       Some(value) if value == owner => {
         self.discard_response(index)
         discarded = true
@@ -265,22 +176,20 @@ fn ReplayResponder::would_exceed_limits(
   objects : Array[@protocol.FetchObject],
 ) -> Bool {
   let config = self.config
-  if config.max_pending_fetches > 0 &&
-    self.response_ids.length() + 1 > config.max_pending_fetches.to_int() {
+  if self.responses.length().to_uint64() + 1UL > config.max_pending_fetches {
     return true
   }
-  if config.max_pending_objects > 0 &&
-    self.pending_objects + objects.length() >
-    config.max_pending_objects.to_int() {
+  if self.pending_objects + objects.length().to_uint64() >
+    config.max_pending_objects {
     return true
   }
   if objects.is_empty() {
     return false
   }
-  if config.max_pending_bytes <= 0L {
+  if config.max_pending_bytes == 0UL {
     return true
   }
-  self.pending_bytes + history_objects_bytes(objects) > config.max_pending_bytes
+  self.pending_bytes + replay_objects_bytes(objects) > config.max_pending_bytes
 }
 
 ///|
@@ -324,21 +233,27 @@ fn ReplayResponder::handle_subscription_requested(
   }
   match ops.accept_subscription(inbound) {
     Ok(_) => {
-      if replay_has_fill_parameters(parameters) {
-        match ops.fill_fetch_bounds(inbound.request_id()) {
-          Some((start, end)) => {
-            let descending = replay_fill_group_order(parameters, parameters)
-              is Descending
-            let objects = self.history.range(track, start, end, descending~)
-            self.queue_fill_response(
-              inbound.request_id(),
-              inbound.request_id(),
-              objects,
-              ops,
-            )
+      match @protocol.fill_parameters(parameters) {
+        Some(fill) =>
+          match ops.fill_fetch_bounds(inbound.request_id()) {
+            Some((start, end)) => {
+              let descending = @protocol.fill_group_order(parameters, b"")
+                is Descending
+              let objects = self.history.range(track, start, end, descending~)
+              let filter_parameters = @protocol.without_fill_parameters(
+                @protocol.merge_parameters(parameters, fill),
+              )
+              let objects = replay_filter_objects(objects, filter_parameters)
+              self.queue_fill_response(
+                inbound.request_id(),
+                inbound.request_id(),
+                objects,
+                ops,
+              )
+            }
+            None => ()
           }
-          None => ()
-        }
+        None => ()
       }
       true
     }
@@ -395,23 +310,31 @@ fn ReplayResponder::handle_subscription_update_requested(
   }
   match ops.accept_subscription_update(update, response) {
     Ok(_) => {
-      if replay_has_fill_parameters(requested_parameters) {
-        match ops.fill_fetch_bounds(update.update_id()) {
-          Some((start, end)) => {
-            let descending = replay_fill_group_order(
-                requested_parameters, effective_parameters,
+      match @protocol.fill_parameters(requested_parameters) {
+        Some(fill) =>
+          match ops.fill_fetch_bounds(update.update_id()) {
+            Some((start, end)) => {
+              let descending = @protocol.fill_group_order(
+                  requested_parameters,
+                  b"",
+                  fallback=effective_parameters,
+                )
+                is Descending
+              let objects = self.history.range(track, start, end, descending~)
+              let filter_parameters = @protocol.without_fill_parameters(
+                @protocol.merge_parameters(effective_parameters, fill),
               )
-              is Descending
-            let objects = self.history.range(track, start, end, descending~)
-            self.queue_fill_response(
-              update.update_id(),
-              update.request_id(),
-              objects,
-              ops,
-            )
+              let objects = replay_filter_objects(objects, filter_parameters)
+              self.queue_fill_response(
+                update.update_id(),
+                update.request_id(),
+                objects,
+                ops,
+              )
+            }
+            None => ()
           }
-          None => ()
-        }
+        None => ()
       }
       true
     }
@@ -445,44 +368,17 @@ fn ReplayResponder::handle_fetch_requested(
     )
     return true
   }
-  let filter = replay_location_filter(parameters)
+  let latest = self.history.latest(track)
   let (range_start, range_end) = match bounds {
     Resolved(start, end) => (start, end)
     Unresolved =>
-      match filter {
-        RelativeStart(groups_back) => {
-          let latest = match self.history.latest(track) {
-            Some(value) => value
-            None => {
-              ignore(
-                ops.reject_fetch(
-                  inbound,
-                  replay_request_error(@protocol.request_error_invalid_range),
-                ),
-              )
-              return true
-            }
-          }
-          let resolved_start = @protocol.FetchLocation::{
-            group: @protocol.relative_start_group(latest.0, groups_back),
-            object: 0UL,
-          }
-          if replay_location_after(resolved_start, latest) {
-            ignore(
-              ops.reject_fetch(
-                inbound,
-                replay_request_error(@protocol.request_error_invalid_range),
-              ),
-            )
-            return true
-          }
-          let resolved_end = replay_exclusive_end({
-            group: latest.0,
-            object: latest.1,
-          })
-          (resolved_start, resolved_end)
-        }
-        _ => {
+      match
+        @protocol.resolve_peer_fetch_window(
+          @protocol.location_filter(parameters),
+          replay_largest_location(latest),
+        ) {
+        Some(window) => (window.start, window.end)
+        None => {
           ignore(
             ops.reject_fetch(
               inbound,
@@ -503,10 +399,10 @@ fn ReplayResponder::handle_fetch_requested(
     }
   }
   let end_location = match
-    replay_clamp_fetch_end_location(
+    @protocol.fetch_clamped_end_location(
       range_start,
       range_end,
-      self.history.latest(track),
+      replay_largest_location(latest),
     ) {
     Some(location) => location
     None => {
@@ -519,12 +415,9 @@ fn ReplayResponder::handle_fetch_requested(
       return true
     }
   }
-  let objects = self.history.range(
-    track,
-    range_start,
-    range_end,
-    descending=replay_fetch_descending(parameters),
-  )
+  let descending = @protocol.fetch_group_order(parameters) is Descending
+  let objects = self.history.range(track, range_start, range_end, descending~)
+  let objects = replay_filter_objects(objects, parameters)
   if self.would_exceed_limits(objects) {
     ignore(
       ops.reject_fetch(
@@ -607,16 +500,14 @@ pub fn ReplayResponder::handle_notice(
 }
 
 ///|
-fn ReplayResponder::abort_failed_response(
-  self : ReplayResponder,
-  index : Int32,
+fn replay_abort_failed_response(
+  entry : ResponseEntry,
   ops : @driver.SessionOperations,
 ) -> Unit {
-  let request_id = self.response_ids[index]
-  if self.response_fill_owner[index] is Some(_) {
-    ignore(ops.abort_fetch(request_id, 1UL))
+  if entry.fill_owner is Some(_) {
+    ignore(ops.abort_fetch(entry.request_id, 1UL))
   } else {
-    ignore(ops.cancel_request(request_id))
+    ignore(ops.cancel_request(entry.request_id))
   }
 }
 
@@ -637,22 +528,23 @@ pub fn ReplayResponder::poll(
     return
   }
   let mut index = 0
-  while index < self.response_ids.length() {
-    let request_id = self.response_ids[index]
-    let objects = self.response_objects[index]
+  while index < self.responses.length() {
+    let entry = self.responses[index]
+    let request_id = entry.request_id
+    let objects = entry.objects
     let mut retry_later = false
     let mut discard = false
-    while self.response_next[index] < objects.length() {
+    while entry.next < objects.length() {
       if ops.backpressured() {
         return
       }
-      let object = objects[self.response_next[index]]
+      let object = objects[entry.next]
       match ops.send_fetch_object(request_id, object) {
         Ok(_) => {
-          self.response_next[index] = self.response_next[index] + 1
-          let size = history_object_size(object)
-          self.response_bytes[index] = self.response_bytes[index] - size
-          self.pending_objects = self.pending_objects - 1
+          entry.next = entry.next + 1
+          let size = replay_object_size(object)
+          entry.bytes = entry.bytes - size
+          self.pending_objects = self.pending_objects - 1UL
           self.pending_bytes = self.pending_bytes - size
         }
         Err(Session(UnknownStream)) => {
@@ -660,7 +552,7 @@ pub fn ReplayResponder::poll(
           break
         }
         Err(_) => {
-          self.abort_failed_response(index, ops)
+          replay_abort_failed_response(entry, ops)
           discard = true
           break
         }
@@ -687,7 +579,7 @@ pub fn ReplayResponder::poll(
         continue
       }
       Err(_) => {
-        self.abort_failed_response(index, ops)
+        replay_abort_failed_response(entry, ops)
         self.discard_response(index)
         continue
       }
@@ -700,7 +592,7 @@ pub fn ReplayResponder::poll(
 /// returns `Ok` (the FIN has been handed to the session) or when a send error
 /// aborts its stream.
 pub fn ReplayResponder::pending_fetches(self : ReplayResponder) -> Int32 {
-  self.response_ids.length()
+  self.responses.length()
 }
 
 ///|
@@ -712,19 +604,14 @@ pub fn ReplayResponder::clear(
   self : ReplayResponder,
   ops : @driver.SessionOperations,
 ) -> Unit {
-  for index = 0; index < self.response_ids.length(); index = index + 1 {
-    let request_id = self.response_ids[index]
-    if self.response_fill_owner[index] is Some(_) {
-      ignore(ops.abort_fetch(request_id, 1UL))
+  for entry in self.responses {
+    if entry.fill_owner is Some(_) {
+      ignore(ops.abort_fetch(entry.request_id, 1UL))
     } else {
-      ignore(ops.cancel_request(request_id))
+      ignore(ops.cancel_request(entry.request_id))
     }
   }
-  self.response_ids.clear()
-  self.response_objects.clear()
-  self.response_next.clear()
-  self.response_bytes.clear()
-  self.response_fill_owner.clear()
-  self.pending_objects = 0
-  self.pending_bytes = 0L
+  self.responses.clear()
+  self.pending_objects = 0UL
+  self.pending_bytes = 0UL
 }

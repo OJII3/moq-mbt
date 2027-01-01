@@ -6,6 +6,7 @@ import {
 }
 
 import {
+  "OJII3/moq-mbt/replay",
   "OJII3/moq-mbt/test_support",
 } for "wbtest"
 
