@@ -5,9 +5,6 @@
 /// methods and applies the returned actions. `new` immediately queues the
 /// client control stream (type 0x00) and its SETTINGS frame. The CONNECT
 /// request is queued only after the server's SETTINGS enable WebTransport
-/// (draft-02 §3.1). The stream, capsule, and close state machine is shared
-/// with `Server` in `core.mbt`; this type only supplies the client role
-/// policy.
 #warnings("-pub_struct_all_private")
 pub struct Client {
   priv core : WtCore
@@ -200,8 +197,6 @@ pub fn Client::close_webtransport_session(
 }
 
 ///|
-/// Client policy: send the extended CONNECT once the server enables
-/// WebTransport, and fail closed if it does not.
 fn WtCore::apply_server_settings(
   self : WtCore,
   settings : ClientSettings,
@@ -246,8 +241,6 @@ fn WtCore::reject_response(
 }
 
 ///|
-/// Client policy: validate the extended CONNECT response and establish the
-/// session.
 fn WtCore::process_response_fields(
   self : WtCore,
   entry : StreamEntry,

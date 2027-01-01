@@ -737,8 +737,6 @@ fn Session::end_inbound_subscription(
   }
   let error_code = inbound.core.lifetime.cancel_error_code.unwrap_or(1UL)
   inbound.core.state = Terminal
-  // Removing the published subscription record below unlinks this stream from
-  // every publisher, so relinking it here would only be undone immediately.
   if self.requests.published_subscription(stream) is None {
     self.requests.relink_inbound_subscription(
       stream,
@@ -791,15 +789,12 @@ fn Session::finish_idle_namespace_publisher(
 }
 
 ///|
-/// Outcome of the shared inbound-request admission path.
 priv enum InboundRequestStart {
   Started(InboundRequest, Array[@protocol.MessageParameter])
   Rejected(Array[SessionAction])
 }
 
 ///|
-/// Family-specific early validation hook run after token resolution and
-/// reserved-namespace checks and before the GOAWAY rejection.
 priv enum InboundRequestCheck {
   Proceed
   Reject(@protocol.RequestErrorMessage)
@@ -824,14 +819,6 @@ fn Session::reject_inbound_request(
 }
 
 ///|
-/// Shared admission path for peer-initiated requests in every family. The
-/// order is fixed in one place: Request ID parity and duplicate detection,
-/// Authorization Token resolution, reserved-namespace rejection, family early
-/// validation, and finally GOAWAY rejection. The peer-request map is updated
-/// only after every check and the rejection encode succeed, so an `Err`
-/// leaves no request state behind. Rejections encode the REQUEST_ERROR before
-/// emitting the family notice and return the stream FIN action; protocol
-/// errors are returned as `Err`.
 fn Session::begin_inbound_request(
   self : Session,
   stream : StreamId,

@@ -1,7 +1,4 @@
 ///|
-/// Request-stream GOAWAY state per `StreamId`: the received message (for
-/// migration material) and whether this session already sent one on the
-/// stream. Deadlines live in `DeadlineRegistry`.
 priv struct RequestGoAwayState {
   messages : Map[StreamId, @protocol.GoAwayMessage]
   sent : Map[StreamId, Bool]

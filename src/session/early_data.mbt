@@ -288,10 +288,6 @@ fn Session::drain_early_object_streams_for_alias(
             match self.resolve_error_actions(StreamData(stream, b""), error) {
               Some(handled) => actions.append(handled)
               None => {
-                // A peer's early Object data produced a local-misuse
-                // disposition. The acceptance itself succeeded, so resolve it
-                // into a session close instead of failing the caller and
-                // leaving partially routed state behind.
                 let code = @protocol.session_error_protocol_violation
                 actions.append(
                   self.end_session(Local(code, b""), Some(code), b""),

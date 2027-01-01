@@ -121,8 +121,6 @@ struct NativeClient[C] {
 }
 
 ///|
-/// Maximum blocking slice for one handshake wait, so a clock that advances
-/// between calls can still observe the deadline without a busy loop.
 let native_client_handshake_slice_ms : Int32 = 100
 
 ///|

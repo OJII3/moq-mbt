@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 
-# Self-signed localhost certificate helpers shared by the relay and interop
-# checks. Callers pass the log file so each script keeps its own diagnostics.
 
 test_tls_generate_key() {
   local key=$1

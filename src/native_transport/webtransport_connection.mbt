@@ -39,12 +39,6 @@ fn wt_valid_path(path : String) -> Bool {
 ///|
 /// Native WebTransport-over-HTTP/3 draft-02 client connection.
 ///
-/// Wraps a raw QUIC `Connection` negotiated with ALPN `h3` and the shared
-/// `WebTransportAdapter`, which owns the Sans-I/O HTTP/3 `Client` state
-/// machine, stream preambles, datagram prefixes, capabilities, error-code
-/// translation, and session close capsules. This type only adds the client
-/// handshake parameters and the public `ConnectionOps` / `NativeConnectionOps`
-/// contract.
 #warnings("-pub_struct_all_private")
 pub struct WebTransportConnection {
   priv adapter : WebTransportAdapter

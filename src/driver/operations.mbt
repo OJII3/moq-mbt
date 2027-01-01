@@ -41,15 +41,6 @@ pub extend SessionOperationError with Show::{to_string}
 /// drained into the driver, the shared clock advances at operation boundaries,
 /// and actions are routed through the driver's queue and pump instead of being
 /// returned to the caller.
-///
-/// Effect-returning operations (including generated `_effects` wrappers) run
-/// through `prepare` and `commit`: the clock is advanced and pending notices
-/// are drained before the session call, and the returned effects are routed and
-/// pumped afterwards. Operations generated as `direct` are pure reads of
-/// session state: they do not produce actions or notices, do not advance the
-/// clock, and never observe or record driver failure. Callers that need the
-/// clock advanced or effects collected call an effect-returning operation or
-/// `SessionDriver::pump`.
 struct SessionOperations {
   session : @session.Session
   prepare : () -> SessionOperationError?

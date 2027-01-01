@@ -1,18 +1,4 @@
 ///|
-/// Prepare outbound Authorization Token parameters against a copy of the
-/// outbound alias table without mutating the session. The caller encodes the
-/// returned parameters and only then calls `commit_outbound_parameters`.
-/// REGISTER that cannot fit the peer's advertised cache is sent as USE_VALUE
-/// and not retained; USE_ALIAS of an unregistered alias is rejected. Resolved
-/// duplicate (Token Type, Token Value) pairs are rejected with
-/// `OutboundMalformedAuthToken`, and conflicting alias registrations return
-/// `OutboundDuplicateAuthTokenAlias`.
-///
-/// USE_ALIAS on a different stream than an unacknowledged REGISTER is
-/// rewritten to USE_VALUE. DELETE is rejected while the alias has an
-/// unacknowledged REGISTER or USE_ALIAS. Only response messages acknowledge
-/// aliases; pending state is released when a request stream ends, resets, or
-/// is cancelled before a response.
 fn Session::prepare_outbound_parameters(
   self : Session,
   stream : StreamId,
@@ -134,7 +120,6 @@ fn Session::prepare_outbound_parameters(
 }
 
 ///|
-/// Commit an outbound alias table after the message encoding succeeded.
 fn Session::commit_outbound_parameters(
   self : Session,
   prepared : PreparedOutboundParameters,
@@ -144,9 +129,6 @@ fn Session::commit_outbound_parameters(
 }
 
 ///|
-/// Synchronously validate outbound Authorization Token parameters without
-/// committing alias state. The actual prepare/commit happens at message encode
-/// time; this keeps local Outbound* errors synchronous at the API call.
 fn Session::validate_outbound_parameters(
   self : Session,
   parameters : Array[@protocol.MessageParameter],
@@ -162,9 +144,6 @@ fn Session::validate_outbound_parameters(
 }
 
 ///|
-/// Acknowledge pending outbound alias operations when a response for a message
-/// sent on `stream` arrives. SETUP-registered aliases are treated as
-/// acknowledged once the handshake completes (peer SETUP received).
 fn Session::acknowledge_outbound_auth_tokens(
   self : Session,
   stream : StreamId,
@@ -208,9 +187,6 @@ fn Session::acknowledge_outbound_auth_tokens(
 }
 
 ///|
-/// Response messages that acknowledge an outbound request/update. Data-stream
-/// messages such as PUBLISH_STATE_NOTIFY, PUBLISH_DONE, or REQUEST_UPDATE do
-/// not acknowledge an alias REGISTER/USE_ALIAS.
 fn control_message_acknowledges_auth_tokens(
   message : @protocol.ControlMessage,
 ) -> Bool {
@@ -221,13 +197,6 @@ fn control_message_acknowledges_auth_tokens(
 }
 
 ///|
-/// Release pending outbound alias state when a request stream ends, resets, or
-/// is cancelled before a response. Pending USE_ALIAS entries for the stream are
-/// removed. An unacknowledged REGISTER sent on the terminated stream is purged
-/// from the local mapping (subsequent USE_ALIAS returns
-/// OutboundUnknownAuthTokenAlias) because the peer may or may not have
-/// registered it and no response can arrive on the terminated stream; the peer
-/// may retain a stale cache entry until session end.
 fn Session::release_outbound_auth_tokens_on_stream(
   self : Session,
   stream : StreamId,
@@ -273,9 +242,6 @@ fn Session::release_outbound_auth_tokens_on_stream(
 }
 
 ///|
-/// Normalize Authorization Token parameters stored as local metadata (for
-/// example `register_published_track` parameters that are never sent on the
-/// wire) to resolved USE_VALUE tokens without mutating the alias cache.
 fn Session::normalize_local_auth_tokens(
   self : Session,
   parameters : Array[@protocol.MessageParameter],
@@ -305,13 +271,6 @@ fn Session::normalize_local_auth_tokens(
 }
 
 ///|
-/// Resolve Authorization Token parameters for a desired subscription snapshot.
-/// REGISTER/USE_ALIAS become USE_VALUE using the current outbound cache (or a
-/// REGISTER earlier in the same parameter list), DELETE is dropped, duplicate
-/// token values are removed, and all other parameters (including
-/// FILL_PARAMETERS) are kept unchanged. An unresolved USE_ALIAS returns
-/// `OutboundUnknownAuthTokenAlias` instead of silently dropping the token. The
-/// snapshot therefore never depends on alias state in a future session.
 fn Session::desired_subscription_parameters(
   self : Session,
   parameters : Array[@protocol.MessageParameter],

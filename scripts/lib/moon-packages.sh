@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 
-# Read the supported_targets list from a moon.pkg file. Prints the target
-# names separated by spaces, or nothing when the package supports every target.
 moon_pkg_supported_targets() {
   awk '
     {
@@ -23,7 +21,6 @@ moon_pkg_supported_targets() {
     }' "$1"
 }
 
-# Return success when the package supports the target.
 moon_pkg_supports_target() {
   local file=$1
   local target=$2
@@ -35,7 +32,6 @@ moon_pkg_supports_target() {
   [[ " $targets " == *" $target "* ]]
 }
 
-# List package directories under src that support the target.
 list_packages_for_target() {
   local target=$1
   local file

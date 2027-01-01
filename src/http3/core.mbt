@@ -1,5 +1,4 @@
 ///|
-/// Which endpoint role the shared WebTransport connection core implements.
 #derive(Eq)
 priv enum WtRole {
   WtClient
@@ -78,12 +77,6 @@ priv struct StreamEntry {
 }
 
 ///|
-/// Shared HTTP/3 WebTransport-over-HTTP/3 draft-02 connection core.
-///
-/// `Client` and `Server` are thin wrappers that choose `role` and supply the
-/// role-specific configuration. Every stream, control-frame, capsule, and
-/// close transition lives here; the two roles differ only in the small
-/// policy branches keyed on `role`.
 priv struct WtCore {
   role : WtRole
   mut actions : Array[Action]
@@ -91,9 +84,6 @@ priv struct WtCore {
   streams : Array[StreamEntry]
   mut peer_control_stream_id : Int64?
   mut session_state : SessionState
-  /// CONNECT stream ID that identifies the WebTransport session. The server
-  /// records it when the extended CONNECT is accepted; the client knows it
-  /// from construction. `None` until the server accepts a session.
   mut session_stream_id : Int64?
   mut buffered_stream_count : Int32
   mut buffered_total_bytes : Int32
@@ -322,12 +312,6 @@ fn WtCore::on_stream_closed(self : WtCore, stream_id : Int64) -> Unit {
 }
 
 ///|
-/// Report a received QUIC DATAGRAM payload (the HTTP Datagram payload, without
-/// any lower-level packet framing). Only datagrams whose Quarter Stream ID
-/// matches the session stream are surfaced as `Event::Datagram`. Datagrams
-/// that arrive before the session is established are dropped rather than
-/// buffered: an unbounded pre-session datagram buffer would be a
-/// memory-exhaustion vector.
 fn WtCore::on_datagram(self : WtCore, datagram : Bytes) -> Unit {
   if self.connection_closed || !self.datagrams_enabled_internal() {
     return

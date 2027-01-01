@@ -1,7 +1,4 @@
 ///|
-/// Thin handle for one outgoing Object group. The session owns the group state
-/// (Group ID, Object ID cursor, finish and abort flags) in
-/// `ObjectGroupState`; the writer carries only the session and its token.
 struct ObjectGroupWriter {
   session : Session
   mut token : ObjectStreamToken

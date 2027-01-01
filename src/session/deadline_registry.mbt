@@ -1,27 +1,15 @@
 ///|
-/// Meaning and owner of one session deadline. The key is the single identity
-/// used to register, clear, and query the timer.
 #derive(Eq, Hash)
 priv enum DeadlineKey {
-  /// Control GOAWAY sent by this session with a non-zero timeout.
   ControlGoAway
-  /// Request-stream GOAWAY received from the peer with a non-zero timeout.
   ReceivedRequestGoAway(StreamId)
-  /// Request-stream GOAWAY sent by this session with a non-zero timeout.
   SentRequestGoAway(StreamId)
-  /// PUBLISH_DONE drain wait for a subscription request.
   PublishDoneDrain(RequestId)
-  /// Subgroup delivery timeout for a finished outgoing Object stream.
   OutgoingObjectDelivery(StreamId)
-  /// Subgroup delivery timeout for a finished unopened Object stream.
   PendingObjectFinish(ObjectStreamToken)
 }
 
 ///|
-/// Single owner of every session timer. Values are absolute deadlines in the
-/// session clock domain. `Session::next_deadline_ms` is derived from the
-/// minimum entry, and expiry handling clears each key when its condition is
-/// resolved.
 priv struct DeadlineRegistry {
   deadlines : Map[DeadlineKey, UInt64]
 }

@@ -28,8 +28,6 @@ priv struct IncomingObjectRoute {
 }
 
 ///|
-/// Incoming Object stream payload. The receive buffer is owned by the single
-/// `StreamTable` entry for the stream, not by this record.
 priv struct IncomingObjectStream {
   mut pending_frame_length : Int32?
   mut pending_header_validation_length : Int32?
@@ -58,10 +56,6 @@ priv struct IgnoredObjectStream {
 }
 
 ///|
-/// Writer-facing state for one Object group, owned by the session and keyed by
-/// the group's Object stream token. `ObjectGroupWriter` is only a token plus a
-/// session handle and reads or mutates this record, so there is no mirrored
-/// writer state to keep in sync.
 priv struct ObjectGroupState {
   subscription_stream : StreamId
   group_id : UInt64
@@ -72,9 +66,6 @@ priv struct ObjectGroupState {
 }
 
 ///|
-/// Token-keyed Object state: pending unopened Object streams, Object stream
-/// tokens, writer group states, datagram tokens, and early datagrams. Stream
-/// keyed Object state lives in `StreamTable`.
 priv struct ObjectStreamRegistry {
   pending_object_streams : Map[ObjectStreamToken, PendingObjectStream]
   group_streams : Map[ObjectStreamToken, StreamId]

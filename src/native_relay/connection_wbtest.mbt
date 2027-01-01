@@ -106,7 +106,6 @@ test "server role h3 connection completes webtransport handshake and carries str
     RelayConnectionOps::negotiated_alpn(connection),
     Some(@protocol.alpn_bytes_for(Draft22)),
   )
-  // Server-role stream sends reach the client adapter with the preamble stripped.
   let server_stream = @native_transport.ConnectionOps::open_uni_stream(
     connection,
   ) catch {
@@ -127,7 +126,6 @@ test "server role h3 connection completes webtransport handshake and carries str
     }
   }
   assert_true(server_data)
-  // Client-role stream sends reach the server connection.
   let client_stream = client_adapter.open_uni_stream() catch {
     _ => fail("client failed to open a WebTransport stream")
   }

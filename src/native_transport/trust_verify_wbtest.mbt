@@ -120,7 +120,6 @@ test "tls host classification separates DNS names from IP literals" {
   assert_true(tls_host_is_ip("127.0.0.1"))
   assert_true(tls_host_is_ip("::1"))
   assert_true(tls_host_is_ip("2001:db8::1"))
-  // Malformed dotted literals stay classified as IP and fail closed.
   assert_true(tls_host_is_ip("999.1.1.1"))
 }
 
@@ -144,7 +143,6 @@ test "tls verify primitive enforces hostname, validity, and custom roots" {
     now,
   )
   assert_eq(ip_status, tls_verify_status_ok)
-  // Hostname mismatch is rejected by OpenSSL host verification.
   let (bad_host, host_detail) = verify_test_chain(
     cert.cert_der,
     cert.cert_pem,
@@ -154,7 +152,6 @@ test "tls verify primitive enforces hostname, validity, and custom roots" {
   )
   assert_eq(bad_host, tls_verify_status_verify_failed)
   assert_eq(host_detail, 62)
-  // An IP literal against a DNS-only certificate is rejected.
   let dns_only = generate_test_cert(["localhost"], now)
   let (ip_mismatch, ip_detail) = verify_test_chain(
     dns_only.cert_der,
@@ -165,7 +162,6 @@ test "tls verify primitive enforces hostname, validity, and custom roots" {
   )
   assert_eq(ip_mismatch, tls_verify_status_verify_failed)
   assert_eq(ip_detail, 64)
-  // Validity comes from the time supplied by MoonBit.
   let (expired, expired_detail) = verify_test_chain(
     cert.cert_der,
     cert.cert_pem,
@@ -184,7 +180,6 @@ test "tls verify primitive enforces hostname, validity, and custom roots" {
   )
   assert_eq(early, tls_verify_status_verify_failed)
   assert_eq(early_detail, 9)
-  // Only the supplied root verifies the chain.
   let other = generate_test_cert(["localhost"], now)
   let (wrong_root, _) = verify_test_chain(
     cert.cert_der,
@@ -194,7 +189,6 @@ test "tls verify primitive enforces hostname, validity, and custom roots" {
     now,
   )
   assert_eq(wrong_root, tls_verify_status_verify_failed)
-  // Malformed inputs and host-mode mismatches fail closed.
   let (invalid, _) = verify_test_chain(
     b"",
     cert.cert_pem,
@@ -261,7 +255,6 @@ test "roots trust with system=false verifies hostname and custom root end to end
   )
   assert_false(dns_connected)
   assert_true(dns_failure.contains("verification failed"))
-  // A different root must not trust the first server's certificate.
   let (wrong_connected, wrong_failure) = attempt_trusted_connect(
     "127.0.0.1",
     port,

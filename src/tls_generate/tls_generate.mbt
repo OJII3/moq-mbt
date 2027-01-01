@@ -1,5 +1,4 @@
 ///|
-/// Errors from generating or validating a self-signed certificate.
 #warnings("-missing_doc")
 #derive(Debug)
 pub(all) suberror TlsGenerateError {

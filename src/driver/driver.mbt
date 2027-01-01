@@ -478,9 +478,6 @@ pub fn[T : SessionTransport] SessionDriver::dispatch(
 }
 
 ///|
-/// Action-only dispatch used internally and by same-package tests. Public
-/// callers use `dispatch` with complete `SessionEffects` so notices are not
-/// dropped.
 fn[T : SessionTransport] SessionDriver::dispatch_actions(
   self : SessionDriver[T],
   actions : Array[@session.SessionAction],

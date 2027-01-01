@@ -64,10 +64,6 @@ fn open_failure_outcome(
 }
 
 ///|
-/// Classify an asynchronous stream-open failure. A local open limit reported by
-/// the browser (the WebTransport stream quota or the adapter's active-stream or
-/// pending-open limit) is retryable and must not end the session; only a
-/// connection-wide failure becomes `OpenFailed`.
 fn open_outcome_from_failure(
   failure : WebTransportFailure,
 ) -> @driver.TransportOpenOutcome {
@@ -202,9 +198,6 @@ impl @driver.SessionTransport for WebTransportTransport with fn send_datagram(
     Some(DatagramUnavailable) => return Fatal(Unavailable)
     Some(DatagramConnectionClosed) => return Fatal(Closed)
     Some(error) => {
-      // Too-large and per-datagram write failures belong to this datagram only;
-      // report them through the completion callback instead of failing the
-      // connection.
       on_done(datagram_write_failure_outcome(error))
       return Accepted
     }

@@ -11,9 +11,6 @@ fn disabled_datagram_capability() -> @native_transport.DatagramSendCapability {
 }
 
 ///|
-/// One relay connection: raw QUIC before the ALPN is known, raw MoQ after
-/// negotiation, or WebTransport over HTTP/3 handled by the shared
-/// `@native_transport.WebTransportAdapter`.
 priv struct NativeConnection {
   raw : @native_transport.Connection
   transport_config : @native_transport.TransportConfig
@@ -61,7 +58,6 @@ fn NativeConnection::emit_terminal(
 }
 
 ///|
-/// Close locally and report `LocalClosed`, never a peer-initiated close.
 fn NativeConnection::close_raw_with_terminal(
   self : NativeConnection,
   code : Int64,

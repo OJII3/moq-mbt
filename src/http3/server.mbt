@@ -19,8 +19,6 @@ pub(all) enum Action {
 }
 
 ///|
-/// Event emitted by the HTTP/3 connection for the relay adapter.
-///
 /// `Stream*` events describe WebTransport data streams only; HTTP/3 control
 /// streams, QPACK streams, and the CONNECT request stream are never reported
 /// as stream events. `Datagram` carries the WebTransport payload with the HTTP
@@ -52,9 +50,6 @@ pub(all) enum Event {
 ///
 /// The adapter feeds QUIC stream and datagram events through the `on_*`
 /// methods and applies the returned actions. `new` immediately queues the
-/// server control stream (type 0x00) and the HTTP/3 SETTINGS frame. The
-/// stream, capsule, and close state machine is shared with `Client` in
-/// `core.mbt`; this type only supplies the server role policy.
 #warnings("-pub_struct_all_private")
 pub struct Server {
   priv core : WtCore
@@ -227,8 +222,6 @@ pub fn Server::close_webtransport_session(
 }
 
 ///|
-/// Server policy: accept one extended CONNECT request as the WebTransport
-/// session and reject every other request with 400.
 fn WtCore::process_request(self : WtCore, entry : StreamEntry) -> Unit {
   if entry.request_processed || !self.peer_settings_received {
     return

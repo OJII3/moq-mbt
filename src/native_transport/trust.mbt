@@ -411,10 +411,6 @@ fn fingerprint_pins_match(pins : Array[Bytes], digest : Bytes) -> Bool {
 }
 
 ///|
-/// Classify a server name for hostname verification. A colon means an IPv6
-/// literal and a dotted string of digits means an IPv4 literal; anything else
-/// is verified as a DNS name. Malformed IP literals fail in the primitive
-/// instead of silently falling back to a DNS-name match.
 fn tls_host_is_ip(host : String) -> Bool {
   let bytes = @utf8.encode(host)
   let mut has_colon = false

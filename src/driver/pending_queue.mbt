@@ -246,9 +246,6 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
 }
 
 ///|
-/// Earliest deadline among the queued object sends, derived from the pending
-/// deque itself. The pending deque is the single owner of queued actions, so
-/// this index cannot drift from it.
 fn[T] SessionDriver::pending_min_deadline(self : SessionDriver[T]) -> UInt64? {
   let mut earliest : UInt64? = None
   for item in self.pending {
@@ -262,8 +259,6 @@ fn[T] SessionDriver::pending_min_deadline(self : SessionDriver[T]) -> UInt64? {
 }
 
 ///|
-/// Re-insert an action at the front of the pending deque and restore its
-/// accounting. Used when a transport reports a retryable open failure.
 fn[T] SessionDriver::pending_requeue_front(
   self : SessionDriver[T],
   action : @session.SessionAction,
