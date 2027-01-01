@@ -28,7 +28,7 @@ Native clients verify the server against system roots by default. `setup_probe`,
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint=HEX
 ```
 
-`track_probe` also exposes the Draft 22 `moq-interop-runner` test-client interface with TAP 14 output. The interop client mode and shared probe helpers live in the native-only `src/interop_runner` library. The normal probe subcommands (`publish`, `subscribe`, `lifecycle`, `namespace`, `datagram-smoke`, `fetch`, `late-join`) are implemented in `src/cmd/track_probe`, which depends on `interop_runner` and delegates interop mode to it:
+`track_probe` also exposes the Draft 22 `moq-interop-runner` test-client interface with TAP 14 output. The normal probe subcommands (`publish`, `subscribe`, `lifecycle`, `namespace`, `datagram-smoke`, `fetch`, `late-join`) are implemented in `src/cmd/track_probe`, which depends on `interop_runner` and delegates interop mode to it:
 
 ```sh
 moon run src/cmd/track_probe -- --list
@@ -56,14 +56,14 @@ moon run --release --target native src/cmd/relay_server -- \
   --bind=127.0.0.1 --port=4443
 ```
 
-`--listen-tls-generate` creates a fresh ECDSA P-256 self-signed certificate with SAN entries for the listed hosts. With `--web-http-listen=HOST:PORT`, a plain HTTP/1.1 listener serves the served leaf certificate's lowercase SHA-256 hex at `GET /certificate.sha256`. Pass that value to `--tls-fingerprint=` / `TLS_FINGERPRINT`, or to the browser WebTransport `serverCertificateHashes` option:
+With `--web-http-listen=HOST:PORT`, `GET /certificate.sha256` serves the leaf certificate's lowercase SHA-256 hex (see [relay notes](docs/native-relay.md)). Pass that value to `--tls-fingerprint=` / `TLS_FINGERPRINT`, or to the browser WebTransport `serverCertificateHashes` option:
 
 ```sh
 FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint="$FP"
 ```
 
-The relay offers both the raw QUIC ALPN (`moqt-22`) and HTTP/3 (`h3`) on the same UDP port, so browser WebTransport clients and the native interop client (`track_probe` with an `https://` relay URL) can connect over WebTransport. Use the publish/subscribe commands above with `--tls-disable-verify` (loopback only) when TLS verification is not configured. See [relay notes](docs/native-relay.md) for behavior and scope.
+Use the publish/subscribe commands above with `--tls-disable-verify` (loopback only) when TLS verification is not configured. See [relay notes](docs/native-relay.md) for listener behavior and scope.
 
 ### Browser sample
 
@@ -110,38 +110,7 @@ let client_result = @browser_transport.BrowserClient::connect(
 )
 ```
 
-`BrowserClient::connect` returns `Result[BrowserClient, BrowserClientError]`. Call `start()`, wait for the `HandshakeCompleteNotice`, then use `operations()`, `next_notice()`, and `next_opened_stream()`. See [`src/browser_transport/README.md`](src/browser_transport/README.md) for configuration, certificate pinning, subscription restoration, and adapter details.
-
-### Application helpers
-
-`subscription_queue` and `replay` are optional packages built on the session notices and driver operations: `@subscription_queue.SubscriptionQueue` queues `SUBSCRIBE` and `REQUEST_UPDATE` requests, and `@replay.TrackHistory` / `@replay.ReplayResponder` answer peer `SUBSCRIBE`, subscription updates, `FETCH`, and fill fetch requests from a bounded in-memory history. See [`src/subscription_queue/README.md`](src/subscription_queue/README.md) and [`src/replay/README.md`](src/replay/README.md) for their contracts and examples.
-
-## Testing
-
-```sh
-moon test                              # unit tests
-moon check --target native --deny-warn # native type check (includes examples)
-moon info && moon fmt                  # refresh interfaces and formatting
-moon fmt --check
-moon build --target js --deny-warn src/browser_transport src/cmd/browser_probe  # JavaScript adapter and probe
-python3 scripts/generate-driver-operations.py --check
-python3 scripts/generate-session-effects.py --check
-bash scripts/check-interfaces.sh       # moon info / JS-only .mbti drift (native|js|all)
-bash scripts/check-version-sync.sh     # moon.mod vs protocol implementation_version
-moon prove                             # proof checks for proof_enabled packages
-moon bench --target native --release   # protocol / session / driver benchmarks
-bash scripts/check-relay.sh            # native relay server checks (no Docker)
-bash scripts/check-relay-tls.sh        # generated certificate, trust modes, and HTTP fingerprint endpoint
-bash scripts/check-relay-webtransport.sh  # native relay WebTransport checks (Playwright Chromium and track_probe)
-bash scripts/check-interop.sh          # protocol / relay interop, raw QUIC and WebTransport (Docker)
-bash scripts/check-interop-dual.sh     # Native ↔ Browser dual interop
-bash scripts/check-native-leaks.sh     # Valgrind leak check (Linux)
-bash scripts/check-browser-leaks.sh    # Playwright Chromium leak check
-```
-
-`scripts/lib/interop-relay.sh`, `scripts/lib/interop-webtransport.cjs`, `scripts/lib/interop-browser-e2e.cjs`, and `scripts/lib/check-browser-leaks.cjs` are helper libraries sourced or invoked by the check scripts, not standalone entry points; `scripts/serve-interop-relay.sh` starts the local interop relay for manual checks.
-
-Cross-target JavaScript and WebAssembly test suites and the JavaScript adapter build are defined in the `lint` job of [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+See [`src/browser_transport/README.md`](src/browser_transport/README.md) for configuration, certificate pinning, subscription restoration, and adapter details.
 
 ## Documentation
 
@@ -151,27 +120,10 @@ Cross-target JavaScript and WebAssembly test suites and the JavaScript adapter b
 - [Interop CI notes](docs/interop-ci.md)
 - [Interop runner notes](docs/interop-runner.md)
 - Package READMEs:
-  - [protocol](src/protocol/README.md)
-  - [primitives](src/primitives/README.md)
-  - [lifecycle](src/lifecycle/README.md)
-  - [vi64](src/vi64/README.md)
-  - [session](src/session/README.md)
-  - [driver](src/driver/README.md)
-  - [http3](src/http3/README.md)
-  - [relay_core](src/relay_core/README.md)
-  - [native_transport](src/native_transport/README.md)
-  - [native_relay](src/native_relay/README.md)
   - [browser_transport](src/browser_transport/README.md)
   - [subscription_queue](src/subscription_queue/README.md)
   - [replay](src/replay/README.md)
-  - [interop_fixture](src/interop_fixture/README.md)
-  - [interop_runner](src/interop_runner/README.md)
   - [test_support](src/test_support/README.md)
-  - [cmd/relay_server](src/cmd/relay_server/README.md)
-  - [cmd/setup_probe](src/cmd/setup_probe/README.md)
-  - [cmd/track_probe](src/cmd/track_probe/README.md)
-  - [cmd/browser_probe](src/cmd/browser_probe/README.md)
-  - [examples/native](src/examples/native/README.md)
 - [Browser sample guide](examples/browser/README.md)
 
 ## References

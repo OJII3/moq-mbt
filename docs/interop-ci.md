@@ -43,7 +43,7 @@ image は `ghcr.io/ojii3/moq-mbt-interop-client` として `main` への push �
 
 ## ローカル実行の前提
 
-実行コマンドは [README](../README.md#testing) を参照する。interop script は Docker daemon と `docker` CLI を必要とする。relay image は初回に pull する。`MOQ_INTEROP_PORT` で relay が 127.0.0.1 で待ち受ける UDP port を変更でき、`MOQ_INTEROP_RELAY_IMAGE` で image を差し替えられる。host networking には Linux の Docker Engine（または host networking を有効にした Docker Desktop）が必要で、relay は host の IPv4 loopback 127.0.0.1 でのみ到達できる。同じ port で実行中の relay がある場合は終了してから実行する。
+interop script は Docker daemon と `docker` CLI を必要とする。relay image は初回に pull する。`MOQ_INTEROP_PORT` で relay が 127.0.0.1 で待ち受ける UDP port を変更でき、`MOQ_INTEROP_RELAY_IMAGE` で image を差し替えられる。host networking には Linux の Docker Engine（または host networking を有効にした Docker Desktop）が必要で、relay は host の IPv4 loopback 127.0.0.1 でのみ到達できる。同じ port で実行中の relay がある場合は終了してから実行する。
 
 ## 接続先と参照実装
 

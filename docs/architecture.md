@@ -16,30 +16,30 @@ WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時に
 
 `session` は MsQuic や WebTransport の API に依存しない Sans-I/O の状態機械とし、`native_transport` と `browser_transport` は共有の `SessionDriver` と `SessionTransport` 契約を使って固有の I/O と facade だけを提供する。`relay_core` は Sans-I/O のリレー状態機械で、`native_relay` は QUIC listener・接続・時計を供給する薄いアダプターに留める。`http3` は MsQuic の raw QUIC ストリームと datagram の上で動く Sans-I/O の HTTP/3・WebTransport のサーバー処理とクライアント処理を持ち、ネイティブの `native_transport.WebTransportConnection` は `Connection` と `http3.Client` を接続するアダプターに留める。probe と relay の実行ファイルは `src/cmd` に置く。
 
-| パッケージ | 責務 | target | 主な依存先 | proof_enabled | README |
-| --- | --- | --- | --- | --- | --- |
-| `protocol` | Draft 22 のワイヤコーデック、制御・データメッセージ、SETUP、バージョン/ALPN、実装名 | 全ターゲット（既定） | `primitives`, `vi64` | false | [protocol](../src/protocol/README.md) |
-| `primitives` | 期限・範囲・フィルター・保留予算などの純粋なプリミティブ | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | true | [primitives](../src/primitives/README.md) |
-| `lifecycle` | Request ID/Track Alias 採番、リクエスト終了、Object drain/write の状態機械 | 全ターゲット（既定） | なし | true | [lifecycle](../src/lifecycle/README.md) |
-| `vi64` | Draft 22 vi64 と QUIC 62-bit varint のコーデック | 全ターゲット（既定） | なし | true | [vi64](../src/vi64/README.md) |
-| `session` | Sans-I/O の MoQ セッション状態機械（SETUP、要求、購読、Object stream、FETCH、Group ID） | 全ターゲット（既定） | `lifecycle`, `primitives`, `vi64`, `protocol` | false | [session](../src/session/README.md) |
-| `driver` | `SessionEffects` の回収、送信アクションのルーティング、単調時計、バックプレッシャ | 全ターゲット（既定） | `primitives`, `protocol`, `session` | false | [driver](../src/driver/README.md) |
-| `http3` | HTTP/3 と WebTransport over HTTP/3 draft-02 の Sans-I/O サーバー/クライアント | 全ターゲット（既定） | `vi64`, `protocol` | false | [http3](../src/http3/README.md) |
-| `relay_core` | Sans-I/O のリレー状態機械（track/namespace、キャッシュ、転送、FETCH、GOAWAY） | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false | [relay_core](../src/relay_core/README.md) |
-| `native_transport` | MsQuic の QUIC 接続・サーバー、TLS、WebTransport アダプター、`QuicSessionDriver`、`NativeClient` | native | `driver`, `http3`, `protocol`, `session` | false | [native_transport](../src/native_transport/README.md) |
-| `native_relay` | `RelayCore` に QUIC listener・接続・時計を供給するリレーサーバーアダプター | native | `driver`, `http3`, `primitives`, `native_transport`, `protocol`, `relay_core` | false | [native_relay](../src/native_relay/README.md) |
-| `browser_transport` | ブラウザ WebTransport の接続・transport アダプターと `BrowserClient` facade | js | `driver`, `primitives`, `protocol`, `session`, `mizchi/js_*` | false | [browser_transport](../src/browser_transport/README.md) |
-| `subscription_queue` | `SUBSCRIBE` / `REQUEST_UPDATE` のキューイングと再試行 | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false | [subscription_queue](../src/subscription_queue/README.md) |
-| `replay` | 有界メモリ履歴と peer `SUBSCRIBE` / `FETCH` / fill fetch 応答 | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false | [replay](../src/replay/README.md) |
-| `interop_fixture` | interop client と probe が共有する payload fixture | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | false | [interop_fixture](../src/interop_fixture/README.md) |
-| `interop_runner` | `moq-interop-runner` test client と probe 用ヘルパー | native | `driver`, `primitives`, `native_transport`, `protocol`, `session` | false | [interop_runner](../src/interop_runner/README.md) |
-| `test_support` | `ScriptedTransport` と `FakeClock` などの公開テストサポート | 全ターゲット（既定） | `driver`, `protocol`, `session` | false | [test_support](../src/test_support/README.md) |
-| `cmd/relay_server` | ネイティブリレーサーバー CLI | native | `native_relay`, `native_transport`, `relay_core` | false | [cmd/relay_server](../src/cmd/relay_server/README.md) |
-| `cmd/setup_probe` | SETUP handshake probe CLI | native | `native_transport`, `protocol`, `session` | false | [cmd/setup_probe](../src/cmd/setup_probe/README.md) |
-| `cmd/track_probe` | publish/subscribe などの probe CLI と interop client の入口 | native | `driver`, `interop_fixture`, `interop_runner`, `native_transport`, `protocol`, `session` | false | [cmd/track_probe](../src/cmd/track_probe/README.md) |
-| `cmd/browser_probe` | ブラウザ sample / E2E 用の JavaScript probe | js | `driver`, `interop_fixture`, `protocol`, `session`, `browser_transport` | false | [cmd/browser_probe](../src/cmd/browser_probe/README.md) |
-| `examples/native` | `NativeClient` facade を使う最小の publish/subscribe 例 | native | `native_transport`, `protocol`, `session` | false | [examples/native](../src/examples/native/README.md) |
-| `examples/browser` | ブラウザ publish/subscribe sample（MoonBit パッケージではなく Vite アプリ） | js（ブラウザ） | `cmd/browser_probe` | — | [examples/browser](../examples/browser/README.md) |
+| パッケージ | 責務 | target | 主な依存先 | proof_enabled |
+| --- | --- | --- | --- | --- |
+| `protocol` | Draft 22 のワイヤコーデック、制御・データメッセージ、SETUP、バージョン/ALPN、実装名 | 全ターゲット（既定） | `primitives`, `vi64` | false |
+| `primitives` | 期限・範囲・フィルター・保留予算などの純粋なプリミティブ | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | true |
+| `lifecycle` | Request ID/Track Alias 採番、リクエスト終了、Object drain/write の状態機械 | 全ターゲット（既定） | なし | true |
+| `vi64` | Draft 22 vi64 と QUIC 62-bit varint のコーデック | 全ターゲット（既定） | なし | true |
+| `session` | Sans-I/O の MoQ セッション状態機械（SETUP、要求、購読、Object stream、FETCH、Group ID） | 全ターゲット（既定） | `lifecycle`, `primitives`, `vi64`, `protocol` | false |
+| `driver` | `SessionEffects` の回収、送信アクションのルーティング、単調時計、バックプレッシャ | 全ターゲット（既定） | `primitives`, `protocol`, `session` | false |
+| `http3` | HTTP/3 と WebTransport over HTTP/3 draft-02 の Sans-I/O サーバー/クライアント | 全ターゲット（既定） | `vi64`, `protocol` | false |
+| `relay_core` | Sans-I/O のリレー状態機械（track/namespace、キャッシュ、転送、FETCH、GOAWAY） | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false |
+| `native_transport` | MsQuic の QUIC 接続・サーバー、TLS、WebTransport アダプター、`QuicSessionDriver`、`NativeClient` | native | `driver`, `http3`, `protocol`, `session` | false |
+| `native_relay` | `RelayCore` に QUIC listener・接続・時計を供給するリレーサーバーアダプター | native | `driver`, `http3`, `primitives`, `native_transport`, `protocol`, `relay_core` | false |
+| `browser_transport` | ブラウザ WebTransport の接続・transport アダプターと `BrowserClient` facade | js | `driver`, `primitives`, `protocol`, `session`, `mizchi/js_*` | false |
+| `subscription_queue` | `SUBSCRIBE` / `REQUEST_UPDATE` のキューイングと再試行 | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false |
+| `replay` | 有界メモリ履歴と peer `SUBSCRIBE` / `FETCH` / fill fetch 応答 | 全ターゲット（既定） | `driver`, `primitives`, `protocol`, `session` | false |
+| `interop_fixture` | interop client と probe が共有する payload fixture | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | false |
+| `interop_runner` | `moq-interop-runner` test client と probe 用ヘルパー | native | `driver`, `primitives`, `native_transport`, `protocol`, `session` | false |
+| `test_support` | `ScriptedTransport` と `FakeClock` などの公開テストサポート | 全ターゲット（既定） | `driver`, `protocol`, `session` | false |
+| `cmd/relay_server` | ネイティブリレーサーバー CLI | native | `native_relay`, `native_transport`, `relay_core` | false |
+| `cmd/setup_probe` | SETUP handshake probe CLI | native | `native_transport`, `protocol`, `session` | false |
+| `cmd/track_probe` | publish/subscribe などの probe CLI と interop client の入口 | native | `driver`, `interop_fixture`, `interop_runner`, `native_transport`, `protocol`, `session` | false |
+| `cmd/browser_probe` | ブラウザ sample / E2E 用の JavaScript probe | js | `driver`, `interop_fixture`, `protocol`, `session`, `browser_transport` | false |
+| `examples/native` | `NativeClient` facade を使う最小の publish/subscribe 例 | native | `native_transport`, `protocol`, `session` | false |
+| `examples/browser` | ブラウザ publish/subscribe sample（MoonBit パッケージではなく Vite アプリ） | js（ブラウザ） | `cmd/browser_probe` | — |
 
 target の「全ターゲット（既定）」は `moon.pkg` に `supported_targets` を書かないパッケージを指す。`proof_enabled = true` のパッケージは `*.mbtp` に手書き proof を持ち、`moon prove` で検証する。
 
