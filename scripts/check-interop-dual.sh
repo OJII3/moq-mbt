@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 source scripts/lib/interop-relay.sh
+source scripts/lib/test-tls.sh
 task_tmp=$(mktemp -d)
 raw_pid=
 webtransport_pid=
@@ -42,11 +43,8 @@ else
   moon build --release --target js src/cmd/browser_probe
   moon build --target native src/cmd/setup_probe src/cmd/track_probe
 fi
-openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \
-  >"$task_tmp/cert.log" 2>&1
-openssl req -x509 -new -key "$task_tmp/key.pem" -sha256 -days 1 \
-  -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
-  -out "$task_tmp/cert.pem" >>"$task_tmp/cert.log" 2>&1
+test_tls_generate_key "$task_tmp/key.pem" "$task_tmp/cert.log"
+test_tls_generate_self_signed_cert "$task_tmp/key.pem" "$task_tmp/cert.pem" "$task_tmp/cert.log"
 fingerprint=$(openssl x509 -in "$task_tmp/cert.pem" -outform DER \
   | openssl dgst -sha256 -binary | openssl base64 -A)
 

@@ -113,7 +113,7 @@
 
 ### Documentation
 
-- Added READMEs for `cmd/setup_probe`, `cmd/browser_probe`, and `examples/native`; documented package and file naming rules in `docs/architecture.md`; fixed the `browser_transport` and `test_support` README headings; updated package READMEs and docs for the renamed packages, APIs, and paths.
+- Documented package and file naming rules in `docs/architecture.md`; fixed the `browser_transport` and `test_support` README headings; updated package READMEs and docs for the renamed packages, APIs, and paths. The package READMEs for `browser_transport`, `replay`, `subscription_queue`, and `test_support` are the only ones kept; the command and example READMEs added for this release were later removed.
 
 ### Other changes
 

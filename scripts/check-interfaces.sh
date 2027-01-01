@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source scripts/lib/moon-packages.sh
 
 usage() {
   echo "usage: $0 [native|js|all]" >&2
@@ -22,31 +23,15 @@ case "$mode" in
     ;;
 esac
 
+# Packages with explicit js support are the JS-only packages. Their canonical
+# interfaces are generated for the js target instead of the native target.
 js_packages=()
-while IFS= read -r pkg; do
-  js_packages+=("$pkg")
-done < <(
-  find src -name moon.pkg -exec awk '
-    {
-      line = $0
-      comment = index(line, "//")
-      if (comment > 0) line = substr(line, 1, comment - 1)
-      comment = index(line, "#")
-      if (comment > 0) line = substr(line, 1, comment - 1)
-      if (match(line, /supported_targets[[:space:]]*=[[:space:]]*"[^"]*"/)) {
-        value = substr(line, RSTART, RLENGTH)
-        sub(/^[^"]*"/, "", value)
-        sub(/"$/, "", value)
-        count = split(value, tokens, /[[:space:],]+/)
-        for (i = 1; i <= count; i++) {
-          if (tokens[i] == "js") {
-            print FILENAME
-            next
-          }
-        }
-      }
-    }' {} + | sed 's#/moon.pkg$##' | sort -u
-)
+while IFS= read -r file; do
+  targets=$(moon_pkg_supported_targets "$file")
+  if [[ -n "$targets" && " $targets " == *" js "* ]]; then
+    js_packages+=("${file%/moon.pkg}")
+  fi
+done < <(find src -name moon.pkg | sort)
 
 task_tmp=$(mktemp -d)
 restore() {
@@ -119,10 +104,16 @@ run_native_check() {
 }
 
 run_js_check() {
+  if ((${#js_packages[@]} == 0)); then
+    return 0
+  fi
   # `moon info` (native) does not emit interfaces for js-only packages.
-  # `moon info --target js` writes them under _build/js; compare those with the
-  # committed files.
-  if ! moon info --target js "${js_packages[@]}" >/dev/null; then
+  # `moon info --target js` writes them into the target directory. Use a
+  # private directory instead of the repository's _build layout and locate the
+  # generated file by its package path.
+  local js_target_dir="$task_tmp/js-target"
+  mkdir -p "$js_target_dir"
+  if ! moon info --target js --target-dir "$js_target_dir" "${js_packages[@]}" >/dev/null; then
     echo "moon info --target js failed" >&2
     failed=1
     return
@@ -131,10 +122,10 @@ run_js_check() {
   for pkg in "${js_packages[@]}"; do
     rel=${pkg#src/}
     name=$(basename "$pkg")
-    generated="_build/js/debug/check/$rel/$name.mbti"
+    generated=$(find "$js_target_dir" -type f -path "*/$rel/$name.mbti" -print -quit)
     committed="$pkg/pkg.generated.mbti"
-    if [[ ! -f "$generated" ]]; then
-      echo "missing JS interface: $generated" >&2
+    if [[ -z "$generated" || ! -f "$generated" ]]; then
+      echo "missing JS interface for $pkg under $js_target_dir" >&2
       failed=1
       continue
     fi

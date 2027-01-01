@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 source scripts/lib/interop-relay.sh
+source scripts/lib/test-tls.sh
 implementation_version=$(sed -n 's/^pub let implementation_version : String = "\([^"]*\)"$/\1/p' src/protocol/version.mbt | head -n 1)
 if [[ -z "$implementation_version" ]]; then
   echo "could not read implementation_version from src/protocol/version.mbt" >&2
@@ -45,11 +46,8 @@ else
   moon build --target native src/cmd/setup_probe src/cmd/track_probe
 fi
 scenario_timeout=${MOQ_INTEROP_SCENARIO_TIMEOUT:-90}s
-openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \
-  >"$task_tmp/cert.log" 2>&1
-openssl req -x509 -new -key "$task_tmp/key.pem" -sha256 -days 1 \
-  -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
-  -out "$task_tmp/cert.pem" >>"$task_tmp/cert.log" 2>&1
+test_tls_generate_key "$task_tmp/key.pem" "$task_tmp/cert.log"
+test_tls_generate_self_signed_cert "$task_tmp/key.pem" "$task_tmp/cert.pem" "$task_tmp/cert.log"
 
 port=${MOQ_INTEROP_PORT:-4443}
 interop_relay_start "$task_tmp/cert.pem" "$task_tmp/key.pem" "$port" \
