@@ -44,12 +44,12 @@ jobs:
         run: moon build --target js --deny-warn src/browser_transport src/cmd/browser_probe
 
       - name: Check generated interfaces
-        run: bash scripts/check-interfaces.sh js
+        run: bash scripts/check-interfaces.sh all
 
       - name: Run protocol and session tests on JavaScript and WebAssembly
         run: |
-          moon test --target js --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/browser_transport src/subscription_queue src/replay
-          moon test --target wasm-gc --deny-warn src/protocol src/lifecycle src/vi64 src/session src/driver src/test_support src/interop_fixture src/http3 src/relay_core src/subscription_queue src/replay
+          moon test --target js --deny-warn $(bash scripts/list-test-packages.sh js)
+          moon test --target wasm-gc --deny-warn $(bash scripts/list-test-packages.sh wasm-gc)
 
   native:
     runs-on: ubuntu-24.04
@@ -58,26 +58,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
 
       - name: Install MsQuic native dependencies
-        env:
-          MSQUIC_VERSION: "2.6.4"
-        run: |
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://packages.microsoft.com/ubuntu/24.04/prod/pool/main/libm/libmsquic/libmsquic_${MSQUIC_VERSION}_amd64.deb" -o "$RUNNER_TEMP/libmsquic.deb"
-          if ! sudo dpkg -i "$RUNNER_TEMP/libmsquic.deb"; then
-            # The runner image provides the dependencies, but fall back to apt
-            # so a missing package does not depend on an unrelated one.
-            sudo apt-get update
-            sudo apt-get install -f -y
-          fi
-          rm "$RUNNER_TEMP/libmsquic.deb"
-          for header in msquic.h msquic_posix.h quic_sal_stub.h; do
-            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/microsoft/msquic/v${MSQUIC_VERSION}/src/inc/$header" -o "$RUNNER_TEMP/$header"
-          done
-          sudo install -m 0644 "$RUNNER_TEMP"/*.h /usr/local/include/
-          sudo ldconfig
-          msquic_lib="$(ldconfig -p | awk '$1 == "libmsquic.so.2" { print $NF; exit }')"
-          test -n "$msquic_lib"
-          sudo ln -sf "$msquic_lib" /usr/local/lib/libmsquic.so
-          sudo ldconfig
+        uses: ./.github/actions/install-msquic
 
       - name: Install MoonBit CLI
         shell: bash
@@ -88,11 +69,8 @@ jobs:
       - name: Update MoonBit package registry
         run: moon update
 
-      - name: Check generated interfaces
-        run: bash scripts/check-interfaces.sh native
-
       - name: Run MoonBit tests
-        run: moon test --target native --deny-warn
+        run: moon test --target native --deny-warn $(bash scripts/list-test-packages.sh native)
 
   relay:
     runs-on: ubuntu-24.04
@@ -101,26 +79,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
 
       - name: Install MsQuic native dependencies
-        env:
-          MSQUIC_VERSION: "2.6.4"
-        run: |
-          curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://packages.microsoft.com/ubuntu/24.04/prod/pool/main/libm/libmsquic/libmsquic_${MSQUIC_VERSION}_amd64.deb" -o "$RUNNER_TEMP/libmsquic.deb"
-          if ! sudo dpkg -i "$RUNNER_TEMP/libmsquic.deb"; then
-            # The runner image provides the dependencies, but fall back to apt
-            # so a missing package does not depend on an unrelated one.
-            sudo apt-get update
-            sudo apt-get install -f -y
-          fi
-          rm "$RUNNER_TEMP/libmsquic.deb"
-          for header in msquic.h msquic_posix.h quic_sal_stub.h; do
-            curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/microsoft/msquic/v${MSQUIC_VERSION}/src/inc/$header" -o "$RUNNER_TEMP/$header"
-          done
-          sudo install -m 0644 "$RUNNER_TEMP"/*.h /usr/local/include/
-          sudo ldconfig
-          msquic_lib="$(ldconfig -p | awk '$1 == "libmsquic.so.2" { print $NF; exit }')"
-          test -n "$msquic_lib"
-          sudo ln -sf "$msquic_lib" /usr/local/lib/libmsquic.so
-          sudo ldconfig
+        uses: ./.github/actions/install-msquic
 
       - name: Install MoonBit CLI
         shell: bash

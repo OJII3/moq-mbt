@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 source scripts/lib/interop-relay.sh
+source scripts/lib/test-tls.sh
 
 if ! command -v valgrind >/dev/null 2>&1; then
   echo "valgrind is required; run this script inside the Nix devShell" >&2
@@ -29,11 +30,8 @@ else
   moon build --target native src/cmd/setup_probe src/cmd/track_probe
 fi
 
-openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \
-  >"$task_tmp/cert.log" 2>&1
-openssl req -x509 -new -key "$task_tmp/key.pem" -sha256 -days 1 \
-  -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
-  -out "$task_tmp/cert.pem" >>"$task_tmp/cert.log" 2>&1
+test_tls_generate_key "$task_tmp/key.pem" "$task_tmp/cert.log"
+test_tls_generate_self_signed_cert "$task_tmp/key.pem" "$task_tmp/cert.pem" "$task_tmp/cert.log"
 
 port=${MOQ_LEAK_CHECK_PORT:-4446}
 interop_relay_start "$task_tmp/cert.pem" "$task_tmp/key.pem" "$port" \

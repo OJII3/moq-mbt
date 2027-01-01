@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source scripts/lib/test-tls.sh
 
 task_tmp=$(mktemp -d)
 relay_pid=
@@ -153,11 +154,8 @@ run_expect_exit() {
   echo "ok - $name"
 }
 
-openssl ecparam -name prime256v1 -genkey -noout -out "$task_tmp/key.pem" \
-  >"$task_tmp/openssl.log" 2>&1
-openssl req -x509 -new -key "$task_tmp/key.pem" -sha256 -days 1 \
-  -subj /CN=localhost -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
-  -out "$task_tmp/cert.pem" >>"$task_tmp/openssl.log" 2>&1
+test_tls_generate_key "$task_tmp/key.pem" "$task_tmp/openssl.log"
+test_tls_generate_self_signed_cert "$task_tmp/key.pem" "$task_tmp/cert.pem" "$task_tmp/openssl.log"
 expected_fingerprint=$(openssl x509 -in "$task_tmp/cert.pem" -outform DER \
   | sha256sum | cut -d' ' -f1)
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
