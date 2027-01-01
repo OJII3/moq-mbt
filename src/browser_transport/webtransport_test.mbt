@@ -32,7 +32,11 @@ test "webtransport setup drops native PATH and AUTHORITY options" {
       },
       {
         kind: @protocol.setup_option_moqt_implementation,
-        value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+        value: Data(
+          @protocol.implementation_name_bytes(
+            @protocol.native_probe_product_name,
+          ),
+        ),
       },
     ],
   }
@@ -48,7 +52,11 @@ test "webtransport setup drops native PATH and AUTHORITY options" {
       },
       {
         kind: @protocol.setup_option_moqt_implementation,
-        value: Data(@protocol.implementation_name_bytes("moq-mbt")),
+        value: Data(
+          @protocol.implementation_name_bytes(
+            @protocol.native_probe_product_name,
+          ),
+        ),
       },
     ],
   })

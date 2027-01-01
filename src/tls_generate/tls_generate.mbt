@@ -26,7 +26,7 @@ let generated_certificate_scalar_bytes : Int32 = 32
 /// Fixed subject common name. The Subject Alternative Name extension carries
 /// the requested hosts; this stays within the 64-character X.509 CN limit
 /// regardless of the host list.
-let generated_certificate_common_name : String = "moq-mbt"
+let generated_certificate_common_name : String = @protocol.native_probe_product_name
 
 ///|
 fn bytes_from_hex(hex : String) -> Bytes {

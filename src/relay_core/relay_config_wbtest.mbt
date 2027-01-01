@@ -24,7 +24,7 @@ test "relay setup advertises the relay options in ascending order" {
   assert_eq(setup.options[2].kind, 7UL)
   assert_eq(
     setup.options[2].value,
-    Data(@protocol.implementation_name_bytes("moq-mbt-relay")),
+    Data(@protocol.implementation_name_bytes(@protocol.relay_product_name)),
   )
   assert_eq(setup.options[3].kind, 8UL)
   assert_eq(setup.options[3].value, Integer(16UL))

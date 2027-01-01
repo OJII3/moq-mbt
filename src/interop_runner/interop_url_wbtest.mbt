@@ -88,7 +88,11 @@ test "setup_for_webtransport removes path and authority options" {
       { kind: @protocol.setup_option_authority, value: Data(b"localhost:443"), },
       {
         kind: @protocol.setup_option_moqt_implementation,
-        value: Data(b"moq-mbt"),
+        value: Data(
+          @protocol.implementation_name_bytes(
+            @protocol.native_probe_product_name,
+          ),
+        ),
       },
     ],
   }

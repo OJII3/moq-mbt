@@ -573,7 +573,7 @@ pub fn run_interop_client(args : Array[String]) -> Unit {
   }
   println("TAP version 14")
   println(
-    "# moq-mbt \{@protocol.implementation_version} Draft 22 native client",
+    "# \{@protocol.implementation_name(@protocol.native_probe_product_name)} Draft 22 native client",
   )
   println("# Relay: \{relay_url}")
   if endpoint.webtransport {
