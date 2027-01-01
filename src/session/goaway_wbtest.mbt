@@ -1279,4 +1279,8 @@ test "request migration exposes re-issue material and clears on timeout" {
   )
   ignore(subscriber.take_notices())
   assert_eq(subscriber.request_migration(request_id), None)
+  assert_eq(subscriber.next_deadline_ms(), None)
+  assert_eq(subscriber.receive(Clock(111UL)), Ok([]))
+  assert_eq(subscriber.next_deadline_ms(), None)
+  assert_eq(subscriber.take_notices(), [])
 }

@@ -121,10 +121,10 @@ test "accept_subscription previews namespace publisher allocation before committ
   )
   ignore(server.take_notices())
   let next_request_id = server.request_ids.peek()
-  let next_track_alias = server.requests.track_requests.next_track_alias
+  let next_track_alias = server.requests.next_track_alias
   let (preview_id, preview_alias) = server.preview_namespace_publisher()
   assert_eq(server.request_ids.peek(), next_request_id)
-  assert_eq(server.requests.track_requests.next_track_alias, next_track_alias)
+  assert_eq(server.requests.next_track_alias, next_track_alias)
   let actions = server
     .accept_subscription(InboundRequest::new(2UL, stream))
     .unwrap()

@@ -41,11 +41,11 @@ fn Session::track_status(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  self.requests.track_status.track_status_requests[request_id] = {
+  self.requests.insert_track_status_request(request_id, {
     track,
     parameters,
     core: RequestCore::new(self.buffer_counter, None),
-  }
+  })
   Ok(
     (
       request_id,
@@ -296,7 +296,8 @@ fn Session::receive_peer_track_status(
     parameters,
     core: RequestCore::new(self.buffer_counter, Some(stream)),
   }
-  self.requests.track_status.inbound_track_status[stream] = inbound
+  self.requests.map_peer_request(request_id, stream)
+  self.requests.insert_inbound_track_status(stream, inbound)
   self.set_request_stream_owner(stream, InboundTrackStatus(inbound.request_id))
   self.emit_notice(
     TrackStatus(
@@ -313,7 +314,7 @@ fn Session::end_track_status_local_request(
   request_id : RequestId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let request = match self.requests.track_status_request(request_id) {
     Some(value) => value
     None => return []
@@ -335,7 +336,7 @@ fn Session::end_inbound_track_status_request(
   stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let inbound = match self.requests.inbound_track_status(stream) {
     Some(value) => value
     None => return []

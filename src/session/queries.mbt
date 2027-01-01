@@ -236,7 +236,7 @@ pub fn Session::request_migration(
     is Some((stream, track, parameters)) else {
     return None
   }
-  guard self.router.request_goaway_message(stream) is Some(message) else {
+  guard self.goaways.request_goaway_message(stream) is Some(message) else {
     return None
   }
   Some({

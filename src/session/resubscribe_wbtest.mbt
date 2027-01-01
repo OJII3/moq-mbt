@@ -25,7 +25,7 @@ test "resubscribe validation fails before starting any desired request" {
   session.lifecycle = Ready
   session.peer_max_filter_ranges = 0UL
   assert_eq(session.resubscribe_desired(), Err(InvalidFilter))
-  assert_true(session.requests.track_requests.requests.is_empty())
+  assert_true(session.requests.records.is_empty())
   assert_eq(session.request_ids.peek(), 0UL)
 }
 

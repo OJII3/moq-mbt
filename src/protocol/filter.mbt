@@ -320,14 +320,20 @@ pub fn fetch_group_order(
 }
 
 ///|
-priv struct RangeFilterClause {
+/// One resolved Range Filter clause with its spans. This is the single
+/// representation used by both protocol validation and session evaluation.
+#derive(Eq, Debug)
+pub(all) struct RangeFilterClause {
   kind : UInt64
   property_type : UInt64?
   ranges : FixedArray[FilterSpan]
 }
 
 ///|
-priv struct RangeFilterSet {
+/// Range Filter clauses grouped by Set ID. Every clause in a set must match and
+/// any matching set admits the Object or Track.
+#derive(Eq, Debug)
+pub(all) struct RangeFilterSet {
   set_id : Byte
   clauses : Array[RangeFilterClause]
 }
@@ -360,7 +366,10 @@ fn append_range_filter_clause(
 }
 
 ///|
-fn range_filter_sets(
+/// Resolve the Range Filter parameters in `parameters` into Set ID groups.
+/// `track = true` selects Track Property filters; `false` selects Object
+/// filters.
+pub fn range_filter_sets_from_parameters(
   parameters : Array[MessageParameter],
   track : Bool,
 ) -> Array[RangeFilterSet] {
@@ -392,7 +401,9 @@ fn range_filter_sets(
 }
 
 ///|
-fn range_filter_property_matches(
+/// Whether the Object Property value for `property_type` in `properties`
+/// falls inside any inclusive span. Malformed property lists do not match.
+pub fn property_varint_values_match(
   properties : Bytes,
   property_type : UInt64,
   ranges : FixedArray[FilterSpan],
@@ -404,57 +415,52 @@ fn range_filter_property_matches(
 }
 
 ///|
-/// Whether an Object passes the Range Filter parameters in `parameters`.
-/// Object filters are grouped by Set ID: every clause in a set must match and
-/// any matching set admits the Object. No object filter admits everything.
-/// `publisher_priority` overrides the Track's default publisher priority when
-/// present.
-pub fn range_filters_allow_object(
-  parameters : Array[MessageParameter],
-  track_properties : Bytes,
+/// Whether an Object passes one Range Filter clause. The clause kind dispatch
+/// lives here so protocol validation and session evaluation share one
+/// definition of kinds 0x25-0x28.
+fn range_filter_clause_allows_object(
+  clause : RangeFilterClause,
   subgroup_id : UInt64?,
   object_id : UInt64,
-  publisher_priority : Byte?,
+  priority : UInt64,
   properties : Bytes,
 ) -> Bool {
-  let sets = range_filter_sets(parameters, false)
+  if clause.kind == parameter_subgroup_filter {
+    optional_value_in_filter_spans(subgroup_id, clause.ranges)
+  } else if clause.kind == parameter_object_id_filter {
+    value_in_filter_spans(object_id, clause.ranges)
+  } else if clause.kind == parameter_priority_filter {
+    value_in_filter_spans(priority, clause.ranges)
+  } else if clause.kind == parameter_object_property_filter {
+    match clause.property_type {
+      Some(property_type) =>
+        property_varint_values_match(properties, property_type, clause.ranges)
+      None => false
+    }
+  } else {
+    true
+  }
+}
+
+///|
+/// Whether an Object passes resolved Object Range Filter sets. No sets admits
+/// everything.
+pub fn range_filter_sets_allow_object(
+  sets : Array[RangeFilterSet],
+  subgroup_id : UInt64?,
+  object_id : UInt64,
+  priority : UInt64,
+  properties : Bytes,
+) -> Bool {
   if sets.is_empty() {
     return true
   }
-  let default_priority = match default_publisher_priority(track_properties) {
-    Ok(value) => value.to_uint64()
-    Err(_) => default_priority.to_uint64()
-  }
-  let priority = selected_publisher_priority(
-    match publisher_priority {
-      Some(value) => Some(value.to_uint64())
-      None => None
-    },
-    default_priority,
-  )
   for set in sets {
     let mut set_matches = true
     for clause in set.clauses {
-      let matches = if clause.kind == parameter_subgroup_filter {
-        optional_value_in_filter_spans(subgroup_id, clause.ranges)
-      } else if clause.kind == parameter_object_id_filter {
-        value_in_filter_spans(object_id, clause.ranges)
-      } else if clause.kind == parameter_priority_filter {
-        value_in_filter_spans(priority, clause.ranges)
-      } else if clause.kind == parameter_object_property_filter {
-        match clause.property_type {
-          Some(property_type) =>
-            range_filter_property_matches(
-              properties,
-              property_type,
-              clause.ranges,
-            )
-          None => false
-        }
-      } else {
-        true
-      }
-      if !matches {
+      if !range_filter_clause_allows_object(
+          clause, subgroup_id, object_id, priority, properties,
+        ) {
         set_matches = false
         break
       }
@@ -467,13 +473,12 @@ pub fn range_filters_allow_object(
 }
 
 ///|
-/// Whether a Track passes the Track Property Range Filter parameters in
-/// `parameters`. No track filter admits every Track.
-pub fn range_filters_allow_track(
-  parameters : Array[MessageParameter],
+/// Whether a Track passes resolved Track Property Range Filter sets. No sets
+/// admits every Track.
+pub fn range_filter_sets_allow_track(
+  sets : Array[RangeFilterSet],
   track_properties : Bytes,
 ) -> Bool {
-  let sets = range_filter_sets(parameters, true)
   if sets.is_empty() {
     return true
   }
@@ -482,7 +487,7 @@ pub fn range_filters_allow_track(
     for clause in set.clauses {
       let matches = match clause.property_type {
         Some(property_type) =>
-          range_filter_property_matches(
+          property_varint_values_match(
             track_properties,
             property_type,
             clause.ranges,
@@ -500,6 +505,63 @@ pub fn range_filters_allow_track(
   }
   false
 }
+
+///|
+/// Whether an Object passes the Range Filter parameters in `parameters`.
+/// Object filters are grouped by Set ID: every clause in a set must match and
+/// any matching set admits the Object. No object filter admits everything.
+/// `publisher_priority` overrides the Track's default publisher priority when
+/// present.
+pub fn range_filters_allow_object(
+  parameters : Array[MessageParameter],
+  track_properties : Bytes,
+  subgroup_id : UInt64?,
+  object_id : UInt64,
+  publisher_priority : Byte?,
+  properties : Bytes,
+) -> Bool {
+  let sets = range_filter_sets_from_parameters(parameters, false)
+  if sets.is_empty() {
+    return true
+  }
+  let default_priority = match default_publisher_priority(track_properties) {
+    Ok(value) => value.to_uint64()
+    Err(_) => default_priority.to_uint64()
+  }
+  let priority = selected_publisher_priority(
+    match publisher_priority {
+      Some(value) => Some(value.to_uint64())
+      None => None
+    },
+    default_priority,
+  )
+  range_filter_sets_allow_object(
+    sets, subgroup_id, object_id, priority, properties,
+  )
+}
+
+///|
+/// Whether a Track passes the Track Property Range Filter parameters in
+/// `parameters`. No track filter admits every Track.
+pub fn range_filters_allow_track(
+  parameters : Array[MessageParameter],
+  track_properties : Bytes,
+) -> Bool {
+  let sets = range_filter_sets_from_parameters(parameters, true)
+  range_filter_sets_allow_track(sets, track_properties)
+}
+
+///|
+pub extend RangeFilterClause with Debug::{to_repr}
+
+///|
+pub extend RangeFilterClause with Eq::{equal, not_equal}
+
+///|
+pub extend RangeFilterSet with Debug::{to_repr}
+
+///|
+pub extend RangeFilterSet with Eq::{equal, not_equal}
 
 ///|
 pub extend FilterSpan with Debug::{to_repr}

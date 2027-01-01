@@ -63,8 +63,7 @@ fn Session::receive_peer_subscribe_tracks(
         if range_filters_invalid(parameters, self.local_max_filter_ranges) {
           return Reject(@protocol.RequestErrorMessage::invalid_filter())
         }
-        for
-          (_, existing) in self.requests.subscription_tracks.inbound_subscribe_tracks {
+        for (_, existing) in self.requests.all_inbound_subscribe_tracks() {
           if existing.core.state.is_accepted() &&
             namespace_prefixes_overlap(existing.prefix, message.track_namespace) {
             return Reject(@protocol.RequestErrorMessage::prefix_overlap())
@@ -90,7 +89,8 @@ fn Session::receive_peer_subscribe_tracks(
     skipped: [],
     end_notified: false,
   }
-  self.requests.subscription_tracks.inbound_subscribe_tracks[stream] = inbound
+  self.requests.map_peer_request(request_id, stream)
+  self.requests.insert_inbound_subscribe_tracks(stream, inbound)
   self.set_request_stream_owner(
     stream,
     InboundSubscribeTracks(inbound.request_id),
@@ -174,7 +174,7 @@ fn Session::receive_peer_subscribe_tracks_update(
   if self.peer_request_id_seen(update_id) {
     return Err(DuplicateRequestId)
   }
-  match self.router.owner(stream) {
+  match self.streams.owner(stream) {
     Some(owner) if owner.family() == InboundSubscribeTracksFamily => ()
     _ => return Err(UnknownStream)
   }
@@ -223,7 +223,7 @@ fn Session::receive_peer_subscribe_tracks_update(
       @protocol.RequestErrorMessage::does_not_exist(),
     )
   }
-  for (_, other) in self.requests.subscription_tracks.inbound_subscribe_tracks {
+  for (_, other) in self.requests.all_inbound_subscribe_tracks() {
     if other.request_id != inbound.request_id &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, prefix) {
@@ -286,12 +286,12 @@ fn Session::subscribe_tracks(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  self.requests.subscription_tracks.subscribe_tracks_requests[request_id] = {
+  self.requests.insert_subscribe_tracks_request(request_id, {
     prefix,
     parameters,
     core: RequestCore::new(self.buffer_counter, None),
     pending_update: None,
-  }
+  })
   Ok(
     (
       request_id,
@@ -571,8 +571,7 @@ fn Session::accept_subscribe_tracks(
   if !inbound.core.state.is_pending() {
     return Err(UnexpectedMessage)
   }
-  for
-    (other_stream, other) in self.requests.subscription_tracks.inbound_subscribe_tracks {
+  for (other_stream, other) in self.requests.all_inbound_subscribe_tracks() {
     if other_stream != stream &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, inbound.prefix) {
@@ -665,8 +664,7 @@ fn Session::accept_subscribe_tracks_update(
     return Err(RequestUpdatePending)
   }
   let (_, prefix) = inbound.pending_updates[0]
-  for
-    (other_stream, other) in self.requests.subscription_tracks.inbound_subscribe_tracks {
+  for (other_stream, other) in self.requests.all_inbound_subscribe_tracks() {
     if other_stream != stream &&
       other.core.state.is_accepted() &&
       namespace_prefixes_overlap(other.prefix, prefix) {
@@ -853,7 +851,7 @@ fn Session::end_subscribe_tracks_local_request(
   request_id : RequestId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let request = match self.requests.subscribe_tracks_request(request_id) {
     Some(value) => value
     None => return []
@@ -876,7 +874,7 @@ fn Session::end_inbound_subscribe_tracks_request(
   stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
 ) -> Array[SessionAction] {
-  self.router.clear_request_goaway_deadline(stream)
+  self.clear_request_goaway_deadlines(stream)
   let inbound = match self.requests.inbound_subscribe_tracks(stream) {
     Some(value) => value
     None => return []

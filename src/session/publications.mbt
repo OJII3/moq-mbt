@@ -154,12 +154,12 @@ fn Session::insert_local_published_track(
     Err(error) => return Err(error)
   }
   let allocation = @lifecycle.allocate_track_alias(
-    self.requests.track_requests.next_track_alias,
+    self.requests.next_track_alias,
     self.track_aliases_in_use(),
   )
   let track_alias = TrackAlias(allocation.track_alias)
-  self.requests.track_requests.next_track_alias = allocation.next
-  self.requests.track_requests.requests[request_id] = {
+  self.requests.next_track_alias = allocation.next
+  self.requests.insert_track_request(request_id, {
     kind: Publishing,
     properties,
     track,
@@ -170,7 +170,6 @@ fn Session::insert_local_published_track(
     object_drain: {
       state: @lifecycle.ObjectDrainState::new(),
       pending_done: None,
-      pending_done_deadline: None,
       pending_done_expired: false,
       pending_done_timeout_ms: 0UL,
     },
@@ -189,8 +188,8 @@ fn Session::insert_local_published_track(
     update_failed: false,
     fill_parameters: None,
     namespace_publisher,
-  }
-  self.requests.track_requests.raise_group_id_cursor(track, initial_group_id)
+  })
+  self.requests.raise_group_id_cursor(track, initial_group_id)
   Ok((request_id, track_alias))
 }
 
@@ -215,7 +214,7 @@ fn Session::remove_published_track(
     return Err(UnexpectedMessage)
   }
   let related_streams : Array[StreamId] = []
-  for (stream, inbound) in self.requests.track_requests.inbound_subscriptions {
+  for (stream, inbound) in self.requests.all_inbound_subscriptions() {
     if inbound.publisher_request_id == Some(request_id) ||
       (inbound.publisher_request_id is None && inbound.track == request.track) {
       if !inbound.core.state.is_terminal() {
@@ -284,9 +283,9 @@ fn Session::receive_peer_publication(
     Some(value) => value
     None => return Err(UnexpectedPeerMessage)
   }
-  self.requests.track_requests.aliases[track_alias] = request_id
+  self.requests.map_peer_request(request_id, stream)
   let forward = subscription_forward(parameters)
-  self.requests.track_requests.requests[request_id] = {
+  self.requests.insert_track_request(request_id, {
     kind: Subscribing,
     properties: message.properties,
     track: message.track,
@@ -297,7 +296,6 @@ fn Session::receive_peer_publication(
     object_drain: {
       state: @lifecycle.ObjectDrainState::new(),
       pending_done: None,
-      pending_done_deadline: None,
       pending_done_expired: false,
       pending_done_timeout_ms: 0UL,
     },
@@ -328,7 +326,8 @@ fn Session::receive_peer_publication(
     update_failed: false,
     fill_parameters: None,
     namespace_publisher: false,
-  }
+  })
+  self.requests.register_track_alias(request_id, track_alias)
   self.set_request_stream_owner(stream, PublicationResponse(request_id))
   self.emit_notice(
     Publish(

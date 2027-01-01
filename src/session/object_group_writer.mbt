@@ -203,10 +203,7 @@ fn ObjectGroupWriter::rotate(
       return Err(error)
     }
   }
-  state.group_id = next_group_id
-  state.next_object_id = 0UL
-  state.finished = false
-  state.aborted = false
+  self.session.objects.group_states.remove(self.token)
   self.session.objects.group_states[next_token] = {
     subscription_stream,
     group_id: next_group_id,
@@ -286,7 +283,12 @@ fn Session::finish_pending_group(
         Err(error) => return Err(error)
       }
       pending.finish_requested = true
-      pending.finish_time_ms = Some(self.current_time())
+      let now_ms = self.current_time()
+      pending.finish_time_ms = Some(now_ms)
+      self.deadlines.set(
+        PendingObjectFinish(token),
+        self.subgroup_deadline(pending.subscription_stream, now_ms),
+      )
       Ok([])
     }
     None => Err(UnknownStream)
@@ -302,6 +304,8 @@ fn Session::cancel_pending_group(
   match self.objects.pending(token) {
     Some(pending) => {
       pending.cancelled_error_code = Some(code)
+      self.deadlines.clear_key(PendingObjectFinish(token))
+      self.objects.group_states.remove(token)
       Ok([])
     }
     None => Err(UnknownStream)
@@ -314,7 +318,7 @@ fn Session::abort_outgoing_object_stream(
   stream : StreamId,
   code : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  guard self.objects.outgoing(stream) is Some(outgoing) else {
+  guard self.streams.outgoing(stream) is Some(outgoing) else {
     return Err(UnknownStream)
   }
   let subscription_stream = outgoing.subscription_stream

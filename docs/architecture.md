@@ -168,7 +168,7 @@ driver は開設や書き込みの完了、失敗をセッションイベント�
 
 ## Session の状態所有
 
-`Session` をプロトコル操作の公開 API とし、Request ID、Track Alias、リクエストの応答・終了状態、購読、および Object stream の状態を所有させる。双方向の request stream からプロトコル上の所有者への索引は `Session` の単一の route map に集約し、request stream の route は双方向とも閉じた後に tombstone として残して終了後に遅れて届いた event の誤配送を防ぐ。tombstone は `SessionConfig::max_closed_request_stream_routes` で上限を設け、上限超過時は最も古い closed route から退避する。Publisher / Subscriber の利便 API が必要になった場合は、`Session` の操作と通知を使う上位のラッパーとして構築する。
+`Session` をプロトコル操作の公開 API とし、Request ID、Track Alias、リクエストの応答・終了状態、購読、および Object stream の状態を所有させる。`StreamId` ごとの route・stream kind・受信 buffer・purpose・tombstone/discarded marker・Object/Fetch payload は `StreamTable` の単一エントリが所有し、request family の状態は `RequestTable` が `RequestKey` ごとの `RequestRecord` に集約する。request stream の route は双方向とも閉じた後に tombstone として残して終了後に遅れて届いた event の誤配送を防ぎ、`SessionConfig::max_closed_request_stream_routes` を超えた分は discarded marker へ退避する。session timer は `DeadlineRegistry` が期限キーごとに単一所有し、`next_deadline_ms` は最小期限から導出する。Publisher / Subscriber の利便 API が必要になった場合は、`Session` の操作と通知を使う上位のラッパーとして構築する。
 
 要求の受理段階（pending / accepted / terminal）は共有の `RequestPhase` として扱い、`RequestLifetime` の送受信方向の終了とは別の状態にする。terminal でも `PUBLISH_DONE` 後の Object drain が残るため、stream 数・稼働数・保留中の完了通知と drain 完了条件は `ObjectDrain` に集約する。受信した `PUBLISH_DONE` は `publish_done_drain_timeout_ms` と subscription の delivery timeout の大きい方で timer を張り、Stream Count と観測 stream 数が一致して稼働 stream がなくなった時点で通知を解放する。Stream Count が `2^64-1`（publisher が数を確定できない）の場合は最大値を待てないため、現在開いている stream が閉じた時点で解放し、それ以降に開いた stream は破棄する。これは Draft 22 §9.9 が timer その他の機構を許すことに対応し、遅れて開く stream を届けられない代わりに subscription state が永久に残るのを防ぐ。`PUBLISH_DONE` 受信時に開いている fill fetch は、通知の解放（drain 完了または timer 満了）まで停止しないので、in-flight の fill Object は先に配送される。paused subscription（`FORWARD=0`）への Object / Object Datagram 送信は `SubscriptionNotAccepted` で拒否する。
 
@@ -238,21 +238,21 @@ fill fetch は subscription のパラメータ（`GROUP_ORDER`、range filters �
 
 `src/session` は 1 パッケージだが、ファイルを責務単位で分ける。
 
-- `session.mbt` / `session_lifecycle.mbt` / `state.mbt`: `Session` の公開状態、ライフサイクル、時計、`ControlState`、`finish_actions` による送信待ち会計。未送信 action の所有者は `Session::pending_sends` と `pending_datagram_sends` のみで、`finish_actions` が action 配列から計上し、`SendCompleted` / `SendStopped` が減算する。record ごとの送信待ちカウンタは持たない。
-- `request_table.mbt` / `request_core.mbt` / `request_phase.mbt` / `request_registry.mbt` / `request_streams.mbt` / `stream_router.mbt`: request family の record と stream route、route tombstone、peer request/update ID、request-stream GOAWAY。
-- `requests.mbt` / `fetch.mbt` / `namespaces.mbt` / `namespace_subscriptions.mbt` / `subscribe_tracks.mbt` / `track_status.mbt` / `publications.mbt` / `updates.mbt` / `resubscribe.mbt`: family 別の送受信と受理/拒否操作。peer 要求の受理は `peer_requests.mbt` の `begin_inbound_request` に集約する。
-- `objects.mbt` / `object_stream_registry.mbt` / `object_stream_host.mbt` / `object_group_writer.mbt` / `object_writer.mbt` / `early_data.mbt` / `delivery.mbt`: Object/Subgroup の送受信、writer 状態（`ObjectGroupState`）、早期データ、delivery timeout。
-- `auth_token.mbt` / `filters.mbt` / `group_ids.mbt` / `track.mbt` / `track_validation.mbt` / `malformed_track.mbt` / `config.mbt` / `effects.mbt` / `error.mbt` / `notice_*.mbt`: Authorization Token、filter、Group ID、malformed-track 検証（Track ごとの FIFO が予算を所有し、session 合計は FIFO 長から導出）、設定、effects 契約、エラー分類、通知。
+- `session.mbt` / `session_lifecycle.mbt` / `state.mbt` / `deadline_registry.mbt` / `request_goaway.mbt`: `Session` の公開状態、ライフサイクル、時計、`ControlState`、`DeadlineRegistry`（全 session timer の単一所有者で、`next_deadline_ms` は最小期限から導出する）、`RequestGoAwayState`（request-stream GOAWAY のメッセージと送信済みフラグ）、`finish_actions` による送信待ち会計。未送信 action の所有者は `Session::pending_sends` と `pending_datagram_sends` のみで、`finish_actions` が action 配列から計上し、`SendCompleted` / `SendStopped` が減算する。record ごとの送信待ちカウンタは持たない。
+- `stream_table.mbt` / `request_table.mbt` / `request_record.mbt` / `request_core.mbt` / `request_phase.mbt` / `request_registry.mbt` / `request_streams.mbt`: `StreamTable` が `StreamId` ごとの route・stream kind・受信 buffer・purpose・tombstone/discarded marker・Object/Fetch payload を単一エントリで所有し、`RequestTable` が `RequestRecord` 集約（family payload・Track Alias・公開位置・joining location・child stream/fetch/token 参照）と派生索引、peer request/update ID を所有する。request stream route と tombstone もここで扱う。
+- `requests.mbt` / `request_responses.mbt` / `track_requests.mbt` / `request_cancel.mbt` / `fetch.mbt` / `fetch_data.mbt` / `fetch_response.mbt` / `fill_fetch.mbt` / `namespaces.mbt` / `namespace_subscriptions.mbt` / `namespace_messages.mbt` / `namespace_subscription_lifecycle.mbt` / `subscribe_tracks.mbt` / `track_status.mbt` / `publications.mbt` / `updates.mbt` / `resubscribe.mbt`: family 別の送受信と受理/拒否操作。peer 要求の受理は `peer_requests.mbt` の `begin_inbound_request` に集約する。
+- `objects.mbt` / `object_streams.mbt` / `object_datagrams.mbt` / `object_stream_registry.mbt` / `object_stream_host.mbt` / `object_group_writer.mbt` / `object_writer.mbt` / `early_data.mbt` / `delivery.mbt`: Object/Subgroup の送受信、token-keyed writer 状態（`ObjectGroupState`）、早期データ、delivery timeout。
+- `auth_token.mbt` / `auth_token_outbound.mbt` / `filters.mbt` / `group_ids.mbt` / `track.mbt` / `track_validation.mbt` / `malformed_track.mbt` / `config.mbt` / `effects.mbt` / `error.mbt` / `notice_*.mbt`: Authorization Token の cache・受信解決・送信準備/確定、filter、Group ID、malformed-track 検証（Track ごとの FIFO が予算を所有し、session 合計は FIFO 長から導出）、設定、effects 契約、エラー分類、通知。
 - `client_handshake.mbt` / `server_handshake.mbt` / `setup_handshake.mbt` / `setup_options.mbt`: SETUP 交換と WebTransport 用 SETUP 変換。
 - `session_effects_generated.mbt`: 生成物。手で編集しない。
 
 ### 時計と peer 入力
 
-peer 入力の処理はローカル前提エラー (`ClockNotInitialized`) を返さない。時計未初期化の間に届いた timeout 付き request-stream GOAWAY は期限なしで受理し、最初の `Clock` イベントで `timeout_ms` から期限を計算して timer に載せる。`PUBLISH_DONE` の drain timer も同じく最初の `Clock` で武装する。session は clock-blocked stream map を持たず、buffer に残ったフレームを後から再走査しない。ローカル操作（`send_goaway` や timeout 付き `send_request_goaway`）だけが時計未初期化を `ClockNotInitialized` として返す。
+peer 入力の処理はローカル前提エラー (`ClockNotInitialized`) を返さない。時計未初期化の間に届いた timeout 付き request-stream GOAWAY は期限なしで受理し、最初の `Clock` イベントで `timeout_ms` から期限を計算して timer に載せる。この武装は時計の初期化遷移で一度だけ行い、期限切れや request stream 終了で期限を消した後に再武装しない。`PUBLISH_DONE` の drain timer も同じく最初の `Clock` で武装する。session は clock-blocked stream map を持たず、buffer に残ったフレームを後から再走査しない。ローカル操作（`send_goaway` や timeout 付き `send_request_goaway`）だけが時計未初期化を `ClockNotInitialized` として返す。
 
 ## driver と browser_transport の設定・失敗
 
-`SessionDriverConfig` の `0` / 負値は `SessionDriver::new` が負値を `0` に正規化し、全 pending 上限で「容量 0」、全 in-flight 上限で「無制限」、staging 上限で「staging 無効」として扱う。既定値は in-flight opens 8 / sends 128 / datagrams 32、pending actions 1024 / bytes 16 MiB、send chunk 64 KiB、pending notices 1024 / bytes 16 MiB、opened streams 1024、deferred actions 4096 / bytes 64 MiB、`pending_overflow = Backpressure`。
+`SessionDriverConfig` の `0` / 負値は `SessionDriver::new` が負値を `0` に正規化し、全 pending 上限で「容量 0」、全 in-flight 上限で「無制限」、staging 上限で「staging 無効」として扱う。`max_send_chunk_bytes` の `0`（負値の正規化後を含む）は 1 byte に clamp され、書き込みは 1 byte ずつ進む（空の FIN は空のまま送る）。既定値は in-flight opens 8 / sends 128 / datagrams 32、pending actions 1024 / bytes 16 MiB、send chunk 64 KiB、pending notices 1024 / bytes 16 MiB、opened streams 1024、deferred actions 4096 / bytes 64 MiB、`pending_overflow = Backpressure`。
 
 `WebTransportConfig` の既定値と `0` の意味は次のとおり。`WebTransportConnection::connect` が負値を `0` に正規化する。
 

@@ -137,6 +137,7 @@ test "object group writer aborts a pending stream on open" {
   let (group, token) = writer_group_open(publisher, 0UL)
   assert_eq(group.send(b"queued"), Err(ObjectStreamNotReady))
   assert_eq(group.abort(5UL), Ok([]))
+  assert_true(publisher.objects.group_states.is_empty())
   assert_eq(
     publisher.receive(StreamOpened(Object(token), StreamId(50))),
     Ok([AbortSend(StreamId(50), 5UL)]),
@@ -151,11 +152,12 @@ test "object group writer aborts an open stream without FIN" {
   ignore(publisher.take_notices())
   ignore(group.send(b"payload"))
   assert_eq(group.abort(6UL), Ok([AbortSend(StreamId(50), 6UL)]))
+  assert_true(publisher.objects.group_states.is_empty())
   assert_eq(publisher.take_notices(), [
     Stream(StreamSendFinishedNotice(50, Reset)),
   ])
 
-  assert_eq(group.send(b"late"), Err(UnexpectedMessage))
+  assert_eq(group.send(b"late"), Err(ObjectStreamNotReady))
 }
 
 ///|
@@ -367,4 +369,32 @@ test "session queries resolve tracks and aliases for routing" {
   cancellation_accept_peer_subscription(publisher, 1UL, 40, track, 1UL)
   assert_eq(publisher.subscription_track(40), Some(track))
   assert_eq(publisher.subscription_track(99L), None)
+}
+
+///|
+test "rotation replaces the old group state and close empties group_states" {
+  let publisher = publisher_started()
+  let (group, token) = writer_group_open(publisher, 0UL)
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))))
+  ignore(publisher.take_notices())
+  ignore(group.send(b"first"))
+  let rotate = group.rotate().unwrap()
+  let next_token = match rotate {
+    [SendFin(StreamId(50), _), OpenStream(Unidirectional, Object(token))] =>
+      token
+    _ => fail("expected FIN and the next OpenStream")
+  }
+  assert_eq(publisher.objects.group_states.length(), 1)
+  assert_true(publisher.objects.group_states.get(token) is None)
+  assert_eq(
+    publisher.objects.group_states.get(next_token).unwrap().group_id,
+    1UL,
+  )
+  assert_eq(group.group_id(), 1UL)
+  ignore(publisher.receive(StreamOpened(Object(next_token), StreamId(52))))
+  ignore(publisher.take_notices())
+  ignore(group.finish().unwrap())
+  ignore(publisher.receive(StreamDataCommitted(StreamId(52))).unwrap())
+  assert_true(publisher.objects.group_states.is_empty())
+  assert_true(publisher.objects.group_states.get(next_token) is None)
 }

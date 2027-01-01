@@ -190,6 +190,38 @@ pub fn Session::reject_fetch_update_effects(
 }
 
 ///|
+/// Effects-returning form of `Session::publish_application_namespace`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::publish_application_namespace_effects(
+  self : Session,
+  ns : @protocol.TrackNamespace,
+) -> Result[SessionEffects, SessionError] {
+  let notice_start = self.notices.length()
+  match self.publish_application_namespace(ns) {
+    Ok(actions) => Ok(self.effects_since(notice_start, actions))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `Session::withdraw_application_namespace`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::withdraw_application_namespace_effects(
+  self : Session,
+  ns : @protocol.TrackNamespace,
+) -> Result[SessionEffects, SessionError] {
+  let notice_start = self.notices.length()
+  match self.withdraw_application_namespace(ns) {
+    Ok(actions) => Ok(self.effects_since(notice_start, actions))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
 /// Effects-returning form of `Session::subscribe_namespace`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
 pub fn Session::subscribe_namespace_effects(
   self : Session,
@@ -295,38 +327,6 @@ pub fn Session::reject_namespace_subscription_effects(
 }
 
 ///|
-/// Effects-returning form of `Session::publish_application_namespace`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
-pub fn Session::publish_application_namespace_effects(
-  self : Session,
-  ns : @protocol.TrackNamespace,
-) -> Result[SessionEffects, SessionError] {
-  let notice_start = self.notices.length()
-  match self.publish_application_namespace(ns) {
-    Ok(actions) => Ok(self.effects_since(notice_start, actions))
-    Err(error) => {
-      self.rollback_notices(notice_start)
-      Err(error)
-    }
-  }
-}
-
-///|
-/// Effects-returning form of `Session::withdraw_application_namespace`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
-pub fn Session::withdraw_application_namespace_effects(
-  self : Session,
-  ns : @protocol.TrackNamespace,
-) -> Result[SessionEffects, SessionError] {
-  let notice_start = self.notices.length()
-  match self.withdraw_application_namespace(ns) {
-    Ok(actions) => Ok(self.effects_since(notice_start, actions))
-    Err(error) => {
-      self.rollback_notices(notice_start)
-      Err(error)
-    }
-  }
-}
-
-///|
 /// Effects-returning form of `Session::publish_namespace`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
 pub fn Session::publish_namespace_effects(
   self : Session,
@@ -422,6 +422,42 @@ pub fn Session::reject_namespace_update_effects(
   let notice_start = self.notices.length()
   match self.reject_namespace_update(update, error) {
     Ok(actions) => Ok(self.effects_since(notice_start, actions))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `Session::send_object_datagram`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::send_object_datagram_effects(
+  self : Session,
+  subscription_stream : StreamId,
+  datagram : @protocol.ObjectDatagram,
+) -> Result[(DatagramToken, SessionEffects), SessionError] {
+  let notice_start = self.notices.length()
+  match self.send_object_datagram(subscription_stream, datagram) {
+    Ok((value, actions)) =>
+      Ok((value, self.effects_since(notice_start, actions)))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `Session::send_object_datagram_for_track`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::send_object_datagram_for_track_effects(
+  self : Session,
+  track : @protocol.TrackName,
+  datagram : @protocol.ObjectDatagram,
+) -> Result[(Array[DatagramToken], SessionEffects), SessionError] {
+  let notice_start = self.notices.length()
+  match self.send_object_datagram_for_track(track, datagram) {
+    Ok((value, actions)) =>
+      Ok((value, self.effects_since(notice_start, actions)))
     Err(error) => {
       self.rollback_notices(notice_start)
       Err(error)
@@ -558,55 +594,6 @@ pub fn ObjectGroupWriter::abort_effects(
 }
 
 ///|
-/// Effects-returning form of `ObjectGroupWriter::begin_object`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
-pub fn ObjectGroupWriter::begin_object_effects(
-  self : ObjectGroupWriter,
-  payload_length : UInt64,
-  properties~ : Bytes = b"",
-) -> Result[(ObjectWriter, SessionEffects), SessionError] {
-  let notice_start = self.session.notices.length()
-  match self.begin_object(payload_length, properties~) {
-    Ok((value, actions)) =>
-      Ok((value, self.session.effects_since(notice_start, actions)))
-    Err(error) => {
-      self.session.rollback_notices(notice_start)
-      Err(error)
-    }
-  }
-}
-
-///|
-/// Effects-returning form of `ObjectWriter::write`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
-pub fn ObjectWriter::write_effects(
-  self : ObjectWriter,
-  chunk : Bytes,
-) -> Result[SessionEffects, SessionError] {
-  let notice_start = self.session.notices.length()
-  match self.write(chunk) {
-    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
-    Err(error) => {
-      self.session.rollback_notices(notice_start)
-      Err(error)
-    }
-  }
-}
-
-///|
-/// Effects-returning form of `ObjectWriter::finish`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
-pub fn ObjectWriter::finish_effects(
-  self : ObjectWriter,
-) -> Result[SessionEffects, SessionError] {
-  let notice_start = self.session.notices.length()
-  match self.finish() {
-    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
-    Err(error) => {
-      self.session.rollback_notices(notice_start)
-      Err(error)
-    }
-  }
-}
-
-///|
 /// Effects-returning form of `Session::open_object_stream`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
 pub fn Session::open_object_stream_effects(
   self : Session,
@@ -634,42 +621,6 @@ pub fn Session::send_object_effects(
   let notice_start = self.notices.length()
   match self.send_object(stream, frame) {
     Ok(actions) => Ok(self.effects_since(notice_start, actions))
-    Err(error) => {
-      self.rollback_notices(notice_start)
-      Err(error)
-    }
-  }
-}
-
-///|
-/// Effects-returning form of `Session::send_object_datagram`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
-pub fn Session::send_object_datagram_effects(
-  self : Session,
-  subscription_stream : StreamId,
-  datagram : @protocol.ObjectDatagram,
-) -> Result[(DatagramToken, SessionEffects), SessionError] {
-  let notice_start = self.notices.length()
-  match self.send_object_datagram(subscription_stream, datagram) {
-    Ok((value, actions)) =>
-      Ok((value, self.effects_since(notice_start, actions)))
-    Err(error) => {
-      self.rollback_notices(notice_start)
-      Err(error)
-    }
-  }
-}
-
-///|
-/// Effects-returning form of `Session::send_object_datagram_for_track`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
-pub fn Session::send_object_datagram_for_track_effects(
-  self : Session,
-  track : @protocol.TrackName,
-  datagram : @protocol.ObjectDatagram,
-) -> Result[(Array[DatagramToken], SessionEffects), SessionError] {
-  let notice_start = self.notices.length()
-  match self.send_object_datagram_for_track(track, datagram) {
-    Ok((value, actions)) =>
-      Ok((value, self.effects_since(notice_start, actions)))
     Err(error) => {
       self.rollback_notices(notice_start)
       Err(error)
@@ -741,6 +692,55 @@ pub fn Session::publish_done_effects(
     Ok(actions) => Ok(self.effects_since(notice_start, actions))
     Err(error) => {
       self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `ObjectGroupWriter::begin_object`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn ObjectGroupWriter::begin_object_effects(
+  self : ObjectGroupWriter,
+  payload_length : UInt64,
+  properties~ : Bytes = b"",
+) -> Result[(ObjectWriter, SessionEffects), SessionError] {
+  let notice_start = self.session.notices.length()
+  match self.begin_object(payload_length, properties~) {
+    Ok((value, actions)) =>
+      Ok((value, self.session.effects_since(notice_start, actions)))
+    Err(error) => {
+      self.session.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `ObjectWriter::write`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn ObjectWriter::write_effects(
+  self : ObjectWriter,
+  chunk : Bytes,
+) -> Result[SessionEffects, SessionError] {
+  let notice_start = self.session.notices.length()
+  match self.write(chunk) {
+    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
+    Err(error) => {
+      self.session.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `ObjectWriter::finish`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn ObjectWriter::finish_effects(
+  self : ObjectWriter,
+) -> Result[SessionEffects, SessionError] {
+  let notice_start = self.session.notices.length()
+  match self.finish() {
+    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
+    Err(error) => {
+      self.session.rollback_notices(notice_start)
       Err(error)
     }
   }
@@ -823,68 +823,6 @@ pub fn Session::remove_published_track_effects(
   let notice_start = self.notices.length()
   match self.remove_published_track(request_id) {
     Ok(_) => Ok(self.effects_since(notice_start, []))
-    Err(error) => {
-      self.rollback_notices(notice_start)
-      Err(error)
-    }
-  }
-}
-
-///|
-/// Effects-returning form of `Session::publish_track`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
-pub fn Session::publish_track_effects(
-  self : Session,
-  track : @protocol.TrackName,
-  track_alias : TrackAlias,
-  initial_group_id~ : UInt64 = 0UL,
-  properties~ : Bytes = b"",
-  parameters~ : Array[@protocol.MessageParameter] = [],
-) -> Result[(RequestId, SessionEffects), SessionError] {
-  let notice_start = self.notices.length()
-  match
-    self.publish_track(
-      track,
-      track_alias,
-      initial_group_id~,
-      properties~,
-      parameters~,
-    ) {
-    Ok((value, actions)) =>
-      Ok((value, self.effects_since(notice_start, actions)))
-    Err(error) => {
-      self.rollback_notices(notice_start)
-      Err(error)
-    }
-  }
-}
-
-///|
-/// Effects-returning form of `Session::subscribe_track`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
-pub fn Session::subscribe_track_effects(
-  self : Session,
-  track : @protocol.TrackName,
-  parameters~ : Array[@protocol.MessageParameter] = [],
-) -> Result[(RequestId, SessionEffects), SessionError] {
-  let notice_start = self.notices.length()
-  match self.subscribe_track(track, parameters~) {
-    Ok((value, actions)) =>
-      Ok((value, self.effects_since(notice_start, actions)))
-    Err(error) => {
-      self.rollback_notices(notice_start)
-      Err(error)
-    }
-  }
-}
-
-///|
-/// Effects-returning form of `Session::finish_subscription_updates`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
-pub fn Session::finish_subscription_updates_effects(
-  self : Session,
-  request_id : RequestId,
-) -> Result[SessionEffects, SessionError] {
-  let notice_start = self.notices.length()
-  match self.finish_subscription_updates(request_id) {
-    Ok(actions) => Ok(self.effects_since(notice_start, actions))
     Err(error) => {
       self.rollback_notices(notice_start)
       Err(error)
@@ -1109,6 +1047,68 @@ pub fn Session::publish_skipped_effects(
 ) -> Result[SessionEffects, SessionError] {
   let notice_start = self.notices.length()
   match self.publish_skipped(request_id, track) {
+    Ok(actions) => Ok(self.effects_since(notice_start, actions))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `Session::publish_track`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::publish_track_effects(
+  self : Session,
+  track : @protocol.TrackName,
+  track_alias : TrackAlias,
+  initial_group_id~ : UInt64 = 0UL,
+  properties~ : Bytes = b"",
+  parameters~ : Array[@protocol.MessageParameter] = [],
+) -> Result[(RequestId, SessionEffects), SessionError] {
+  let notice_start = self.notices.length()
+  match
+    self.publish_track(
+      track,
+      track_alias,
+      initial_group_id~,
+      properties~,
+      parameters~,
+    ) {
+    Ok((value, actions)) =>
+      Ok((value, self.effects_since(notice_start, actions)))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `Session::subscribe_track`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::subscribe_track_effects(
+  self : Session,
+  track : @protocol.TrackName,
+  parameters~ : Array[@protocol.MessageParameter] = [],
+) -> Result[(RequestId, SessionEffects), SessionError] {
+  let notice_start = self.notices.length()
+  match self.subscribe_track(track, parameters~) {
+    Ok((value, actions)) =>
+      Ok((value, self.effects_since(notice_start, actions)))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `Session::finish_subscription_updates`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::finish_subscription_updates_effects(
+  self : Session,
+  request_id : RequestId,
+) -> Result[SessionEffects, SessionError] {
+  let notice_start = self.notices.length()
+  match self.finish_subscription_updates(request_id) {
     Ok(actions) => Ok(self.effects_since(notice_start, actions))
     Err(error) => {
       self.rollback_notices(notice_start)

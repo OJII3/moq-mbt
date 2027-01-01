@@ -2428,7 +2428,12 @@ test "a fill stream restores the subscription fill fetch when it was discarded" 
     Ok([]),
   )
   ignore(client.take_notices())
-  client.requests.fetch.fetches.remove(subscription_id)
+  ignore(
+    client.requests.remove_record(
+      FetchRecord(subscription_id),
+      client.config.max_completed_requests,
+    ),
+  )
 
   let object = @protocol.FetchObject::{
     group_id: 0UL,

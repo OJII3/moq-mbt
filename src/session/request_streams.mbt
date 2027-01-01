@@ -144,7 +144,7 @@ fn Session::request_stream_error_disposition(
   self : Session,
   stream : StreamId,
 ) -> RequestStreamErrorDisposition {
-  match self.router.owner(stream) {
+  match self.streams.owner(stream) {
     None => StopStreamOnly
     Some(owner) =>
       match owner.family() {
@@ -173,7 +173,7 @@ fn Session::validate_inbound_request_route(
   request : InboundRequest,
   family : InboundRouteFamily,
 ) -> Result[Unit, SessionError] {
-  let route_id = match self.router.owner(request.stream) {
+  let route_id = match self.streams.owner(request.stream) {
     Some(owner) if owner.inbound_route_family() == Some(family) =>
       owner.request_id()
     _ => return Err(UnknownStream)
@@ -190,7 +190,7 @@ fn Session::validate_inbound_request_update_route(
   update : InboundRequestUpdate,
   family : InboundRouteFamily,
 ) -> Result[Unit, SessionError] {
-  let route_id = match self.router.owner(update.stream) {
+  let route_id = match self.streams.owner(update.stream) {
     Some(owner) if owner.inbound_route_family() == Some(family) =>
       owner.request_id()
     _ => return Err(UnknownStream)
@@ -207,11 +207,11 @@ fn Session::inbound_request_stream_for_family(
   request_id : RequestId,
   family : InboundRouteFamily,
 ) -> Result[StreamId, SessionError] {
-  let stream = match self.router.peer_request_stream(request_id) {
+  let stream = match self.requests.peer_request_stream(request_id) {
     Some(value) => value
     None => return Err(UnknownRequest)
   }
-  match self.router.owner(stream) {
+  match self.streams.owner(stream) {
     Some(owner) if owner.inbound_route_family() == Some(family) => Ok(stream)
     _ => Err(UnknownRequest)
   }
@@ -223,7 +223,7 @@ fn Session::set_request_stream_owner(
   stream : StreamId,
   owner : RequestStreamOwner,
 ) -> Unit {
-  self.router.set_owner(stream, owner)
+  self.streams.set_owner(stream, owner)
   self.refresh_request_stream_route(stream)
 }
 
@@ -257,7 +257,7 @@ fn Session::update_request_stream_route_lifetime_for_stream(
   stream : StreamId,
   update : (@lifecycle.RequestLifetime) -> @lifecycle.RequestLifetime,
 ) -> @lifecycle.RequestLifetime? {
-  guard self.router.owner(stream) is Some(owner) else { return None }
+  guard self.streams.owner(stream) is Some(owner) else { return None }
   self.update_request_stream_route_lifetime(stream, owner, update)
 }
 
@@ -280,7 +280,7 @@ fn Session::transition_request_stream_route_lifetime(
   event : @lifecycle.RequestLifetimeEvent,
   stream_open : Bool,
 ) -> @lifecycle.RequestLifetimeUpdate? {
-  guard self.router.owner(stream) is Some(owner) else { return None }
+  guard self.streams.owner(stream) is Some(owner) else { return None }
   guard self.request_stream_route_lifetime(stream, owner) is Some(lifetime) else {
     return None
   }
@@ -298,8 +298,8 @@ fn Session::refresh_request_stream_route(
   self : Session,
   stream : StreamId,
 ) -> Unit {
-  guard self.router.owner(stream) is Some(owner) else { return }
-  if self.router.is_closed_route(stream) {
+  guard self.streams.owner(stream) is Some(owner) else { return }
+  if self.streams.is_closed_route(stream) {
     return
   }
   guard self.request_stream_route_lifetime(stream, owner) is Some(lifetime) else {
@@ -308,16 +308,15 @@ fn Session::refresh_request_stream_route(
   if !lifetime.local_send_closed || !lifetime.peer_send_closed {
     return
   }
-  self.router.mark_closed_route(stream)
+  self.streams.mark_closed_route(stream)
   self.evict_closed_request_stream_routes()
 }
 
 ///|
 fn Session::evict_closed_request_stream_routes(self : Session) -> Unit {
   let limit = self.config.max_closed_request_stream_routes
-  for oldest in self.router.evict_closed_routes(limit) {
-    self.release_inbound_buffer(oldest)
-    self.release_peer_update_ids_for_stream(oldest)
+  for oldest in self.streams.evict_closed_routes(limit) {
+    self.clear_request_stream_companions(oldest)
   }
 }
 
@@ -326,17 +325,17 @@ fn Session::clear_discarded_stream_marker(
   self : Session,
   stream : StreamId,
 ) -> Unit {
-  self.router.clear_discarded_stream(stream)
+  self.streams.clear_discarded_stream(stream)
 }
 
 ///|
 fn Session::request_stream_exists(self : Session, stream : StreamId) -> Bool {
-  self.router.has_route(stream)
+  self.streams.has_route(stream)
 }
 
 ///|
 fn Session::request_stream_id(self : Session, stream : StreamId) -> RequestId {
-  match self.router.owner(stream) {
+  match self.streams.owner(stream) {
     Some(owner) => owner.request_id()
     None => RequestId(0UL)
   }
@@ -347,7 +346,7 @@ fn Session::finish_non_fetch_request_stream(
   self : Session,
   stream : StreamId,
 ) -> Result[Array[SessionAction], SessionError]? {
-  guard self.router.owner(stream) is Some(owner) else { return None }
+  guard self.streams.owner(stream) is Some(owner) else { return None }
   self.release_outbound_auth_tokens_on_stream(stream)
   let result = match owner.family() {
     TrackStatusRequestFamily =>
@@ -419,6 +418,7 @@ fn Session::finish_track_request_stream(
     request.mark_terminal()
     request.pending_local_update = None
     request.object_drain.cancel()
+    self.deadlines.clear_key(PublishDoneDrain(request_id))
     let actions : Array[SessionAction] = []
     actions.append(self.cancel_incoming_object_streams(request_id, error_code))
     actions.append(
@@ -452,7 +452,7 @@ fn Session::finish_inbound_subscription_stream(
 
 ///|
 fn Session::note_request_local_fin(self : Session, stream : StreamId) -> Unit {
-  guard self.router.owner(stream) is Some(owner) else { return }
+  guard self.streams.owner(stream) is Some(owner) else { return }
   match
     self.update_request_stream_route_lifetime(stream, owner, fn(lifetime) {
       lifetime.advance(LocalFin, true)
@@ -480,7 +480,7 @@ fn Session::request_local_fin_actions(
   self : Session,
   stream : StreamId,
 ) -> Array[SessionAction] {
-  guard self.router.owner(stream) is Some(owner) else { return [] }
+  guard self.streams.owner(stream) is Some(owner) else { return [] }
   match self.request_stream_route_lifetime(stream, owner) {
     Some(lifetime) if lifetime.local_send_closed => return []
     Some(_) => ()

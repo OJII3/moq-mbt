@@ -33,6 +33,10 @@ fn Session::reject_published_subscription_updates(
     }
   } else if self.requests.inbound_subscription(stream) is Some(inbound) {
     inbound.core.state = Terminal
+    self.requests.relink_inbound_subscription(
+      stream,
+      inbound.publisher_request_id,
+    )
   }
   subscription.pending_failure = Some({
     code: 8UL,
@@ -545,6 +549,7 @@ fn Session::accept_subscription_update(
     subscription.parameters,
     @protocol.track_property_subgroup_delivery_timeout,
   )
+  self.refresh_pending_object_finish_deadlines(stream)
   if !was_forwarding && forwarding {
     subscription.joining_location = match response_largest {
       Some((group_id, object_id)) =>
@@ -650,7 +655,13 @@ fn Session::reject_subscription_update(
   match self.subscription_stream_publisher(stream) {
     Some(owner) if !owner.local_publish() =>
       match self.requests.inbound_subscription(stream) {
-        Some(inbound) => inbound.core.state = Terminal
+        Some(inbound) => {
+          inbound.core.state = Terminal
+          self.requests.relink_inbound_subscription(
+            stream,
+            inbound.publisher_request_id,
+          )
+        }
         None => ()
       }
     _ =>
@@ -677,11 +688,17 @@ fn Session::abort_subscription_object_streams(
   subscription_stream : StreamId,
   error_code : UInt64,
 ) -> (Array[StreamId], Array[SessionAction]) {
-  self.objects.cancel_pending_for_subscription(subscription_stream, error_code)
-  let streams = self.objects.outgoing_streams_for(subscription_stream)
+  for
+    token in self.objects.cancel_pending_for_subscription(
+      subscription_stream, error_code,
+    ) {
+    self.deadlines.clear_key(PendingObjectFinish(token))
+    self.objects.group_states.remove(token)
+  }
+  let streams = self.streams.outgoing_streams_for(subscription_stream)
   let actions : Array[SessionAction] = []
   for stream in streams {
-    if self.objects.outgoing(stream) is Some(outgoing) {
+    if self.streams.outgoing(stream) is Some(outgoing) {
       if !outgoing.abort_sent {
         outgoing.abort_sent = true
         actions.push(AbortSend(stream, error_code))
