@@ -116,6 +116,46 @@ fn decide_stream_event(
 }
 
 ///|
+priv enum ReceiveFlowDecision {
+  Keep
+  PauseStream
+  ResumeStreams
+}
+
+///|
+/// Decide whether a stream's receive callbacks must pause or paused streams
+/// can resume after MoonBit drains one native event. `queued_bytes` and
+/// `queued_events` are the queue occupancy after the pop; `event_bytes` is
+/// the size of the event just popped, so the occupancy including it is
+/// `queued_bytes + event_bytes` events `queued_events + 1`. Resume is
+/// evaluated on the drained occupancy so a queue at or below the resume
+/// thresholds never stays paused; otherwise a receive-data event pauses its
+/// stream once the queue reaches the configured limits.
+fn decide_receive_flow(
+  queued_bytes : Int32,
+  queued_events : Int32,
+  event_bytes : Int32,
+  is_stream_data : Bool,
+  has_paused_streams : Bool,
+  config : TransportConfig,
+) -> ReceiveFlowDecision {
+  if has_paused_streams &&
+    queued_bytes <= config.resume_queued_bytes &&
+    queued_events <= config.resume_queued_events {
+    ResumeStreams
+  } else if is_stream_data &&
+    (
+      queued_bytes.to_int64() + event_bytes.to_int64() >=
+      config.max_queued_bytes.to_int64() ||
+      queued_events.to_int64() + 1L >= config.max_queued_events.to_int64()
+    ) {
+    PauseStream
+  } else {
+    Keep
+  }
+}
+
+///|
 fn validate_datagram_send(
   length : Int32,
   capability : DatagramSendCapability,
@@ -210,6 +250,9 @@ struct Connection {
   mut close_observers : Array[() -> Unit]
   streams : Map[Int64, RawStream]
   stream_origins : Map[Int64, StreamOrigin]
+  /// Stream handles whose receive callback MoonBit disabled because the
+  /// receive queue reached its limits.
+  paused_receive_streams : Map[Int64, RawStream]
   mut active_incoming : Int32
   mut active_outgoing : Int32
   /// Bytes of sends accepted by the transport and not yet reported complete,
@@ -288,10 +331,6 @@ pub fn Connection::connect_with_alpn(
     credential.mode,
     credential.ca_path,
     credential.ca_path.length(),
-    config.max_queued_bytes,
-    config.max_queued_events,
-    config.resume_queued_bytes,
-    config.resume_queued_events,
     config.max_peer_bidi_streams,
     config.max_peer_unidi_streams,
     config.handshake_timeout_ms,
@@ -364,6 +403,7 @@ fn Connection::from_raw(
     close_observers: [],
     streams: {},
     stream_origins: {},
+    paused_receive_streams: {},
     active_incoming: 0,
     active_outgoing: 0,
     send_sizes: {},
@@ -655,6 +695,7 @@ fn Connection::apply_stream_lifecycle_event(
       self.config,
     ) {
     Some(Closed(origin)) => {
+      self.paused_receive_streams.remove(id)
       match self.streams.get(id) {
         Some(handle) => {
           self.streams.remove(id)
@@ -679,10 +720,53 @@ fn Connection::apply_stream_lifecycle_event(
     }
     Some(Dropped) => {
       let handle = native_event_stream(raw)
+      self.paused_receive_streams.remove(id)
       close_stream_handle(raw, handle)
       Some(StreamDropped(StreamId(id), ActiveStreamLimit))
     }
     None => None
+  }
+}
+
+///|
+/// Apply the receive-queue pause/resume decision for the event just popped.
+fn Connection::apply_receive_flow(
+  self : Connection,
+  raw : RawConnection,
+  is_stream_data : Bool,
+  event_id : Int64,
+  event_bytes : Int32,
+) -> Unit {
+  let state = Bytes::make(8, 0)
+  native_event_queue_state(raw, state)
+  let queued_bytes = read_i32_le(state, 0)
+  let queued_events = read_i32_le(state, 4)
+  match
+    decide_receive_flow(
+      queued_bytes,
+      queued_events,
+      event_bytes,
+      is_stream_data,
+      self.paused_receive_streams.length() > 0,
+      self.config,
+    ) {
+    ResumeStreams => {
+      for _, handle in self.paused_receive_streams {
+        ignore(native_stream_receive_enabled(raw, handle, true))
+      }
+      self.paused_receive_streams.clear()
+    }
+    PauseStream =>
+      if !self.paused_receive_streams.contains(event_id) {
+        match self.streams.get(event_id) {
+          Some(handle) => {
+            ignore(native_stream_receive_enabled(raw, handle, false))
+            self.paused_receive_streams[event_id] = handle
+          }
+          None => ()
+        }
+      }
+    Keep => ()
   }
 }
 
@@ -736,8 +820,21 @@ pub fn Connection::next_event(
     }
     let kind = native_pop_wait(raw, wait_ms)
     if kind == 0 {
+      self.apply_receive_flow(raw, false, 0L, 0)
       return Timeout
-    } else if kind == codes.event_queue_failed {
+    }
+    let is_stream_data = kind == codes.stream_data
+    self.apply_receive_flow(
+      raw,
+      is_stream_data,
+      if is_stream_data {
+        native_event_id(raw)
+      } else {
+        0L
+      },
+      native_event_size(raw),
+    )
+    if kind == codes.event_queue_failed {
       self.event_queue_failed = true
       native_shutdown(raw, self.config.internal_shutdown_code)
       return AllocationFailed
@@ -819,16 +916,17 @@ pub fn Connection::next_event(
             roots.length(),
             host_bytes,
             host_bytes.length(),
+            tls_host_is_ip(self.server_name),
+            tls_host_flag_no_partial_wildcards,
+            native_unix_time_seconds(),
             result,
           )
-          let code = read_i32_le(result, 0)
+          let status = read_i32_le(result, 0)
           let detail = read_i32_le(result, 4)
-          if code == 0 {
+          if status == tls_verify_status_ok {
             None
           } else {
-            Some(
-              "server certificate verification failed against configured roots (code \{code}, detail \{detail})",
-            )
+            Some(tls_verify_failure_message(status, detail))
           }
         }
         None => {
@@ -982,6 +1080,7 @@ pub fn Connection::poll_close(
       }
       self.streams.clear()
       self.stream_origins.clear()
+      self.paused_receive_streams.clear()
       self.active_incoming = 0
       self.active_outgoing = 0
       self.raw = None
@@ -997,6 +1096,7 @@ pub fn Connection::poll_close(
       native_abandon_keep_context(raw)
       self.streams.clear()
       self.stream_origins.clear()
+      self.paused_receive_streams.clear()
       self.active_incoming = 0
       self.active_outgoing = 0
       self.raw = None

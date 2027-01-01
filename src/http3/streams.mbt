@@ -1,5 +1,162 @@
 ///|
-fn Server::pump_stream(self : Server, entry : StreamEntry) -> Unit {
+fn new_stream_entry(
+  id : Int64,
+  direction : StreamDirection,
+  role : StreamRole,
+) -> StreamEntry {
+  {
+    id,
+    direction,
+    role,
+    q: ByteQueue::new(),
+    frame_active: false,
+    frame_type: 0UL,
+    frame_remaining: 0UL,
+    got_headers: false,
+    request: None,
+    request_processed: false,
+    peer_finished: false,
+    peer_reset: false,
+    peer_reset_code: 0UL,
+    peer_closed: false,
+    is_connect_session: false,
+    control_first_frame_seen: false,
+    control_settings_seen: false,
+    cap_q: ByteQueue::new(),
+    cap_stage: 0,
+    cap_type: 0UL,
+    cap_remaining: 0UL,
+    cap_closed: false,
+    wt_session_id: 0L,
+    started: false,
+    finish_emitted: false,
+    reset_emitted: false,
+    stop_emitted: false,
+    closed: false,
+    peer_stopped: false,
+    peer_stop_code: 0UL,
+    buffered: [],
+    buffered_bytes: 0,
+    buffered_counted: false,
+    session_reset_sent: false,
+  }
+}
+
+///|
+fn WtCore::release_buffered(self : WtCore, entry : StreamEntry) -> Unit {
+  if entry.buffered_counted {
+    entry.buffered_counted = false
+    if self.buffered_stream_count > 0 {
+      self.buffered_stream_count -= 1
+    }
+  }
+  if entry.buffered_bytes > 0 {
+    self.buffered_total_bytes -= entry.buffered_bytes
+    if self.buffered_total_bytes < 0 {
+      self.buffered_total_bytes = 0
+    }
+  }
+  entry.buffered = []
+  entry.buffered_bytes = 0
+}
+
+///|
+fn WtCore::start_wt_stream(self : WtCore, entry : StreamEntry) -> Unit {
+  if entry.started {
+    return
+  }
+  entry.started = true
+  self.events.push(StreamStarted(stream_id=entry.id, direction=entry.direction))
+  if entry.buffered.length() > 0 {
+    self.events.push(
+      StreamData(stream_id=entry.id, data=Bytes::from_array(entry.buffered)),
+    )
+  }
+  self.release_buffered(entry)
+  if entry.peer_stopped && !entry.stop_emitted {
+    entry.stop_emitted = true
+    self.events.push(SendStopped(stream_id=entry.id, code=entry.peer_stop_code))
+  }
+  if entry.peer_finished && !entry.finish_emitted {
+    entry.finish_emitted = true
+    self.events.push(StreamFinished(stream_id=entry.id))
+  }
+  if entry.peer_reset && !entry.reset_emitted {
+    entry.reset_emitted = true
+    self.events.push(
+      StreamReset(stream_id=entry.id, code=entry.peer_reset_code),
+    )
+  }
+  if entry.peer_closed && !entry.closed {
+    entry.closed = true
+    self.events.push(StreamClosed(stream_id=entry.id))
+  }
+}
+
+///|
+/// Peer-initiated unidirectional streams cannot be reset by the receiving
+/// endpoint (RFC 9000 §19.5), so only STOP_SENDING is sent for them.
+fn WtCore::reject_wt_stream(
+  self : WtCore,
+  entry : StreamEntry,
+  code : UInt64,
+) -> Unit {
+  if entry.started {
+    return
+  }
+  self.release_buffered(entry)
+  match entry.direction {
+    Unidirectional => self.actions.push(StopSending(stream_id=entry.id, code~))
+    Bidirectional => {
+      self.actions.push(ResetStream(stream_id=entry.id, code~))
+      self.actions.push(StopSending(stream_id=entry.id, code~))
+    }
+  }
+  entry.role = Draining
+  entry.q.clear()
+}
+
+///|
+fn WtCore::flush_buffered_streams(self : WtCore) -> Unit {
+  let accepted = match self.session_stream_id {
+    Some(id) => id
+    None => return
+  }
+  let count = self.streams.length()
+  for index in 0..<count {
+    let entry = self.streams[index]
+    match entry.role {
+      WTData =>
+        if !entry.started {
+          if entry.wt_session_id == accepted {
+            self.start_wt_stream(entry)
+          } else {
+            self.reject_wt_stream(
+              entry, h3_webtransport_buffered_stream_rejected,
+            )
+          }
+        }
+      _ => ()
+    }
+  }
+  let mut index = 0
+  while index < self.streams.length() {
+    let entry = self.streams[index]
+    let draining = match entry.role {
+      Draining => true
+      _ => false
+    }
+    if entry.peer_closed && (draining || (entry.started && entry.closed)) {
+      self.release_buffered(entry)
+      let _ = self.streams.remove(index)
+    } else {
+      index += 1
+    }
+  }
+}
+
+///|
+fn WtCore::pump_stream(self : WtCore, entry : StreamEntry) -> Unit {
   while !self.connection_closed {
     match entry.role {
       UniTypePending => {
@@ -73,8 +230,13 @@ fn Server::pump_stream(self : Server, entry : StreamEntry) -> Unit {
             if signal == h3_signal_webtransport_bidi {
               entry.q.consume(consumed)
               entry.role = BidiWTPreamble
-            } else {
+            } else if self.role == WtServer {
               entry.role = Request
+            } else {
+              self.close_connection(h3_stream_creation_error)
+              entry.role = Draining
+              entry.q.clear()
+              return
             }
           None => {
             if entry.q.length() > max_preamble_bytes {
@@ -115,7 +277,7 @@ fn Server::pump_stream(self : Server, entry : StreamEntry) -> Unit {
         return
       }
       Request => {
-        self.process_request_frames(entry)
+        self.process_request_stream_frames(entry)
         return
       }
       Draining => {
@@ -133,7 +295,7 @@ fn Server::pump_stream(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-fn Server::on_wt_preamble(self : Server, entry : StreamEntry) -> Unit {
+fn WtCore::on_wt_preamble(self : WtCore, entry : StreamEntry) -> Unit {
   let session_id = entry.wt_session_id
   let valid_shape = session_id >= 0L && (session_id & 3L) == 0L
   if !valid_shape {
@@ -145,7 +307,7 @@ fn Server::on_wt_preamble(self : Server, entry : StreamEntry) -> Unit {
   }
   match self.session_state {
     SessionEstablished => {
-      let accepted = match self.accepted_session_id {
+      let accepted = match self.session_stream_id {
         Some(id) => id
         None => 0L
       }
@@ -167,8 +329,8 @@ fn Server::on_wt_preamble(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-fn Server::handle_wt_stream_data(
-  self : Server,
+fn WtCore::handle_wt_stream_data(
+  self : WtCore,
   entry : StreamEntry,
   data : Bytes,
 ) -> Unit {
@@ -177,7 +339,7 @@ fn Server::handle_wt_stream_data(
   }
   match self.session_state {
     SessionEstablished => {
-      let matches = match self.accepted_session_id {
+      let matches = match self.session_stream_id {
         Some(id) => id == entry.wt_session_id
         None => false
       }
@@ -222,7 +384,7 @@ fn Server::handle_wt_stream_data(
 }
 
 ///|
-fn Server::finish_wt_stream(self : Server, entry : StreamEntry) -> Unit {
+fn WtCore::finish_wt_stream(self : WtCore, entry : StreamEntry) -> Unit {
   if entry.started {
     if !entry.finish_emitted {
       entry.finish_emitted = true
@@ -234,7 +396,7 @@ fn Server::finish_wt_stream(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-fn Server::finish_request_stream(self : Server, entry : StreamEntry) -> Unit {
+fn WtCore::finish_request_stream(self : WtCore, entry : StreamEntry) -> Unit {
   entry.peer_finished = true
   if !entry.got_headers {
     self.actions.push(
@@ -242,9 +404,14 @@ fn Server::finish_request_stream(self : Server, entry : StreamEntry) -> Unit {
     )
     entry.role = Draining
     entry.q.clear()
+    if self.role == WtClient {
+      self.fail_session(
+        0U, "WebTransport CONNECT stream closed before response",
+      )
+    }
     return
   }
-  if !entry.request_processed {
+  if self.role == WtServer && !entry.request_processed {
     self.process_request(entry)
   }
   if entry.is_connect_session && self.session_state == SessionEstablished {
@@ -253,7 +420,7 @@ fn Server::finish_request_stream(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-fn Server::handle_stream_finished(self : Server, entry : StreamEntry) -> Unit {
+fn WtCore::handle_stream_finished(self : WtCore, entry : StreamEntry) -> Unit {
   match entry.role {
     Request => self.finish_request_stream(entry)
     WTData => self.finish_wt_stream(entry)
@@ -275,8 +442,8 @@ fn Server::handle_stream_finished(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-fn Server::handle_stream_reset(
-  self : Server,
+fn WtCore::handle_stream_reset(
+  self : WtCore,
   entry : StreamEntry,
   code : UInt64,
 ) -> Unit {
@@ -284,6 +451,11 @@ fn Server::handle_stream_reset(
     Request => {
       if entry.is_connect_session && self.session_state == SessionEstablished {
         self.close_session(low_uint32(code), "", false)
+      } else if self.role == WtClient && self.session_state == SessionIdle {
+        self.fail_session(
+          low_uint32(code),
+          "WebTransport CONNECT stream was reset",
+        )
       }
       entry.role = Draining
       entry.q.clear()
@@ -309,8 +481,8 @@ fn Server::handle_stream_reset(
 }
 
 ///|
-fn Server::handle_stream_stopped(
-  self : Server,
+fn WtCore::handle_stream_stopped(
+  self : WtCore,
   entry : StreamEntry,
   code : UInt64,
 ) -> Unit {
@@ -320,6 +492,11 @@ fn Server::handle_stream_stopped(
         self.close_session(0U, "", false)
         entry.role = Draining
         entry.q.clear()
+      } else if self.role == WtClient && self.session_state == SessionIdle {
+        entry.request_processed = true
+        entry.role = Draining
+        entry.q.clear()
+        self.fail_session(0U, "WebTransport CONNECT stream was stopped")
       } else if !entry.request_processed {
         entry.request_processed = true
         entry.role = Draining
@@ -340,7 +517,7 @@ fn Server::handle_stream_stopped(
 }
 
 ///|
-fn Server::handle_stream_closed(self : Server, entry : StreamEntry) -> Unit {
+fn WtCore::handle_stream_closed(self : WtCore, entry : StreamEntry) -> Unit {
   match entry.role {
     WTData =>
       if entry.started {
@@ -354,6 +531,8 @@ fn Server::handle_stream_closed(self : Server, entry : StreamEntry) -> Unit {
     Request =>
       if entry.is_connect_session && self.session_state == SessionEstablished {
         self.close_session(0U, "", false)
+      } else if self.role == WtClient && self.session_state == SessionIdle {
+        self.fail_session(0U, "WebTransport CONNECT stream closed")
       }
     Control | QpackEncoder | QpackDecoder =>
       self.close_connection(h3_closed_critical_stream)
@@ -362,7 +541,7 @@ fn Server::handle_stream_closed(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-fn Server::process_control_frames(self : Server, entry : StreamEntry) -> Unit {
+fn WtCore::process_control_frames(self : WtCore, entry : StreamEntry) -> Unit {
   while !self.connection_closed {
     if entry.frame_active {
       if entry.q.length() == 0 {
@@ -411,7 +590,7 @@ fn Server::process_control_frames(self : Server, entry : StreamEntry) -> Unit {
       entry.control_first_frame_seen = true
       entry.control_settings_seen = true
       match parse_client_settings(payload) {
-        Some(settings) => self.apply_client_settings(settings)
+        Some(settings) => self.apply_peer_settings(settings)
         None => {
           self.close_connection(h3_settings_error)
           return
@@ -434,7 +613,13 @@ fn Server::process_control_frames(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-fn Server::process_request_frames(self : Server, entry : StreamEntry) -> Unit {
+/// Parse frames on the CONNECT request stream. The frame loop, DATA/capsule
+/// handling, and size limits are shared; the HEADERS payload is interpreted
+/// as a CONNECT request on the server and as a response on the client.
+fn WtCore::process_request_stream_frames(
+  self : WtCore,
+  entry : StreamEntry,
+) -> Unit {
   while !self.connection_closed {
     if entry.cap_closed && entry.is_connect_session && entry.q.length() > 0 {
       self.abort_connect_stream(entry)
@@ -499,22 +684,35 @@ fn Server::process_request_frames(self : Server, entry : StreamEntry) -> Unit {
       entry.q.consume(header_length)
       let payload = entry.q.take(frame_length.to_int())
       if !entry.got_headers {
-        match decode_qpack_field_section(payload) {
-          Some(fields) =>
-            match decode_request(fields) {
-              Some(request) => {
-                entry.got_headers = true
-                entry.request = Some(request)
-                self.process_request(entry)
-              }
+        match self.role {
+          WtServer =>
+            match decode_qpack_field_section(payload) {
+              Some(fields) =>
+                match decode_request(fields) {
+                  Some(request) => {
+                    entry.got_headers = true
+                    entry.request = Some(request)
+                    self.process_request(entry)
+                  }
+                  None => {
+                    entry.got_headers = true
+                    self.reject_request(entry, "400")
+                  }
+                }
               None => {
-                entry.got_headers = true
-                self.reject_request(entry, "400")
+                self.close_connection(qpack_decompression_failed)
+                return
               }
             }
-          None => {
-            self.close_connection(qpack_decompression_failed)
-            return
+          WtClient => {
+            entry.got_headers = true
+            match decode_qpack_field_section(payload) {
+              Some(fields) => self.process_response_fields(entry, fields)
+              None => {
+                self.close_connection(qpack_decompression_failed)
+                return
+              }
+            }
           }
         }
       }
@@ -531,7 +729,7 @@ fn Server::process_request_frames(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-fn Server::abort_connect_stream(self : Server, entry : StreamEntry) -> Unit {
+fn WtCore::abort_connect_stream(self : WtCore, entry : StreamEntry) -> Unit {
   self.actions.push(ResetStream(stream_id=entry.id, code=h3_message_error))
   if self.session_state == SessionEstablished {
     self.close_session(0U, "", false)
@@ -543,8 +741,8 @@ fn Server::abort_connect_stream(self : Server, entry : StreamEntry) -> Unit {
 }
 
 ///|
-fn Server::feed_capsules(
-  self : Server,
+fn WtCore::feed_capsules(
+  self : WtCore,
   entry : StreamEntry,
   data : Bytes,
 ) -> Unit {

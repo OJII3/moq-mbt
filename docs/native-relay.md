@@ -23,7 +23,7 @@ FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint="$FP"
 ~~~
 
-ブラウザでは同じ値を WebTransport の `serverCertificateHashes` に渡す。クライアント側の信頼設定（`Trust::System` / `Roots` / `Fingerprints` / `Insecure`）と CLI の排他規則は [README](../README.md#native-probes)、環境変数固有の詳細は [interop runner notes](interop-runner.md) を参照する。`TrustRoots::system = false` は環境変数を変更せず、指定 PEM だけを信頼して MoonBit が提示チェーンを検証する。`system = true` は OpenSSL の既定検証パスも併せて信頼する（`SSL_CERT_FILE` / `SSL_CERT_DIR` は読むだけで変更しない）。
+ブラウザでは同じ値を WebTransport の `serverCertificateHashes` に渡す。クライアント側の信頼設定（`Trust::System` / `Roots` / `Fingerprints` / `Insecure`）と CLI の排他規則は [README](../README.md#native-probes)、環境変数固有の詳細は [interop runner notes](interop-runner.md) を参照する。`TrustRoots::system = false` は環境変数を変更せず、指定 PEM だけを信頼して MoonBit が提示チェーンを検証する。ホスト名検証（DNS/IP の分類と照合フラグ）、有効期限（MoonBit が渡す検証時刻）、チェーン検証を OpenSSL の primitive に渡し、失敗は fail closed で拒否する。`system = true` は OpenSSL の既定検証パスも併せて信頼する（`SSL_CERT_FILE` / `SSL_CERT_DIR` は読むだけで変更しない）。
 
 ## 動作
 

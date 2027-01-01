@@ -35,6 +35,8 @@ _Static_assert(MOQ_DATAGRAM_SEND_STATE_ACKNOWLEDGED_SPURIOUS == QUIC_DATAGRAM_SE
                "datagram send state contract");
 _Static_assert(MOQ_DATAGRAM_SEND_STATE_CANCELED == QUIC_DATAGRAM_SEND_CANCELED,
                "datagram send state contract");
+_Static_assert(MOQ_TLS_HOST_FLAG_NO_PARTIAL_WILDCARDS == X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS,
+               "tls host flag contract");
 
 typedef struct event_batch {
     unsigned remaining;
@@ -57,11 +59,6 @@ typedef struct datagram_send {
     uint8_t data[];
 } datagram_send;
 
-typedef struct paused_stream {
-    struct paused_stream *next;
-    HQUIC stream;
-} paused_stream;
-
 typedef struct connection connection;
 typedef struct server_state server_state;
 
@@ -73,13 +70,8 @@ struct connection {
     pthread_cond_t event_ready;
     event *head, *tail, *current;
     datagram_send *pending_datagrams;
-    paused_stream *paused;
     size_t queued_bytes;
     unsigned queued_events;
-    size_t max_queued_bytes;
-    unsigned max_queued_events;
-    size_t resume_queued_bytes;
-    unsigned resume_queued_events;
     moq_event_codes codes;
     int connection_started;
     int failed, closed;
@@ -99,10 +91,6 @@ struct server_state {
     atomic_int refs;
     connection *accept_head, *accept_tail;
     char *cert_path, *key_path, *registration_name;
-    size_t max_queued_bytes;
-    unsigned max_queued_events;
-    size_t resume_queued_bytes;
-    unsigned resume_queued_events;
     moq_event_codes codes;
 };
 
@@ -182,9 +170,8 @@ static void release_event(event *e) {
     }
 }
 
-/* Forward one event. C owns only the receive queue bounds used to pause
- * receive callbacks; send and datagram accounting lives in MoonBit, which
- * receives the exact completed buffer length in aux. */
+/* Forward one event. C owns only the event queue and its occupancy counters;
+ * pause/resume decisions and send/datagram accounting live in MoonBit. */
 static int push_with_aux(connection *c, int type, uint64_t id, uint64_t code, uint64_t aux, HQUIC stream, const uint8_t *data, size_t size) {
     pthread_mutex_lock(&c->mutex);
     event *e = c->failed ? NULL : malloc(sizeof(*e) + size);
@@ -201,12 +188,10 @@ static int push_with_aux(connection *c, int type, uint64_t id, uint64_t code, ui
     c->tail = e;
     c->queued_bytes += size;
     c->queued_events++;
-    int over = c->queued_bytes >= c->max_queued_bytes ||
-        c->queued_events >= c->max_queued_events;
     pthread_cond_broadcast(&c->event_ready);
     pthread_mutex_unlock(&c->mutex);
     connection_notify_server(c);
-    return over;
+    return 0;
 }
 
 static int push(connection *c, int type, uint64_t id, uint64_t code, HQUIC stream, const uint8_t *data, size_t size) {
@@ -258,66 +243,10 @@ static int push_receive_batch(connection *c, uint64_t id, const QUIC_BUFFER *buf
     c->tail = tail;
     c->queued_bytes += bytes;
     c->queued_events += count;
-    int over = c->queued_bytes >= c->max_queued_bytes ||
-        c->queued_events >= c->max_queued_events;
     pthread_cond_broadcast(&c->event_ready);
     pthread_mutex_unlock(&c->mutex);
     connection_notify_server(c);
-    return over;
-}
-
-static void pause_stream(connection *c, HQUIC s) {
-    if (!s) return;
-    pthread_mutex_lock(&c->mutex);
-    for (paused_stream *p = c->paused; p; p = p->next) {
-        if (p->stream == s) {
-            pthread_mutex_unlock(&c->mutex);
-            return;
-        }
-    }
-    paused_stream *p = malloc(sizeof(*p));
-    if (p) {
-        p->stream = s;
-        p->next = c->paused;
-        c->paused = p;
-    }
-    pthread_mutex_unlock(&c->mutex);
-    if (p) c->api->StreamReceiveSetEnabled(s, FALSE);
-}
-
-static void forget_paused_stream(connection *c, HQUIC s) {
-    if (!c || !s) return;
-    pthread_mutex_lock(&c->mutex);
-    paused_stream **link = &c->paused;
-    while (*link) {
-        if ((*link)->stream == s) {
-            paused_stream *p = *link;
-            *link = p->next;
-            free(p);
-            break;
-        }
-        link = &(*link)->next;
-    }
-    pthread_mutex_unlock(&c->mutex);
-}
-
-static paused_stream *take_resumable_locked(connection *c) {
-    if (c->queued_bytes > c->resume_queued_bytes ||
-        c->queued_events > c->resume_queued_events) {
-        return NULL;
-    }
-    paused_stream *paused = c->paused;
-    c->paused = NULL;
-    return paused;
-}
-
-static void resume_streams(connection *c, paused_stream *paused) {
-    while (paused) {
-        paused_stream *next = paused->next;
-        c->api->StreamReceiveSetEnabled(paused->stream, TRUE);
-        free(paused);
-        paused = next;
-    }
+    return 0;
 }
 
 static QUIC_STATUS QUIC_API stream_cb(HQUIC s, void *ctx, QUIC_STREAM_EVENT *e) {
@@ -332,8 +261,7 @@ static QUIC_STATUS QUIC_API stream_cb(HQUIC s, void *ctx, QUIC_STREAM_EVENT *e) 
     switch (e->Type) {
     case QUIC_STREAM_EVENT_RECEIVE: {
         int result = push_receive_batch(c, id, e->RECEIVE.Buffers, e->RECEIVE.BufferCount);
-        if (result < 0) return QUIC_STATUS_SUCCESS;
-        if (result > 0) pause_stream(c, s);
+        (void)result;
         break;
     }
     case QUIC_STREAM_EVENT_PEER_SEND_SHUTDOWN:
@@ -358,7 +286,6 @@ static QUIC_STATUS QUIC_API stream_cb(HQUIC s, void *ctx, QUIC_STREAM_EVENT *e) 
              e->SEND_SHUTDOWN_COMPLETE.Graceful ? 1 : 0, NULL, NULL, 0);
         break;
     case QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE:
-        forget_paused_stream(c, s);
         push(c, c->codes.stream_shutdown_complete, id, 0, NULL, NULL, 0);
         free(sc);
         break;
@@ -542,7 +469,6 @@ void moq_connection_stream_close(connection *c, HQUIC s, moonbit_bytes_t purge_c
     if (!c || !s) return;
     uint64_t id = STREAM_ID_UNKNOWN;
     int have_id = get_stream_id(c, s, &id);
-    forget_paused_stream(c, s);
     c->api->StreamClose(s);
     if (have_id && purge_codes && purge_codes_len > 0) {
         purge_stream_events(c, id, (const uint8_t *)purge_codes,
@@ -622,10 +548,6 @@ static void connection_free(connection *c) {
     }
     for (event *e = c->head, *next; e; e = next) { next = e->next; release_event(e); }
     release_event(c->current);
-    for (paused_stream *p = c->paused, *next; p; p = next) {
-        next = p->next;
-        free(p);
-    }
     for (datagram_send *send = c->pending_datagrams, *next; send; send = next) {
         next = send->next;
         free(send);
@@ -646,8 +568,6 @@ void moq_connection_free(connection *c) {
 connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_bytes_t alpn, int32_t alpn_len,
                            moonbit_bytes_t extra_alpn, int32_t extra_alpn_len,
                            int32_t credential_mode, moonbit_bytes_t ca_path, int32_t ca_path_len,
-                           int32_t max_queued_bytes, int32_t max_queued_events,
-                           int32_t resume_queued_bytes, int32_t resume_queued_events,
                            int32_t max_peer_bidi_streams, int32_t max_peer_unidi_streams,
                            int32_t handshake_timeout_ms, int32_t idle_timeout_ms,
                            int32_t execution_profile_value, int32_t send_buffering,
@@ -668,10 +588,6 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
     }
     c->owns_endpoint = 1;
     c->codes = codes;
-    c->max_queued_bytes = (size_t)max_queued_bytes;
-    c->max_queued_events = (unsigned)max_queued_events;
-    c->resume_queued_bytes = (size_t)resume_queued_bytes;
-    c->resume_queued_events = (unsigned)resume_queued_events;
     QUIC_REGISTRATION_CONFIG reg = {
         c->registration_name,
         execution_profile(execution_profile_value),
@@ -809,18 +725,22 @@ static void write_i32_le(moonbit_bytes_t out, int32_t value) {
     p[3] = (uint8_t)((v >> 24) & 0xff);
 }
 
-/* Verify the presented server chain against caller-provided root PEM bytes
- * and the server host name. Writes a status code (0 = trusted) and the
- * OpenSSL verify error into result_out as two little-endian 32-bit values.
- * This is a primitive: MoonBit owns the trust policy and the accept/reject
- * decision reported back to MsQuic. */
+/* Verify the presented server chain against caller-provided root PEM bytes,
+ * host name, host-match mode/flags, and verification time. Writes a status
+ * code and the OpenSSL verify error into result_out as two little-endian
+ * 32-bit values. This is a primitive: MoonBit owns the trust policy (roots,
+ * host name, DNS/IP classification, host flags, verification time) and the
+ * accept/reject decision reported back to MsQuic. */
 void moq_tls_verify_server_chain(
     moonbit_bytes_t leaf_der, int32_t leaf_len,
     moonbit_bytes_t chain_der, int32_t chain_len,
     moonbit_bytes_t roots_pem, int32_t roots_pem_len,
     moonbit_bytes_t host, int32_t host_len,
+    int32_t host_is_ip,
+    int32_t host_flags,
+    uint64_t verify_time_seconds,
     moonbit_bytes_t result_out) {
-    int32_t code = 0;
+    int32_t status = MOQ_TLS_VERIFY_STATUS_OK;
     int32_t detail = 0;
     X509_STORE *store = NULL;
     X509_STORE_CTX *ctx = NULL;
@@ -831,19 +751,19 @@ void moq_tls_verify_server_chain(
     const unsigned char *p;
     if (!leaf_der || leaf_len <= 0 || !roots_pem || roots_pem_len <= 0 ||
         !host || host_len <= 0) {
-        code = 1;
+        status = MOQ_TLS_VERIFY_STATUS_INVALID_INPUT;
         goto done;
     }
     store = X509_STORE_new();
-    if (!store) { code = 2; goto done; }
+    if (!store) { status = MOQ_TLS_VERIFY_STATUS_ALLOCATION; goto done; }
     bio = BIO_new_mem_buf(roots_pem, roots_pem_len);
-    if (!bio) { code = 2; goto done; }
+    if (!bio) { status = MOQ_TLS_VERIFY_STATUS_ALLOCATION; goto done; }
     for (;;) {
         X509 *root = PEM_read_bio_X509(bio, NULL, NULL, NULL);
         if (!root) break;
         if (X509_STORE_add_cert(store, root) != 1) {
             X509_free(root);
-            code = 3;
+            status = MOQ_TLS_VERIFY_STATUS_STORE_ERROR;
             goto done;
         }
         X509_free(root);
@@ -851,48 +771,56 @@ void moq_tls_verify_server_chain(
     ERR_clear_error();
     p = leaf_der;
     leaf = d2i_X509(NULL, &p, leaf_len);
-    if (!leaf) { code = 4; goto done; }
+    if (!leaf) { status = MOQ_TLS_VERIFY_STATUS_LEAF_PARSE; goto done; }
     untrusted = sk_X509_new_null();
-    if (!untrusted) { code = 2; goto done; }
+    if (!untrusted) { status = MOQ_TLS_VERIFY_STATUS_ALLOCATION; goto done; }
     if (chain_der && chain_len > 0) {
         p = chain_der;
         p7 = d2i_PKCS7(NULL, &p, chain_len);
-        if (!p7) { code = 5; goto done; }
+        if (!p7) { status = MOQ_TLS_VERIFY_STATUS_CHAIN_PARSE; goto done; }
         if (PKCS7_type_is_signed(p7) && p7->d.sign && p7->d.sign->cert) {
             STACK_OF(X509) *certs = p7->d.sign->cert;
             for (int i = 0; i < sk_X509_num(certs); i++) {
                 X509 *cert = sk_X509_value(certs, i);
                 if (!cert) continue;
-                if (!X509_up_ref(cert)) { code = 2; goto done; }
+                if (!X509_up_ref(cert)) {
+                    status = MOQ_TLS_VERIFY_STATUS_ALLOCATION;
+                    goto done;
+                }
                 if (sk_X509_push(untrusted, cert) <= 0) {
                     X509_free(cert);
-                    code = 2;
+                    status = MOQ_TLS_VERIFY_STATUS_ALLOCATION;
                     goto done;
                 }
             }
         }
     }
     ctx = X509_STORE_CTX_new();
-    if (!ctx) { code = 2; goto done; }
+    if (!ctx) { status = MOQ_TLS_VERIFY_STATUS_ALLOCATION; goto done; }
     if (X509_STORE_CTX_init(ctx, store, leaf, untrusted) != 1) {
-        code = 6;
+        status = MOQ_TLS_VERIFY_STATUS_CONTEXT;
         goto done;
     }
     {
         X509_VERIFY_PARAM *param = X509_STORE_CTX_get0_param(ctx);
+        if (!param) { status = MOQ_TLS_VERIFY_STATUS_PARAM; goto done; }
+        X509_VERIFY_PARAM_set_hostflags(param, (unsigned int)host_flags);
+        X509_VERIFY_PARAM_set_time(param, (time_t)verify_time_seconds);
         char *name = malloc((size_t)host_len + 1);
-        if (!name) { code = 2; goto done; }
+        if (!name) { status = MOQ_TLS_VERIFY_STATUS_ALLOCATION; goto done; }
         memcpy(name, host, host_len);
         name[host_len] = '\0';
-        X509_VERIFY_PARAM_set_hostflags(
-            param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-        if (X509_VERIFY_PARAM_set1_ip_asc(param, name) != 1) {
-            (void)X509_VERIFY_PARAM_set1_host(param, name, 0);
-        }
+        int host_set = host_is_ip
+            ? X509_VERIFY_PARAM_set1_ip_asc(param, name)
+            : X509_VERIFY_PARAM_set1_host(param, name, 0);
         free(name);
+        if (host_set != 1) {
+            status = MOQ_TLS_VERIFY_STATUS_PARAM;
+            goto done;
+        }
     }
     if (X509_verify_cert(ctx) != 1) {
-        code = 7;
+        status = MOQ_TLS_VERIFY_STATUS_VERIFY_FAILED;
         detail = X509_STORE_CTX_get_error(ctx);
         goto done;
     }
@@ -903,7 +831,7 @@ done:
     if (leaf) X509_free(leaf);
     if (bio) BIO_free(bio);
     if (store) X509_STORE_free(store);
-    write_i32_le(result_out, code);
+    write_i32_le(result_out, status);
     write_i32_le((moonbit_bytes_t)((uint8_t *)result_out + 4), detail);
 }
 
@@ -982,9 +910,7 @@ int32_t moq_connection_pop_wait(connection *c, int32_t timeout_ms) {
         c->current = e;
     }
     int type = e ? e->type : 0;
-    paused_stream *paused = take_resumable_locked(c);
     pthread_mutex_unlock(&c->mutex);
-    resume_streams(c, paused);
     return type;
 }
 
@@ -1001,6 +927,31 @@ moonbit_bytes_t moq_connection_event_data(connection *c) {
     moonbit_bytes_t data = moonbit_make_bytes_raw((int32_t)e->size);
     if (e->size) memcpy(data, e->data, e->size);
     return data;
+}
+
+int32_t moq_connection_event_size(connection *c) {
+    return c->current ? (int32_t)c->current->size : 0;
+}
+
+/* Raw receive-queue occupancy for the event just popped. The counters are
+ * data only; MoonBit runs the pause/resume hysteresis decision. */
+void moq_connection_event_queue_state(connection *c, moonbit_bytes_t out) {
+    if (!c || !out) return;
+    pthread_mutex_lock(&c->mutex);
+    size_t bytes = c->queued_bytes;
+    unsigned events = c->queued_events;
+    pthread_mutex_unlock(&c->mutex);
+    int32_t clamped_bytes = bytes > 0x7fffffffUL ? 0x7fffffff : (int32_t)bytes;
+    int32_t clamped_events = events > 0x7fffffffu ? 0x7fffffff : (int32_t)events;
+    write_i32_le(out, clamped_bytes);
+    write_i32_le((moonbit_bytes_t)((uint8_t *)out + 4), clamped_events);
+}
+
+/* Primitive stream receive enable toggle; MoonBit decides when to call it. */
+int32_t moq_connection_stream_receive_enabled(connection *c, HQUIC s, int32_t enabled) {
+    if (!c || !s) return -1;
+    QUIC_STATUS status = c->api->StreamReceiveSetEnabled(s, enabled ? TRUE : FALSE);
+    return QUIC_FAILED(status) ? (int32_t)status : 0;
 }
 
 static void server_write_status(moonbit_bytes_t out, int32_t code, int32_t detail) {
@@ -1132,10 +1083,6 @@ static QUIC_STATUS handle_listener_event(server_state *s,
         return QUIC_STATUS_ABORTED;
     }
     server_activity_locked(s);
-    size_t max_bytes = s->max_queued_bytes;
-    unsigned max_events = s->max_queued_events;
-    size_t resume_bytes = s->resume_queued_bytes;
-    unsigned resume_events = s->resume_queued_events;
     pthread_mutex_unlock(&s->mutex);
 
     connection *c = connection_alloc();
@@ -1144,10 +1091,6 @@ static QUIC_STATUS handle_listener_event(server_state *s,
     c->api = s->api;
     c->server = s;
     c->owns_endpoint = 0;
-    c->max_queued_bytes = max_bytes;
-    c->max_queued_events = max_events;
-    c->resume_queued_bytes = resume_bytes;
-    c->resume_queued_events = resume_events;
     c->codes = s->codes;
     HQUIC conn = event->NEW_CONNECTION.Connection;
     c->connection = conn;
@@ -1192,10 +1135,6 @@ server_state *moq_server_listen(
     int32_t alpn_len,
     moonbit_bytes_t extra_alpn,
     int32_t extra_alpn_len,
-    int32_t max_queued_bytes,
-    int32_t max_queued_events,
-    int32_t resume_queued_bytes,
-    int32_t resume_queued_events,
     int32_t max_peer_bidi_streams,
     int32_t max_peer_unidi_streams,
     int32_t handshake_timeout_ms,
@@ -1272,10 +1211,6 @@ server_state *moq_server_listen(
     pthread_mutex_init(&s->mutex, NULL);
     pthread_cond_init(&s->activity_changed, NULL);
     atomic_init(&s->refs, 1);
-    s->max_queued_bytes = (size_t)max_queued_bytes;
-    s->max_queued_events = (unsigned)max_queued_events;
-    s->resume_queued_bytes = (size_t)resume_queued_bytes;
-    s->resume_queued_events = (unsigned)resume_queued_events;
     s->codes = event_kinds;
     s->cert_path = copy_cstr(cert);
     s->key_path = copy_cstr(key);

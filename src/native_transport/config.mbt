@@ -68,7 +68,9 @@ let native_registration_name : Bytes = b"moq-mbt\x00"
 /// Exhausting `max_local_streams` or `max_active_outgoing_streams` refuses a
 /// local open; exhausting `max_active_incoming_streams` drops only that peer
 /// stream with `StreamDropped(ActiveStreamLimit)`. Reaching a queue limit pauses
-/// receive callbacks until the queue drains to the resume thresholds.
+/// receive callbacks until the queue drains to the resume thresholds. The
+/// native stub forwards raw events and queue occupancy; MoonBit applies this
+/// pause/resume decision.
 #derive(Debug, Eq)
 pub(all) struct TransportConfig {
   /// Maximum bytes queued for receive events and local pending sends. Default

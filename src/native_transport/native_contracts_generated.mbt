@@ -309,3 +309,43 @@ let datagram_send_state_acknowledged_spurious_code : Int32 = 5
 ///|
 #warnings("-unused_value")
 let datagram_send_state_canceled_code : Int32 = 6
+
+///|
+#warnings("-unused_value")
+let tls_verify_status_ok : Int32 = 0
+
+///|
+#warnings("-unused_value")
+let tls_verify_status_invalid_input : Int32 = 1
+
+///|
+#warnings("-unused_value")
+let tls_verify_status_allocation : Int32 = 2
+
+///|
+#warnings("-unused_value")
+let tls_verify_status_store_error : Int32 = 3
+
+///|
+#warnings("-unused_value")
+let tls_verify_status_leaf_parse : Int32 = 4
+
+///|
+#warnings("-unused_value")
+let tls_verify_status_chain_parse : Int32 = 5
+
+///|
+#warnings("-unused_value")
+let tls_verify_status_context : Int32 = 6
+
+///|
+#warnings("-unused_value")
+let tls_verify_status_param : Int32 = 7
+
+///|
+#warnings("-unused_value")
+let tls_verify_status_verify_failed : Int32 = 8
+
+///|
+#warnings("-unused_value")
+let tls_host_flag_no_partial_wildcards : Int32 = 4

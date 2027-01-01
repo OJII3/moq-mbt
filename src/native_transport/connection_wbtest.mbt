@@ -275,6 +275,7 @@ fn closed_connection() -> Connection {
     close_observers: [],
     streams: {},
     stream_origins: {},
+    paused_receive_streams: {},
     active_incoming: 0,
     active_outgoing: 0,
     send_sizes: {},
@@ -368,4 +369,175 @@ test "connect_with_alpn rejects an empty primary ALPN before networking" {
     _ => false
   }
   assert_true(rejected)
+}
+
+///|
+fn receive_flow_name(decision : ReceiveFlowDecision) -> String {
+  match decision {
+    Keep => "keep"
+    PauseStream => "pause"
+    ResumeStreams => "resume"
+  }
+}
+
+///|
+test "receive flow pauses at the queue limits and resumes only after draining" {
+  let config = TransportConfig::default()
+  // A receive-data event pauses its stream when the occupancy including it
+  // reaches either limit.
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(0, 0, config.max_queued_bytes, true, false, config),
+    ),
+    "pause",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.max_queued_bytes - 1,
+        0,
+        1,
+        true,
+        false,
+        config,
+      ),
+    ),
+    "pause",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.max_queued_bytes - 1,
+        0,
+        0,
+        true,
+        false,
+        config,
+      ),
+    ),
+    "keep",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        0,
+        config.max_queued_events - 1,
+        0,
+        true,
+        false,
+        config,
+      ),
+    ),
+    "pause",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        0,
+        config.max_queued_events - 2,
+        0,
+        true,
+        false,
+        config,
+      ),
+    ),
+    "keep",
+  )
+  // Non-receive events never pause a stream.
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.max_queued_bytes,
+        config.max_queued_events,
+        1024,
+        false,
+        false,
+        config,
+      ),
+    ),
+    "keep",
+  )
+  // Hysteresis: paused streams stay paused above the resume thresholds and
+  // resume once the drained occupancy reaches them, even if the event just
+  // popped crossed the pause limit.
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.resume_queued_bytes + 1,
+        0,
+        config.max_queued_bytes,
+        true,
+        true,
+        config,
+      ),
+    ),
+    "pause",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.resume_queued_bytes,
+        0,
+        config.max_queued_bytes,
+        true,
+        true,
+        config,
+      ),
+    ),
+    "resume",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        0,
+        config.resume_queued_events + 1,
+        0,
+        true,
+        true,
+        config,
+      ),
+    ),
+    "keep",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(0, config.resume_queued_events, 0, true, true, config),
+    ),
+    "resume",
+  )
+  // Without paused streams the resume threshold alone changes nothing.
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        config.resume_queued_bytes,
+        config.resume_queued_events,
+        0,
+        true,
+        false,
+        config,
+      ),
+    ),
+    "keep",
+  )
+  // resume == max is valid; the drained occupancy decides.
+  let tight = { ..config, resume_queued_events: config.max_queued_events, }
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(0, config.max_queued_events, 0, true, true, tight),
+    ),
+    "resume",
+  )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(
+        0,
+        config.max_queued_events - 1,
+        0,
+        true,
+        false,
+        tight,
+      ),
+    ),
+    "pause",
+  )
 }
