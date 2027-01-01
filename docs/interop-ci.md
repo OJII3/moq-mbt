@@ -2,7 +2,7 @@
 
 ## 固定 relay と CI の範囲
 
-interop の relay は Draft 22 対応の aiomoqt を Docker image digest で固定する（既定値は `scripts/lib/interop-relay.sh`）。CI とローカルの `scripts/check-interop.sh` / `scripts/check-interop-dual.sh` は同じ image を使う。relay は子プロセスとして起動し、終了時に停止する。Docker の UDP port mapping は loopback に限る。
+interop の relay は Draft 22 対応の aiomoqt を Docker image digest で固定する（既定値は `scripts/lib/interop-relay.sh`）。CI とローカルの `scripts/check-interop.sh` / `scripts/check-interop-dual.sh` は同じ image を使う。relay container は host networking で起動し、要求された UDP port を 127.0.0.1 に直接 bind する（Docker の UDP port mapping は使わない）。並行して実行する script は互いに異なる port を使う必要がある（CI は interop script に `MOQ_INTEROP_PORT` 4443/4444 を設定し、leak 検査は既定値 4446/4447（`MOQ_LEAK_CHECK_PORT` / `MOQ_BROWSER_LEAK_CHECK_PORT`）を使う）。relay は子プロセスとして起動し、終了時に停止する。
 
 `scripts/lib/interop-relay.sh` が relay の起動と停止を担う。stream ring は 8 MiB に上げる。これは 2 MiB Object を一つの stream write で送るためであり、MoQ の Object 長の上限ではない。
 
@@ -43,7 +43,7 @@ image は `ghcr.io/ojii3/moq-mbt-interop-client` として `main` への push �
 
 ## ローカル実行の前提
 
-実行コマンドは [README](../README.md#testing) を参照する。interop script は Docker daemon と `docker` CLI を必要とする。relay image は初回に pull する。`MOQ_INTEROP_PORT` で host の UDP port を変更でき、`MOQ_INTEROP_RELAY_IMAGE` で image を差し替えられる。実行中の relay がある場合は終了してから実行する。
+実行コマンドは [README](../README.md#testing) を参照する。interop script は Docker daemon と `docker` CLI を必要とする。relay image は初回に pull する。`MOQ_INTEROP_PORT` で relay が 127.0.0.1 で待ち受ける UDP port を変更でき、`MOQ_INTEROP_RELAY_IMAGE` で image を差し替えられる。host networking には Linux の Docker Engine（または host networking を有効にした Docker Desktop）が必要で、relay は host の IPv4 loopback 127.0.0.1 でのみ到達できる。同じ port で実行中の relay がある場合は終了してから実行する。
 
 ## 接続先と参照実装
 

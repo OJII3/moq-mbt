@@ -30,7 +30,7 @@ nix develop -c moon run --release --target native src/cmd/track_probe -- \
   subscribe 127.0.0.1 4443 /interop interop multi-object 2 2 --tls-disable-verify
 ~~~
 
-`check-interop.sh` は一時証明書を生成し、relay を `MOQ_INTEROP_PORT`（既定値 `4443`）の UDP port に loopback で公開する。自己署名証明書が既定の Native 証明書検証で拒否されることを確認した後、loopback probe に限って `--tls-disable-verify` を使う。終了時に publisher、relay container、一時ファイルを削除する。
+`check-interop.sh` は一時証明書を生成し、relay container を host networking で起動して `MOQ_INTEROP_PORT`（既定値 `4443`）の UDP port を 127.0.0.1 に直接 bind する。自己署名証明書が既定の Native 証明書検証で拒否されることを確認した後、loopback probe に限って `--tls-disable-verify` を使う。終了時に publisher、relay container、一時ファイルを削除する。
 
 loopback の自己署名 relay を検証するときは、relay の HTTP エンドポイントから fingerprint を取得して pin できる。`--web-http-listen` は `src/cmd/relay_server` のオプションで、平文 `GET /certificate.sha256` が 64 文字の小文字 hex を返す（[relay notes](relay.md)）。同じ値は PEM 証明書ファイルの DER から `openssl x509 -in cert.pem -outform DER | sha256sum` でも得られる。例えば `--tls-disable-verify` の代わりに次を渡す。
 
@@ -69,11 +69,11 @@ moon run src/cmd/track_probe -- datagram-smoke 127.0.0.1 4443 /interop --tls-dis
 
 ## ネイティブ client のメモリリーク検査
 
-`scripts/check-native-leaks.sh` は固定 relay に対して probe を Valgrind で実行し、definite または possible のリークを検出すると失敗する。Valgrind は Linux でだけ動作する。`MOQ_LEAK_CHECK_PORT` で host の UDP port を変更できる。
+`scripts/check-native-leaks.sh` は固定 relay に対して probe を Valgrind で実行し、definite または possible のリークを検出すると失敗する。Valgrind は Linux でだけ動作する。`MOQ_LEAK_CHECK_PORT`（既定値 `4446`）で host の UDP port を変更できる。
 
 ## ブラウザ client のメモリリーク検査
 
-`scripts/check-browser-leaks.sh` は固定 relay に対して Playwright Chromium 上で繰り返し接続と送受信を行い、GC 後に `WeakRef` が残る場合やヒープ増加が許容範囲を超える場合に失敗する。`MOQ_BROWSER_LEAK_CHECK_PORT` で host の UDP port を変更できる。
+`scripts/check-browser-leaks.sh` は固定 relay に対して Playwright Chromium 上で繰り返し接続と送受信を行い、GC 後に `WeakRef` が残る場合やヒープ増加が許容範囲を超える場合に失敗する。`MOQ_BROWSER_LEAK_CHECK_PORT`（既定値 `4447`）で host の UDP port を変更できる。
 
 ## ブラウザ WebTransport 検証
 
