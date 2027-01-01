@@ -1141,7 +1141,11 @@ fn Session::start_subscription_request(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  let desired_parameters = self.desired_subscription_parameters(parameters)
+  let desired_parameters = match
+    self.desired_subscription_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let request_id = self.allocate_request_id()
   self.requests.track_requests.requests[request_id] = {
     kind: Subscribing,

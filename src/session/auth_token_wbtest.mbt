@@ -1391,12 +1391,12 @@ test "pending outbound alias state is released when a request stream ends" {
 }
 
 ///|
-test "resubscribe resends original authorization token parameters" {
-  let client = token_test_client_ready([], Some(100UL))
+test "resubscribe resends normalized authorization token parameters" {
+  let client = token_test_client_ready([Register(1, 7, b"y")], Some(100UL))
   let track = token_test_track()
   let original : Array[@protocol.MessageParameter] = [
-    AuthorizationToken(Register(1, 7, b"x")),
     AuthorizationToken(UseAlias(1)),
+    AuthorizationToken(Register(2, 7, b"x")),
   ]
   let (request_id, _) = client
     .subscribe_track(track, parameters=original)
@@ -1419,6 +1419,7 @@ test "resubscribe resends original authorization token parameters" {
   ignore(client.take_notices())
   let desired = client.desired_subscriptions()
   let resolved : Array[@protocol.MessageParameter] = [
+    AuthorizationToken(UseValue(7, b"y")),
     AuthorizationToken(UseValue(7, b"x")),
   ]
   assert_eq(desired, [{ track, parameters: resolved, }])
@@ -1691,4 +1692,92 @@ test "reject_fetch_update emits a rejection notice for every pending update" {
       ),
     )
   }
+}
+
+///|
+test "desired subscription parameter normalization keeps fill parameters and rejects unresolved aliases" {
+  let client = token_test_client_ready([Register(1, 7, b"y")], Some(100UL))
+  let fill = fill_latest_parameters(2UL)[0]
+  let parameters : Array[@protocol.MessageParameter] = [
+    AuthorizationToken(UseAlias(1)),
+    AuthorizationToken(Delete(1)),
+    fill,
+    AuthorizationToken(Register(2, 7, b"x")),
+    AuthorizationToken(UseValue(7, b"x")),
+    AuthorizationToken(UseValue(8, b"z")),
+  ]
+  assert_eq(
+    client.desired_subscription_parameters(parameters),
+    Ok([
+      AuthorizationToken(UseValue(7, b"y")),
+      fill,
+      AuthorizationToken(UseValue(7, b"x")),
+      AuthorizationToken(UseValue(8, b"z")),
+    ]),
+  )
+  assert_eq(
+    client.desired_subscription_parameters([AuthorizationToken(UseAlias(9))]),
+    Err(OutboundUnknownAuthTokenAlias),
+  )
+}
+
+///|
+test "outbound duplicate resolved token values are rejected" {
+  let client = token_test_client_ready([], Some(100UL))
+  assert_eq(
+    client.subscribe_track(token_test_track(), parameters=[
+      AuthorizationToken(Register(1, 7, b"x")),
+      AuthorizationToken(Register(2, 7, b"x")),
+    ]),
+    Err(OutboundMalformedAuthToken),
+  )
+  let second = token_test_client_ready([], Some(100UL))
+  assert_eq(
+    second.subscribe_track(token_test_track(), parameters=[
+      AuthorizationToken(UseValue(7, b"x")),
+      AuthorizationToken(Register(1, 7, b"x")),
+    ]),
+    Err(OutboundMalformedAuthToken),
+  )
+}
+
+///|
+test "downgraded SETUP alias cleared by a later REGISTER then DELETE is unknown" {
+  let server = token_test_server_ready(
+    20UL,
+    token_test_setup(
+      [Register(1, 7, b"0123456789"), Register(1, 7, b"y")],
+      None,
+    ),
+  )
+  assert_eq(server.state(), Active)
+  assert_eq(server.auth_tokens(), [
+    { token_alias: 1UL, token_type: 7UL, value: b"y", expired: false, },
+  ])
+  assert_eq(
+    token_test_peer_subscribe(server, 40, 0, [AuthorizationToken(Delete(1))]),
+    Ok([]),
+  )
+  assert_eq(server.auth_tokens(), [])
+  assert_eq(
+    token_test_peer_subscribe(server, 42, 2, [AuthorizationToken(UseAlias(1))]),
+    Ok([CloseConnection(0x17UL, b"")]),
+  )
+}
+
+///|
+test "resubscribe rejects unresolved desired authorization token alias" {
+  let track = token_test_track()
+  let desired : Array[DesiredSubscription] = [
+    { track, parameters: [AuthorizationToken(UseAlias(9))], },
+  ]
+  let session = Session::new(
+    Client,
+    Draft22,
+    { options: [], },
+    desired_subscriptions=desired,
+  ).unwrap()
+  session.lifecycle = Ready
+  assert_eq(session.resubscribe_desired(), Err(OutboundUnknownAuthTokenAlias))
+  assert_true(session.requests.track_requests.requests.is_empty())
 }

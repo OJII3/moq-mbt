@@ -225,14 +225,19 @@
   `Session::new`; a peer SETUP REGISTER downgraded to USE_VALUE still resolves a
   later USE_ALIAS in the same SETUP from the stored type/value (duplicate
   values still close 0x16), and a later REGISTER that fits removes the stale
-  downgraded entry. Outbound parameters deduplicate resolved Token Type/Value
-  pairs (later duplicates are dropped; only conflicting alias registrations
-  return `OutboundDuplicateAuthTokenAlias`). `desired_subscriptions` stores a
-  normalized snapshot of the outbound SUBSCRIBE parameters instead of response
-  parameters: REGISTER/USE_ALIAS resolve to `UseValue` via the current outbound
-  cache or an earlier REGISTER in the same message, DELETE and FILL_PARAMETERS
-  are dropped, and duplicates are removed, so resubscribe does not depend on
-  alias state in the new session. FETCH auth-token rejection rejects all
+  downgraded entry. Outbound parameters with duplicate resolved Token Type/Value
+  pairs are rejected with `OutboundMalformedAuthToken` (conflicting alias
+  registrations return `OutboundDuplicateAuthTokenAlias`).
+  `desired_subscriptions` stores a normalized snapshot of the outbound
+  SUBSCRIBE parameters instead of response parameters: REGISTER/USE_ALIAS
+  resolve to `UseValue` via the current outbound cache (registered entries) or
+  an earlier REGISTER in the same message, an unresolved USE_ALIAS returns
+  `OutboundUnknownAuthTokenAlias`, DELETE is dropped, duplicate token values are
+  removed, and other parameters including FILL_PARAMETERS are preserved, so
+  resubscribe restores fill fetches and does not depend on alias state in the
+  new session. Accepted updates normalize and merge the same way. Desired
+  subscriptions passed to `Session::new` are stored as given and normalized
+  again when restored after SETUP. FETCH auth-token rejection rejects all
   pending peer updates, releases their IDs, emits one
   `PeerFetchUpdateRejectedNotice` per rejected ID, and terminates the fetch
   like `reject_fetch_update`. Local outbound token errors (including

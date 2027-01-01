@@ -306,3 +306,55 @@ test "failed SETUP keeps desired subscriptions but does not restore requests" {
   assert_eq(session.state(), Closed)
   assert_eq(session.desired_subscriptions(), desired)
 }
+
+///|
+test "resubscribe restores fill parameters and registers the fill fetch" {
+  let client = client_session_ready()
+  let track = client_track(b"latest")
+  let fill = fill_latest_parameters(2UL)
+  let (request_id, _) = client.subscribe_latest_effects(track, 2UL).unwrap()
+  assert_eq(client.desired_subscriptions(), [{ track, parameters: fill, }])
+  ignore(
+    client.receive(StreamOpened(Request(request_id), StreamId(20))).unwrap(),
+  )
+  let response = @protocol.SubscribeOkMessage::{
+    track_alias: 1UL,
+    parameters: [LargestObject(4UL, 0UL)],
+    properties: b"",
+  }
+  ignore(
+    client.receive(
+      StreamData(StreamId(20), @protocol.encode_subscribe_ok(response).unwrap()),
+    ),
+  )
+  ignore(client.take_notices())
+  let desired = client.desired_subscriptions()
+  assert_eq(desired, [{ track, parameters: fill, }])
+  let reconnected = resubscribe_start_session(desired)
+  assert_eq(
+    reconnected.receive(StreamData(StreamId(11), b"\xaf\x00\x00\x00")),
+    Ok([OpenStream(Bidirectional, Request(0))]),
+  )
+  ignore(reconnected.take_notices())
+  match reconnected.requests.fetch_record(RequestId(0UL)) {
+    Some(fetch) => {
+      assert_true(fetch.fill)
+      assert_eq(fetch.fill_owner, Some(RequestId(0UL)))
+    }
+    None => fail("expected fill fetch after resubscribe")
+  }
+  let open_actions = reconnected
+    .receive(StreamOpened(Request(RequestId(0UL)), StreamId(20)))
+    .unwrap()
+  let bytes = match open_actions {
+    [SendChunk(StreamId(_), bytes)] => bytes
+    _ => fail("expected SUBSCRIBE SendChunk")
+  }
+  assert_eq(
+    @protocol.decode_control(bytes),
+    Complete(
+      Subscribe({ request_id: 0UL, track, parameters: fill, }),
+      bytes.length(),
+    ),
+  )
+}

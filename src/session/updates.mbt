@@ -272,9 +272,14 @@ fn Session::update_subscription(
     return Err(InvalidFilter)
   }
   let fill = fill_parameter_list(prepared.parameters)
-  let normalized_update = self.desired_subscription_parameters(parameters)
-  let desired_parameters = without_fill_parameters(
-    merge_subscription_parameters(request.desired_parameters, normalized_update),
+  let normalized_update = match
+    self.desired_subscription_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let desired_parameters = merge_subscription_parameters(
+    request.desired_parameters,
+    normalized_update,
   )
   self.commit_outbound_parameters(prepared)
   request.pending_local_update = Some({

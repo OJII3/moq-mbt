@@ -501,7 +501,9 @@ struct Session {
 /// Restores `desired_subscriptions` after SETUP completes; each restored
 /// request receives a fresh Request ID. Desired subscriptions are keyed by
 /// track: duplicate entries for the same track collapse, with the later
-/// `parameters` replacing the earlier ones.
+/// `parameters` replacing the earlier ones. The supplied parameters are stored
+/// as given and normalized (Authorization Tokens resolved, FILL_PARAMETERS
+/// preserved) when the subscription is restored.
 pub fn Session::new(
   role : SessionRole,
   version : @protocol.Version,

@@ -462,8 +462,8 @@ fn Session::resolve_inbound_auth_tokens(
 /// returned parameters and only then calls `commit_outbound_parameters`.
 /// REGISTER that cannot fit the peer's advertised cache is sent as USE_VALUE
 /// and not retained; USE_ALIAS of an unregistered alias is rejected. Resolved
-/// duplicate (Token Type, Token Value) pairs are deduplicated by dropping later
-/// duplicates; only conflicting alias registrations return
+/// duplicate (Token Type, Token Value) pairs are rejected with
+/// `OutboundMalformedAuthToken`, and conflicting alias registrations return
 /// `OutboundDuplicateAuthTokenAlias`.
 ///
 /// USE_ALIAS on a different stream than an unacknowledged REGISTER is
@@ -495,26 +495,29 @@ fn Session::prepare_outbound_parameters(
     match parameter {
       AuthorizationToken(token) =>
         match token {
-          UseValue(token_type, value) =>
-            if !auth_token_seen(seen, token_type, value) {
-              seen.push((token_type, value))
-              result.push(AuthorizationToken(UseValue(token_type, value)))
+          UseValue(token_type, value) => {
+            if auth_token_seen(seen, token_type, value) {
+              return Err(OutboundMalformedAuthToken)
             }
+            seen.push((token_type, value))
+            result.push(AuthorizationToken(UseValue(token_type, value)))
+          }
           Register(token_alias, token_type, value) => {
             let size = 16UL + value.length().to_uint64()
             match temp.get(token_alias) {
               Some(entry) if entry.registered =>
                 if entry.token_type == token_type && entry.value == value {
-                  if !auth_token_seen(seen, token_type, value) {
-                    seen.push((token_type, value))
-                    result.push(AuthorizationToken(UseValue(token_type, value)))
+                  if auth_token_seen(seen, token_type, value) {
+                    return Err(OutboundMalformedAuthToken)
                   }
+                  seen.push((token_type, value))
+                  result.push(AuthorizationToken(UseValue(token_type, value)))
                 } else {
                   return Err(OutboundDuplicateAuthTokenAlias)
                 }
               _ =>
                 if auth_token_seen(seen, token_type, value) {
-                  ()
+                  return Err(OutboundMalformedAuthToken)
                 } else if auth_token_fits(limit, outbound_size, size) {
                   temp[token_alias] = {
                     token_type,
@@ -543,7 +546,7 @@ fn Session::prepare_outbound_parameters(
                   ignore(temp.remove_and_get(token_alias))
                   return Err(OutboundUnknownAuthTokenAlias)
                 } else if auth_token_seen(seen, entry.token_type, entry.value) {
-                  ()
+                  return Err(OutboundMalformedAuthToken)
                 } else if entry.acknowledged ||
                   entry.pending_register_stream == Some(stream) {
                   seen.push((entry.token_type, entry.value))
@@ -762,19 +765,20 @@ fn Session::normalize_local_auth_tokens(
 ///|
 /// Resolve Authorization Token parameters for a desired subscription snapshot.
 /// REGISTER/USE_ALIAS become USE_VALUE using the current outbound cache (or a
-/// REGISTER earlier in the same parameter list), DELETE and FILL_PARAMETERS are
-/// dropped, and other parameters are kept unchanged. The snapshot therefore
-/// never depends on alias state in a future session.
+/// REGISTER earlier in the same parameter list), DELETE is dropped, duplicate
+/// token values are removed, and all other parameters (including
+/// FILL_PARAMETERS) are kept unchanged. An unresolved USE_ALIAS returns
+/// `OutboundUnknownAuthTokenAlias` instead of silently dropping the token. The
+/// snapshot therefore never depends on alias state in a future session.
 fn Session::desired_subscription_parameters(
   self : Session,
   parameters : Array[@protocol.MessageParameter],
-) -> Array[@protocol.MessageParameter] {
+) -> Result[Array[@protocol.MessageParameter], SessionError] {
   let result : Array[@protocol.MessageParameter] = []
   let local_aliases : Map[UInt64, (UInt64, Bytes)] = Map([])
   let seen : Array[(UInt64, Bytes)] = []
   for parameter in parameters {
     match parameter {
-      FillParameters(_) => ()
       AuthorizationToken(token) =>
         match token {
           Register(token_alias, token_type, value) => {
@@ -798,7 +802,7 @@ fn Session::desired_subscription_parameters(
                 }
               None =>
                 match self.auth_token_cache.outbound.get(token_alias) {
-                  Some(entry) =>
+                  Some(entry) if entry.registered =>
                     if !auth_token_seen(seen, entry.token_type, entry.value) {
                       seen.push((entry.token_type, entry.value))
                       result.push(
@@ -807,7 +811,7 @@ fn Session::desired_subscription_parameters(
                         ),
                       )
                     }
-                  None => ()
+                  _ => return Err(OutboundUnknownAuthTokenAlias)
                 }
             }
           Delete(_) => ()
@@ -816,7 +820,7 @@ fn Session::desired_subscription_parameters(
       _ => result.push(parameter)
     }
   }
-  result
+  Ok(result)
 }
 
 ///|
