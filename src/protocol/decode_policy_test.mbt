@@ -117,3 +117,94 @@ test "deeply nested FILL_PARAMETERS is rejected without recursive decoding" {
     InvalidParameterScope(0x23),
   )
 }
+
+///|
+test "unknown extension policy is explicit per namespace" {
+  // Control message types: rejected (Draft 22 §9).
+  assert_decode_cause(
+    @protocol.decode_control(@protocol.encode_vi64(0x99UL) + b"\x00\x00"),
+    UnsupportedControlMessage(0x99),
+  )
+  // Message Parameter types: rejected (Draft 22 §9.20, no skip mechanism).
+  assert_decode_cause(
+    @protocol.decode_control(b"\x02\x00\x04\x04\x01\x11\x00"),
+    UnsupportedParameter(0x11),
+  )
+  // SETUP options: unknown options are ignored and retained generically as
+  // (kind, value), including duplicates, and re-encode unchanged (§9.1).
+  let unknown_options = b"\xaf\x00\x00\x07" +
+    b"\x0a\x07" +
+    b"\x00\x09" +
+    b"\x01\x01x"
+  let decoded = match @protocol.decode_setup(unknown_options) {
+    Complete(setup, _) => setup
+    _ => fail("expected a complete SETUP")
+  }
+  let expected : Array[@protocol.SetupOption] = [
+    { kind: 0x0aUL, value: Integer(7UL), },
+    { kind: 0x0aUL, value: Integer(9UL), },
+    { kind: 0x0bUL, value: Data(b"x"), },
+  ]
+  assert_eq(decoded.options, expected)
+  assert_eq(@protocol.encode_setup(decoded), Ok(unknown_options))
+}
+
+///|
+test "unknown Track and Object Properties are retained and re-encoded" {
+  // Unknown even property (varint) and odd property (blob) mixed with a known
+  // property; the raw property bytes are retained and re-encoded unchanged
+  // (Draft 22 §8.4, §10).
+  let unknown_properties = b"\x40\x01\x7f\x01x\x05\x00"
+  let publish = @protocol.PublishMessage::{
+    request_id: 1UL,
+    track: { namespace_fields: [b"demo"], name: b"v", },
+    track_alias: 1UL,
+    parameters: [],
+    properties: unknown_properties,
+  }
+  let publish_wire = @protocol.encode_publish(publish).unwrap()
+  assert_eq(
+    @protocol.decode_control(publish_wire),
+    Complete(Publish(publish), publish_wire.length()),
+  )
+  assert_eq(@protocol.encode_publish(publish), Ok(publish_wire))
+  let datagram = @protocol.ObjectDatagram::{
+    track_alias: 1UL,
+    group_id: 1UL,
+    object_id: 1UL,
+    publisher_priority: None,
+    end_of_group: false,
+    properties: unknown_properties,
+    status: Normal,
+    payload: b"p",
+  }
+  let datagram_wire = @protocol.encode_object_datagram(datagram).unwrap()
+  assert_eq(
+    @protocol.decode_object_datagram(datagram_wire),
+    Complete(datagram, datagram_wire.length()),
+  )
+  let fetch_object = @protocol.FetchObject::{
+    group_id: 1UL,
+    subgroup_id: Some(0UL),
+    object_id: 1UL,
+    publisher_priority: 1,
+    datagram_forwarding: false,
+    properties: unknown_properties,
+    payload: b"p",
+  }
+  let fetch_wire = @protocol.FetchDataEncoder::new(Ascending)
+    .encode(FetchDataObject(fetch_object))
+    .unwrap()
+  assert_eq(
+    @protocol.FetchDataDecoder::new(Ascending).decode_next(fetch_wire),
+    Complete(FetchDataObject(fetch_object), fetch_wire.length()),
+  )
+  // Unknown Mandatory Track Properties (0x4000-0x7fff) are still rejected
+  // (Draft 22 §3.7).
+  assert_true(
+    @protocol.unknown_mandatory_track_property(
+      @protocol.encode_vi64(0x4000UL) + @protocol.encode_vi64(1UL),
+    )
+    is Ok(Some(0x4000UL)),
+  )
+}

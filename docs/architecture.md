@@ -6,7 +6,7 @@ MoQ Transport Draft 22 を実装する。プロトコルのバージョンはト
 
 ## バージョンと実装情報
 
-Draft 22 のバージョン表、ALPN、実装名の単一情報源は `protocol` の `version.mbt` に置く。`implementation_version` は `moon.mod` の `version` と手動同期し、`scripts/check-version-sync.sh` が一致と実装名のハードコード不在を検証する。relay は `moq-mbt-relay`、native probe は `moq-mbt` を product 名として使う。
+Draft 22 のバージョン表、ALPN、実装名の単一情報源は `protocol` の `version.mbt` に置く。対応バージョンと ALPN / WebTransport subprotocol は `version_infos` の 1 表だけに記述し、`alpn_for`、`alpn_bytes_for`、`version_from_alpn`、`version_from_alpn_bytes`、`supported_versions`、`is_supported_version_alpn` はすべてその表から導出する。`implementation_version` は `moon.mod` の `version` と手動同期し、`scripts/check-version-sync.sh` が一致と実装名のハードコード不在を検証する。relay は `moq-mbt-relay`、native probe は `moq-mbt` を product 名として使う。
 
 ネイティブの `Connection` は offering した `Version` と交渉結果を保持する。`Connection::connect_with_trust` / `Server::listen_tls` は `version~`（既定 `Draft22`）を受け取り、`Server::accept` は listener の offering を引き継ぐ。`Server::listen_tls(..., webtransport=true)` は raw QUIC の ALPN と `h3` を同じ listener で提供する。クライアントは `Connection::connect_with_trust` で単一の MoQ ALPN を提示し、`Connection::connect_with_alpn` で `extra_alpn` を含む順序付き ALPN を提示できる。`Connection::connect_h3_with_trust` は `h3` のみを提示して WebTransport 接続を開始する。交渉 ALPN が `h3` の場合は `WebTransportConnection` が HTTP/3 / WebTransport セッションを扱う。未対応の ALPN を交渉した接続はセッションを作らず閉じる。relay は handshake 中の接続を listener の offering でセッション化し、`Connected` 到着時に交渉 ALPN と照合する。`Connected` 時に `negotiated_alpn()` が失敗した場合や `None` の場合は交渉結果がないため接続を閉じる。`NativeClient` と native probe も handshake 後に交渉結果を取得できない場合は offering にフォールバックせず fail closed で失敗する。`NativeClient` は `NativeConnectionOps::negotiated_version` を使い、raw QUIC では ALPN、`WebTransportConnection` では `WT-Protocol` から選んだ MoQ `Version` を得る（WebTransport の TLS ALPN は `h3` のまま）。
 
@@ -18,8 +18,8 @@ WebTransport はブラウザの subprotocol 交渉結果が `ready` 解決時に
 
 | パッケージ | 責務 | target | 主な依存先 | proof_enabled |
 | --- | --- | --- | --- | --- |
-| `protocol` | Draft 22 のワイヤコーデック、制御・データメッセージ、SETUP、バージョン/ALPN、実装名 | 全ターゲット（既定） | `primitives`, `vi64` | false |
-| `primitives` | 期限・範囲・フィルター・保留予算などの純粋なプリミティブ | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | true |
+| `protocol` | Draft 22 のワイヤコーデック、制御・データメッセージ、SETUP、バージョン/ALPN、実装名、Draft 22 のパラメータ種別・フィルター・範囲意味論 | 全ターゲット（既定） | `vi64` | false |
+| `primitives` | 期限・配信期限・保留予算・保留上限・hex・ソートなどの汎用の純粋プリミティブ | 全ターゲット（既定） | `moonbitlang/core/encoding/utf8` | true |
 | `lifecycle` | Request ID/Track Alias 採番、リクエスト終了、Object drain/write の状態機械 | 全ターゲット（既定） | なし | true |
 | `vi64` | Draft 22 vi64 と QUIC 62-bit varint のコーデック | 全ターゲット（既定） | なし | true |
 | `session` | Sans-I/O の MoQ セッション状態機械（SETUP、要求、購読、Object stream、FETCH、Group ID） | 全ターゲット（既定） | `lifecycle`, `primitives`, `vi64`, `protocol` | false |
@@ -62,6 +62,36 @@ target の「全ターゲット（既定）」は `moon.pkg` に `supported_targ
 ## ロール境界
 
 `Session` はクライアント専用ではなく、SETUP 後のプロトコル状態機械とリクエスト・購読・Object の状態を所有するロール非依存の公開 API とする。`Session::new(role, ...)` は `SessionRole::{Client, Server}` を明示させ、Request ID の採番・検証パリティと SETUP 交換の方向をロールに従わせる。クライアント側 SETUP 交換は `ClientHandshake`、サーバー側は `ServerHandshake` が担当する。`BrowserClient` はクライアント専用 facade として残る。リレーサーバーの調停・転送・キャッシュは `relay_core` が同じ `Session` と `SessionDriver` の上に構築する。
+
+## プロトコル境界とコーデック
+
+Draft 22 固有のパラメータ種別、フィルター、範囲意味論の単一情報源は `protocol` に置く。`primitives` は Draft 22 の型や定数を持たず、汎用の純粋プリミティブだけを提供する。`protocol` は `FetchLocation`、`NextObjectStart`、`FetchRangeWindow`、`FilterSpan`、`FilterClauseSpec` と範囲・フィルター関数（`next_object_start`、`exclusive_end_point`、`fetch_range_invalid`、`fetch_location_in_range`、`fetch_location_not_after`、`absolute_group_range_invalid`、`absolute_range_invalid`、`subscription_window_allows`、`fill_range_from_inclusive_bounds`、`relative_start_group`、`range_filter_kind_valid`、`range_filter_spec_invalid`、`value_in_filter_spans`、`optional_value_in_filter_spans`、`selected_publisher_priority`）を公開する。Range Filter の種別集合と種別ごとの規則は `parameter_metas` の `wire`（`RangeFilter` / `PriorityRangeFilter` / `PropertyRangeFilter`）から導出し、kind 表を二重管理しない。`protocol` の公開 API は `@primitives` の型を露出しない。
+
+Message Parameter の順序・スコープ・マージは `protocol` が所有する。`sort_parameters` は型昇順の安定ソート、`merge_parameters` は型ごとに更新を置き換えた昇順配列を返す。`ParameterScope`（`ScopeSubscribe` などの `Scope*` 変種）と `parameter_allowed_in_scope` / `parameters_in_scope` は `parameter_metas` のスコープビットから許可種別を判定する。`session` の更新マージと `relay_core` の PUBLISH スコープ・マージはこの API を呼び、独自の sorted-merge や kind 表を持たない。ワイヤ上の Message Parameter が型昇順でない場合は `CodecError::ParametersOutOfOrder` で拒否し、SETUP オプションの順序違反は `OptionsOutOfOrder` のまま区別する。
+
+フレーム・ヘッダ解析はスキャンとデコードで単一のパーサーを共有する。Subgroup フレームは `parse_subgroup_frame_header` と `parse_subgroup_frame_payload`、FETCH data フレームは `parse_fetch_data_frame_header` と `parse_fetch_data_frame_payload` を `scan_*_frame_view` とデコーダーの両方が呼ぶ。control フレームヘッダは `read_control_frame_header_view` を control デコード・フレーム長・SETUP・PUBLISH identity peek で共有し、PUBLISH の Request ID / Track Name は `read_publish_identity_at`、Object Datagram のヘッダは `parse_datagram_header_view` をデコードと peek で共有する。`frame_parity_test.mbt` は乱数バイト列でスキャンとデコードの受理・拒否と消費長が一致することを検証する。
+
+### コーデック上限
+
+コーデックの上限は `CodecLimits` に集約し、既定値はすべて Draft 22 のプロトコル上限とする。値はローカルポリシーとして下げられるが、Draft 22 上限を超える値はプロトコル上限に clamp され、プロトコルが拒否を要求するフレームを受理しない。`encode_*` / `decode_*` / `encoded_size` とプロパティ検証 API は `limits~`（既定 `CodecLimits::default()`）を受け取り、すべての経路で同じ上限を適用する（PUBLISH_SKIPPED の Track Name と入れ子の FILL_PARAMETERS を含む）。
+
+| フィールド | 既定値 | 根拠 |
+| --- | --- | --- |
+| `max_control_frame_payload` | 65535 | Draft 22 §9 の control message Length は 16-bit |
+| `max_setup_option_data` | 65535 | Draft 22 §9.1 / §8.3 の KVP Length 上限 2^16-1 |
+| `max_goaway_uri` | 8192 | Draft 22 §9.2 の New Session URI 上限 |
+| `max_reason_length` | 1024 | Draft 22 §8.5 の Reason Phrase 上限 |
+| `max_track_namespace_fields` | 32 | Draft 22 §8.7 の Track Namespace field 数上限 |
+| `max_track_name_bytes` | 4096 | Draft 22 §8.7 の Full Track Name 合計長上限 |
+| `max_track_property_blob` | 65535 | Draft 22 §8.3 の KVP byte value 上限 2^16-1 |
+
+### エラー分類
+
+`EncodeError` は `cause : CodecError` に加えて `field : DecodeField?` と `offset : Int32` を持ち、`EncodeError::at` / `EncodeError::from_decode` でプロパティ検証などの失敗位置を保持する。エンコード側の検証は Bool に潰さず `Result[Unit, DecodeError]` の原因・フィールド・オフセットを引き継ぐ。`CodecError` と `CodecErrorClass` は `#non_exhaustive` を付けない網羅分類とし、`session/error.mbt` は `CodecErrorClass` と `CodecError` を wildcard なしで網羅マッチする。既存のワイヤ終了コード選択は維持する（`InvalidAuthTokenStructure` は `KEY_VALUE_FORMATTING_ERROR` (0x6)、その他の decode 原因は `PROTOCOL_VIOLATION` (0x3)）。
+
+### 未知拡張の扱い
+
+名前空間ごとの方針を明示する。Control message type の未知値は `UnsupportedControlMessage` で拒否する（Draft 22 §9 は未知 message type の session close を要求）。Message Parameter type の未知値は `UnsupportedParameter` で拒否する（Draft 22 §9.20 は未知 Parameter の session close を要求し、skip 用の length を持たない）。SETUP option の未知値は無視して `SetupOption { kind, value }` の汎用表現（kind + Integer/Data）で保持し、重複も許容してそのまま再エンコードする（Draft 22 §9.1）。Track / Object Property の未知値は KVP の parity に従って読み飛ばし、元の `properties` バイト列を保持して変更せず再エンコードする（Draft 22 §8.4 / §10）。未知の Mandatory Track Property（0x4000-0x7FFF）は拒否する（§3.7）。未知の stream type と datagram type は拒否する（§6.4.1 / §11.2）。
 
 ## リレーサーバー
 
@@ -187,63 +217,3 @@ fill fetch は subscription のパラメータ（`GROUP_ORDER`、range filters �
 | `max_session_buffered_bytes` | 64 MiB | 全受信バッファと保持メタデータの集約予算。closed route tombstone、discarded marker、保持中の request record（active を含む全保持レコード）、解決済み peer update ID、Track 検証エントリ（1 件 64 バイト）、受信 chunk の保持記憶を計上する。request record は 64 バイト単位で数える。超過する追加は `BufferLimitExceeded`。0 は容量 0 |
 
 バイト上限はバッファ容量であり、`0` はそのバッファに 1 byte も保持できないことを意味する。`max_closed_request_stream_routes`、`max_completed_requests`、`max_peer_update_ids`、`max_request_updates`、`max_active_namespaces`、`max_datagram_token_tracks`、`max_track_validation_entries` の `0` は上限なしを意味する（`max_request_updates` の `0` は MAX_REQUEST_UPDATES を広告せず Draft 22 §9.1.7 の既定値どおり無制限にする。`max_track_validation_entries` の `0` は退避を行わず保持し続け、エントリは引き続き `max_session_buffered_bytes` に計上する）。`max_early_datagram_count` と `max_early_object_streams` の `0` は上限なしではなく早期データの保持を無効にし、Datagram は破棄、Object stream は `StopReceiving` する（未確立 alias では従来どおり、受理待ちの既知 alias でも同様に拒否する）。`max_early_object_streams` の `0` と上限超過時は、受理待ちの既知 alias を含む早期 Object stream に対して `StopReceiving` する。`max_early_datagram_bytes` の `0` は容量 0 であり早期 Datagram を保持しない。`publish_done_drain_timeout_ms` の `0` は subscription に非ゼロの delivery timeout がない場合のフォールバック timer を無効にし、timer に頼らず Stream Count が揃うか stream が閉じるまで待ち続ける。
-
-`Session` は Track Alias が未確立または受理待ちの request に属する Object Datagram と Object Stream を、Draft 22 §3.1.3.1 に従って上限付きで一時保持する。ローカル SUBSCRIBE の SUBSCRIBE_OK 受理時と inbound PUBLISH の `accept_publication` 時に、その alias の保持データを到着順に処理し、Datagram は `ObjectDatagramReceivedNotice`、Object stream は header と frame を処理して `ObjectReceivedNotice` を通知する。保持データは session の buffer 予算に計上し、request の拒否・キャンセル・削除・request stream の FIN による終了・alias 解放の時点で保持していたデータは破棄する。alias 解放後に同じ alias で到着したデータは、その時点で alias が未確立なら新しい早期データとして保持され得る。alias を学習できないまま拒否・キャンセルされた pending なローカル購読では、その時点で未対応付けの保持データも破棄し、拒否・キャンセル前に受信した古いデータが将来の alias 再利用で配送されないようにする。保持中の Object stream の bytes は通常の受信 buffer と同様に `max_object_buffer_bytes` と `max_session_buffered_bytes` に計上する。
-
-Delivery Timeout の意味論は `Session` が所有する。`Session` は期限付きアクションの締切を計算し、期限切れ時に適用する送信停止コード、`AbortSend`、notice、保留中の datagram send の解放を決める。`Session` は最後に受け取った `Clock` イベントの時刻を期限付き操作の現在時刻として使う。`SessionDriver` は単一の単調時計を所有し、イベント配送・アクション投入・pump・`tick` の境界で共有時刻を `Clock` としてセッションへ供給する。driver は transport への投入直前にも時計を確認し、待機中の期限付きアクションが期限を過ぎていれば、protocol の停止コードや停止通知を捏造せず、中立な `ActionDeadlineExpired(TimedActionId)`（`StreamSend` / `DatagramSend`）イベントで session へ通知し、その待機アクションと同一 stream の待機アクションを破棄する。したがって driver を使うアダプターは `Clock` イベントを手動で注入しない。生の Sans-I/O `Session` を直接使う場合は、期限付きの Object 入力や Subgroup の終了の前に `Clock` イベントを渡す。`Clock` 未初期化のまま時刻を必要とする操作やイベントを `Session` に渡した場合、`Session` はイベントを原子的に拒否して `Err(ClockNotInitialized)` を返し、受け取ったフレームは保持したまま後続の `Clock` で自動的に再処理する。`SessionDriver` は `ClockNotInitialized` を終端失敗にせず、`Clock` を設定した後の `tick` / `pump` で処理を再開する。`SessionDriver::new` は clock 未設定を出発点とし、`set_clock` または `set_now_ms` で時刻を設定する。native / browser の facade は既定で単調時計を設定する。adapter は Stream 確定と FIN 後の abort の能力を session に登録する。Browser の Web Streams は close 処理中の abort を保証できないため、非ゼロの Subgroup Delivery Timeout は明示的に拒否する。
-
-Object Datagram の送信は `DatagramToken` で追跡する。`send_object_datagram` は `(DatagramToken, actions)` を返し、`send_object_datagram_for_track` は fan-out した datagram ごとの `DatagramToken` を返す。session は投入時に `DatagramQueued(token)`、transport がローカル書き込みに失敗した時に `DatagramLocalWriteFailed(token, failure)` を通知する。`failure` は `TransportFailure` で、実バックエンドの数値コードは `Backend` に格納する。`DatagramQueued` はローカル transport への投入であり、ピアへの到達や QUIC ACK を意味しない。送信可能な最大サイズは `max_datagram_length()` で問い合わせる。
-
-## 再接続時の購読復元
-
-`Session` はアプリケーションが作成した SUBSCRIBE を desired subscription として保持する。接続が切れたら `desired_subscriptions()` で状態を取り出し、再接続用の `Session::new(..., desired_subscriptions=desired, config=config)` に渡す。新しい session は SETUP 完了後に購読を再発行し、新しい request ID を割り当てる。個別の desired を終了するには `cancel_request` を使い、切断中に track の desired を外すには `forget_desired_subscriptions` を使う。ネットワーク接続の再試行や待ち時間はアダプターまたはアプリケーションが決める。
-
-`SessionError::message()` と `Show` はユーザー表示用の説明を返す。`SessionError::protocol_close_code()` はピアのプロトコル違反由来のエラーだけに接続終了コードを返す。`Handshake`、`Decode`、`Track` のプロトコル違反（`AliasMismatch` / `IncompleteObjectStream` / `UnexpectedMessage`）、`InvalidRequestId` / `DuplicateRequestId`、`BufferLimitExceeded`、`AliasInUse`（`DUPLICATE_TRACK_ALIAS` (0x5)）は `Some`、ローカル API の誤用・request state の拒否・`Encoding` 失敗・stream 単位の失敗は `None` とする。`HandshakeError::close_code()` は handshake の close code を返す。driver は `protocol_close_code()` が `None` を返すエラーを内部エラー code 1 で閉じる。
-
-## リクエスト lifecycle の notice と受信 token
-
-`SessionNotice` のうちリクエスト lifecycle を表す通知は、方向を接頭辞で明示する。セッションが開始・送信したリクエストの受理・拒否・更新・終了は `Local`、peer が開始したリクエストとその更新の要求・受理・拒否・終了は `Peer` とする。handshake、control、data、object、stream、session の通知は方向に依存しない名前を保つ。
-
-peer が開始した request と update の通知は、raw な Request ID / Stream ID の組ではなく不透明な `InboundRequest` / `InboundRequestUpdate` token を運ぶ。token は `new(...)` と `request_id()`、`update_id()`、`stream()` getter だけを公開し、フィールドは package 内に閉じる。アプリケーションは `Peer*Requested` や `Peer*UpdateRequested` で受け取った token をそのまま対応する `accept_*` / `reject_*`、`accept_*_update` / `reject_*_update` に渡す。session は渡された token の Request ID、update ID、Stream ID を既存の route と family の保留状態に照合し、別 family、古い、または別 stream の token を状態を変えずにエラーで拒否する。local / outbound の操作は引き続き `RequestId` や `StreamId` を直接受け取る。
-
-`PeerFetchReset(RequestId, StreamId, UInt64)` は token を運ばない例外とする。これは peer が送信側 fetch data stream の受信を停止したことを表し、`StreamId` は request stream ではなく fetch data stream、`RequestId` はその data stream に対応する fetch 状態の Request ID を表す。対応する fetch には peer が開始した FETCH だけでなく、peer の SUBSCRIBE に付いた fill fetch（独自の request stream を持たない）もあるため、`InboundRequest` token では表現しない。
-
-## 公開 API のバージョン互換性
-
-MoonBit 0.1.20261217 は公開列挙型に `#non_exhaustive` を指定できる。別パッケージから `#non_exhaustive` 列挙型を網羅マッチすると `Type::..` の既定分岐が必須になり、`_` だけでは `unused_pattern` 警告になる。同じパッケージ内のマッチには要求されない。この挙動を利用し、プロトコル改訂や状態追加で増えうる公開列挙型には `#non_exhaustive` を付ける方針とした。`protocol.DecodeResult` と `driver.SessionOperationError` は、既存の値集合が API 契約の一部である分類結果として網羅性を保つために対象外とした。利用者側の移行は各マッチに `Type::..` の既定分岐を 1 つ追加するだけで、列挙型の追加ごとに網羅マッチが壊れなくなる。
-
-`SessionNotice` とその family は `@protocol` のメッセージ型・パラメーター型を直接保持する。機械的なラップは既存の notice 利用とエラー処理を二重化するため、直接保持を維持する。プロトコル型が変更された場合の互換性は、上記の `#non_exhaustive` と `CHANGELOG.md` の移行メモで扱う。安定したアプリケーション向けビューの分離が必要になった場合は、`SessionNotice` の上に上位 facade を重ねる形で追加し、`SessionNotice` 自体の形は変更しない。
-
-## Draft 22 のスコープと制約
-
-購読フィルターは stream と Datagram の Object 送信に共通して適用する。相対フィルターの開始位置は初回要求の受理時とフィルターを明示した更新時に確定し、他のパラメーターだけの更新では維持する。`NEW_GROUP_REQUEST` の送信には、相手の `SUBSCRIBE_OK` に `DYNAMIC_GROUPS=1` が必要となる。
-
-Draft 22 は `LOCATION_FILTER` に明示的な filter type を持ち、`FETCH` の範囲もこのパラメーターで運ぶ。Joining FETCH は削除され、過去の範囲は `FILL_PARAMETERS` を付けた購読が開く fill fetch stream で取得する。`GOAWAY` からは Request ID が削除され、新しい要求を開始しない境界としてだけ扱う。購読更新には `REQUEST_UPDATE`、キャンセルには開いているストリーム方向への `STOP_SENDING` / reset を使う。仕様の [§3.3](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-3.3)、[§3.4](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-3.4)、[§9.20.9](https://www.ietf.org/archive/id/draft-ietf-moq-transport-22.html#section-9.20.9) を参照する。
-
-Range Filter パラメーター（0x25〜0x29）は、購読と FETCH の publisher API で Object 選択に適用する。同じ SetID の filter は AND、異なる SetID は OR として評価し、Subgroup ID、Object ID、Publisher Priority、Object Property の範囲で Object を絞り込む。`MAX_FILTER_RANGES` は SETUP で広告・保存し、範囲数の上限を超える filter と構文上不正な filter は `INVALID_FILTER` で拒否する。Track Property Filter（0x29）は `SUBSCRIBE_TRACKS` の Track 選択に使う。
-
-`SUBSCRIBE_TRACKS` は namespace prefix と parameter を保持し、peer の受理・拒否・prefix 更新・`PUBLISH_SKIPPED` の送受信を扱う。`TRACK_STATUS` は購読状態を作らず、要求と応答（`LARGEST_OBJECT` と Track Properties）だけを通知する。
-
-予約済み Track Namespace（最初のフィールドが `.` または `.session`）は decode では拒否せず、session と relay が `DOES_NOT_EXIST` (0x10) で拒否する。inbound 要求は GOAWAY や受理判定より前に拒否し、対応する `Peer*RejectedNotice` を通知する。ローカル API は `SessionError::ReservedNamespace` を返し、ローカル `REQUEST_UPDATE` の予約済み `TRACK_NAMESPACE_PREFIX` も同じく拒否する。`NAMESPACE` / `NAMESPACE_DONE` で結合後の namespace が予約済みなら無視する。Track Property 0x4000〜0x7FFF は Mandatory Track Property で、この実装が対応する Track Property は 0x02, 0x04, 0x06, 0x0B（Immutable Properties、Track/Object 両用）、0x0E, 0x22, 0x30（すべて 0x4000 未満）である。0x3C Prior Group ID Gap と 0x3E Prior Object ID Gap は Object Property 専用で、Track Properties に現れた場合は malformed とする。Mandatory Track Property はすべて未対応として扱い、PUBLISH に含まれる場合は `UNSUPPORTED_EXTENSION` (0x33) で拒否し、SUBSCRIBE_OK / FETCH_OK では `REQUEST_ERROR` を返さずに要求をキャンセルし、開いているストリームを `CANCELLED` (0x1) で reset する。Object Property に Mandatory Track Property が現れた場合は malformed として Subgroup / Datagram / FETCH の decode と encode の両方で拒否する（Immutable Properties 内に現れた場合も含む）。
-
-Draft 22 §12.1 の Malformed Track は per-track で処理する。session は受信 Object ごとに Draft 22 §10.7〜§10.9 と §12.1 の条件 1〜7（Subgroup 内の Publisher Priority 不一致、Subgroup final を超える Object ID、同じ Subgroup を複数 stream で受けて final が異なる、Group final を超える Object ID、Track final を超える Object ID、同一 Object の重複で不変内容（Subgroup ID・Priority・payload・properties・status）が異なる、Subgroup と Datagram の配送モード変更）を検証し、不正な Object Properties、不正な Track Properties、nested/duplicate Immutable Properties、不正な Prior Group/Object ID Gap も malformed として扱う。検出時はその Track を malformed と記録し、`SessionNotice::Track` の `TrackNotice::MalformedSubscriptionTrackNotice` / `TrackNotice::MalformedFetchTrackNotice(RequestId, TrackName, MalformedTrackReason)` を原因となった request/fetch について Track ごとに一度だけ通知する。該当 Track に対するこの peer からの購読・公開・ローカル起点 FETCH は `MALFORMED_TRACK` (0x12) の stream reset / `STOP_SENDING` と取消で終了し、原因となった Object は配送しない（同じ chunk に含まれる先行の正常な frame は通知してからキャンセルする）。session は閉じず、他の Track とローカル Publishing request は影響を受けない。malformed と記録済みの Track に後続 Object が届いた場合は追加の通知なしにキャンセルと検証状態の破棄だけを行う。検証状態は有効な購読またはローカル起点 FETCH が参照しなくなった時点で破棄し、`max_track_validation_entries` を超えた分は最も古いエントリから FIFO で退避する（1 エントリ 64 バイトを `max_session_buffered_bytes` に計上する）。property decode 失敗のうち Object/Track Properties 以外の field や `InvalidTrackPropertyValue`（`DEFAULT_PUBLISHER_PRIORITY` / `DEFAULT_PUBLISHER_GROUP_ORDER` の値不正）は従来どおり decode error として session を `PROTOCOL_VIOLATION` (0x3) で閉じる。relay は `TrackNotice` を受けて、該当 Track の下流 subscription link を `PUBLISH_DONE` `MALFORMED_TRACK` (0x12) で終了し、開いている Object stream と fill fetch / FETCH data stream を `MALFORMED_TRACK` で reset し、未受理の FETCH と保留中の購読を `REQUEST_ERROR` `MALFORMED_TRACK` で拒否し、該当 Track の上流購読・FETCH・outgoing `PUBLISH` を取消す。
-
-Immutable Properties (0x0B, Draft 22 §10.7) は Track / Object Property の両方で有効で、値は nested Key-Value-Pair list として扱う。property の lookup（DEFAULT_PUBLISHER_PRIORITY / DEFAULT_PUBLISHER_GROUP_ORDER / MAX_CACHE_DURATION など）は mutable properties と Immutable Properties を serialize 順に走査し、Immutable Properties 内の値にも一致する。1 つの list 内で Immutable Properties が入れ子になる場合と 2 回以上現れる場合は `NestedImmutableProperties` / `DuplicateImmutableProperties` で拒否し、varint 値は `InvalidTrackProperties` とする。空の Immutable Properties は受理し、`immutable_properties(properties)` は raw nested bytes を返す。Prior Group ID Gap (0x3C, §10.8) と Prior Object ID Gap (0x3E, §10.9) は Object Property 専用の varint で、mutable properties または Immutable Properties のどちらからも抽出し、複数出現・非 varint・malformed list を拒否する。gap が Group ID / Object ID を超える場合と、受信済み・通知済みの gap と矛盾する場合は malformed として扱い、Subgroup / Datagram / FETCH object の decode と encode の両方で検証する。Track Properties に 0x3C / 0x3E が現れた場合は malformed とする。
-
-Track Alias の重複は `DUPLICATE_TRACK_ALIAS` (0x5) で扱う。受信 PUBLISH や SUBSCRIBE_OK で既存の Track Alias と衝突する alias を受けた場合、session は `DUPLICATE_TRACK_ALIAS` (0x5) で接続を閉じ、`SessionError::AliasInUse` の disposition も `ConnectionClose(0x5)` になる。ローカル publish API の重複 alias は session を閉じずに `AliasInUse` を返す。
-
-DEFAULT_PUBLISHER_GROUP_ORDER（Track Property 0x22、Draft 22 §10.5）は 1（Ascending）と 2（Descending）だけを有効とし、それ以外の値と DEFAULT_PUBLISHER_PRIORITY（0x0E）の 255 を超える値は `InvalidTrackPropertyValue` の decode error として `PROTOCOL_VIOLATION` (0x3) で session を閉じる。省略時は `default_priority`（128）を使う。malformed な Track Property list、nested/duplicate Immutable Properties、Track Properties 内の Object-only Prior Gap は §12.1 の per-track malformed として処理する。Track Property は PUBLISH / SUBSCRIBE_OK / FETCH_OK の decode と encode で検証し、ローカル publish API は不正値を `SessionError::InvalidTrackProperties` で拒否する。effective group order は明示 `GROUP_ORDER` parameter、Track Property、Ascending の優先順で解決する。`SUBSCRIBE` / `SUBSCRIBE_TRACKS` で省略時は配信者の Track 設定を使い、`FETCH` で省略時は §9.20.8 のとおり Ascending とする。fill fetch は所有する購読の effective order を継承し、peer が開始した購読の fill fetch もその購読の order を使う。
-
-relay の下流送信は link ごとの優先度スケジューラ（`src/relay_core/scheduler.mbt`）で Draft 22 §5.1.2 の順序を全順序のキーとして適用する: 購読者優先度、配信者優先度、group order が異なる fill fetch は subscription 配送より後、group order の方向と group ID、同じ group では fill 優先・datagram 優先・subgroup ID・object ID 昇順、最後に到着順と link ID。同じ接続の複数 link 間では同じキーで選択する。`SubscriberLink` は購読 parameter の Subscriber Priority（省略時 128）と Track Property の DEFAULT_PUBLISHER_PRIORITY（0x0E、省略時 128）を保持し、subgroup/datagram header の publisher priority が優先する。`priority_scheduling` が `false` なら全キューを到着順（グローバル FIFO）で drain する。キュー済み Object Datagram は link・接続・全体の送信バッファ予算（`max_link_queued_bytes` / `max_buffered_bytes_per_connection` / `max_buffered_bytes_total`）に数え、超過時は破棄して `dropped_datagrams` と `link_overflows` に数える。standalone FETCH 応答と relayed upstream FETCH job のバッファは優先度スケジューラを通さず FIFO で drain する。Session の Object 送信 API と `SessionDriver` の pending queue は FIFO のままで、優先度スケジューリングは relay の送信キューにだけ適用する（§5.1.2 は SHOULD のため）。control stream と request stream は driver が別経路で扱う。
-
-relay は下流 `SUBSCRIBE` の対象 Track に直接の publisher がいないが、同じ namespace prefix を publish している client（`PUBLISH_NAMESPACE`）がいる場合、その接続へ upstream `SUBSCRIBE` を送る。upstream `SUBSCRIBE` の parameter は下流の `NEW_GROUP_REQUEST` と正規化済み Authorization Token だけを転送する。下流 subscription は `SUBSCRIBE_OK` 受理・拒否・待機期限（`RENDEZVOUS_TIMEOUT` を `max_rendezvous_timeout_ms` と `max_request_wait_ms` で上限づけたもの）まで pending として保持し、`PUBLISH_NAMESPACE` が pending な `SUBSCRIBE` の後に到着した場合も upstream `SUBSCRIBE` を開始して一致するすべての namespace publisher に送る。同じ Track の inbound `PUBLISH` が成立した場合は重複する namespace 経由の upstream `SUBSCRIBE` を取消し、namespace publisher の終了・取消・GOAWAY・接続終了ではその namespace 経由の upstream `SUBSCRIBE` を取消して下流の pending subscription を該当する request error（期限切れは `TIMEOUT`）で拒否する。上流 `SUBSCRIBE_OK` の parameter と Track Properties から `DYNAMIC_GROUPS`、`MAX_CACHE_DURATION`、`LARGEST_OBJECT` を取り込む。
-
-relay は pause/resume のため publisher source と upstream subscription に `REQUEST_UPDATE` を送る。下流 link・publisher source・upstream subscription ごとに `FORWARD` を保持し、`FORWARD=0` の link には Object と Datagram を配送せず、`REQUEST_UPDATE` が `FORWARD` を省略した場合は既存の pause 状態を維持して他の parameter だけを merge する。いずれかの下流 link が forwarding を再開したとき、または pause している source が現れたとき、下流が unpaused なら paused な source に `REQUEST_UPDATE` `FORWARD=1` を送る。受信した `PUBLISH_STATE_NOTIFY` は `FORWARD` と `LARGEST_OBJECT` を relay の状態に反映する。`NEW_GROUP_REQUEST` は `DYNAMIC_GROUPS=1` の source にだけ転送し、未応答の更新がある間は同じかより小さい値を coalesce し、`LARGEST_OBJECT` が進んだ時点で outstanding を解除する。送った `REQUEST_UPDATE` が拒否された場合は楽観的に反映した pause 状態を元に戻す。
-
-relay は `MAX_CACHE_DURATION` (Track Property 0x04) を publisher / upstream `SUBSCRIBE` / `FETCH_OK` の Track Properties から source ごとに保持し、Object を cache と送信キューに `now + duration` の期限付きで保持する。duration 0 の Object は cache も転送もしない。期限切れの cache entry は cycle ごとに破棄して cache 予算を解放し、期限切れの Object は cache miss の FETCH を再び upstream に出す。送信待ちの期限切れ Object は送らず、Object stream target は `CANCELLED` (0x1) で abort し、Datagram は破棄する。FETCH 応答では連続する期限切れ Object を最後の位置の Unknown range marker 1 つにまとめる。cache の同じ `(Group ID, Object ID)` への書き込みは不変内容（Subgroup ID、Priority、Datagram/Subgroup の別、Immutable Properties、payload）が同一なら受理して mutable Object Properties だけを更新して重複追加せず、異なる場合は期限切れ後でも malformed として publisher を取消して relay の malformed track 処理を実行する。
-
-relay の `LARGEST_OBJECT` は `HubTrack::largest_object` として cache とは別に単調最大で保持し、PUBLISH の `LargestObject`、上流 `SUBSCRIBE_OK` / `REQUEST_UPDATE_OK` の `LARGEST_OBJECT`、`PUBLISH_STATE_NOTIFY` の `LargestObject`、受信 Object（Subgroup / Datagram / upstream FETCH）の位置の最大値で更新する。`TRACK_STATUS`、`SUBSCRIBE_OK`、`FETCH` の bounds 解決、location 伝播にはこの値を使い、cache entry が予算超過や期限切れで消えても保持する。新しい publisher が付いた時点で metadata とともにリセットする。
-
-relay は `FILL_TIMEOUT` (0x0A) を standalone `FETCH` と peer 起点 fill fetch で扱う。`FILL_TIMEOUT=0` の `FETCH` は upstream `FETCH` を出さず cache だけで応答し、cache に無い区間を Timed-Out range marker で示す。0 以外の `FILL_TIMEOUT` を伴う relayed upstream `FETCH` は `min(FILL_TIMEOUT, max_request_wait_ms)` の期限を持ち、期限切れ時は上流を取消し、受理済みの下流応答 stream は残りの範囲を Timed-Out range marker で終了し、未受理なら cache から Timed-Out gap 付きで応答できる場合を除き `TIMEOUT` で拒否する。upstream `FETCH` job の `max_request_wait_ms` 期限切れも同じ Timed-Out 終了経路を使う。peer 起点 fill fetch は `FILL_TIMEOUT` が指定されているとき Timed-Out gap、指定が無いとき Unknown gap を返す。
-
-E2E 経路は Browser WebTransport ↔ aiomoqt relay ↔ Native raw QUIC と、Browser WebTransport ↔ Native relay ↔ Native raw QUIC の 2 系統がある。

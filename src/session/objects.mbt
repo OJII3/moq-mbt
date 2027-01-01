@@ -65,7 +65,7 @@ fn subscription_allows_location(
   match filter {
     None => true
     Some(window) =>
-      @primitives.subscription_window_allows(
+      @protocol.subscription_window_allows(
         window.start_group,
         window.start_object,
         window.end_group,
@@ -130,7 +130,7 @@ fn resolve_subscription_filter(
           let start_group = match largest {
             None => 0UL
             Some((group_id, _)) =>
-              @primitives.relative_start_group(group_id, groups_back)
+              @protocol.relative_start_group(group_id, groups_back)
           }
           return Some({
             start_group,
@@ -141,7 +141,7 @@ fn resolve_subscription_filter(
           })
         }
         NextObject => {
-          let start = @primitives.next_object_start(
+          let start = @protocol.next_object_start(
             match largest {
               None => None
               Some((group_id, object_id)) =>
@@ -170,7 +170,7 @@ fn resolve_subscription_filter(
             start_object: object_id,
             end_group: Some(end_group),
             end_object: None,
-            impossible: @primitives.absolute_group_range_invalid(
+            impossible: @protocol.absolute_group_range_invalid(
               group_id, end_group,
             ),
           })
@@ -180,7 +180,7 @@ fn resolve_subscription_filter(
             start_object: object_id,
             end_group: Some(end_group),
             end_object: Some(end_object),
-            impossible: @primitives.absolute_range_invalid(
+            impossible: @protocol.absolute_range_invalid(
               group_id, object_id, end_group, end_object,
             ),
           })

@@ -44,10 +44,6 @@ pub(all) struct RequestUpdateMessage {
 }
 
 ///|
-#warnings("-missing_doc")
-pub type FetchLocation = @primitives.FetchLocation
-
-///|
 /// Draft 22 carries the range in a `LOCATION_FILTER` parameter rather than in
 /// dedicated fields.
 #derive(Debug, Eq)
@@ -105,20 +101,24 @@ pub(all) enum ControlStreamContext {
 }
 
 ///|
-priv enum ParameterScope {
-  Subscribe
-  TrackStatus
-  Publish
-  SubscribeOk
-  RequestUpdate
-  Fetch
-  FetchUpdate
-  FetchOk
-  NamespaceRequest
-  SubscribeTracks
-  PublishStateNotify
-  FillParameters
-  RequestOk(RequestOkContext)
+/// The message or stream context that determines which Message Parameter types
+/// are permitted (Draft 22 §9.20.1). `RequestOk` selects the request context
+/// whose REQUEST_OK scope applies.
+#derive(Debug, Eq)
+pub(all) enum ParameterScope {
+  ScopeSubscribe
+  ScopeTrackStatus
+  ScopePublish
+  ScopeSubscribeOk
+  ScopeRequestUpdate
+  ScopeFetch
+  ScopeFetchUpdate
+  ScopeFetchOk
+  ScopeNamespaceRequest
+  ScopeSubscribeTracks
+  ScopePublishStateNotify
+  ScopeFillParameters
+  ScopeRequestOk(RequestOkContext)
 }
 
 ///|
@@ -203,7 +203,7 @@ fn validate_parameters_scope(
 ) -> Result[Unit, CodecError] {
   for parameter in parameters {
     let kind = parameter.kind()
-    if !parameter_allowed(kind, context) {
+    if !parameter_allowed_in_scope(kind, context) {
       return Err(InvalidParameterScope(kind))
     }
   }
@@ -211,21 +211,26 @@ fn validate_parameters_scope(
 }
 
 ///|
-fn parameter_allowed(kind : UInt64, context : ParameterScope) -> Bool {
+/// Whether `kind` is permitted in `context`. The permitted scopes come from the
+/// single `parameter_metas` table.
+pub fn parameter_allowed_in_scope(
+  kind : UInt64,
+  context : ParameterScope,
+) -> Bool {
   let bit = match context {
-    Subscribe => scope_subscribe
-    TrackStatus => scope_track_status
-    Publish => scope_publish
-    SubscribeOk => scope_subscribe_ok
-    RequestUpdate => scope_request_update
-    Fetch => scope_fetch
-    FetchUpdate => scope_fetch_update
-    FetchOk => scope_fetch_ok
-    NamespaceRequest => scope_namespace_request
-    SubscribeTracks => scope_subscribe_tracks
-    PublishStateNotify => scope_publish_state_notify
-    FillParameters => scope_fill_parameters
-    RequestOk(context) =>
+    ScopeSubscribe => scope_subscribe
+    ScopeTrackStatus => scope_track_status
+    ScopePublish => scope_publish
+    ScopeSubscribeOk => scope_subscribe_ok
+    ScopeRequestUpdate => scope_request_update
+    ScopeFetch => scope_fetch
+    ScopeFetchUpdate => scope_fetch_update
+    ScopeFetchOk => scope_fetch_ok
+    ScopeNamespaceRequest => scope_namespace_request
+    ScopeSubscribeTracks => scope_subscribe_tracks
+    ScopePublishStateNotify => scope_publish_state_notify
+    ScopeFillParameters => scope_fill_parameters
+    ScopeRequestOk(context) =>
       match context {
         Publish => scope_request_ok_publish
         RequestUpdate => scope_request_ok_request_update
@@ -242,19 +247,33 @@ fn parameter_allowed(kind : UInt64, context : ParameterScope) -> Bool {
 }
 
 ///|
+/// Returns the parameters whose types are permitted in `context`, in input
+/// order. Callers that need wire order should pass a normalized array (see
+/// `sort_parameters` / `merge_parameters`).
+pub fn parameters_in_scope(
+  parameters : Array[MessageParameter],
+  context : ParameterScope,
+) -> Array[MessageParameter] {
+  let result : Array[MessageParameter] = []
+  for parameter in parameters {
+    if parameter_allowed_in_scope(parameter.kind(), context) {
+      result.push(parameter)
+    }
+  }
+  result
+}
+
+///|
 fn validate_request_ok(
   message : RequestOkMessage,
   context : RequestOkContext,
 ) -> Result[Unit, CodecError] {
-  match validate_parameters_scope(message.parameters, RequestOk(context)) {
+  match validate_parameters_scope(message.parameters, ScopeRequestOk(context)) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
   if context != TrackStatus && !message.properties.is_empty() {
     return Err(InvalidRequestOkProperties)
-  }
-  if !valid_object_properties(message.properties) {
-    return Err(InvalidTrackProperties)
   }
   Ok(())
 }
@@ -273,9 +292,6 @@ fn validate_request_ok_any_stream(
     if !message.properties.is_empty() && !is_largest_object {
       return Err(InvalidParameterScope(kind))
     }
-  }
-  if !valid_object_properties(message.properties) {
-    return Err(InvalidTrackProperties)
   }
   Ok(())
 }

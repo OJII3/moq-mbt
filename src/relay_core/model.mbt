@@ -444,19 +444,13 @@ fn HubTrack::advance_largest_object(
 }
 
 ///|
+/// Parameters a relay copies into a PUBLISH it emits. The permitted set comes
+/// from the protocol's Publish parameter scope; Range Filters are excluded
+/// because a relay forwards them as subscription state, not track metadata.
 fn publish_scope_parameter(parameter : @protocol.MessageParameter) -> Bool {
-  match parameter {
-    ObjectDeliveryTimeout(_)
-    | AuthorizationToken(_)
-    | SubgroupDeliveryTimeout(_)
-    | Expires(_)
-    | LargestObject(_, _)
-    | Forward(_)
-    | SubscriberPriority(_)
-    | LocationFilter(_)
-    | GroupOrder(_) => true
-    _ => false
-  }
+  let kind = parameter.kind()
+  @protocol.parameter_allowed_in_scope(kind, ScopePublish) &&
+  !@protocol.range_filter_kind_valid(kind)
 }
 
 ///|
@@ -534,51 +528,11 @@ fn fill_group_order_from_parameters(
 }
 
 ///|
-fn merge_parameters_by_kind(
-  current : Array[@protocol.MessageParameter],
-  updates : Array[@protocol.MessageParameter],
-) -> Array[@protocol.MessageParameter] {
-  let merged : Array[@protocol.MessageParameter] = []
-  let mut current_index = 0
-  let mut update_index = 0
-  while current_index < current.length() || update_index < updates.length() {
-    if current_index == current.length() {
-      merged.push(updates[update_index])
-      update_index = update_index + 1
-    } else if update_index == updates.length() {
-      merged.push(current[current_index])
-      current_index = current_index + 1
-    } else {
-      let current_kind = current[current_index].kind()
-      let update_kind = updates[update_index].kind()
-      if current_kind < update_kind {
-        merged.push(current[current_index])
-        current_index = current_index + 1
-      } else if update_kind < current_kind {
-        merged.push(updates[update_index])
-        update_index = update_index + 1
-      } else {
-        while current_index < current.length() &&
-              current[current_index].kind() == current_kind {
-          current_index = current_index + 1
-        }
-        while update_index < updates.length() &&
-              updates[update_index].kind() == update_kind {
-          merged.push(updates[update_index])
-          update_index = update_index + 1
-        }
-      }
-    }
-  }
-  merged
-}
-
-///|
 fn effective_subscription_parameters(
   hub_parameters : Array[@protocol.MessageParameter],
   subscription_parameters : Array[@protocol.MessageParameter],
 ) -> Array[@protocol.MessageParameter] {
-  merge_parameters_by_kind(
+  @protocol.merge_parameters(
     publish_scope_parameters(hub_parameters),
     publish_scope_parameters(subscription_parameters),
   )

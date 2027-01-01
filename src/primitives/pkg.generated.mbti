@@ -1,30 +1,12 @@
 // Generated file, DON'T EDIT IT
 package "OJII3/moq-mbt/primitives"
 
-import {
-  "moonbitlang/core/debug",
-}
-
 // Values
-pub fn absolute_group_range_invalid(UInt64, UInt64) -> Bool
-
-pub fn absolute_range_invalid(UInt64, UInt64, UInt64, UInt64) -> Bool
-
 pub fn deadline_after(UInt64, UInt64) -> UInt64
 
 pub fn deadline_after_optional(UInt64, UInt64) -> UInt64?
 
 pub fn deadline_reached(UInt64, UInt64) -> Bool
-
-pub fn exclusive_end_point(FetchLocation) -> FetchLocation
-
-pub fn fetch_location_in_range(FetchLocation, FetchLocation, FetchLocation) -> Bool
-
-pub fn fetch_location_not_after(FetchLocation, FetchLocation) -> Bool
-
-pub fn fetch_range_invalid(FetchLocation, FetchLocation) -> Bool
-
-pub fn fill_range_from_inclusive_bounds(FetchLocation, FetchLocation) -> FetchRangeWindow?
 
 pub fn hex_encode(Bytes) -> String
 
@@ -36,69 +18,15 @@ pub fn monotonic_clock_next(UInt64, UInt64) -> UInt64
 
 pub fn next_chunk_end(Int32, Int32, Int32) -> Int32
 
-pub fn next_object_start(FetchLocation?) -> NextObjectStart
-
-pub fn optional_value_in_filter_spans(UInt64?, FixedArray[FilterSpan]) -> Bool
-
 pub fn pending_batch_fits_limits(Int64, Int64, Int64, Int64) -> Bool
 
 pub fn pending_totals_fit_limits(Int64, Int64, Int64, Int64, Int64, Int64) -> Bool
 
-pub fn previous_object(UInt64) -> UInt64
-
-pub fn range_filter_kind_valid(UInt64) -> Bool
-
-pub fn range_filter_spec_invalid(FixedArray[FilterClauseSpec], FixedArray[FilterSpan], Int32) -> Bool
-
-#deprecated
-pub fn range_filters_invalid_spec(FixedArray[FilterClauseSpec], FixedArray[FilterSpan], Int32) -> Bool
-
-pub fn relative_start_group(UInt64, UInt64) -> UInt64
-
-pub fn selected_publisher_priority(UInt64?, UInt64) -> UInt64
-
 pub fn sorted_int64s(Array[Int64]) -> Array[Int64]
-
-pub fn subscription_window_allows(UInt64, UInt64, UInt64?, UInt64?, Bool, UInt64, UInt64) -> Bool
-
-pub fn value_in_filter_spans(UInt64, FixedArray[FilterSpan]) -> Bool
 
 // Errors
 
 // Types and methods
-#alias(FetchPoint, deprecated)
-#derive(Eq, @debug.Debug)
-pub(all) struct FetchLocation {
-  group : UInt64
-  object : UInt64
-}
-
-pub(all) struct FetchRangeWindow {
-  start : FetchLocation
-  end : FetchLocation
-}
-
-pub(all) struct FilterClauseSpec {
-  kind : UInt64
-  is_range_filter : Bool
-  set_id : UInt64?
-  property_type : UInt64?
-  range_start : Int32
-  range_count : Int32
-}
-
-#derive(Eq, @debug.Debug)
-pub(all) struct FilterSpan {
-  start : UInt64
-  end : UInt64?
-}
-
-pub(all) struct NextObjectStart {
-  group : UInt64
-  object : UInt64
-  impossible : Bool
-}
-
 pub struct PendingBudget {
   max_count : Int32
   max_bytes : Int32

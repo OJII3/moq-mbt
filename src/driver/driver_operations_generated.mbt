@@ -274,8 +274,8 @@ pub fn SessionOperations::expire_auth_token_alias(
 pub fn SessionOperations::fetch_track(
   self : SessionOperations,
   track : @protocol.TrackName,
-  start : @primitives.FetchLocation,
-  end : @primitives.FetchLocation,
+  start : @protocol.FetchLocation,
+  end : @protocol.FetchLocation,
   parameters : Array[@protocol.MessageParameter],
 ) -> Result[@session.RequestId, SessionOperationError] {
   let session = self.session
@@ -289,7 +289,7 @@ pub fn SessionOperations::fetch_track(
 pub fn SessionOperations::fill_fetch_bounds(
   self : SessionOperations,
   request_id : @session.RequestId,
-) -> (@primitives.FetchLocation, @primitives.FetchLocation)? {
+) -> (@protocol.FetchLocation, @protocol.FetchLocation)? {
   self.session.fill_fetch_bounds(request_id)
 }
 

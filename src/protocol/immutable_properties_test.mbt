@@ -147,7 +147,7 @@ test "nested immutable properties are rejected" {
   }
   assert_encode_cause(
     @protocol.encode_object_datagram(datagram),
-    InvalidDatagram,
+    NestedImmutableProperties,
   )
   let wire = b"\x0d\x01\x02" +
     @protocol.encode_vi64(nested_immutable.length().to_uint64()) +
@@ -227,7 +227,7 @@ test "immutable track properties reject nested immutable lists on the wire" {
       parameters: [],
       properties: nested,
     }),
-    InvalidTrackProperties,
+    NestedImmutableProperties,
   )
   let payload = @protocol.encode_vi64(2UL) +
     @protocol.encode_vi64(1UL) +
@@ -259,7 +259,7 @@ test "mandatory track property inside immutable object properties is malformed" 
   }
   assert_encode_cause(
     @protocol.encode_object_datagram(datagram),
-    InvalidDatagram,
+    InvalidTrackProperties,
   )
   let wire = b"\x0d\x01\x02" +
     @protocol.encode_vi64(properties.length().to_uint64()) +

@@ -472,7 +472,7 @@ fn Session::receive_response(
           (Publishing, RequestOk(response)) if !request.is_accepted() => {
             request.mark_accepted()
             request.parameters = without_fill_parameters(
-              merge_subscription_parameters(
+              @protocol.merge_parameters(
                 request.parameters,
                 response.parameters,
               ),
@@ -663,7 +663,7 @@ fn Session::receive_response(
               Err(error) => return Err(error)
             }
           (Subscribing, PublishStateNotify(notify)) if request.is_accepted() => {
-            request.parameters = merge_subscription_parameters(
+            request.parameters = @protocol.merge_parameters(
               request.parameters,
               notify.parameters,
             )
@@ -1260,7 +1260,7 @@ fn Session::start_subscription_request(
       fetch_location(0UL, 0UL),
       fetch_location(0xffffffffffffffffUL, 0UL),
       true,
-      without_fill_parameters(merge_subscription_parameters(parameters, fill)),
+      without_fill_parameters(@protocol.merge_parameters(parameters, fill)),
     )
   }
   Ok(

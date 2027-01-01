@@ -64,7 +64,11 @@ fn unique_option(kind : UInt64) -> Bool {
 ///|
 /// The caller supplies options in ascending type order for delta encoding.
 /// AUTHORIZATION TOKEN (type 3) and unknown options may be repeated.
-fn write_setup(writer : ByteWriter, setup : Setup) -> Result[Unit, CodecError] {
+fn write_setup(
+  writer : ByteWriter,
+  setup : Setup,
+  limits : CodecLimits,
+) -> Result[Unit, EncodeError] {
   writer.write_vi64(message_setup)
   let length_offset = writer.length()
   for _ in 0..<control_frame_length_bytes {
@@ -74,34 +78,34 @@ fn write_setup(writer : ByteWriter, setup : Setup) -> Result[Unit, CodecError] {
   let mut first = true
   for option in setup.options {
     if option.kind < previous {
-      return Err(OptionsOutOfOrder)
+      return Err(EncodeError::new(OptionsOutOfOrder))
     }
     if !first && option.kind == previous && unique_option(option.kind) {
-      return Err(DuplicateOption(option.kind))
+      return Err(EncodeError::new(DuplicateOption(option.kind)))
     }
     let delta = option.kind - previous
     match option.value {
       Integer(value) => {
         if (option.kind & 1) != 0 {
-          return Err(InvalidOptionValue(option.kind))
+          return Err(EncodeError::new(InvalidOptionValue(option.kind)))
         }
         let option_size = vi64_width(delta) + vi64_width(value)
         if writer.length() -
           length_offset -
           control_frame_length_bytes +
           option_size >
-          max_control_frame_payload {
-          return Err(MessageTooLarge)
+          control_frame_payload_limit(limits) {
+          return Err(EncodeError::new(MessageTooLarge))
         }
         writer.write_vi64(delta)
         writer.write_vi64(value)
       }
       Data(value) => {
         if (option.kind & 1) == 0 {
-          return Err(InvalidOptionValue(option.kind))
+          return Err(EncodeError::new(InvalidOptionValue(option.kind)))
         }
-        if value.length().to_uint64() > max_setup_option_data {
-          return Err(MessageTooLarge)
+        if value.length().to_uint64() > setup_option_data_limit(limits) {
+          return Err(EncodeError::new(MessageTooLarge))
         }
         let option_size = vi64_width(delta) +
           vi64_width(value.length().to_uint64()) +
@@ -110,8 +114,8 @@ fn write_setup(writer : ByteWriter, setup : Setup) -> Result[Unit, CodecError] {
           length_offset -
           control_frame_length_bytes +
           option_size >
-          max_control_frame_payload {
-          return Err(MessageTooLarge)
+          control_frame_payload_limit(limits) {
+          return Err(EncodeError::new(MessageTooLarge))
         }
         writer.write_vi64(delta)
         writer.write_vi64(value.length().to_uint64())
@@ -131,38 +135,42 @@ fn write_setup(writer : ByteWriter, setup : Setup) -> Result[Unit, CodecError] {
 ///|
 /// The caller supplies options in ascending type order for delta encoding.
 /// AUTHORIZATION TOKEN (type 3) and unknown options may be repeated.
-pub fn encode_setup(setup : Setup) -> Result[Bytes, EncodeError] {
+pub fn encode_setup(
+  setup : Setup,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> Result[Bytes, EncodeError] {
   let writer = ByteWriter::new(capacity=64)
-  match write_setup(writer, setup) {
+  match write_setup(writer, setup, limits) {
     Ok(_) => Ok(writer.finish())
-    Err(error) => Err(EncodeError::new(error))
+    Err(error) => Err(error)
   }
 }
 
 ///|
-fn setup_encoded_size(setup : Setup) -> Result[Int32, EncodeError] {
+fn setup_encoded_size(
+  setup : Setup,
+  limits : CodecLimits,
+) -> Result[Int32, EncodeError] {
   let writer = ByteWriter::new_counter()
-  match write_setup(writer, setup) {
+  match write_setup(writer, setup, limits) {
     Ok(_) => Ok(writer.length())
-    Err(error) => Err(EncodeError::new(error))
+    Err(error) => Err(error)
   }
 }
 
 ///|
 fn setup_frame_header(input : BytesView) -> DecodeResult[(Int32, Int32)] {
-  guard read_vi64_view(input, 0, input.length()) is Some((kind, header)) else {
+  guard read_vi64_view(input, 0, input.length()) is Some((kind, _)) else {
     return Incomplete(vi64_required(input, 0))
   }
   if kind != message_setup {
     return Invalid(DecodeError::new(UnexpectedMessageType(kind), SetupField, 0))
   }
-  if input.length() - header < control_frame_length_bytes {
-    return Incomplete(header + control_frame_length_bytes)
+  match read_control_frame_header_view(input) {
+    Complete((_, start, end), _) => Complete((start, end), end)
+    Incomplete(needed) => Incomplete(needed)
+    Invalid(error) => Invalid(error)
   }
-  let length = (input[header].to_int() << 8) | input[header + 1].to_int()
-  let start = header + control_frame_length_bytes
-  let end = start + length
-  Complete((start, end), end)
 }
 
 ///|
@@ -186,13 +194,19 @@ pub fn setup_frame_length_view(input : BytesView) -> DecodeResult[Int32] {
 /// Parse one SETUP frame, leaving any following frames unconsumed.
 /// A complete frame with truncated option fields is malformed, not incomplete.
 /// Option semantics (URI, token authorization) are handled in the session.
-pub fn decode_setup(input : Bytes) -> DecodeResult[Setup] {
-  decode_setup_view(input)
+pub fn decode_setup(
+  input : Bytes,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> DecodeResult[Setup] {
+  decode_setup_view(input, limits~)
 }
 
 ///|
 #warnings("-missing_doc")
-pub fn decode_setup_view(input : BytesView) -> DecodeResult[Setup] {
+pub fn decode_setup_view(
+  input : BytesView,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> DecodeResult[Setup] {
   let (start, end) = match setup_frame_header(input) {
     Complete(bounds, _) => bounds
     Incomplete(needed) => return Incomplete(needed)
@@ -200,6 +214,9 @@ pub fn decode_setup_view(input : BytesView) -> DecodeResult[Setup] {
   }
   if input.length() < end {
     return Incomplete(end)
+  }
+  if end - start > control_frame_payload_limit(limits) {
+    return Invalid(DecodeError::new(MessageTooLarge, SetupField, start))
   }
   let options : Array[SetupOption] = []
   let mut offset = start
@@ -230,7 +247,8 @@ pub fn decode_setup_view(input : BytesView) -> DecodeResult[Setup] {
       offset = next
       Integer(number)
     } else {
-      if number > max_setup_option_data || number > (end - next).to_uint64() {
+      if number > setup_option_data_limit(limits) ||
+        number > (end - next).to_uint64() {
         return Invalid(
           DecodeError::new(MalformedOptions, SetupOptionField, offset),
         )

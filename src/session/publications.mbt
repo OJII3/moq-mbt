@@ -439,7 +439,7 @@ fn Session::receive_publication_message(
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match message {
           PublishStateNotify(notify) if request.is_accepted() => {
-            request.parameters = merge_subscription_parameters(
+            request.parameters = @protocol.merge_parameters(
               request.parameters,
               notify.parameters,
             )
