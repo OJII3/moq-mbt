@@ -1491,9 +1491,6 @@ fn read_reason_at(
 }
 
 ///|
-/// Writes a length-prefixed Track Name byte string with the same
-/// \`max_track_name_bytes\` limit as a Full Track Name, shared by PUBLISH_SKIPPED
-/// and Track Name fields.
 fn write_track_name_bytes(
   writer : ByteWriter,
   name : Bytes,
@@ -1508,8 +1505,6 @@ fn write_track_name_bytes(
 }
 
 ///|
-/// Reads a length-prefixed Track Name byte string, applying the same
-/// \`max_track_name_bytes\` limit as a Full Track Name.
 fn read_track_name_bytes(
   input : BytesView,
   offset : Int32,

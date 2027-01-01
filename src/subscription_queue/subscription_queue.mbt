@@ -46,10 +46,6 @@ fn queue_request_key(request_id : @session.RequestId) -> String {
 }
 
 ///|
-/// Readiness is driven by session notices only: a SUBSCRIBE issued by this
-/// queue starts as `Awaiting` until its established notice arrives, and an
-/// unknown request id is issued immediately so the session can report the
-/// terminal error.
 priv enum RequestReadiness {
   Awaiting
   Established

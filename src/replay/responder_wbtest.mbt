@@ -1382,7 +1382,6 @@ test "ReplayResponder drops a fill fallback that exceeds max_pending_fetches whe
     max_pending_fetches: 0UL,
   })
   let objects = [history_test_object(0UL, 0UL, b"a")]
-  // The session has no fill fetch for this request ID, so abort_fetch fails.
   responder.queue_fill_response(
     RequestId(9UL),
     RequestId(9UL),

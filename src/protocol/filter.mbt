@@ -36,9 +36,7 @@ fn range_filter_wire_of(kind : UInt64) -> ParameterWire? {
 }
 
 ///|
-/// Whether `kind` is one of the Draft 22 Range Filter parameter types. The set
-/// is derived from `parameter_metas`, so adding a parameter type there also
-/// updates this predicate.
+/// Whether `kind` is one of the Draft 22 Range Filter parameter types.
 pub fn range_filter_kind_valid(kind : UInt64) -> Bool {
   range_filter_wire_of(kind) is Some(_)
 }
@@ -205,7 +203,7 @@ fn filter_span_match(value : UInt64, span : FilterSpan) -> Bool {
 }
 
 ///|
-/// Whether `value` falls inside any inclusive span.
+#warnings("-missing_doc")
 pub fn value_in_filter_spans(
   value : UInt64,
   spans : FixedArray[FilterSpan],
@@ -244,7 +242,7 @@ pub fn location_filter(parameters : Array[MessageParameter]) -> LocationFilter {
 }
 
 ///|
-/// Parameters nested inside the first FILL_PARAMETERS parameter.
+#warnings("-missing_doc")
 pub fn fill_parameters(
   parameters : Array[MessageParameter],
 ) -> Array[MessageParameter]? {
@@ -265,7 +263,6 @@ pub fn without_fill_parameters(
 }
 
 ///|
-/// First GROUP_ORDER parameter in `parameters`.
 fn first_group_order(parameters : Array[MessageParameter]) -> FetchGroupOrder? {
   for parameter in parameters {
     if parameter is GroupOrder(order) {
@@ -320,8 +317,7 @@ pub fn fetch_group_order(
 }
 
 ///|
-/// One resolved Range Filter clause with its spans. This is the single
-/// representation used by both protocol validation and session evaluation.
+#warnings("-missing_doc")
 #derive(Eq, Debug)
 pub(all) struct RangeFilterClause {
   kind : UInt64
@@ -366,7 +362,6 @@ fn append_range_filter_clause(
 }
 
 ///|
-/// Resolve the Range Filter parameters in `parameters` into Set ID groups.
 /// `track = true` selects Track Property filters; `false` selects Object
 /// filters.
 pub fn range_filter_sets_from_parameters(
@@ -415,9 +410,6 @@ pub fn property_varint_values_match(
 }
 
 ///|
-/// Whether an Object passes one Range Filter clause. The clause kind dispatch
-/// lives here so protocol validation and session evaluation share one
-/// definition of kinds 0x25-0x28.
 fn range_filter_clause_allows_object(
   clause : RangeFilterClause,
   subgroup_id : UInt64?,

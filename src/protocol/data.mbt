@@ -179,8 +179,6 @@ pub fn decode_subgroup_header(input : Bytes) -> DecodeResult[SubgroupHeader] {
 }
 
 ///|
-/// Structural header of one Subgroup frame (Object ID delta and Properties
-/// slice), shared by the frame scanner and the decoder.
 priv struct SubgroupFrameHeader {
   object_id_delta : UInt64
   after_delta : Int32
@@ -225,8 +223,6 @@ fn parse_subgroup_frame_header(
 }
 
 ///|
-/// Structural payload layout of one Subgroup frame (Payload Length, optional
-/// zero-length Object Status, and the total frame extent).
 priv struct SubgroupFramePayload {
   payload_length : UInt64
   payload_start : Int32

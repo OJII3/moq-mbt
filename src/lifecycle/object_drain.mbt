@@ -7,21 +7,16 @@ pub struct ObjectDrainCounters {
 
 ///|
 /// Accounting state for the Object streams of a request that received
-/// `PUBLISH_DONE`.
-///
-/// The fields are private and every transition is total: `note_open` and
-/// `note_close` return `Err` instead of wrapping a counter, so a caller cannot
-/// leave the state with `active_streams > observed_streams`. Callers hold this
-/// value directly instead of keeping raw counters and rebuilding
-/// `ObjectDrainCounters` with `from_counts`.
+/// `PUBLISH_DONE`. The fields are private; `note_open` and `note_close` return
+/// `Err` instead of wrapping, so `active_streams` never exceeds
+/// `observed_streams`.
 pub(all) struct ObjectDrainState {
   priv observed_streams : UInt64
   priv active_streams : UInt64
 }
 
 ///|
-/// Failure of an `ObjectDrainState` transition. The state is unchanged when a
-/// transition fails.
+/// The state is unchanged when a transition fails.
 #non_exhaustive
 pub(all) enum ObjectDrainError {
   /// The observed stream count is already `2^64 - 1`.
@@ -59,14 +54,14 @@ fn ObjectDrainCounters::active_streams(self : ObjectDrainCounters) -> UInt64 {
 }
 
 ///|
-/// Number of Object streams observed for the request.
+#warnings("-missing_doc")
 #proof_pure
 pub fn ObjectDrainState::observed_streams(self : ObjectDrainState) -> UInt64 {
   self.observed_streams
 }
 
 ///|
-/// Number of Object streams still active.
+#warnings("-missing_doc")
 #proof_pure
 pub fn ObjectDrainState::active_streams(self : ObjectDrainState) -> UInt64 {
   self.active_streams
@@ -75,10 +70,6 @@ pub fn ObjectDrainState::active_streams(self : ObjectDrainState) -> UInt64 {
 ///|
 /// Accounting for counters that already satisfy
 /// `active_streams <= observed_streams`.
-///
-/// This is a snapshot helper for callers that already own valid counters. New
-/// code should hold an `ObjectDrainState` and use its transition methods so the
-/// invariant is maintained by construction.
 pub fn ObjectDrainCounters::from_counts(
   observed_streams : UInt64,
   active_streams : UInt64,
@@ -193,7 +184,7 @@ pub fn ObjectDrainCounters::has_work(
 }
 
 ///|
-/// Starts with no observed and no active Object streams.
+#warnings("-missing_doc")
 pub fn ObjectDrainState::new() -> ObjectDrainState where {
   proof_ensure: result => object_drain_state_new_post(result),
 } {
@@ -218,8 +209,6 @@ fn ObjectDrainState::open_outcome(
 }
 
 ///|
-/// Records a newly opened Object stream.
-///
 /// Returns `Err(StreamCountExhausted)` when `observed_streams` is already
 /// `2^64 - 1`; the state is unchanged in that case.
 pub fn ObjectDrainState::note_open(
@@ -249,8 +238,6 @@ fn ObjectDrainState::close_outcome(
 }
 
 ///|
-/// Records a closed Object stream.
-///
 /// Returns `Err(NoActiveStream)` when no stream is active; the state is
 /// unchanged in that case.
 pub fn ObjectDrainState::note_close(
@@ -263,7 +250,7 @@ pub fn ObjectDrainState::note_close(
 }
 
 ///|
-/// Returns an immutable snapshot for the counter predicates.
+#warnings("-missing_doc")
 pub fn ObjectDrainState::counters(
   self : ObjectDrainState,
 ) -> ObjectDrainCounters where {
@@ -274,7 +261,7 @@ pub fn ObjectDrainState::counters(
 }
 
 ///|
-/// Whether a stream can still be observed for `done_stream_count`.
+#warnings("-missing_doc")
 pub fn ObjectDrainState::can_observe_stream(
   self : ObjectDrainState,
   done_stream_count : UInt64,
@@ -289,8 +276,7 @@ pub fn ObjectDrainState::can_observe_stream(
 }
 
 ///|
-/// Returns false when `done_stream_count` is below `observed_streams`; such a
-/// count is inconsistent.
+#warnings("-missing_doc")
 pub fn ObjectDrainState::can_begin(
   self : ObjectDrainState,
   done_stream_count : UInt64,
@@ -305,7 +291,10 @@ pub fn ObjectDrainState::can_begin(
 
 ///|
 /// Whether a PUBLISH_DONE with `done_stream_count` can release subscription
-/// state. See `ObjectDrainCounters::ready` for the `2^64-1` rule.
+/// state. `2^64-1` means the publisher could not compute Stream Count; it
+/// releases as soon as `active_streams` is 0 because waiting for the maximum is
+/// impossible (Draft 22 §9.9 allows a timer or other mechanism), and streams
+/// opened after release are discarded.
 pub fn ObjectDrainState::ready(
   self : ObjectDrainState,
   done_stream_count : UInt64,
@@ -323,7 +312,7 @@ pub fn ObjectDrainState::ready(
 }
 
 ///|
-/// Whether the drain still has active streams or a pending PUBLISH_DONE.
+#warnings("-missing_doc")
 pub fn ObjectDrainState::has_work(
   self : ObjectDrainState,
   has_pending_done : Bool,

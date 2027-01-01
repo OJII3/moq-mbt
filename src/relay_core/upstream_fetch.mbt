@@ -621,10 +621,6 @@ fn RelayCore::upstream_fetch_retains_frame(
 }
 
 ///|
-/// Pre-check every budget before a relayed upstream FETCH frame is buffered.
-/// The per-destination budget applies only when the frame will stay buffered
-/// (downstream not ready or backpressured); connection and aggregate budgets
-/// always apply.
 fn RelayCore::upstream_fetch_buffer_would_exceed(
   self : RelayCore,
   job : UpstreamFetchJob,

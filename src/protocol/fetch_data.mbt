@@ -132,8 +132,6 @@ pub fn fetch_range_end_kind(flags : UInt64) -> FetchRangeKind? {
 }
 
 ///|
-/// Structural header of one FETCH data frame (flags and header fields up to the
-/// Properties slice), shared by the frame scanner and the decoder.
 priv struct FetchFrameHeader {
   flags : UInt64
   range_kind : FetchRangeKind?
@@ -248,8 +246,6 @@ fn parse_fetch_data_frame_header(
 }
 
 ///|
-/// Structural payload layout of one FETCH data frame (Payload Length and total
-/// frame extent). Range-end markers have no payload.
 priv struct FetchFramePayload {
   payload_start : Int32
   payload_length : UInt64

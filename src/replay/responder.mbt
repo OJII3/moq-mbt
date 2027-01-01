@@ -88,8 +88,6 @@ fn replay_objects_bytes(objects : Array[@protocol.FetchObject]) -> UInt64 {
 }
 
 ///|
-/// Applies the Range Filter parameters before the responder accounts for a
-/// response, matching the objects the session will actually send.
 fn replay_filter_objects(
   objects : Array[@protocol.FetchObject],
   parameters : Array[@protocol.MessageParameter],
@@ -219,9 +217,6 @@ fn ReplayResponder::queue_fill_response(
         if self.has_pending_fetch_capacity() {
           self.enqueue_response(request_id, [], fill_owner=Some(fill_owner))
         }
-      // With no fetch capacity the empty fallback cannot be queued; drop the
-      // response without sending a response or an abort (documented on
-      // ReplayResponderConfig::max_pending_fetches).
     }
   } else {
     self.enqueue_response(request_id, objects, fill_owner=Some(fill_owner))

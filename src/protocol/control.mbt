@@ -211,8 +211,7 @@ fn validate_parameters_scope(
 }
 
 ///|
-/// Whether `kind` is permitted in `context`. The permitted scopes come from the
-/// single `parameter_metas` table.
+#warnings("-missing_doc")
 pub fn parameter_allowed_in_scope(
   kind : UInt64,
   context : ParameterScope,

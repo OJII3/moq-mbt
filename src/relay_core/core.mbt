@@ -146,9 +146,6 @@ pub fn RelayCore::current_time_ms(self : RelayCore) -> UInt64 {
 }
 
 ///|
-/// Every port callback and session operation goes through one of these
-/// wrappers so the driver's clock is stamped with the core's current time
-/// before the callback can observe it.
 fn RelayCore::stamp_time(self : RelayCore, conn : RelayConnection) -> Unit {
   (conn.port.set_time)(self.now_ms)
 }

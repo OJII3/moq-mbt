@@ -10,10 +10,7 @@ pub(all) struct FrameExtent {
 }
 
 ///|
-/// Scans one Subgroup frame using the same header and payload parsers as
-/// `SubgroupDecoder`, so the scanner and decoder agree on framing acceptance
-/// and rejection. `Incomplete` carries the minimum total input length needed to
-/// make progress.
+/// `Incomplete` carries the minimum total input length needed to make progress.
 pub fn scan_subgroup_frame_view(
   input : BytesView,
   has_properties : Bool,
@@ -38,10 +35,7 @@ pub fn scan_subgroup_frame_view(
 }
 
 ///|
-/// Scans one FETCH data frame using the same header and payload parsers as
-/// `FetchDataDecoder`, so the scanner and decoder agree on framing acceptance
-/// and rejection. `Incomplete` carries the minimum total input length needed to
-/// make progress.
+/// `Incomplete` carries the minimum total input length needed to make progress.
 pub fn scan_fetch_data_frame_view(
   input : BytesView,
 ) -> DecodeResult[FrameExtent] {

@@ -3,7 +3,7 @@
 let quic_varint_max : UInt64 = 0x3fffffffffffffffUL
 
 ///|
-/// Failure to encode a QUIC variable-length integer.
+#warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum QuicVarintError {
