@@ -81,7 +81,7 @@ pub fn BrowserClient::connect(
 /// `WebTransportSessionDriver::start`.
 pub fn BrowserClient::start(
   self : BrowserClient,
-) -> Result[Unit, @driver.SessionDriverFailureReason] {
+) -> Result[Unit, WebTransportSessionFailure] {
   self.driver.start()
 }
 
@@ -90,7 +90,7 @@ pub fn BrowserClient::start(
 /// session start, or `None` when no failure occurred.
 pub fn BrowserClient::failure(
   self : BrowserClient,
-) -> @driver.SessionDriverFailureReason? {
+) -> WebTransportSessionFailure? {
   self.driver.failure()
 }
 

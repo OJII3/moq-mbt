@@ -1157,7 +1157,7 @@ test "pending namespace subscription updates beyond MAX_REQUEST_UPDATES close th
 }
 
 ///|
-test "timed request GOAWAY on a namespace subscription requires an initialized clock" {
+test "timed request GOAWAY on a namespace subscription arms after Clock" {
   let client = client_session_ready()
   let prefix = test_namespace([b"example"])
   let (request_id, _) = client.subscribe_namespace(prefix).unwrap()
@@ -1170,17 +1170,13 @@ test "timed request GOAWAY on a namespace subscription requires an initialized c
   ignore(client.receive(StreamData(StreamId(30), ok)))
   ignore(client.take_notices())
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 5UL, }).unwrap()
-  assert_eq(
-    client.receive(StreamData(StreamId(30), goaway)),
-    Err(ClockNotInitialized),
-  )
-  assert_eq(client.take_notices(), [])
-  assert_eq(client.next_deadline_ms(), None)
-  ignore(client.receive(Clock(100UL)))
-  assert_eq(client.receive(StreamData(StreamId(30), b"")), Ok([]))
+  assert_eq(client.receive(StreamData(StreamId(30), goaway)), Ok([]))
   assert_eq(client.take_notices(), [
     Lifecycle(RequestGoAwayReceivedNotice(request_id, 30, b"", 5UL)),
   ])
+  assert_eq(client.next_deadline_ms(), None)
+  ignore(client.receive(Clock(100UL)))
+  assert_eq(client.receive(StreamData(StreamId(30), b"")), Ok([]))
   assert_eq(client.next_deadline_ms(), Some(105UL))
 }
 

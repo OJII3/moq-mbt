@@ -322,7 +322,6 @@ priv struct OutgoingFetchDataStream {
   request_id : RequestId
   encoder : @protocol.FetchDataEncoder
   mut finishing : Bool
-  mut pending_send_count : UInt64
 }
 
 ///|
@@ -378,14 +377,17 @@ fn Session::fetch_track(
   }
   match
     @protocol.encode_fetch({
-      request_id: @lifecycle.peek_request_id(self.next_request_id),
+      request_id: self.request_ids.peek(),
       track,
       parameters,
     }) {
     Ok(_) => ()
     Err(error) => return Err(Encoding(error))
   }
-  let request_id = self.allocate_request_id()
+  let request_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   self.requests.fetch.fetches[request_id] = new_client_fetch(
     request_id,
     track,
@@ -535,7 +537,6 @@ fn Session::send_fetch_object(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  outgoing.pending_send_count += 1UL
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
@@ -571,7 +572,6 @@ fn Session::send_fetch_range_end(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  outgoing.pending_send_count += 1UL
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
@@ -588,10 +588,7 @@ fn Session::finish_fetch(
   }
   guard fetch.data_stream is Some(stream) else { return Err(UnknownStream) }
   match self.requests.outgoing_fetch_stream(stream) {
-    Some(outgoing) if !outgoing.finishing => {
-      outgoing.finishing = true
-      outgoing.pending_send_count += 1UL
-    }
+    Some(outgoing) if !outgoing.finishing => outgoing.finishing = true
     _ => return Ok([])
   }
   Ok(self.finish_actions([SendFin(stream, b"")]))
@@ -721,7 +718,7 @@ fn Session::update_fetch(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let update_id = RequestId(@lifecycle.peek_request_id(self.next_request_id))
+  let update_id = RequestId(self.request_ids.peek())
   let encoded = match
     @protocol.encode_request_update(
       { request_id: update_id.to_uint64(), parameters: prepared.parameters, },
@@ -730,10 +727,13 @@ fn Session::update_fetch(
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  match self.allocate_request_id() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   self.commit_outbound_parameters(prepared)
   fetch.pending_update_id = Some(update_id)
   fetch.pending_update_parameters = prepared.parameters
-  ignore(self.allocate_request_id())
   Ok((update_id, self.finish_actions([SendChunk(stream, encoded)])))
 }
 
@@ -812,7 +812,10 @@ fn Session::start_inbound_fetch_data(
   }
   fetch.data_stream = Some(stream)
   if fetch.fill && fetch.locally_initiated {
-    self.note_request_object_stream_opened(fetch.drain_owner())
+    match self.note_request_object_stream_opened(fetch.drain_owner()) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
+    }
   }
   let decoder = @protocol.FetchDataDecoder::new(self.fetch_group_order(fetch))
   self.requests.fetch.inbound_fetch_request_ids[request_id] = stream
@@ -869,7 +872,6 @@ fn Session::start_outbound_fetch_data(
     request_id,
     encoder: @protocol.FetchDataEncoder::new(self.fetch_group_order(fetch)),
     finishing: false,
-    pending_send_count: 1UL,
   }
   Ok([
     SendChunk(
@@ -1275,11 +1277,6 @@ fn Session::receive_fetch_response(
     Err(error) => return Err(error)
   }
   fetch.core.response_buffer.append(bytes)
-  match
-    self.ensure_clock_for_buffered_frames(stream, fetch.core.response_buffer) {
-    Ok(_) => ()
-    Err(error) => return Err(error)
-  }
   let actions : Array[SessionAction] = []
   while true {
     match

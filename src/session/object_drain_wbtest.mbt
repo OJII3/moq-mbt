@@ -1,8 +1,7 @@
 ///|
 test "session object drain count invariant across open close and cancel" {
   let drain = ObjectDrain::{
-    observed_streams: 0UL,
-    active_streams: 0UL,
+    state: @lifecycle.ObjectDrainState::new(),
     pending_done: None,
     pending_done_deadline: None,
     pending_done_expired: false,
@@ -14,11 +13,11 @@ test "session object drain count invariant across open close and cancel" {
     reason: b"",
   }
 
-  drain.note_stream_open()
-  drain.note_stream_open()
-  assert_eq(drain.observed_streams, 2UL)
-  assert_eq(drain.active_streams, 2UL)
-  assert_true(drain.active_streams <= drain.observed_streams)
+  ignore(drain.note_stream_open())
+  ignore(drain.note_stream_open())
+  assert_eq(drain.state.observed_streams(), 2UL)
+  assert_eq(drain.state.active_streams(), 2UL)
+  assert_true(drain.state.active_streams() <= drain.state.observed_streams())
   assert_true(drain.has_work())
   assert_false(drain.has_pending_done())
 
@@ -28,22 +27,22 @@ test "session object drain count invariant across open close and cancel" {
   assert_true(drain.take_ready_done() is None)
 
   drain.note_stream_closed()
-  assert_eq(drain.observed_streams, 2UL)
-  assert_eq(drain.active_streams, 1UL)
-  assert_true(drain.active_streams <= drain.observed_streams)
+  assert_eq(drain.state.observed_streams(), 2UL)
+  assert_eq(drain.state.active_streams(), 1UL)
+  assert_true(drain.state.active_streams() <= drain.state.observed_streams())
   assert_true(drain.take_ready_done() is None)
 
   drain.cancel()
   assert_false(drain.has_pending_done())
   assert_true(drain.has_work())
-  assert_eq(drain.observed_streams, 2UL)
-  assert_eq(drain.active_streams, 1UL)
+  assert_eq(drain.state.observed_streams(), 2UL)
+  assert_eq(drain.state.active_streams(), 1UL)
 
   drain.begin(done, 0UL, None)
   drain.note_stream_closed()
-  assert_eq(drain.observed_streams, 2UL)
-  assert_eq(drain.active_streams, 0UL)
-  assert_true(drain.active_streams <= drain.observed_streams)
+  assert_eq(drain.state.observed_streams(), 2UL)
+  assert_eq(drain.state.active_streams(), 0UL)
+  assert_true(drain.state.active_streams() <= drain.state.observed_streams())
   assert_eq(drain.take_ready_done(), Some(done))
   assert_false(drain.has_pending_done())
   assert_false(drain.has_work())
@@ -52,8 +51,7 @@ test "session object drain count invariant across open close and cancel" {
 ///|
 test "session object drain begins only when done covers observed streams" {
   let drain = ObjectDrain::{
-    observed_streams: 1UL,
-    active_streams: 1UL,
+    state: @lifecycle.ObjectDrainState::new().note_open().unwrap(),
     pending_done: None,
     pending_done_deadline: None,
     pending_done_expired: false,

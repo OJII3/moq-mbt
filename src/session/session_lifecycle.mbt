@@ -109,7 +109,6 @@ fn Session::reset_connection_state(self : Session) -> Unit {
   self.pending_sends.clear()
   self.pending_datagram_sends.clear()
   self.router.clear()
-  self.clock_blocked_streams.clear()
   self.release_all_request_response_buffers()
   self.requests.clear()
   self.objects.clear()
@@ -122,8 +121,7 @@ fn Session::reset_connection_state(self : Session) -> Unit {
   self.peer_max_auth_token_cache_size = 0UL
   self.auth_token_cache.clear()
   self.track_validations.clear()
-  self.track_validation_entries = 0UL
-  self.track_validation_order.clear()
+  self.track_validation_next_seq = 0UL
 }
 
 ///|
@@ -145,6 +143,7 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
   self.update_time(now_ms)
   let actions : Array[SessionAction] = self.expire_object_streams()
   actions.append(self.expire_publish_done_drains())
+  self.router.arm_request_goaway_deadlines(self.clock.now_ms)
   for stream in self.router.take_expired_request_goaways(self.clock.now_ms) {
     for
       action in self.end_request_stream(
@@ -239,6 +238,28 @@ pub fn Session::goaway_received(self : Session) -> Bool {
 /// limit REQUEST_UPDATE concurrency.
 pub fn Session::peer_max_request_updates(self : Session) -> UInt64 {
   self.peer_max_request_updates
+}
+
+///|
+/// Effective local MAX_REQUEST_UPDATES value enforced on inbound
+/// REQUEST_UPDATE messages: the explicit local SETUP option when present,
+/// otherwise `SessionConfig::max_request_updates`. Zero means unlimited.
+pub fn Session::local_max_request_updates(self : Session) -> UInt64 {
+  self.local_max_request_updates
+}
+
+///|
+/// Effective local maximum Range Filter range count advertised in SETUP and
+/// enforced on outbound parameters. Zero means no filter ranges are accepted.
+pub fn Session::local_max_filter_ranges(self : Session) -> UInt64 {
+  self.local_max_filter_ranges
+}
+
+///|
+/// Peer's advertised maximum Range Filter range count from its SETUP, or zero
+/// before the peer SETUP is received or after the session resets.
+pub fn Session::peer_max_filter_ranges(self : Session) -> UInt64 {
+  self.peer_max_filter_ranges
 }
 
 ///|
@@ -417,9 +438,10 @@ fn Session::receive_request_goaway(
       }
     Client => ()
   }
-  let deadline = match self.deadline_after_timeout(message.timeout_ms) {
-    Ok(value) => value
-    Err(error) => return Err(error)
+  let deadline = if message.timeout_ms == 0UL || !self.clock.initialized {
+    None
+  } else {
+    Some(@primitives.deadline_after(self.current_time(), message.timeout_ms))
   }
   self.router.mark_request_goaway(stream, message, deadline)
   let request_id = self.request_stream_id(stream)

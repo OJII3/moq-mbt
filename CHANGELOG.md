@@ -4,6 +4,48 @@
 
 ### Breaking changes
 
+- **`SessionDriver::dispatch` now takes `SessionEffects` and `SessionAction` is exhaustive**
+  - Affected packages: `driver`, `session`, and callers of `SessionDriver::dispatch` or matches on `SessionAction` (including tests and `test_support`).
+  - Old API: `SessionDriver::dispatch(actions : Array[SessionAction]) -> DriverDispatchResult`; `SessionAction` was `#non_exhaustive` and driver/pending-queue matches used a wildcard fallback.
+  - New API: `SessionDriver::dispatch(effects : @session.SessionEffects) -> DriverDispatchResult` routes the notices into the driver's single notice queue before admitting the actions; the action-only form is package-private (`dispatch_actions`). `SessionAction` is exhaustive so every consumer must handle new actions at compile time.
+  - Migration: pass a complete `SessionEffects` (for example `session.start_effects().unwrap()` or `{ actions: [...], notices: [] }`) and replace wildcard matches on `SessionAction` with exhaustive arms.
+
+- **`SessionDriverFailureReason::HandshakeTimeout` moved to the browser facade**
+  - Affected packages: `driver`, `browser_transport`, and callers matching `SessionDriverFailureReason` or using `WebTransportSessionDriver::start` / `failure` and `BrowserClient::start` / `failure`.
+  - Old API: `SessionDriverFailureReason::HandshakeTimeout`; browser facade methods returned `Result[Unit, @driver.SessionDriverFailureReason]` / `@driver.SessionDriverFailureReason?`.
+  - New API: `WebTransportSessionFailure::{Driver(@driver.SessionDriverFailureReason), HandshakeTimeout}`; browser facade methods return `WebTransportSessionFailure`. `SessionDriverFailureReason` no longer has `HandshakeTimeout`. Session setup/start errors are recorded as `Driver(SessionError(error))` instead of `Transport(Internal)`.
+  - Migration: wrap driver failure values in `WebTransportSessionFailure::Driver(...)` and match `WebTransportSessionFailure::HandshakeTimeout` for the facade timeout.
+
+- **`TransportOpenOutcome::OpenRetry` and `TransportWriteOutcome::WriteReset` semantics**
+  - Affected packages: `driver`, `browser_transport`, and custom `SessionTransport` implementations.
+  - Old API: a local stream-open limit had to be reported as `OpenFailed(Unavailable)` (ending the session), and `WriteReset` was mapped to a peer `StreamReset`.
+  - New API: `TransportOpenOutcome::OpenRetry` reports a retryable local limit; the driver re-queues the open without ending the session. `WriteReset(code)` on a stream maps to `SendStopped(stream, code)` and on a datagram to `DatagramSendFailed(token, Backend(code))`.
+  - Migration: return `OpenRetry` for local limits (quota, active-stream limit, pending-open limit) and keep `OpenFailed` for connection-wide failures. The browser adapter already classifies `QuotaExceededError` as `OpenRetry`.
+
+- **Removed `WebTransportConfig::liveness_clock_poll_interval_ms`**
+  - Affected package: `browser_transport`, and callers constructing or reading `WebTransportConfig`.
+  - Old API: `liveness_clock_poll_interval_ms` scheduled a 1 s fallback timer even when no session deadline was pending; the timer also sampled `performance.now()` directly.
+  - New API: the browser timer is scheduled only from `SessionDriver::next_deadline_ms()` using the driver's effective time (`SessionDriver::effective_now_ms`), with no polling when there is no deadline. Negative `WebTransportConfig` limits are normalized to `0` by `WebTransportConnection::connect`; `0` means no capacity for queues/active streams as documented in `docs/architecture.md`.
+  - Migration: remove `liveness_clock_poll_interval_ms` from `WebTransportConfig` literals (use `{ ..WebTransportConfig::default(), ... }`).
+
+- **`SessionConfig::request_stream_buffer_limit` default derived from `protocol`**
+  - Affected packages: `session`, and tests or callers asserting the default value.
+  - Old API: default `65546` hard-coded.
+  - New API: default `@protocol.max_control_message_bytes()` (`65,545` = widest vi64 message type + 16-bit Length + 65,535-byte payload). `protocol` now exposes `max_control_message_bytes(limits?)`.
+  - Migration: compare against `@protocol.max_control_message_bytes()` or the documented `65,545` value.
+
+- **New `SessionError` exhaustion variants**
+  - Affected package: `session`.
+  - Old API: Request ID and Object stream count exhaustion were not representable.
+  - New API: `SessionError::RequestIdExhausted` and `SessionError::ObjectStreamCountExhausted` (both `LocalMisuse`, category `Limit`). Request IDs are allocated through `@lifecycle.RequestIdAllocator`, and `ObjectDrain` holds `@lifecycle.ObjectDrainState` directly.
+  - Migration: add arms when exhaustively matching `SessionError` (the enum remains `#non_exhaustive`).
+
+- **Added `http3` WebTransport close-limit constants**
+  - Affected packages: `http3`, `browser_transport`.
+  - Old API: `max_close_reason_bytes` was package-private and the 32-bit close-code limit was duplicated in `browser_transport`.
+  - New API: `@http3.max_close_reason_bytes` and `@http3.max_close_code` are public and are the single source for browser close validation.
+  - Migration: reference the `@http3` constants instead of local literals.
+
 - **Changed `vi64` and `http3` QUIC varint encoding to return `Result`**
   - Affected packages: `vi64`, `http3`, and callers of `encode_quic_varint` (including tests).
   - Old API: `vi64.encode_quic_varint(value : UInt64) -> Bytes` and `http3.encode_quic_varint(value : UInt64) -> Bytes`; values above `2^62 - 1` aborted.
@@ -135,6 +177,15 @@
 - `http3`: `Client` and `Server` now share one role-parameterized WebTransport connection core (`src/http3/core.mbt`) covering the stream role table, control/request frame loops, capsules, buffered streams, and session close; the public `Client`/`Server` APIs are unchanged and only their role policy (server extended CONNECT acceptance, client response validation and CONNECT issuance) stays in the wrappers.
 - `native_transport`: the receive-queue pause/resume hysteresis decision now lives in MoonBit. `msquic.c` forwards raw events and the raw queue occupancy and exposes `StreamReceiveSetEnabled` as a primitive; MoonBit applies the `max_queued_*` / `resume_queued_*` thresholds on each popped event. The thresholds and hysteresis contract are unchanged, but the pause is applied when MoonBit observes the queue limit, so callbacks delivered before the pause takes effect can exceed the limit.
 - `native_transport`: custom-root verification (`TrustRoots::system = false`) now passes the host-match mode, hostname matching flags, and verification time from MoonBit to the OpenSSL primitive, checks the OpenSSL parameter setup return values (fail closed), and reports the generated `MOQ_TLS_VERIFY_STATUS_*` status instead of an internal C code. TLS verify status and host flag constants are generated into `native_contracts_generated.{h,mbt}`.
+- `driver` / `browser_transport`: local browser stream-open limits (`QuotaExceededError`, active-stream limit, pending-open limit) no longer terminate the session; they surface as `TransportOpenOutcome::OpenRetry` and are retried. Oversized or per-datagram browser datagram failures are reported as `DatagramSendFailed` instead of `Fatal`.
+- `session`: peer input no longer returns `ClockNotInitialized`. A timed request-stream GOAWAY received before the clock is accepted immediately and its deadline is armed on the first `Clock` event (same pattern as the `PUBLISH_DONE` drain timer); the clock-blocked stream map and frame rescan were removed.
+- `session`: `accept_publication` and the subscription acceptance path no longer return `Err` after mutating state when draining early Object streams fails; a peer-caused failure is resolved into session-closing actions. On `Err`, operations leave protocol state and queued notices unchanged.
+- `session`: `ObjectGroupWriter` / `ObjectWriter` are thin `{ session, token }` handles; group and partial-Object state lives in the session (`ObjectGroupState` / `OutgoingObjectStream`), and `rotate` validates finish preconditions before mutating.
+- `session`: per-record `pending_send_count` counters were removed; unsent stream sends are owned only by `Session::pending_sends` and updated only by `finish_actions` / `SendCompleted` / `SendStopped`.
+- `session`: Track validation entries are owned per track as a bounded FIFO with sequence numbers; the session total is derived from those FIFOs, and eviction releases the buffer budget even when the map entry is already gone.
+- `session`: peer-initiated requests in all five families go through `begin_inbound_request`, fixing the order token resolution -> family early validation -> GOAWAY rejection and encoding `REQUEST_ERROR` before emitting notices.
+- `driver`: pending queue deadline/abort indexes are derived from the pending deque instead of a mirrored map/counter; zero pending limits consistently mean "no capacity" and negative limits are normalized to zero in `SessionDriver::new`.
+- `browser_transport`: `SendQueueBudget` is backed directly by `@primitives.PendingBudget`; `setup_for_webtransport` is implemented once in `session` and reused by `browser_transport` and `interop_runner`.
 
 - `session`: malformed Tracks follow Draft 22 §12.1 per-track handling instead of closing the session with `PROTOCOL_VIOLATION` (0x3). Conditions 1-7 (Subgroup priority mismatch, Object ID past the Subgroup/Group/Track final, Subgroup final mismatch, differing duplicate Object, and delivery-mode change) plus malformed Object/Track Properties, nested/duplicate Immutable Properties, and invalid Prior Group/Object ID Gaps mark the Track malformed, emit one `SessionNotice::Track` (`TrackNotice::MalformedSubscriptionTrackNotice` / `MalformedFetchTrackNotice`) for the triggering request/fetch, suppress the triggering Object, and cancel that peer's subscriptions, publications, and locally initiated FETCHes for the Track with `MALFORMED_TRACK` (0x12). Other Tracks, local Publishing requests, and the session stay active; later Objects for a malformed Track are cancelled without another notice. Non-property decode errors and invalid `DEFAULT_PUBLISHER_PRIORITY` / `DEFAULT_PUBLISHER_GROUP_ORDER` values still close the session with `PROTOCOL_VIOLATION`.
 - `session`: `SessionError::AliasInUse` now has `ConnectionClose` disposition at `DUPLICATE_TRACK_ALIAS` (0x5) instead of `PROTOCOL_VIOLATION` (0x3). Inbound `PUBLISH` and `SUBSCRIBE_OK` with an already-used Track Alias close the session with `DUPLICATE_TRACK_ALIAS`; local publish APIs still return `AliasInUse` without closing the session.

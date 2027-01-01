@@ -748,7 +748,7 @@ async fn webtransport_session_driver_reports_close() -> Unit {
       None => fail("transport failure ended without a SessionEnded notice")
     }
   }
-  assert_eq(failed_driver.failure(), Some(Transport(Unavailable)))
+  assert_eq(failed_driver.failure(), Some(Driver(Transport(Unavailable))))
   assert_eq(
     failed_driver.operations().start(),
     Err(Driver(Transport(Unavailable))),
@@ -1035,7 +1035,7 @@ async fn webtransport_session_driver_timer_follows_earliest_deadline() -> Unit {
     Some(_) => fail("expected control stream before GOAWAY")
     None => fail("session driver stopped before control stream opened")
   }
-  assert_eq(ffi_last_timer_delay(), 1000)
+  assert_eq(ffi_last_timer_delay(), 10000)
   match driver.operations().send_goaway({ uri: b"", timeout_ms: 5000UL, }) {
     Ok(_) => ()
     Err(error) => fail(error.message())
@@ -1079,8 +1079,8 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
     clean_conn, clean_session,
   )
   assert_true(clean_driver.start() is Ok(_))
-  assert_true(ffi_active_timer_count() > 0)
-  assert_eq(ffi_last_timer_delay(), 1000)
+  assert_eq(ffi_active_timer_count(), 1)
+  assert_eq(ffi_last_timer_delay(), 10000)
   ignore(clean_conn.close(0L, "done"))
   ignore(clean_conn.closed().wait())
   drain_driver_notices(clean_driver)
@@ -1103,7 +1103,7 @@ async fn webtransport_session_driver_cleans_up_timers_and_streams() -> Unit {
     peer_conn, peer_session,
   )
   assert_true(peer_driver.start() is Ok(_))
-  assert_true(ffi_active_timer_count() > 0)
+  assert_eq(ffi_active_timer_count(), 1)
   ffi_fake_peer_close(37, "peer done")
   ignore(peer_conn.closed().wait())
   drain_driver_notices(peer_driver)
@@ -1933,12 +1933,12 @@ async fn webtransport_session_driver_reports_async_start_failure() -> Unit {
   assert_true(driver.start() is Ok(_))
   wait_until(
     fn() {
-      driver.failure() == Some(SessionError(UnexpectedMessage)) &&
+      driver.failure() == Some(Driver(SessionError(UnexpectedMessage))) &&
       driver.is_closed()
     },
     "asynchronous session start failure was not reported",
   )
-  assert_eq(driver.failure(), Some(SessionError(UnexpectedMessage)))
+  assert_eq(driver.failure(), Some(Driver(SessionError(UnexpectedMessage))))
   assert_true(driver.is_closed())
   ignore(connection.closed().wait())
 }

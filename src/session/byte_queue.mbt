@@ -350,29 +350,6 @@ fn peek_next_control_frame(
 }
 
 ///|
-fn buffer_has_timed_goaway(buffer : ByteQueue) -> Bool {
-  let view = buffer.view()
-  let mut offset = 0
-  while offset < view.length() {
-    match @protocol.control_frame_length_view(view[offset:]) {
-      Complete(frame_length, _) => {
-        if view.length() - offset < frame_length {
-          return false
-        }
-        let frame = view[offset:offset + frame_length]
-        match @protocol.decode_control_with_context_view(frame, AnyStream) {
-          Complete(GoAway(goaway), _) if goaway.timeout_ms > 0UL => return true
-          _ => ()
-        }
-        offset += frame_length
-      }
-      _ => return false
-    }
-  }
-  false
-}
-
-///|
 priv struct FrameScan {
   header_validation_length : Int32
   total_length : Int32

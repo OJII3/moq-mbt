@@ -316,3 +316,20 @@ test "driver operations expose the peer MAX_REQUEST_UPDATES limit" {
   assert_eq(driver.receive(StreamData(StreamId(11), setup)), Accepted)
   assert_eq(ops.peer_max_request_updates(), 7UL)
 }
+
+///|
+test "direct operations are pure reads without clock advance or notices" {
+  let transport = FakeTransport::new()
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let now = Ref(100UL)
+  driver.set_clock(fn() { now.val })
+  let ops = driver.operations()
+  assert_eq(ops.state(), Active)
+  assert_eq(ops.track_for_request(RequestId(99UL)), None)
+  assert_eq(driver.last_clock_ms, None)
+  assert_eq(driver.take_notices(), [])
+  assert_eq(driver.pending_action_count(), 0)
+  assert_false(driver.failed())
+  assert_eq(driver.last_clock_ms, None)
+}

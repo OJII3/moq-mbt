@@ -338,7 +338,10 @@ async test "web transport driver retries after local send budget frees without f
   let reservation = connection.stream_manager.send_budget
     .try_acquire(1024 * 1024)
     .unwrap()
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"x")]), Accepted)
+  assert_eq(
+    driver.dispatch({ actions: [SendChunk(StreamId(4L), b"x")], notices: [], }),
+    Accepted,
+  )
   assert_eq(driver.pending_action_count(), 1)
   assert_false(driver.failed())
   reservation.release()
@@ -366,7 +369,10 @@ async test "web transport stream-local write errors stay stream-scoped" {
     session,
     @driver.SessionDriverConfig::default(),
   )
-  assert_eq(driver.dispatch([SendChunk(StreamId(4L), b"x")]), Accepted)
+  assert_eq(
+    driver.dispatch({ actions: [SendChunk(StreamId(4L), b"x")], notices: [], }),
+    Accepted,
+  )
   wait_until(
     fn() {
       driver.pending_action_count() == 0 &&
@@ -393,7 +399,13 @@ test "web transport receive gate pauses only for notice backpressure" {
   })
   driver.active = true
   ignore(connection.stream_manager.send_budget.try_acquire(1024 * 1024))
-  assert_eq(driver.driver.dispatch([SendChunk(StreamId(4L), b"x")]), Accepted)
+  assert_eq(
+    driver.driver.dispatch({
+      actions: [SendChunk(StreamId(4L), b"x")],
+      notices: [],
+    }),
+    Accepted,
+  )
   assert_true(driver.operations().start() is Ok(_))
   assert_true(driver.backpressured())
   assert_false(driver.input_backpressured())
@@ -529,15 +541,17 @@ test "web transport clock timer is rescheduled only when the deadline changes" {
   )
   driver.active = true
   driver.schedule_clock()
-  let fallback_timer = driver.clock_timer.unwrap()
+  assert_eq(driver.clock_timer, None)
   assert_eq(driver.clock_scheduled_deadline, None)
   driver.schedule_clock()
-  assert_eq(driver.clock_timer, Some(fallback_timer))
+  assert_eq(driver.clock_timer, None)
   assert_true(
     driver.driver.operations().send_goaway({ uri: b"", timeout_ms: 5000UL, })
     is Ok(_),
   )
-  assert_true(driver.clock_timer != Some(fallback_timer))
+  let timer = driver.clock_timer.unwrap()
+  driver.schedule_clock()
+  assert_eq(driver.clock_timer, Some(timer))
   assert_true(driver.clock_scheduled_deadline is Some(_))
   driver.finish()
   assert_eq(driver.clock_timer, None)
@@ -564,10 +578,7 @@ test "web transport timer falls back after expired GOAWAY with only pending send
   now.val = 110UL
   driver.driver.tick()
   assert_eq(driver.driver.next_deadline_ms(), None)
-  assert_eq(
-    driver.next_clock_delay_ms(),
-    WebTransportConfig::default().liveness_clock_poll_interval_ms,
-  )
+  assert_eq(driver.next_clock_delay_ms(), None)
   assert_eq(driver.driver.operations().state(), Draining)
 }
 
@@ -640,7 +651,7 @@ test "web transport close arguments preserve the code and truncate only the reas
   assert_eq(truncated_code, 1L)
   let encoded = @utf8.encode(truncated_reason)
   assert_eq(encoded.length(), 1024)
-  assert_true(encoded.length() <= webtransport_max_close_reason_bytes)
+  assert_true(encoded.length() <= @http3.max_close_reason_bytes)
   let mut multibyte = b""
   for _ in 0..<500 {
     multibyte = multibyte + @utf8.encode("あ")
@@ -762,8 +773,9 @@ async test "web transport datagram transport maps budget to retry and other fail
       Bytes::make(1025, b'a'),
       fn(outcome) { outcomes.push(outcome) },
     ),
-    Fatal(Internal),
+    Accepted,
   )
+  assert_eq(outcomes, [Written, WriteFailed(Internal)])
   let unavailable = test_connection_with_send_budget()
   let unavailable_transport = WebTransportTransport::{
     connection: unavailable,
@@ -793,7 +805,6 @@ test "web transport config defaults match the documented limits" {
   assert_eq(config.max_pending_datagram_receives, 256)
   assert_eq(config.max_pending_datagram_receive_bytes, 1024 * 1024)
   assert_eq(config.handshake_timeout_ms, 10000)
-  assert_eq(config.liveness_clock_poll_interval_ms, 1000)
 }
 
 ///|
@@ -812,4 +823,52 @@ test "web transport transport close preserves the code and truncates the reason"
   @driver.SessionTransport::close_connection(second_transport, 42UL, b"bye")
   assert_eq(test_fake_close_code(second.raw), 42L)
   assert_eq(test_fake_close_reason(second.raw), "bye")
+}
+
+///|
+test "web transport local open limits are retryable and connection errors are fatal" {
+  let quota = WebTransportFailure::{
+    name: "QuotaExceededError",
+    message: "active stream limit reached",
+    source: Some("stream"),
+    stream_error_code: None,
+  }
+  assert_eq(open_outcome_from_failure(quota), OpenRetry)
+  let queue_full = WebTransportFailure::{
+    name: "QuotaExceededError",
+    message: "stream open queue is full",
+    source: Some("stream"),
+    stream_error_code: None,
+  }
+  assert_eq(open_outcome_from_failure(queue_full), OpenRetry)
+  let closed = WebTransportFailure::{
+    name: "InvalidStateError",
+    message: "connection is closed",
+    source: Some("session"),
+    stream_error_code: None,
+  }
+  assert_eq(open_outcome_from_failure(closed), OpenFailed(Closed))
+  let network = WebTransportFailure::{
+    name: "NetworkError",
+    message: "connection failed",
+    source: Some("session"),
+    stream_error_code: None,
+  }
+  assert_eq(open_outcome_from_failure(network), OpenFailed(Closed))
+}
+
+///|
+async test "web transport oversized datagram is a datagram-local failure" {
+  let connection = test_connection_with_datagrams()
+  let transport = WebTransportTransport::{ connection, }
+  let outcomes : Array[@driver.TransportWriteOutcome] = []
+  assert_eq(
+    @driver.SessionTransport::send_datagram(
+      transport,
+      Bytes::make(2000, b'a'),
+      fn(outcome) { outcomes.push(outcome) },
+    ),
+    Accepted,
+  )
+  assert_eq(outcomes, [WriteFailed(Internal)])
 }

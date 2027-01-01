@@ -365,6 +365,22 @@ pub fn SessionOperations::is_closed(self : SessionOperations) -> Bool {
 }
 
 ///|
+/// Forward `Session::local_max_filter_ranges` to the underlying session state.
+pub fn SessionOperations::local_max_filter_ranges(
+  self : SessionOperations,
+) -> UInt64 {
+  self.session.local_max_filter_ranges()
+}
+
+///|
+/// Forward `Session::local_max_request_updates` to the underlying session state.
+pub fn SessionOperations::local_max_request_updates(
+  self : SessionOperations,
+) -> UInt64 {
+  self.session.local_max_request_updates()
+}
+
+///|
 /// Forward `Session::max_datagram_length` to the underlying session state.
 pub fn SessionOperations::max_datagram_length(
   self : SessionOperations,
@@ -438,6 +454,14 @@ pub fn SessionOperations::open_object_stream(
   self.run_with_effects(fn() {
     session.open_object_stream_effects(subscription_stream, header)
   })
+}
+
+///|
+/// Forward `Session::peer_max_filter_ranges` to the underlying session state.
+pub fn SessionOperations::peer_max_filter_ranges(
+  self : SessionOperations,
+) -> UInt64 {
+  self.session.peer_max_filter_ranges()
 }
 
 ///|

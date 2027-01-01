@@ -389,7 +389,10 @@ test "synchronous stream open releases the driver open slot" {
     ..@driver.SessionDriverConfig::default(),
     max_in_flight_opens: 1,
   })
-  assert_eq(driver.dispatch(first + second), Accepted)
+  assert_eq(
+    driver.dispatch({ actions: first + second, notices: [], }),
+    Accepted,
+  )
   assert_eq(fake.next_open, 9L)
   let opened = driver.take_opened_streams()
   assert_eq(opened.length(), 2)

@@ -28,10 +28,7 @@ test "session_driver helper dispatches start effects and reports peer close" {
   let session = @test_support.client_session()
   let transport = @test_support.ScriptedTransport::new()
   let driver = @test_support.session_driver(transport, session)
-  assert_eq(
-    driver.dispatch(session.start_effects().unwrap().actions()),
-    Accepted,
-  )
+  assert_eq(driver.dispatch(session.start_effects().unwrap()), Accepted)
   assert_eq(transport.take_calls(), [OpenStream(Unidirectional, Control)])
   assert_true(transport.complete_open(Opened(StreamId(10L))))
   let setup_writes = transport.take_calls()
@@ -53,10 +50,7 @@ test "session driver helper installs the fake clock" {
     session,
     clock.clock(),
   )
-  assert_eq(
-    driver.dispatch(session.start_effects().unwrap().actions()),
-    Accepted,
-  )
+  assert_eq(driver.dispatch(session.start_effects().unwrap()), Accepted)
   ignore(clock.advance(50UL))
   driver.pump()
   assert_false(driver.failed())
@@ -70,7 +64,13 @@ test "scripted transport retries sends in order" {
   transport.script_sends([Retry, Accepted])
   let session = @test_support.client_session()
   let driver = @test_support.session_driver(transport, session)
-  assert_eq(driver.dispatch([SendChunk(StreamId(10L), b"first")]), Accepted)
+  assert_eq(
+    driver.dispatch({
+      actions: [SendChunk(StreamId(10L), b"first")],
+      notices: [],
+    }),
+    Accepted,
+  )
   assert_eq(driver.pending_action_count(), 1)
   let first_calls = transport.take_calls()
   assert_eq(first_calls.length(), 1)
@@ -87,7 +87,13 @@ test "set_send_acceptance changes the default for unscripted sends" {
   transport.set_send_acceptance(Retry)
   let session = @test_support.client_session()
   let driver = @test_support.session_driver(transport, session)
-  assert_eq(driver.dispatch([SendChunk(StreamId(10L), b"first")]), Accepted)
+  assert_eq(
+    driver.dispatch({
+      actions: [SendChunk(StreamId(10L), b"first")],
+      notices: [],
+    }),
+    Accepted,
+  )
   assert_eq(driver.pending_action_count(), 1)
   assert_eq(transport.take_calls().length(), 1)
   driver.pump()
@@ -105,7 +111,12 @@ test "scripted transport Fatal fails the driver" {
   transport.script_sends([Fatal(Unavailable)])
   let session = @test_support.client_session()
   let driver = @test_support.session_driver(transport, session)
-  ignore(driver.dispatch([SendChunk(StreamId(10L), b"first")]))
+  ignore(
+    driver.dispatch({
+      actions: [SendChunk(StreamId(10L), b"first")],
+      notices: [],
+    }),
+  )
   assert_true(driver.failed())
   assert_true(driver.is_closed())
   assert_eq(driver.failure(), Some(Transport(Unavailable)))
@@ -124,9 +135,21 @@ test "scripted transport exposes pending limits and TooLarge" {
     max_pending_actions: 1,
     max_pending_bytes: 4L,
   })
-  assert_eq(driver.dispatch([SendChunk(StreamId(10L), b"ab")]), Accepted)
-  assert_eq(driver.dispatch([SendChunk(StreamId(10L), b"cd")]), QueueFull)
-  assert_eq(driver.dispatch([SendChunk(StreamId(10L), b"abcde")]), TooLarge)
+  assert_eq(
+    driver.dispatch({ actions: [SendChunk(StreamId(10L), b"ab")], notices: [], }),
+    Accepted,
+  )
+  assert_eq(
+    driver.dispatch({ actions: [SendChunk(StreamId(10L), b"cd")], notices: [], }),
+    QueueFull,
+  )
+  assert_eq(
+    driver.dispatch({
+      actions: [SendChunk(StreamId(10L), b"abcde")],
+      notices: [],
+    }),
+    TooLarge,
+  )
   driver.pump()
   assert_eq(driver.pending_action_count(), 0)
 }
@@ -195,16 +218,19 @@ test "bulk scripted acceptance helpers append FIFO results" {
   transport.script_datagrams([Retry, Accepted])
   let session = @test_support.client_session()
   let driver = @test_support.session_driver(transport, session)
-  assert_eq(
-    driver.dispatch(session.start_effects().unwrap().actions()),
-    Accepted,
-  )
+  assert_eq(driver.dispatch(session.start_effects().unwrap()), Accepted)
   assert_eq(transport.take_calls(), [OpenStream(Unidirectional, Control)])
   driver.pump()
   assert_eq(transport.take_calls(), [OpenStream(Unidirectional, Control)])
   assert_true(transport.complete_open(Opened(StreamId(10L))))
   ignore(transport.take_calls())
-  assert_eq(driver.dispatch([SendDatagram(DatagramToken(0UL), b"d")]), Accepted)
+  assert_eq(
+    driver.dispatch({
+      actions: [SendDatagram(DatagramToken(0UL), b"d")],
+      notices: [],
+    }),
+    Accepted,
+  )
   assert_eq(transport.take_calls().length(), 1)
   driver.pump()
   assert_eq(transport.take_calls().length(), 1)

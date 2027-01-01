@@ -202,6 +202,26 @@ pub fn Session::set_stream_delivery_capability(
 }
 
 ///|
+/// Require the transport delivery capabilities needed when a non-zero delivery
+/// timeout is configured for `property` on `subscription_stream`. A zero
+/// timeout needs no committed-delivery or abort-after-FIN support.
+fn Session::require_delivery_timeout_capability(
+  self : Session,
+  subscription_stream : StreamId,
+  property : UInt64,
+) -> Result[Unit, SessionError] {
+  if self.delivery_timeout(subscription_stream, property) != 0UL &&
+    (
+      !self.capabilities.stream_committed_supported ||
+      !self.capabilities.abort_after_fin_supported
+    ) {
+    Err(DeliveryTimeoutUnsupported)
+  } else {
+    Ok(())
+  }
+}
+
+///|
 fn Session::ensure_delivery_clock_timeouts(
   self : Session,
   object_timeout : UInt64,

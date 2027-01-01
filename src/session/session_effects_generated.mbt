@@ -485,11 +485,11 @@ pub fn ObjectGroupWriter::send_effects(
   self : ObjectGroupWriter,
   payload : Bytes,
 ) -> Result[SessionEffects, SessionError] {
-  let notice_start = (self.host.notice_mark_op)()
+  let notice_start = self.session.notices.length()
   match self.send(payload) {
-    Ok(actions) => Ok((self.host.effects_since_op)(notice_start, actions))
+    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
     Err(error) => {
-      (self.host.rollback_notices_op)(notice_start)
+      self.session.rollback_notices(notice_start)
       Err(error)
     }
   }
@@ -501,11 +501,11 @@ pub fn ObjectGroupWriter::send_frame_effects(
   self : ObjectGroupWriter,
   frame : @protocol.SubgroupFrame,
 ) -> Result[SessionEffects, SessionError] {
-  let notice_start = (self.host.notice_mark_op)()
+  let notice_start = self.session.notices.length()
   match self.send_frame(frame) {
-    Ok(actions) => Ok((self.host.effects_since_op)(notice_start, actions))
+    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
     Err(error) => {
-      (self.host.rollback_notices_op)(notice_start)
+      self.session.rollback_notices(notice_start)
       Err(error)
     }
   }
@@ -516,11 +516,11 @@ pub fn ObjectGroupWriter::send_frame_effects(
 pub fn ObjectGroupWriter::rotate_effects(
   self : ObjectGroupWriter,
 ) -> Result[SessionEffects, SessionError] {
-  let notice_start = (self.host.notice_mark_op)()
+  let notice_start = self.session.notices.length()
   match self.rotate() {
-    Ok(actions) => Ok((self.host.effects_since_op)(notice_start, actions))
+    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
     Err(error) => {
-      (self.host.rollback_notices_op)(notice_start)
+      self.session.rollback_notices(notice_start)
       Err(error)
     }
   }
@@ -531,11 +531,11 @@ pub fn ObjectGroupWriter::rotate_effects(
 pub fn ObjectGroupWriter::finish_effects(
   self : ObjectGroupWriter,
 ) -> Result[SessionEffects, SessionError] {
-  let notice_start = (self.host.notice_mark_op)()
+  let notice_start = self.session.notices.length()
   match self.finish() {
-    Ok(actions) => Ok((self.host.effects_since_op)(notice_start, actions))
+    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
     Err(error) => {
-      (self.host.rollback_notices_op)(notice_start)
+      self.session.rollback_notices(notice_start)
       Err(error)
     }
   }
@@ -547,11 +547,11 @@ pub fn ObjectGroupWriter::abort_effects(
   self : ObjectGroupWriter,
   code : UInt64,
 ) -> Result[SessionEffects, SessionError] {
-  let notice_start = (self.host.notice_mark_op)()
+  let notice_start = self.session.notices.length()
   match self.abort(code) {
-    Ok(actions) => Ok((self.host.effects_since_op)(notice_start, actions))
+    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
     Err(error) => {
-      (self.host.rollback_notices_op)(notice_start)
+      self.session.rollback_notices(notice_start)
       Err(error)
     }
   }
@@ -564,12 +564,12 @@ pub fn ObjectGroupWriter::begin_object_effects(
   payload_length : UInt64,
   properties~ : Bytes = b"",
 ) -> Result[(ObjectWriter, SessionEffects), SessionError] {
-  let notice_start = (self.host.notice_mark_op)()
+  let notice_start = self.session.notices.length()
   match self.begin_object(payload_length, properties~) {
     Ok((value, actions)) =>
-      Ok((value, (self.host.effects_since_op)(notice_start, actions)))
+      Ok((value, self.session.effects_since(notice_start, actions)))
     Err(error) => {
-      (self.host.rollback_notices_op)(notice_start)
+      self.session.rollback_notices(notice_start)
       Err(error)
     }
   }
@@ -581,11 +581,11 @@ pub fn ObjectWriter::write_effects(
   self : ObjectWriter,
   chunk : Bytes,
 ) -> Result[SessionEffects, SessionError] {
-  let notice_start = (self.host.notice_mark_op)()
+  let notice_start = self.session.notices.length()
   match self.write(chunk) {
-    Ok(actions) => Ok((self.host.effects_since_op)(notice_start, actions))
+    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
     Err(error) => {
-      (self.host.rollback_notices_op)(notice_start)
+      self.session.rollback_notices(notice_start)
       Err(error)
     }
   }
@@ -596,11 +596,11 @@ pub fn ObjectWriter::write_effects(
 pub fn ObjectWriter::finish_effects(
   self : ObjectWriter,
 ) -> Result[SessionEffects, SessionError] {
-  let notice_start = (self.host.notice_mark_op)()
+  let notice_start = self.session.notices.length()
   match self.finish() {
-    Ok(actions) => Ok((self.host.effects_since_op)(notice_start, actions))
+    Ok(actions) => Ok(self.session.effects_since(notice_start, actions))
     Err(error) => {
-      (self.host.rollback_notices_op)(notice_start)
+      self.session.rollback_notices(notice_start)
       Err(error)
     }
   }

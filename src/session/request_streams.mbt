@@ -258,11 +258,7 @@ fn Session::update_request_stream_route_lifetime_for_stream(
   update : (@lifecycle.RequestLifetime) -> @lifecycle.RequestLifetime,
 ) -> @lifecycle.RequestLifetime? {
   guard self.router.owner(stream) is Some(owner) else { return None }
-  let result = self.update_request_stream_route_lifetime(stream, owner, update)
-  if result is Some(_) {
-
-  }
-  result
+  self.update_request_stream_route_lifetime(stream, owner, update)
 }
 
 ///|

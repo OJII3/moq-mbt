@@ -49,7 +49,7 @@ fn bench_pending_driver() -> SessionDriver[FakeTransport] {
     SessionDriverConfig::default(),
   )
   driver.set_clock(fn() { 100UL })
-  match driver.dispatch(actions) {
+  match driver.dispatch_actions(actions) {
     Accepted => ()
     _ => abort("expected pending actions to be admitted")
   }

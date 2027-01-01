@@ -321,9 +321,10 @@ pub(all) enum SessionEvent {
 }
 
 ///|
-#warnings("-missing_doc")
+/// Transport operations returned by session operations. The enum is exhaustive
+/// so every consumer (notably the driver and its pending-queue accounting) must
+/// handle new actions at compile time instead of silently ignoring them.
 #derive(Debug, Eq)
-#non_exhaustive
 pub(all) enum SessionAction {
   OpenStream(StreamDirection, StreamPurpose)
   SendChunk(StreamId, Bytes)
@@ -368,6 +369,10 @@ pub(all) enum SessionError {
   DeliveryTimeoutUnsupported
   ClockNotInitialized
   GroupIdExhausted
+  /// No Request ID with this role's parity remains allocatable.
+  RequestIdExhausted
+  /// The observed Object stream count reached its 64-bit limit.
+  ObjectStreamCountExhausted
   ObjectPayloadLengthMismatch
   BufferLimitExceeded
   TooManyRequestUpdates
@@ -490,7 +495,7 @@ struct Session {
   handshake : SessionHandshake
   mut lifecycle : SessionLifecycle
   mut desired_subscriptions : Array[DesiredSubscription]
-  mut next_request_id : UInt64
+  mut request_ids : @lifecycle.RequestIdAllocator
   clock : SessionClock
   local_max_filter_ranges : UInt64
   mut peer_max_filter_ranges : UInt64
@@ -502,7 +507,6 @@ struct Session {
   pending_datagram_sends : Map[DatagramToken, Bool]
   capabilities : SessionCapabilities
   buffer_counter : BufferCounter
-  clock_blocked_streams : Map[StreamId, Bool]
   config : SessionConfig
   notices : NoticeLog
   completed_requests : Array[RequestKey]
@@ -511,8 +515,7 @@ struct Session {
   requests : RequestTable
   objects : ObjectStreamRegistry
   track_validations : Map[String, TrackValidationState]
-  mut track_validation_entries : UInt64
-  mut track_validation_order : Array[(String, TrackValidationEntry)]
+  mut track_validation_next_seq : UInt64
 }
 
 ///|
@@ -569,10 +572,12 @@ pub fn Session::new(
     completed_requests: [],
     lifecycle: Handshaking,
     desired_subscriptions: copy_desired_subscriptions(desired_subscriptions),
-    next_request_id: match role {
-      Client => 0UL
-      Server => 1UL
-    },
+    request_ids: @lifecycle.RequestIdAllocator::new(
+      match role {
+        Client => Client
+        Server => Server
+      },
+    ),
     clock: SessionClock::new(),
     local_max_filter_ranges: setup_max_filter_ranges(effective_setup),
     peer_max_filter_ranges: 0UL,
@@ -583,14 +588,12 @@ pub fn Session::new(
     pending_sends: {},
     pending_datagram_sends: {},
     buffer_counter,
-    clock_blocked_streams: {},
     control: ControlState::new(),
     router: StreamRouter::new(),
     requests: RequestTable::new(),
     objects: ObjectStreamRegistry::new(),
     track_validations: {},
-    track_validation_entries: 0UL,
-    track_validation_order: [],
+    track_validation_next_seq: 0UL,
   })
 }
 
@@ -994,51 +997,14 @@ fn Session::decode_next_session_frame(
   buffer : ByteQueue,
   context : @protocol.ControlStreamContext,
 ) -> Result[@protocol.DecodeResult[@protocol.ControlMessage], SessionError] {
+  ignore(self)
   match peek_next_control_frame(buffer, context) {
-    Complete(message, consumed) =>
-      match message {
-        GoAway(goaway) if goaway.timeout_ms > 0UL && !self.clock.initialized =>
-          Err(ClockNotInitialized)
-        _ => {
-          buffer.consume(consumed)
-          Ok(Complete(message, consumed))
-        }
-      }
+    Complete(message, consumed) => {
+      buffer.consume(consumed)
+      Ok(Complete(message, consumed))
+    }
     Invalid(error) => Ok(Invalid(error))
     Incomplete(needed) => Ok(Incomplete(needed))
-  }
-}
-
-///|
-fn Session::ensure_clock_for_buffered_frames(
-  self : Session,
-  stream : StreamId,
-  buffer : ByteQueue,
-) -> Result[Unit, SessionError] {
-  if !self.clock.initialized && buffer_has_timed_goaway(buffer) {
-    self.clock_blocked_streams[stream] = true
-    Err(ClockNotInitialized)
-  } else {
-    Ok(())
-  }
-}
-
-///|
-fn Session::clock_blocked_buffer_pending(
-  self : Session,
-  stream : StreamId,
-) -> Bool {
-  match self.router.inbound_buffer(stream) {
-    Some(buffer) if !buffer.is_empty() => return true
-    _ => ()
-  }
-  match self.router.owner(stream) {
-    Some(owner) if owner.is_local_response() =>
-      match self.request_core(owner.key(stream)) {
-        Some(core) => !core.response_buffer.is_empty()
-        None => false
-      }
-    Some(_) | None => false
   }
 }
 
@@ -1047,34 +1013,7 @@ fn Session::receive_clock(
   self : Session,
   now_ms : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  let actions = self.clock(now_ms)
-  let blocked : Array[StreamId] = []
-  for (stream, _) in self.clock_blocked_streams {
-    blocked.push(stream)
-  }
-  for stream in blocked {
-    self.clock_blocked_streams.remove(stream)
-    if self.lifecycle.is_closed() || !self.clock_blocked_buffer_pending(stream) {
-      continue
-    }
-    let notice_start = self.notices.length()
-    match self.receive_stream_data(stream, b"") {
-      Ok(more) => actions.append(more)
-      Err(error) => {
-        self.rollback_notices(notice_start)
-        match self.resolve_error_actions(StreamData(stream, b""), error) {
-          Some(handled) => {
-            actions.append(handled)
-            if self.lifecycle.is_closed() {
-              break
-            }
-          }
-          None => return Err(error)
-        }
-      }
-    }
-  }
-  Ok(actions)
+  Ok(self.clock(now_ms))
 }
 
 ///|

@@ -36,6 +36,18 @@ pub fn CodecLimits::default() -> CodecLimits {
 }
 
 ///|
+/// Maximum encoded size of one control message with the given limits: the
+/// widest vi64 message type, the 16-bit Length field, and the maximum payload.
+/// Request-stream receive buffers size themselves from this bound so a valid
+/// maximum-size control message always fits.
+pub fn max_control_message_bytes(
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> UInt64 {
+  let payload = control_frame_payload_limit(limits).to_uint64()
+  8UL + control_frame_length_bytes.to_uint64() + payload
+}
+
+///|
 fn clamp_int32_limit(value : Int32, protocol_max : Int32) -> Int32 {
   if value < 0 {
     0

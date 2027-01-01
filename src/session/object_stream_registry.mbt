@@ -16,7 +16,6 @@ priv struct OutgoingObjectStream {
   mut resolved_subgroup_id : UInt64?
   mut finishing : Bool
   mut abort_sent : Bool
-  mut pending_send_count : UInt64
   mut delivery_deadline_ms : UInt64?
   mut partial_object : PartialObject?
 }
@@ -60,12 +59,27 @@ priv struct IgnoredObjectStream {
 }
 
 ///|
+/// Writer-facing state for one Object group, owned by the session and keyed by
+/// the group's Object stream token. `ObjectGroupWriter` is only a token plus a
+/// session handle and reads or mutates this record, so there is no mirrored
+/// writer state to keep in sync.
+priv struct ObjectGroupState {
+  subscription_stream : StreamId
+  mut group_id : UInt64
+  has_properties : Bool
+  mut next_object_id : UInt64
+  mut finished : Bool
+  mut aborted : Bool
+}
+
+///|
 priv struct ObjectStreamRegistry {
   incoming_object_streams : Map[StreamId, IncomingObjectStream]
   ignored_object_streams : Map[StreamId, IgnoredObjectStream]
   pending_object_streams : Map[ObjectStreamToken, PendingObjectStream]
   outgoing_object_streams : Map[StreamId, OutgoingObjectStream]
   group_streams : Map[ObjectStreamToken, StreamId]
+  group_states : Map[ObjectStreamToken, ObjectGroupState]
   datagram_token_tracks : Map[DatagramToken, @protocol.TrackName]
   datagram_token_order : Array[DatagramToken]
   early : EarlyDataState
@@ -82,6 +96,7 @@ fn ObjectStreamRegistry::new() -> ObjectStreamRegistry {
     pending_object_streams: {},
     outgoing_object_streams: {},
     group_streams: {},
+    group_states: {},
     datagram_token_tracks: {},
     datagram_token_order: [],
     early: EarlyDataState::new(),
@@ -98,6 +113,7 @@ fn ObjectStreamRegistry::clear(self : ObjectStreamRegistry) -> Unit {
   self.pending_object_streams.clear()
   self.outgoing_object_streams.clear()
   self.group_streams.clear()
+  self.group_states.clear()
   self.datagram_token_tracks.clear()
   self.datagram_token_order.clear()
   self.early.clear()

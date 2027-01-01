@@ -227,7 +227,10 @@ fn Session::update_subscription(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let update_id = self.allocate_request_id()
+  let update_id = match self.allocate_request_id() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let bytes = match
     @protocol.encode_request_update(
       { request_id: update_id.to_uint64(), parameters: prepared.parameters, },

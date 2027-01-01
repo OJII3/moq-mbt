@@ -298,7 +298,7 @@ fn Session::stop_unclaimed_early_object_streams(
 fn Session::drain_early_object_streams_for_alias(
   self : Session,
   track_alias : TrackAlias,
-) -> Result[Array[SessionAction], SessionError] {
+) -> Array[SessionAction] {
   let actions : Array[SessionAction] = []
   let candidates : Array[StreamId] = []
   for stream in self.objects.early.early_streams {
@@ -321,7 +321,17 @@ fn Session::drain_early_object_streams_for_alias(
             self.rollback_notices(notice_start)
             match self.resolve_error_actions(StreamData(stream, b""), error) {
               Some(handled) => actions.append(handled)
-              None => return Err(error)
+              None => {
+                // A peer's early Object data produced a local-misuse
+                // disposition. The acceptance itself succeeded, so resolve it
+                // into a session close instead of failing the caller and
+                // leaving partially routed state behind.
+                let code = @protocol.session_error_protocol_violation
+                actions.append(
+                  self.end_session(Local(code, b""), Some(code), b""),
+                )
+                return actions
+              }
             }
           }
         }
@@ -338,7 +348,13 @@ fn Session::drain_early_object_streams_for_alias(
                 match
                   self.resolve_error_actions(StreamData(stream, b""), error) {
                   Some(handled) => actions.append(handled)
-                  None => return Err(error)
+                  None => {
+                    let code = @protocol.session_error_protocol_violation
+                    actions.append(
+                      self.end_session(Local(code, b""), Some(code), b""),
+                    )
+                    return actions
+                  }
                 }
               }
             }
@@ -349,7 +365,7 @@ fn Session::drain_early_object_streams_for_alias(
       _ => ()
     }
   }
-  Ok(actions)
+  actions
 }
 
 ///|
