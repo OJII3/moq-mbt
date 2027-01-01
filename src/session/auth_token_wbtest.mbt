@@ -210,11 +210,7 @@ test "client SETUP DELETE and USE_ALIAS close with PROTOCOL_VIOLATION" {
 
 ///|
 test "client receiving server SETUP processes DELETE without PROTOCOL_VIOLATION" {
-  let client = Session::new(
-    Client,
-    Draft22,
-    token_test_setup([], Some(100UL)),
-  ).unwrap()
+  let client = Session::new(Client, Draft22, token_test_setup([], Some(100UL))).unwrap()
   client.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   ignore(
     client.receive(
@@ -226,10 +222,7 @@ test "client receiving server SETUP processes DELETE without PROTOCOL_VIOLATION"
   ignore(client.receive(StreamOpened(Control, StreamId(10))))
   ignore(client.take_notices())
   ignore(client.receive(InboundStreamStarted(StreamId(11), Unidirectional)))
-  let peer_setup = token_test_setup([
-    Register(1, 7, b"x"),
-    Delete(1),
-  ], None)
+  let peer_setup = token_test_setup([Register(1, 7, b"x"), Delete(1)], None)
   let frame = @protocol.encode_setup(peer_setup).unwrap()
   assert_eq(client.receive(StreamData(StreamId(11), frame)), Ok([]))
   ignore(client.take_notices())
