@@ -1,6 +1,6 @@
 # ネイティブリレーサーバー
 
-`src/cmd/relay_server` は Draft 22 リレーサーバーであり、raw QUIC と WebTransport (HTTP/3) のクライアントを同じ UDP port で受け付ける。`src/native_relay` パッケージの `RelayServer` を使う。プロトコル状態と配信ロジックは Sans-I/O の `src/relay_core` パッケージ（`RelayCore`）にあり、`src/native_relay` は QUIC listener、接続、`QuicSessionPump`、時計を供給するネイティブアダプターに留まる。設計全体と driver/transport 契約、`RelayConfig` の既定値と 0 の意味は [architecture notes](architecture.md) を正本とする。`RelayServer::listen_tls` は単調ミリ秒の時刻源を `clock~` で差し替えられる（既定は `@native_transport.monotonic_now_ms()`）。`clock~` は `RelayCore`、各接続の `QuicSessionPump`、平文 HTTP listener（`CertificateHttpServer::listen(..., clock~)`）に伝搬する。
+`src/cmd/relay_server` は Draft 22 リレーサーバーであり、raw QUIC と WebTransport (HTTP/3) のクライアントを同じ UDP port で受け付ける。`src/native_relay` パッケージの `RelayServer` を使う。プロトコル状態と配信ロジックは Sans-I/O の `src/relay_core` パッケージ（`RelayCore`）にあり、`src/native_relay` は QUIC listener、接続、`QuicSessionPump`、時計を供給するネイティブアダプターに留まる。設計全体と driver/transport 契約、`RelayConfig` の既定値と 0 の意味は [architecture notes](architecture.md) を正本とする。`RelayServer::listen_tls` は単調ミリ秒の時刻源を `clock~` で差し替えられる（既定は `@native_transport.monotonic_now_ms()`）。`clock~` は `RelayCore` と各接続の `QuicSessionPump` に伝搬する。平文 HTTP listener は `RelayServer` が生成せず、CLI が同じ monotonic clock を `CertificateHttpServer::listen(..., clock~)` に渡す。
 
 ## 起動
 

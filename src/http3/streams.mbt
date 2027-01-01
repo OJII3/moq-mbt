@@ -732,7 +732,7 @@ fn WtCore::process_request_stream_frames(
 fn WtCore::abort_connect_stream(self : WtCore, entry : StreamEntry) -> Unit {
   self.actions.push(ResetStream(stream_id=entry.id, code=h3_message_error))
   if self.session_state == SessionEstablished {
-    self.close_session(0U, "", false)
+    self.close_session(0U, "", false, local_close=true)
   }
   entry.cap_closed = true
   entry.role = Draining

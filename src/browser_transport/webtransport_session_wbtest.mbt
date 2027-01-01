@@ -104,6 +104,33 @@ fn test_connection_with_closed(
 }
 
 ///|
+fn test_connection_with_config(
+  config : WebTransportConfig,
+) -> WebTransportConnection {
+  let base = test_connection_with_send_budget()
+  {
+    ..base,
+    config,
+    stream_manager: {
+      ..base.stream_manager,
+      config,
+      send_budget: SendQueueBudget::new(
+        config.max_pending_stream_sends,
+        config.max_pending_stream_send_bytes,
+      ),
+    },
+    datagram_manager: {
+      ..base.datagram_manager,
+      config,
+      send_budget: SendQueueBudget::new(
+        config.max_pending_datagram_sends,
+        config.max_pending_datagram_send_bytes,
+      ),
+    },
+  }
+}
+
+///|
 fn test_connection_with_datagrams() -> WebTransportConnection {
   let closed : @js.Promise[WebTransportClose] = @js.Promise::resolve(LocalClose)
   let base = test_connection_with_closed(closed)
@@ -184,6 +211,29 @@ async test "web transport paused datagram reader keeps the receive queue bounded
     assert_true(manager.next_datagram().wait() is DatagramReceived(_))
   }
   assert_true(manager.next_datagram().wait() is DatagramReceiveQueueFull)
+}
+
+///|
+async test "web transport zero datagram receive limits stop on the first datagram" {
+  let raw = test_datagram_stream_raw()
+  let zero = {
+    ..WebTransportConfig::default(),
+    max_pending_datagram_receives: 0,
+    max_pending_datagram_receive_bytes: 0,
+  }
+  let manager = WebTransportDatagramManager::new(raw, zero)
+  manager.start_reading()
+  test_push_datagrams(raw, 1, 1)
+  wait_until(
+    fn() { manager.receive_queue_full.val },
+    "zero datagram receive limit did not stop the reader",
+  )
+  assert_eq(manager.queue.length(), 0)
+  assert_true(manager.receive_queue_full.val)
+  match manager.next_datagram().wait() {
+    DatagramReceiveQueueFull => ()
+    _ => fail("zero datagram receive limit did not report a full queue")
+  }
 }
 
 ///|
@@ -805,6 +855,111 @@ test "web transport config defaults match the documented limits" {
   assert_eq(config.max_pending_datagram_receives, 256)
   assert_eq(config.max_pending_datagram_receive_bytes, 1024 * 1024)
   assert_eq(config.handshake_timeout_ms, 10000)
+}
+
+///|
+test "web transport config sanitized normalizes negative limits to zero" {
+  let defaults = WebTransportConfig::default()
+  assert_eq(defaults.sanitized(), defaults)
+  let zero = WebTransportConfig::{
+    max_stream_events: 0,
+    max_stream_event_bytes: 0,
+    max_pending_stream_opens: 0,
+    max_active_incoming_streams: 0,
+    max_active_outgoing_streams: 0,
+    max_pending_stream_sends: 0,
+    max_pending_stream_send_bytes: 0,
+    max_pending_datagram_sends: 0,
+    max_pending_datagram_send_bytes: 0,
+    max_pending_datagram_receives: 0,
+    max_pending_datagram_receive_bytes: 0,
+    handshake_timeout_ms: 0,
+  }
+  assert_eq(zero.sanitized(), zero)
+  let negative = WebTransportConfig::{
+    max_stream_events: -1,
+    max_stream_event_bytes: -2,
+    max_pending_stream_opens: -3,
+    max_active_incoming_streams: -4,
+    max_active_outgoing_streams: -5,
+    max_pending_stream_sends: -6,
+    max_pending_stream_send_bytes: -7,
+    max_pending_datagram_sends: -8,
+    max_pending_datagram_send_bytes: -9,
+    max_pending_datagram_receives: -10,
+    max_pending_datagram_receive_bytes: -11,
+    handshake_timeout_ms: -12,
+  }
+  assert_eq(negative.sanitized(), zero)
+  let mixed = { ..defaults, max_stream_events: -5, handshake_timeout_ms: -1, }
+  let sanitized = mixed.sanitized()
+  assert_eq(sanitized.max_stream_events, 0)
+  assert_eq(sanitized.handshake_timeout_ms, 0)
+  assert_eq(sanitized.max_stream_event_bytes, defaults.max_stream_event_bytes)
+  assert_eq(
+    sanitized.max_pending_datagram_sends,
+    defaults.max_pending_datagram_sends,
+  )
+}
+
+///|
+test "web transport zero limits reject events, opens, and sends" {
+  let zero = WebTransportConfig::{
+    max_stream_events: 0,
+    max_stream_event_bytes: 0,
+    max_pending_stream_opens: 0,
+    max_active_incoming_streams: 0,
+    max_active_outgoing_streams: 0,
+    max_pending_stream_sends: 0,
+    max_pending_stream_send_bytes: 0,
+    max_pending_datagram_sends: 0,
+    max_pending_datagram_send_bytes: 0,
+    max_pending_datagram_receives: 0,
+    max_pending_datagram_receive_bytes: 0,
+    handshake_timeout_ms: 0,
+  }
+  let connection = test_connection_with_config(zero)
+  let datagram_connection = {
+    ..connection,
+    datagram_manager: WebTransportDatagramManager::new(
+      test_datagram_stream_raw(),
+      zero,
+    ),
+  }
+  assert_false(connection.has_outgoing_stream_capacity())
+  assert_false(connection.has_stream_send_capacity(0))
+  assert_false(datagram_connection.has_datagram_send_capacity(0))
+  connection.stream_manager.enqueue_stream_event(StreamData(1L, b"x"))
+  assert_eq(connection.stream_statistics().event_queue_byte_overflows, 1)
+  assert_true(
+    connection.stream_statistics().last_overflow
+    is Some({ reason: EventQueueBytes, .. }),
+  )
+  connection.stream_manager.enqueue_stream_event(StreamFinished(2L))
+  assert_eq(connection.stream_statistics().event_queue_count_overflows, 1)
+  assert_true(
+    connection.stream_statistics().last_overflow
+    is Some({ reason: EventQueueCount, .. }),
+  )
+  // A zero byte limit still allows an empty send when the count limit is not
+  // zero; zeroing only the count rejects every send.
+  let byte_zero = {
+    ..WebTransportConfig::default(),
+    max_pending_stream_send_bytes: 0,
+    max_pending_datagram_send_bytes: 0,
+  }
+  let byte_zero_connection = test_connection_with_config(byte_zero)
+  let byte_zero_datagram_connection = {
+    ..byte_zero_connection,
+    datagram_manager: WebTransportDatagramManager::new(
+      test_datagram_stream_raw(),
+      byte_zero,
+    ),
+  }
+  assert_true(byte_zero_connection.has_stream_send_capacity(0))
+  assert_false(byte_zero_connection.has_stream_send_capacity(1))
+  assert_true(byte_zero_datagram_connection.has_datagram_send_capacity(0))
+  assert_false(byte_zero_datagram_connection.has_datagram_send_capacity(1))
 }
 
 ///|

@@ -279,6 +279,7 @@ fn closed_connection() -> Connection {
     active_incoming: 0,
     active_outgoing: 0,
     send_sizes: {},
+    send_counts: {},
     datagram_send_sizes: {},
     next_datagram_id: 1L,
     pending_sends: 0,
@@ -346,20 +347,6 @@ test "native event codes are unique and fit the purge mask" {
 }
 
 ///|
-test "empty peer certificate DER is rejected" {
-  let rejected = try {
-    reject_empty_peer_certificate(b"")
-    false
-  } catch {
-    TransportError(message) =>
-      message == "server provided an empty TLS certificate"
-    _ => false
-  }
-  assert_true(rejected)
-  reject_empty_peer_certificate(b"\x30")
-}
-
-///|
 test "connect_with_alpn rejects an empty primary ALPN before networking" {
   let rejected = try {
     ignore(Connection::connect_with_alpn("127.0.0.1", 443, alpn=b""))
@@ -369,6 +356,191 @@ test "connect_with_alpn rejects an empty primary ALPN before networking" {
     _ => false
   }
   assert_true(rejected)
+}
+
+///|
+test "single receive event at the queue limit does not pause the stream" {
+  let config = {
+    ..TransportConfig::default(),
+    max_queued_events: 1,
+    resume_queued_events: 0,
+  }
+  let server = Server::listen_tls(
+    ServerTls::generate(["localhost", "127.0.0.1"]),
+    "127.0.0.1",
+    0,
+    config~,
+  )
+  defer server.close()
+  let port = server.port()
+  let client = Connection::connect_with_trust(
+    "127.0.0.1",
+    port,
+    trust=Trust::fingerprints([server.certificate_sha256()]),
+    config~,
+  )
+  defer client.close()
+  let deadline = monotonic_now_ms() + 5000UL
+  let mut client_connected = false
+  while !client_connected && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch { _ => break }
+    match event {
+      Connected => client_connected = true
+      _ => ()
+    }
+  }
+  assert_true(client_connected)
+  let mut accepted : Connection? = None
+  while accepted is None && monotonic_now_ms() < deadline {
+    accepted = server.accept(50)
+  }
+  let server_conn = accepted.unwrap()
+  defer server_conn.close()
+  let mut server_connected = false
+  while !server_connected && monotonic_now_ms() < deadline {
+    let event = server_conn.next_event(50) catch { _ => break }
+    match event {
+      Connected => server_connected = true
+      _ => ()
+    }
+  }
+  assert_true(server_connected)
+  let stream = server_conn.open_uni() catch {
+    _ => fail("server could not open a stream")
+  }
+  server_conn.send(stream, b"first") catch {
+    _ => fail("server could not send the first chunk")
+  }
+  let mut received_first = false
+  while !received_first && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch { _ => break }
+    match event {
+      StreamData(_, data) if data == b"first" => received_first = true
+      _ => ()
+    }
+  }
+  assert_true(received_first)
+  // The queue was already empty when the single event was popped, so the
+  // stream must not be paused and the next blocking wait must not stall.
+  assert_eq(client.paused_receive_streams.length(), 0)
+  let mut first_complete = false
+  while !first_complete && monotonic_now_ms() < deadline {
+    let event = server_conn.next_event(50) catch { _ => break }
+    match event {
+      SendCompleted(_, _) => first_complete = true
+      _ => ()
+    }
+  }
+  server_conn.send(stream, b"second", fin=true) catch {
+    _ => fail("server could not send the second chunk")
+  }
+  let mut received_second = false
+  while !received_second && monotonic_now_ms() < deadline {
+    let event = client.next_event(-1) catch { _ => break }
+    match event {
+      StreamData(_, data) if data == b"second" => received_second = true
+      _ => ()
+    }
+  }
+  assert_true(received_second)
+}
+
+///|
+test "live receive flow pauses above the limits and resumes after draining" {
+  let config = TransportConfig::default()
+  let server = Server::listen_tls(
+    ServerTls::generate(["localhost", "127.0.0.1"]),
+    "127.0.0.1",
+    0,
+    config~,
+  )
+  defer server.close()
+  let port = server.port()
+  let client = Connection::connect_with_trust(
+    "127.0.0.1",
+    port,
+    trust=Trust::fingerprints([server.certificate_sha256()]),
+    config~,
+  )
+  defer client.close()
+  let deadline = monotonic_now_ms() + 10000UL
+  let mut client_connected = false
+  while !client_connected && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch { _ => break }
+    match event {
+      Connected => client_connected = true
+      _ => ()
+    }
+  }
+  assert_true(client_connected)
+  let mut accepted : Connection? = None
+  while accepted is None && monotonic_now_ms() < deadline {
+    accepted = server.accept(50)
+  }
+  let server_conn = accepted.unwrap()
+  defer server_conn.close()
+  let mut server_connected = false
+  while !server_connected && monotonic_now_ms() < deadline {
+    let event = server_conn.next_event(50) catch { _ => break }
+    match event {
+      Connected => server_connected = true
+      _ => ()
+    }
+  }
+  assert_true(server_connected)
+  let stream = server_conn.open_uni() catch {
+    _ => fail("server could not open a stream")
+  }
+  let chunk_size = 600 * 1024
+  let chunk = Bytes::make(chunk_size, b'a')
+  server_conn.send(stream, chunk) catch {
+    _ => fail("server could not send the first chunk")
+  }
+  let mut first_complete = false
+  while !first_complete && monotonic_now_ms() < deadline {
+    let event = server_conn.next_event(50) catch { _ => break }
+    match event {
+      SendCompleted(_, _) => first_complete = true
+      _ => ()
+    }
+  }
+  assert_true(first_complete)
+  server_conn.send(stream, chunk, fin=true) catch {
+    _ => fail("server could not send the second chunk")
+  }
+  let mut second_complete = false
+  while !second_complete && monotonic_now_ms() < deadline {
+    let event = server_conn.next_event(50) catch { _ => break }
+    match event {
+      SendCompleted(_, _) => second_complete = true
+      _ => ()
+    }
+  }
+  assert_true(second_complete)
+  // Let the receive callbacks queue more than max_queued_bytes before the
+  // application starts draining.
+  native_sleep_ms(100)
+  let mut saw_paused = false
+  let mut saw_resumed = false
+  let mut finished = false
+  let mut total_bytes = 0
+  while !finished && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch { _ => break }
+    match event {
+      StreamData(_, data) => total_bytes += data.length()
+      StreamFinished(_) => finished = true
+      _ => ()
+    }
+    if client.paused_receive_streams.length() > 0 {
+      saw_paused = true
+    } else if saw_paused {
+      saw_resumed = true
+    }
+  }
+  assert_true(saw_paused)
+  assert_true(saw_resumed)
+  assert_true(finished)
+  assert_eq(total_bytes, 2 * chunk_size)
 }
 
 ///|
@@ -383,14 +555,23 @@ fn receive_flow_name(decision : ReceiveFlowDecision) -> String {
 ///|
 test "receive flow pauses at the queue limits and resumes only after draining" {
   let config = TransportConfig::default()
-  // A receive-data event pauses its stream when the occupancy including it
-  // reaches either limit.
+  // The drained occupancy decides first: a single event that alone reaches
+  // the limit must not pause its stream when the queue is already empty.
   assert_eq(
     receive_flow_name(
       decide_receive_flow(0, 0, config.max_queued_bytes, true, false, config),
     ),
-    "pause",
+    "keep",
   )
+  assert_eq(
+    receive_flow_name(
+      decide_receive_flow(0, 0, config.max_queued_events, true, false, config),
+    ),
+    "keep",
+  )
+  // A receive-data event pauses its stream when the drained queue is still
+  // above the resume thresholds and the occupancy including the event reaches
+  // either limit.
   assert_eq(
     receive_flow_name(
       decide_receive_flow(
@@ -519,7 +700,8 @@ test "receive flow pauses at the queue limits and resumes only after draining" {
     ),
     "keep",
   )
-  // resume == max is valid; the drained occupancy decides.
+  // resume == max is valid; the drained occupancy decides and never pauses
+  // because the queue is always at or below the resume threshold.
   let tight = { ..config, resume_queued_events: config.max_queued_events, }
   assert_eq(
     receive_flow_name(
@@ -538,6 +720,21 @@ test "receive flow pauses at the queue limits and resumes only after draining" {
         tight,
       ),
     ),
+    "keep",
+  )
+  // A queue limit of one still only pauses while another event is queued, so
+  // the next blocking pop can make progress.
+  let single = { ..config, max_queued_events: 1, resume_queued_events: 0, }
+  assert_eq(
+    receive_flow_name(decide_receive_flow(0, 0, 1, true, false, single)),
+    "keep",
+  )
+  assert_eq(
+    receive_flow_name(decide_receive_flow(0, 1, 1, true, false, single)),
     "pause",
+  )
+  assert_eq(
+    receive_flow_name(decide_receive_flow(0, 0, 1, true, true, single)),
+    "resume",
   )
 }

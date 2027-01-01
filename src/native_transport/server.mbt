@@ -182,7 +182,7 @@ fn certificate_fingerprint_from_pem(
 /// Start a QUIC listener offering the ALPN for `version` and the given TLS
 /// source. `port` may be 0 to bind an ephemeral UDP port. When `webtransport`
 /// is true, the listener also offers the `h3` ALPN; `webtransport` requires
-/// Draft 22.
+/// the offered `version` to have a supported MoQ ALPN.
 pub fn Server::listen_tls(
   tls : ServerTls,
   bind_host : String,

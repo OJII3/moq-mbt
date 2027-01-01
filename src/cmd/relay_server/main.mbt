@@ -581,11 +581,13 @@ fn main {
   }
   try {
     let port = @string.parse_int(port_text)
+    let clock = fn() { @native_transport.monotonic_now_ms() }
     let server = @native_relay.RelayServer::listen_tls(
       tls,
       bind_host,
       port,
       config~,
+      clock~,
     )
     let actual_port = server.port()
     println("Listening on \{bind_host}:\{actual_port}")
@@ -593,7 +595,10 @@ fn main {
       Some((http_host, http_port)) => {
         let fingerprint = server.certificate_sha256()
         let http = @native_transport.CertificateHttpServer::listen(
-          http_host, http_port, fingerprint,
+          http_host,
+          http_port,
+          fingerprint,
+          clock~,
         )
         let http_host_text = if http_host.contains(":") {
           "[\{http_host}]"

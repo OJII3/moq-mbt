@@ -40,7 +40,11 @@ pub(all) enum Event {
   SendStopped(stream_id~ : Int64, code~ : UInt64)
   StreamClosed(stream_id~ : Int64)
   Datagram(Bytes)
-  SessionClosed(error_code~ : UInt32, reason~ : String)
+  /// `local_close` is true when this endpoint closed the session locally (for
+  /// example a protocol error or `close_webtransport_session`); peer-initiated
+  /// closes leave it false. Adapters must report local closes as
+  /// `LocalClosed` and peer closes as `PeerClosed`.
+  SessionClosed(error_code~ : UInt32, reason~ : String, local_close~ : Bool)
 }
 
 ///|

@@ -278,7 +278,7 @@ test "connect stream FIN closes the session and resets streams" {
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 0U)
       assert_eq(reason, "")
     }
@@ -336,7 +336,7 @@ test "close capsule closes the session" {
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 0x01020304U)
       assert_eq(reason, "bye")
     }
@@ -367,7 +367,7 @@ test "server initiated session close sends capsule and resets streams" {
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 0x01020304U)
       assert_eq(reason, "bye")
     }
@@ -445,7 +445,7 @@ test "trailing payload after close capsule resets the connect stream" {
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 5U)
       assert_eq(reason, "bye")
     }
@@ -482,7 +482,7 @@ test "capsule may span DATA frames" {
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 7U)
       assert_eq(reason, "split")
     }
@@ -500,7 +500,7 @@ test "unknown capsule is drained before close capsule" {
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 9U)
       assert_eq(reason, "ok")
     }
@@ -515,7 +515,7 @@ test "connect stream reset closes the session with low 32 bits" {
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 7U)
       assert_eq(reason, "")
     }
@@ -531,7 +531,7 @@ test "connect stream STOP_SENDING closes the session" {
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
-    SessionClosed(error_code~, reason~) => {
+    SessionClosed(error_code~, reason~, ..) => {
       assert_eq(error_code, 0U)
       assert_eq(reason, "")
     }

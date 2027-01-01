@@ -71,6 +71,7 @@ fn WtCore::close_session_with_final_data(
   error_code : UInt32,
   reason : String,
   final_data : Bytes?,
+  local_close : Bool,
 ) -> Unit {
   match self.session_state {
     SessionEstablished => ()
@@ -86,7 +87,7 @@ fn WtCore::close_session_with_final_data(
       }
     None => ()
   }
-  self.events.push(SessionClosed(error_code~, reason~))
+  self.events.push(SessionClosed(error_code~, reason~, local_close~))
 }
 
 ///|
@@ -95,9 +96,12 @@ fn WtCore::close_session(
   error_code : UInt32,
   reason : String,
   send_fin : Bool,
+  local_close~ : Bool = false,
 ) -> Unit {
   let final_data : Bytes? = if send_fin { Some(b"") } else { None }
-  self.close_session_with_final_data(error_code, reason, final_data)
+  self.close_session_with_final_data(
+    error_code, reason, final_data, local_close,
+  )
 }
 
 ///|
@@ -117,7 +121,7 @@ fn WtCore::close_webtransport_session(
     _ => return
   }
   let data = close_webtransport_data_frame(error_code, reason)
-  self.close_session_with_final_data(error_code, reason, Some(data))
+  self.close_session_with_final_data(error_code, reason, Some(data), true)
 }
 
 ///|
@@ -133,5 +137,5 @@ fn WtCore::fail_session(
   }
   self.session_state = SessionClosed
   self.reset_session_streams()
-  self.events.push(SessionClosed(error_code~, reason~))
+  self.events.push(SessionClosed(error_code~, reason~, local_close=true))
 }

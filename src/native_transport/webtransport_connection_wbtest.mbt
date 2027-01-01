@@ -34,12 +34,13 @@ test "webtransport connect rejects an invalid port before networking" {
 }
 
 ///|
-fn wt_test_adapter(
+fn wt_test_adapter_with_role(
+  role : WebTransportRole,
   session_opened : Bool,
   terminal : Bool,
 ) -> WebTransportAdapter {
   {
-    role: ClientRole,
+    role,
     raw: closed_connection(),
     config: TransportConfig::default(),
     authority: "localhost:4433",
@@ -66,6 +67,14 @@ fn wt_test_adapter(
 }
 
 ///|
+fn wt_test_adapter(
+  session_opened : Bool,
+  terminal : Bool,
+) -> WebTransportAdapter {
+  wt_test_adapter_with_role(ClientRole, session_opened, terminal)
+}
+
+///|
 test "webtransport session state clears on terminal close" {
   let open = wt_test_adapter(true, false)
   assert_true(open.session_established())
@@ -82,7 +91,9 @@ test "webtransport session state clears on terminal close" {
 ///|
 test "webtransport session closed event clears established state" {
   let adapter = wt_test_adapter(true, false)
-  adapter.translate_endpoint_event(SessionClosed(error_code=5U, reason="bye"))
+  adapter.translate_endpoint_event(
+    SessionClosed(error_code=5U, reason="bye", local_close=false),
+  )
   assert_false(adapter.session_established())
   assert_eq(adapter.negotiated_version(), None)
   assert_eq(adapter.events.length(), 1)
@@ -102,11 +113,105 @@ test "local close reports LocalClosed rather than PeerClosed" {
   }
   let closing = wt_test_adapter(true, false)
   closing.close_sent = true
-  closing.translate_endpoint_event(SessionClosed(error_code=5U, reason="bye"))
+  closing.translate_endpoint_event(
+    SessionClosed(error_code=5U, reason="bye", local_close=true),
+  )
   match closing.events.pop_front() {
     Some(LocalClosed(code)) => assert_eq(code, 5L)
     _ => assert_true(false)
   }
+}
+
+///|
+test "local protocol error close reports LocalClosed while peer close reports PeerClosed" {
+  let local_adapter = wt_test_adapter(true, false)
+  local_adapter.translate_endpoint_event(
+    SessionClosed(error_code=0U, reason="", local_close=true),
+  )
+  match local_adapter.events.pop_front() {
+    Some(LocalClosed(code)) => assert_eq(code, 0L)
+    _ => assert_true(false)
+  }
+  assert_true(local_adapter.is_terminal())
+  let peer = wt_test_adapter(true, false)
+  peer.translate_endpoint_event(
+    SessionClosed(error_code=5U, reason="bye", local_close=false),
+  )
+  match peer.events.pop_front() {
+    Some(PeerClosed(code)) => assert_eq(code, 5L)
+    _ => assert_true(false)
+  }
+}
+
+///|
+test "client role records peer webtransport streams and forwards send completions" {
+  let adapter = wt_test_adapter(true, false)
+  adapter.translate_endpoint_event(
+    StreamStarted(stream_id=8L, direction=Bidirectional),
+  )
+  assert_true(adapter.peer_wt_streams.contains(8L))
+  match adapter.events.pop_front() {
+    Some(StreamStarted(StreamId(8L), Bidirectional)) => ()
+    _ => assert_true(false)
+  }
+  adapter.handle_raw_event(SendCompleted(StreamId(8L), false))
+  adapter.handle_raw_event(StreamDataCommitted(StreamId(8L)))
+  match adapter.events.pop_front() {
+    Some(SendCompleted(StreamId(8L), false)) => ()
+    _ => assert_true(false)
+  }
+  match adapter.events.pop_front() {
+    Some(StreamDataCommitted(StreamId(8L))) => ()
+    _ => assert_true(false)
+  }
+}
+
+///|
+test "server role records peer webtransport streams and forwards send completions" {
+  let adapter = wt_test_adapter_with_role(ServerRole, true, false)
+  adapter.translate_endpoint_event(
+    StreamStarted(stream_id=4L, direction=Unidirectional),
+  )
+  assert_true(adapter.peer_wt_streams.contains(4L))
+  let _ = adapter.events.pop_front()
+  adapter.handle_raw_event(SendCompleted(StreamId(4L), true))
+  match adapter.events.pop_front() {
+    Some(SendCompleted(StreamId(4L), true)) => ()
+    _ => assert_true(false)
+  }
+  adapter.handle_raw_event(StreamClosed(StreamId(4L)))
+  assert_false(adapter.peer_wt_streams.contains(4L))
+}
+
+///|
+test "webtransport adapter closes locally when pending actions exceed the limit" {
+  let server = @http3.Server::new(3L, protocols=["moqt-22"])
+  server.on_stream_started(0L, Unidirectional)
+  server.on_stream_data(0L, b"\x00")
+  server.on_stream_finished(0L)
+  assert_true(server.action_count() > 1)
+  let base = wt_test_adapter_with_role(ServerRole, false, false)
+  let adapter = {
+    ..base,
+    config: { ..TransportConfig::default(), max_pending_actions: 1, },
+    endpoint: Some(WtServer(server)),
+  }
+  adapter.flush_actions()
+  assert_true(adapter.is_terminal())
+  match adapter.events.pop_front() {
+    Some(LocalClosed(code)) => assert_eq(code, 0L)
+    _ => assert_true(false)
+  }
+}
+
+///|
+test "webtransport adapter clears local and peer stream maps when close is released" {
+  let adapter = wt_test_adapter(true, false)
+  adapter.local_wt_streams[4L] = WtSent
+  adapter.peer_wt_streams[8L] = Bidirectional
+  assert_true(adapter.poll_close_connection(0UL, 0UL))
+  assert_true(adapter.local_wt_streams.is_empty())
+  assert_true(adapter.peer_wt_streams.is_empty())
 }
 
 ///|

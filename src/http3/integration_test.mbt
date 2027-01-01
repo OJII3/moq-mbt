@@ -191,7 +191,9 @@ test "public api data streams and datagrams" {
   server.on_datagram(datagram)
   assert_eq(server.take_events(), [Datagram(b"payload")])
   server.on_stream_data(0L, @http3.close_webtransport_data_frame(5U, "bye"))
-  assert_eq(server.take_events(), [SessionClosed(error_code=5U, reason="bye")])
+  assert_eq(server.take_events(), [
+    SessionClosed(error_code=5U, reason="bye", local_close=false),
+  ])
   assert_true(!server.session_established())
 }
 
@@ -247,7 +249,9 @@ test "public api webtransport client handshake" {
   client.on_datagram(datagram)
   assert_eq(client.take_events(), [Datagram(b"payload")])
   client.close_webtransport_session(5U, "bye")
-  assert_eq(client.take_events(), [SessionClosed(error_code=5U, reason="bye")])
+  assert_eq(client.take_events(), [
+    SessionClosed(error_code=5U, reason="bye", local_close=true),
+  ])
   let close_actions = client.take_actions()
   assert_eq(close_actions.length(), 1)
   match close_actions[0] {

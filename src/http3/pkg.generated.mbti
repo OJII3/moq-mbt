@@ -88,7 +88,7 @@ pub(all) enum Event {
   SendStopped(stream_id~ : Int64, code~ : UInt64)
   StreamClosed(stream_id~ : Int64)
   Datagram(Bytes)
-  SessionClosed(error_code~ : UInt32, reason~ : String)
+  SessionClosed(error_code~ : UInt32, reason~ : String, local_close~ : Bool)
 }
 
 pub struct Server {
