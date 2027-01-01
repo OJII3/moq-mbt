@@ -324,7 +324,6 @@ test "relay engine verifies a deferred ALPN negotiation when Connected arrives" 
   let engine = fake_relay_engine(listener~, fn() { 0UL })
   engine.cycle()
   assert_eq(engine.connections.length(), 1)
-  assert_eq(engine.connections.get(1L).unwrap().version, Draft22)
   connection.negotiated_alpn = Some(b"moqt-21")
   connection.push_event(Connected)
   engine.cycle()
@@ -423,9 +422,9 @@ fn backpressured_relay_engine() -> (
 ///|
 test "relay engine keeps consuming events and completes sends while output is staged" {
   let (engine, connection, _listener) = backpressured_relay_engine()
-  let driver = engine.connections.get(1L).unwrap().driver
-  assert_true(driver.backpressured())
-  assert_false(driver.input_backpressured())
+  let port = engine.connections.get(1L).unwrap().port
+  assert_true(port.backpressured())
+  assert_false(port.input_backpressured())
   assert_true(connection.events.is_empty())
   let sent_before = connection.sent.length()
   for attempt = 0; attempt < 5; attempt = attempt + 1 {
@@ -442,7 +441,7 @@ test "relay engine keeps consuming events and completes sends while output is st
     )
     engine.cycle()
     assert_true(connection.events.is_empty())
-    assert_false(driver.failed())
+    assert_false(port.failed())
     assert_true(engine.core.connection_active(1L))
   }
   assert_eq(connection.sent.length(), sent_before)
@@ -453,7 +452,7 @@ test "relay engine keeps consuming events and completes sends while output is st
   engine.cycle()
   assert_true(connection.events.is_empty())
   assert_true(connection.sent.length() > sent_before)
-  assert_false(driver.failed())
+  assert_false(port.failed())
   assert_true(engine.core.connection_active(1L))
 }
 
@@ -568,8 +567,8 @@ test "relay engine treats repeated begin_close as one shutdown" {
   let engine = fake_relay_engine(listener~, fn() { 0UL })
   engine.cycle()
   let entry = engine.connections.get(1L).unwrap()
-  entry.driver.begin_close()
-  entry.driver.begin_close()
+  entry.port.close()
+  entry.port.close()
   assert_true(connection.closing)
   assert_eq(connection.close_calls, 1)
   engine.core.transport_closed(1L)

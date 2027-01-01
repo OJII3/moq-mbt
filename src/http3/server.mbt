@@ -134,14 +134,20 @@ pub struct Server {
   priv mut buffered_stream_count : Int32
   priv mut buffered_total_bytes : Int32
   priv mut connection_closed : Bool
+  priv protocols : Array[String]
 }
 
 ///|
 /// Create the server.
 ///
 /// `control_stream_id` must be a server-initiated unidirectional QUIC stream
-/// ID chosen by the adapter.
-pub fn Server::new(control_stream_id : Int64) -> Server {
+/// ID chosen by the adapter. `protocols` lists the WebTransport
+/// subprotocols this server accepts in `WT-Protocol` negotiation; an empty
+/// list rejects every extended CONNECT request.
+pub fn Server::new(
+  control_stream_id : Int64,
+  protocols~ : Array[String] = [],
+) -> Server {
   let server = Server::{
     actions: [],
     events: [],
@@ -155,6 +161,7 @@ pub fn Server::new(control_stream_id : Int64) -> Server {
     buffered_stream_count: 0,
     buffered_total_bytes: 0,
     connection_closed: false,
+    protocols,
   }
   server.actions.push(
     Send(
@@ -172,6 +179,37 @@ pub fn Server::take_actions(self : Server) -> Array[Action] {
   let result = self.actions
   self.actions = []
   result
+}
+
+///|
+/// Number of queued HTTP/3 actions.
+pub fn Server::action_count(self : Server) -> Int32 {
+  self.actions.length()
+}
+
+///|
+/// The oldest queued action without removing it, so adapters can retry it.
+pub fn Server::peek_action(self : Server) -> Action? {
+  if self.actions.is_empty() {
+    None
+  } else {
+    Some(self.actions[0])
+  }
+}
+
+///|
+/// Remove and return the oldest queued action.
+pub fn Server::pop_action(self : Server) -> Action? {
+  if self.actions.is_empty() {
+    return None
+  }
+  let action = self.actions[0]
+  let rest : Array[Action] = []
+  for index in 1..<self.actions.length() {
+    rest.push(self.actions[index])
+  }
+  self.actions = rest
+  Some(action)
 }
 
 ///|

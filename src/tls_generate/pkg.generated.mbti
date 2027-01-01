@@ -1,0 +1,29 @@
+// Generated file, DON'T EDIT IT
+package "OJII3/moq-mbt/tls_generate"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn generate_self_signed_certificate(Array[String], UInt64, random~ : (Int32) -> Bytes?) -> GeneratedCertificate raise TlsGenerateError
+
+pub fn validate_generated_hosts(Array[String]) -> Unit raise TlsGenerateError
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror TlsGenerateError {
+  TlsGenerateError(String)
+}
+pub fn TlsGenerateError::to_repr(Self) -> @debug.Repr
+
+// Types and methods
+pub(all) struct GeneratedCertificate {
+  cert_der : Bytes
+  cert_pem : Bytes
+  key_pem : Bytes
+}
+
+// Type aliases
+
+// Traits

@@ -24,12 +24,15 @@ pub fn http_datagram_prefix(Int64) -> Bytes
 #deprecated
 pub fn moq_code_application_error_code(Int64) -> UInt32
 
+#deprecated
 pub fn moq_code_to_application_error_code(Int64) -> UInt32
 
+#deprecated
 pub fn moq_code_to_webtransport_error_code(Int64) -> Int64
 
 pub fn webtransport_bidi_preamble(Int64) -> Bytes
 
+#deprecated
 pub fn webtransport_error_code_to_moq_code(UInt64) -> Int64
 
 pub fn webtransport_error_to_http3(UInt32) -> UInt64
@@ -50,6 +53,7 @@ pub(all) enum Action {
 pub struct Client {
   // private fields
 }
+pub fn Client::action_count(Self) -> Int32
 pub fn Client::close_webtransport_session(Self, UInt32, String) -> Unit
 pub fn Client::datagrams_enabled(Self) -> Bool
 pub fn Client::negotiated_protocol(Self) -> String?
@@ -63,6 +67,8 @@ pub fn Client::on_stream_reset(Self, Int64, UInt64) -> Unit
 pub fn Client::on_stream_started(Self, Int64, StreamDirection) -> Unit
 #deprecated
 pub fn Client::on_stream_stopped(Self, Int64, UInt64) -> Unit
+pub fn Client::peek_action(Self) -> Action?
+pub fn Client::pop_action(Self) -> Action?
 pub fn Client::session_established(Self) -> Bool
 pub fn Client::session_id(Self) -> Int64?
 pub fn Client::take_actions(Self) -> Array[Action]
@@ -84,9 +90,10 @@ pub(all) enum Event {
 pub struct Server {
   // private fields
 }
+pub fn Server::action_count(Self) -> Int32
 pub fn Server::close_webtransport_session(Self, UInt32, String) -> Unit
 pub fn Server::datagrams_enabled(Self) -> Bool
-pub fn Server::new(Int64) -> Self
+pub fn Server::new(Int64, protocols? : Array[String]) -> Self
 pub fn Server::on_datagram(Self, Bytes) -> Unit
 pub fn Server::on_send_stopped(Self, Int64, UInt64) -> Unit
 pub fn Server::on_stream_closed(Self, Int64) -> Unit
@@ -96,6 +103,8 @@ pub fn Server::on_stream_reset(Self, Int64, UInt64) -> Unit
 pub fn Server::on_stream_started(Self, Int64, StreamDirection) -> Unit
 #deprecated
 pub fn Server::on_stream_stopped(Self, Int64, UInt64) -> Unit
+pub fn Server::peek_action(Self) -> Action?
+pub fn Server::pop_action(Self) -> Action?
 pub fn Server::session_established(Self) -> Bool
 pub fn Server::session_id(Self) -> Int64?
 pub fn Server::take_actions(Self) -> Array[Action]

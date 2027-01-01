@@ -121,6 +121,10 @@ fn probe(
       }
       PeerClosed(code) =>
         fail("peer closed before SETUP (application code \{code})")
+      LocalClosed(code) =>
+        fail(
+          "connection closed locally before SETUP (application code \{code})",
+        )
       TransportClosed(status) =>
         fail("QUIC failed before SETUP (MsQuic status \{status})")
       AllocationFailed => fail("transport allocation failed")

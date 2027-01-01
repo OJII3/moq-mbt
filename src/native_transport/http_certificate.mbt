@@ -36,6 +36,7 @@ struct CertificateHttpServer {
   fingerprint_body : Bytes
   read_buffer : Bytes
   mut connections : Array[HttpConnection]
+  clock : () -> UInt64
 }
 
 ///|
@@ -53,9 +54,9 @@ fn http_listen_error_message(
   detail : Int32,
   bind_host : String,
 ) -> String {
-  if code == 1 {
+  if code == tcp_status_resolve {
     "invalid HTTP bind host '\{bind_host}' (resolver error \{detail})"
-  } else if code == 2 {
+  } else if code == tcp_status_bind {
     "could not bind HTTP listener on '\{bind_host}' (error \{detail})"
   } else {
     "could not create HTTP listener on '\{bind_host}' (error \{code}/\{detail})"
@@ -65,11 +66,14 @@ fn http_listen_error_message(
 ///|
 /// Start a plain-HTTP listener on `bind_host`:`port` (`port = 0` binds an
 /// ephemeral port). The listener serves the lowercase hex encoding of
-/// `certificate_sha256` at `GET /certificate.sha256`.
+/// `certificate_sha256` at `GET /certificate.sha256`. `clock` is the
+/// monotonic millisecond source used for connection idle timeouts; it defaults
+/// to the platform monotonic clock.
 pub fn CertificateHttpServer::listen(
   bind_host : String,
   port : Int32,
   certificate_sha256 : Bytes,
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> CertificateHttpServer raise TransportError {
   if bind_host.is_empty() ||
     bind_host.length() > 255 ||
@@ -105,6 +109,7 @@ pub fn CertificateHttpServer::listen(
     fingerprint_body: @utf8.encode(@hex.encode(certificate_sha256)),
     read_buffer: Bytes::make(http_certificate_read_chunk_bytes, 0),
     connections: [],
+    clock,
   }
 }
 
@@ -271,9 +276,9 @@ fn service_http_connection(
             break
           }
       }
-    } else if read == 0 {
+    } else if read == tcp_io_read_closed {
       return false
-    } else if read == -1 {
+    } else if read == tcp_io_again {
       break
     } else {
       return false
@@ -292,7 +297,7 @@ fn service_http_connection(
         if written > 0 {
           conn.response_offset += written
           conn.last_active_ms = now_ms
-        } else if written == -1 {
+        } else if written == tcp_io_again {
           if now_ms >
             conn.last_active_ms + http_certificate_connection_timeout_ms {
             return false
@@ -315,7 +320,7 @@ pub fn CertificateHttpServer::poll(self : CertificateHttpServer) -> Unit {
   match self.raw {
     None => return
     Some(listener) => {
-      let now_ms = monotonic_now_ms()
+      let now_ms = (self.clock)()
       let mut accepted = 0
       while accepted < http_certificate_accept_batch &&
             self.connections.length() < http_certificate_max_connections {

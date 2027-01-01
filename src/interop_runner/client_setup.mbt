@@ -255,6 +255,13 @@ pub fn setup_client(
         ignore(notices)
         fail("peer closed during SETUP (application code \{code})")
       }
+      LocalClosed(code) => {
+        let (notices, _) = drive_probe_transport_event(driver, event)
+        ignore(notices)
+        fail(
+          "connection closed locally during SETUP (application code \{code})",
+        )
+      }
       TransportClosed(status) => {
         let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)

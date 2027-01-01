@@ -74,7 +74,47 @@
   - New API: `SessionConfig::max_track_validation_entries : UInt64` (default `4096`) bounds the entries retained across all tracks for malformed-track validation (received Object fingerprints, Subgroup priorities/finals, Group finals, Track final, and Prior Gap ranges). Each entry costs 64 bytes against `max_session_buffered_bytes`; past the bound the oldest entries are evicted FIFO, narrowing the duplicate, delivery-mode, priority, and Prior Gap detection window. `0` disables eviction and retains every entry for the session lifetime. See `docs/architecture.md`.
   - Migration: add `max_track_validation_entries: 4096UL` to explicit `SessionConfig` literals, or construct with `{ ..SessionConfig::default(), ... }`.
 
+- **Added `native_transport.Event::LocalClosed` and limited `PeerClosed` to peer-initiated closes**
+  - Affected packages: `native_transport`, `native_relay`, `interop_runner`, `cmd/setup_probe`, `cmd/track_probe`, and callers matching `Event`.
+  - Old API: local closes and local action failures were reported as `Event::PeerClosed(code)`.
+  - New API: local closes and local failures are reported as `Event::LocalClosed(code)`; `Event::PeerClosed(code)` is only emitted for peer-initiated shutdown. `QuicSessionPump` treats `LocalClosed` as terminal (abandons pending waiters without injecting a peer close into the session), and `NativeClient` records its code like `PeerClosed`.
+  - Migration: add a `LocalClosed(code)` arm where exhaustive matches previously handled `PeerClosed`; do not interpret `PeerClosed` as a local failure.
+- **Added `TransportConfig::max_pending_actions`**
+  - Affected packages: `native_transport`, `native_relay`, and callers with exhaustive `TransportConfig` struct literals.
+  - Old API: `TransportConfig` had no `max_pending_actions` field; the WebTransport adapter retried HTTP/3 actions from an unbounded queue.
+  - New API: `TransportConfig::max_pending_actions : Int32` (default `256`, must be positive) bounds the HTTP/3 action retry queue; exceeding it fails the WebTransport connection closed with `LocalClosed`. The adapter retries directly from the HTTP/3 action queue (`http3.Client`/`Server::peek_action`, `pop_action`, `action_count`) instead of keeping a second queue.
+  - Migration: add `max_pending_actions: 256` to explicit literals or construct with `{ ..TransportConfig::default(), ... }`.
+- **Configured `http3.Server` WebTransport subprotocols explicitly**
+  - Affected packages: `http3`, `native_transport`, and `http3` callers/tests.
+  - Old API: `http3.Server::new(control_stream_id)` always accepted the hard-coded `moqt-22` subprotocol and `http3` depended on `protocol`.
+  - New API: `http3.Server::new(control_stream_id, protocols~ : Array[String] = [])`; an empty list rejects every extended CONNECT with 400. `native_transport.WebTransportAdapter` passes the offered protocol. `http3` no longer depends on `protocol`. The HTTP/3 server still supports one WebTransport session per connection (documented in `docs/architecture.md`).
+  - Migration: pass `protocols=[@protocol.alpn_for(version)]` (or the accepted subprotocol list) when constructing `http3.Server`.
+- **Moved MoQ WebTransport error-code translation from `http3` to `native_transport`**
+  - Affected packages: `http3`, `native_transport`, `native_relay`.
+  - Old API: `@http3.moq_code_to_webtransport_error_code`, `@http3.webtransport_error_code_to_moq_code`, and `@http3.moq_code_to_application_error_code`.
+  - New API: `@native_transport.moq_code_to_webtransport_error_code`, `@native_transport.webtransport_error_code_to_moq_code`, and `@native_transport.moq_code_to_application_error_code`. Deprecated wrappers remain in `src/http3/deprecated.mbt` until 0.16.0.
+  - Migration: call the `native_transport` functions; `http3` keeps only the generic HTTP/3 WebTransport error-range mapping.
+- **Moved self-signed certificate generation to the new `tls_generate` package**
+  - Affected packages: `native_transport`, new `tls_generate`.
+  - Old API: `src/native_transport/tls_generate.mbt` with private `GeneratedCertificate` and `generate_self_signed_certificate(hosts, now_seconds)` using the native random FFI, raising `TransportError`.
+  - New API: package `OJII3/moq-mbt/tls_generate` with public `GeneratedCertificate`, `validate_generated_hosts`, and `generate_self_signed_certificate(hosts, now_seconds, random~ : (Int32) -> Bytes?)`, raising `TlsGenerateError`. `native_transport.Server::listen_tls` injects the native random source and maps errors to `TransportError`.
+  - Migration: import `OJII3/moq-mbt/tls_generate` for certificate generation and pass a random source.
+- **`NativeClient::connect` accepts `version~` and shares the handshake timeout with `TransportConfig`**
+  - Affected package: `native_transport`.
+  - Old API: `NativeClient::connect(host, port, setup, trust~, transport_config~, session_config~, driver_config~, handshake_timeout_ms~ : UInt64 = 10000UL, clock~)` with no `version~`.
+  - New API: `version~ : @protocol.Version = Draft22` is forwarded to `Connection::connect_with_trust`; `handshake_timeout_ms~ : UInt64? = None` defaults to `transport_config.handshake_timeout_ms`. `NativeClient::from_connection` defaults to `TransportConfig::default().handshake_timeout_ms`.
+  - Migration: pass `version~` when offering a non-default version and wrap explicit timeouts as `Some(ms)` (or omit to use the transport config).
+- **`native_relay.NativeConnection::new` takes the transport configuration**
+  - Affected package: `native_relay`.
+  - Old API: `NativeConnection::new(raw)`.
+  - New API: `NativeConnection::new(raw, transport_config)`, used to configure the shared `WebTransportAdapter` bound.
+  - Migration: pass the listener's `TransportConfig`.
+
 ### Behavior changes
+
+- `native_transport`: `TrustRoots::system = false` no longer changes the process-wide `SSL_CERT_FILE` / `SSL_CERT_DIR` environment variables and no longer serializes credential loads. The presented server chain is verified in MoonBit against a private store built from the configured PEM roots (hostname included), and the result is reported through `QUIC_PARAM_CONN_PEER_CERTIFICATE_VALID`. `system = true` loads the configured roots into the MsQuic credential and also trusts OpenSSL default verify paths (reading `SSL_CERT_FILE` / `SSL_CERT_DIR` only, never modifying them).
+- `native_relay`: the relay engine no longer holds a driver handle next to `RelayConnectionPort`; all driver operations (time, transport event pump, close) go through the port (`RelayConnectionPort::poll_transport`, `set_time`, `close`). `RelayServer::listen_tls` clock~ now also reaches each connection pump and `CertificateHttpServer::listen(..., clock~)`.
+- `native_transport`: C<->MoonBit numeric contracts (event kinds, server listen status, file/TCP status, credential modes, send sentinel, TCP I/O results, datagram send states) are generated from `scripts/generate-native-contracts.py` into `native_contracts_generated.{h,mbt}`; stream-close event purging takes an explicit event-code list instead of a 32-bit mask.
 
 - `session`: malformed Tracks follow Draft 22 §12.1 per-track handling instead of closing the session with `PROTOCOL_VIOLATION` (0x3). Conditions 1-7 (Subgroup priority mismatch, Object ID past the Subgroup/Group/Track final, Subgroup final mismatch, differing duplicate Object, and delivery-mode change) plus malformed Object/Track Properties, nested/duplicate Immutable Properties, and invalid Prior Group/Object ID Gaps mark the Track malformed, emit one `SessionNotice::Track` (`TrackNotice::MalformedSubscriptionTrackNotice` / `MalformedFetchTrackNotice`) for the triggering request/fetch, suppress the triggering Object, and cancel that peer's subscriptions, publications, and locally initiated FETCHes for the Track with `MALFORMED_TRACK` (0x12). Other Tracks, local Publishing requests, and the session stay active; later Objects for a malformed Track are cancelled without another notice. Non-property decode errors and invalid `DEFAULT_PUBLISHER_PRIORITY` / `DEFAULT_PUBLISHER_GROUP_ORDER` values still close the session with `PROTOCOL_VIOLATION`.
 - `session`: `SessionError::AliasInUse` now has `ConnectionClose` disposition at `DUPLICATE_TRACK_ALIAS` (0x5) instead of `PROTOCOL_VIOLATION` (0x3). Inbound `PUBLISH` and `SUBSCRIBE_OK` with an already-used Track Alias close the session with `DUPLICATE_TRACK_ALIAS`; local publish APIs still return `AliasInUse` without closing the session.
@@ -104,7 +144,7 @@
 
 - The following deprecated aliases are kept for at least one minor release and will be removed in `0.16.0`:
   - `native_transport`: `NativeClient::open` -> `NativeClient::connect`.
-  - `http3`: `Client::on_stream_stopped` and `Server::on_stream_stopped` -> `on_send_stopped`; `moq_code_application_error_code` -> `moq_code_to_application_error_code`.
+  - `http3`: `Client::on_stream_stopped` and `Server::on_stream_stopped` -> `on_send_stopped`; `moq_code_application_error_code` -> `moq_code_to_application_error_code`. MoQ WebTransport error-code translation moved to `native_transport` (`moq_code_to_webtransport_error_code`, `webtransport_error_code_to_moq_code`, `moq_code_to_application_error_code`).
   - `browser_transport`: `WebTransportStreamDirection` -> `StreamDirection`.
   - `protocol`: `request_error_internal` -> `request_error_internal_error`.
   - `primitives`: `FetchPoint` -> `FetchLocation`; `range_filters_invalid_spec` -> `range_filter_spec_invalid`.

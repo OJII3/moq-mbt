@@ -18,7 +18,6 @@ extern "C" fn native_connect(
   credential_mode : Int32,
   ca_path : Bytes,
   ca_path_len : Int32,
-  exclude_system_roots : Bool,
   max_queued_bytes : Int32,
   max_queued_events : Int32,
   resume_queued_bytes : Int32,
@@ -65,10 +64,14 @@ extern "C" fn native_orig_dest_cid(
 ) -> Int32 = "moq_connection_orig_dest_cid"
 
 ///|
+/// Close a stream handle and purge queued events whose kind is listed in
+/// `purge_codes` (packed little-endian 32-bit event codes).
+#borrow(purge_codes)
 extern "C" fn native_stream_close(
   connection : RawConnection,
   stream : RawStream,
-  purge_mask : Int32,
+  purge_codes : Bytes,
+  purge_codes_len : Int32,
 ) -> Unit = "moq_connection_stream_close"
 
 ///|
@@ -121,6 +124,11 @@ extern "C" fn native_event_id(connection : RawConnection) -> Int64 = "moq_connec
 
 ///|
 extern "C" fn native_event_code(connection : RawConnection) -> Int64 = "moq_connection_event_code"
+
+///|
+/// Extra per-event payload: the completed send buffer length for
+/// `stream_send_complete`.
+extern "C" fn native_event_aux(connection : RawConnection) -> Int64 = "moq_connection_event_aux"
 
 ///|
 extern "C" fn native_event_data(connection : RawConnection) -> Bytes = "moq_connection_event_data"
@@ -253,6 +261,23 @@ extern "C" fn native_unix_time_seconds() -> UInt64 = "moq_unix_time_seconds"
 
 ///|
 extern "C" fn native_tls_custom_roots_supported() -> Bool = "moq_tls_custom_roots_supported"
+
+///|
+/// Verify a presented server certificate chain against the supplied root PEM
+/// bytes and host name. Writes the status code (0 = trusted) and OpenSSL
+/// verify error into `result_out`.
+#borrow(leaf_der, chain_der, roots_pem, host, result_out)
+extern "C" fn native_tls_verify_server_chain(
+  leaf_der : Bytes,
+  leaf_len : Int32,
+  chain_der : Bytes,
+  chain_len : Int32,
+  roots_pem : Bytes,
+  roots_pem_len : Int32,
+  host : Bytes,
+  host_len : Int32,
+  result_out : Bytes,
+) -> Unit = "moq_tls_verify_server_chain"
 
 ///|
 #external

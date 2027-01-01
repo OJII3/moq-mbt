@@ -104,7 +104,7 @@ fn blackbox_response_headers() -> Bytes {
 
 ///|
 test "public api webtransport handshake" {
-  let server = @http3.Server::new(3L)
+  let server = @http3.Server::new(3L, protocols=["moqt-22"])
   let initial = server.take_actions()
   assert_eq(initial.length(), 1)
   match initial[0] {
@@ -166,7 +166,7 @@ test "public api webtransport handshake" {
 
 ///|
 test "public api data streams and datagrams" {
-  let server = @http3.Server::new(3L)
+  let server = @http3.Server::new(3L, protocols=["moqt-22"])
   let _ = server.take_actions()
   let control = blackbox_concat([
     b"\x00",

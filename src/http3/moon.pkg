@@ -1,5 +1,4 @@
 import {
   "OJII3/moq-mbt/vi64",
-  "OJII3/moq-mbt/protocol",
   "moonbitlang/core/encoding/utf8",
 }

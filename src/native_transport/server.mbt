@@ -76,7 +76,7 @@ fn webtransport_listen_supported(
   version : @protocol.Version,
   alpn : Bytes,
 ) -> Bool {
-  version == Draft22 && alpn == @protocol.alpn_bytes_for(Draft22)
+  @protocol.version_from_alpn_bytes(alpn) == Some(version)
 }
 
 ///|
@@ -98,7 +98,7 @@ fn validate_server_listen_options(
   config.validate()
   let alpn = @protocol.alpn_bytes_for(version)
   if webtransport && !webtransport_listen_supported(version, alpn) {
-    raise TransportError("WebTransport requires Draft 22")
+    raise TransportError("WebTransport requires a supported MoQ version ALPN")
   }
 }
 
@@ -210,7 +210,21 @@ pub fn Server::listen_tls(
     }
     Generate({ hosts, }) => {
       let now = native_unix_time_seconds()
-      let generated = generate_self_signed_certificate(hosts, now)
+      let generated = @tls_generate.generate_self_signed_certificate(
+        hosts,
+        now,
+        random=fn(length) {
+          let out = Bytes::make(length, 0)
+          let status = native_secure_random(out, length)
+          if status != 0 {
+            None
+          } else {
+            Some(out)
+          }
+        },
+      ) catch {
+        TlsGenerateError(message) => raise TransportError(message)
+      }
       let cert_tmp = write_private_temp_file(
         "moq-cert-",
         generated.cert_pem,

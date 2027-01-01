@@ -3,15 +3,18 @@ supported_targets = "native"
 pkgtype(kind: "library")
 
 options(
-  link: { "native": { "cc-link-flags": "-lmsquic -lpthread" } },
+  link: { "native": { "cc-link-flags": "-lmsquic -lpthread -lssl -lcrypto" } },
 )
 
 import {
   "OJII3/moq-mbt/driver",
-  "OJII3/moq-mbt/http3",
   "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/native_transport",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/relay_core",
   "moonbitlang/core/deque",
 }
+
+import {
+  "OJII3/moq-mbt/http3",
+} for "wbtest"
