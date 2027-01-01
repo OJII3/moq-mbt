@@ -221,3 +221,117 @@ test "pending-open overflow ignores DropFrames and retires the target" {
   assert_eq(stats.buffered_bytes, 0UL)
   assert_true(harness.core.connection_active(harness.id))
 }
+
+///|
+test "track cache and peer FETCH send buffers share max_buffered_bytes_total" {
+  let config = {
+    ..RelayConfig::default(),
+    max_cache_bytes_per_track: 1000UL,
+    max_cache_bytes_total: 1000UL,
+    max_buffered_bytes_total: 100UL,
+    max_buffered_bytes_per_connection: 1000UL,
+    max_buffered_bytes_per_destination: 1000UL,
+    max_fetch_response_bytes: 1000UL,
+  }
+  let harness = RelayHarness::new(config~)
+  harness.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  harness.peer_publish(40, 0UL, track)
+  harness.core.cycle(0UL)
+  feed_object_stream(harness, 50, [
+    test_object_frame(0UL, Bytes::make(20, b'a')),
+  ])
+  harness.core.cycle(0UL)
+  let cached = harness.core.stats()
+  assert_eq(cached.cache_bytes, 84UL)
+  assert_eq(cached.buffered_bytes, 0UL)
+  assert_eq(cached.retained_bytes, 84UL)
+  ignore(harness.transport.take_calls())
+  ignore(
+    harness.driver.receive(InboundStreamStarted(StreamId(52), Bidirectional)),
+  )
+  ignore(
+    harness.driver.receive(
+      StreamData(
+        StreamId(52),
+        @protocol.encode_fetch({
+          request_id: 6UL,
+          track,
+          parameters: [
+            FillTimeout(0UL),
+            LocationFilter(AbsoluteStart(0UL, 0UL)),
+          ],
+        }).unwrap(),
+      ),
+    ),
+  )
+  harness.core.cycle(0UL)
+  assert_true(
+    transport_has_request_error(
+      harness.transport.take_calls(),
+      52,
+      @protocol.request_error_excessive_load,
+    ),
+  )
+  let after = harness.core.stats()
+  assert_eq(after.cache_bytes, 84UL)
+  assert_eq(after.buffered_bytes, 0UL)
+  assert_eq(after.retained_bytes, 84UL)
+}
+
+///|
+test "track cache consumes max_buffered_bytes_total for forwarded frames" {
+  let config = {
+    ..RelayConfig::default(),
+    max_cache_bytes_per_track: 1000UL,
+    max_cache_bytes_total: 1000UL,
+    max_buffered_bytes_total: 100UL,
+    max_buffered_bytes_per_connection: 1000UL,
+    max_buffered_bytes_per_destination: 1000UL,
+    max_link_queued_bytes: 1000UL,
+  }
+  let harness = RelayHarness::new(config~)
+  harness.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  harness.peer_publish(40, 0UL, track)
+  harness.core.cycle(0UL)
+  harness.peer_subscribe(41, 2UL, track)
+  harness.core.cycle(0UL)
+  feed_object_stream(harness, 50, [
+    test_object_frame(0UL, Bytes::make(20, b'a')),
+  ])
+  harness.core.cycle(0UL)
+  let stats = harness.core.stats()
+  assert_eq(stats.cache_bytes, 84UL)
+  assert_eq(stats.buffered_bytes, 0UL)
+  assert_eq(stats.retained_bytes, 84UL)
+  assert_eq(stats.link_overflows, 1UL)
+  assert_eq(stats.dropped_frames, 0UL)
+  let conn = harness.core.connections.get(harness.id).unwrap()
+  assert_eq(conn.targets.length(), 0)
+}
+
+///|
+test "connection cleanup drops its buffer budget entry" {
+  let harness = RelayHarness::new()
+  harness.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  harness.peer_publish(40, 0UL, track)
+  harness.core.cycle(0UL)
+  harness.peer_subscribe(41, 2UL, track)
+  harness.core.cycle(0UL)
+  feed_object_stream(harness, 50, [
+    test_object_frame(0UL, Bytes::make(20, b'a')),
+  ])
+  harness.core.cycle(0UL)
+  assert_true(harness.core.buffers.connection_bytes(harness.id) > 0UL)
+  assert_true(harness.core.buffers.connections.contains(harness.id))
+  harness.core.add_connection_buffered_bytes(harness.id, 5UL)
+  harness.core.transport_closed(harness.id)
+  harness.core.cycle(0UL)
+  assert_false(harness.core.connections.contains(harness.id))
+  assert_true(harness.core.buffers.connections.is_empty())
+  assert_eq(harness.core.buffers.connection_bytes(harness.id), 0UL)
+  assert_eq(harness.core.buffers.buffered_bytes(), 0UL)
+  assert_eq(harness.core.stats().buffered_bytes, 0UL)
+}

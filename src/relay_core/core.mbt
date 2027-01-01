@@ -920,6 +920,7 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   }
   conn.fetch_responses.clear()
   conn.fetch_response_bytes = 0UL
+  self.buffers.remove_connection(conn.id)
   self.port_close(conn)
 }
 
@@ -971,7 +972,7 @@ fn RelayCore::aggregate_buffer_would_exceed(
     self.config.max_buffered_bytes_per_connection,
   ) ||
   buffer_would_exceed(
-    self.buffers.buffered_bytes(),
+    self.retained_bytes(),
     bytes,
     self.config.max_buffered_bytes_total,
   )

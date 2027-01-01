@@ -6,17 +6,19 @@ pub(all) struct ReplayResponderConfig {
   /// Maximum queued FETCH responses. This limit is used for standalone FETCH
   /// accept decisions and for the fill fetch limit check. A fill fetch whose
   /// response would exceed it is aborted after accept (or queued as an empty
-  /// response if the abort fails). Zero accepts no response.
+  /// response if the abort fails and the fetch limit still has room). Zero
+  /// accepts no response.
   max_pending_fetches : UInt64
   /// Maximum queued objects across responses that have not been sent yet.
   /// A fill fetch response that would exceed this limit is aborted after accept
-  /// (or queued as an empty response if the abort fails). Zero accepts no
-  /// objects.
+  /// (or queued as an empty response if the abort fails and the fetch limit
+  /// still has room). Zero accepts no objects.
   max_pending_objects : UInt64
   /// Maximum queued bytes across responses, counting each queued object's
   /// properties and payload bytes. A fill fetch response that would exceed this
   /// limit is aborted after accept (or queued as an empty response if the abort
-  /// fails). Zero accepts no response with objects.
+  /// fails and the fetch limit still has room). Zero accepts no response with
+  /// objects.
   max_pending_bytes : UInt64
   /// Whether peer SUBSCRIBE and REQUEST_UPDATE notices are answered. When
   /// false, `handle_notice` returns false and leaves those requests pending.
@@ -176,7 +178,7 @@ fn ReplayResponder::would_exceed_limits(
   objects : Array[@protocol.FetchObject],
 ) -> Bool {
   let config = self.config
-  if self.responses.length().to_uint64() + 1UL > config.max_pending_fetches {
+  if !self.has_pending_fetch_capacity() {
     return true
   }
   if self.pending_objects + objects.length().to_uint64() >
@@ -193,6 +195,11 @@ fn ReplayResponder::would_exceed_limits(
 }
 
 ///|
+fn ReplayResponder::has_pending_fetch_capacity(self : ReplayResponder) -> Bool {
+  self.responses.length().to_uint64() < self.config.max_pending_fetches
+}
+
+///|
 fn ReplayResponder::queue_fill_response(
   self : ReplayResponder,
   request_id : @session.RequestId,
@@ -204,7 +211,9 @@ fn ReplayResponder::queue_fill_response(
     match ops.abort_fetch(request_id, @protocol.request_error_excessive_load) {
       Ok(_) => ()
       Err(_) =>
-        self.enqueue_response(request_id, [], fill_owner=Some(fill_owner))
+        if self.has_pending_fetch_capacity() {
+          self.enqueue_response(request_id, [], fill_owner=Some(fill_owner))
+        }
     }
   } else {
     self.enqueue_response(request_id, objects, fill_owner=Some(fill_owner))

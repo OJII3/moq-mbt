@@ -1372,6 +1372,51 @@ test "ReplayResponder resolves RelativeStart from history.latest without a local
 }
 
 ///|
+test "ReplayResponder drops a fill fallback that exceeds max_pending_fetches when abort fails" {
+  let harness = ReplayHarness::new()
+  let track = history_test_track(b"video")
+  let history = TrackHistory::new()
+  assert_true(history.append(track, history_test_object(0UL, 0UL, b"a")))
+  let responder = ReplayResponder::new(history, config={
+    ..ReplayResponderConfig::default(),
+    max_pending_fetches: 0UL,
+  })
+  let objects = [history_test_object(0UL, 0UL, b"a")]
+  // The session has no fill fetch for this request ID, so abort_fetch fails.
+  responder.queue_fill_response(
+    RequestId(9UL),
+    RequestId(9UL),
+    objects,
+    harness.ops,
+  )
+  assert_eq(responder.pending_fetches(), 0)
+  assert_eq(responder.pending_objects, 0)
+  assert_eq(responder.pending_bytes, 0UL)
+}
+
+///|
+test "ReplayResponder queues an empty fill fallback when abort fails within max_pending_fetches" {
+  let harness = ReplayHarness::new()
+  let track = history_test_track(b"video")
+  let history = TrackHistory::new()
+  assert_true(history.append(track, history_test_object(0UL, 0UL, b"a")))
+  let responder = ReplayResponder::new(history, config={
+    ..ReplayResponderConfig::default(),
+    max_pending_objects: 0UL,
+  })
+  let objects = [history_test_object(0UL, 0UL, b"a")]
+  responder.queue_fill_response(
+    RequestId(9UL),
+    RequestId(9UL),
+    objects,
+    harness.ops,
+  )
+  assert_eq(responder.pending_fetches(), 1)
+  assert_eq(responder.pending_objects, 0)
+  assert_eq(responder.pending_bytes, 0UL)
+}
+
+///|
 test "ReplayResponder rejects RelativeStart(0) and NextObject without a local publisher" {
   let harness = ReplayHarness::new()
   let track = history_test_track(b"video")
