@@ -66,7 +66,24 @@ fn Session::receive_peer_request(
             }
             self.router.map_peer_request(request_id, stream)
             let inbound_request = InboundRequest::new(request_id, stream)
-            if !valid_fetch_group_order(request.parameters) {
+            let parameters = match
+              self.resolve_inbound_auth_tokens(request.parameters) {
+              Ok(value) => value
+              Err(Close(error)) => return Err(error)
+              Err(Reject(code)) => {
+                let error = auth_token_request_error(code)
+                let error_bytes = match @protocol.encode_request_error(error) {
+                  Ok(value) => value
+                  Err(codec_error) => return Err(Encoding(codec_error))
+                }
+                actions.push(SendFin(stream, error_bytes))
+                self.emit_notice(
+                  Fetch(PeerFetchRejectedNotice(inbound_request, error)),
+                )
+                continue
+              }
+            }
+            if !valid_fetch_group_order(parameters) {
               let error = @protocol.RequestErrorMessage::{
                 code: 0x11UL,
                 retry_interval: 0UL,
@@ -83,7 +100,7 @@ fn Session::receive_peer_request(
               )
               continue
             }
-            let filter = fetch_location_filter(request.parameters)
+            let filter = fetch_location_filter(parameters)
             let resolved = match self.find_publisher(request.track) {
               Some(publisher_id) =>
                 match
@@ -163,7 +180,7 @@ fn Session::receive_peer_request(
                 Fetch(PeerFetchRejectedNotice(inbound_request, error)),
               )
             } else if range_filters_invalid(
-                request.parameters,
+                parameters,
                 self.local_max_filter_ranges,
               ) {
               let error = @protocol.RequestErrorMessage::{
@@ -189,7 +206,7 @@ fn Session::receive_peer_request(
                 end,
                 false,
                 Some(stream),
-                request.parameters,
+                parameters,
                 self.buffer_counter,
               )
               self.emit_notice(
@@ -198,7 +215,7 @@ fn Session::receive_peer_request(
                     inbound_request,
                     request.track,
                     bounds,
-                    request.parameters,
+                    parameters,
                   ),
                 ),
               )
@@ -224,6 +241,25 @@ fn Session::receive_peer_request(
             }
             self.router.map_peer_request(request_id, stream)
             let inbound_subscription = InboundRequest::new(request_id, stream)
+            let parameters = match
+              self.resolve_inbound_auth_tokens(request.parameters) {
+              Ok(value) => value
+              Err(Close(error)) => return Err(error)
+              Err(Reject(code)) => {
+                let error = auth_token_request_error(code)
+                let encoded = match @protocol.encode_request_error(error) {
+                  Ok(value) => value
+                  Err(error) => return Err(Encoding(error))
+                }
+                actions.push(SendFin(stream, encoded))
+                self.emit_notice(
+                  Subscribe(
+                    PeerSubscriptionRejectedNotice(inbound_subscription),
+                  ),
+                )
+                continue
+              }
+            }
             if self.control.goaway_sent() {
               let error = match
                 @protocol.encode_request_error({
@@ -237,7 +273,7 @@ fn Session::receive_peer_request(
               }
               actions.push(SendFin(stream, error))
             } else if range_filters_invalid(
-                request.parameters,
+                parameters,
                 self.local_max_filter_ranges,
               ) {
               let error = @protocol.RequestErrorMessage::{
@@ -259,7 +295,7 @@ fn Session::receive_peer_request(
                 request_id,
                 track: request.track,
                 publisher_request_id: None,
-                parameters: request.parameters,
+                parameters,
                 core: RequestCore::new(self.buffer_counter, Some(stream)),
               }
               self.set_request_stream_owner(
@@ -271,7 +307,7 @@ fn Session::receive_peer_request(
                   PeerSubscriptionRequestedNotice(
                     inbound_subscription,
                     request.track,
-                    request.parameters,
+                    parameters,
                   ),
                 ),
               )

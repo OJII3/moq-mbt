@@ -14,6 +14,14 @@ pub fn initial_group_id_from_epoch_ms(UInt64) -> UInt64
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct AuthTokenEntry {
+  token_alias : UInt64
+  token_type : UInt64
+  value : Bytes
+  expired : Bool
+}
+
 type ClientHandshake
 pub fn ClientHandshake::control_closed(Self) -> HandshakeError
 pub fn ClientHandshake::new(@protocol.Version, @protocol.Setup, buffer_limit? : UInt64) -> Result[Self, HandshakeError]
@@ -94,6 +102,8 @@ pub(all) enum HandshakeError {
   MalformedAuthority
   AlreadyCompleted
   BufferLimitExceeded
+  InvalidAuthTokenStructure
+  InvalidAuthTokenAlias
 }
 pub fn HandshakeError::close_code(Self) -> UInt64
 pub fn HandshakeError::equal(Self, Self) -> Bool
@@ -154,7 +164,7 @@ pub(all) enum NamespaceNotice {
   LocalNamespaceAcceptanceRevokedNotice(RequestId, StreamId)
   PeerNamespaceWithdrawnNotice(InboundRequest)
   PeerNamespaceAcceptanceRevokedNotice(InboundRequest)
-  PeerNamespaceSubscriptionRequestedNotice(InboundRequest, @protocol.TrackNamespace)
+  PeerNamespaceSubscriptionRequestedNotice(InboundRequest, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
   LocalNamespaceSubscriptionEstablishedNotice(RequestId, StreamId)
   PeerNamespaceSubscriptionAcceptedNotice(InboundRequest)
   LocalNamespaceSubscriptionRejectedNotice(RequestId, StreamId, @protocol.RequestErrorMessage)
@@ -165,7 +175,7 @@ pub(all) enum NamespaceNotice {
   PeerNamespaceNoLongerAvailableNotice(InboundRequest, @protocol.TrackNamespace)
   LocalNamespaceSubscriptionEndedNotice(RequestId, StreamId)
   PeerNamespaceSubscriptionEndedNotice(InboundRequest)
-  PeerNamespaceSubscriptionUpdateRequestedNotice(InboundRequestUpdate, @protocol.TrackNamespace)
+  PeerNamespaceSubscriptionUpdateRequestedNotice(InboundRequestUpdate, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
   LocalNamespaceSubscriptionUpdateAcceptedNotice(RequestId, RequestId, @protocol.RequestOkMessage)
   PeerNamespaceSubscriptionUpdateAcceptedNotice(InboundRequestUpdate, @protocol.RequestOkMessage)
   LocalNamespaceSubscriptionUpdateRejectedNotice(RequestId, RequestId, @protocol.RequestErrorMessage)
@@ -274,11 +284,13 @@ pub fn Session::accept_subscription_update_effects(Self, InboundRequestUpdate, @
 pub fn Session::accept_track_status_effects(Self, InboundRequest, @protocol.RequestOkMessage) -> Result[SessionEffects, SessionError]
 pub fn Session::allocate_group_id(Self, @protocol.TrackName) -> Result[UInt64, SessionError]
 pub fn Session::allocate_track_alias(Self) -> Result[TrackAlias, SessionError]
+pub fn Session::auth_tokens(Self) -> Array[AuthTokenEntry]
 pub fn Session::cancel_fetch_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
 pub fn Session::cancel_request_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
 pub fn Session::close_effects(Self, UInt64, Bytes) -> SessionEffects
 pub fn Session::datagram_track(Self, DatagramToken) -> @protocol.TrackName?
 pub fn Session::desired_subscriptions(Self) -> Array[DesiredSubscription]
+pub fn Session::expire_auth_token_alias(Self, UInt64) -> Result[Unit, SessionError]
 pub fn Session::fetch_track_effects(Self, @protocol.TrackName, @protocol.FetchLocation, @protocol.FetchLocation, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::fill_fetch_bounds(Self, RequestId) -> (@protocol.FetchLocation, @protocol.FetchLocation)?
 pub fn Session::finish_fetch_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
@@ -295,10 +307,12 @@ pub fn Session::next_group_id(Self, @protocol.TrackName) -> UInt64?
 pub fn Session::open_next_object_group_effects(Self, StreamId, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, SessionEffects), SessionError]
 pub fn Session::open_object_group_effects(Self, StreamId, UInt64, end_of_group? : Bool, has_properties? : Bool) -> Result[(ObjectGroupWriter, SessionEffects), SessionError]
 pub fn Session::open_object_stream_effects(Self, StreamId, @protocol.SubgroupHeader) -> Result[(ObjectStreamToken, SessionEffects), SessionError]
+pub fn Session::peer_max_request_updates(Self) -> UInt64
 pub fn Session::publish_application_namespace_effects(Self, @protocol.TrackNamespace) -> Result[SessionEffects, SessionError]
 pub fn Session::publish_done_effects(Self, StreamId, UInt64, Bytes) -> Result[SessionEffects, SessionError]
 pub fn Session::publish_namespace_effects(Self, @protocol.TrackNamespace, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::publish_skipped_effects(Self, RequestId, @protocol.TrackName) -> Result[SessionEffects, SessionError]
+pub fn Session::publish_state_notify_effects(Self, StreamId, Array[@protocol.MessageParameter]) -> Result[SessionEffects, SessionError]
 pub fn Session::publish_track_effects(Self, @protocol.TrackName, TrackAlias, initial_group_id? : UInt64, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::receive_effects(Self, SessionEvent) -> Result[SessionEffects, SessionError]
 pub fn Session::register_published_track(Self, @protocol.TrackName, initial_group_id? : UInt64, properties? : Bytes, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, TrackAlias), SessionError]
@@ -326,7 +340,7 @@ pub fn Session::set_stream_delivery_capability(Self, committed~ : Bool, abort_af
 pub fn Session::start_effects(Self) -> Result[SessionEffects, SessionError]
 pub fn Session::state(Self) -> SessionState
 pub fn Session::subscribe_latest_effects(Self, @protocol.TrackName, UInt64, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
-pub fn Session::subscribe_namespace_effects(Self, @protocol.TrackNamespace) -> Result[(RequestId, SessionEffects), SessionError]
+pub fn Session::subscribe_namespace_effects(Self, @protocol.TrackNamespace, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::subscribe_track_effects(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::subscribe_tracks_allows_track(Self, RequestId, Bytes) -> Result[Bool, SessionError]
 pub fn Session::subscribe_tracks_effects(Self, @protocol.TrackNamespace, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
@@ -336,9 +350,9 @@ pub fn Session::track_for_request(Self, RequestId) -> @protocol.TrackName?
 pub fn Session::track_request_pending(Self, RequestId) -> Bool
 pub fn Session::track_status_effects(Self, @protocol.TrackName, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::update_fetch_effects(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
-pub fn Session::update_namespace_subscription_effects(Self, RequestId, @protocol.TrackNamespace) -> Result[(RequestId, SessionEffects), SessionError]
+pub fn Session::update_namespace_subscription_effects(Self, RequestId, @protocol.TrackNamespace, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::update_published_namespace_effects(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
-pub fn Session::update_subscribe_tracks_effects(Self, RequestId, @protocol.TrackNamespace) -> Result[(RequestId, SessionEffects), SessionError]
+pub fn Session::update_subscribe_tracks_effects(Self, RequestId, @protocol.TrackNamespace, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::update_subscription_effects(Self, RequestId, Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::update_subscription_latest_effects(Self, RequestId, UInt64, parameters? : Array[@protocol.MessageParameter]) -> Result[(RequestId, SessionEffects), SessionError]
 pub fn Session::withdraw_application_namespace_effects(Self, @protocol.TrackNamespace) -> Result[SessionEffects, SessionError]
@@ -374,7 +388,7 @@ pub(all) struct SessionConfig {
   max_closed_request_stream_routes : UInt64
   max_completed_requests : UInt64
   max_peer_update_ids : UInt64
-  max_pending_peer_updates : UInt64
+  max_request_updates : UInt64
   max_active_namespaces : UInt64
   max_datagram_token_tracks : UInt64
   max_session_buffered_bytes : UInt64
@@ -437,6 +451,16 @@ pub(all) enum SessionError {
   GroupIdExhausted
   ObjectPayloadLengthMismatch
   BufferLimitExceeded
+  TooManyRequestUpdates
+  AuthTokenCacheOverflow
+  DuplicateAuthTokenAlias
+  MalformedAuthToken
+  UnknownAuthTokenAlias
+  ExpiredAuthToken
+  AuthTokenAliasUnacknowledged
+  OutboundDuplicateAuthTokenAlias
+  OutboundUnknownAuthTokenAlias
+  OutboundMalformedAuthToken
   DatagramSendUnavailable
   DatagramTooLarge(Int32, Int32)
 }
@@ -611,7 +635,7 @@ pub(all) enum SubscribeTracksNotice {
   PeerSubscribeTracksEndedNotice(InboundRequest)
   LocalSubscribeTracksEstablishedNotice(RequestId)
   LocalSubscribeTracksRejectedNotice(RequestId, @protocol.RequestErrorMessage)
-  PeerSubscribeTracksUpdateRequestedNotice(InboundRequestUpdate, @protocol.TrackNamespace)
+  PeerSubscribeTracksUpdateRequestedNotice(InboundRequestUpdate, @protocol.TrackNamespace, Array[@protocol.MessageParameter])
   LocalSubscribeTracksUpdateAcceptedNotice(RequestId, RequestId, @protocol.RequestOkMessage)
   PeerSubscribeTracksUpdateAcceptedNotice(InboundRequestUpdate, @protocol.RequestOkMessage)
   LocalSubscribeTracksUpdateRejectedNotice(RequestId, RequestId, @protocol.RequestErrorMessage)

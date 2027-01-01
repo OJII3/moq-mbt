@@ -34,6 +34,7 @@ pub(all) struct RelayConfig {
   max_request_wait_ms : UInt64
   max_failures : UInt64
   max_filter_ranges : UInt64
+  max_auth_token_cache_size : UInt64
   goaway_timeout_ms : UInt64
   publish_done_retry_ms : UInt64
   publish_done_retry_max_ms : UInt64

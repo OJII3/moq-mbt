@@ -11,9 +11,21 @@ pub fn alpn_bytes_for(Version) -> Bytes
 
 pub fn alpn_for(Version) -> String
 
+pub let auth_token_alias_type_delete : UInt64
+
+pub let auth_token_alias_type_register : UInt64
+
+pub let auth_token_alias_type_use_alias : UInt64
+
+pub let auth_token_alias_type_use_value : UInt64
+
+pub fn auth_token_setup_option(AuthToken) -> SetupOption
+
 pub fn control_frame_length(Bytes) -> DecodeResult[Int32]
 
 pub fn control_frame_length_view(BytesView) -> DecodeResult[Int32]
+
+pub fn decode_auth_token(Bytes) -> Result[AuthToken, DecodeError]
 
 pub fn decode_control(Bytes) -> DecodeResult[ControlMessage]
 
@@ -44,6 +56,8 @@ pub fn decode_subgroup_header(Bytes) -> DecodeResult[SubgroupHeader]
 pub fn decode_subgroup_header_view(BytesView) -> DecodeResult[SubgroupHeader]
 
 pub fn decode_vi64(Bytes) -> DecodeResult[UInt64]
+
+pub fn encode_auth_token(AuthToken) -> Bytes
 
 pub fn encode_control(ControlMessage, ControlStreamContext) -> Result[Bytes, EncodeError]
 
@@ -145,9 +159,13 @@ pub fn scan_fetch_data_frame_view(BytesView) -> DecodeResult[FrameExtent]
 
 pub fn scan_subgroup_frame_view(BytesView, Bool) -> DecodeResult[FrameExtent]
 
+pub fn setup_auth_tokens(Setup) -> Result[Array[AuthToken], DecodeError]
+
 pub fn setup_frame_length(Bytes) -> DecodeResult[Int32]
 
 pub fn setup_frame_length_view(BytesView) -> DecodeResult[Int32]
+
+pub fn setup_max_auth_token_cache_size(Setup) -> UInt64
 
 pub let setup_option_auth_token : UInt64
 
@@ -196,6 +214,21 @@ pub fn version_from_alpn_bytes(Bytes) -> Version?
 // Types and methods
 #non_exhaustive
 #derive(Eq, @debug.Debug)
+pub(all) enum AuthToken {
+  Delete(UInt64)
+  Register(UInt64, UInt64, Bytes)
+  UseAlias(UInt64)
+  UseValue(UInt64, Bytes)
+}
+pub fn AuthToken::alias_type_code(Self) -> UInt64
+pub fn AuthToken::cache_entry_size(Self) -> UInt64?
+pub fn AuthToken::encoded_size(Self) -> Int32
+pub fn AuthToken::token_alias(Self) -> UInt64?
+pub fn AuthToken::token_type(Self) -> UInt64?
+pub fn AuthToken::value(Self) -> Bytes?
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
 pub(all) enum CodecError {
   UnexpectedMessageType(UInt64)
   MalformedOptions
@@ -219,6 +252,7 @@ pub(all) enum CodecError {
   InvalidSubgroup
   InvalidFetchObject
   InvalidDatagram
+  InvalidAuthTokenStructure
 }
 pub fn CodecError::classification(Self) -> CodecErrorClass
 pub fn CodecError::equal(Self, Self) -> Bool
@@ -309,6 +343,7 @@ pub(all) enum DecodeField {
   FetchHeaderField
   FetchDataFrameField
   DatagramField
+  AuthTokenField
 }
 
 #derive(Eq, @debug.Debug)
@@ -478,7 +513,7 @@ pub fn LocationFilter::to_repr(Self) -> @debug.Repr
 #derive(Eq, @debug.Debug)
 pub(all) enum MessageParameter {
   ObjectDeliveryTimeout(UInt64)
-  AuthorizationToken(Bytes)
+  AuthorizationToken(AuthToken)
   RendezvousTimeout(UInt64)
   SubgroupDeliveryTimeout(UInt64)
   Expires(UInt64)

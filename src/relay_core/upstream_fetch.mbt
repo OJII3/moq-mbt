@@ -26,8 +26,16 @@ fn upstream_fetch_parameters(
 ) -> Array[@protocol.MessageParameter] {
   let result : Array[@protocol.MessageParameter] = []
   for parameter in parameters {
-    if upstream_fetch_parameter_allowed(parameter) {
-      result.push(parameter)
+    match parameter {
+      AuthorizationToken(token) =>
+        match forwardable_auth_token(token) {
+          Some(value) => result.push(value)
+          None => ()
+        }
+      _ =>
+        if upstream_fetch_parameter_allowed(parameter) {
+          result.push(parameter)
+        }
     }
   }
   result

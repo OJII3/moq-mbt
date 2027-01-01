@@ -11,7 +11,7 @@ fn server_session_ready() -> Session raise {
   assert_eq(server.start(), Ok([OpenStream(Unidirectional, Control)]))
   assert_eq(
     server.receive(StreamOpened(Control, StreamId(10))),
-    Ok([SendChunk(StreamId(10), b"\xaf\x00\x00\x00")]),
+    Ok([SendChunk(StreamId(10), b"\xaf\x00\x00\x02\x08\x10")]),
   )
   assert_eq(
     server.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
@@ -50,7 +50,10 @@ test "server session handshake accepts client SETUP on the peer control stream" 
       SendChunk(
         StreamId(10),
         @protocol.encode_setup({
-          options: [{ kind: 7, value: Data(b"relay/1"), }],
+          options: [
+            { kind: 7, value: Data(b"relay/1"), },
+            { kind: 8, value: Integer(16), },
+          ],
         }).unwrap(),
       ),
     ]),

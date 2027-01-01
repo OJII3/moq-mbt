@@ -165,7 +165,7 @@ test "namespace request updates are surfaced before and after acceptance" {
 
   let first_update = @protocol.RequestUpdateMessage::{
     request_id: 3UL,
-    parameters: [AuthorizationToken(b"token-a")],
+    parameters: [AuthorizationToken(UseValue(7, b"token-a"))],
   }
   assert_eq(
     subscriber.receive(
@@ -187,7 +187,7 @@ test "namespace request updates are surfaced before and after acceptance" {
 
   let queued_update = @protocol.RequestUpdateMessage::{
     request_id: 5UL,
-    parameters: [AuthorizationToken(b"token-b")],
+    parameters: [AuthorizationToken(UseValue(7, b"token-b"))],
   }
   assert_eq(
     subscriber.receive(
@@ -362,7 +362,7 @@ test "outgoing namespace update is matched to its REQUEST_OK response" {
   ignore(publisher.receive(StreamData(StreamId(30), namespace_ok)))
   ignore(publisher.take_notices())
   let token : Array[@protocol.MessageParameter] = [
-    AuthorizationToken(b"token-b"),
+    AuthorizationToken(UseValue(7, b"token-b")),
   ]
   let (update_id, actions) = publisher
     .update_published_namespace(request_id, token)
@@ -696,7 +696,7 @@ test "GOAWAY rejects a namespace REQUEST_UPDATE and closes its bidi" {
   ignore(subscriber.take_notices())
   let update = @protocol.RequestUpdateMessage::{
     request_id: 3UL,
-    parameters: [AuthorizationToken(b"new-token")],
+    parameters: [AuthorizationToken(UseValue(7, b"new-token"))],
   }
   let error = @protocol.RequestErrorMessage::{
     code: 6UL,

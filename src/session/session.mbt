@@ -370,6 +370,16 @@ pub(all) enum SessionError {
   GroupIdExhausted
   ObjectPayloadLengthMismatch
   BufferLimitExceeded
+  TooManyRequestUpdates
+  AuthTokenCacheOverflow
+  DuplicateAuthTokenAlias
+  MalformedAuthToken
+  UnknownAuthTokenAlias
+  ExpiredAuthToken
+  AuthTokenAliasUnacknowledged
+  OutboundDuplicateAuthTokenAlias
+  OutboundUnknownAuthTokenAlias
+  OutboundMalformedAuthToken
   DatagramSendUnavailable
   DatagramTooLarge(Int32, Int32)
 }
@@ -469,6 +479,10 @@ struct Session {
   clock : SessionClock
   local_max_filter_ranges : UInt64
   mut peer_max_filter_ranges : UInt64
+  local_max_request_updates : UInt64
+  mut peer_max_request_updates : UInt64
+  mut peer_max_auth_token_cache_size : UInt64
+  auth_token_cache : AuthTokenCache
   pending_sends : Map[StreamId, UInt64]
   pending_datagram_sends : Map[DatagramToken, Bool]
   capabilities : SessionCapabilities
@@ -487,7 +501,9 @@ struct Session {
 /// Restores `desired_subscriptions` after SETUP completes; each restored
 /// request receives a fresh Request ID. Desired subscriptions are keyed by
 /// track: duplicate entries for the same track collapse, with the later
-/// `parameters` replacing the earlier ones.
+/// `parameters` replacing the earlier ones. The supplied parameters are stored
+/// as given and normalized (Authorization Tokens resolved, FILL_PARAMETERS
+/// preserved) when the subscription is restored.
 pub fn Session::new(
   role : SessionRole,
   version : @protocol.Version,
@@ -495,12 +511,16 @@ pub fn Session::new(
   desired_subscriptions~ : Array[DesiredSubscription] = [],
   config~ : SessionConfig = SessionConfig::default(),
 ) -> Result[Session, SessionError] {
+  let effective_setup = with_max_request_updates(
+    setup,
+    config.max_request_updates,
+  )
   let handshake = match role {
     Client =>
       match
         ClientHandshake::new(
           version,
-          setup,
+          effective_setup,
           buffer_limit=config.control_stream_buffer_limit,
         ) {
         Err(error) => return Err(Handshake(error))
@@ -510,7 +530,7 @@ pub fn Session::new(
       match
         ServerHandshake::new(
           version,
-          setup,
+          effective_setup,
           buffer_limit=config.control_stream_buffer_limit,
         ) {
         Err(error) => return Err(Handshake(error))
@@ -518,6 +538,11 @@ pub fn Session::new(
       }
   }
   let buffer_counter = BufferCounter::new()
+  let auth_token_cache = match
+    AuthTokenCache::from_local_setup(role, effective_setup) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   Ok({
     handshake,
     config,
@@ -531,8 +556,12 @@ pub fn Session::new(
       Server => 1UL
     },
     clock: SessionClock::new(),
-    local_max_filter_ranges: setup_max_filter_ranges(setup),
+    local_max_filter_ranges: setup_max_filter_ranges(effective_setup),
     peer_max_filter_ranges: 0UL,
+    local_max_request_updates: setup_max_request_updates(effective_setup),
+    peer_max_request_updates: 0UL,
+    peer_max_auth_token_cache_size: 0UL,
+    auth_token_cache,
     pending_sends: {},
     pending_datagram_sends: {},
     buffer_counter,
@@ -844,6 +873,19 @@ fn Session::receive_control(
       Ok(Ready(setup, trailing)) => {
         self.control.bind_peer_stream(stream)
         self.peer_max_filter_ranges = setup_max_filter_ranges(setup)
+        self.peer_max_request_updates = setup_max_request_updates(setup)
+        self.peer_max_auth_token_cache_size = @protocol.setup_max_auth_token_cache_size(
+          setup,
+        )
+        let peer_tokens = match @protocol.setup_auth_tokens(setup) {
+          Ok(value) => value
+          Err(_) => return Err(Handshake(InvalidAuthTokenStructure))
+        }
+        match self.apply_peer_setup_auth_tokens(peer_tokens) {
+          Ok(_) => ()
+          Err(error) => return Err(error)
+        }
+        self.purge_local_setup_auth_aliases()
         match self.lifecycle {
           Handshaking => self.lifecycle = Ready
           _ => ()

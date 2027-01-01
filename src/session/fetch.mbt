@@ -16,7 +16,14 @@ priv struct ClientFetch {
   mut terminal_notified : Bool
   mut pending_update_id : RequestId?
   mut pending_update_parameters : Array[@protocol.MessageParameter]
+  mut pending_peer_updates : Array[PendingFetchUpdate]
   mut resolved_range_filters : ResolvedRangeFilters?
+}
+
+///|
+priv struct PendingFetchUpdate {
+  request_id : RequestId
+  parameters : Array[@protocol.MessageParameter]
 }
 
 ///|
@@ -55,6 +62,7 @@ fn new_client_fetch(
     terminal_notified: false,
     pending_update_id: None,
     pending_update_parameters: [],
+    pending_peer_updates: [],
     resolved_range_filters: None,
   }
 }
@@ -76,6 +84,10 @@ fn Session::terminate_fetch(
     }
     None => ()
   }
+  for pending in fetch.pending_peer_updates {
+    self.release_peer_update_id(pending.request_id)
+  }
+  fetch.pending_peer_updates = []
   let should_notify = !fetch.terminal_notified
   fetch.terminal_notified = true
   match fetch.data_stream {
@@ -110,6 +122,10 @@ fn Session::terminate_fetch(
   }
   match fetch.core.stream {
     Some(stream) => self.refresh_request_stream_route(stream)
+    None => ()
+  }
+  match fetch.core.stream {
+    Some(stream) => self.release_outbound_auth_tokens_on_stream(stream)
     None => ()
   }
   actions
@@ -379,6 +395,10 @@ fn Session::fetch_track(
   let parameters = with_fetch_range(parameters, filter)
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
+  }
+  match self.validate_outbound_parameters(parameters) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
   }
   match
     @protocol.encode_fetch({
@@ -711,19 +731,24 @@ fn Session::update_fetch(
   if fetch.pending_update_id is Some(_) {
     return Err(RequestUpdatePending)
   }
+  let prepared = match self.prepare_outbound_parameters(stream, parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let update_id = RequestId(
     @moq_lifecycle.peek_request_id(self.next_request_id),
   )
   let encoded = match
     @protocol.encode_request_update(
-      { request_id: update_id.to_uint64(), parameters, },
+      { request_id: update_id.to_uint64(), parameters: prepared.parameters, },
       FetchRequestStream,
     ) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  self.commit_outbound_parameters(prepared)
   fetch.pending_update_id = Some(update_id)
-  fetch.pending_update_parameters = parameters
+  fetch.pending_update_parameters = prepared.parameters
   ignore(self.allocate_request_id())
   Ok((update_id, self.finish_actions([SendChunk(stream, encoded)])))
 }
@@ -1214,6 +1239,9 @@ fn Session::receive_fetch_response(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
+        if control_message_acknowledges_auth_tokens(message) {
+          self.acknowledge_outbound_auth_tokens(stream)
+        }
         let remainder = fetch.core.response_buffer.take_remainder()
         let frame_actions : Array[SessionAction] = match message {
           FetchOk(response) if fetch.core.state.is_pending() => {
@@ -1253,9 +1281,7 @@ fn Session::receive_fetch_response(
               Some(Fetch(LocalFetchFailedNotice(request_id, error))),
               StopFetchData(error.code),
             )
-          RequestUpdate(update) if !fetch.locally_initiated &&
-            fetch.core.state.is_accepted() &&
-            !fetch.core.lifetime.peer_send_closed => {
+          RequestUpdate(update) => {
             if !self.peer_request_id_valid(update.request_id) {
               return Err(InvalidRequestId)
             }
@@ -1263,8 +1289,61 @@ fn Session::receive_fetch_response(
             if self.peer_request_id_seen(update_request_id) {
               return Err(DuplicateRequestId)
             }
-            if fetch.pending_update_id is Some(_) {
+            match
+              self.ensure_request_update_allowed(
+                fetch.pending_peer_updates.length(),
+              ) {
+              Ok(_) => ()
+              Err(error) => return Err(error)
+            }
+            let resolved = self.resolve_inbound_auth_tokens(update.parameters)
+            let mut token_reject : UInt64? = None
+            let parameters = match resolved {
+              Ok(value) => value
+              Err(Close(error)) => return Err(error)
+              Err(Reject(code)) => {
+                token_reject = Some(code)
+                []
+              }
+            }
+            if fetch.locally_initiated ||
+              !fetch.core.state.is_accepted() ||
+              fetch.core.lifetime.peer_send_closed {
               return Err(UnexpectedPeerMessage)
+            }
+            if token_reject is Some(code) {
+              let error = auth_token_request_error(code)
+              let error_bytes = match @protocol.encode_request_error(error) {
+                Ok(value) => value
+                Err(codec_error) => return Err(Encoding(codec_error))
+              }
+              match self.register_peer_update_id(update_request_id, stream) {
+                Ok(_) => ()
+                Err(error) => return Err(error)
+              }
+              let rejected_ids = fetch.pending_peer_updates.map(fn(pending) {
+                pending.request_id
+              })
+              rejected_ids.push(update_request_id)
+              fetch.pending_peer_updates = []
+              self.release_peer_update_ids(rejected_ids)
+              for rejected_id in rejected_ids {
+                self.emit_notice(
+                  Fetch(
+                    PeerFetchUpdateRejectedNotice(
+                      InboundRequestUpdate::new(request_id, rejected_id, stream),
+                      error,
+                    ),
+                  ),
+                )
+              }
+              let termination = self.terminate_fetch(
+                fetch,
+                [SendChunk(stream, error_bytes)],
+                None,
+                AbortFetchData(error.code),
+              )
+              return Ok(actions + termination)
             }
             if self.control.goaway_sent() {
               let error = @protocol.RequestErrorMessage::{
@@ -1288,15 +1367,17 @@ fn Session::receive_fetch_response(
                 Ok(_) => ()
                 Err(error) => return Err(error)
               }
-              fetch.pending_update_id = Some(update_request_id)
-              fetch.pending_update_parameters = update.parameters
+              fetch.pending_peer_updates.push({
+                request_id: update_request_id,
+                parameters,
+              })
               self.emit_notice(
                 Fetch(
                   PeerFetchUpdateRequestedNotice(
                     InboundRequestUpdate::new(
                       request_id, update_request_id, stream,
                     ),
-                    update.parameters,
+                    parameters,
                   ),
                 ),
               )
@@ -1387,18 +1468,16 @@ fn Session::accept_fetch_update(
   if fetch.core.stream != Some(stream) {
     return Err(UnknownStream)
   }
-  if !self.peer_request_id_valid(update_id.to_uint64()) ||
-    fetch.core.stream is None ||
-    fetch.pending_update_id != Some(update_id) {
-    return Err(InvalidRequestId)
+  if fetch.pending_peer_updates.is_empty() ||
+    fetch.pending_peer_updates[0].request_id != update_id {
+    return Err(RequestUpdatePending)
   }
-  fetch.pending_update_id = None
+  let pending = fetch.pending_peer_updates.remove(0)
   self.release_peer_update_id(update_id)
   fetch.parameters = merge_subscription_parameters(
     fetch.parameters,
-    fetch.pending_update_parameters,
+    pending.parameters,
   )
-  fetch.pending_update_parameters = []
   let encoded = match
     @protocol.encode_request_ok(
       { parameters: [], properties: b"", },
@@ -1428,7 +1507,8 @@ fn Session::reject_fetch_update(
   if fetch.core.stream != Some(stream) {
     return Err(UnknownStream)
   }
-  if fetch.pending_update_id != Some(update_id) {
+  if fetch.pending_peer_updates.is_empty() ||
+    fetch.pending_peer_updates[0].request_id != update_id {
     return Err(UnknownRequest)
   }
   let encoded = match @protocol.encode_request_error(error) {
@@ -1436,17 +1516,24 @@ fn Session::reject_fetch_update(
     Err(codec_error) => return Err(Encoding(codec_error))
   }
   let actions : Array[SessionAction] = [SendChunk(stream, encoded)]
-  fetch.pending_update_id = None
-  fetch.pending_update_parameters = []
-  self.release_peer_update_id(update_id)
+  let rejected_ids = fetch.pending_peer_updates.map(fn(pending) {
+    pending.request_id
+  })
+  fetch.pending_peer_updates = []
+  self.release_peer_update_ids(rejected_ids)
+  for rejected_id in rejected_ids {
+    self.emit_notice(
+      Fetch(
+        PeerFetchUpdateRejectedNotice(
+          InboundRequestUpdate::new(request_id, rejected_id, stream),
+          error,
+        ),
+      ),
+    )
+  }
   Ok(
     self.finish_actions(
-      self.terminate_fetch(
-        fetch,
-        actions,
-        Some(Fetch(PeerFetchUpdateRejectedNotice(update, error))),
-        AbortFetchData(error.code),
-      ),
+      self.terminate_fetch(fetch, actions, None, AbortFetchData(error.code)),
     ),
   )
 }

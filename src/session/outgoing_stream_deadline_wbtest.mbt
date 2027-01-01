@@ -11,7 +11,7 @@ fn deadline_wbtest_publisher() -> Session raise {
   assert_eq(session.start(), Ok([OpenStream(Unidirectional, Control)]))
   assert_eq(
     session.receive(StreamOpened(Control, StreamId(10))),
-    Ok([SendChunk(StreamId(10), b"\xaf\x00\x00\x00")]),
+    Ok([SendChunk(StreamId(10), b"\xaf\x00\x00\x02\x08\x10")]),
   )
   assert_eq(
     session.receive(InboundStreamStarted(StreamId(11), Unidirectional)),

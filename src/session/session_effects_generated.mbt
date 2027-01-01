@@ -194,9 +194,10 @@ pub fn Session::reject_fetch_update_effects(
 pub fn Session::subscribe_namespace_effects(
   self : Session,
   prefix : @protocol.TrackNamespace,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(RequestId, SessionEffects), SessionError] {
   let notice_start = self.notices.length()
-  match self.subscribe_namespace(prefix) {
+  match self.subscribe_namespace(prefix, parameters~) {
     Ok((value, actions)) =>
       Ok((value, self.effects_since(notice_start, actions)))
     Err(error) => {
@@ -212,9 +213,10 @@ pub fn Session::update_namespace_subscription_effects(
   self : Session,
   request_id : RequestId,
   prefix : @protocol.TrackNamespace,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(RequestId, SessionEffects), SessionError] {
   let notice_start = self.notices.length()
-  match self.update_namespace_subscription(request_id, prefix) {
+  match self.update_namespace_subscription(request_id, prefix, parameters~) {
     Ok((value, actions)) =>
       Ok((value, self.effects_since(notice_start, actions)))
     Err(error) => {
@@ -1000,9 +1002,10 @@ pub fn Session::update_subscribe_tracks_effects(
   self : Session,
   request_id : RequestId,
   prefix : @protocol.TrackNamespace,
+  parameters~ : Array[@protocol.MessageParameter] = [],
 ) -> Result[(RequestId, SessionEffects), SessionError] {
   let notice_start = self.notices.length()
-  match self.update_subscribe_tracks(request_id, prefix) {
+  match self.update_subscribe_tracks(request_id, prefix, parameters~) {
     Ok((value, actions)) =>
       Ok((value, self.effects_since(notice_start, actions)))
     Err(error) => {
@@ -1160,6 +1163,23 @@ pub fn Session::update_subscription_effects(
   match self.update_subscription(request_id, parameters) {
     Ok((value, actions)) =>
       Ok((value, self.effects_since(notice_start, actions)))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `Session::publish_state_notify`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::publish_state_notify_effects(
+  self : Session,
+  subscription_stream : StreamId,
+  parameters : Array[@protocol.MessageParameter],
+) -> Result[SessionEffects, SessionError] {
+  let notice_start = self.notices.length()
+  match self.publish_state_notify(subscription_stream, parameters) {
+    Ok(actions) => Ok(self.effects_since(notice_start, actions))
     Err(error) => {
       self.rollback_notices(notice_start)
       Err(error)

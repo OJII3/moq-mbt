@@ -55,7 +55,13 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// `publish_done_retry_ms` is the initial retry delay for a PUBLISH_DONE that
 /// is temporarily rejected with `ObjectStreamsStillOpen` (0 is treated as
 /// 1 ms), doubling up to `publish_done_retry_max_ms`. `max_filter_ranges` is
-/// advertised in SETUP.
+/// advertised in SETUP. `session_config.max_request_updates` is advertised
+/// as the Draft 22 MAX_REQUEST_UPDATES Setup Option (0x08) when nonzero, and
+/// is enforced as the per-request-stream inbound REQUEST_UPDATE limit.
+/// `max_auth_token_cache_size` is advertised in SETUP as the Draft 22
+/// MAX_AUTH_TOKEN_CACHE_SIZE option (0x04), in bytes; zero follows the Draft
+/// 22 default and prohibits token aliases (SETUP REGISTER is treated as
+/// USE_VALUE and non-SETUP REGISTER closes with AUTH_TOKEN_CACHE_OVERFLOW).
 #derive(Debug, Eq)
 pub(all) struct RelayConfig {
   max_cache_bytes_per_track : UInt64
@@ -76,6 +82,7 @@ pub(all) struct RelayConfig {
   max_request_wait_ms : UInt64
   max_failures : UInt64
   max_filter_ranges : UInt64
+  max_auth_token_cache_size : UInt64
   goaway_timeout_ms : UInt64
   publish_done_retry_ms : UInt64
   publish_done_retry_max_ms : UInt64
@@ -105,6 +112,7 @@ pub fn RelayConfig::default() -> RelayConfig {
     max_request_wait_ms: 60000UL,
     max_failures: 1024UL,
     max_filter_ranges: 64UL,
+    max_auth_token_cache_size: 0UL,
     goaway_timeout_ms: 5000UL,
     publish_done_retry_ms: 10UL,
     publish_done_retry_max_ms: 1000UL,
@@ -401,11 +409,32 @@ fn publish_scope_parameters(
 ) -> Array[@protocol.MessageParameter] {
   let result : Array[@protocol.MessageParameter] = []
   for parameter in parameters {
-    if publish_scope_parameter(parameter) {
-      result.push(parameter)
+    match parameter {
+      AuthorizationToken(token) =>
+        match forwardable_auth_token(token) {
+          Some(value) => result.push(value)
+          None => ()
+        }
+      _ => if publish_scope_parameter(parameter) { result.push(parameter) }
     }
   }
   result
+}
+
+///|
+/// Normalize an Authorization Token for forwarding to another session. Token
+/// aliases are session-specific, so only the Token Type and Token Value are
+/// forwarded: REGISTER becomes USE_VALUE and USE_ALIAS/DELETE are dropped
+/// defensively (the Session resolves inbound aliases to USE_VALUE already).
+fn forwardable_auth_token(
+  token : @protocol.AuthToken,
+) -> @protocol.MessageParameter? {
+  match token {
+    UseValue(token_type, value) | Register(_, token_type, value) =>
+      Some(AuthorizationToken(UseValue(token_type, value)))
+    UseAlias(_) | Delete(_) => None
+    @protocol.AuthToken::.. => None
+  }
 }
 
 ///|

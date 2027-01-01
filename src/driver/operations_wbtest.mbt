@@ -271,3 +271,48 @@ test "driver operation error message and Show agree" {
   assert_eq(transport_failed.message(), "Transport backend failed with code -7")
   assert_eq(transport_failed.to_string(), transport_failed.message())
 }
+
+///|
+test "driver operations send PUBLISH_STATE_NOTIFY on an accepted subscription" {
+  let transport = FakeTransport::new()
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
+  let parameters : Array[@protocol.MessageParameter] = [Forward(false)]
+  assert_eq(ops.publish_state_notify(StreamId(40), parameters), Ok(()))
+  assert_eq(transport.sends.length(), 1)
+  assert_eq(transport.sends[0].0, StreamId(40L))
+  match @protocol.decode_control(transport.sends[0].1) {
+    Complete(PublishStateNotify(message), _) =>
+      assert_eq(message.parameters, parameters)
+    _ => fail("expected PUBLISH_STATE_NOTIFY")
+  }
+  assert_eq(driver.take_notices(), [])
+  assert_false(driver.failed())
+  assert_eq(
+    ops.publish_state_notify(StreamId(99), []),
+    Err(Session(UnknownStream)),
+  )
+  assert_false(driver.failed())
+}
+
+///|
+test "driver operations expose the peer MAX_REQUEST_UPDATES limit" {
+  let transport = FakeTransport::new()
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  session.set_stream_delivery_capability(committed=true, abort_after_fin=true)
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
+  assert_eq(ops.peer_max_request_updates(), 0UL)
+  assert_eq(ops.start(), Ok(()))
+  assert_eq(driver.receive(StreamOpened(Control, StreamId(10))), Accepted)
+  assert_eq(
+    driver.receive(InboundStreamStarted(StreamId(11), Unidirectional)),
+    Accepted,
+  )
+  let setup = @protocol.encode_setup({
+    options: [{ kind: 8, value: Integer(7), }],
+  }).unwrap()
+  assert_eq(driver.receive(StreamData(StreamId(11), setup)), Accepted)
+  assert_eq(ops.peer_max_request_updates(), 7UL)
+}

@@ -94,6 +94,7 @@ pub(all) enum SubscribeTracksNotice {
   PeerSubscribeTracksUpdateRequestedNotice(
     InboundRequestUpdate,
     @protocol.TrackNamespace,
+    Array[@protocol.MessageParameter],
   )
   LocalSubscribeTracksUpdateAcceptedNotice(
     RequestId,
@@ -227,6 +228,7 @@ pub(all) enum NamespaceNotice {
   PeerNamespaceSubscriptionRequestedNotice(
     InboundRequest,
     @protocol.TrackNamespace,
+    Array[@protocol.MessageParameter],
   )
   LocalNamespaceSubscriptionEstablishedNotice(RequestId, StreamId)
   PeerNamespaceSubscriptionAcceptedNotice(InboundRequest)
@@ -248,6 +250,7 @@ pub(all) enum NamespaceNotice {
   PeerNamespaceSubscriptionUpdateRequestedNotice(
     InboundRequestUpdate,
     @protocol.TrackNamespace,
+    Array[@protocol.MessageParameter],
   )
   LocalNamespaceSubscriptionUpdateAcceptedNotice(
     RequestId,

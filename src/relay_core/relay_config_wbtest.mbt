@@ -2,8 +2,13 @@
 test "relay config carries component configs and filter range option" {
   let config = { ..RelayConfig::default(), max_filter_ranges: 128UL, }
   let setup = relay_setup(config)
-  assert_eq(setup.options[0].kind, 6UL)
-  assert_eq(setup.options[0].value, Integer(128UL))
+  assert_eq(setup.options[0].kind, 4UL)
+  assert_eq(setup.options[0].value, Integer(0UL))
+  assert_eq(setup.options[1].kind, 6UL)
+  assert_eq(setup.options[1].value, Integer(128UL))
+  assert_eq(setup.options[2].kind, 7UL)
+  assert_eq(setup.options[3].kind, 8UL)
+  assert_eq(setup.options[3].value, Integer(16UL))
   assert_eq(config.session_config, @session.SessionConfig::default())
   assert_eq(config.driver_config, @driver.SessionDriverConfig::default())
 }
@@ -11,14 +16,57 @@ test "relay config carries component configs and filter range option" {
 ///|
 test "relay setup advertises the relay options in ascending order" {
   let setup = relay_setup(RelayConfig::default())
-  assert_eq(setup.options.length(), 2)
-  assert_eq(setup.options[0].kind, 6UL)
-  assert_eq(setup.options[0].value, Integer(64UL))
-  assert_eq(setup.options[1].kind, 7UL)
+  assert_eq(setup.options.length(), 4)
+  assert_eq(setup.options[0].kind, 4UL)
+  assert_eq(setup.options[0].value, Integer(0UL))
+  assert_eq(setup.options[1].kind, 6UL)
+  assert_eq(setup.options[1].value, Integer(64UL))
+  assert_eq(setup.options[2].kind, 7UL)
   assert_eq(
-    setup.options[1].value,
+    setup.options[2].value,
     Data(@protocol.implementation_name_bytes("moq-mbt-relay")),
   )
+  assert_eq(setup.options[3].kind, 8UL)
+  assert_eq(setup.options[3].value, Integer(16UL))
+}
+
+///|
+test "relay setup advertises MAX_REQUEST_UPDATES from session_config when nonzero" {
+  let unlimited = relay_setup({
+    ..RelayConfig::default(),
+    session_config: {
+      ..@session.SessionConfig::default(),
+      max_request_updates: 0UL,
+    },
+  })
+  assert_eq(unlimited.options.length(), 3)
+  let custom = relay_setup({
+    ..RelayConfig::default(),
+    session_config: {
+      ..@session.SessionConfig::default(),
+      max_request_updates: 5UL,
+    },
+  })
+  assert_eq(custom.options.length(), 4)
+  assert_eq(custom.options[3].kind, 8UL)
+  assert_eq(custom.options[3].value, Integer(5UL))
+}
+
+///|
+test "relay setup advertises MAX_AUTH_TOKEN_CACHE_SIZE in ascending order" {
+  let setup = relay_setup({
+    ..RelayConfig::default(),
+    max_auth_token_cache_size: 128UL,
+    session_config: {
+      ..@session.SessionConfig::default(),
+      max_request_updates: 0UL,
+    },
+  })
+  assert_eq(setup.options.length(), 3)
+  assert_eq(setup.options[0].kind, 4UL)
+  assert_eq(setup.options[0].value, Integer(128UL))
+  assert_eq(setup.options[1].kind, 6UL)
+  assert_eq(setup.options[2].kind, 7UL)
 }
 
 ///|

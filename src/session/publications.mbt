@@ -118,6 +118,10 @@ pub fn Session::register_published_track(
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
+  let parameters = match self.normalize_local_auth_tokens(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   Ok(
     self.insert_local_published_track(
       track, initial_group_id, properties, parameters, dynamic_groups, false,
@@ -159,6 +163,7 @@ fn Session::insert_local_published_track(
       pending_done_timeout_ms: 0UL,
     },
     parameters,
+    desired_parameters: [],
     forward: subscription_forward(parameters),
     object_timeout: resolve_delivery_timeout(
       properties, parameters, @protocol.track_property_object_delivery_timeout,
@@ -239,6 +244,20 @@ fn Session::receive_peer_publication(
     return Err(DuplicateRequestId)
   }
   self.router.map_peer_request(request_id, stream)
+  let token = InboundRequest::new(request_id, stream)
+  let parameters = match self.resolve_inbound_auth_tokens(message.parameters) {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) => {
+      let error = auth_token_request_error(code)
+      let bytes = match @protocol.encode_request_error(error) {
+        Ok(value) => value
+        Err(error) => return Err(Encoding(error))
+      }
+      self.emit_notice(Publish(PeerPublicationRejectedNotice(token, error)))
+      return Ok([SendFin(stream, bytes)])
+    }
+  }
   if self.control.goaway_sent() {
     let error = match
       @protocol.encode_request_error({
@@ -261,7 +280,7 @@ fn Session::receive_peer_publication(
     None => return Err(UnexpectedPeerMessage)
   }
   self.requests.track_requests.aliases[track_alias] = request_id
-  let forward = subscription_forward(message.parameters)
+  let forward = subscription_forward(parameters)
   self.requests.track_requests.requests[request_id] = {
     kind: Subscribing,
     properties: message.properties,
@@ -278,20 +297,21 @@ fn Session::receive_peer_publication(
       pending_done_expired: false,
       pending_done_timeout_ms: 0UL,
     },
-    parameters: message.parameters,
+    parameters,
+    desired_parameters: [],
     forward,
     object_timeout: resolve_delivery_timeout(
       message.properties,
-      message.parameters,
+      parameters,
       @protocol.track_property_object_delivery_timeout,
     ),
     subgroup_timeout: resolve_delivery_timeout(
       message.properties,
-      message.parameters,
+      parameters,
       @protocol.track_property_subgroup_delivery_timeout,
     ),
     joining_location: if forward {
-      match subscription_largest_location(message.parameters) {
+      match subscription_largest_location(parameters) {
         Some((group_id, object_id)) =>
           Some({ group: group_id, object: object_id, })
         None => None
@@ -308,9 +328,9 @@ fn Session::receive_peer_publication(
   self.emit_notice(
     Publish(
       PeerPublicationRequestedNotice(
-        InboundRequest::new(request_id, stream),
+        token,
         message.track,
-        message.parameters,
+        parameters,
         message.properties,
       ),
     ),
@@ -366,6 +386,9 @@ fn Session::receive_publication_message(
       Ok(Incomplete(_)) => return Ok(actions)
       Ok(Invalid(error)) => return Err(Decode(error))
       Ok(Complete(message, _)) => {
+        if control_message_acknowledges_auth_tokens(message) {
+          self.acknowledge_outbound_auth_tokens(stream)
+        }
         let remainder = request.core.response_buffer.take_remainder()
         let frame_actions = match message {
           PublishStateNotify(notify) if request.is_accepted() => {

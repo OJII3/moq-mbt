@@ -145,7 +145,7 @@ test "FETCH validates parameter scope and Track Properties" {
     request_id: 8,
     track: { namespace_fields: [], name: b"t", },
     parameters: [
-      AuthorizationToken(b"auth"),
+      AuthorizationToken(UseValue(7, b"auth")),
       FillTimeout(0xffffffffffffffffUL),
       SubscriberPriority(255),
       LocationFilter(NextObject),
@@ -428,9 +428,12 @@ test "REQUEST_UPDATE validates parameter scope, order, and duplicates" {
   )
   let repeated_tokens = @protocol.RequestUpdateMessage::{
     request_id: 2,
-    parameters: [AuthorizationToken(b"a"), AuthorizationToken(b"b")],
+    parameters: [
+      AuthorizationToken(UseValue(7, b"a")),
+      AuthorizationToken(UseValue(7, b"b")),
+    ],
   }
-  let repeated_tokens_wire = b"\x02\x00\x08\x02\x02\x03\x01a\x00\x01b"
+  let repeated_tokens_wire = b"\x02\x00\x0c\x02\x02\x03\x03\x03\x07a\x00\x03\x03\x07b"
   assert_eq(
     @protocol.encode_request_update(repeated_tokens, RequestStream),
     Ok(repeated_tokens_wire),

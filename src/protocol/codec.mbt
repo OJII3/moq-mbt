@@ -34,6 +34,7 @@ pub(all) enum CodecError {
   InvalidSubgroup
   InvalidFetchObject
   InvalidDatagram
+  InvalidAuthTokenStructure
 }
 
 ///|
@@ -73,7 +74,8 @@ pub fn CodecError::classification(self : CodecError) -> CodecErrorClass {
     UnexpectedMessageType(_)
     | MalformedOptions
     | MalformedControlMessage
-    | InvalidDatagram => Malformed
+    | InvalidDatagram
+    | InvalidAuthTokenStructure => Malformed
   }
 }
 
@@ -147,6 +149,7 @@ pub(all) enum DecodeField {
   FetchHeaderField
   FetchDataFrameField
   DatagramField
+  AuthTokenField
 }
 
 ///|

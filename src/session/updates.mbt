@@ -111,6 +111,27 @@ fn Session::receive_peer_subscription_update(
   if self.peer_request_id_seen(update_id) {
     return Err(DuplicateRequestId)
   }
+  match self.requests.published_subscription(stream) {
+    Some(subscription) =>
+      match
+        self.ensure_request_update_allowed(
+          subscription.pending_updates.length(),
+        ) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+    None => ()
+  }
+  let resolved = self.resolve_inbound_auth_tokens(message.parameters)
+  let mut token_reject : UInt64? = None
+  let parameters = match resolved {
+    Ok(value) => value
+    Err(Close(error)) => return Err(error)
+    Err(Reject(code)) => {
+      token_reject = Some(code)
+      []
+    }
+  }
   let owner = match self.active_subscription_publisher(stream) {
     Ok(value) => value
     Err(error) => return Err(error)
@@ -118,6 +139,23 @@ fn Session::receive_peer_subscription_update(
   let request_id = owner.subscription_request_id
   guard self.requests.published_subscription(stream) is Some(subscription) else {
     return Err(SubscriptionNotAccepted)
+  }
+  if token_reject is Some(code) {
+    match self.register_peer_update_id(update_id, stream) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
+    }
+    let rejected_updates = subscription.pending_updates.map(fn(pending) {
+      pending.request_id
+    })
+    rejected_updates.push(update_id)
+    return self.reject_published_subscription_updates(
+      stream,
+      subscription,
+      owner,
+      rejected_updates,
+      auth_token_request_error(code),
+    )
   }
   match self.register_peer_update_id(update_id, stream) {
     Ok(_) => ()
@@ -141,43 +179,22 @@ fn Session::receive_peer_subscription_update(
       },
     )
   }
-  if self.pending_peer_update_limit_reached(
-      subscription.pending_updates.length(),
-    ) {
-    let rejected_updates = subscription.pending_updates.map(fn(pending) {
-      pending.request_id
-    })
-    rejected_updates.push(update_id)
-    return self.reject_published_subscription_updates(
-      stream,
-      subscription,
-      owner,
-      rejected_updates,
-      {
-        code: request_error_excessive_load,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      },
-    )
-  }
   let previous = if subscription.pending_updates.is_empty() {
     subscription.parameters
   } else {
     subscription.pending_updates[subscription.pending_updates.length() - 1].effective_parameters
   }
   let effective_parameters = without_fill_parameters(
-    merge_subscription_parameters(previous, message.parameters),
+    merge_subscription_parameters(previous, parameters),
   )
   let pending = PendingSubscriptionUpdate::{
     request_id: update_id,
     effective_parameters,
-    location_filter_updated: subscription_filter_parameter(message.parameters)
+    desired_parameters: [],
+    location_filter_updated: subscription_filter_parameter(parameters)
     is Some(_),
-    range_filter_updated: subscription_has_range_filter_update(
-      message.parameters,
-    ),
-    fill: fill_parameter_list(message.parameters),
+    range_filter_updated: subscription_has_range_filter_update(parameters),
+    fill: fill_parameter_list(parameters),
   }
   if range_filters_invalid(effective_parameters, self.local_max_filter_ranges) {
     subscription.pending_updates.push(pending)
@@ -191,7 +208,7 @@ fn Session::receive_peer_subscription_update(
     Subscribe(
       PeerSubscriptionUpdateRequestedNotice(
         InboundRequestUpdate::new(request_id, update_id, stream),
-        message.parameters,
+        parameters,
         effective_parameters,
       ),
     ),
@@ -235,28 +252,45 @@ fn Session::update_subscription(
   guard request.core.stream is Some(stream) else {
     return Err(SubscriptionNotAccepted)
   }
+  let prepared = match self.prepare_outbound_parameters(stream, parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let update_id = self.allocate_request_id()
   let bytes = match
     @protocol.encode_request_update(
-      { request_id: update_id.to_uint64(), parameters, },
+      { request_id: update_id.to_uint64(), parameters: prepared.parameters, },
       RequestStream,
     ) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
   let effective_parameters = without_fill_parameters(
-    merge_subscription_parameters(request.parameters, parameters),
+    merge_subscription_parameters(request.parameters, prepared.parameters),
   )
   if range_filters_invalid(effective_parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
   }
-  let fill = fill_parameter_list(parameters)
+  let fill = fill_parameter_list(prepared.parameters)
+  let normalized_update = match
+    self.desired_subscription_parameters(parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let desired_parameters = merge_subscription_parameters(
+    request.desired_parameters,
+    normalized_update,
+  )
+  self.commit_outbound_parameters(prepared)
   request.pending_local_update = Some({
     request_id: update_id,
     effective_parameters,
-    location_filter_updated: subscription_filter_parameter(parameters)
+    desired_parameters,
+    location_filter_updated: subscription_filter_parameter(prepared.parameters)
     is Some(_),
-    range_filter_updated: subscription_has_range_filter_update(parameters),
+    range_filter_updated: subscription_has_range_filter_update(
+      prepared.parameters,
+    ),
     fill,
   })
   if fill is Some(inner) {
@@ -273,6 +307,159 @@ fn Session::update_subscription(
     )
   }
   Ok((update_id, self.finish_actions([SendChunk(stream, bytes)])))
+}
+
+///|
+/// The greater of two locations, or whichever is known.
+fn larger_location(
+  left : (UInt64, UInt64)?,
+  right : (UInt64, UInt64)?,
+) -> (UInt64, UInt64)? {
+  match (left, right) {
+    (None, None) => None
+    (Some(value), None) | (None, Some(value)) => Some(value)
+    (Some(left), Some(right)) =>
+      if left.0 > right.0 || (left.0 == right.0 && left.1 >= right.1) {
+        Some(left)
+      } else {
+        Some(right)
+      }
+  }
+}
+
+///|
+fn location_advances(
+  current : (UInt64, UInt64)?,
+  group_id : UInt64,
+  object_id : UInt64,
+) -> Bool {
+  match current {
+    None => true
+    Some((group, object)) =>
+      group_id > group || (group_id == group && object_id > object)
+  }
+}
+
+///|
+/// Sends PUBLISH_STATE_NOTIFY (Draft 22 §9.10) on an accepted subscription
+/// stream as its publisher. Only LARGEST_OBJECT, FORWARD, and LOCATION_FILTER
+/// may appear.
+///
+/// When LARGEST_OBJECT is omitted, the monotonic maximum of the tracked largest
+/// published location and any LARGEST_OBJECT already known for the subscription
+/// is sent. An explicit LARGEST_OBJECT that advances beyond the tracked largest
+/// is recorded with `note_published_location`, which also raises the track's
+/// Group ID cursor and resolves pending joining locations at the new tail; it is
+/// only called on a strict advance so stale locations cannot resolve them
+/// backwards.
+///
+/// Draft 22 §9.10: a publisher MUST NOT use PUBLISH_STATE_NOTIFY to change a
+/// subscriber-controlled subscription parameter unless the subscriber requested
+/// the change. FORWARD and LOCATION_FILTER are accepted because they are in the
+/// message scope, but the caller must only report state the subscriber requested
+/// or the publisher's current state (§9.20.9, §9.20.18).
+/// @effects-api
+fn Session::publish_state_notify(
+  self : Session,
+  subscription_stream : StreamId,
+  parameters : Array[@protocol.MessageParameter],
+) -> Result[Array[SessionAction], SessionError] {
+  match self.ensure_open() {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let publisher = match
+    self.active_subscription_publisher(subscription_stream) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  guard self.requests.published_subscription(subscription_stream)
+    is Some(subscription) else {
+    return Err(UnexpectedMessage)
+  }
+  if subscription.pending_failure is Some(_) {
+    return Err(SubscriptionNotAccepted)
+  }
+  if !subscription.pending_updates.is_empty() {
+    return Err(RequestUpdatePending)
+  }
+  let publisher_request_id = publisher.publisher_request_id
+  let tracked_largest = self.requests.largest_published_location(
+    publisher_request_id,
+  )
+  let known_largest = larger_location(
+    tracked_largest,
+    subscription_largest_location(subscription.parameters),
+  )
+  let effective_largest = match subscription_largest_location(parameters) {
+    Some(explicit) => larger_location(Some(explicit), known_largest)
+    None => known_largest
+  }
+  let wire_parameters = match effective_largest {
+    Some((group_id, object_id)) =>
+      match subscription_largest_location(parameters) {
+        Some((explicit_group, explicit_object)) if explicit_group == group_id &&
+          explicit_object == object_id => parameters
+        _ =>
+          merge_subscription_parameters(parameters, [
+            LargestObject(group_id, object_id),
+          ])
+      }
+    None => parameters
+  }
+  let message = @protocol.PublishStateNotifyMessage::{
+    parameters: wire_parameters,
+  }
+  let bytes = match @protocol.encode_publish_state_notify(message) {
+    Ok(value) => value
+    Err(error) => return Err(Encoding(error))
+  }
+  let was_forwarding = subscription.forward
+  let location_filter_updated = subscription_filter_parameter(wire_parameters)
+    is Some(_)
+  let merged = merge_subscription_parameters(
+    subscription.parameters,
+    without_fill_parameters(wire_parameters),
+  )
+  subscription.parameters = merged
+  subscription.forward = subscription_forward(merged)
+  let reference_largest = match effective_largest {
+    Some(value) => Some(value)
+    None => self.requests.largest_published_location(publisher_request_id)
+  }
+  if location_filter_updated {
+    subscription.resolved_filter = resolve_subscription_filter(
+      merged, reference_largest,
+    )
+  }
+  if !was_forwarding && subscription.forward {
+    subscription.joining_location = match reference_largest {
+      Some((group_id, object_id)) =>
+        Some({ group: group_id, object: object_id, })
+      None => None
+    }
+  }
+  if subscription.forward && subscription.joining_location is None {
+    self.add_pending_joining_location(publisher_request_id, subscription_stream)
+  } else {
+    self.remove_pending_joining_location(
+      publisher_request_id, subscription_stream,
+    )
+  }
+  match effective_largest {
+    Some((group_id, object_id)) =>
+      if location_advances(tracked_largest, group_id, object_id) {
+        self.note_published_location(publisher_request_id, group_id, object_id)
+      }
+    None => ()
+  }
+  let actions : Array[SessionAction] = [SendChunk(subscription_stream, bytes)]
+  if was_forwarding && !subscription.forward {
+    actions.append(
+      self.stop_subscription_object_sends(subscription_stream, 0UL),
+    )
+  }
+  Ok(self.finish_actions(actions))
 }
 
 ///|

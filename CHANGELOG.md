@@ -92,9 +92,161 @@
     `NativeConnectionOps` types (for raw QUIC return
     `@protocol.version_from_alpn_bytes` of `negotiated_alpn()`; for
     WebTransport return the negotiated `WT-Protocol` version).
+- **Renamed `SessionConfig::max_pending_peer_updates` to `SessionConfig::max_request_updates`**
+  - Affected packages: `session`, `relay_core`, `driver`, `native_transport`,
+    `webtransport_adapter`, `test_support` (the last three expose
+    `@session.SessionConfig` in public functions, so callers with exhaustive
+    `SessionConfig` literals must migrate).
+  - Old API: `SessionConfig::max_pending_peer_updates : UInt64` (default
+    `16`) bounded queued peer `REQUEST_UPDATE` messages per request for
+    subscriptions, namespace subscriptions, namespace publications, and
+    `SUBSCRIBE_TRACKS`. On overflow the session rejected the update with
+    `REQUEST_ERROR` `EXCESSIVE_LOAD` (0x9) and terminated the request without
+    advertising any SETUP option. Inbound `FETCH` updates did not use this
+    bound: a `FETCH` allowed one pending update and a second pending update
+    produced `UnexpectedPeerMessage`.
+  - New API: `SessionConfig::max_request_updates : UInt64` (default `16`,
+    messages per request stream). `Session::new` advertises it in the local
+    SETUP as Draft 22 §9.1.7 `MAX_REQUEST_UPDATES` (Setup Option 0x08) when
+    the effective limit is nonzero and the caller's `Setup` does not already
+    contain that option; an explicit option in `Setup` takes precedence.
+    `0` omits the option and means unlimited. The effective advertised value
+    is also the inbound limit: receiving a peer `REQUEST_UPDATE` beyond it
+    closes the session with `TOO_MANY_REQUEST_UPDATES` (0x1B) through
+    `SessionError::TooManyRequestUpdates`. `Session::peer_max_request_updates()`
+    and the driver's `SessionOperations::peer_max_request_updates()` return
+    the peer's advertised limit. Inbound `FETCH` updates now queue FIFO and
+    honor the same limit. `relay_core` advertises
+    `RelayConfig::session_config.max_request_updates` in its SETUP. See
+    `docs/architecture.md`.
+  - Migration: replace `max_pending_peer_updates` with
+    `max_request_updates` in `SessionConfig` literals (including literals
+    passed to `native_transport`, `webtransport_adapter`, and
+    `test_support` helpers); use `0` for the previous unlimited behavior, or
+    supply an explicit `MAX_REQUEST_UPDATES` option in `Setup` to override
+    the advertised and enforced limit. Replace expectations of
+    `REQUEST_ERROR` `EXCESSIVE_LOAD` for update overflow with session closure
+    at `TOO_MANY_REQUEST_UPDATES` (0x1B), and update `FETCH` tests that
+    expected a second pending update to produce `UnexpectedPeerMessage`.
+- **`MessageParameter::AuthorizationToken` now carries a structured `AuthToken`**
+  - Affected package: `protocol` (and every caller of `AuthorizationToken`).
+  - Old API: `MessageParameter::AuthorizationToken(Bytes)` carried the raw
+    Draft 22 Token structure bytes without validation.
+  - New API: `MessageParameter::AuthorizationToken(@protocol.AuthToken)` with
+    `AuthToken::{Delete(UInt64), Register(UInt64, UInt64, Bytes),
+    UseAlias(UInt64), UseValue(UInt64, Bytes)}`. New protocol helpers:
+    `encode_auth_token`, `decode_auth_token`, `auth_token_setup_option`,
+    `setup_auth_tokens`, `setup_max_auth_token_cache_size`, and
+    `AuthToken::encoded_size` / `cache_entry_size`. Decoding validates the
+    Token structure; an undecodable structure yields
+    `CodecError::InvalidAuthTokenStructure` (session close
+    `KEY_VALUE_FORMATTING_ERROR` 0x6).
+  - Migration: replace `AuthorizationToken(raw)` with
+    `AuthorizationToken(UseValue(token_type, token_value))`; decode an old raw
+    Token structure with `@protocol.decode_auth_token(raw)`, and build SETUP
+    option 0x03 with `@protocol.auth_token_setup_option(token)`. Raw byte
+    literals such as `b"token"` are not valid Token structures.
+- **Added `RelayConfig::max_auth_token_cache_size`**
+  - Affected package: `relay_core`.
+  - Old API: `RelayConfig` had no Authorization Token cache limit and relay
+    SETUP advertised only `MAX_FILTER_RANGES`, `MOQT_IMPLEMENTATION`, and
+    (when nonzero) `MAX_REQUEST_UPDATES`.
+  - New API: `RelayConfig::max_auth_token_cache_size : UInt64` (default `0`,
+    bytes) is advertised in SETUP as Draft 22 §9.1.3
+    `MAX_AUTH_TOKEN_CACHE_SIZE` (Option 0x04), in ascending option order
+    `[4, 6, 7, 8]`. Zero follows the Draft 22 default and prohibits token
+    aliases. See `docs/architecture.md` and `docs/relay.md`.
+  - Migration: add `max_auth_token_cache_size: 0UL` to exhaustive
+    `RelayConfig` literals, or construct with `{ ..RelayConfig::default(), ... }`.
+- **Namespace subscription and SUBSCRIBE_TRACKS update notices now carry parameters**
+  - Affected packages: `session`, `relay_core`, `driver`.
+  - Old API: `PeerNamespaceSubscriptionRequestedNotice(InboundRequest,
+    TrackNamespace)`, `PeerNamespaceSubscriptionUpdateRequestedNotice(
+    InboundRequestUpdate, TrackNamespace)`, and
+    `PeerSubscribeTracksUpdateRequestedNotice(InboundRequestUpdate,
+    TrackNamespace)`.
+  - New API: each notice carries a trailing
+    `Array[@protocol.MessageParameter]` with the resolved request/update
+    parameters (including Authorization Token `UseValue` values and
+    `TrackNamespacePrefix` for updates).
+  - Migration: add the parameters argument to constructors and pattern
+    matches; use the parameters for authorization decisions instead of
+    re-reading the request message.
 
 ### Behavior changes
 
+- `protocol`, `session`: AUTHORIZATION TOKEN parameters and SETUP option 0x03
+  are validated against Draft 22 §8.9. Undecodable Token structures close the
+  session with `KEY_VALUE_FORMATTING_ERROR` (0x6); SETUP REGISTER over the
+  local cache limit is treated as USE_VALUE; non-SETUP REGISTER over the limit
+  closes with `AUTH_TOKEN_CACHE_OVERFLOW` (0x13); duplicate aliases close with
+  `DUPLICATE_AUTH_TOKEN_ALIAS` (0x14); unknown aliases close with
+  `UNKNOWN_AUTH_TOKEN_ALIAS` (0x17); malformed well-formed tokens reject the
+  request with REQUEST_ERROR `MALFORMED_AUTH_TOKEN` (0x4) or close 0x16;
+  duplicate resolved Token Type/Value pairs within SETUP close 0x16; an
+  expired alias rejects USE_ALIAS with REQUEST_ERROR `EXPIRED_AUTH_TOKEN`
+  (0x5); a server receiving SETUP DELETE/USE_ALIAS closes with
+  `PROTOCOL_VIOLATION` (0x3). Inbound Authorization Tokens resolve to
+  `UseValue` parameters in notices and still register aliases when the message
+  is later rejected for a non-session reason.
+- `session`: outbound Authorization Token aliases are tracked separately from
+  inbound aliases. Outbound alias cache changes are committed only after the
+  message encoding and send action succeed; an encode failure leaves no
+  registered alias. SETUP aliases that fail to register under the peer's
+  `MAX_AUTH_TOKEN_CACHE_SIZE` are purged (the mapping is dropped and a later
+  USE_ALIAS returns `OutboundUnknownAuthTokenAlias`); outbound REGISTER that
+  cannot fit the peer's cache is sent as USE_VALUE and not retained. SETUP
+  aliases are acknowledged when the handshake completes; message-registered
+  aliases stay unacknowledged until a response is received on the REGISTER
+  stream. USE_ALIAS on a different stream before that response is rewritten to
+  USE_VALUE, and DELETE is rejected with `AuthTokenAliasUnacknowledged` while
+  the alias has an unacknowledged REGISTER or USE_ALIAS. Local outbound token
+  errors use `OutboundDuplicateAuthTokenAlias`,
+  `OutboundUnknownAuthTokenAlias`, and `OutboundMalformedAuthToken` and are
+  returned as local errors rather than session close. Rejecting an
+  Authorization Token in a pending `REQUEST_UPDATE` rejects all pending updates
+  for that request and records the rejected update IDs in the duplicate
+  history; inbound token resolution runs before early request-state checks so
+  REGISTER is retained when the message is rejected for a non-session reason.
+  `PeerSubscriptionRejectedNotice` keeps its existing payload (no error code);
+  rejected REQUEST_UPDATE notices and the `REQUEST_ERROR` send actions carry the
+  token error code.
+- `session`: outbound Authorization Token alias acknowledgment covers response
+  messages only (`RequestOk` / `RequestError` / `SubscribeOk` / `FetchOk`),
+  including REQUEST_UPDATE responses on a peer PUBLISH stream; data messages
+  such as `PublishStateNotify` / `PublishDone` do not acknowledge. Pending
+  alias state is released when a request stream ends, resets, or is cancelled
+  before a response: pending `USE_ALIAS` entries are removed and an
+  unacknowledged `REGISTER` mapping is purged (a later `USE_ALIAS` returns
+  `OutboundUnknownAuthTokenAlias`; the peer may retain a stale cache entry).
+  Outbound token parameters are validated synchronously at the API call and
+  `open_*` registers the stream/route only after prepare and encode succeed.
+  Local SETUP with duplicate resolved Token Type/Value pairs is rejected at
+  `Session::new`; a peer SETUP REGISTER downgraded to USE_VALUE still resolves a
+  later USE_ALIAS in the same SETUP from the stored type/value (duplicate
+  values still close 0x16), and a later REGISTER that fits removes the stale
+  downgraded entry. Outbound parameters with duplicate resolved Token Type/Value
+  pairs are rejected with `OutboundMalformedAuthToken` (conflicting alias
+  registrations return `OutboundDuplicateAuthTokenAlias`).
+  `desired_subscriptions` stores a normalized snapshot of the outbound
+  SUBSCRIBE parameters instead of response parameters: REGISTER/USE_ALIAS
+  resolve to `UseValue` via the current outbound cache (registered entries) or
+  an earlier REGISTER in the same message, an unresolved USE_ALIAS returns
+  `OutboundUnknownAuthTokenAlias`, DELETE is dropped, duplicate token values are
+  removed, and other parameters including FILL_PARAMETERS are preserved, so
+  resubscribe restores fill fetches and does not depend on alias state in the
+  new session. Accepted updates normalize and merge the same way. Desired
+  subscriptions passed to `Session::new` are stored as given and normalized
+  again when restored after SETUP. FETCH auth-token rejection rejects all
+  pending peer updates, releases their IDs, emits one
+  `PeerFetchUpdateRejectedNotice` per rejected ID, and terminates the fetch
+  like `reject_fetch_update`. Local outbound token errors (including
+  `AuthTokenAliasUnacknowledged`) are State / LocalMisuse.
+- `session`: peer `REQUEST_UPDATE` overflow now closes the session with
+  `TOO_MANY_REQUEST_UPDATES` (0x1B) instead of rejecting the update with
+  `REQUEST_ERROR` `EXCESSIVE_LOAD` (0x9). Inbound FETCH updates are queued
+  FIFO so limits greater than one work, and the limit check runs before GOAWAY,
+  parameter, and overlap handling for every request family.
 - `session`: sending Objects or Object Datagrams on a paused subscription
   (`FORWARD=0`) is rejected with `SubscriptionNotAccepted` instead of being
   sent.
@@ -126,6 +278,41 @@
 
 ### Features
 
+- **Draft 22 Authorization Token cache and alias compression**
+  - `session`: `Session::auth_tokens()` returns peer-registered alias entries
+    (`AuthTokenEntry` with `token_alias`, `token_type`, `value`, `expired`) in
+    ascending alias order, and `Session::expire_auth_token_alias(alias)` marks
+    an inbound alias expired while retaining it and its cache size until the
+    peer deletes it. Local `subscribe_namespace`,
+    `update_namespace_subscription`, and `update_subscribe_tracks` accept
+    optional `parameters` (for Authorization Tokens).
+  - `protocol`: `setup_auth_tokens` decodes SETUP option 0x03 in wire order and
+    `setup_max_auth_token_cache_size` reads option 0x04 (default 0).
+  - `relay_core`: Authorization Tokens forwarded to another session are
+    normalized to `UseValue` (`Register` becomes `UseValue`; `UseAlias` and
+    `Delete` are dropped), and `SUBSCRIBE_TRACKS`-derived `PUBLISH` still omits
+    `AUTHORIZATION_TOKEN`.
+  - `relay_core`: `RelayConfig::max_auth_token_cache_size` is configurable from
+    `relay_server --max-auth-token-cache-size=N`.
+  - `driver`: `PeerNamespaceSubscriptionUpdateRequestedNotice` and
+    `PeerSubscribeTracksUpdateRequestedNotice` notice cost counts the update
+    parameters once (the parameters already contain the Track Namespace
+    Prefix). `register_published_track` normalizes local Authorization Token
+    metadata to `UseValue`.
+- **`Session` and driver PUBLISH_STATE_NOTIFY send API**
+  - `session`: `Session::publish_state_notify_effects(subscription_stream, parameters)`
+    sends Draft 22 §9.10 `PUBLISH_STATE_NOTIFY` on an accepted publisher-side
+    subscription stream (local `PUBLISH` or inbound `SUBSCRIBE`). Only
+    `LARGEST_OBJECT`, `FORWARD`, and `LOCATION_FILTER` are accepted.
+    `LARGEST_OBJECT` is filled from the monotonic maximum of the tracked
+    largest published location and any `LARGEST_OBJECT` already known for the
+    subscription when omitted; an explicit `LARGEST_OBJECT` that advances the
+    tracked largest is recorded. The call updates publisher-side forwarding,
+    filter, and joining state, rejects pending subscription updates with
+    `RequestUpdatePending`, and returns `SessionEffects` containing the send
+    (and any `AbortSend`) actions.
+  - `driver`: `SessionOperations::publish_state_notify(subscription_stream, parameters)`
+    runs the session operation through the driver.
 - **Native WebTransport-over-HTTP/3 client support**
   - `native_transport`: `Connection::connect_with_alpn` offers an ordered ALPN list
     (with an optional extra ALPN, mirroring the server listener), and
@@ -154,6 +341,15 @@
 
 ### Notes
 
+- `session`: `PUBLISH_STATE_NOTIFY` sender obligation (Draft 22 §9.10): a
+  publisher MUST NOT use it to change a subscriber-controlled subscription
+  parameter unless the subscriber requested the change.
+  `Session::publish_state_notify_effects` accepts `FORWARD` and
+  `LOCATION_FILTER` because they are allowed in the message scope, and
+  callers are responsible for reporting only subscriber-requested or
+  publisher-current state (§9.20.9, §9.20.18). Omitted `LARGEST_OBJECT` is
+  filled from the monotonic maximum of the tracked largest published location
+  and the subscription's known `LARGEST_OBJECT`.
 - WebTransport over HTTP/3 draft-02 support intentionally follows Chromium
   159 where it differs from the older draft text: HTTP Datagrams use the
   RFC 9297 Quarter Stream ID prefix, and WebTransport application error codes

@@ -133,7 +133,7 @@ fn RelayCore::handle_subscribe_tracks_notice(
   match notice {
     PeerSubscribeTracksRequestedNotice(token, prefix, parameters) =>
       self.handle_subscribe_tracks_requested(conn, token, prefix, parameters)
-    PeerSubscribeTracksUpdateRequestedNotice(update, prefix) =>
+    PeerSubscribeTracksUpdateRequestedNotice(update, prefix, _parameters) =>
       self.handle_subscribe_tracks_update_requested(conn, update, prefix)
     PeerSubscribeTracksRejectedNotice(token, _error) =>
       self.remove_subscribe_tracks_registration(conn, token.request_id())

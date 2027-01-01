@@ -222,9 +222,9 @@ fn Session::open_request_stream(
     Some(fetch) if fetch.locally_initiated &&
       !fetch.fill &&
       fetch.core.stream is None => {
-      fetch.core.stream = Some(stream)
-      self.set_request_stream_owner(stream, FetchResponse(request_id))
       if fetch.core.lifetime.cancelled {
+        fetch.core.stream = Some(stream)
+        self.set_request_stream_owner(stream, FetchResponse(request_id))
         let error_code = fetch.core.lifetime.cancel_error_code.unwrap_or(1UL)
         ignore(
           self.advance_request_stream_route_lifetime(
@@ -239,15 +239,24 @@ fn Session::open_request_stream(
           StopReceiving(stream, error_code),
         ])
       }
+      let prepared = match
+        self.prepare_outbound_parameters(stream, fetch.parameters) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
       let encoded = @protocol.encode_fetch({
         request_id: request_id.to_uint64(),
         track: fetch.track,
-        parameters: fetch.parameters,
+        parameters: prepared.parameters,
       })
       let bytes = match encoded {
         Ok(value) => value
         Err(error) => return Err(Encoding(error))
       }
+      self.commit_outbound_parameters(prepared)
+      fetch.parameters = prepared.parameters
+      fetch.core.stream = Some(stream)
+      self.set_request_stream_owner(stream, FetchResponse(request_id))
       return Ok([SendChunk(stream, bytes)])
     }
     Some(fetch) if !fetch.fill => return Err(DuplicateStream)
@@ -267,14 +276,19 @@ fn Session::open_request_stream(
     Some(_) => return Err(DuplicateStream)
     None => return Err(UnexpectedStream)
   }
-  request.core.stream = Some(stream)
-  self.set_request_stream_owner(stream, TrackResponse(request_id))
   if request.is_terminal() {
+    request.core.stream = Some(stream)
+    self.set_request_stream_owner(stream, TrackResponse(request_id))
     if request.core.lifetime.cancelled {
       let error_code = request.core.lifetime.cancel_error_code.unwrap_or(1UL)
       return Ok(self.end_request_stream(stream, Cancel(error_code)))
     }
     return Ok([])
+  }
+  let prepared = match
+    self.prepare_outbound_parameters(stream, request.parameters) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
   let encoded = match request.kind {
     Publishing => {
@@ -286,7 +300,7 @@ fn Session::open_request_stream(
         request_id: request_id.to_uint64(),
         track: request.track,
         track_alias: track_alias.to_uint64(),
-        parameters: request.parameters,
+        parameters: prepared.parameters,
         properties: request.properties,
       })
     }
@@ -294,13 +308,17 @@ fn Session::open_request_stream(
       @protocol.encode_subscribe({
         request_id: request_id.to_uint64(),
         track: request.track,
-        parameters: request.parameters,
+        parameters: prepared.parameters,
       })
   }
   let bytes = match encoded {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
+  self.commit_outbound_parameters(prepared)
+  request.parameters = prepared.parameters
+  request.core.stream = Some(stream)
+  self.set_request_stream_owner(stream, TrackResponse(request_id))
   Ok([SendChunk(stream, bytes)])
 }
 
@@ -320,6 +338,7 @@ fn Session::stream_finished(
   match self.router.owner(stream) {
     Some(owner) if owner.family() == FetchFamily => {
       let request_id = owner.request_id()
+      self.release_outbound_auth_tokens_on_stream(stream)
       let fetch = match self.requests.fetch_record(request_id) {
         Some(value) => value
         None => {

@@ -189,9 +189,9 @@ fn RelayCore::handle_namespace_notice(
       self.handle_namespace_publisher_ended(conn, token)
     PeerNamespaceAcceptanceRevokedNotice(token) =>
       self.handle_namespace_publisher_ended(conn, token)
-    PeerNamespaceSubscriptionRequestedNotice(token, prefix) =>
+    PeerNamespaceSubscriptionRequestedNotice(token, prefix, _parameters) =>
       self.handle_namespace_subscription_requested(conn, token, prefix)
-    PeerNamespaceSubscriptionUpdateRequestedNotice(update, prefix) =>
+    PeerNamespaceSubscriptionUpdateRequestedNotice(update, prefix, _parameters) =>
       self.handle_namespace_subscription_update(conn, update, prefix)
     _ => ()
   }
