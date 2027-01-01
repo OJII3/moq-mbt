@@ -1,17 +1,22 @@
 ///|
 fn relay_setup(config : RelayConfig) -> @protocol.Setup {
-  {
-    options: [
-      {
-        kind: @protocol.setup_option_max_filter_ranges,
-        value: Integer(config.max_filter_ranges),
-      },
-      {
-        kind: @protocol.setup_option_moqt_implementation,
-        value: Data(@protocol.implementation_name_bytes("moq-mbt-relay")),
-      },
-    ],
+  let options : Array[@protocol.SetupOption] = [
+    {
+      kind: @protocol.setup_option_max_filter_ranges,
+      value: Integer(config.max_filter_ranges),
+    },
+    {
+      kind: @protocol.setup_option_moqt_implementation,
+      value: Data(@protocol.implementation_name_bytes("moq-mbt-relay")),
+    },
+  ]
+  if config.session_config.max_request_updates > 0UL {
+    options.push({
+      kind: @protocol.setup_option_max_request_updates,
+      value: Integer(config.session_config.max_request_updates),
+    })
   }
+  { options, }
 }
 
 ///|

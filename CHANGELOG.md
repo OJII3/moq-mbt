@@ -92,9 +92,39 @@
     `NativeConnectionOps` types (for raw QUIC return
     `@protocol.version_from_alpn_bytes` of `negotiated_alpn()`; for
     WebTransport return the negotiated `WT-Protocol` version).
+- **Renamed `SessionConfig::max_pending_peer_updates` to `SessionConfig::max_request_updates`**
+  - Affected packages: `session`, `relay_core`.
+  - Old API: `SessionConfig::max_pending_peer_updates : UInt64` (default
+    `16`) bounded queued peer `REQUEST_UPDATE` messages per request. On
+    overflow the session rejected the update with `REQUEST_ERROR`
+    `EXCESSIVE_LOAD` (0x9) and terminated the request without advertising any
+    SETUP option.
+  - New API: `SessionConfig::max_request_updates : UInt64` (default `16`,
+    messages per request stream). `Session::new` advertises it in the local
+    SETUP as Draft 22 §9.1.7 `MAX_REQUEST_UPDATES` (Setup Option 0x08) when
+    the effective limit is nonzero and the caller's `Setup` does not already
+    contain that option; an explicit option in `Setup` takes precedence.
+    `0` omits the option and means unlimited. The effective advertised value
+    is also the inbound limit: receiving a peer `REQUEST_UPDATE` beyond it
+    closes the session with `TOO_MANY_REQUEST_UPDATES` (0x1B) through
+    `SessionError::TooManyRequestUpdates`. `Session::peer_max_request_updates()`
+    returns the peer's advertised limit. `relay_core` advertises
+    `RelayConfig::session_config.max_request_updates` in its SETUP. See
+    `docs/architecture.md`.
+  - Migration: replace `max_pending_peer_updates` with
+    `max_request_updates` in `SessionConfig` literals; use `0` for the
+    previous unlimited behavior, or supply an explicit `MAX_REQUEST_UPDATES`
+    option in `Setup` to override the advertised and enforced limit. Replace
+    expectations of `REQUEST_ERROR` `EXCESSIVE_LOAD` for update overflow
+    with session closure at `TOO_MANY_REQUEST_UPDATES` (0x1B).
 
 ### Behavior changes
 
+- `session`: peer `REQUEST_UPDATE` overflow now closes the session with
+  `TOO_MANY_REQUEST_UPDATES` (0x1B) instead of rejecting the update with
+  `REQUEST_ERROR` `EXCESSIVE_LOAD` (0x9). Inbound FETCH updates are queued
+  FIFO so limits greater than one work, and the limit check runs before GOAWAY,
+  parameter, and overlap handling for every request family.
 - `session`: sending Objects or Object Datagrams on a paused subscription
   (`FORWARD=0`) is rejected with `SubscriptionNotAccepted` instead of being
   sent.
@@ -126,6 +156,18 @@
 
 ### Features
 
+- **`Session` and driver PUBLISH_STATE_NOTIFY send API**
+  - `session`: `Session::publish_state_notify_effects(subscription_stream, parameters)`
+    sends Draft 22 §9.10 `PUBLISH_STATE_NOTIFY` on an accepted publisher-side
+    subscription stream (local `PUBLISH` or inbound `SUBSCRIBE`). Only
+    `LARGEST_OBJECT`, `FORWARD`, and `LOCATION_FILTER` are accepted, and
+    `LARGEST_OBJECT` is added from the largest published location when omitted
+    and known. The call updates publisher-side forwarding, filter, and joining
+    state, rejects pending subscription updates with `RequestUpdatePending`,
+    and returns `SessionEffects` containing the send (and any `AbortSend`)
+    actions.
+  - `driver`: `SessionOperations::publish_state_notify(subscription_stream, parameters)`
+    runs the session operation through the driver.
 - **Native WebTransport-over-HTTP/3 client support**
   - `native_transport`: `Connection::connect_with_alpn` offers an ordered ALPN list
     (with an optional extra ALPN, mirroring the server listener), and

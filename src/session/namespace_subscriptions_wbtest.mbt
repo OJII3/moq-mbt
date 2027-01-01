@@ -1107,10 +1107,10 @@ test "namespace subscription caps active namespaces" {
 }
 
 ///|
-test "pending namespace subscription updates are bounded and overflow rejects the subscription" {
+test "pending namespace subscription updates beyond MAX_REQUEST_UPDATES close the session" {
   let publisher = client_session_ready(config={
     ..SessionConfig::default(),
-    max_pending_peer_updates: 1UL,
+    max_request_updates: 1UL,
   })
   let old_prefix = test_namespace([b"old"])
   ignore(publisher.receive(InboundStreamStarted(StreamId(72), Bidirectional)))
@@ -1144,45 +1144,13 @@ test "pending namespace subscription updates are bounded and overflow rejects th
   ).unwrap()
   assert_eq(publisher.receive(StreamData(StreamId(72), first)), Ok([]))
   ignore(publisher.take_notices())
-  let excessive = @protocol.RequestErrorMessage::{
-    code: 0x9UL,
-    retry_interval: 0UL,
-    reason: b"",
-    redirect: b"",
-  }
   assert_eq(
     publisher.receive(StreamData(StreamId(72), second)),
-    Ok([
-      SendFin(StreamId(72), @protocol.encode_request_error(excessive).unwrap()),
-      StopReceiving(StreamId(72), 1UL),
-    ]),
+    Ok([CloseConnection(0x1BUL, b"")]),
   )
   let notices = publisher.take_notices()
-  assert_eq(notices.length(), 3)
-  assert_eq(
-    notices[0],
-    Namespace(
-      PeerNamespaceSubscriptionUpdateRejectedNotice(
-        InboundRequestUpdate::new(1UL, 3UL, 72),
-        excessive,
-      ),
-    ),
-  )
-  assert_eq(
-    notices[1],
-    Namespace(
-      PeerNamespaceSubscriptionUpdateRejectedNotice(
-        InboundRequestUpdate::new(1UL, 5UL, 72),
-        excessive,
-      ),
-    ),
-  )
-  assert_eq(
-    notices[2],
-    Namespace(
-      PeerNamespaceSubscriptionEndedNotice(InboundRequest::new(1UL, 72)),
-    ),
-  )
+  assert_eq(notices, [Lifecycle(SessionEndedNotice(Local(0x1BUL, b"")))])
+  assert_eq(publisher.state(), Closed)
 }
 
 ///|

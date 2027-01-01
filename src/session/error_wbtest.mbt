@@ -53,6 +53,7 @@ test "session error category covers every variant" {
   expect_category(PrefixOverlap, Request)
   expect_category(InvalidFilter, Request)
   expect_category(BufferLimitExceeded, Limit)
+  expect_category(TooManyRequestUpdates, Limit)
   expect_category(GroupIdExhausted, Limit)
   expect_category(ObjectPayloadLengthMismatch, Limit)
   expect_category(DatagramSendUnavailable, Limit)
@@ -82,6 +83,7 @@ test "connection-level errors carry the connection close code" {
   )
   expect_disposition(AliasInUse, ConnectionClose(3UL))
   expect_disposition(DuplicatePeerStream, ConnectionClose(3UL))
+  expect_disposition(TooManyRequestUpdates, ConnectionClose(0x1BUL))
 }
 
 ///|

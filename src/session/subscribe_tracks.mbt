@@ -216,6 +216,10 @@ fn Session::receive_peer_subscribe_tracks_update(
   if !inbound.core.state.is_accepted() {
     return Err(SubscriptionNotAccepted)
   }
+  match self.ensure_request_update_allowed(inbound.pending_updates.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   guard namespace_parameter_prefix(update.parameters) is Ok(prefix) else {
     return Err(UnexpectedPeerMessage)
   }
@@ -241,19 +245,6 @@ fn Session::receive_peer_subscribe_tracks_update(
   match self.register_peer_update_id(update_id, stream) {
     Ok(_) => ()
     Err(error) => return Err(error)
-  }
-  if self.pending_peer_update_limit_reached(inbound.pending_updates.length()) {
-    return self.reject_inbound_subscribe_tracks_updates(
-      inbound,
-      stream,
-      Some(update_id),
-      {
-        code: request_error_excessive_load,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      },
-    )
   }
   inbound.pending_updates.push((update_id, prefix))
   if self.control.goaway_sent() {

@@ -92,7 +92,7 @@ test "SETUP encoder rejects invalid parity order duplicates and size" {
     }),
     OptionsOutOfOrder,
   )
-  for kind in [1UL, 4UL, 5UL, 7UL] {
+  for kind in [1UL, 4UL, 5UL, 7UL, 8UL] {
     let value = if (kind & 1) == 0 { @protocol.Integer(0) } else { Data(b"") }
     assert_encode_cause(
       @protocol.encode_setup({ options: [{ kind, value, }, { kind, value, }], }),
@@ -128,4 +128,28 @@ test "SETUP payload length boundary is inclusive at 65535" {
     options: [{ kind: 9, value: Data(Bytes::make(65532, 0xaa)), }],
   }
   assert_encode_cause(@protocol.encode_setup(too_large), MessageTooLarge)
+}
+
+///|
+test "MAX_REQUEST_UPDATES is an even integer Setup Option 0x08" {
+  let setup = @protocol.Setup::{
+    options: [
+      { kind: @protocol.setup_option_max_request_updates, value: Integer(16), },
+    ],
+  }
+  let wire = b"\xaf\x00\x00\x02\x08\x10"
+  assert_eq(@protocol.encode_setup(setup), Ok(wire))
+  assert_eq(@protocol.decode_setup(wire), Complete(setup, wire.length()))
+  let zero = @protocol.Setup::{ options: [{ kind: 8, value: Integer(0), }], }
+  assert_eq(@protocol.encode_setup(zero), Ok(b"\xaf\x00\x00\x02\x08\x00"))
+  let large = @protocol.Setup::{ options: [{ kind: 8, value: Integer(128), }], }
+  assert_eq(@protocol.encode_setup(large), Ok(b"\xaf\x00\x00\x03\x08\x80\x80"))
+  assert_decode_cause(
+    @protocol.decode_setup(b"\xaf\x00\x00\x04\x08\x01\x00\x02"),
+    DuplicateOption(8),
+  )
+  assert_encode_cause(
+    @protocol.encode_setup({ options: [{ kind: 8, value: Data(b"x"), }], }),
+    InvalidOptionValue(8),
+  )
 }

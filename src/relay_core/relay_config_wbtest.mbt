@@ -4,6 +4,9 @@ test "relay config carries component configs and filter range option" {
   let setup = relay_setup(config)
   assert_eq(setup.options[0].kind, 6UL)
   assert_eq(setup.options[0].value, Integer(128UL))
+  assert_eq(setup.options[1].kind, 7UL)
+  assert_eq(setup.options[2].kind, 8UL)
+  assert_eq(setup.options[2].value, Integer(16UL))
   assert_eq(config.session_config, @session.SessionConfig::default())
   assert_eq(config.driver_config, @driver.SessionDriverConfig::default())
 }
@@ -11,7 +14,7 @@ test "relay config carries component configs and filter range option" {
 ///|
 test "relay setup advertises the relay options in ascending order" {
   let setup = relay_setup(RelayConfig::default())
-  assert_eq(setup.options.length(), 2)
+  assert_eq(setup.options.length(), 3)
   assert_eq(setup.options[0].kind, 6UL)
   assert_eq(setup.options[0].value, Integer(64UL))
   assert_eq(setup.options[1].kind, 7UL)
@@ -19,6 +22,30 @@ test "relay setup advertises the relay options in ascending order" {
     setup.options[1].value,
     Data(@protocol.implementation_name_bytes("moq-mbt-relay")),
   )
+  assert_eq(setup.options[2].kind, 8UL)
+  assert_eq(setup.options[2].value, Integer(16UL))
+}
+
+///|
+test "relay setup advertises MAX_REQUEST_UPDATES from session_config when nonzero" {
+  let unlimited = relay_setup({
+    ..RelayConfig::default(),
+    session_config: {
+      ..@session.SessionConfig::default(),
+      max_request_updates: 0UL,
+    },
+  })
+  assert_eq(unlimited.options.length(), 2)
+  let custom = relay_setup({
+    ..RelayConfig::default(),
+    session_config: {
+      ..@session.SessionConfig::default(),
+      max_request_updates: 5UL,
+    },
+  })
+  assert_eq(custom.options.length(), 3)
+  assert_eq(custom.options[2].kind, 8UL)
+  assert_eq(custom.options[2].value, Integer(5UL))
 }
 
 ///|

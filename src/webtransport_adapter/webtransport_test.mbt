@@ -1383,7 +1383,7 @@ async fn webtransport_session_driver_pauses_and_resumes_receiving() -> Unit {
   }
   let session_config = {
     ..@session.SessionConfig::default(),
-    max_pending_peer_updates: 4096UL,
+    max_request_updates: 4096UL,
   }
   let driver_config = {
     ..@driver.SessionDriverConfig::default(),

@@ -2035,7 +2035,7 @@ test "driver pop_notice releases stored notice bytes" {
 test "driver backpressures a chunk of peer REQUEST_UPDATE notices without loss" {
   let session_config = {
     ..@session.SessionConfig::default(),
-    max_pending_peer_updates: 4096UL,
+    max_request_updates: 4096UL,
   }
   let session = driver_timed_publisher_with_config(session_config)
   let transport = FakeTransport::new()
@@ -2083,6 +2083,27 @@ test "driver backpressures a chunk of peer REQUEST_UPDATE notices without loss" 
     ),
     Accepted,
   )
+}
+
+///|
+test "driver closes the transport with TOO_MANY_REQUEST_UPDATES on pipelined updates" {
+  let session_config = {
+    ..@session.SessionConfig::default(),
+    max_request_updates: 1UL,
+  }
+  let session = driver_timed_publisher_with_config(session_config)
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let first = @protocol.encode_request_update(
+    { request_id: 3UL, parameters: [], },
+    RequestStream,
+  ).unwrap()
+  let second = @protocol.encode_request_update(
+    { request_id: 5UL, parameters: [], },
+    RequestStream,
+  ).unwrap()
+  ignore(driver.receive(StreamData(StreamId(40), first + second)))
+  assert_eq(transport.closes, [(0x1BUL, b"")])
 }
 
 ///|

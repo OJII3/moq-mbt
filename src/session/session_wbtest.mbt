@@ -2,6 +2,18 @@
 fn client_session_ready(
   config~ : SessionConfig = SessionConfig::default(),
 ) -> Session raise {
+  let expected_setup = if config.max_request_updates > 0UL {
+    @protocol.encode_setup({
+      options: [
+        {
+          kind: @protocol.setup_option_max_request_updates,
+          value: Integer(config.max_request_updates),
+        },
+      ],
+    }).unwrap()
+  } else {
+    b"\xaf\x00\x00\x00"
+  }
   let client = Session::new(Client, Draft22, { options: [], }, config~).unwrap()
   client.set_stream_delivery_capability(committed=true, abort_after_fin=true)
   assert_eq(
@@ -13,7 +25,7 @@ fn client_session_ready(
   assert_eq(client.start(), Ok([OpenStream(Unidirectional, Control)]))
   assert_eq(
     client.receive(StreamOpened(Control, StreamId(10))),
-    Ok([SendChunk(StreamId(10), b"\xaf\x00\x00\x00")]),
+    Ok([SendChunk(StreamId(10), expected_setup)]),
   )
   assert_eq(
     client.receive(InboundStreamStarted(StreamId(11), Unidirectional)),

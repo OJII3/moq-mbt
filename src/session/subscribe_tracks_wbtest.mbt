@@ -742,3 +742,31 @@ test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
     ),
   ])
 }
+
+///|
+test "SUBSCRIBE_TRACKS updates beyond MAX_REQUEST_UPDATES close the session" {
+  let session = client_session_ready(config={
+    ..SessionConfig::default(),
+    max_request_updates: 1UL,
+  })
+  let prefix = tracks_prefix([b"p"])
+  tracks_accept(session, 1UL, 72, prefix)
+  let first = @protocol.encode_request_update(
+    { request_id: 3UL, parameters: [TrackNamespacePrefix(prefix)], },
+    RequestStream,
+  ).unwrap()
+  let second = @protocol.encode_request_update(
+    { request_id: 5UL, parameters: [TrackNamespacePrefix(prefix)], },
+    RequestStream,
+  ).unwrap()
+  assert_eq(session.receive(StreamData(StreamId(72), first)), Ok([]))
+  ignore(session.take_notices())
+  assert_eq(
+    session.receive(StreamData(StreamId(72), second)),
+    Ok([CloseConnection(0x1BUL, b"")]),
+  )
+  assert_eq(session.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(0x1BUL, b""))),
+  ])
+  assert_eq(session.state(), Closed)
+}

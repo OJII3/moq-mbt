@@ -85,7 +85,7 @@ track と namespace のハブおよび上限付きキャッシュを `Session` �
 | `max_filter_ranges` | 64 | SETUP で広告する範囲数上限 |
 | `goaway_timeout_ms` | 5000 | relay が送る GOAWAY の timeout かつ core の drain 期限。0 は timeout を広告せず session の drain のみに委ねる |
 | `publish_done_retry_ms` / `publish_done_retry_max_ms` | 10 ms / 1000 ms | `PUBLISH_DONE` が `ObjectStreamsStillOpen` で拒否された際の指数バックオフ。`publish_done_retry_ms` の 0 は 1 ms として扱う |
-| `session_config` / `driver_config` / `transport_config` | 各 `default()` | 各接続へ渡す設定 |
+| `session_config` / `driver_config` / `transport_config` | 各 `default()` | 各接続へ渡す設定。`session_config.max_request_updates` は非ゼロなら Draft 22 §9.1.7 の MAX_REQUEST_UPDATES (0x08) として relay の SETUP で広告される |
 
 ## セッションとトランスポートの境界
 
@@ -116,6 +116,8 @@ driver は開設や書き込みの完了、失敗をセッションイベント�
 `Session` をプロトコル操作の公開 API とし、Request ID、Track Alias、リクエストの応答・終了状態、購読、および Object stream の状態を所有させる。双方向の request stream からプロトコル上の所有者への索引は `Session` の単一の route map に集約し、request stream の route は双方向とも閉じた後に tombstone として残して終了後に遅れて届いた event の誤配送を防ぐ。tombstone は `SessionConfig::max_closed_request_stream_routes` で上限を設け、上限超過時は最も古い closed route から退避する。Publisher / Subscriber の利便 API が必要になった場合は、`Session` の操作と通知を使う上位のラッパーとして構築する。
 
 要求の受理段階（pending / accepted / terminal）は共有の `RequestPhase` として扱い、`RequestLifetime` の送受信方向の終了とは別の状態にする。terminal でも `PUBLISH_DONE` 後の Object drain が残るため、stream 数・稼働数・保留中の完了通知と drain 完了条件は `ObjectDrain` に集約する。受信した `PUBLISH_DONE` は `publish_done_drain_timeout_ms` と subscription の delivery timeout の大きい方で timer を張り、Stream Count と観測 stream 数が一致して稼働 stream がなくなった時点で通知を解放する。Stream Count が `2^64-1`（publisher が数を確定できない）の場合は最大値を待てないため、現在開いている stream が閉じた時点で解放し、それ以降に開いた stream は破棄する。これは Draft 22 §9.9 が timer その他の機構を許すことに対応し、遅れて開く stream を届けられない代わりに subscription state が永久に残るのを防ぐ。`PUBLISH_DONE` 受信時に開いている fill fetch は、通知の解放（drain 完了または timer 満了）まで停止しないので、in-flight の fill Object は先に配送される。paused subscription（`FORWARD=0`）への Object / Object Datagram 送信は `SubscriptionNotAccepted` で拒否する。
+
+`Session::publish_state_notify_effects`（driver では `SessionOperations::publish_state_notify`）は publisher 側の受理済み subscription stream に Draft 22 §9.10 の `PUBLISH_STATE_NOTIFY` を送る。許可パラメータは `LARGEST_OBJECT`・`FORWARD`・`LOCATION_FILTER` のみで、`LARGEST_OBJECT` が省略されていて既知なら最大公開位置から補完する。送信時に publisher 側の forwarding・filter・joining 状態を更新し、`FORWARD=0` への遷移では開いている Object stream を `AbortSend` する。未処理の `REQUEST_UPDATE` がある間は `RequestUpdatePending` で拒否する。
 
 track 名の逆引きは session が所有する。`track_for_request`、`subscription_track`、`track_alias_for_request`、`track_request_pending` を公開し、`LocalPublishAccepted`、`LocalSubscriptionEnded` / `PeerSubscriptionEnded`、`ObjectReceived`、`ObjectDatagramReceived` の notice には track を載せ、`LocalPublishAccepted` は alias も返す。アプリケーションは track 名だけを目的とした対応表を持たない。
 
@@ -157,12 +159,12 @@ fill fetch は subscription のパラメータ（`GROUP_ORDER`、range filters �
 | `max_closed_request_stream_routes` | 1024 | 双方向とも閉じた request stream route tombstone と、退避後の discarded marker をそれぞれ保持する FIFO の上限 |
 | `max_completed_requests` | 1024 | 完了して参照されなくなったリクエストレコードの保持上限。0 は無制限 |
 | `max_peer_update_ids` | 1024 | 解決済み peer `REQUEST_UPDATE` ID の重複検出履歴の上限。0 は無制限 |
-| `max_pending_peer_updates` | 16 | 1 つの購読・namespace 要求・`SUBSCRIBE_TRACKS` で応答待ちの peer `REQUEST_UPDATE` の上限。超過時は `EXCESSIVE_LOAD` で拒否し要求を終了する。0 は無制限 |
+| `max_request_updates` | 16 | ローカル SETUP で Draft 22 §9.1.7 MAX_REQUEST_UPDATES (0x08) として広告する値。呼び出し元の `Setup` に 0x08 が既にある場合はそちらを優先し、無い場合にこの値を広告する。実効広告値がそのまま 1 request stream あたりの未応答 peer `REQUEST_UPDATE` 上限となり、超過時は `TOO_MANY_REQUEST_UPDATES` (0x1B) で session を終了する。単位は request stream あたりのメッセージ数。0 は広告を省略し無制限 |
 | `max_active_namespaces` | 1024 | 1 つの namespace subscription が追跡する active namespace の上限。受信 `NAMESPACE` の超過は `PROTOCOL_VIOLATION` で session を終了し、ローカル publish は `BufferLimitExceeded` を返す。0 は無制限 |
 | `max_datagram_token_tracks` | 256 | `Session::datagram_track` のために保持する Object Datagram token と送信元 track の対応エントリ数の上限。超過時は最も古い token から退避する。0 は無制限 |
 | `max_session_buffered_bytes` | 64 MiB | 全受信バッファと保持メタデータの集約予算。closed route tombstone、discarded marker、保持中の request record（active を含む全保持レコード）、解決済み peer update ID、受信 chunk の保持記憶を計上する。request record は 64 バイト単位で数える。超過する追加は `BufferLimitExceeded`。0 は容量 0 |
 
-バイト上限はバッファ容量であり、`0` はそのバッファに 1 byte も保持できないことを意味する。`max_closed_request_stream_routes`、`max_completed_requests`、`max_peer_update_ids`、`max_pending_peer_updates`、`max_active_namespaces`、`max_datagram_token_tracks` の `0` は上限なしを意味する。`max_early_datagram_count` と `max_early_object_streams` の `0` は上限なしではなく早期データの保持を無効にし、Datagram は破棄、Object stream は `StopReceiving` する（未確立 alias では従来どおり、受理待ちの既知 alias でも同様に拒否する）。`max_early_object_streams` の `0` と上限超過時は、受理待ちの既知 alias を含む早期 Object stream に対して `StopReceiving` する。`max_early_datagram_bytes` の `0` は容量 0 であり早期 Datagram を保持しない。`publish_done_drain_timeout_ms` の `0` は subscription に非ゼロの delivery timeout がない場合のフォールバック timer を無効にし、timer に頼らず Stream Count が揃うか stream が閉じるまで待ち続ける。
+バイト上限はバッファ容量であり、`0` はそのバッファに 1 byte も保持できないことを意味する。`max_closed_request_stream_routes`、`max_completed_requests`、`max_peer_update_ids`、`max_request_updates`、`max_active_namespaces`、`max_datagram_token_tracks` の `0` は上限なしを意味する（`max_request_updates` の `0` は MAX_REQUEST_UPDATES を広告せず Draft 22 §9.1.7 の既定値どおり無制限にする）。`max_early_datagram_count` と `max_early_object_streams` の `0` は上限なしではなく早期データの保持を無効にし、Datagram は破棄、Object stream は `StopReceiving` する（未確立 alias では従来どおり、受理待ちの既知 alias でも同様に拒否する）。`max_early_object_streams` の `0` と上限超過時は、受理待ちの既知 alias を含む早期 Object stream に対して `StopReceiving` する。`max_early_datagram_bytes` の `0` は容量 0 であり早期 Datagram を保持しない。`publish_done_drain_timeout_ms` の `0` は subscription に非ゼロの delivery timeout がない場合のフォールバック timer を無効にし、timer に頼らず Stream Count が揃うか stream が閉じるまで待ち続ける。
 
 `Session` は Track Alias が未確立または受理待ちの request に属する Object Datagram と Object Stream を、Draft 22 §3.1.3.1 に従って上限付きで一時保持する。ローカル SUBSCRIBE の SUBSCRIBE_OK 受理時と inbound PUBLISH の `accept_publication` 時に、その alias の保持データを到着順に処理し、Datagram は `ObjectDatagramReceivedNotice`、Object stream は header と frame を処理して `ObjectReceivedNotice` を通知する。保持データは session の buffer 予算に計上し、request の拒否・キャンセル・削除・request stream の FIN による終了・alias 解放の時点で保持していたデータは破棄する。alias 解放後に同じ alias で到着したデータは、その時点で alias が未確立なら新しい早期データとして保持され得る。alias を学習できないまま拒否・キャンセルされた pending なローカル購読では、その時点で未対応付けの保持データも破棄し、拒否・キャンセル前に受信した古いデータが将来の alias 再利用で配送されないようにする。保持中の Object stream の bytes は通常の受信 buffer と同様に `max_object_buffer_bytes` と `max_session_buffered_bytes` に計上する。
 

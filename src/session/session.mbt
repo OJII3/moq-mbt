@@ -370,6 +370,7 @@ pub(all) enum SessionError {
   GroupIdExhausted
   ObjectPayloadLengthMismatch
   BufferLimitExceeded
+  TooManyRequestUpdates
   DatagramSendUnavailable
   DatagramTooLarge(Int32, Int32)
 }
@@ -469,6 +470,8 @@ struct Session {
   clock : SessionClock
   local_max_filter_ranges : UInt64
   mut peer_max_filter_ranges : UInt64
+  local_max_request_updates : UInt64
+  mut peer_max_request_updates : UInt64
   pending_sends : Map[StreamId, UInt64]
   pending_datagram_sends : Map[DatagramToken, Bool]
   capabilities : SessionCapabilities
@@ -495,12 +498,16 @@ pub fn Session::new(
   desired_subscriptions~ : Array[DesiredSubscription] = [],
   config~ : SessionConfig = SessionConfig::default(),
 ) -> Result[Session, SessionError] {
+  let effective_setup = with_max_request_updates(
+    setup,
+    config.max_request_updates,
+  )
   let handshake = match role {
     Client =>
       match
         ClientHandshake::new(
           version,
-          setup,
+          effective_setup,
           buffer_limit=config.control_stream_buffer_limit,
         ) {
         Err(error) => return Err(Handshake(error))
@@ -510,7 +517,7 @@ pub fn Session::new(
       match
         ServerHandshake::new(
           version,
-          setup,
+          effective_setup,
           buffer_limit=config.control_stream_buffer_limit,
         ) {
         Err(error) => return Err(Handshake(error))
@@ -531,8 +538,10 @@ pub fn Session::new(
       Server => 1UL
     },
     clock: SessionClock::new(),
-    local_max_filter_ranges: setup_max_filter_ranges(setup),
+    local_max_filter_ranges: setup_max_filter_ranges(effective_setup),
     peer_max_filter_ranges: 0UL,
+    local_max_request_updates: setup_max_request_updates(effective_setup),
+    peer_max_request_updates: 0UL,
     pending_sends: {},
     pending_datagram_sends: {},
     buffer_counter,
@@ -844,6 +853,7 @@ fn Session::receive_control(
       Ok(Ready(setup, trailing)) => {
         self.control.bind_peer_stream(stream)
         self.peer_max_filter_ranges = setup_max_filter_ranges(setup)
+        self.peer_max_request_updates = setup_max_request_updates(setup)
         match self.lifecycle {
           Handshaking => self.lifecycle = Ready
           _ => ()

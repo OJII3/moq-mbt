@@ -637,6 +637,10 @@ fn Session::receive_peer_namespace_update(
   if request.locally_initiated {
     return Err(UnexpectedPeerMessage)
   }
+  match self.ensure_request_update_allowed(request.pending_updates.length()) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   match self.register_peer_update_id(update_id, stream) {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -673,22 +677,6 @@ fn Session::receive_peer_namespace_update(
     )
     self.release_peer_update_ids(rejected_updates)
     return Ok(self.finish_actions([SendFin(stream, bytes)] + actions))
-  }
-  if self.pending_peer_update_limit_reached(request.pending_updates.length()) {
-    let rejected_updates = request.pending_updates.map(fn(pending) { pending.0 })
-    rejected_updates.push(update_id)
-    return self.reject_namespace_updates(
-      stream,
-      request_id,
-      request,
-      rejected_updates,
-      {
-        code: request_error_excessive_load,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      },
-    )
   }
   request.pending_updates.push((update_id, update.parameters))
   self.emit_notice(

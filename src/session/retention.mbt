@@ -161,6 +161,7 @@ fn Session::request_extra_evictable(self : Session, key : RequestKey) -> Bool {
       match self.requests.fetch_record(request_id) {
         Some(fetch) =>
           fetch.pending_update_id is None &&
+          fetch.pending_peer_updates.is_empty() &&
           fetch.data_stream is None &&
           self.requests.inbound_fetch_request_stream(request_id) is None &&
           !self.has_fetch_stream_for(request_id)

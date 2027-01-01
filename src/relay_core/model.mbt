@@ -55,7 +55,9 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// `publish_done_retry_ms` is the initial retry delay for a PUBLISH_DONE that
 /// is temporarily rejected with `ObjectStreamsStillOpen` (0 is treated as
 /// 1 ms), doubling up to `publish_done_retry_max_ms`. `max_filter_ranges` is
-/// advertised in SETUP.
+/// advertised in SETUP. `session_config.max_request_updates` is advertised
+/// as the Draft 22 MAX_REQUEST_UPDATES Setup Option (0x08) when nonzero, and
+/// is enforced as the per-request-stream inbound REQUEST_UPDATE limit.
 #derive(Debug, Eq)
 pub(all) struct RelayConfig {
   max_cache_bytes_per_track : UInt64

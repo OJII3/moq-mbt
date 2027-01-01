@@ -363,3 +363,355 @@ test "dynamic groups track property accepts only 0 or 1" {
   )
   assert_eq(track_supports_dynamic_groups(b"\x01"), None)
 }
+
+///|
+test "publisher sends PUBLISH_STATE_NOTIFY on an accepted inbound subscription" {
+  let publisher = publisher_started()
+  let parameters : Array[@protocol.MessageParameter] = [
+    LargestObject(5UL, 3UL),
+    Forward(false),
+  ]
+  let actions = publisher
+    .publish_state_notify(StreamId(40), parameters)
+    .unwrap()
+  match actions {
+    [SendChunk(StreamId(40), bytes)] =>
+      match @protocol.decode_control(bytes) {
+        Complete(PublishStateNotify(message), _) =>
+          assert_eq(message.parameters, parameters)
+        _ => fail("expected PUBLISH_STATE_NOTIFY")
+      }
+    _ => fail("expected one PUBLISH_STATE_NOTIFY chunk")
+  }
+  assert_eq(publisher.take_notices(), [])
+}
+
+///|
+test "local PUBLISH publisher sends PUBLISH_STATE_NOTIFY on its accepted stream" {
+  let publisher = publisher_announced()
+  let parameters : Array[@protocol.MessageParameter] = [LargestObject(5UL, 3UL)]
+  let message = @protocol.PublishStateNotifyMessage::{ parameters, }
+  assert_eq(
+    publisher.publish_state_notify(StreamId(20), parameters),
+    Ok([
+      SendChunk(
+        StreamId(20),
+        @protocol.encode_publish_state_notify(message).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(publisher.take_notices(), [])
+}
+
+///|
+test "publisher adds LARGEST_OBJECT from the largest published location" {
+  let publisher = publisher_started()
+  ignore(
+    publisher.set_largest_published_location(RequestId(0), 5UL, 3UL).unwrap(),
+  )
+  let forward_off : Array[@protocol.MessageParameter] = [Forward(false)]
+  let expected = @protocol.PublishStateNotifyMessage::{
+    parameters: [LargestObject(5UL, 3UL), Forward(false)],
+  }
+  assert_eq(
+    publisher.publish_state_notify(StreamId(40), forward_off),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_publish_state_notify(expected).unwrap(),
+      ),
+    ]),
+  )
+  let empty : Array[@protocol.MessageParameter] = []
+  let expected_empty = @protocol.PublishStateNotifyMessage::{
+    parameters: [LargestObject(5UL, 3UL)],
+  }
+  assert_eq(
+    publisher.publish_state_notify(StreamId(40), empty),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_publish_state_notify(expected_empty).unwrap(),
+      ),
+    ]),
+  )
+  let explicit : Array[@protocol.MessageParameter] = [
+    LargestObject(9UL, 1UL),
+    Forward(true),
+  ]
+  let expected_explicit = @protocol.PublishStateNotifyMessage::{
+    parameters: explicit,
+  }
+  assert_eq(
+    publisher.publish_state_notify(StreamId(40), explicit),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_publish_state_notify(expected_explicit).unwrap(),
+      ),
+    ]),
+  )
+}
+
+///|
+test "PUBLISH_STATE_NOTIFY pauses and resumes forwarding" {
+  let publisher = publisher_started()
+  let token = publisher
+    .open_object_stream(StreamId(40), publisher_header(1, false))
+    .unwrap().0
+  ignore(publisher.receive(StreamOpened(Object(token), StreamId(50))).unwrap())
+  ignore(publisher.take_notices())
+  let pause = @protocol.PublishStateNotifyMessage::{
+    parameters: [Forward(false)],
+  }
+  assert_eq(
+    publisher.publish_state_notify(StreamId(40), pause.parameters),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_publish_state_notify(pause).unwrap(),
+      ),
+      AbortSend(StreamId(50), 0),
+    ]),
+  )
+  assert_eq(publisher.take_notices(), [])
+  assert_eq(publisher.receive(SendCompleted(StreamId(50), Reset)), Ok([]))
+  assert_eq(publisher.take_notices(), [
+    Stream(StreamSendFinishedNotice(50, Reset)),
+  ])
+  assert_eq(
+    publisher.open_object_stream(StreamId(40), publisher_header(1, false)),
+    Err(SubscriptionNotAccepted),
+  )
+  assert_eq(
+    publisher.send_object_datagram(
+      StreamId(40),
+      update_datagram(1, 2, b"paused"),
+    ),
+    Err(SubscriptionNotAccepted),
+  )
+  let forward_on = @protocol.PublishStateNotifyMessage::{
+    parameters: [Forward(true)],
+  }
+  assert_eq(
+    publisher.publish_state_notify(StreamId(40), forward_on.parameters),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_publish_state_notify(forward_on).unwrap(),
+      ),
+    ]),
+  )
+  assert_eq(publisher.take_notices(), [])
+  let resumed = publisher
+    .open_object_stream(StreamId(40), publisher_header(1, false))
+    .unwrap().0
+  ignore(
+    publisher.receive(StreamOpened(Object(resumed), StreamId(51))).unwrap(),
+  )
+  ignore(publisher.take_notices())
+  assert_true(
+    publisher.send_object(StreamId(51), publisher_frame(1, b"resumed")) is Ok(_),
+  )
+}
+
+///|
+test "PUBLISH_STATE_NOTIFY updates the publisher Location Filter" {
+  let publisher = publisher_started()
+  ignore(
+    publisher.set_largest_published_location(RequestId(0), 5UL, 3UL).unwrap(),
+  )
+  let parameters : Array[@protocol.MessageParameter] = [
+    LocationFilter(AbsoluteStart(6UL, 0UL)),
+  ]
+  let message = @protocol.PublishStateNotifyMessage::{
+    parameters: [
+      LargestObject(5UL, 3UL),
+      LocationFilter(AbsoluteStart(6UL, 0UL)),
+    ],
+  }
+  assert_eq(
+    publisher.publish_state_notify(StreamId(40), parameters),
+    Ok([
+      SendChunk(
+        StreamId(40),
+        @protocol.encode_publish_state_notify(message).unwrap(),
+      ),
+    ]),
+  )
+  let old_token = publisher
+    .open_object_stream(StreamId(40), publisher_header(5, false))
+    .unwrap().0
+  ignore(
+    publisher.receive(StreamOpened(Object(old_token), StreamId(50))).unwrap(),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.send_object(StreamId(50), publisher_frame(0, b"old")),
+    Err(SubscriptionNotAccepted),
+  )
+  let new_token = publisher
+    .open_object_stream(StreamId(40), publisher_header(6, false))
+    .unwrap().0
+  ignore(
+    publisher.receive(StreamOpened(Object(new_token), StreamId(51))).unwrap(),
+  )
+  ignore(publisher.take_notices())
+  assert_true(
+    publisher.send_object(StreamId(51), publisher_frame(0, b"new")) is Ok(_),
+  )
+}
+
+///|
+test "PUBLISH_STATE_NOTIFY rejects invalid parameters without changing state" {
+  let publisher = publisher_started()
+  match publisher.publish_state_notify(StreamId(40), [SubscriberPriority(3)]) {
+    Err(Encoding(error)) =>
+      assert_eq(error.cause(), InvalidParameterScope(0x20))
+    _ => fail("expected InvalidParameterScope")
+  }
+  match
+    publisher.publish_state_notify(StreamId(40), [
+      Forward(false),
+      SubscriberPriority(3),
+    ]) {
+    Err(Encoding(error)) =>
+      assert_eq(error.cause(), InvalidParameterScope(0x20))
+    _ => fail("expected InvalidParameterScope")
+  }
+  match publisher.publish_state_notify(StreamId(40), [Expires(5UL)]) {
+    Err(Encoding(error)) =>
+      assert_eq(error.cause(), InvalidParameterScope(0x08))
+    _ => fail("expected InvalidParameterScope")
+  }
+  match
+    publisher.publish_state_notify(StreamId(40), [
+      Forward(false),
+      LargestObject(1UL, 2UL),
+    ]) {
+    Err(Encoding(error)) => assert_eq(error.cause(), OptionsOutOfOrder)
+    _ => fail("expected OptionsOutOfOrder")
+  }
+  match
+    publisher.publish_state_notify(StreamId(40), [
+      LargestObject(1UL, 2UL),
+      LargestObject(3UL, 4UL),
+    ]) {
+    Err(Encoding(error)) => assert_eq(error.cause(), DuplicateParameter(0x09))
+    _ => fail("expected DuplicateParameter")
+  }
+  match
+    publisher.publish_state_notify(StreamId(40), [
+      LocationFilter(AbsoluteRange(2UL, 0UL, 1UL, 0UL)),
+    ]) {
+    Err(Encoding(error)) =>
+      assert_eq(error.cause(), InvalidParameterValue(0x21))
+    _ => fail("expected InvalidParameterValue")
+  }
+  assert_true(
+    publisher.open_object_stream(StreamId(40), publisher_header(1, false))
+    is Ok(_),
+  )
+}
+
+///|
+test "PUBLISH_STATE_NOTIFY rejects non-publisher roles and invalid states" {
+  let publisher = publisher_started()
+  assert_eq(
+    publisher.publish_state_notify(StreamId(99), []),
+    Err(UnknownStream),
+  )
+  ignore(publisher.publish_done(StreamId(40), 3UL, b"").unwrap())
+  assert_eq(
+    publisher.publish_state_notify(StreamId(40), []),
+    Err(SubscriptionNotAccepted),
+  )
+  let closed = publisher_started()
+  ignore(closed.close_effects(0UL, b""))
+  assert_eq(closed.publish_state_notify(StreamId(40), []), Err(SessionClosed))
+  let (subscriber, _track) = accepted_peer_publication_for_ended_test()
+  assert_eq(
+    subscriber.publish_state_notify(StreamId(40), []),
+    Err(SubscriptionNotAccepted),
+  )
+  let pending = publisher_announced()
+  ignore(
+    pending.receive(InboundStreamStarted(StreamId(41), Bidirectional)).unwrap(),
+  )
+  ignore(
+    pending
+    .receive(
+      StreamData(
+        StreamId(41),
+        @protocol.encode_subscribe({
+          request_id: 1,
+          track: publisher_track(),
+          parameters: [],
+        }).unwrap(),
+      ),
+    )
+    .unwrap(),
+  )
+  assert_eq(pending.publish_state_notify(StreamId(41), []), Err(UnknownStream))
+}
+
+///|
+test "PUBLISH_STATE_NOTIFY is rejected while a subscription update is pending" {
+  let publisher = publisher_started()
+  assert_eq(
+    publisher.receive(
+      StreamData(
+        StreamId(40),
+        request_update_bytes(RequestId(3UL), [forward_parameter(0)]),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(publisher.take_notices())
+  assert_eq(
+    publisher.publish_state_notify(StreamId(40), [Forward(true)]),
+    Err(RequestUpdatePending),
+  )
+}
+
+///|
+test "PUBLISH_STATE_NOTIFY roundtrips from publisher send to subscriber receive" {
+  let publisher = publisher_started()
+  let parameters : Array[@protocol.MessageParameter] = [
+    LargestObject(5UL, 3UL),
+    Forward(false),
+  ]
+  let actions = publisher
+    .publish_state_notify(StreamId(40), parameters)
+    .unwrap()
+  let bytes = match actions {
+    [SendChunk(StreamId(40), bytes)] => bytes
+    _ => fail("expected one PUBLISH_STATE_NOTIFY chunk")
+  }
+  let subscriber = client_session_ready()
+  let track = client_track(b"video")
+  let (request_id, _) = subscriber.subscribe_track(track).unwrap()
+  ignore(
+    subscriber.receive(StreamOpened(Request(request_id), StreamId(20))).unwrap(),
+  )
+  ignore(subscriber.take_notices())
+  ignore(
+    subscriber
+    .receive(
+      StreamData(
+        StreamId(20),
+        @protocol.encode_subscribe_ok({
+          track_alias: 1UL,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    )
+    .unwrap(),
+  )
+  ignore(subscriber.take_notices())
+  assert_eq(subscriber.receive(StreamData(StreamId(20), bytes)), Ok([]))
+  assert_eq(subscriber.take_notices(), [
+    Publish(PublishStateNotifyReceivedNotice(request_id, { parameters, })),
+  ])
+}

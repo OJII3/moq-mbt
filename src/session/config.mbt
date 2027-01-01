@@ -85,18 +85,24 @@ pub(all) struct SessionConfig {
   max_completed_requests : UInt64
   /// Maximum number of resolved peer REQUEST_UPDATE IDs retained in the
   /// duplicate-detection history window. Active pending update IDs are
-  /// bounded by `max_pending_peer_updates` per request and released when the
+  /// bounded by `max_request_updates` per request and released when the
   /// update is accepted or rejected; a released ID moves here so reuse is
   /// still detected. When the history exceeds this bound the oldest resolved
   /// ID is evicted. Zero disables eviction and retains the history for the
   /// session lifetime. Default 1024.
   max_peer_update_ids : UInt64
-  /// Maximum number of queued peer REQUEST_UPDATE messages per subscription,
-  /// namespace request, namespace subscription, or SUBSCRIBE_TRACKS request
-  /// awaiting a local response. On exceed the session rejects the update with
-  /// EXCESSIVE_LOAD (0x9) and terminates that request as if the update were
-  /// rejected. Zero disables the bound. Default 16.
-  max_pending_peer_updates : UInt64
+  /// Default value advertised in the local SETUP as MAX_REQUEST_UPDATES
+  /// (Draft 22 §9.1.7, Setup Option 0x08) when the caller's Setup does not
+  /// already contain that option. The effective advertised value is also the
+  /// inbound enforcement limit: one request stream may have at most this many
+  /// unanswered peer REQUEST_UPDATE messages outstanding (counted in
+  /// messages per request stream). Receiving one more closes the session with
+  /// TOO_MANY_REQUEST_UPDATES (0x1B). An explicit MAX_REQUEST_UPDATES option
+  /// in the local Setup takes precedence over this field. Zero omits the
+  /// option and means no limit, matching the Draft 22 default. Default 16
+  /// preserves the previous per-request pending-update bound while making it
+  /// visible on the wire so peers can honor it.
+  max_request_updates : UInt64
   /// Maximum number of active namespaces tracked by one namespace
   /// subscription. On exceed a received NAMESPACE ends the session with
   /// PROTOCOL_VIOLATION, and a local publish operation returns
@@ -134,7 +140,7 @@ pub fn SessionConfig::default() -> SessionConfig {
     max_closed_request_stream_routes: 1024UL,
     max_completed_requests: 1024UL,
     max_peer_update_ids: 1024UL,
-    max_pending_peer_updates: 16UL,
+    max_request_updates: 16UL,
     max_active_namespaces: 1024UL,
     max_datagram_token_tracks: 256UL,
     max_session_buffered_bytes: 64UL * 1024UL * 1024UL,

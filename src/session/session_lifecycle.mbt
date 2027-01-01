@@ -5,9 +5,6 @@ let request_error_going_away : UInt64 = 6UL
 let request_reset_going_away : UInt64 = 4UL
 
 ///|
-let request_error_excessive_load : UInt64 = 0x9UL
-
-///|
 let close_protocol_violation : UInt64 = 3UL
 
 ///|
@@ -15,6 +12,9 @@ let close_invalid_request_id : UInt64 = 4UL
 
 ///|
 let close_goaway_timeout : UInt64 = 0x10UL
+
+///|
+let close_too_many_request_updates : UInt64 = 0x1BUL
 
 ///|
 fn Session::ensure_open(self : Session) -> Result[Unit, SessionError] {
@@ -136,6 +136,7 @@ fn Session::reset_connection_state(self : Session) -> Unit {
   self.capabilities.reset()
   self.clock.reset()
   self.peer_max_filter_ranges = 0UL
+  self.peer_max_request_updates = 0UL
 }
 
 ///|
@@ -233,6 +234,15 @@ pub fn Session::is_closed(self : Session) -> Bool {
 /// applications should stop issuing or retrying requests until they reconnect.
 pub fn Session::goaway_received(self : Session) -> Bool {
   self.control.peer_goaway_received()
+}
+
+///|
+/// The peer's advertised MAX_REQUEST_UPDATES limit from its SETUP (Draft 22
+/// §9.1.7), or 0 when the option was absent, the peer's SETUP has not been
+/// received, or the session has been reset. Zero means the peer does not
+/// limit REQUEST_UPDATE concurrency.
+pub fn Session::peer_max_request_updates(self : Session) -> UInt64 {
+  self.peer_max_request_updates
 }
 
 ///|

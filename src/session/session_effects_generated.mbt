@@ -1168,6 +1168,23 @@ pub fn Session::update_subscription_effects(
 }
 
 ///|
+/// Effects-returning form of `Session::publish_state_notify`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::publish_state_notify_effects(
+  self : Session,
+  subscription_stream : StreamId,
+  parameters : Array[@protocol.MessageParameter],
+) -> Result[SessionEffects, SessionError] {
+  let notice_start = self.notices.length()
+  match self.publish_state_notify(subscription_stream, parameters) {
+    Ok(actions) => Ok(self.effects_since(notice_start, actions))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
 /// Effects-returning form of `Session::accept_subscription_update`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
 pub fn Session::accept_subscription_update_effects(
   self : Session,

@@ -76,6 +76,8 @@ pub fn SessionError::message(self : SessionError) -> String {
     ObjectPayloadLengthMismatch =>
       "Object payload length does not match its declared length"
     BufferLimitExceeded => "Session receive buffer limit exceeded"
+    TooManyRequestUpdates =>
+      "Peer exceeded the MAX_REQUEST_UPDATES limit on a request stream"
     DatagramSendUnavailable =>
       "Datagram sending is unavailable on this transport"
     DatagramTooLarge(length, limit) =>
@@ -137,6 +139,7 @@ pub fn SessionError::category(self : SessionError) -> SessionErrorCategory {
     | PrefixOverlap
     | InvalidFilter => Request
     BufferLimitExceeded
+    | TooManyRequestUpdates
     | GroupIdExhausted
     | ObjectPayloadLengthMismatch
     | DatagramSendUnavailable
@@ -210,6 +213,7 @@ pub fn SessionError::disposition(
     GroupIdExhausted => LocalMisuse
     ObjectPayloadLengthMismatch => LocalMisuse
     BufferLimitExceeded => StreamScoped(close_protocol_violation)
+    TooManyRequestUpdates => ConnectionClose(close_too_many_request_updates)
     DatagramSendUnavailable => LocalMisuse
     DatagramTooLarge(_, _) => LocalMisuse
   }

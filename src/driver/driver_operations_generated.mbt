@@ -414,6 +414,14 @@ pub fn SessionOperations::open_object_stream(
 }
 
 ///|
+/// Forward `Session::peer_max_request_updates` to the underlying session state.
+pub fn SessionOperations::peer_max_request_updates(
+  self : SessionOperations,
+) -> UInt64 {
+  self.session.peer_max_request_updates()
+}
+
+///|
 /// Run `Session::publish_application_namespace` through the driver, routing emitted actions and draining notices.
 pub fn SessionOperations::publish_application_namespace(
   self : SessionOperations,
@@ -459,6 +467,19 @@ pub fn SessionOperations::publish_skipped(
 ) -> Result[Unit, SessionOperationError] {
   let session = self.session
   self.run_effects(fn() { session.publish_skipped_effects(request_id, track) })
+}
+
+///|
+/// Run `Session::publish_state_notify` through the driver, routing emitted actions and draining notices.
+pub fn SessionOperations::publish_state_notify(
+  self : SessionOperations,
+  subscription_stream : @session.StreamId,
+  parameters : Array[@protocol.MessageParameter],
+) -> Result[Unit, SessionOperationError] {
+  let session = self.session
+  self.run_effects(fn() {
+    session.publish_state_notify_effects(subscription_stream, parameters)
+  })
 }
 
 ///|

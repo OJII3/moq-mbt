@@ -1270,3 +1270,134 @@ test "peer FETCH relative filters stay open without a local publisher" {
     ),
   ])
 }
+
+///|
+test "inbound FETCH updates queue FIFO and honor MAX_REQUEST_UPDATES" {
+  let server = client_session_ready(config={
+    ..SessionConfig::default(),
+    max_request_updates: 2UL,
+  })
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 0UL, object: 4UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  ignore(server.receive(InboundStreamStarted(StreamId(20), Bidirectional)))
+  ignore(server.take_notices())
+  ignore(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+  )
+  ignore(server.take_notices())
+  ignore(
+    server
+    .accept_fetch(InboundRequest::new(1UL, 20), {
+      end_of_track: 0,
+      end_location: { group: 0UL, object: 3UL, },
+      parameters: [],
+      track_properties: b"",
+    })
+    .unwrap(),
+  )
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(FetchData(1UL), StreamId(30))))
+  ignore(server.take_notices())
+  let p1 = @protocol.SubscriberPriority(1)
+  let p2 = @protocol.SubscriberPriority(2)
+  let p3 = @protocol.SubscriberPriority(3)
+  let u1 = @protocol.encode_request_update(
+    { request_id: 3UL, parameters: [p1], },
+    FetchRequestStream,
+  ).unwrap()
+  let u2 = @protocol.encode_request_update(
+    { request_id: 5UL, parameters: [p2], },
+    FetchRequestStream,
+  ).unwrap()
+  let u3 = @protocol.encode_request_update(
+    { request_id: 7UL, parameters: [p3], },
+    FetchRequestStream,
+  ).unwrap()
+  assert_eq(server.receive(StreamData(StreamId(20), u1)), Ok([]))
+  ignore(server.take_notices())
+  assert_eq(server.receive(StreamData(StreamId(20), u2)), Ok([]))
+  ignore(server.take_notices())
+  let accepted = server
+    .accept_fetch_update(InboundRequestUpdate::new(1UL, 3UL, 20))
+    .unwrap()
+  assert_eq(accepted.length(), 1)
+  ignore(server.take_notices())
+  assert_eq(server.receive(StreamData(StreamId(20), u3)), Ok([]))
+  ignore(server.take_notices())
+  let u4 = @protocol.encode_request_update(
+    { request_id: 9UL, parameters: [], },
+    FetchRequestStream,
+  ).unwrap()
+  assert_eq(
+    server.receive(StreamData(StreamId(20), u4)),
+    Ok([CloseConnection(0x1BUL, b"")]),
+  )
+  assert_eq(server.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(0x1BUL, b""))),
+  ])
+  assert_eq(server.state(), Closed)
+}
+
+///|
+test "rejecting a queued FETCH update clears all pending peer update IDs" {
+  let server = client_session_ready(config={
+    ..SessionConfig::default(),
+    max_request_updates: 2UL,
+  })
+  let track = client_track(b"archive")
+  let start = @protocol.FetchLocation::{ group: 0UL, object: 0UL, }
+  let end_location = @protocol.FetchLocation::{ group: 0UL, object: 4UL, }
+  let fetch = fetch_message(1UL, track, start, end_location)
+  ignore(server.receive(InboundStreamStarted(StreamId(20), Bidirectional)))
+  ignore(server.take_notices())
+  ignore(
+    server.receive(
+      StreamData(StreamId(20), @protocol.encode_fetch(fetch).unwrap()),
+    ),
+  )
+  ignore(server.take_notices())
+  ignore(
+    server
+    .accept_fetch(InboundRequest::new(1UL, 20), {
+      end_of_track: 0,
+      end_location: { group: 0UL, object: 3UL, },
+      parameters: [],
+      track_properties: b"",
+    })
+    .unwrap(),
+  )
+  ignore(server.take_notices())
+  ignore(server.receive(StreamOpened(FetchData(1UL), StreamId(30))))
+  ignore(server.take_notices())
+  let u1 = @protocol.encode_request_update(
+    { request_id: 3UL, parameters: [], },
+    FetchRequestStream,
+  ).unwrap()
+  let u2 = @protocol.encode_request_update(
+    { request_id: 5UL, parameters: [], },
+    FetchRequestStream,
+  ).unwrap()
+  assert_eq(server.receive(StreamData(StreamId(20), u1)), Ok([]))
+  ignore(server.take_notices())
+  assert_eq(server.receive(StreamData(StreamId(20), u2)), Ok([]))
+  ignore(server.take_notices())
+  let error = @protocol.RequestErrorMessage::{
+    code: 0x10UL,
+    retry_interval: 0UL,
+    reason: b"denied",
+    redirect: b"",
+  }
+  let actions = server
+    .reject_fetch_update(InboundRequestUpdate::new(1UL, 3UL, 20), error)
+    .unwrap()
+  assert_eq(
+    actions[0],
+    SendChunk(StreamId(20), @protocol.encode_request_error(error).unwrap()),
+  )
+  assert_true(actions.contains(AbortSend(StreamId(30), error.code)))
+  assert_eq(server.state(), Active)
+}

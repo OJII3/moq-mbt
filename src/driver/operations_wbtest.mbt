@@ -271,3 +271,27 @@ test "driver operation error message and Show agree" {
   assert_eq(transport_failed.message(), "Transport backend failed with code -7")
   assert_eq(transport_failed.to_string(), transport_failed.message())
 }
+
+///|
+test "driver operations send PUBLISH_STATE_NOTIFY on an accepted subscription" {
+  let transport = FakeTransport::new()
+  let session = driver_timed_publisher()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  let ops = driver.operations()
+  let parameters : Array[@protocol.MessageParameter] = [Forward(false)]
+  assert_eq(ops.publish_state_notify(StreamId(40), parameters), Ok(()))
+  assert_eq(transport.sends.length(), 1)
+  assert_eq(transport.sends[0].0, StreamId(40L))
+  match @protocol.decode_control(transport.sends[0].1) {
+    Complete(PublishStateNotify(message), _) =>
+      assert_eq(message.parameters, parameters)
+    _ => fail("expected PUBLISH_STATE_NOTIFY")
+  }
+  assert_eq(driver.take_notices(), [])
+  assert_false(driver.failed())
+  assert_eq(
+    ops.publish_state_notify(StreamId(99), []),
+    Err(Session(UnknownStream)),
+  )
+  assert_false(driver.failed())
+}
