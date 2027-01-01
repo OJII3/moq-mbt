@@ -74,6 +74,37 @@ pub fn Client::take_actions(self : Client) -> Array[Action] {
 }
 
 ///|
+/// Number of queued HTTP/3 actions.
+pub fn Client::action_count(self : Client) -> Int32 {
+  self.actions.length()
+}
+
+///|
+/// The oldest queued action without removing it, so adapters can retry it.
+pub fn Client::peek_action(self : Client) -> Action? {
+  if self.actions.is_empty() {
+    None
+  } else {
+    Some(self.actions[0])
+  }
+}
+
+///|
+/// Remove and return the oldest queued action.
+pub fn Client::pop_action(self : Client) -> Action? {
+  if self.actions.is_empty() {
+    return None
+  }
+  let action = self.actions[0]
+  let rest : Array[Action] = []
+  for index in 1..<self.actions.length() {
+    rest.push(self.actions[index])
+  }
+  self.actions = rest
+  Some(action)
+}
+
+///|
 /// Return and clear queued events.
 pub fn Client::take_events(self : Client) -> Array[Event] {
   let result = self.events

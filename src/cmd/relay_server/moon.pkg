@@ -13,5 +13,5 @@ pkgtype(kind: "executable")
 
 options(
   "native-stub": [ "stdout_flush.c" ],
-  link: { "native": { "cc-link-flags": "-lmsquic -lpthread" } },
+  link: { "native": { "cc-link-flags": "-lmsquic -lpthread -lssl -lcrypto" } },
 )

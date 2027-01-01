@@ -46,7 +46,15 @@ pub(all) struct RelayConfig {
 pub fn RelayConfig::default() -> Self
 
 type RelayConnectionPort
+pub fn RelayConnectionPort::backpressured(Self) -> Bool
+pub fn RelayConnectionPort::close(Self) -> Unit
+pub fn RelayConnectionPort::failed(Self) -> Bool
 pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(driver~ : D) -> Self
+pub fn RelayConnectionPort::input_backpressured(Self) -> Bool
+pub fn RelayConnectionPort::operations(Self) -> @driver.SessionOperations
+pub fn RelayConnectionPort::poll_transport(Self) -> RelayTransportPoll
+pub fn RelayConnectionPort::set_time(Self, UInt64) -> Unit
+pub fn[D : RelayConnectionDriver] RelayConnectionPort::with_transport_poll(driver~ : D, poll_transport~ : () -> RelayTransportPoll, input_backpressured? : () -> Bool) -> Self
 
 type RelayCore
 pub fn RelayCore::add_connection(Self, RelayConnectionPort) -> Int64?
@@ -100,6 +108,14 @@ pub(all) struct RelayStats {
   buffered_bytes : UInt64
   retained_bytes : UInt64
   failure_overflows : UInt64
+}
+
+pub(all) enum RelayTransportPoll {
+  Progressed
+  Idle
+  Blocked
+  Connected(RelayDatagramCapability?)
+  Closed
 }
 
 // Type aliases

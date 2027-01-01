@@ -113,6 +113,11 @@ pub(all) struct TransportConfig {
   /// datagram send buffers; datagrams are best-effort, so a small queue is
   /// preferable to unbounded memory.
   max_datagram_sends : Int32
+  /// Maximum HTTP/3 / WebTransport actions queued while a transport send is
+  /// retried. Default 256 bounds the adapter retry queue; when HTTP/3 queues
+  /// more actions than this the adapter fails the connection closed instead of
+  /// buffering without limit.
+  max_pending_actions : Int32
   /// MsQuic execution profile. Default `LowLatency` favors control-message and
   /// Object-chunk latency.
   execution_profile : ExecutionProfile
@@ -162,6 +167,7 @@ pub fn TransportConfig::default() -> TransportConfig {
     handshake_timeout_ms: 10000,
     idle_timeout_ms: 30000,
     max_datagram_sends: 64,
+    max_pending_actions: 256,
     execution_profile: LowLatency,
     send_buffering: false,
     datagram_receive: true,
@@ -202,6 +208,9 @@ fn TransportConfig::validate(
   }
   if self.max_datagram_sends <= 0 {
     raise TransportError("transport datagram send limit must be positive")
+  }
+  if self.max_pending_actions <= 0 {
+    raise TransportError("transport pending action limit must be positive")
   }
   if self.internal_shutdown_code < 0L ||
     self.internal_shutdown_code > 4611686018427387903L {

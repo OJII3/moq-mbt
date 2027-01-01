@@ -242,6 +242,23 @@ struct RelayCore {
 }
 
 ///|
+/// Result of pulling and delivering one transport event through a connection
+/// port. The adapter owns transport I/O and the driver; the relay engine only
+/// sees this outcome.
+pub(all) enum RelayTransportPoll {
+  /// One transport event was delivered to the driver.
+  Progressed
+  /// No transport event is ready.
+  Idle
+  /// Input backpressure blocks pulling until notices are drained.
+  Blocked
+  /// The transport completed its handshake with this datagram capability.
+  Connected(RelayDatagramCapability?)
+  /// The transport closed or the driver failed.
+  Closed
+}
+
+///|
 /// The relay core owns the clock and calls `set_time` before invoking any
 /// callback that may observe time (`receive`, `tick`, and connection
 /// operations); the adapter must apply the delivered time to its driver before
@@ -256,6 +273,8 @@ struct RelayConnectionPort {
   take_notices : () -> Array[@session.SessionNotice]
   take_opened_streams : () -> Array[(@session.StreamPurpose, @session.StreamId)]
   close : () -> Unit
+  poll_transport : () -> RelayTransportPoll
+  input_backpressured : () -> Bool
 }
 
 ///|
@@ -292,7 +311,86 @@ pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(
     take_notices: fn() { driver.take_notices() },
     take_opened_streams: fn() { driver.take_opened_streams() },
     close: fn() { driver.close() },
+    poll_transport: fn() { Idle },
+    input_backpressured: fn() { false },
   }
+}
+
+///|
+/// Build a connection port that also exposes the adapter's transport event
+/// pump. The relay engine pulls transport events only through this callback, so
+/// the port stays the single interface to the connection driver.
+pub fn[D : RelayConnectionDriver] RelayConnectionPort::with_transport_poll(
+  driver~ : D,
+  poll_transport~ : () -> RelayTransportPoll,
+  input_backpressured~ : () -> Bool = fn() { false },
+) -> RelayConnectionPort {
+  let port = RelayConnectionPort::from_driver(driver~)
+  {
+    operations: port.operations,
+    failed: port.failed,
+    receive: port.receive,
+    set_time: port.set_time,
+    tick: port.tick,
+    next_deadline_ms: port.next_deadline_ms,
+    take_notices: port.take_notices,
+    take_opened_streams: port.take_opened_streams,
+    close: port.close,
+    poll_transport,
+    input_backpressured,
+  }
+}
+
+///|
+/// Pull and deliver one transport event through the connection port.
+pub fn RelayConnectionPort::poll_transport(
+  self : RelayConnectionPort,
+) -> RelayTransportPoll {
+  (self.poll_transport)()
+}
+
+///|
+/// Apply the core's current monotonic time to the connection driver.
+pub fn RelayConnectionPort::set_time(
+  self : RelayConnectionPort,
+  now_ms : UInt64,
+) -> Unit {
+  (self.set_time)(now_ms)
+}
+
+///|
+/// Begin a non-blocking close of the connection through the driver.
+pub fn RelayConnectionPort::close(self : RelayConnectionPort) -> Unit {
+  (self.close)()
+}
+
+///|
+/// The driver's session operation handle.
+pub fn RelayConnectionPort::operations(
+  self : RelayConnectionPort,
+) -> @driver.SessionOperations {
+  self.operations
+}
+
+///|
+/// Whether the driver is holding staged output that does not fit its queues.
+pub fn RelayConnectionPort::backpressured(self : RelayConnectionPort) -> Bool {
+  self.operations.backpressured()
+}
+
+///|
+/// Whether the driver needs notices drained before consuming more transport
+/// events.
+pub fn RelayConnectionPort::input_backpressured(
+  self : RelayConnectionPort,
+) -> Bool {
+  (self.input_backpressured)()
+}
+
+///|
+/// Whether the driver entered its terminal failure state.
+pub fn RelayConnectionPort::failed(self : RelayConnectionPort) -> Bool {
+  (self.failed)()
 }
 
 ///|

@@ -54,10 +54,12 @@ fn Server::process_request(self : Server, entry : StreamEntry) -> Unit {
     self.reject_request(entry, "400")
     return
   }
-  let protocol = @protocol.alpn_for(Draft22)
-  if !req.has_available_protocols || !request_offers_protocol(req, protocol) {
-    self.reject_request(entry, "400")
-    return
+  let protocol = match self.select_protocol(req) {
+    Some(value) => value
+    None => {
+      self.reject_request(entry, "400")
+      return
+    }
   }
   entry.request_processed = true
   entry.is_connect_session = true
@@ -82,6 +84,19 @@ fn Server::process_request(self : Server, entry : StreamEntry) -> Unit {
   if entry.peer_finished {
     self.close_session(0U, "", true)
   }
+}
+
+///|
+fn Server::select_protocol(self : Server, req : Request) -> String? {
+  if !req.has_available_protocols {
+    return None
+  }
+  for protocol in self.protocols {
+    if request_offers_protocol(req, protocol) {
+      return Some(protocol)
+    }
+  }
+  None
 }
 
 ///|

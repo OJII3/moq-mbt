@@ -13,6 +13,29 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/pkcs7.h>
+#include <openssl/x509.h>
+#include <openssl/x509_vfy.h>
+#include <openssl/x509v3.h>
+
+#include "native_contracts_generated.h"
+
+_Static_assert(MOQ_DATAGRAM_SEND_STATE_SENT == QUIC_DATAGRAM_SEND_SENT,
+               "datagram send state contract");
+_Static_assert(MOQ_DATAGRAM_SEND_STATE_LOST_SUSPECT == QUIC_DATAGRAM_SEND_LOST_SUSPECT,
+               "datagram send state contract");
+_Static_assert(MOQ_DATAGRAM_SEND_STATE_LOST_DISCARDED == QUIC_DATAGRAM_SEND_LOST_DISCARDED,
+               "datagram send state contract");
+_Static_assert(MOQ_DATAGRAM_SEND_STATE_ACKNOWLEDGED == QUIC_DATAGRAM_SEND_ACKNOWLEDGED,
+               "datagram send state contract");
+_Static_assert(MOQ_DATAGRAM_SEND_STATE_ACKNOWLEDGED_SPURIOUS == QUIC_DATAGRAM_SEND_ACKNOWLEDGED_SPURIOUS,
+               "datagram send state contract");
+_Static_assert(MOQ_DATAGRAM_SEND_STATE_CANCELED == QUIC_DATAGRAM_SEND_CANCELED,
+               "datagram send state contract");
+
 typedef struct event_batch {
     unsigned remaining;
 } event_batch;
@@ -21,7 +44,7 @@ typedef struct event {
     struct event *next;
     event_batch *batch;
     int type;
-    uint64_t id, code;
+    uint64_t id, code, aux;
     HQUIC stream;
     size_t size;
     uint8_t data[];
@@ -38,83 +61,6 @@ typedef struct paused_stream {
     struct paused_stream *next;
     HQUIC stream;
 } paused_stream;
-
-typedef struct event_codes {
-    int32_t stream_data;
-    int32_t stream_peer_send_shutdown;
-    int32_t stream_peer_send_aborted;
-    int32_t stream_peer_receive_aborted;
-    int32_t stream_send_complete;
-    int32_t stream_send_shutdown_complete;
-    int32_t stream_shutdown_complete;
-    int32_t connection_connected;
-    int32_t connection_datagram_state_changed;
-    int32_t connection_datagram_received;
-    int32_t connection_datagram_send_state_changed;
-    int32_t connection_peer_shutdown;
-    int32_t connection_transport_shutdown;
-    int32_t connection_shutdown_complete;
-    int32_t connection_peer_stream_started;
-    int32_t event_queue_failed;
-    int32_t connection_peer_certificate_received;
-} event_codes;
-
-static int32_t read_event_code(const uint8_t *p, int32_t offset) {
-    uint32_t v = (uint32_t)p[offset] |
-        ((uint32_t)p[offset + 1] << 8) |
-        ((uint32_t)p[offset + 2] << 16) |
-        ((uint32_t)p[offset + 3] << 24);
-    return (int32_t)v;
-}
-
-static int valid_event_code(int32_t code) {
-    return code > 0 && code < (int32_t)(sizeof(int32_t) * 8);
-}
-
-static int read_event_codes(moonbit_bytes_t buf, int32_t len, event_codes *out) {
-    if (!buf || len < (int32_t)(sizeof(event_codes))) return 0;
-    const uint8_t *p = (const uint8_t *)buf;
-    event_codes codes = {
-        .stream_data = read_event_code(p, 0),
-        .stream_peer_send_shutdown = read_event_code(p, 4),
-        .stream_peer_send_aborted = read_event_code(p, 8),
-        .stream_peer_receive_aborted = read_event_code(p, 12),
-        .stream_send_complete = read_event_code(p, 16),
-        .stream_send_shutdown_complete = read_event_code(p, 20),
-        .stream_shutdown_complete = read_event_code(p, 24),
-        .connection_connected = read_event_code(p, 28),
-        .connection_datagram_state_changed = read_event_code(p, 32),
-        .connection_datagram_received = read_event_code(p, 36),
-        .connection_datagram_send_state_changed = read_event_code(p, 40),
-        .connection_peer_shutdown = read_event_code(p, 44),
-        .connection_transport_shutdown = read_event_code(p, 48),
-        .connection_shutdown_complete = read_event_code(p, 52),
-        .connection_peer_stream_started = read_event_code(p, 56),
-        .event_queue_failed = read_event_code(p, 60),
-        .connection_peer_certificate_received = read_event_code(p, 64),
-    };
-    if (!valid_event_code(codes.stream_data) ||
-        !valid_event_code(codes.stream_peer_send_shutdown) ||
-        !valid_event_code(codes.stream_peer_send_aborted) ||
-        !valid_event_code(codes.stream_peer_receive_aborted) ||
-        !valid_event_code(codes.stream_send_complete) ||
-        !valid_event_code(codes.stream_send_shutdown_complete) ||
-        !valid_event_code(codes.stream_shutdown_complete) ||
-        !valid_event_code(codes.connection_connected) ||
-        !valid_event_code(codes.connection_datagram_state_changed) ||
-        !valid_event_code(codes.connection_datagram_received) ||
-        !valid_event_code(codes.connection_datagram_send_state_changed) ||
-        !valid_event_code(codes.connection_peer_shutdown) ||
-        !valid_event_code(codes.connection_transport_shutdown) ||
-        !valid_event_code(codes.connection_shutdown_complete) ||
-        !valid_event_code(codes.connection_peer_stream_started) ||
-        !valid_event_code(codes.event_queue_failed) ||
-        !valid_event_code(codes.connection_peer_certificate_received)) {
-        return 0;
-    }
-    *out = codes;
-    return 1;
-}
 
 typedef struct connection connection;
 typedef struct server_state server_state;
@@ -134,7 +80,7 @@ struct connection {
     unsigned max_queued_events;
     size_t resume_queued_bytes;
     unsigned resume_queued_events;
-    event_codes codes;
+    moq_event_codes codes;
     int connection_started;
     int failed, closed;
     server_state *server;
@@ -157,7 +103,7 @@ struct server_state {
     unsigned max_queued_events;
     size_t resume_queued_bytes;
     unsigned resume_queued_events;
-    event_codes codes;
+    moq_event_codes codes;
 };
 
 typedef struct stream_ctx {
@@ -176,100 +122,6 @@ static void connection_notify_server(connection *c) {
     pthread_mutex_lock(&s->mutex);
     server_activity_locked(s);
     pthread_mutex_unlock(&s->mutex);
-}
-
-static pthread_mutex_t credential_load_mutex = PTHREAD_MUTEX_INITIALIZER;
-
-typedef struct saved_cert_env {
-    int had_file;
-    char *file;
-    int had_dir;
-    char *dir;
-} saved_cert_env;
-
-static char *copy_env_value(const char *value) {
-    size_t len = strlen(value) + 1;
-    char *copy = malloc(len);
-    if (!copy) return NULL;
-    memcpy(copy, value, len);
-    return copy;
-}
-
-/* Restore the saved SSL_CERT_FILE / SSL_CERT_DIR values. Returns -1 if any
- * setenv/unsetenv call failed, after still attempting the other variable and
- * freeing the saved copies. */
-static int restore_cert_env(saved_cert_env *saved) {
-    int failed = 0;
-    if (saved->had_file) {
-        if (!saved->file || setenv("SSL_CERT_FILE", saved->file, 1) != 0)
-            failed = 1;
-    } else if (unsetenv("SSL_CERT_FILE") != 0) {
-        failed = 1;
-    }
-    if (saved->had_dir) {
-        if (!saved->dir || setenv("SSL_CERT_DIR", saved->dir, 1) != 0)
-            failed = 1;
-    } else if (unsetenv("SSL_CERT_DIR") != 0) {
-        failed = 1;
-    }
-    free(saved->file);
-    free(saved->dir);
-    saved->file = NULL;
-    saved->dir = NULL;
-    return failed ? -1 : 0;
-}
-
-/* Returns 0 on success, -1 when saving an old value failed, and -2 when
- * setting or restoring the temporary environment failed. */
-static int exclude_system_roots_begin(saved_cert_env *saved) {
-    memset(saved, 0, sizeof(*saved));
-    const char *file = getenv("SSL_CERT_FILE");
-    const char *dir = getenv("SSL_CERT_DIR");
-    saved->had_file = file != NULL;
-    saved->had_dir = dir != NULL;
-    if (file) {
-        saved->file = copy_env_value(file);
-        if (!saved->file) return -1;
-    }
-    if (dir) {
-        saved->dir = copy_env_value(dir);
-        if (!saved->dir) {
-            free(saved->file);
-            saved->file = NULL;
-            return -1;
-        }
-    }
-    if (setenv("SSL_CERT_FILE", "/dev/null", 1) != 0 ||
-        setenv("SSL_CERT_DIR", "/nonexistent", 1) != 0) {
-        (void)restore_cert_env(saved);
-        return -2;
-    }
-    return 0;
-}
-
-static QUIC_STATUS load_configuration_credential(
-    const QUIC_API_TABLE *api,
-    HQUIC configuration,
-    const QUIC_CREDENTIAL_CONFIG *cred,
-    int exclude_system_roots) {
-    saved_cert_env saved;
-    int restore = 0;
-    pthread_mutex_lock(&credential_load_mutex);
-    if (exclude_system_roots) {
-        int begin = exclude_system_roots_begin(&saved);
-        if (begin != 0) {
-            pthread_mutex_unlock(&credential_load_mutex);
-            return begin == -1 ? QUIC_STATUS_OUT_OF_MEMORY :
-                                 QUIC_STATUS_INTERNAL_ERROR;
-        }
-        restore = 1;
-    }
-    QUIC_STATUS status = api->ConfigurationLoadCredential(configuration, cred);
-    if (restore && restore_cert_env(&saved) != 0) {
-        if (!QUIC_FAILED(status)) status = QUIC_STATUS_INTERNAL_ERROR;
-    }
-    pthread_mutex_unlock(&credential_load_mutex);
-    return status;
 }
 
 int32_t moq_tls_custom_roots_supported(void) {
@@ -330,7 +182,10 @@ static void release_event(event *e) {
     }
 }
 
-static int push(connection *c, int type, uint64_t id, uint64_t code, HQUIC stream, const uint8_t *data, size_t size) {
+/* Forward one event. C owns only the receive queue bounds used to pause
+ * receive callbacks; send and datagram accounting lives in MoonBit, which
+ * receives the exact completed buffer length in aux. */
+static int push_with_aux(connection *c, int type, uint64_t id, uint64_t code, uint64_t aux, HQUIC stream, const uint8_t *data, size_t size) {
     pthread_mutex_lock(&c->mutex);
     event *e = c->failed ? NULL : malloc(sizeof(*e) + size);
     if (!e) {
@@ -340,7 +195,7 @@ static int push(connection *c, int type, uint64_t id, uint64_t code, HQUIC strea
         connection_notify_server(c);
         return -1;
     }
-    *e = (event){ .batch = NULL, .type = type, .id = id, .code = code, .stream = stream, .size = size };
+    *e = (event){ .batch = NULL, .type = type, .id = id, .code = code, .aux = aux, .stream = stream, .size = size };
     if (size) memcpy(e->data, data, size);
     if (c->tail) c->tail->next = e; else c->head = e;
     c->tail = e;
@@ -352,6 +207,10 @@ static int push(connection *c, int type, uint64_t id, uint64_t code, HQUIC strea
     pthread_mutex_unlock(&c->mutex);
     connection_notify_server(c);
     return over;
+}
+
+static int push(connection *c, int type, uint64_t id, uint64_t code, HQUIC stream, const uint8_t *data, size_t size) {
+    return push_with_aux(c, type, id, code, 0, stream, data, size);
 }
 
 static int push_receive_batch(connection *c, uint64_t id, const QUIC_BUFFER *buffers, uint32_t count) {
@@ -486,10 +345,14 @@ static QUIC_STATUS QUIC_API stream_cb(HQUIC s, void *ctx, QUIC_STREAM_EVENT *e) 
     case QUIC_STREAM_EVENT_PEER_RECEIVE_ABORTED:
         push(c, c->codes.stream_peer_receive_aborted, id, e->PEER_RECEIVE_ABORTED.ErrorCode, NULL, NULL, 0);
         break;
-    case QUIC_STREAM_EVENT_SEND_COMPLETE:
-        free(e->SEND_COMPLETE.ClientContext);
-        push(c, c->codes.stream_send_complete, id, e->SEND_COMPLETE.Canceled ? 1 : 0, NULL, NULL, 0);
+    case QUIC_STREAM_EVENT_SEND_COMPLETE: {
+        QUIC_BUFFER *buf = e->SEND_COMPLETE.ClientContext;
+        uint64_t length = buf ? (uint64_t)buf->Length : 0;
+        free(buf);
+        push_with_aux(c, c->codes.stream_send_complete, id,
+                      e->SEND_COMPLETE.Canceled ? 1 : 0, length, NULL, NULL, 0);
         break;
+    }
     case QUIC_STREAM_EVENT_SEND_SHUTDOWN_COMPLETE:
         push(c, c->codes.stream_send_shutdown_complete, id,
              e->SEND_SHUTDOWN_COMPLETE.Graceful ? 1 : 0, NULL, NULL, 0);
@@ -580,9 +443,25 @@ static QUIC_STATUS QUIC_API conn_cb(HQUIC conn, void *ctx, QUIC_CONNECTION_EVENT
             (const QUIC_BUFFER*)e->PEER_CERTIFICATE_RECEIVED.Certificate;
         if (!portable || !portable->Buffer || portable->Length == 0)
             return QUIC_STATUS_BAD_CERTIFICATE;
-        if (push(c, c->codes.connection_peer_certificate_received, 0, 0, NULL,
-                 portable->Buffer, portable->Length) < 0)
-            return QUIC_STATUS_OUT_OF_MEMORY;
+        const QUIC_BUFFER* chain =
+            (const QUIC_BUFFER*)e->PEER_CERTIFICATE_RECEIVED.Chain;
+        uint32_t leaf_len = portable->Length;
+        uint32_t chain_len = (chain && chain->Buffer) ? chain->Length : 0;
+        /* Forward [leaf length][leaf DER][chain DER] so MoonBit applies the
+         * configured trust policy from plain DER bytes. */
+        size_t total = 4 + (size_t)leaf_len + (size_t)chain_len;
+        uint8_t *blob = malloc(total);
+        if (!blob) return QUIC_STATUS_OUT_OF_MEMORY;
+        blob[0] = (uint8_t)(leaf_len & 0xff);
+        blob[1] = (uint8_t)((leaf_len >> 8) & 0xff);
+        blob[2] = (uint8_t)((leaf_len >> 16) & 0xff);
+        blob[3] = (uint8_t)((leaf_len >> 24) & 0xff);
+        memcpy(blob + 4, portable->Buffer, leaf_len);
+        if (chain_len) memcpy(blob + 4 + leaf_len, chain->Buffer, chain_len);
+        int pushed = push(c, c->codes.connection_peer_certificate_received, 0,
+                          0, NULL, blob, total);
+        free(blob);
+        if (pushed < 0) return QUIC_STATUS_OUT_OF_MEMORY;
         return QUIC_STATUS_PENDING;
     }
     case QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED: {
@@ -630,14 +509,21 @@ uint64_t moq_monotonic_now_ms(void) {
 
 int32_t moq_connection_valid(connection *c) { return c != NULL; }
 
-static void purge_stream_events(connection *c, uint64_t id, int32_t purge_mask) {
+static int purge_code_listed(const uint8_t *codes, int32_t count, int type) {
+    for (int32_t i = 0; i < count; i++) {
+        if (moq_read_i32_le(codes, i * 4) == type) return 1;
+    }
+    return 0;
+}
+
+static void purge_stream_events(connection *c, uint64_t id,
+                                const uint8_t *codes, int32_t count) {
     pthread_mutex_lock(&c->mutex);
     event **link = &c->head;
     event *tail = NULL;
     while (*link) {
         event *e = *link;
-        if (e->id == id && e->type >= 0 && e->type < 32 &&
-            (purge_mask & (1 << e->type)) != 0) {
+        if (e->id == id && purge_code_listed(codes, count, e->type)) {
             *link = e->next;
             c->queued_bytes -= e->size;
             c->queued_events--;
@@ -652,13 +538,16 @@ static void purge_stream_events(connection *c, uint64_t id, int32_t purge_mask) 
     pthread_mutex_unlock(&c->mutex);
 }
 
-void moq_connection_stream_close(connection *c, HQUIC s, int32_t purge_mask) {
+void moq_connection_stream_close(connection *c, HQUIC s, moonbit_bytes_t purge_codes, int32_t purge_codes_len) {
     if (!c || !s) return;
     uint64_t id = STREAM_ID_UNKNOWN;
     int have_id = get_stream_id(c, s, &id);
     forget_paused_stream(c, s);
     c->api->StreamClose(s);
-    if (have_id) purge_stream_events(c, id, purge_mask);
+    if (have_id && purge_codes && purge_codes_len > 0) {
+        purge_stream_events(c, id, (const uint8_t *)purge_codes,
+                            purge_codes_len / 4);
+    }
 }
 
 int32_t moq_connection_orig_dest_cid(connection *c, moonbit_bytes_t out, int32_t capacity) {
@@ -754,17 +643,9 @@ void moq_connection_free(connection *c) {
     connection_free(c);
 }
 
-enum credential_mode {
-    CREDENTIAL_MODE_SYSTEM = 0,
-    CREDENTIAL_MODE_ROOTS = 1,
-    CREDENTIAL_MODE_FINGERPRINTS = 2,
-    CREDENTIAL_MODE_INSECURE = 3,
-};
-
 connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_bytes_t alpn, int32_t alpn_len,
                            moonbit_bytes_t extra_alpn, int32_t extra_alpn_len,
                            int32_t credential_mode, moonbit_bytes_t ca_path, int32_t ca_path_len,
-                           int32_t exclude_system_roots,
                            int32_t max_queued_bytes, int32_t max_queued_events,
                            int32_t resume_queued_bytes, int32_t resume_queued_events,
                            int32_t max_peer_bidi_streams, int32_t max_peer_unidi_streams,
@@ -772,10 +653,11 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
                            int32_t execution_profile_value, int32_t send_buffering,
                            int32_t datagram_receive, moonbit_bytes_t registration_name,
                            moonbit_bytes_t event_codes_bytes, int32_t event_codes_len) {
-    event_codes codes;
+    moq_event_codes codes;
     if (!registration_name || !alpn || alpn_len <= 0 || extra_alpn_len < 0 ||
         (!extra_alpn && extra_alpn_len > 0) ||
-        !read_event_codes(event_codes_bytes, event_codes_len, &codes))
+        !moq_read_event_codes((const uint8_t *)event_codes_bytes,
+                              event_codes_len, &codes))
         return NULL;
     connection *c = connection_alloc();
     if (!c) return NULL;
@@ -812,9 +694,9 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
     cred.Type = QUIC_CREDENTIAL_TYPE_NONE;
     QUIC_CREDENTIAL_FLAGS credential_flags = QUIC_CREDENTIAL_FLAG_CLIENT;
     switch (credential_mode) {
-    case CREDENTIAL_MODE_SYSTEM:
+    case MOQ_CREDENTIAL_MODE_SYSTEM:
         break;
-    case CREDENTIAL_MODE_ROOTS:
+    case MOQ_CREDENTIAL_MODE_ROOTS:
         if (!ca_path || ca_path_len <= 0) {
             connection_free(c);
             return NULL;
@@ -822,12 +704,17 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
         credential_flags |= QUIC_CREDENTIAL_FLAG_SET_CA_CERTIFICATE_FILE;
         cred.CaCertificateFile = (const char *)ca_path;
         break;
-    case CREDENTIAL_MODE_FINGERPRINTS:
+    case MOQ_CREDENTIAL_MODE_ROOTS_DEFERRED:
         credential_flags |= QUIC_CREDENTIAL_FLAG_INDICATE_CERTIFICATE_RECEIVED |
                             QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION |
                             QUIC_CREDENTIAL_FLAG_USE_PORTABLE_CERTIFICATES;
         break;
-    case CREDENTIAL_MODE_INSECURE:
+    case MOQ_CREDENTIAL_MODE_FINGERPRINTS:
+        credential_flags |= QUIC_CREDENTIAL_FLAG_INDICATE_CERTIFICATE_RECEIVED |
+                            QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION |
+                            QUIC_CREDENTIAL_FLAG_USE_PORTABLE_CERTIFICATES;
+        break;
+    case MOQ_CREDENTIAL_MODE_INSECURE:
         credential_flags |= QUIC_CREDENTIAL_FLAG_NO_CERTIFICATE_VALIDATION;
         break;
     default:
@@ -838,7 +725,7 @@ connection *moq_connection_connect(moonbit_bytes_t host, int32_t port, moonbit_b
     if (QUIC_FAILED(MsQuicOpen2(&c->api)) ||
         QUIC_FAILED(c->api->RegistrationOpen(&reg, &c->registration)) ||
         QUIC_FAILED(c->api->ConfigurationOpen(c->registration, alpn_bufs, alpn_count, &settings, sizeof(settings), NULL, &c->configuration)) ||
-        QUIC_FAILED(load_configuration_credential(c->api, c->configuration, &cred, exclude_system_roots)) ||
+        QUIC_FAILED(c->api->ConfigurationLoadCredential(c->configuration, &cred)) ||
         QUIC_FAILED(c->api->ConnectionOpen(c->registration, conn_cb, c, &c->connection))) {
         connection_free(c);
         return NULL;
@@ -886,8 +773,6 @@ int64_t moq_connection_stream_id(connection *c, HQUIC s) {
     return (!c || !s || !get_stream_id(c, s, &id)) ? -1 : (int64_t)id;
 }
 
-#define MOQ_SEND_ABORTED (-2147483647 - 1)
-
 int32_t moq_connection_send(connection *c, HQUIC s, moonbit_bytes_t data, int32_t len, int32_t fin) {
     QUIC_BUFFER *buf = malloc(sizeof(*buf) + (size_t)len);
     if (!buf) return -1;
@@ -922,6 +807,104 @@ static void write_i32_le(moonbit_bytes_t out, int32_t value) {
     p[1] = (uint8_t)((v >> 8) & 0xff);
     p[2] = (uint8_t)((v >> 16) & 0xff);
     p[3] = (uint8_t)((v >> 24) & 0xff);
+}
+
+/* Verify the presented server chain against caller-provided root PEM bytes
+ * and the server host name. Writes a status code (0 = trusted) and the
+ * OpenSSL verify error into result_out as two little-endian 32-bit values.
+ * This is a primitive: MoonBit owns the trust policy and the accept/reject
+ * decision reported back to MsQuic. */
+void moq_tls_verify_server_chain(
+    moonbit_bytes_t leaf_der, int32_t leaf_len,
+    moonbit_bytes_t chain_der, int32_t chain_len,
+    moonbit_bytes_t roots_pem, int32_t roots_pem_len,
+    moonbit_bytes_t host, int32_t host_len,
+    moonbit_bytes_t result_out) {
+    int32_t code = 0;
+    int32_t detail = 0;
+    X509_STORE *store = NULL;
+    X509_STORE_CTX *ctx = NULL;
+    X509 *leaf = NULL;
+    STACK_OF(X509) *untrusted = NULL;
+    BIO *bio = NULL;
+    PKCS7 *p7 = NULL;
+    const unsigned char *p;
+    if (!leaf_der || leaf_len <= 0 || !roots_pem || roots_pem_len <= 0 ||
+        !host || host_len <= 0) {
+        code = 1;
+        goto done;
+    }
+    store = X509_STORE_new();
+    if (!store) { code = 2; goto done; }
+    bio = BIO_new_mem_buf(roots_pem, roots_pem_len);
+    if (!bio) { code = 2; goto done; }
+    for (;;) {
+        X509 *root = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+        if (!root) break;
+        if (X509_STORE_add_cert(store, root) != 1) {
+            X509_free(root);
+            code = 3;
+            goto done;
+        }
+        X509_free(root);
+    }
+    ERR_clear_error();
+    p = leaf_der;
+    leaf = d2i_X509(NULL, &p, leaf_len);
+    if (!leaf) { code = 4; goto done; }
+    untrusted = sk_X509_new_null();
+    if (!untrusted) { code = 2; goto done; }
+    if (chain_der && chain_len > 0) {
+        p = chain_der;
+        p7 = d2i_PKCS7(NULL, &p, chain_len);
+        if (!p7) { code = 5; goto done; }
+        if (PKCS7_type_is_signed(p7) && p7->d.sign && p7->d.sign->cert) {
+            STACK_OF(X509) *certs = p7->d.sign->cert;
+            for (int i = 0; i < sk_X509_num(certs); i++) {
+                X509 *cert = sk_X509_value(certs, i);
+                if (!cert) continue;
+                if (!X509_up_ref(cert)) { code = 2; goto done; }
+                if (sk_X509_push(untrusted, cert) <= 0) {
+                    X509_free(cert);
+                    code = 2;
+                    goto done;
+                }
+            }
+        }
+    }
+    ctx = X509_STORE_CTX_new();
+    if (!ctx) { code = 2; goto done; }
+    if (X509_STORE_CTX_init(ctx, store, leaf, untrusted) != 1) {
+        code = 6;
+        goto done;
+    }
+    {
+        X509_VERIFY_PARAM *param = X509_STORE_CTX_get0_param(ctx);
+        char *name = malloc((size_t)host_len + 1);
+        if (!name) { code = 2; goto done; }
+        memcpy(name, host, host_len);
+        name[host_len] = '\0';
+        X509_VERIFY_PARAM_set_hostflags(
+            param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+        if (X509_VERIFY_PARAM_set1_ip_asc(param, name) != 1) {
+            (void)X509_VERIFY_PARAM_set1_host(param, name, 0);
+        }
+        free(name);
+    }
+    if (X509_verify_cert(ctx) != 1) {
+        code = 7;
+        detail = X509_STORE_CTX_get_error(ctx);
+        goto done;
+    }
+done:
+    if (ctx) X509_STORE_CTX_free(ctx);
+    if (p7) PKCS7_free(p7);
+    if (untrusted) sk_X509_pop_free(untrusted, X509_free);
+    if (leaf) X509_free(leaf);
+    if (bio) BIO_free(bio);
+    if (store) X509_STORE_free(store);
+    write_i32_le(result_out, code);
+    write_i32_le((moonbit_bytes_t)((uint8_t *)result_out + 4), detail);
 }
 
 static void write_datagram_send_result(moonbit_bytes_t out, int32_t status,
@@ -1011,63 +994,13 @@ int32_t moq_connection_pop(connection *c) {
 
 int64_t moq_connection_event_id(connection *c) { return c->current ? (int64_t)c->current->id : 0; }
 int64_t moq_connection_event_code(connection *c) { return c->current ? (int64_t)c->current->code : 0; }
+int64_t moq_connection_event_aux(connection *c) { return c->current ? (int64_t)c->current->aux : 0; }
 HQUIC moq_connection_event_stream(connection *c) { return c->current ? c->current->stream : NULL; }
 moonbit_bytes_t moq_connection_event_data(connection *c) {
     event *e = c->current;
     moonbit_bytes_t data = moonbit_make_bytes_raw((int32_t)e->size);
     if (e->size) memcpy(data, e->data, e->size);
     return data;
-}
-
-typedef struct server_status_codes {
-    int32_t ok;
-    int32_t cert_missing;
-    int32_t cert_inaccessible;
-    int32_t cert_not_file;
-    int32_t cert_unreadable;
-    int32_t key_missing;
-    int32_t key_inaccessible;
-    int32_t key_not_file;
-    int32_t key_unreadable;
-    int32_t invalid_host;
-    int32_t host_no_address;
-    int32_t out_of_memory;
-    int32_t msquic_open;
-    int32_t registration;
-    int32_t configuration;
-    int32_t credential;
-    int32_t listener_open;
-    int32_t listener_start;
-    int32_t invalid_argument;
-} server_status_codes;
-
-static int read_server_status_codes(moonbit_bytes_t buf, int32_t len,
-                                    server_status_codes *out) {
-    if (!buf || len < (int32_t)(sizeof(server_status_codes))) return 0;
-    const uint8_t *p = (const uint8_t *)buf;
-    server_status_codes codes = {
-        .ok = read_event_code(p, 0),
-        .cert_missing = read_event_code(p, 4),
-        .cert_inaccessible = read_event_code(p, 8),
-        .cert_not_file = read_event_code(p, 12),
-        .cert_unreadable = read_event_code(p, 16),
-        .key_missing = read_event_code(p, 20),
-        .key_inaccessible = read_event_code(p, 24),
-        .key_not_file = read_event_code(p, 28),
-        .key_unreadable = read_event_code(p, 32),
-        .invalid_host = read_event_code(p, 36),
-        .host_no_address = read_event_code(p, 40),
-        .out_of_memory = read_event_code(p, 44),
-        .msquic_open = read_event_code(p, 48),
-        .registration = read_event_code(p, 52),
-        .configuration = read_event_code(p, 56),
-        .credential = read_event_code(p, 60),
-        .listener_open = read_event_code(p, 64),
-        .listener_start = read_event_code(p, 68),
-        .invalid_argument = read_event_code(p, 72),
-    };
-    *out = codes;
-    return 1;
 }
 
 static void server_write_status(moonbit_bytes_t out, int32_t code, int32_t detail) {
@@ -1110,7 +1043,7 @@ static char *copy_cstr(const char *src) {
 static int32_t resolve_bind_address(const char *host, uint16_t port,
                                     QUIC_ADDR *out, int32_t *detail,
                                     int32_t prefer_ipv6,
-                                    const server_status_codes *codes) {
+                                    const moq_server_status_codes *codes) {
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -1277,8 +1210,9 @@ server_state *moq_server_listen(
     moonbit_bytes_t status_codes_bytes,
     int32_t status_codes_len,
     moonbit_bytes_t status_out) {
-    server_status_codes codes;
-    if (!read_server_status_codes(status_codes_bytes, status_codes_len, &codes)) {
+    moq_server_status_codes codes;
+    if (!moq_read_server_status_codes((const uint8_t *)status_codes_bytes,
+                                      status_codes_len, &codes)) {
         server_write_status(status_out, -1, 0);
         return NULL;
     }
@@ -1288,11 +1222,12 @@ server_state *moq_server_listen(
     const char *bind_host = (const char *)host;
     const char *alpn_bytes = (const char *)alpn;
     const char *extra_alpn_bytes = (const char *)extra_alpn;
-    event_codes event_kinds;
+    moq_event_codes event_kinds;
     if (!cert || !key || !bind_host || !alpn || alpn_len <= 0 ||
         extra_alpn_len < 0 || (!extra_alpn && extra_alpn_len > 0) ||
         !registration_name ||
-        !read_event_codes(event_codes_bytes, event_codes_len, &event_kinds)) {
+        !moq_read_event_codes((const uint8_t *)event_codes_bytes,
+                              event_codes_len, &event_kinds)) {
         server_write_status(status_out, codes.invalid_argument, 0);
         return NULL;
     }
@@ -1396,7 +1331,7 @@ server_state *moq_server_listen(
         server_state_destroy(s);
         return NULL;
     }
-    if (QUIC_FAILED(status = load_configuration_credential(s->api, s->configuration, &cred, 0))) {
+    if (QUIC_FAILED(status = s->api->ConfigurationLoadCredential(s->configuration, &cred))) {
         server_write_status(status_out, codes.credential, (int32_t)status);
         server_state_destroy(s);
         return NULL;

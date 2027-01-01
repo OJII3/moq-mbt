@@ -14,14 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define MOQ_FILE_STATUS_OK 0
-#define MOQ_FILE_STATUS_OPEN 1
-#define MOQ_FILE_STATUS_STAT 2
-#define MOQ_FILE_STATUS_NOT_REGULAR 3
-#define MOQ_FILE_STATUS_TOO_LARGE 4
-#define MOQ_FILE_STATUS_READ 5
-#define MOQ_FILE_STATUS_OUT_OF_MEMORY 6
-#define MOQ_FILE_STATUS_WRITE 7
+#include "native_contracts_generated.h"
 
 static void moq_write_i32(moonbit_bytes_t out, int32_t value) {
     if (!out) return;
@@ -236,10 +229,6 @@ typedef struct moq_tcp_stream {
     int fd;
 } moq_tcp_stream;
 
-#define MOQ_TCP_STATUS_OK 0
-#define MOQ_TCP_STATUS_RESOLVE 1
-#define MOQ_TCP_STATUS_BIND 2
-
 moq_tcp_listener *moq_tcp_listen(moonbit_bytes_t host, int32_t port, int32_t backlog, moonbit_bytes_t status_out) {
     moq_write_file_status(status_out, MOQ_TCP_STATUS_OK, 0);
     if (port < 0 || port > 65535 || backlog <= 0) {
@@ -352,19 +341,19 @@ int32_t moq_tcp_stream_valid(moq_tcp_stream *stream) {
 }
 
 int32_t moq_tcp_read(moq_tcp_stream *s, moonbit_bytes_t out, int32_t capacity) {
-    if (!s || !out || capacity <= 0) return -2;
+    if (!s || !out || capacity <= 0) return MOQ_TCP_IO_ERROR;
     ssize_t n;
     do {
         n = recv(s->fd, out, (size_t)capacity, 0);
     } while (n < 0 && errno == EINTR);
     if (n > 0) return (int32_t)n;
-    if (n == 0) return 0;
-    if (errno == EAGAIN || errno == EWOULDBLOCK) return -1;
-    return -2;
+    if (n == 0) return MOQ_TCP_IO_READ_CLOSED;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return MOQ_TCP_IO_AGAIN;
+    return MOQ_TCP_IO_ERROR;
 }
 
 int32_t moq_tcp_write(moq_tcp_stream *s, moonbit_bytes_t data, int32_t offset, int32_t len) {
-    if (!s || !data || offset < 0 || len <= 0) return -2;
+    if (!s || !data || offset < 0 || len <= 0) return MOQ_TCP_IO_ERROR;
 #ifdef MSG_NOSIGNAL
     int flags = MSG_NOSIGNAL;
 #else
@@ -375,9 +364,9 @@ int32_t moq_tcp_write(moq_tcp_stream *s, moonbit_bytes_t data, int32_t offset, i
         n = send(s->fd, data + offset, (size_t)len, flags);
     } while (n < 0 && errno == EINTR);
     if (n > 0) return (int32_t)n;
-    if (n == 0) return -2;
-    if (errno == EAGAIN || errno == EWOULDBLOCK) return -1;
-    return -2;
+    if (n == 0) return MOQ_TCP_IO_ERROR;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return MOQ_TCP_IO_AGAIN;
+    return MOQ_TCP_IO_ERROR;
 }
 
 void moq_tcp_stream_close(moq_tcp_stream *s) {

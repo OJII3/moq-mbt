@@ -176,6 +176,7 @@ test "transport config defaults preserve existing limits and policy" {
   assert_eq(config.handshake_timeout_ms, 10000)
   assert_eq(config.idle_timeout_ms, 30000)
   assert_eq(config.max_datagram_sends, 64)
+  assert_eq(config.max_pending_actions, 256)
   assert_true(config.execution_profile == LowLatency)
   assert_true(!config.send_buffering)
   assert_true(config.datagram_receive)
@@ -203,6 +204,7 @@ test "transport config validation rejects unusable limits" {
     { ..base, handshake_timeout_ms: 0, },
     { ..base, idle_timeout_ms: 0, },
     { ..base, max_datagram_sends: 0, },
+    { ..base, max_pending_actions: 0, },
     { ..base, internal_shutdown_code: -1L, },
     { ..base, internal_shutdown_code: 4611686018427387904L, },
     { ..base, close_timeout_ms: 0, },
@@ -234,8 +236,12 @@ test "bind address family preferences map to stable native codes" {
 }
 
 ///|
-test "stream close purge mask selects only stream-scoped native events" {
-  let mask = stream_event_purge_mask()
+test "stream close purge codes select only stream-scoped native events" {
+  let purge = stream_event_purge_codes()
+  let listed : Array[Int32] = []
+  for index in 0..<(purge.length() / 4) {
+    listed.push(read_i32_le(purge, index * 4))
+  }
   let codes = NativeEventCodes::new()
   for
     event_type in [
@@ -247,9 +253,10 @@ test "stream close purge mask selects only stream-scoped native events" {
       codes.stream_shutdown_complete,
       codes.stream_send_shutdown_complete,
     ] {
-    assert_true((mask & (1 << event_type)) != 0)
+    assert_true(listed.contains(event_type))
   }
-  assert_true((mask & (1 << codes.connection_peer_stream_started)) == 0)
+  assert_false(listed.contains(codes.connection_peer_stream_started))
+  assert_false(listed.contains(codes.connection_connected))
 }
 
 ///|
@@ -278,6 +285,8 @@ fn closed_connection() -> Connection {
     pending_datagram_bytes: 0,
     pending_datagrams: 0,
     fingerprint_pins: [],
+    verify_roots_pem: None,
+    server_name: "",
   }
 }
 

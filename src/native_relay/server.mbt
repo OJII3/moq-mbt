@@ -16,8 +16,7 @@ priv trait RelayConnectionOps: @native_transport.ConnectionOps {
 ///|
 priv struct RelayConnectionEntry[C] {
   connection : C
-  driver : @native_transport.QuicSessionPump[C]
-  version : @protocol.Version
+  port : @relay_core.RelayConnectionPort
 }
 
 ///|
@@ -173,7 +172,9 @@ pub fn RelayServer::listen_tls(
   )
   let listener_ops = RelayListener::{
     activity: () => listener.activity(),
-    accept: timeout_ms => accept_native_connection(listener, timeout_ms),
+    accept: timeout_ms => {
+      accept_native_connection(listener, timeout_ms, config.transport)
+    },
     wait: (activity, timeout_ms) => listener.wait(activity, timeout_ms),
     close: () => listener.close(),
   }
@@ -187,9 +188,11 @@ pub fn RelayServer::listen_tls(
 fn accept_native_connection(
   listener : @native_transport.Server,
   timeout_ms : Int32,
+  transport_config : @native_transport.TransportConfig,
 ) -> NativeConnection? raise @native_transport.TransportError {
   match listener.accept(timeout_ms) {
-    Some(connection) => Some(NativeConnection::new(connection))
+    Some(connection) =>
+      Some(NativeConnection::new(connection, transport_config))
     None => None
   }
 }
@@ -445,14 +448,12 @@ fn[C] RelayEngine::set_connection_times(
 ) -> Unit {
   for id in sorted_connection_ids(self.connections) {
     guard self.connections.get(id) is Some(conn) else { continue }
-    conn.driver.set_now_ms(now_ms)
+    conn.port.set_time(now_ms)
   }
 }
 
 ///|
-fn[C : RelayConnectionOps] RelayEngine::sync_connections(
-  self : RelayEngine[C],
-) -> Unit {
+fn[C] RelayEngine::sync_connections(self : RelayEngine[C]) -> Unit {
   let removed : Array[Int64] = []
   for id in sorted_connection_ids(self.connections) {
     if !self.core.connection_exists(id) {
@@ -462,7 +463,7 @@ fn[C : RelayConnectionOps] RelayEngine::sync_connections(
   for id in removed {
     match self.connections.remove_and_get(id) {
       Some(conn) => {
-        conn.driver.begin_close()
+        conn.port.close()
         self.closing_connections.push(conn.connection)
       }
       None => ()
@@ -547,13 +548,74 @@ fn[C : RelayConnectionOps] RelayEngine::add_connection(
     connection,
     session,
     driver_config=self.config.relay.driver_config,
+    clock=self.clock,
   )
   driver.set_now_ms(now_ms)
-  let port = @relay_core.RelayConnectionPort::from_driver(driver=RelayPumpDriver::{
-    pump: driver,
-  })
+  let poll_transport : () -> @relay_core.RelayTransportPoll = fn() {
+    if driver.input_backpressured() {
+      return Blocked
+    }
+    let event = connection.next_event() catch { _ => return Closed }
+    match event {
+      Timeout => Idle
+      Connected => {
+        let negotiated : Bytes? = connection.negotiated_alpn() catch {
+          _ => {
+            @native_transport.ConnectionOps::close_connection(connection, 0)
+            return Closed
+          }
+        }
+        let version_matches = match negotiated {
+          Some(alpn) =>
+            match @protocol.version_from_alpn_bytes(alpn) {
+              Some(value) => value == version
+              None => false
+            }
+          None => false
+        }
+        if !version_matches {
+          @native_transport.ConnectionOps::close_connection(connection, 0)
+          return Closed
+        }
+        let raw : @native_transport.DatagramSendCapability? = Some(
+          connection.datagram_send_capability(),
+        ) catch {
+          _ => None
+        }
+        let capability : @relay_core.RelayDatagramCapability? = match raw {
+          Some(cap) =>
+            Some({ enabled: cap.enabled, max_length: cap.max_length, })
+          None => None
+        }
+        Connected(capability)
+      }
+      PeerClosed(_) | LocalClosed(_) | TransportClosed(_) | AllocationFailed => {
+        let result = driver.handle_transport_event(event)
+        if driver_event_closes_connection(result, true, driver.failed()) {
+          Closed
+        } else {
+          Progressed
+        }
+      }
+      _ => {
+        let result = driver.handle_transport_event(event)
+        if driver_event_closes_connection(result, false, driver.failed()) {
+          Closed
+        } else if result is Backpressure {
+          Blocked
+        } else {
+          Progressed
+        }
+      }
+    }
+  }
+  let port = @relay_core.RelayConnectionPort::with_transport_poll(
+    driver=RelayPumpDriver::{ pump: driver, },
+    poll_transport~,
+    input_backpressured=fn() { driver.input_backpressured() },
+  )
   match self.core.add_connection(port) {
-    Some(id) => self.connections[id] = { connection, driver, version, }
+    Some(id) => self.connections[id] = { connection, port, }
     None => self.closing_connections.push(connection)
   }
 }
@@ -575,69 +637,7 @@ fn driver_event_closes_connection(
 }
 
 ///|
-priv enum RelayEventPull {
-  Event(@native_transport.Event)
-  Blocked
-  Closed
-}
-
-///|
-fn[C : RelayConnectionOps] RelayEngine::pull_connection_event(
-  self : RelayEngine[C],
-  conn : RelayConnectionEntry[C],
-) -> RelayEventPull {
-  ignore(self)
-  if conn.driver.input_backpressured() {
-    Blocked
-  } else {
-    let next = conn.connection.next_event() catch { _ => return Closed }
-    Event(next)
-  }
-}
-
-///|
-fn[C : RelayConnectionOps] RelayEngine::handle_connected(
-  self : RelayEngine[C],
-  conn : RelayConnectionEntry[C],
-  id : Int64,
-) -> Bool {
-  let negotiated : Bytes? = conn.connection.negotiated_alpn() catch {
-    _ => {
-      @native_transport.ConnectionOps::close_connection(conn.connection, 0)
-      self.core.transport_closed(id)
-      return false
-    }
-  }
-  let version_matches = match negotiated {
-    Some(alpn) =>
-      match @protocol.version_from_alpn_bytes(alpn) {
-        Some(value) => value == conn.version
-        None => false
-      }
-    None => false
-  }
-  if !version_matches {
-    @native_transport.ConnectionOps::close_connection(conn.connection, 0)
-    self.core.transport_closed(id)
-    return false
-  }
-  let raw : @native_transport.DatagramSendCapability? = Some(
-    conn.connection.datagram_send_capability(),
-  ) catch {
-    _ => None
-  }
-  let capability : @relay_core.RelayDatagramCapability? = match raw {
-    Some(cap) => Some({ enabled: cap.enabled, max_length: cap.max_length, })
-    None => None
-  }
-  self.core.connected(id, capability)
-  self.core.connection_active(id)
-}
-
-///|
-fn[C : RelayConnectionOps] RelayEngine::drain_transport_events(
-  self : RelayEngine[C],
-) -> Unit {
+fn[C] RelayEngine::drain_transport_events(self : RelayEngine[C]) -> Unit {
   for id in sorted_connection_ids(self.connections) {
     guard self.connections.get(id) is Some(conn) else { continue }
     if !self.core.connection_active(id) {
@@ -646,33 +646,19 @@ fn[C : RelayConnectionOps] RelayEngine::drain_transport_events(
     }
     let mut running = true
     while running {
-      match self.pull_connection_event(conn) {
+      match conn.port.poll_transport() {
+        Progressed => ()
+        Idle | Blocked => running = false
+        Connected(capability) => {
+          self.core.connected(id, capability)
+          if !self.core.connection_active(id) {
+            self.core.transport_closed(id)
+            running = false
+          }
+        }
         Closed => {
           self.core.transport_closed(id)
           running = false
-        }
-        Blocked => running = false
-        Event(Timeout) => running = false
-        Event(Connected) =>
-          if !self.handle_connected(conn, id) {
-            running = false
-          }
-        Event(event) => {
-          let terminal = match event {
-            PeerClosed(_) | TransportClosed(_) | AllocationFailed => true
-            _ => false
-          }
-          let result = conn.driver.handle_transport_event(event)
-          if driver_event_closes_connection(
-              result,
-              terminal,
-              conn.driver.failed(),
-            ) {
-            self.core.transport_closed(id)
-            running = false
-          } else if result is Backpressure {
-            running = false
-          }
         }
       }
     }

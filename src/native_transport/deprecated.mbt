@@ -21,7 +21,7 @@ pub fn NativeClient::open(
     transport_config~,
     session_config~,
     driver_config~,
-    handshake_timeout_ms~,
+    handshake_timeout_ms=Some(handshake_timeout_ms),
     clock~,
   )
 }
