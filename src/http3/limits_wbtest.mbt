@@ -106,7 +106,7 @@ test "oversized field section closes connection" {
   server.on_stream_started(0L, Bidirectional)
   let data = test_concat([
     b"\x01",
-    encode_quic_varint((max_field_section_bytes + 1).to_uint64()),
+    encode_quic_varint((max_field_section_bytes + 1).to_uint64()).unwrap(),
   ])
   server.on_stream_data(0L, data)
   let actions = server.take_actions()
@@ -121,8 +121,8 @@ test "oversized field section closes connection" {
 test "oversized close capsule aborts the connect stream" {
   let server = established_server()
   let header = test_concat([
-    encode_quic_varint(0x2843UL),
-    encode_quic_varint((max_close_capsule_bytes + 1).to_uint64()),
+    encode_quic_varint(0x2843UL).unwrap(),
+    encode_quic_varint((max_close_capsule_bytes + 1).to_uint64()).unwrap(),
   ])
   server.on_stream_data(0L, http3_data_frame(header))
   let events = server.take_events()

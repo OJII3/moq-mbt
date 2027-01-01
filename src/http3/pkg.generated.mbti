@@ -2,6 +2,7 @@
 package "OJII3/moq-mbt/http3"
 
 import {
+  "OJII3/moq-mbt/vi64",
   "moonbitlang/core/debug",
 }
 
@@ -12,7 +13,7 @@ pub fn close_webtransport_data_frame(UInt32, String) -> Bytes
 
 pub fn decode_quic_varint(Bytes, Int32) -> (UInt64, Int32)?
 
-pub fn encode_quic_varint(UInt64) -> Bytes
+pub fn encode_quic_varint(UInt64) -> Result[Bytes, @vi64.QuicVarintError]
 
 pub fn http3_data_frame(Bytes) -> Bytes
 

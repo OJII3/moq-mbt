@@ -3,41 +3,54 @@
 let quic_varint_max : UInt64 = 0x3fffffffffffffffUL
 
 ///|
+/// Failure to encode a QUIC variable-length integer.
+#derive(Debug, Eq)
+#non_exhaustive
+pub(all) enum QuicVarintError {
+  /// The value exceeds 2^62 - 1.
+  ValueOutOfRange
+}
+
+///|
 /// Encode `value` as a QUIC variable-length integer (RFC 9000 §16).
 ///
-/// The shortest encoding is chosen. `value` must not exceed 2^62 - 1; larger
-/// values abort instead of silently truncating.
-pub fn encode_quic_varint(value : UInt64) -> Bytes {
+/// The shortest encoding is chosen. Returns `Err(ValueOutOfRange)` when
+/// `value` exceeds 2^62 - 1 instead of aborting.
+pub fn encode_quic_varint(value : UInt64) -> Result[Bytes, QuicVarintError] {
   if value > quic_varint_max {
-    abort("QUIC varint value exceeds 2^62 - 1")
+    Err(ValueOutOfRange)
+  } else if value <= 0x3fUL {
+    Ok(Bytes::from_array([value.to_byte()]))
+  } else if value <= 0x3fffUL {
+    Ok(
+      Bytes::from_array([
+        (0x40UL | (value >> 8)).to_byte(),
+        (value & 0xffUL).to_byte(),
+      ]),
+    )
+  } else if value <= 0x3fffffffUL {
+    Ok(
+      Bytes::from_array([
+        (0x80UL | (value >> 24)).to_byte(),
+        ((value >> 16) & 0xffUL).to_byte(),
+        ((value >> 8) & 0xffUL).to_byte(),
+        (value & 0xffUL).to_byte(),
+      ]),
+    )
+  } else {
+    Ok(
+      Bytes::from_array([
+        (0xc0UL | (value >> 56)).to_byte(),
+        ((value >> 48) & 0xffUL).to_byte(),
+        ((value >> 40) & 0xffUL).to_byte(),
+        ((value >> 32) & 0xffUL).to_byte(),
+        ((value >> 24) & 0xffUL).to_byte(),
+        ((value >> 16) & 0xffUL).to_byte(),
+        ((value >> 8) & 0xffUL).to_byte(),
+        (value & 0xffUL).to_byte(),
+      ]),
+    )
   }
-  if value <= 0x3fUL {
-    return Bytes::from_array([value.to_byte()])
-  }
-  if value <= 0x3fffUL {
-    return Bytes::from_array([
-      (0x40UL | (value >> 8)).to_byte(),
-      (value & 0xffUL).to_byte(),
-    ])
-  }
-  if value <= 0x3fffffffUL {
-    return Bytes::from_array([
-      (0x80UL | (value >> 24)).to_byte(),
-      ((value >> 16) & 0xffUL).to_byte(),
-      ((value >> 8) & 0xffUL).to_byte(),
-      (value & 0xffUL).to_byte(),
-    ])
-  }
-  Bytes::from_array([
-    (0xc0UL | (value >> 56)).to_byte(),
-    ((value >> 48) & 0xffUL).to_byte(),
-    ((value >> 40) & 0xffUL).to_byte(),
-    ((value >> 32) & 0xffUL).to_byte(),
-    ((value >> 24) & 0xffUL).to_byte(),
-    ((value >> 16) & 0xffUL).to_byte(),
-    ((value >> 8) & 0xffUL).to_byte(),
-    (value & 0xffUL).to_byte(),
-  ])
 }
 
 ///|
