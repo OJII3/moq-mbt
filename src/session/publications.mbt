@@ -108,12 +108,24 @@ pub fn Session::register_published_track(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  if track.is_reserved_namespace() {
+    return Err(ReservedNamespace)
+  }
+  match @protocol.unknown_mandatory_track_property(properties) {
+    Err(_) => return Err(InvalidTrackProperties)
+    Ok(Some(kind)) => return Err(UnknownMandatoryTrackProperty(kind))
+    Ok(None) => ()
+  }
+  match @protocol.default_publisher_group_order(properties) {
+    Ok(_) => ()
+    Err(_) => return Err(InvalidTrackProperties)
+  }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
   let dynamic_groups = match track_supports_dynamic_groups(properties) {
     Some(value) => value
-    None => return Err(UnexpectedMessage)
+    None => return Err(InvalidTrackProperties)
   }
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
@@ -165,6 +177,7 @@ fn Session::insert_local_published_track(
     parameters,
     desired_parameters: [],
     forward: subscription_forward(parameters),
+    group_order: subscription_group_order(parameters, properties),
     object_timeout: resolve_delivery_timeout(
       properties, parameters, @protocol.track_property_object_delivery_timeout,
     ),
@@ -258,18 +271,37 @@ fn Session::receive_peer_publication(
       return Ok([SendFin(stream, bytes)])
     }
   }
-  if self.control.goaway_sent() {
-    let error = match
-      @protocol.encode_request_error({
-        code: request_error_going_away,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }) {
+  if message.track.is_reserved_namespace() ||
+    @protocol.parameters_reference_reserved_namespace(parameters) {
+    let error = @protocol.RequestErrorMessage::does_not_exist()
+    let bytes = match @protocol.encode_request_error(error) {
       Ok(value) => value
       Err(error) => return Err(Encoding(error))
     }
-    return Ok([SendFin(stream, error)])
+    self.emit_notice(Publish(PeerPublicationRejectedNotice(token, error)))
+    return Ok([SendFin(stream, bytes)])
+  }
+  match @protocol.unknown_mandatory_track_property(message.properties) {
+    Err(_) => return Err(UnexpectedPeerMessage)
+    Ok(Some(_)) => {
+      let error = @protocol.RequestErrorMessage::unsupported_extension()
+      let bytes = match @protocol.encode_request_error(error) {
+        Ok(value) => value
+        Err(error) => return Err(Encoding(error))
+      }
+      self.emit_notice(Publish(PeerPublicationRejectedNotice(token, error)))
+      return Ok([SendFin(stream, bytes)])
+    }
+    Ok(None) => ()
+  }
+  if self.control.goaway_sent() || self.control.goaway_received() {
+    let error = @protocol.RequestErrorMessage::going_away()
+    let bytes = match @protocol.encode_request_error(error) {
+      Ok(value) => value
+      Err(codec_error) => return Err(Encoding(codec_error))
+    }
+    self.emit_notice(Publish(PeerPublicationRejectedNotice(token, error)))
+    return Ok([SendFin(stream, bytes)])
   }
   let track_alias = TrackAlias(message.track_alias)
   if self.requests.track_alias_request(track_alias) is Some(_) {
@@ -300,6 +332,7 @@ fn Session::receive_peer_publication(
     parameters,
     desired_parameters: [],
     forward,
+    group_order: subscription_group_order(parameters, message.properties),
     object_timeout: resolve_delivery_timeout(
       message.properties,
       parameters,

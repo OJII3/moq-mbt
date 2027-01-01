@@ -250,6 +250,16 @@ pub fn RequestId::to_string(Self) -> String
 pub fn RequestId::to_uint64(Self) -> UInt64
 pub impl Show for RequestId
 
+#derive(Eq, @debug.Debug)
+pub(all) struct RequestMigration {
+  request_id : RequestId
+  stream : StreamId
+  uri : Bytes
+  timeout_ms : UInt64
+  track : @protocol.TrackName?
+  parameters : Array[@protocol.MessageParameter]
+}
+
 #non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SendCompletion {
@@ -329,12 +339,14 @@ pub fn Session::reject_subscription_effects(Self, InboundRequest, @protocol.Requ
 pub fn Session::reject_subscription_update_effects(Self, InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[SessionEffects, SessionError]
 pub fn Session::reject_track_status_effects(Self, InboundRequest, @protocol.RequestErrorMessage) -> Result[SessionEffects, SessionError]
 pub fn Session::remove_published_track_effects(Self, RequestId) -> Result[SessionEffects, SessionError]
+pub fn Session::request_migration(Self, RequestId) -> RequestMigration?
 pub fn Session::send_fetch_object_effects(Self, RequestId, @protocol.FetchObject) -> Result[SessionEffects, SessionError]
 pub fn Session::send_fetch_range_end_effects(Self, RequestId, @protocol.FetchRangeEnd) -> Result[SessionEffects, SessionError]
-pub fn Session::send_goaway_effects(Self, UInt64) -> Result[SessionEffects, SessionError]
+pub fn Session::send_goaway_effects(Self, @protocol.GoAwayMessage) -> Result[SessionEffects, SessionError]
 pub fn Session::send_object_datagram_effects(Self, StreamId, @protocol.ObjectDatagram) -> Result[(DatagramToken, SessionEffects), SessionError]
 pub fn Session::send_object_datagram_for_track_effects(Self, @protocol.TrackName, @protocol.ObjectDatagram) -> Result[(Array[DatagramToken], SessionEffects), SessionError]
 pub fn Session::send_object_effects(Self, StreamId, @protocol.SubgroupFrame) -> Result[SessionEffects, SessionError]
+pub fn Session::send_request_goaway_effects(Self, StreamId, @protocol.GoAwayMessage) -> Result[SessionEffects, SessionError]
 pub fn Session::set_largest_published_location_effects(Self, RequestId, UInt64, UInt64) -> Result[SessionEffects, SessionError]
 pub fn Session::set_stream_delivery_capability(Self, committed~ : Bool, abort_after_fin~ : Bool) -> Unit
 pub fn Session::start_effects(Self) -> Result[SessionEffects, SessionError]
@@ -463,6 +475,11 @@ pub(all) enum SessionError {
   OutboundMalformedAuthToken
   DatagramSendUnavailable
   DatagramTooLarge(Int32, Int32)
+  ReservedNamespace
+  UnknownMandatoryTrackProperty(UInt64)
+  InvalidTrackProperties
+  InvalidGoAwayUri
+  ClientGoAwayUriNonEmpty
 }
 pub fn SessionError::category(Self) -> SessionErrorCategory
 pub fn SessionError::disposition(Self) -> SessionErrorDisposition

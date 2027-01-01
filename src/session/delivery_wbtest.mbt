@@ -459,7 +459,7 @@ test "invalid publisher Track Properties do not allocate a PUBLISH request" {
   let publisher = client_session_ready()
   assert_eq(
     publisher.publish_track(publisher_track(), 1UL, properties=b"\x02"),
-    Err(UnexpectedMessage),
+    Err(InvalidTrackProperties),
   )
   assert_eq(publisher.publish_track(publisher_track(), 1UL).unwrap().0, 0UL)
 }

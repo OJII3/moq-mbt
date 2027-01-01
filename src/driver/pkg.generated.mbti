@@ -186,12 +186,14 @@ pub fn SessionOperations::reject_subscription(Self, @session.InboundRequest, @pr
 pub fn SessionOperations::reject_subscription_update(Self, @session.InboundRequestUpdate, @protocol.RequestErrorMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::reject_track_status(Self, @session.InboundRequest, @protocol.RequestErrorMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::remove_published_track(Self, @session.RequestId) -> Result[Unit, SessionOperationError]
+pub fn SessionOperations::request_migration(Self, @session.RequestId) -> @session.RequestMigration?
 pub fn SessionOperations::send_fetch_object(Self, @session.RequestId, @protocol.FetchObject) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::send_fetch_range_end(Self, @session.RequestId, @protocol.FetchRangeEnd) -> Result[Unit, SessionOperationError]
-pub fn SessionOperations::send_goaway(Self, UInt64) -> Result[Unit, SessionOperationError]
+pub fn SessionOperations::send_goaway(Self, @protocol.GoAwayMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::send_object(Self, @session.StreamId, @protocol.SubgroupFrame) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::send_object_datagram(Self, @session.StreamId, @protocol.ObjectDatagram) -> Result[@session.DatagramToken, SessionOperationError]
 pub fn SessionOperations::send_object_datagram_for_track(Self, @protocol.TrackName, @protocol.ObjectDatagram) -> Result[Array[@session.DatagramToken], SessionOperationError]
+pub fn SessionOperations::send_request_goaway(Self, @session.StreamId, @protocol.GoAwayMessage) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::set_largest_published_location(Self, @session.RequestId, UInt64, UInt64) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::start(Self) -> Result[Unit, SessionOperationError]
 pub fn SessionOperations::state(Self) -> @session.SessionState

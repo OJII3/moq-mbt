@@ -1,15 +1,18 @@
 ///|
-fn relay_goaway_bytes(timeout_ms : UInt64) -> Bytes {
-  @protocol.encode_goaway({ uri: b"", timeout_ms, }).unwrap()
+fn relay_goaway_bytes(timeout_ms : UInt64, uri~ : Bytes = b"") -> Bytes {
+  @protocol.encode_goaway({ uri, timeout_ms, }).unwrap()
 }
 
 ///|
 fn send_peer_goaway(
   driver : @driver.SessionDriver[@test_support.ScriptedTransport],
   timeout_ms : UInt64,
+  uri~ : Bytes = b"",
 ) -> Unit {
   ignore(
-    driver.receive(StreamData(StreamId(11), relay_goaway_bytes(timeout_ms))),
+    driver.receive(
+      StreamData(StreamId(11), relay_goaway_bytes(timeout_ms, uri~)),
+    ),
   )
 }
 
@@ -34,7 +37,25 @@ fn transport_has_goaway(
 }
 
 ///|
-test "peer control GOAWAY still accepts a peer SUBSCRIBE" {
+fn transport_goaway_message(
+  calls : Array[@test_support.TransportCall],
+  stream : Int64,
+) -> @protocol.GoAwayMessage? {
+  for call in calls {
+    match call {
+      Send(StreamId(id), bytes, _) if id == stream =>
+        match @protocol.decode_control(bytes) {
+          Complete(GoAway(message), _) => return Some(message)
+          _ => ()
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+test "peer control GOAWAY rejects a new peer SUBSCRIBE with GOING_AWAY" {
   let harness = RelayHarness::new()
   harness.connect()
   let track = @protocol.TrackName::from_utf8_field("demo", "video")
@@ -47,7 +68,7 @@ test "peer control GOAWAY still accepts a peer SUBSCRIBE" {
   assert_false(transport_has_goaway(harness.transport.take_calls(), 10))
   harness.peer_subscribe(41, 2UL, track)
   harness.core.cycle(0UL)
-  assert_eq(harness.core.tracks[track_key(track)].links.length(), 1)
+  assert_eq(harness.core.tracks[track_key(track)].links.length(), 0)
   assert_true(harness.saw_send_on(41))
 }
 
@@ -143,6 +164,118 @@ test "relay drain sends GOAWAY and closes after the session drains" {
   harness.core.cycle(0UL)
   assert_true(harness.core.closed())
   assert_true(harness.closed.val)
+  assert_eq(harness.core.take_failures().length(), 0)
+}
+
+///|
+test "relay drain advertises the configured New Session URI" {
+  let config = {
+    ..RelayConfig::default(),
+    goaway_timeout_ms: 50UL,
+    goaway_uri: b"moqt://next",
+  }
+  let harness = RelayHarness::new(config~)
+  harness.connect()
+  ignore(harness.transport.take_calls())
+  harness.core.drain()
+  let calls = harness.transport.take_calls()
+  assert_eq(
+    transport_goaway_message(calls, 10),
+    Some({ uri: b"moqt://next", timeout_ms: 50UL, }),
+  )
+  let conn = harness.core.connections.get(harness.id).unwrap()
+  assert_true(conn.goaway_sent)
+  assert_eq(conn.drain_deadline_ms, Some(50UL))
+}
+
+///|
+test "peer control GOAWAY tracks the drain deadline" {
+  let harness = RelayHarness::new()
+  harness.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  harness.peer_publish(40, 0UL, track)
+  harness.core.cycle(0UL)
+  send_peer_goaway(harness.driver, 50UL)
+  harness.core.cycle(0UL)
+  let conn = harness.core.connections.get(harness.id).unwrap()
+  assert_true(conn.draining)
+  assert_eq(conn.peer_drain_deadline_ms, Some(50UL))
+  assert_eq(harness.core.next_deadline_ms(), Some(50UL))
+  harness.core.cycle(49UL)
+  assert_true(harness.core.connection_exists(harness.id))
+  harness.core.cycle(50UL)
+  assert_false(harness.core.connection_exists(harness.id))
+}
+
+///|
+test "server relay closes when a peer control GOAWAY carries a URI" {
+  let harness = RelayHarness::new()
+  harness.connect()
+  send_peer_goaway(harness.driver, 0UL, uri=b"moqt://peer")
+  harness.core.cycle(0UL)
+  assert_false(harness.core.connection_exists(harness.id))
+  assert_eq(harness.core.stats().unexpected_session_errors, 0UL)
+}
+
+///|
+test "peer control GOAWAY with zero timeout has no drain deadline" {
+  let harness = RelayHarness::new()
+  harness.connect()
+  let track = @protocol.TrackName::from_utf8_field("demo", "video")
+  harness.peer_publish(40, 0UL, track)
+  harness.core.cycle(0UL)
+  send_peer_goaway(harness.driver, 0UL)
+  harness.core.cycle(0UL)
+  let conn = harness.core.connections.get(harness.id).unwrap()
+  assert_true(conn.draining)
+  assert_eq(conn.peer_drain_deadline_ms, None)
+}
+
+///|
+test "relay drain rejects an oversized New Session URI and cleans up" {
+  let config = {
+    ..RelayConfig::default(),
+    goaway_timeout_ms: 50UL,
+    goaway_uri: Bytes::make(8193, b'x'),
+  }
+  let harness = RelayHarness::new(config~)
+  harness.connect()
+  ignore(harness.transport.take_calls())
+  harness.core.drain()
+  let conn = harness.core.connections.get(harness.id).unwrap()
+  assert_true(conn.closing)
+  assert_false(conn.goaway_sent)
+  assert_eq(harness.transport.take_calls().length(), 0)
+  harness.core.cycle(0UL)
+  assert_true(harness.core.closed())
+  let failures = harness.core.take_failures()
+  assert_eq(failures.length(), 1)
+  assert_true(failures[0] is UnexpectedSessionError(_, InvalidGoAwayUri))
+  assert_eq(harness.core.stats().unexpected_session_errors, 1UL)
+}
+
+///|
+test "relay drain accepts a maximum-length New Session URI" {
+  let config = {
+    ..RelayConfig::default(),
+    goaway_timeout_ms: 50UL,
+    goaway_uri: Bytes::make(8192, b'x'),
+  }
+  let harness = RelayHarness::new(config~)
+  harness.connect()
+  ignore(harness.transport.take_calls())
+  harness.core.drain()
+  let conn = harness.core.connections.get(harness.id).unwrap()
+  assert_true(conn.goaway_sent)
+  assert_false(conn.closing)
+  let message = transport_goaway_message(harness.transport.take_calls(), 10)
+  match message {
+    Some(value) => {
+      assert_eq(value.timeout_ms, 50UL)
+      assert_eq(value.uri.length(), 8192)
+    }
+    None => assert_true(false)
+  }
   assert_eq(harness.core.take_failures().length(), 0)
 }
 

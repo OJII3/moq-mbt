@@ -269,7 +269,7 @@ fn FetchDataDecoder::decode_next_inner(
       Err(error) => return Invalid(error)
     }
     let properties_start = end - value.length()
-    match validate_object_properties(value) {
+    match validate_object_property_values(value) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
@@ -532,7 +532,7 @@ fn FetchDataEncoder::write_frame(
 ) -> Result[Unit, CodecError] {
   match frame {
     FetchDataObject(object) =>
-      if !valid_object_properties(object.properties) {
+      if !valid_object_property_values(object.properties) {
         return Err(InvalidFetchObject)
       }
     FetchDataRangeEnd(_) => ()

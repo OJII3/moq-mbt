@@ -966,10 +966,27 @@ pub fn Session::close_effects(
 /// Effects-returning form of `Session::send_goaway`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
 pub fn Session::send_goaway_effects(
   self : Session,
-  timeout_ms : UInt64,
+  message : @protocol.GoAwayMessage,
 ) -> Result[SessionEffects, SessionError] {
   let notice_start = self.notices.length()
-  match self.send_goaway(timeout_ms) {
+  match self.send_goaway(message) {
+    Ok(actions) => Ok(self.effects_since(notice_start, actions))
+    Err(error) => {
+      self.rollback_notices(notice_start)
+      Err(error)
+    }
+  }
+}
+
+///|
+/// Effects-returning form of `Session::send_request_goaway`. Notices emitted by the call are returned in the same `SessionEffects` value as the actions.
+pub fn Session::send_request_goaway_effects(
+  self : Session,
+  stream : StreamId,
+  message : @protocol.GoAwayMessage,
+) -> Result[SessionEffects, SessionError] {
+  let notice_start = self.notices.length()
+  match self.send_request_goaway(stream, message) {
     Ok(actions) => Ok(self.effects_since(notice_start, actions))
     Err(error) => {
       self.rollback_notices(notice_start)

@@ -68,7 +68,7 @@ test "GOAWAY, pending update, cancellation, and late object events stay ordered"
   )
 
   assert_eq(
-    subscriber.send_goaway(0UL),
+    subscriber.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 0UL, b""))]),
   )
   assert_eq(

@@ -9,8 +9,10 @@ priv struct StreamRouter {
   peer_request_ids : Map[RequestId, StreamId]
   peer_update_ids : Map[RequestId, StreamId]
   peer_update_id_history : Array[RequestId]
-  request_goaway_streams : Map[StreamId, Bool]
+  request_goaway_messages : Map[StreamId, @protocol.GoAwayMessage]
   request_goaway_deadlines : Map[StreamId, UInt64]
+  sent_request_goaway_streams : Map[StreamId, Bool]
+  sent_request_goaway_deadlines : Map[StreamId, UInt64]
 }
 
 ///|
@@ -25,8 +27,10 @@ fn StreamRouter::new() -> StreamRouter {
     peer_request_ids: {},
     peer_update_ids: {},
     peer_update_id_history: [],
-    request_goaway_streams: {},
+    request_goaway_messages: {},
     request_goaway_deadlines: {},
+    sent_request_goaway_streams: {},
+    sent_request_goaway_deadlines: {},
   }
 }
 
@@ -41,8 +45,10 @@ fn StreamRouter::clear(self : StreamRouter) -> Unit {
   self.peer_request_ids.clear()
   self.peer_update_ids.clear()
   self.peer_update_id_history.clear()
-  self.request_goaway_streams.clear()
+  self.request_goaway_messages.clear()
   self.request_goaway_deadlines.clear()
+  self.sent_request_goaway_streams.clear()
+  self.sent_request_goaway_deadlines.clear()
 }
 
 ///|
@@ -282,9 +288,10 @@ fn StreamRouter::release_peer_request_ids_for_stream(
 fn StreamRouter::mark_request_goaway(
   self : StreamRouter,
   stream : StreamId,
+  message : @protocol.GoAwayMessage,
   deadline : UInt64?,
 ) -> Unit {
-  self.request_goaway_streams[stream] = true
+  self.request_goaway_messages[stream] = message
   match deadline {
     Some(value) => self.request_goaway_deadlines[stream] = value
     None => ()
@@ -296,7 +303,36 @@ fn StreamRouter::has_request_goaway(
   self : StreamRouter,
   stream : StreamId,
 ) -> Bool {
-  self.request_goaway_streams.get(stream) is Some(_)
+  self.request_goaway_messages.get(stream) is Some(_)
+}
+
+///|
+fn StreamRouter::request_goaway_message(
+  self : StreamRouter,
+  stream : StreamId,
+) -> @protocol.GoAwayMessage? {
+  self.request_goaway_messages.get(stream)
+}
+
+///|
+fn StreamRouter::mark_sent_request_goaway(
+  self : StreamRouter,
+  stream : StreamId,
+  deadline : UInt64?,
+) -> Unit {
+  self.sent_request_goaway_streams[stream] = true
+  match deadline {
+    Some(value) => self.sent_request_goaway_deadlines[stream] = value
+    None => ()
+  }
+}
+
+///|
+fn StreamRouter::has_sent_request_goaway(
+  self : StreamRouter,
+  stream : StreamId,
+) -> Bool {
+  self.sent_request_goaway_streams.get(stream) is Some(_)
 }
 
 ///|
@@ -304,8 +340,10 @@ fn StreamRouter::clear_request_goaway(
   self : StreamRouter,
   stream : StreamId,
 ) -> Unit {
-  self.request_goaway_streams.remove(stream)
+  self.request_goaway_messages.remove(stream)
   self.request_goaway_deadlines.remove(stream)
+  self.sent_request_goaway_streams.remove(stream)
+  self.sent_request_goaway_deadlines.remove(stream)
 }
 
 ///|
@@ -314,6 +352,7 @@ fn StreamRouter::clear_request_goaway_deadline(
   stream : StreamId,
 ) -> Unit {
   self.request_goaway_deadlines.remove(stream)
+  self.sent_request_goaway_deadlines.remove(stream)
 }
 
 ///|
@@ -334,12 +373,32 @@ fn StreamRouter::take_expired_request_goaways(
 }
 
 ///|
+fn StreamRouter::take_expired_sent_request_goaways(
+  self : StreamRouter,
+  now_ms : UInt64,
+) -> Array[StreamId] {
+  let expired : Array[StreamId] = []
+  for (stream, deadline) in self.sent_request_goaway_deadlines {
+    if now_ms >= deadline {
+      expired.push(stream)
+    }
+  }
+  for stream in expired {
+    self.sent_request_goaway_deadlines.remove(stream)
+  }
+  expired
+}
+
+///|
 fn StreamRouter::earliest_request_goaway_deadline(
   self : StreamRouter,
   earliest : UInt64?,
 ) -> UInt64? {
   let mut result = earliest
   for (_, deadline) in self.request_goaway_deadlines {
+    result = @moq_primitives.min_deadline(result, Some(deadline))
+  }
+  for (_, deadline) in self.sent_request_goaway_deadlines {
     result = @moq_primitives.min_deadline(result, Some(deadline))
   }
   result

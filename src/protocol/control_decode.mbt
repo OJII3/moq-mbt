@@ -363,7 +363,7 @@ pub fn decode_control_with_context_view(
       Ok(value) => value
       Err(error) => return Invalid(error)
     }
-    if code != request_error_code_redirect && offset != end {
+    if code != request_error_redirect && offset != end {
       return control_error(MalformedControlMessage, ControlMessageField, offset)
     }
     Complete(

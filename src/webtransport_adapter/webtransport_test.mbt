@@ -1033,7 +1033,7 @@ async fn webtransport_session_driver_timer_follows_earliest_deadline() -> Unit {
     None => fail("session driver stopped before control stream opened")
   }
   assert_eq(ffi_last_timer_delay(), 1000)
-  match driver.operations().send_goaway(5000UL) {
+  match driver.operations().send_goaway({ uri: b"", timeout_ms: 5000UL, }) {
     Ok(_) => ()
     Err(error) => fail(error.message())
   }

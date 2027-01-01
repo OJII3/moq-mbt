@@ -268,8 +268,20 @@ fn SubgroupDecoder::decode_next_inner(
         saturating_frame_end_offset(after_properties_length, properties_length),
       )
     }
-    let properties_end = after_properties_length + properties_length.to_int()
-    let value = input[after_properties_length:properties_end].to_owned()
+    let properties_start = after_properties_length
+    let properties_end = properties_start + properties_length.to_int()
+    let value = input[properties_start:properties_end].to_owned()
+    match validate_object_property_values(value) {
+      Ok(_) => ()
+      Err(error) =>
+        return Invalid(
+          DecodeError::new(
+            error.cause(),
+            ObjectPropertiesField,
+            properties_start + error.offset,
+          ),
+        )
+    }
     next = properties_end
     value
   } else {
@@ -348,6 +360,10 @@ fn object_header_delta(
 ) -> Result[UInt64, CodecError] {
   if !header.has_properties && !object_header.properties.is_empty() {
     return Err(InvalidSubgroup)
+  }
+  match validate_object_property_values(object_header.properties) {
+    Err(_) => return Err(InvalidTrackProperties)
+    Ok(_) => ()
   }
   if object_header.status != Normal &&
     (

@@ -1221,7 +1221,10 @@ test "closed session exposes explicit closure and ignores later events" {
   assert_eq(session.receive(StreamData(StreamId(10), b"x")), Ok([]))
   assert_eq(session.take_notices(), [])
   assert_eq(session.start(), Err(SessionClosed))
-  assert_eq(session.send_goaway(0UL), Err(SessionClosed))
+  assert_eq(
+    session.send_goaway({ uri: b"", timeout_ms: 0UL, }),
+    Err(SessionClosed),
+  )
   assert_eq(session.close(0UL, b""), [])
 }
 

@@ -82,6 +82,8 @@ test "relay config defaults and bounded cache limits" {
   assert_eq(config.max_namespaces, 1024UL)
   assert_eq(config.max_upstream_fetch_jobs, 256UL)
   assert_eq(config.max_request_wait_ms, 60000UL)
+  assert_eq(config.goaway_uri, b"")
+  assert_true(config.priority_scheduling)
 
   let count_bounded = TrackCache::with_limits(1024UL, 2UL)
   count_bounded.put(cached_test_object(0UL, 0UL, b"a"))

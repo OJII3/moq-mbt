@@ -549,6 +549,17 @@ fn RelayCore::handle_upstream_fetch_response(
       return
     }
   }
+  if relay_has_unknown_mandatory_track_property(response.track_properties) ||
+    relay_has_unknown_mandatory_track_property(hub.properties) {
+    self.reject_fetch_with_error(
+      downstream,
+      job.downstream_token,
+      @protocol.RequestErrorMessage::unsupported_extension(),
+    )
+    self.cancel_upstream_fetch_request(job)
+    self.cleanup_upstream_fetch_job(job.id)
+    return
+  }
   let adjusted = upstream_fetch_ok_for_downstream(
     response,
     job.downstream_parameters,
@@ -566,8 +577,9 @@ fn RelayCore::handle_upstream_fetch_response(
     Err(Session(error)) => {
       self.record_session_error(downstream.id, error)
       let code = match error {
-        InvalidFetchRange | InvalidFilter => 0x11UL
-        _ => 0x0UL
+        InvalidFetchRange | InvalidFilter =>
+          @protocol.request_error_invalid_range
+        _ => @protocol.request_error_internal
       }
       self.reject_fetch(downstream, job.downstream_token, code)
       self.abort_upstream_fetch_job(job, true)
@@ -703,12 +715,9 @@ fn RelayCore::expire_upstream_fetches(self : RelayCore) -> Unit {
     return
   }
   let now = self.now_ms
-  let timeout = @protocol.RequestErrorMessage::{
-    code: 0x02UL,
-    retry_interval: 0UL,
-    reason: b"",
-    redirect: b"",
-  }
+  let timeout = @protocol.RequestErrorMessage::new(
+    @protocol.request_error_timeout,
+  )
   for job_id in sorted_int64_keys(self.upstream_fetches) {
     guard self.upstream_fetches.get(job_id) is Some(job) else { continue }
     if job.closed {
@@ -836,12 +845,7 @@ fn RelayCore::fail_upstream_fetches_for_publisher(
   for (_, job_id) in conn.upstream_fetch_jobs {
     job_ids.push(job_id)
   }
-  let error = @protocol.RequestErrorMessage::{
-    code: 0x0UL,
-    retry_interval: 0UL,
-    reason: b"",
-    redirect: b"",
-  }
+  let error = @protocol.RequestErrorMessage::internal_error()
   for job_id in @moq_primitives.sorted_int64s(job_ids) {
     match self.upstream_fetches.get(job_id) {
       Some(job) => self.fail_upstream_fetch_job(job, error)

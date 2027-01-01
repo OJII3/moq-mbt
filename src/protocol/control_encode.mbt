@@ -260,7 +260,7 @@ fn write_control_message(
       finish_control_frame(writer, length_offset)
     }
     GoAway(value) => {
-      if value.uri.length() > max_goaway_uri {
+      if !goaway_uri_valid(value.uri) {
         return Err(InvalidGoAwayUri)
       }
       let length_offset = begin_control_frame(writer, message_goaway)
@@ -276,7 +276,7 @@ fn write_control_message(
       if value.reason.length() > max_reason_length {
         return Err(MalformedControlMessage)
       }
-      if value.code != request_error_code_redirect && !value.redirect.is_empty() {
+      if value.code != request_error_redirect && !value.redirect.is_empty() {
         return Err(MalformedControlMessage)
       }
       let length_offset = begin_control_frame(writer, message_request_error)
@@ -473,6 +473,12 @@ pub fn encode_fetch_ok(message : FetchOkMessage) -> Result[Bytes, EncodeError] {
 #warnings("-missing_doc")
 pub fn encode_goaway(message : GoAwayMessage) -> Result[Bytes, EncodeError] {
   encode_control(GoAway(message), AnyStream)
+}
+
+///|
+/// Whether a GOAWAY New Session URI fits the Draft 22 §9.2 8,192-byte limit.
+pub fn goaway_uri_valid(uri : Bytes) -> Bool {
+  uri.length() <= max_goaway_uri
 }
 
 ///|

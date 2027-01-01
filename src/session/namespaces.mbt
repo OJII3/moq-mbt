@@ -56,18 +56,28 @@ fn Session::receive_peer_namespace_publication(
       return Ok([SendFin(stream, bytes)])
     }
   }
-  if self.control.goaway_sent() {
-    let error = match
-      @protocol.encode_request_error({
-        code: request_error_going_away,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }) {
+  if message.track_namespace.is_reserved() ||
+    @protocol.parameters_reference_reserved_namespace(parameters) {
+    let error = @protocol.RequestErrorMessage::does_not_exist()
+    let bytes = match @protocol.encode_request_error(error) {
       Ok(value) => value
       Err(error) => return Err(Encoding(error))
     }
-    return Ok([SendFin(stream, error)])
+    self.emit_notice(
+      Namespace(PeerNamespacePublicationRejectedNotice(token, error)),
+    )
+    return Ok([SendFin(stream, bytes)])
+  }
+  if self.control.goaway_sent() || self.control.goaway_received() {
+    let error = @protocol.RequestErrorMessage::going_away()
+    let bytes = match @protocol.encode_request_error(error) {
+      Ok(value) => value
+      Err(codec_error) => return Err(Encoding(codec_error))
+    }
+    self.emit_notice(
+      Namespace(PeerNamespacePublicationRejectedNotice(token, error)),
+    )
+    return Ok([SendFin(stream, bytes)])
   }
   self.requests.namespaces.namespace_requests[request_id] = {
     track_namespace: message.track_namespace,
@@ -252,6 +262,9 @@ fn Session::publish_namespace(
   match self.ensure_new_request_allowed() {
     Ok(_) => ()
     Err(error) => return Err(error)
+  }
+  if track_namespace.is_reserved() {
+    return Err(ReservedNamespace)
   }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
@@ -633,7 +646,7 @@ fn Session::receive_namespace_response(
             )
             actions
           }
-          (Accepted, GoAway(goaway)) =>
+          (_, GoAway(goaway)) =>
             match self.receive_request_goaway(stream, goaway) {
               Ok(actions) => actions
               Err(error) => return Err(error)
@@ -728,13 +741,19 @@ fn Session::receive_peer_namespace_update(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  if @protocol.parameters_reference_reserved_namespace(parameters) {
+    let rejected_updates = request.pending_updates.map(fn(pending) { pending.0 })
+    rejected_updates.push(update_id)
+    return self.reject_namespace_updates(
+      stream,
+      request_id,
+      request,
+      rejected_updates,
+      @protocol.RequestErrorMessage::does_not_exist(),
+    )
+  }
   if self.control.goaway_sent() {
-    let error = @protocol.RequestErrorMessage::{
-      code: request_error_going_away,
-      retry_interval: 0UL,
-      reason: b"",
-      redirect: b"",
-    }
+    let error = @protocol.RequestErrorMessage::going_away()
     let bytes = match @protocol.encode_request_error(error) {
       Ok(value) => value
       Err(value) => return Err(Encoding(value))
@@ -756,7 +775,7 @@ fn Session::receive_peer_namespace_update(
     let actions = self.end_namespace_request(
       stream,
       request_id,
-      Cancel(request_reset_going_away),
+      Cancel(@protocol.stream_reset_going_away),
     )
     self.release_peer_update_ids(rejected_updates)
     return Ok(self.finish_actions([SendFin(stream, bytes)] + actions))

@@ -382,6 +382,21 @@ pub(all) enum SessionError {
   OutboundMalformedAuthToken
   DatagramSendUnavailable
   DatagramTooLarge(Int32, Int32)
+  /// Draft 22 §2.4.3/§6.5: the request names a reserved `.` or `.session`
+  /// Track Namespace. Local requests reject it before sending.
+  ReservedNamespace
+  /// Draft 22 §3.7: Track Properties contain a Mandatory Track Property kind
+  /// (0x4000-0x7FFF) that this implementation does not support.
+  UnknownMandatoryTrackProperty(UInt64)
+  /// Track Properties are malformed or contain an invalid value (for example
+  /// DEFAULT_PUBLISHER_GROUP_ORDER outside 1-2).
+  InvalidTrackProperties
+  /// Draft 22 §9.2: the New Session URI in a locally sent GOAWAY exceeds the
+  /// 8,192-byte limit.
+  InvalidGoAwayUri
+  /// Draft 22 §9.2: a client must send a zero-length New Session URI in any
+  /// GOAWAY.
+  ClientGoAwayUriNonEmpty
 }
 
 ///|

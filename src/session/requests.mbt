@@ -18,6 +18,7 @@ priv struct ClientRequest {
   mut desired_parameters : Array[@protocol.MessageParameter]
   mut forward : Bool
   mut properties : Bytes
+  mut group_order : @protocol.FetchGroupOrder
   mut object_timeout : UInt64
   mut subgroup_timeout : UInt64
   mut joining_location : @protocol.FetchLocation?
@@ -25,6 +26,17 @@ priv struct ClientRequest {
   mut update_failed : Bool
   fill_parameters : Array[@protocol.MessageParameter]?
   namespace_publisher : Bool
+}
+
+///|
+fn subscription_group_order(
+  parameters : Array[@protocol.MessageParameter],
+  track_properties : Bytes,
+) -> @protocol.FetchGroupOrder {
+  match @protocol.effective_group_order(parameters, track_properties) {
+    Ok(order) => order
+    Err(_) => Ascending
+  }
 }
 
 ///|
@@ -194,6 +206,7 @@ priv struct InboundSubscription {
   mut publisher_request_id : RequestId?
   parameters : Array[@protocol.MessageParameter]
   core : RequestCore
+  mut group_order : @protocol.FetchGroupOrder
 }
 
 ///|
@@ -511,72 +524,102 @@ fn Session::receive_response(
             []
           }
           (Subscribing, SubscribeOk(response)) if !request.is_accepted() =>
-            match track_supports_dynamic_groups(response.properties) {
-              None =>
-                self.end_session(
-                  Local(close_protocol_violation, b""),
-                  Some(close_protocol_violation),
-                  b"",
+            match
+              @protocol.unknown_mandatory_track_property(response.properties) {
+              Err(_) => return Err(UnexpectedPeerMessage)
+              Ok(Some(_)) => {
+                let error = @protocol.RequestErrorMessage::unsupported_extension()
+                let cancel_code = @protocol.stream_reset_cancelled
+                let fill_actions = self.remove_fill_fetches(
+                  request_id, cancel_code,
                 )
-              Some(dynamic_groups) => {
-                if self.requests.track_alias_request(
-                    TrackAlias(response.track_alias),
-                  )
-                  is Some(_) {
-                  return Err(AliasInUse)
-                }
-                self.requests.track_requests.aliases[TrackAlias(
-                  response.track_alias,
-                )] = request_id
-                request.track_alias = Some(TrackAlias(response.track_alias))
-                request.dynamic_groups = dynamic_groups
-                let subscriber_parameters = request.parameters
-                request.parameters = response.parameters
-                request.forward = subscription_forward(request.parameters)
-                request.properties = response.properties
-                request.object_timeout = resolve_delivery_timeout(
-                  response.properties,
-                  subscriber_parameters,
-                  @protocol.track_property_object_delivery_timeout,
-                )
-                request.subgroup_timeout = resolve_delivery_timeout(
-                  response.properties,
-                  subscriber_parameters,
-                  @protocol.track_property_subgroup_delivery_timeout,
-                )
-                self.update_desired_subscription_parameters(
-                  request.track,
-                  request.desired_parameters,
-                )
-                request.joining_location = match
-                  subscription_largest_location(response.parameters) {
-                  Some((group_id, object_id)) =>
-                    Some({ group: group_id, object: object_id, })
-                  None => None
-                }
-                let fill_actions = self.update_local_fill_range(
+                let early_actions = self.cleanup_early_data_for_request(
                   request_id,
-                  request.track,
-                  response.parameters,
+                  request,
+                  Some(cancel_code),
                 )
-                request.mark_accepted()
+                let cancel_actions = self.end_request_stream(
+                  stream,
+                  Cancel(cancel_code),
+                )
+                request.mark_terminal()
                 self.emit_notice(
-                  Subscribe(
-                    LocalSubscribeEstablishedNotice(
-                      request_id,
-                      TrackAlias(response.track_alias),
-                    ),
-                  ),
+                  Subscribe(LocalSubscribeRejectedNotice(request_id, error)),
                 )
-                let track_alias = TrackAlias(response.track_alias)
-                self.drain_early_datagrams_for_alias(track_alias)
-                let early_actions = match
-                  self.drain_early_object_streams_for_alias(track_alias) {
-                  Ok(value) => value
-                  Err(error) => return Err(error)
-                }
-                fill_actions + early_actions
+                fill_actions + early_actions + cancel_actions
               }
+              Ok(None) =>
+                match track_supports_dynamic_groups(response.properties) {
+                  None =>
+                    self.end_session(
+                      Local(@protocol.session_error_protocol_violation, b""),
+                      Some(@protocol.session_error_protocol_violation),
+                      b"",
+                    )
+                  Some(dynamic_groups) => {
+                    if self.requests.track_alias_request(
+                        TrackAlias(response.track_alias),
+                      )
+                      is Some(_) {
+                      return Err(AliasInUse)
+                    }
+                    self.requests.track_requests.aliases[TrackAlias(
+                      response.track_alias,
+                    )] = request_id
+                    request.track_alias = Some(TrackAlias(response.track_alias))
+                    request.dynamic_groups = dynamic_groups
+                    let subscriber_parameters = request.parameters
+                    request.parameters = response.parameters
+                    request.forward = subscription_forward(request.parameters)
+                    request.properties = response.properties
+                    request.group_order = subscription_group_order(
+                      subscriber_parameters,
+                      response.properties,
+                    )
+                    request.object_timeout = resolve_delivery_timeout(
+                      response.properties,
+                      subscriber_parameters,
+                      @protocol.track_property_object_delivery_timeout,
+                    )
+                    request.subgroup_timeout = resolve_delivery_timeout(
+                      response.properties,
+                      subscriber_parameters,
+                      @protocol.track_property_subgroup_delivery_timeout,
+                    )
+                    self.update_desired_subscription_parameters(
+                      request.track,
+                      request.desired_parameters,
+                    )
+                    request.joining_location = match
+                      subscription_largest_location(response.parameters) {
+                      Some((group_id, object_id)) =>
+                        Some({ group: group_id, object: object_id, })
+                      None => None
+                    }
+                    let fill_actions = self.update_local_fill_range(
+                      request_id,
+                      request.track,
+                      response.parameters,
+                    )
+                    request.mark_accepted()
+                    self.emit_notice(
+                      Subscribe(
+                        LocalSubscribeEstablishedNotice(
+                          request_id,
+                          TrackAlias(response.track_alias),
+                        ),
+                      ),
+                    )
+                    let track_alias = TrackAlias(response.track_alias)
+                    self.drain_early_datagrams_for_alias(track_alias)
+                    let early_actions = match
+                      self.drain_early_object_streams_for_alias(track_alias) {
+                      Ok(value) => value
+                      Err(error) => return Err(error)
+                    }
+                    fill_actions + early_actions
+                  }
+                }
             }
           (Publishing, RequestError(error)) if !request.is_accepted() => {
             request.mark_terminal()
@@ -1038,6 +1081,18 @@ fn Session::publish_track(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  if track.is_reserved_namespace() {
+    return Err(ReservedNamespace)
+  }
+  match @protocol.unknown_mandatory_track_property(properties) {
+    Err(_) => return Err(InvalidTrackProperties)
+    Ok(Some(kind)) => return Err(UnknownMandatoryTrackProperty(kind))
+    Ok(None) => ()
+  }
+  match @protocol.default_publisher_group_order(properties) {
+    Ok(_) => ()
+    Err(_) => return Err(InvalidTrackProperties)
+  }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
@@ -1050,7 +1105,7 @@ fn Session::publish_track(
   }
   let dynamic_groups = match track_supports_dynamic_groups(properties) {
     Some(value) => value
-    None => return Err(UnexpectedMessage)
+    None => return Err(InvalidTrackProperties)
   }
   if range_filters_invalid(parameters, self.peer_max_filter_ranges) {
     return Err(InvalidFilter)
@@ -1079,6 +1134,7 @@ fn Session::publish_track(
     parameters,
     desired_parameters: [],
     forward: subscription_forward(parameters),
+    group_order: subscription_group_order(parameters, properties),
     object_timeout: resolve_delivery_timeout(
       properties, parameters, @protocol.track_property_object_delivery_timeout,
     ),
@@ -1131,6 +1187,9 @@ fn Session::start_subscription_request(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  if track.is_reserved_namespace() {
+    return Err(ReservedNamespace)
+  }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
@@ -1166,6 +1225,7 @@ fn Session::start_subscription_request(
     parameters,
     desired_parameters,
     forward: subscription_forward(parameters),
+    group_order: subscription_group_order(parameters, b""),
     object_timeout: resolve_delivery_timeout(
       b"", parameters, @protocol.track_property_object_delivery_timeout,
     ),

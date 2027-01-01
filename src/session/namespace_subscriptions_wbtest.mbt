@@ -1240,3 +1240,20 @@ test "namespace subscription enumerates previously published application namespa
     Namespace(PeerNamespaceDiscoveredNotice(InboundRequest::new(1UL, 40), ns)),
   ])
 }
+
+///|
+test "request GOAWAY migrates a pending SUBSCRIBE_NAMESPACE request" {
+  let client = client_session_ready()
+  let prefix = test_namespace([b"example"])
+  let (request_id, _) = client.subscribe_namespace(prefix).unwrap()
+  ignore(
+    client.receive(StreamOpened(Request(request_id), StreamId(30))).unwrap(),
+  )
+  ignore(client.take_notices())
+  let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
+  assert_eq(client.receive(StreamData(StreamId(30), goaway)), Ok([]))
+  assert_eq(client.take_notices(), [
+    Lifecycle(RequestGoAwayReceivedNotice(request_id, StreamId(30), b"", 0UL)),
+  ])
+  assert_eq(client.state(), Active)
+}

@@ -376,6 +376,9 @@ fn Session::fetch_track(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  if track.is_reserved_namespace() {
+    return Err(ReservedNamespace)
+  }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
@@ -383,9 +386,6 @@ fn Session::fetch_track(
       fetch_core_point(start),
       fetch_core_point(end),
     ) {
-    return Err(InvalidFetchRange)
-  }
-  if !valid_fetch_group_order(parameters) {
     return Err(InvalidFetchRange)
   }
   let filter = match location_filter_from_fetch_range(start, end) {
@@ -816,7 +816,9 @@ fn Session::start_inbound_fetch_data(
     }
     if !request.object_drain.can_observe_stream() {
       self.router.set_stream_kind(stream, Discarded)
-      return Ok([StopReceiving(stream, close_protocol_violation)])
+      return Ok([
+        StopReceiving(stream, @protocol.session_error_protocol_violation),
+      ])
     }
   }
   if fetch.data_finished ||
@@ -828,9 +830,7 @@ fn Session::start_inbound_fetch_data(
   if fetch.fill && fetch.locally_initiated {
     self.note_request_object_stream_opened(fetch.drain_owner())
   }
-  let decoder = @protocol.FetchDataDecoder::new(
-    Session::fetch_group_order(fetch.parameters),
-  )
+  let decoder = @protocol.FetchDataDecoder::new(self.fetch_group_order(fetch))
   self.requests.fetch.inbound_fetch_request_ids[request_id] = stream
   self.requests.fetch.inbound_fetch_streams[stream] = {
     request_id,
@@ -883,9 +883,7 @@ fn Session::start_outbound_fetch_data(
   fetch.data_stream = Some(stream)
   self.requests.fetch.outgoing_fetch_streams[stream] = {
     request_id,
-    encoder: @protocol.FetchDataEncoder::new(
-      Session::fetch_group_order(fetch.parameters),
-    ),
+    encoder: @protocol.FetchDataEncoder::new(self.fetch_group_order(fetch)),
     finishing: false,
     pending_send_count: 1UL,
   }
@@ -1244,36 +1242,56 @@ fn Session::receive_fetch_response(
         }
         let remainder = fetch.core.response_buffer.take_remainder()
         let frame_actions : Array[SessionAction] = match message {
-          FetchOk(response) if fetch.core.state.is_pending() => {
-            let end_location = exclusive_end_from_inclusive(
-              response.end_location,
-            )
-            if response.end_location.group < fetch.start.group ||
-              (
-                response.end_location.group == fetch.start.group &&
-                response.end_location.object < fetch.start.object
+          FetchOk(response) if fetch.core.state.is_pending() =>
+            match
+              @protocol.unknown_mandatory_track_property(
+                response.track_properties,
               ) {
-              return Err(InvalidFetchRange)
+              Err(_) => return Err(UnexpectedPeerMessage)
+              Ok(Some(_)) => {
+                let error = @protocol.RequestErrorMessage::unsupported_extension()
+                self.terminate_fetch(
+                  fetch,
+                  [],
+                  Some(Fetch(LocalFetchFailedNotice(request_id, error))),
+                  StopFetchData(@protocol.stream_reset_cancelled),
+                )
+              }
+              Ok(None) => {
+                let end_location = exclusive_end_from_inclusive(
+                  response.end_location,
+                )
+                if response.end_location.group < fetch.start.group ||
+                  (
+                    response.end_location.group == fetch.start.group &&
+                    response.end_location.object < fetch.start.object
+                  ) {
+                  return Err(InvalidFetchRange)
+                }
+                if !fetch_location_not_after(end_location, fetch.end) {
+                  return Err(InvalidFetchRange)
+                }
+                fetch.end_location = Some(end_location)
+                fetch.end_of_track = response.end_of_track == 1
+                fetch.core.state = Accepted
+                self.emit_notice(
+                  Fetch(LocalFetchAcceptedNotice(request_id, stream)),
+                )
+                self.emit_notice(
+                  Fetch(
+                    LocalFetchResponseAcceptedNotice(
+                      request_id, stream, response,
+                    ),
+                  ),
+                )
+                if fetch.end_of_track {
+                  self.emit_notice(
+                    Fetch(LocalFetchEndOfTrackNotice(request_id)),
+                  )
+                }
+                self.complete_inbound_fetch_if_ready(fetch)
+              }
             }
-            if !fetch_location_not_after(end_location, fetch.end) {
-              return Err(InvalidFetchRange)
-            }
-            fetch.end_location = Some(end_location)
-            fetch.end_of_track = response.end_of_track == 1
-            fetch.core.state = Accepted
-            self.emit_notice(
-              Fetch(LocalFetchAcceptedNotice(request_id, stream)),
-            )
-            self.emit_notice(
-              Fetch(
-                LocalFetchResponseAcceptedNotice(request_id, stream, response),
-              ),
-            )
-            if fetch.end_of_track {
-              self.emit_notice(Fetch(LocalFetchEndOfTrackNotice(request_id)))
-            }
-            self.complete_inbound_fetch_if_ready(fetch)
-          }
           RequestError(error) if fetch.core.state.is_pending() =>
             self.terminate_fetch(
               fetch,
@@ -1346,12 +1364,7 @@ fn Session::receive_fetch_response(
               return Ok(actions + termination)
             }
             if self.control.goaway_sent() {
-              let error = @protocol.RequestErrorMessage::{
-                code: request_error_going_away,
-                retry_interval: 0UL,
-                reason: b"",
-                redirect: b"",
-              }
+              let error = @protocol.RequestErrorMessage::going_away()
               let error_bytes = match @protocol.encode_request_error(error) {
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
@@ -1539,23 +1552,55 @@ fn Session::reject_fetch_update(
 }
 
 ///|
+/// Draft 22 §9.20.8: an explicit GROUP_ORDER on the FETCH wins, otherwise a
+/// FETCH defaults to Ascending. A fill FETCH inherits its owning subscription's
+/// effective order (which may come from DEFAULT_PUBLISHER_GROUP_ORDER).
 fn Session::fetch_group_order(
-  parameters : Array[@protocol.MessageParameter],
+  self : Session,
+  fetch : ClientFetch,
 ) -> @protocol.FetchGroupOrder {
-  for parameter in parameters {
-    if parameter is GroupOrder(order) {
-      return order
-    }
+  match @protocol.effective_group_order(fetch.parameters, b"") {
+    Err(_) => Ascending
+    Ok(order) =>
+      if order != Ascending || has_group_order_parameter(fetch.parameters) {
+        order
+      } else if fetch.fill {
+        self.fill_owner_group_order(fetch.drain_owner()).unwrap_or(Ascending)
+      } else {
+        Ascending
+      }
   }
-  Ascending
 }
 
 ///|
-fn valid_fetch_group_order(
+fn Session::fill_owner_group_order(
+  self : Session,
+  owner : RequestId,
+) -> @protocol.FetchGroupOrder? {
+  match self.requests.track_request(owner) {
+    Some(request) => Some(request.group_order)
+    None => {
+      let mut result : @protocol.FetchGroupOrder? = None
+      for (_, inbound) in self.requests.track_requests.inbound_subscriptions {
+        if inbound.request_id == owner {
+          result = Some(inbound.group_order)
+        }
+      }
+      result
+    }
+  }
+}
+
+///|
+fn has_group_order_parameter(
   parameters : Array[@protocol.MessageParameter],
 ) -> Bool {
-  ignore(parameters)
-  true
+  for parameter in parameters {
+    if parameter is GroupOrder(_) {
+      return true
+    }
+  }
+  false
 }
 
 ///|

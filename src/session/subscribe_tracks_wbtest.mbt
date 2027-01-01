@@ -464,7 +464,7 @@ test "inbound SUBSCRIBE_TRACKS answers pending update after peer FIN and rejects
 
   let goaway = client_session_ready()
   tracks_accept(goaway, 1UL, 42, tracks_prefix([b"a"]))
-  ignore(goaway.send_goaway(0UL).unwrap())
+  ignore(goaway.send_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap())
   ignore(goaway.take_notices())
   let error = tracks_error(6UL)
   assert_eq(
@@ -500,7 +500,7 @@ test "GOAWAY rejects a new inbound SUBSCRIBE_TRACKS update with earlier pending 
   let publisher = client_session_ready()
   tracks_accept(publisher, 1UL, 40, tracks_prefix([b"a"]))
   let first = tracks_send_update(publisher, 40, 3UL, tracks_prefix([b"b"]))
-  ignore(publisher.send_goaway(0UL).unwrap())
+  ignore(publisher.send_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap())
   ignore(publisher.take_notices())
   let error = tracks_error(6UL)
   assert_eq(
@@ -737,12 +737,10 @@ test "SUBSCRIBE_TRACKS rejects overlapping namespace prefixes" {
   }
   assert_eq(publisher.take_notices(), [
     SubscribeTracks(
-      PeerSubscribeTracksRejectedNotice(InboundRequest::new(3, 42), {
-        code: 0x30UL,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }),
+      PeerSubscribeTracksRejectedNotice(
+        InboundRequest::new(3, 42),
+        @protocol.RequestErrorMessage::prefix_overlap(),
+      ),
     ),
   ])
 }

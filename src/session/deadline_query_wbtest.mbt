@@ -10,7 +10,7 @@ test "next_deadline_ms reports none without deadlines and after close" {
 test "next_deadline_ms clears an expired control GOAWAY deadline with no active requests" {
   let session = client_session_ready()
   ignore(session.receive(Clock(0UL)))
-  ignore(session.send_goaway(10UL).unwrap())
+  ignore(session.send_goaway({ uri: b"", timeout_ms: 10UL, }).unwrap())
   assert_eq(session.next_deadline_ms(), Some(10UL))
   assert_eq(session.receive(Clock(100UL)), Ok([]))
   assert_eq(session.next_deadline_ms(), None)
@@ -23,7 +23,7 @@ test "next_deadline_ms clears an expired control GOAWAY deadline with no active 
 test "expired control GOAWAY with only pending sends does not leave a past deadline" {
   let session = client_session_ready()
   ignore(session.receive(Clock(0UL)))
-  ignore(session.send_goaway(10UL).unwrap())
+  ignore(session.send_goaway({ uri: b"", timeout_ms: 10UL, }).unwrap())
   for now in [10UL, 11UL, 12UL] {
     assert_eq(session.receive(Clock(now)), Ok([]))
     assert_eq(session.next_deadline_ms(), None)
@@ -78,12 +78,15 @@ test "next_deadline_ms reports a pending unopened object stream deadline" {
 ///|
 test "send_goaway with a timeout requires an initialized clock" {
   let session = client_session_ready()
-  assert_eq(session.send_goaway(10UL), Err(ClockNotInitialized))
+  assert_eq(
+    session.send_goaway({ uri: b"", timeout_ms: 10UL, }),
+    Err(ClockNotInitialized),
+  )
   assert_eq(session.state(), Active)
   assert_eq(session.take_notices(), [])
   assert_eq(session.next_deadline_ms(), None)
   assert_eq(
-    session.send_goaway(0UL),
+    session.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 0UL, b""))]),
   )
 }
@@ -92,7 +95,7 @@ test "send_goaway with a timeout requires an initialized clock" {
 test "send_goaway with a timeout sets a deadline after the clock is initialized" {
   let session = client_session_ready()
   ignore(session.receive(Clock(40UL)))
-  ignore(session.send_goaway(10UL).unwrap())
+  ignore(session.send_goaway({ uri: b"", timeout_ms: 10UL, }).unwrap())
   assert_eq(session.next_deadline_ms(), Some(50UL))
   assert_eq(session.receive(Clock(50UL)), Ok([]))
   assert_eq(session.next_deadline_ms(), None)

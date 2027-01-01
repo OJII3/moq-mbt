@@ -27,6 +27,9 @@ fn Session::track_status(
     Ok(_) => ()
     Err(error) => return Err(error)
   }
+  if track.is_reserved_namespace() {
+    return Err(ReservedNamespace)
+  }
   if !self.lifecycle.handshake_complete() {
     return Err(HandshakeNotComplete)
   }
@@ -160,6 +163,11 @@ fn Session::receive_track_status_response(
             )
             actions
           }
+          GoAway(goaway) =>
+            match self.receive_request_goaway(stream, goaway) {
+              Ok(actions) => actions
+              Err(error) => return Err(error)
+            }
           _ => return Err(UnexpectedPeerMessage)
         }
         actions.append(frame_actions)
@@ -284,18 +292,24 @@ fn Session::receive_peer_track_status(
       return Ok([SendFin(stream, bytes)])
     }
   }
-  if self.control.goaway_sent() {
-    let error = match
-      @protocol.encode_request_error({
-        code: request_error_going_away,
-        retry_interval: 0UL,
-        reason: b"",
-        redirect: b"",
-      }) {
+  if message.track.is_reserved_namespace() ||
+    @protocol.parameters_reference_reserved_namespace(parameters) {
+    let error = @protocol.RequestErrorMessage::does_not_exist()
+    let bytes = match @protocol.encode_request_error(error) {
       Ok(value) => value
       Err(error) => return Err(Encoding(error))
     }
-    return Ok([SendFin(stream, error)])
+    self.emit_notice(TrackStatus(PeerTrackStatusRejectedNotice(token, error)))
+    return Ok([SendFin(stream, bytes)])
+  }
+  if self.control.goaway_sent() || self.control.goaway_received() {
+    let error = @protocol.RequestErrorMessage::going_away()
+    let bytes = match @protocol.encode_request_error(error) {
+      Ok(value) => value
+      Err(codec_error) => return Err(Encoding(codec_error))
+    }
+    self.emit_notice(TrackStatus(PeerTrackStatusRejectedNotice(token, error)))
+    return Ok([SendFin(stream, bytes)])
   }
   let inbound = InboundTrackStatus::{
     request_id,

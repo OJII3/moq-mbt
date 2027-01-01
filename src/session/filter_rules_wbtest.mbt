@@ -274,7 +274,8 @@ test "publisher rejects invalid Range Filters with INVALID_FILTER" {
   match actions[0] {
     SendFin(StreamId(_), bytes) =>
       match @protocol.decode_control(bytes) {
-        Complete(RequestError(error), _) => assert_eq(error.code, 0x36UL)
+        Complete(RequestError(error), _) =>
+          assert_eq(error.code, @protocol.request_error_invalid_filter)
         _ => fail("expected REQUEST_ERROR")
       }
     _ => fail("expected REQUEST_ERROR and FIN")

@@ -83,13 +83,9 @@ fn Session::receive_peer_request(
                 continue
               }
             }
-            if !valid_fetch_group_order(parameters) {
-              let error = @protocol.RequestErrorMessage::{
-                code: 0x11UL,
-                retry_interval: 0UL,
-                reason: b"",
-                redirect: b"",
-              }
+            if request.track.is_reserved_namespace() ||
+              @protocol.parameters_reference_reserved_namespace(parameters) {
+              let error = @protocol.RequestErrorMessage::does_not_exist()
               let error_bytes = match @protocol.encode_request_error(error) {
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
@@ -130,12 +126,7 @@ fn Session::receive_peer_request(
                 }
             }
             guard resolved is Some((start, end, bounds)) else {
-              let error = @protocol.RequestErrorMessage::{
-                code: 0x11UL,
-                retry_interval: 0UL,
-                reason: b"",
-                redirect: b"",
-              }
+              let error = @protocol.RequestErrorMessage::invalid_range()
               let error_bytes = match @protocol.encode_request_error(error) {
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
@@ -150,12 +141,7 @@ fn Session::receive_peer_request(
                 fetch_core_point(start),
                 fetch_core_point(end),
               ) {
-              let error = @protocol.RequestErrorMessage::{
-                code: 0x11UL,
-                retry_interval: 0UL,
-                reason: b"",
-                redirect: b"",
-              }
+              let error = @protocol.RequestErrorMessage::invalid_range()
               let error_bytes = match @protocol.encode_request_error(error) {
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
@@ -164,13 +150,9 @@ fn Session::receive_peer_request(
               self.emit_notice(
                 Fetch(PeerFetchRejectedNotice(inbound_request, error)),
               )
-            } else if self.control.goaway_sent() {
-              let error = @protocol.RequestErrorMessage::{
-                code: request_error_going_away,
-                retry_interval: 0UL,
-                reason: b"",
-                redirect: b"",
-              }
+            } else if self.control.goaway_sent() ||
+              self.control.goaway_received() {
+              let error = @protocol.RequestErrorMessage::going_away()
               let error_bytes = match @protocol.encode_request_error(error) {
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
@@ -183,12 +165,7 @@ fn Session::receive_peer_request(
                 parameters,
                 self.local_max_filter_ranges,
               ) {
-              let error = @protocol.RequestErrorMessage::{
-                code: 0x36UL,
-                retry_interval: 0UL,
-                reason: b"",
-                redirect: b"",
-              }
+              let error = @protocol.RequestErrorMessage::invalid_filter()
               let error_bytes = match @protocol.encode_request_error(error) {
                 Ok(value) => value
                 Err(codec_error) => return Err(Encoding(codec_error))
@@ -260,28 +237,34 @@ fn Session::receive_peer_request(
                 continue
               }
             }
-            if self.control.goaway_sent() {
-              let error = match
-                @protocol.encode_request_error({
-                  code: request_error_going_away,
-                  retry_interval: 0UL,
-                  reason: b"",
-                  redirect: b"",
-                }) {
+            if request.track.is_reserved_namespace() ||
+              @protocol.parameters_reference_reserved_namespace(parameters) {
+              let error = @protocol.RequestErrorMessage::does_not_exist()
+              let encoded = match @protocol.encode_request_error(error) {
+                Ok(value) => value
+                Err(error) => return Err(Encoding(error))
+              }
+              actions.push(SendFin(stream, encoded))
+              self.emit_notice(
+                Subscribe(PeerSubscriptionRejectedNotice(inbound_subscription)),
+              )
+              continue
+            }
+            if self.control.goaway_sent() || self.control.goaway_received() {
+              let error_message = @protocol.RequestErrorMessage::going_away()
+              let error = match @protocol.encode_request_error(error_message) {
                 Ok(value) => value
                 Err(error) => return Err(Encoding(error))
               }
               actions.push(SendFin(stream, error))
+              self.emit_notice(
+                Subscribe(PeerSubscriptionRejectedNotice(inbound_subscription)),
+              )
             } else if range_filters_invalid(
                 parameters,
                 self.local_max_filter_ranges,
               ) {
-              let error = @protocol.RequestErrorMessage::{
-                code: 0x36UL,
-                retry_interval: 0UL,
-                reason: b"",
-                redirect: b"",
-              }
+              let error = @protocol.RequestErrorMessage::invalid_filter()
               let encoded = match @protocol.encode_request_error(error) {
                 Ok(value) => value
                 Err(error) => return Err(Encoding(error))
@@ -297,6 +280,7 @@ fn Session::receive_peer_request(
                 publisher_request_id: None,
                 parameters,
                 core: RequestCore::new(self.buffer_counter, Some(stream)),
+                group_order: Ascending,
               }
               self.set_request_stream_owner(
                 stream,
@@ -543,6 +527,10 @@ fn Session::accept_subscription(
     Some(value) => value
     None => return Err(TrackNotPublished)
   }
+  inbound.group_order = subscription_group_order(
+    inbound.parameters,
+    publisher_request.properties,
+  )
   inbound.core.state = Accepted
   let forward = subscription_forward(inbound.parameters)
   let joining_location : @protocol.FetchLocation? = if forward {

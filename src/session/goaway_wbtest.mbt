@@ -96,7 +96,7 @@ test "client control GOAWAY sends an empty URI and rejects late peer requests" {
   ])
 
   assert_eq(
-    publisher.send_goaway(0UL),
+    publisher.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([SendChunk(StreamId(10), client_goaway_control(3UL, 0UL, b""))]),
   )
   assert_eq(publisher.state(), Draining)
@@ -124,6 +124,7 @@ test "client control GOAWAY sends an empty URI and rejects late peer requests" {
   )
   assert_eq(publisher.receive(SendCompleted(StreamId(31), Sent)), Ok([]))
   assert_eq(publisher.take_notices(), [
+    Subscribe(PeerSubscriptionRejectedNotice(InboundRequest::new(3UL, 31))),
     Stream(StreamSendFinishedNotice(31, Sent)),
   ])
 
@@ -238,7 +239,7 @@ test "peer REQUEST_UPDATE after control GOAWAY is rejected and ends that subscri
   ignore(publisher.receive(SendCompleted(StreamId(30), Sent)))
   ignore(publisher.take_notices())
   assert_eq(
-    publisher.send_goaway(0UL),
+    publisher.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([SendChunk(StreamId(10), client_goaway_control(3UL, 0UL, b""))]),
   )
   let error = @protocol.RequestErrorMessage::{
@@ -609,7 +610,7 @@ test "zero GOAWAY timeout does not expire a request and drain waits for sends" {
     .subscribe_track(client_track(b"video"))
     .unwrap()
   assert_eq(
-    subscriber.send_goaway(0UL),
+    subscriber.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 0UL, b""))]),
   )
   assert_eq(subscriber.receive(Clock(100000UL)), Ok([]))
@@ -632,7 +633,7 @@ test "zero GOAWAY timeout does not expire a request and drain waits for sends" {
 test "sent control GOAWAY still allows initiating requests per Draft 22" {
   let subscriber = client_session_ready()
   assert_eq(
-    subscriber.send_goaway(0UL),
+    subscriber.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 0UL, b""))]),
   )
   assert_eq(subscriber.state(), Draining)
@@ -648,7 +649,7 @@ test "sent control GOAWAY timeout does not fire while only pending sends remain"
   let subscriber = client_session_ready()
   ignore(subscriber.receive(Clock(0UL)))
   assert_eq(
-    subscriber.send_goaway(10UL),
+    subscriber.send_goaway({ uri: b"", timeout_ms: 10UL, }),
     Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 10UL, b""))]),
   )
   assert_eq(subscriber.receive(Clock(10UL)), Ok([]))
@@ -672,7 +673,7 @@ test "sent control GOAWAY times out while requests remain" {
     .publish_track(client_track(b"video"), TrackAlias(1UL))
     .unwrap()
   assert_eq(
-    publisher.send_goaway(10UL),
+    publisher.send_goaway({ uri: b"", timeout_ms: 10UL, }),
     Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 10UL, b""))]),
   )
   assert_eq(publisher.receive(Clock(10UL)), Ok([CloseConnection(0x10UL, b"")]))
@@ -806,7 +807,7 @@ test "peer and transport close notifications are one-shot" {
 test "aborting a request releases its pending sends for drain" {
   let subscriber = subscriber_started()
   assert_eq(
-    subscriber.send_goaway(0UL),
+    subscriber.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([SendChunk(StreamId(10), client_goaway_control(1UL, 0UL, b""))]),
   )
   ignore(subscriber.update_subscription(0UL, [forward_parameter(0)]).unwrap())
@@ -941,4 +942,347 @@ test "Clock resumes buffered NAMESPACE and timed GOAWAY after an atomic rejectio
   ])
   assert_eq(client.next_deadline_ms(), Some(105UL))
   assert_eq(client.receive(StreamData(StreamId(30), b"")), Ok([]))
+}
+
+///|
+test "client send GOAWAY rejects non-empty and oversized New Session URIs" {
+  let client = client_session_ready()
+  assert_eq(
+    client.send_goaway({ uri: b"moqt://next", timeout_ms: 0UL, }),
+    Err(ClientGoAwayUriNonEmpty),
+  )
+  assert_eq(client.state(), Active)
+  assert_eq(client.take_notices(), [])
+  assert_eq(
+    client.send_goaway({ uri: Bytes::make(8193, 0x61), timeout_ms: 0UL, }),
+    Err(InvalidGoAwayUri),
+  )
+  assert_eq(client.state(), Active)
+  assert_eq(client.next_deadline_ms(), None)
+}
+
+///|
+test "server send GOAWAY advertises a New Session URI" {
+  let server = server_session_ready()
+  let message = @protocol.GoAwayMessage::{
+    uri: b"moqt://next",
+    timeout_ms: 0UL,
+  }
+  assert_eq(
+    server.send_goaway(message),
+    Ok([SendChunk(StreamId(10), @protocol.encode_goaway(message).unwrap())]),
+  )
+  assert_eq(server.state(), Draining)
+}
+
+///|
+test "server rejects a control GOAWAY with a non-zero New Session URI" {
+  let server = server_session_ready()
+  let wire = @protocol.encode_goaway({ uri: b"moqt://next", timeout_ms: 0UL, }).unwrap()
+  assert_eq(
+    server.receive(StreamData(StreamId(11), wire)),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(server.take_notices(), [
+    Control(
+      ControlMessageReceivedNotice(
+        GoAway({ uri: b"moqt://next", timeout_ms: 0UL, }),
+      ),
+    ),
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
+  assert_eq(server.state(), Closed)
+}
+
+///|
+test "server rejects a request-stream GOAWAY with a non-zero New Session URI" {
+  let server = server_session_ready()
+  let track = client_track(b"video")
+  assert_eq(
+    server.receive(InboundStreamStarted(StreamId(40), Bidirectional)),
+    Ok([]),
+  )
+  assert_eq(
+    server.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subscribe({ request_id: 2UL, track, parameters: [], }).unwrap(),
+      ),
+    ),
+    Ok([]),
+  )
+  ignore(server.take_notices())
+  let wire = @protocol.encode_goaway({ uri: b"moqt://next", timeout_ms: 0UL, }).unwrap()
+  assert_eq(
+    server.receive(StreamData(StreamId(40), wire)),
+    Ok([CloseConnection(3UL, b"")]),
+  )
+  assert_eq(server.take_notices(), [
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
+  assert_eq(server.state(), Closed)
+}
+
+///|
+test "received control GOAWAY rejects new peer requests with GOING_AWAY" {
+  let subscriber = client_session_ready()
+  ignore(subscriber.subscribe_track(client_track(b"existing")))
+  assert_eq(
+    subscriber.receive(
+      StreamData(StreamId(11), client_goaway_control(0UL, 0UL, b"")),
+    ),
+    Ok([]),
+  )
+  ignore(subscriber.take_notices())
+  assert_eq(
+    subscriber.receive(InboundStreamStarted(StreamId(31), Bidirectional)),
+    Ok([]),
+  )
+  let going_away = @protocol.RequestErrorMessage::{
+    code: 6UL,
+    retry_interval: 0UL,
+    reason: b"",
+    redirect: b"",
+  }
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        StreamId(31),
+        @protocol.encode_subscribe({
+          request_id: 1UL,
+          track: client_track(b"video"),
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+    Ok([
+      SendFin(StreamId(31), @protocol.encode_request_error(going_away).unwrap()),
+    ]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    Subscribe(PeerSubscriptionRejectedNotice(InboundRequest::new(1UL, 31))),
+  ])
+
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(33), Bidirectional)))
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        StreamId(33),
+        @protocol.encode_publish({
+          request_id: 3UL,
+          track: client_track(b"video"),
+          track_alias: 1UL,
+          parameters: [],
+          properties: b"",
+        }).unwrap(),
+      ),
+    ),
+    Ok([
+      SendFin(StreamId(33), @protocol.encode_request_error(going_away).unwrap()),
+    ]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    Publish(
+      PeerPublicationRejectedNotice(InboundRequest::new(3UL, 33), going_away),
+    ),
+  ])
+
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(35), Bidirectional)))
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        StreamId(35),
+        @protocol.encode_track_status({
+          request_id: 5UL,
+          track: client_track(b"video"),
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+    Ok([
+      SendFin(StreamId(35), @protocol.encode_request_error(going_away).unwrap()),
+    ]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    TrackStatus(
+      PeerTrackStatusRejectedNotice(InboundRequest::new(5UL, 35), going_away),
+    ),
+  ])
+
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(37), Bidirectional)))
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        StreamId(37),
+        @protocol.encode_subscribe_tracks({
+          request_id: 7UL,
+          track_namespace: { fields: [b"demo"], },
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+    Ok([
+      SendFin(StreamId(37), @protocol.encode_request_error(going_away).unwrap()),
+    ]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    SubscribeTracks(
+      PeerSubscribeTracksRejectedNotice(
+        InboundRequest::new(7UL, 37),
+        going_away,
+      ),
+    ),
+  ])
+
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(39), Bidirectional)))
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        StreamId(39),
+        @protocol.encode_publish_namespace({
+          request_id: 9UL,
+          track_namespace: { fields: [b"demo"], },
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+    Ok([
+      SendFin(StreamId(39), @protocol.encode_request_error(going_away).unwrap()),
+    ]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    Namespace(
+      PeerNamespacePublicationRejectedNotice(
+        InboundRequest::new(9UL, 39),
+        going_away,
+      ),
+    ),
+  ])
+
+  ignore(subscriber.receive(InboundStreamStarted(StreamId(41), Bidirectional)))
+  assert_eq(
+    subscriber.receive(
+      StreamData(
+        StreamId(41),
+        @protocol.encode_subscribe_namespace({
+          request_id: 11UL,
+          track_namespace: { fields: [b"demo"], },
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+    Ok([
+      SendFin(StreamId(41), @protocol.encode_request_error(going_away).unwrap()),
+    ]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    Namespace(
+      PeerNamespaceSubscriptionRejectedNotice(
+        InboundRequest::new(11UL, 41),
+        going_away,
+      ),
+    ),
+  ])
+}
+
+///|
+test "sent request GOAWAY validates the stream, duplicate, and deadline" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"video")
+  let (request_id, _) = subscriber.subscribe_track(track).unwrap()
+  assert_eq(
+    subscriber.receive(StreamOpened(Request(request_id), StreamId(20))),
+    Ok([
+      SendChunk(
+        StreamId(20),
+        @protocol.encode_subscribe({
+          request_id: request_id.to_uint64(),
+          track,
+          parameters: [],
+        }).unwrap(),
+      ),
+    ]),
+  )
+  ignore(subscriber.take_notices())
+  assert_eq(
+    subscriber.send_request_goaway(StreamId(99), { uri: b"", timeout_ms: 0UL, }),
+    Err(UnknownStream),
+  )
+  assert_eq(
+    subscriber.send_request_goaway(StreamId(20), {
+      uri: b"moqt://next",
+      timeout_ms: 0UL,
+    }),
+    Err(ClientGoAwayUriNonEmpty),
+  )
+  assert_eq(
+    subscriber.send_request_goaway(StreamId(20), { uri: b"", timeout_ms: 5UL, }),
+    Err(ClockNotInitialized),
+  )
+  ignore(subscriber.receive(Clock(0UL)))
+  let message = @protocol.GoAwayMessage::{ uri: b"", timeout_ms: 10UL, }
+  assert_eq(
+    subscriber.send_request_goaway(StreamId(20), message),
+    Ok([SendChunk(StreamId(20), @protocol.encode_goaway(message).unwrap())]),
+  )
+  assert_eq(subscriber.next_deadline_ms(), Some(10UL))
+  assert_eq(
+    subscriber.send_request_goaway(StreamId(20), message),
+    Err(UnexpectedMessage),
+  )
+  assert_eq(
+    subscriber.receive(Clock(10UL)),
+    Ok([AbortSend(StreamId(20), 4UL), StopReceiving(StreamId(20), 4UL)]),
+  )
+  assert_eq(subscriber.take_notices(), [
+    Subscribe(LocalSubscriptionEndedNotice(request_id, 20, track)),
+  ])
+  assert_eq(subscriber.next_deadline_ms(), None)
+  assert_eq(subscriber.state(), Active)
+}
+
+///|
+test "request migration exposes re-issue material and clears on timeout" {
+  let subscriber = client_session_ready()
+  let track = client_track(b"video")
+  let (request_id, _) = subscriber.subscribe_track(track).unwrap()
+  assert_eq(subscriber.request_migration(request_id), None)
+  assert_eq(
+    subscriber.receive(StreamOpened(Request(request_id), StreamId(20))),
+    Ok([
+      SendChunk(
+        StreamId(20),
+        @protocol.encode_subscribe({
+          request_id: request_id.to_uint64(),
+          track,
+          parameters: [],
+        }).unwrap(),
+      ),
+    ]),
+  )
+  ignore(subscriber.take_notices())
+  ignore(subscriber.receive(Clock(100UL)))
+  let goaway = @protocol.encode_goaway({
+    uri: b"moqt://next",
+    timeout_ms: 10UL,
+  }).unwrap()
+  assert_eq(subscriber.receive(StreamData(StreamId(20), goaway)), Ok([]))
+  ignore(subscriber.take_notices())
+  assert_eq(
+    subscriber.request_migration(request_id),
+    Some({
+      request_id,
+      stream: StreamId(20),
+      uri: b"moqt://next",
+      timeout_ms: 10UL,
+      track: Some(track),
+      parameters: [],
+    }),
+  )
+  assert_eq(
+    subscriber.receive(Clock(110UL)),
+    Ok([AbortSend(StreamId(20), 4UL), StopReceiving(StreamId(20), 4UL)]),
+  )
+  ignore(subscriber.take_notices())
+  assert_eq(subscriber.request_migration(request_id), None)
 }

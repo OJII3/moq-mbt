@@ -355,7 +355,7 @@ test "rejected SUBSCRIBE with FILL_PARAMETERS releases fill fetch and allows dra
   ignore(client.receive(SendCompleted(StreamId(20), Sent)))
   ignore(client.take_notices())
   assert_eq(
-    client.send_goaway(0UL),
+    client.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([
       SendChunk(
         StreamId(10),
@@ -401,7 +401,7 @@ test "local update-created fill fetch is stopped when the subscription is cancel
   assert_eq(subscriber.receive(StreamData(StreamId(32), header)), Ok([]))
   assert_eq(subscriber.receive(StreamData(StreamId(32), b"late")), Ok([]))
   assert_eq(
-    subscriber.send_goaway(0UL),
+    subscriber.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([
       SendChunk(
         StreamId(10),
@@ -961,7 +961,7 @@ test "local SUBSCRIBE with RelativeStart(0) fill range at UInt64 maximum accepts
   ignore(subscriber.take_notices())
 
   assert_eq(
-    subscriber.send_goaway(0UL),
+    subscriber.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([
       SendChunk(
         StreamId(10),
@@ -1104,7 +1104,7 @@ test "cancelling local PUBLISH stops its update-created fill fetch and releases 
     Ok([AbortSend(StreamId(62), 1UL)]),
   )
   assert_eq(
-    publisher.send_goaway(0UL),
+    publisher.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([
       SendChunk(
         StreamId(10),
@@ -1157,7 +1157,7 @@ test "GOAWAY timeout on local PUBLISH removes update-created fill fetch and allo
   let publisher = fill_test_local_publish_update()
   ignore(publisher.receive(Clock(0UL)))
   assert_eq(
-    publisher.send_goaway(0UL),
+    publisher.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([
       SendChunk(
         StreamId(10),
@@ -1379,7 +1379,7 @@ test "PUBLISH_DONE before update fill FetchHeader completes completion and drain
   ignore(subscriber.receive(SendCompleted(StreamId(20), Sent)))
   ignore(subscriber.take_notices())
   assert_eq(
-    subscriber.send_goaway(0UL),
+    subscriber.send_goaway({ uri: b"", timeout_ms: 0UL, }),
     Ok([
       SendChunk(
         StreamId(10),

@@ -173,7 +173,7 @@ test "subgroup stream decodes fragmented properties and payloads within bounds" 
     {
       object_id: 0UL,
       status: Normal,
-      properties: b"prop",
+      properties: b"\x02\x2a",
       payload: Bytes::make(300, 0x41),
     },
     { object_id: 5UL, status: EndOfGroup, properties: b"", payload: b"", },

@@ -247,12 +247,10 @@ fn TrackCache::oldest_location(self : TrackCache) -> (UInt64, UInt64)? {
 fn fetch_group_order_descending(
   parameters : Array[@protocol.MessageParameter],
 ) -> Bool {
-  for parameter in parameters {
-    if parameter is GroupOrder(order) {
-      return order == Descending
-    }
+  match @protocol.effective_group_order(parameters, b"") {
+    Ok(order) => order == Descending
+    Err(_) => false
   }
-  false
 }
 
 ///|
@@ -270,13 +268,9 @@ fn rendezvous_timeout_ms(
 ///|
 fn fill_descending_from_parameters(
   parameters : Array[@protocol.MessageParameter],
+  track_properties : Bytes,
 ) -> Bool {
-  for parameter in parameters {
-    if parameter is FillParameters(inner) {
-      return fetch_group_order_descending(inner)
-    }
-  }
-  false
+  fill_group_order_from_parameters(parameters, track_properties) == Descending
 }
 
 ///|

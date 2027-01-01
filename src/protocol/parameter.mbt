@@ -48,6 +48,51 @@ pub(all) struct TrackNamespace {
 }
 
 ///|
+/// `.` is a reserved namespace first field: endpoints must not publish under
+/// such namespaces and must reject requests referencing them with
+/// DOES_NOT_EXIST (Draft 22 §2.4.3). Decoding accepts them so the session can
+/// apply that rejection.
+pub fn TrackNamespace::first_field_is_dot(self : TrackNamespace) -> Bool {
+  self.fields.length() > 0 && self.fields[0] == b"."
+}
+
+///|
+/// `.session` is a reserved namespace first field (Draft 22 §6.5): unknown
+/// `.session` requests must be rejected with DOES_NOT_EXIST and never passed
+/// to the application.
+pub fn TrackNamespace::is_session_namespace(self : TrackNamespace) -> Bool {
+  self.fields.length() > 0 && self.fields[0] == b".session"
+}
+
+///|
+#warnings("-missing_doc")
+pub fn TrackNamespace::is_reserved(self : TrackNamespace) -> Bool {
+  self.first_field_is_dot() || self.is_session_namespace()
+}
+
+///|
+#warnings("-missing_doc")
+pub fn TrackName::is_reserved_namespace(self : TrackName) -> Bool {
+  self.namespace_fields.length() > 0 &&
+  (self.namespace_fields[0] == b"." || self.namespace_fields[0] == b".session")
+}
+
+///|
+#warnings("-missing_doc")
+pub fn parameters_reference_reserved_namespace(
+  parameters : Array[MessageParameter],
+) -> Bool {
+  for parameter in parameters {
+    if parameter is TrackNamespacePrefix(prefix) {
+      if prefix.is_reserved() {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
 /// Draft 22 §9.20 Location Filter.
 #derive(Debug, Eq)
 #non_exhaustive

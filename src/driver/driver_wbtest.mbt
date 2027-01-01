@@ -990,7 +990,7 @@ test "driver set_now_ms anchors and expires session GOAWAY deadlines on tick" {
     name: b"video",
   }
   assert_eq(ops.publish_track(track, TrackAlias(1UL)), Ok(RequestId(0UL)))
-  assert_eq(ops.send_goaway(10UL), Ok(()))
+  assert_eq(ops.send_goaway({ uri: b"", timeout_ms: 10UL, }), Ok(()))
   driver.set_now_ms(109UL)
   driver.tick()
   assert_eq(driver.take_notices(), [])
@@ -1000,6 +1000,37 @@ test "driver set_now_ms anchors and expires session GOAWAY deadlines on tick" {
     Lifecycle(SessionEndedNotice(Local(0x10UL, b""))),
   ])
   assert_eq(transport.closes, [(0x10UL, b"")])
+}
+
+///|
+test "driver expires a sent request GOAWAY deadline with GOING_AWAY" {
+  let session = driver_ready_session()
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let (request_id, _) = session.subscribe_track_effects(track).unwrap()
+  let transport = FakeTransport::new()
+  let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
+  driver.set_now_ms(100UL)
+  assert_eq(
+    driver.receive(StreamOpened(Request(request_id), StreamId(30))),
+    Accepted,
+  )
+  ignore(driver.take_notices())
+  let ops = driver.operations()
+  let message = @protocol.GoAwayMessage::{ uri: b"", timeout_ms: 10UL, }
+  assert_eq(ops.send_request_goaway(StreamId(30), message), Ok(()))
+  assert_eq(driver.next_deadline_ms(), Some(110UL))
+  driver.set_now_ms(109UL)
+  driver.tick()
+  assert_eq(transport.aborts, [])
+  driver.set_now_ms(110UL)
+  driver.tick()
+  assert_eq(transport.aborts, [(30L, 4UL)])
+  assert_eq(driver.take_notices(), [
+    Subscribe(LocalSubscriptionEndedNotice(request_id, StreamId(30), track)),
+  ])
 }
 
 ///|
@@ -1338,7 +1369,7 @@ test "driver next_deadline_ms combines session and pending object deadlines" {
   )
   driver.set_now_ms(100UL)
   let ops = driver.operations()
-  assert_eq(ops.send_goaway(100UL), Ok(()))
+  assert_eq(ops.send_goaway({ uri: b"", timeout_ms: 100UL, }), Ok(()))
   assert_eq(driver.next_deadline_ms(), Some(200UL))
   assert_eq(
     driver.dispatch([SendObjectChunk(StreamId(4L), b"body", 150UL)]),
@@ -1915,7 +1946,9 @@ test "driver update handler fires when an expired GOAWAY clears the session dead
   driver.set_clock(fn() { now.val })
   let updates = Ref(0)
   driver.set_update_handler(fn() { updates.val = updates.val + 1 })
-  assert_true(driver.operations().send_goaway(5UL) is Ok(_))
+  assert_true(
+    driver.operations().send_goaway({ uri: b"", timeout_ms: 5UL, }) is Ok(_),
+  )
   assert_eq(driver.next_deadline_ms(), Some(105UL))
   assert_eq(updates.val, 1)
   now.val = 110UL
@@ -1932,7 +1965,7 @@ test "driver deadline cache handles duplicate removals and session fallback" {
   let driver = SessionDriver::new(transport, session, driver_config(8, 8, 8))
   driver.set_now_ms(100UL)
   let ops = driver.operations()
-  assert_eq(ops.send_goaway(100UL), Ok(()))
+  assert_eq(ops.send_goaway({ uri: b"", timeout_ms: 100UL, }), Ok(()))
   assert_eq(driver.next_deadline_ms(), Some(200UL))
   assert_eq(
     driver.dispatch([
@@ -2621,7 +2654,10 @@ test "driver advance_session_clock reports session expiry actions" {
     driver.operations().publish_track(track, TrackAlias(1UL)),
     Ok(RequestId(0UL)),
   )
-  assert_eq(driver.operations().send_goaway(5UL), Ok(()))
+  assert_eq(
+    driver.operations().send_goaway({ uri: b"", timeout_ms: 5UL, }),
+    Ok(()),
+  )
   driver.set_now_ms(104UL)
   assert_true(driver.advance_session_clock() is NoExpiry)
   driver.set_now_ms(105UL)

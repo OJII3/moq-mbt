@@ -3,6 +3,8 @@
 /// `max_link_queued_bytes`; buffers held before the stream opens and relayed
 /// upstream FETCH job buffers always retire or abort on overflow regardless of
 /// this setting. `DropFrames` counts discarded frames in `RelayStats`.
+/// Queued Object Datagrams are dropped on overflow under either policy and
+/// counted in `RelayStats::dropped_datagrams` and `RelayStats::link_overflows`.
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum RelayLinkOverflowPolicy {
@@ -15,7 +17,8 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// limits apply per track; `max_cache_bytes_total` bounds all track caches.
 /// `max_buffered_bytes_total` bounds every relay-owned retained byte: outgoing
 /// target send queues, pending-open target buffers, relayed upstream FETCH job
-/// buffers, peer-FETCH response emissions, and track cache bytes. A cache
+/// buffers, peer-FETCH response emissions, queued Object Datagrams, and track
+/// cache bytes. A cache
 /// Object is rejected (and counted in `cache_rejected_objects`) when it would
 /// exceed either this aggregate limit or `max_cache_bytes_total`; send buffers
 /// are retired or rejected when they would exceed it. Zero allows no
@@ -24,10 +27,12 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// target or relayed upstream FETCH job, and `max_buffered_bytes_per_connection`
 /// bounds the relay send buffers held for one connection (opened target
 /// queues, pending-open target buffers, relayed upstream FETCH job buffers whose
-/// downstream connection it is, and peer-FETCH response emissions). A zero
+/// downstream connection it is, peer-FETCH response emissions, and queued
+/// Object Datagrams). A zero
 /// per-connection budget allows no relay send buffering on that connection.
 /// `max_link_queued_bytes` bounds one opened target's send queue before
-/// `link_overflow_policy` applies.
+/// `link_overflow_policy` applies, and also bounds the queued Object Datagram
+/// bytes for one subscription link (overflow drops the datagram).
 /// `max_fetch_response_bytes` is a per-connection sub-budget for peer-FETCH
 /// response emissions (standalone FETCH and fill fetch) queued while the driver
 /// is backpressured; a standalone FETCH whose response would exceed it is
@@ -47,6 +52,14 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// that have not opened yet (0 disables all four wait deadlines). Timeouts are
 /// in milliseconds.
 ///
+/// `goaway_uri` is the New Session URI advertised in relay-sent GOAWAY
+/// messages. The empty byte string (the default) advertises no migration URI
+/// so peers reuse the current connection. A non-empty URI is only valid when
+/// the relay session is the server role; clients must send a zero-length URI.
+/// A URI longer than 8,192 bytes (Draft 22 §9.2) makes the GOAWAY send fail
+/// with `SessionError::InvalidGoAwayUri`; `drain` records that failure and
+/// schedules the connection for cleanup without sending a GOAWAY.
+///
 /// `session_config` and `driver_config` are passed to every connection created
 /// by the adapter; the relay's per-connection receive budget is
 /// `session_config.max_session_buffered_bytes`. `goaway_timeout_ms` is both the
@@ -62,6 +75,13 @@ pub(all) enum RelayLinkOverflowPolicy {
 /// MAX_AUTH_TOKEN_CACHE_SIZE option (0x04), in bytes; zero follows the Draft
 /// 22 default and prohibits token aliases (SETUP REGISTER is treated as
 /// USE_VALUE and non-SETUP REGISTER closes with AUTH_TOKEN_CACHE_OVERFLOW).
+/// `priority_scheduling` enables the Draft 22 §5.1.2 priority scheduler for
+/// queued downstream subscription Objects, fill fetch emissions, and Object
+/// Datagrams (subscriber priority, publisher priority, group order,
+/// fill/subscription tie-breaks). Standalone FETCH responses and relayed
+/// upstream FETCH job buffers are not scheduled and drain FIFO subject to
+/// driver backpressure. It is a boolean: true (the default) enables priority
+/// ordering and false drains every queued item in global arrival order (FIFO).
 #derive(Debug, Eq)
 pub(all) struct RelayConfig {
   max_cache_bytes_per_track : UInt64
@@ -84,8 +104,10 @@ pub(all) struct RelayConfig {
   max_filter_ranges : UInt64
   max_auth_token_cache_size : UInt64
   goaway_timeout_ms : UInt64
+  goaway_uri : Bytes
   publish_done_retry_ms : UInt64
   publish_done_retry_max_ms : UInt64
+  priority_scheduling : Bool
   session_config : @session.SessionConfig
   driver_config : @driver.SessionDriverConfig
 }
@@ -114,8 +136,10 @@ pub fn RelayConfig::default() -> RelayConfig {
     max_filter_ranges: 64UL,
     max_auth_token_cache_size: 0UL,
     goaway_timeout_ms: 5000UL,
+    goaway_uri: b"",
     publish_done_retry_ms: 10UL,
     publish_done_retry_max_ms: 1000UL,
+    priority_scheduling: true,
     session_config: @session.SessionConfig::default(),
     driver_config: @driver.SessionDriverConfig::default(),
   }
@@ -137,18 +161,21 @@ pub(all) struct RelayDatagramCapability {
 /// ended link. `driver_failures` counts failed connection drivers.
 /// `dropped_frames` counts frames the relay intentionally discarded for a slow
 /// subscriber (only `DropFrames` discards frames), and `dropped_datagrams`
-/// counts discarded Object Datagrams; dropped datagrams are not counted as
-/// unexpected session errors. `link_overflows` counts every attempt to
+/// counts discarded Object Datagrams, including datagrams dropped when the
+/// link, per-connection, or aggregate buffer budget would be exceeded; dropped
+/// datagrams are not counted as unexpected session errors. `link_overflows`
+/// counts every attempt to
 /// queue a frame on an outgoing target past a relay buffer or queue limit:
 /// the per-destination target budget, the per-connection send-buffer budget,
 /// or the aggregate relay send-buffer budget, for both pending-open buffers and
-/// opened link send queues, regardless of `link_overflow_policy`.
+/// opened link send queues, regardless of `link_overflow_policy`, plus every
+/// datagram dropped by the datagram queue budget.
 /// `cache_rejected_objects` counts Objects that were not retained by the cache
 /// because of the cache budget while still advancing the Largest Published
 /// Location. `cache_bytes` is the current track-cache total, `buffered_bytes`
 /// is the current send-buffer total (target queues, pending-open target
-/// buffers, relayed upstream FETCH job buffers, and peer-FETCH response
-/// emissions), and `retained_bytes` is their sum, bounded by
+/// buffers, relayed upstream FETCH job buffers, peer-FETCH response emissions,
+/// and queued Object Datagrams), and `retained_bytes` is their sum, bounded by
 /// `max_buffered_bytes_total`. `failure_overflows` counts failures dropped
 /// because `max_failures` was reached.
 #derive(Debug, Eq)
@@ -190,6 +217,7 @@ struct RelayCore {
   mut next_target_id : Int64
   mut next_upstream_fetch_id : Int64
   mut next_track_seq : UInt64
+  mut next_schedule_seq : UInt64
   connections : Map[Int64, RelayConnection]
   tracks : Map[String, HubTrack]
   namespaces : Map[String, HubNamespace]
@@ -339,6 +367,7 @@ priv struct RelayConnection {
   mut draining : Bool
   mut goaway_sent : Bool
   mut drain_deadline_ms : UInt64?
+  mut peer_drain_deadline_ms : UInt64?
   mut failure_recorded : Bool
   registrations : Map[Int64, LocalTrackRegistration]
   publishers : Map[@session.RequestId, PublisherRef]
@@ -419,6 +448,113 @@ fn publish_scope_parameters(
     }
   }
   result
+}
+
+///|
+fn subscriber_priority_from_parameters(
+  parameters : Array[@protocol.MessageParameter],
+) -> Byte {
+  for parameter in parameters {
+    if parameter is SubscriberPriority(value) {
+      return value
+    }
+  }
+  @protocol.default_priority
+}
+
+///|
+fn link_group_order(
+  parameters : Array[@protocol.MessageParameter],
+  track_properties : Bytes,
+) -> @protocol.FetchGroupOrder {
+  match @protocol.effective_group_order(parameters, track_properties) {
+    Ok(order) => order
+    Err(_) => Ascending
+  }
+}
+
+///|
+fn fill_group_order_from_parameters(
+  parameters : Array[@protocol.MessageParameter],
+  track_properties : Bytes,
+) -> @protocol.FetchGroupOrder {
+  let mut inner_order : @protocol.FetchGroupOrder? = None
+  let mut outer_order : @protocol.FetchGroupOrder? = None
+  for parameter in parameters {
+    if parameter is GroupOrder(order) {
+      outer_order = Some(order)
+    }
+    if parameter is FillParameters(inner) {
+      for entry in inner {
+        if entry is GroupOrder(order) {
+          inner_order = Some(order)
+        }
+      }
+    }
+  }
+  match inner_order {
+    Some(order) => order
+    None =>
+      match outer_order {
+        Some(order) => order
+        None =>
+          match @protocol.default_publisher_group_order(track_properties) {
+            Ok(Some(order)) => order
+            _ => Ascending
+          }
+      }
+  }
+}
+
+///|
+fn merge_parameters_by_kind(
+  current : Array[@protocol.MessageParameter],
+  updates : Array[@protocol.MessageParameter],
+) -> Array[@protocol.MessageParameter] {
+  let merged : Array[@protocol.MessageParameter] = []
+  let mut current_index = 0
+  let mut update_index = 0
+  while current_index < current.length() || update_index < updates.length() {
+    if current_index == current.length() {
+      merged.push(updates[update_index])
+      update_index = update_index + 1
+    } else if update_index == updates.length() {
+      merged.push(current[current_index])
+      current_index = current_index + 1
+    } else {
+      let current_kind = current[current_index].kind()
+      let update_kind = updates[update_index].kind()
+      if current_kind < update_kind {
+        merged.push(current[current_index])
+        current_index = current_index + 1
+      } else if update_kind < current_kind {
+        merged.push(updates[update_index])
+        update_index = update_index + 1
+      } else {
+        while current_index < current.length() &&
+              current[current_index].kind() == current_kind {
+          current_index = current_index + 1
+        }
+        while update_index < updates.length() &&
+              updates[update_index].kind() == update_kind {
+          merged.push(updates[update_index])
+          update_index = update_index + 1
+        }
+      }
+    }
+  }
+  merged
+}
+
+///|
+fn effective_subscription_parameters(
+  hub_parameters : Array[@protocol.MessageParameter],
+  subscription_parameters : Array[@protocol.MessageParameter],
+) -> Array[@protocol.MessageParameter] {
+  merge_parameters_by_kind(
+    publish_scope_parameters(hub_parameters),
+    publish_scope_parameters(subscription_parameters),
+  )
 }
 
 ///|
@@ -510,6 +646,8 @@ priv struct OutgoingPublish {
   track : @protocol.TrackName
   track_alias : @session.TrackAlias
   subscribe_tracks_request_id : @session.RequestId
+  subscriber_priority : Byte
+  group_order : @protocol.FetchGroupOrder
   mut request_stream : @session.StreamId?
   mut accepted : Bool
   mut link_created : Bool
@@ -567,12 +705,17 @@ priv struct SubscriberLink {
   track_key : String
   track_alias : @session.TrackAlias
   kind : SubscriberLinkKind
+  mut subscriber_priority : Byte
+  mut publisher_priority : Byte
+  mut group_order : @protocol.FetchGroupOrder
+  scheduler : LinkScheduler
   mut stopping : Bool
   mut retry_on_timer : Bool
   mut retry_delay_ms : UInt64
   mut retry_due_ms : UInt64
   mut active : Bool
   mut done_sent : Bool
+  mut queued_datagram_bytes : UInt64
   active_targets : Map[Int64, Bool]
   mut fill_pending : Int32
   mut pending_done : PendingDone?
@@ -584,13 +727,15 @@ priv struct OutgoingTarget {
   id : Int64
   connection_id : Int64
   link_id : Int64
+  group_id : UInt64
+  subgroup_id : UInt64?
+  publisher_priority : Byte
   mut token : @session.ObjectStreamToken?
   mut stream : @session.StreamId?
   mut dead : Bool
   mut retired : Bool
   mut finish_requested : Bool
   mut finish_sent : Bool
-  buffered : Array[@protocol.SubgroupFrame]
   mut buffered_bytes : UInt64
 }
 
@@ -607,7 +752,7 @@ priv struct PendingSubscription {
   track : @protocol.TrackName
   track_key : String
   deadline_ms : UInt64
-  fill_descending : Bool
+  parameters : Array[@protocol.MessageParameter]
 }
 
 ///|

@@ -1,46 +1,4 @@
 ///|
-let request_error_going_away : UInt64 = 6UL
-
-///|
-let request_reset_going_away : UInt64 = 4UL
-
-///|
-let close_protocol_violation : UInt64 = 3UL
-
-///|
-let close_invalid_request_id : UInt64 = 4UL
-
-///|
-let close_goaway_timeout : UInt64 = 0x10UL
-
-///|
-let close_too_many_request_updates : UInt64 = 0x1BUL
-
-///|
-let request_error_malformed_auth_token : UInt64 = 0x4UL
-
-///|
-let request_error_expired_auth_token : UInt64 = 0x5UL
-
-///|
-let close_key_value_formatting_error : UInt64 = 0x6UL
-
-///|
-let close_auth_token_cache_overflow : UInt64 = 0x13UL
-
-///|
-let close_duplicate_auth_token_alias : UInt64 = 0x14UL
-
-///|
-let close_malformed_auth_token : UInt64 = 0x16UL
-
-///|
-let close_unknown_auth_token_alias : UInt64 = 0x17UL
-
-///|
-let close_expired_auth_token : UInt64 = 0x18UL
-
-///|
 fn Session::ensure_open(self : Session) -> Result[Unit, SessionError] {
   if self.lifecycle.is_closed() {
     Err(SessionClosed)
@@ -188,7 +146,16 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
     for
       action in self.end_request_stream(
         stream,
-        Cancel(request_reset_going_away),
+        Cancel(@protocol.stream_reset_going_away),
+      ) {
+      actions.push(action)
+    }
+  }
+  for stream in self.router.take_expired_sent_request_goaways(self.clock.now_ms) {
+    for
+      action in self.end_request_stream(
+        stream,
+        Cancel(@protocol.stream_reset_going_away),
       ) {
       actions.push(action)
     }
@@ -201,8 +168,8 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
       if self.has_active_requests() {
         return actions +
           self.end_session(
-            Local(close_goaway_timeout, b""),
-            Some(close_goaway_timeout),
+            Local(@protocol.session_error_goaway_timeout, b""),
+            Some(@protocol.session_error_goaway_timeout),
             b"",
           )
       } else {
@@ -280,10 +247,25 @@ pub fn Session::goaway_deadline_ms(self : Session) -> UInt64? {
 }
 
 ///|
+fn Session::validate_outbound_goaway(
+  self : Session,
+  message : @protocol.GoAwayMessage,
+) -> Result[Unit, SessionError] {
+  if !@protocol.goaway_uri_valid(message.uri) {
+    return Err(InvalidGoAwayUri)
+  }
+  match self.handshake.role() {
+    Client => if !message.uri.is_empty() { return Err(ClientGoAwayUriNonEmpty) }
+    Server => ()
+  }
+  Ok(())
+}
+
+///|
 /// @effects-api
 fn Session::send_goaway(
   self : Session,
-  timeout_ms : UInt64,
+  message : @protocol.GoAwayMessage,
 ) -> Result[Array[SessionAction], SessionError] {
   if self.lifecycle.is_closed() {
     return Err(SessionClosed)
@@ -294,19 +276,68 @@ fn Session::send_goaway(
   if self.control.goaway_sent() {
     return Err(UnexpectedMessage)
   }
+  match self.validate_outbound_goaway(message) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   guard self.control.outbound_stream() is Some(stream) else {
     return Err(HandshakeNotComplete)
   }
-  let bytes = match @protocol.encode_goaway({ uri: b"", timeout_ms, }) {
+  let bytes = match @protocol.encode_goaway(message) {
     Ok(value) => value
     Err(error) => return Err(Encoding(error))
   }
-  let deadline = match self.deadline_after_timeout(timeout_ms) {
+  let deadline = match self.deadline_after_timeout(message.timeout_ms) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
   self.lifecycle = DrainingPhase
   self.control.mark_goaway_sent(deadline)
+  Ok(self.finish_actions([SendChunk(stream, bytes)]))
+}
+
+///|
+/// Send a GOAWAY on an active request stream to migrate that request (Draft 22
+/// §9.2). The sender resets the stream with GOING_AWAY after `timeout_ms` if
+/// the receiver has not closed it. Sending a second GOAWAY on the same stream
+/// is rejected locally; receiving a second one is a PROTOCOL_VIOLATION.
+/// @effects-api
+fn Session::send_request_goaway(
+  self : Session,
+  stream : StreamId,
+  message : @protocol.GoAwayMessage,
+) -> Result[Array[SessionAction], SessionError] {
+  if self.lifecycle.is_closed() {
+    return Err(SessionClosed)
+  }
+  if !self.lifecycle.handshake_complete() {
+    return Err(HandshakeNotComplete)
+  }
+  match self.validate_outbound_goaway(message) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  guard self.router.owner(stream) is Some(owner) else {
+    return Err(UnknownStream)
+  }
+  match self.request_stream_route_lifetime(stream, owner) {
+    Some(lifetime) if lifetime.local_send_closed =>
+      return Err(UnexpectedMessage)
+    Some(_) => ()
+    None => return Err(UnknownStream)
+  }
+  if self.router.has_sent_request_goaway(stream) {
+    return Err(UnexpectedMessage)
+  }
+  let bytes = match @protocol.encode_goaway(message) {
+    Ok(value) => value
+    Err(error) => return Err(Encoding(error))
+  }
+  let deadline = match self.deadline_after_timeout(message.timeout_ms) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  self.router.mark_sent_request_goaway(stream, deadline)
   Ok(self.finish_actions([SendChunk(stream, bytes)]))
 }
 
@@ -331,10 +362,21 @@ fn Session::receive_control_goaway(
 ) -> Array[SessionAction] {
   if self.control.goaway_received() {
     return self.end_session(
-      Local(close_protocol_violation, b""),
-      Some(close_protocol_violation),
+      Local(@protocol.session_error_protocol_violation, b""),
+      Some(@protocol.session_error_protocol_violation),
       b"",
     )
+  }
+  match self.handshake.role() {
+    Server =>
+      if !message.uri.is_empty() {
+        return self.end_session(
+          Local(@protocol.session_error_protocol_violation, b""),
+          Some(@protocol.session_error_protocol_violation),
+          b"",
+        )
+      }
+    Client => ()
   }
   self.control.mark_goaway_received()
   self.lifecycle = DrainingPhase
@@ -353,17 +395,30 @@ fn Session::receive_request_goaway(
   if self.router.has_request_goaway(stream) {
     return Ok(
       self.end_session(
-        Local(close_protocol_violation, b""),
-        Some(close_protocol_violation),
+        Local(@protocol.session_error_protocol_violation, b""),
+        Some(@protocol.session_error_protocol_violation),
         b"",
       ),
     )
+  }
+  match self.handshake.role() {
+    Server =>
+      if !message.uri.is_empty() {
+        return Ok(
+          self.end_session(
+            Local(@protocol.session_error_protocol_violation, b""),
+            Some(@protocol.session_error_protocol_violation),
+            b"",
+          ),
+        )
+      }
+    Client => ()
   }
   let deadline = match self.deadline_after_timeout(message.timeout_ms) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  self.router.mark_request_goaway(stream, deadline)
+  self.router.mark_request_goaway(stream, message, deadline)
   let request_id = self.request_stream_id(stream)
   self.emit_notice(
     Lifecycle(

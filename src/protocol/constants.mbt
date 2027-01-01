@@ -156,7 +156,16 @@ let track_property_subgroup_delivery_timeout_kind : UInt64 = 0x06
 let track_property_default_publisher_priority_kind : UInt64 = 0x0e
 
 ///|
+let track_property_default_publisher_group_order_kind : UInt64 = 0x22
+
+///|
 let track_property_dynamic_groups_kind : UInt64 = 0x30
+
+///|
+let track_property_mandatory_min : UInt64 = 0x4000
+
+///|
+let track_property_mandatory_max : UInt64 = 0x7fff
 
 ///|
 let scope_subscribe : UInt64 = 1UL << 0
@@ -353,7 +362,3 @@ let max_track_name_bytes : Int32 = 4096
 
 ///|
 let max_track_property_blob : UInt64 = 65535
-
-///|
-/// REQUEST_ERROR error code that carries a Redirect field (Draft 22 §9.4).
-let request_error_code_redirect : UInt64 = 0x34

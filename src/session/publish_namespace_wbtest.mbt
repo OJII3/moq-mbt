@@ -692,7 +692,7 @@ test "GOAWAY rejects a namespace REQUEST_UPDATE and closes its bidi" {
   ignore(subscriber.take_notices())
   ignore(subscriber.accept_namespace_publication(InboundRequest::new(1UL, 40)))
   ignore(subscriber.take_notices())
-  ignore(subscriber.send_goaway(0UL))
+  ignore(subscriber.send_goaway({ uri: b"", timeout_ms: 0UL, }))
   ignore(subscriber.take_notices())
   let update = @protocol.RequestUpdateMessage::{
     request_id: 3UL,
@@ -730,7 +730,7 @@ test "GOAWAY rejects a namespace REQUEST_UPDATE and closes its bidi" {
 }
 
 ///|
-test "GOAWAY cannot be the initial PUBLISH_NAMESPACE response" {
+test "GOAWAY migrates a pending PUBLISH_NAMESPACE request" {
   let publisher = client_session_ready()
   let (request_id, _) = publisher
     .publish_namespace(namespace_request(), [])
@@ -738,13 +738,11 @@ test "GOAWAY cannot be the initial PUBLISH_NAMESPACE response" {
   ignore(publisher.receive(StreamOpened(Request(request_id), StreamId(30))))
   ignore(publisher.take_notices())
   let goaway = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
-  assert_eq(
-    publisher.receive(StreamData(StreamId(30), goaway)),
-    Ok([CloseConnection(3UL, b"")]),
-  )
+  assert_eq(publisher.receive(StreamData(StreamId(30), goaway)), Ok([]))
   assert_eq(publisher.take_notices(), [
-    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+    Lifecycle(RequestGoAwayReceivedNotice(request_id, StreamId(30), b"", 0UL)),
   ])
+  assert_eq(publisher.state(), Active)
 }
 
 ///|
