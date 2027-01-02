@@ -61,4 +61,5 @@ session-level fallback.
 `TrackHistoryConfig` and `ReplayResponderConfig` limits are `UInt64` and treat
 zero as a capacity of zero: a zero count limit stores no objects, tracks, or
 responses, and a zero byte limit accepts no bytes (an empty response still
-fits `max_pending_bytes`). See `docs/architecture.md` for the full convention.
+fits `max_pending_bytes`). See the field comments on `TrackHistoryConfig` and
+`ReplayResponderConfig` for the full convention.
