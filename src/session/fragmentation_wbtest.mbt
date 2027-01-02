@@ -48,6 +48,34 @@ test "control stream decodes a large message fragmented byte by byte" {
 }
 
 ///|
+test "control pending frame length resets across fragmented frames" {
+  let session = client_session_ready()
+  let (_, _) = session.subscribe_track(client_track(b"video")).unwrap()
+  ignore(session.take_notices())
+  let large_uri = Bytes::make(512, 0x75)
+  let large = @protocol.encode_goaway({ uri: large_uri, timeout_ms: 7UL, }).unwrap()
+  let small = @protocol.encode_goaway({ uri: b"", timeout_ms: 0UL, }).unwrap()
+  let wire = large + small
+  let mut last_actions : Array[SessionAction] = []
+  for i = 0; i < wire.length(); i = i + 1 {
+    last_actions = session
+      .receive(StreamData(StreamId(11), wire[i:i + 1].to_owned()))
+      .unwrap()
+  }
+  assert_eq(last_actions, [CloseConnection(3UL, b"")])
+  assert_eq(session.take_notices(), [
+    Control(
+      ControlMessageReceivedNotice(GoAway({ uri: large_uri, timeout_ms: 7UL, })),
+    ),
+    Control(ControlGoAwayReceivedNotice(large_uri, 7UL)),
+    Control(
+      ControlMessageReceivedNotice(GoAway({ uri: b"", timeout_ms: 0UL, })),
+    ),
+    Lifecycle(SessionEndedNotice(Local(3UL, b""))),
+  ])
+}
+
+///|
 test "fragmented control frame enforces the configured buffer limit at the boundary" {
   let session = configured_test_session(control_stream_buffer_limit=16UL)
   let wire = @protocol.encode_goaway({

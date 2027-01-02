@@ -14,17 +14,11 @@ pub fn decode_vi64_view(BytesView, Int32, Int32) -> (UInt64, Int32)?
 
 pub fn decoded_width(Int32) -> Int32
 
-#deprecated
-pub fn decoded_width_of(Int32) -> Vi64Width
-
 pub fn encode_quic_varint(UInt64) -> Result[Bytes, QuicVarintError]
 
 pub fn encode_vi64(UInt64) -> Bytes
 
 pub fn encoded_width(UInt64) -> Int32
-
-#deprecated
-pub fn encoded_width_of(UInt64) -> Vi64Width
 
 pub fn write_vi64_at(FixedArray[Byte], Int32, UInt64) -> Int32
 

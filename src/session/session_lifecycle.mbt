@@ -140,10 +140,16 @@ fn Session::current_time(self : Session) -> UInt64 {
 }
 
 ///|
-fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
+fn Session::clock(
+  self : Session,
+  now_ms : UInt64,
+) -> Result[Array[SessionAction], SessionError] {
   let was_initialized = self.clock.initialized
   self.update_time(now_ms)
-  let actions : Array[SessionAction] = self.expire_object_streams()
+  let actions : Array[SessionAction] = match self.expire_object_streams() {
+    Ok(actions) => actions
+    Err(error) => return Err(error)
+  }
   actions.append(self.expire_publish_done_drains(!was_initialized))
   if !was_initialized {
     self.arm_request_goaway_deadlines()
@@ -156,11 +162,15 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
       ReceivedRequestGoAway(stream) | SentRequestGoAway(stream) => {
         self.goaways.clear_request_goaway(stream)
         self.clear_request_goaway_deadlines(stream)
-        for
-          action in self.end_request_stream(
+        let end_actions = match
+          self.end_request_stream(
             stream,
             Cancel(@protocol.stream_reset_going_away),
           ) {
+          Ok(actions) => actions
+          Err(error) => return Err(error)
+        }
+        for action in end_actions {
           actions.push(action)
         }
       }
@@ -169,19 +179,21 @@ fn Session::clock(self : Session, now_ms : UInt64) -> Array[SessionAction] {
       // alone drain to a normal NO_ERROR close via finish_actions.
       ControlGoAway =>
         if self.has_active_requests() {
-          return actions +
+          return Ok(
+            actions +
             self.end_session(
               Local(@protocol.session_error_goaway_timeout, b""),
               Some(@protocol.session_error_goaway_timeout),
               b"",
-            )
+            ),
+          )
         } else {
           self.deadlines.clear_key(ControlGoAway)
         }
       _ => ()
     }
   }
-  actions
+  Ok(actions)
 }
 
 ///|

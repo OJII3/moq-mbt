@@ -215,10 +215,13 @@ fn NativeConnection::next_connection_event(
 }
 
 ///|
-fn NativeConnection::close_now(self : NativeConnection) -> Unit {
+fn NativeConnection::close_now(
+  self : NativeConnection,
+  clock : () -> UInt64,
+) -> Unit {
   match self.adapter {
-    Some(adapter) => adapter.close_connection_now(0L)
-    None => @native_transport.Connection::close(self.raw)
+    Some(adapter) => adapter.close_connection_now(0L, clock~)
+    None => @native_transport.Connection::close(self.raw, clock~)
   }
 }
 

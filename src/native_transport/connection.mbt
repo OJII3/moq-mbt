@@ -1141,14 +1141,19 @@ pub fn Connection::poll_close(
 /// before requesting a forced shutdown, and by one more
 /// `TransportConfig::close_timeout_ms` before abandoning the connection, so a
 /// stalled shutdown takes at most twice `close_timeout_ms`. Calling this
-/// method more than once is harmless.
-pub fn Connection::close(self : Connection, error_code~ : Int64 = 0) -> Unit {
+/// method more than once is harmless. `clock` supplies the monotonic time used
+/// to measure those timeouts (default `monotonic_now_ms`).
+pub fn Connection::close(
+  self : Connection,
+  error_code~ : Int64 = 0,
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
+) -> Unit {
   if self.raw is None {
     return
   }
   self.begin_close(error_code~)
   let timeout = self.config.close_timeout_ms.to_uint64()
-  while !self.poll_close(monotonic_now_ms(), timeout) {
+  while !self.poll_close(clock(), timeout) {
     native_sleep_ms(1)
   }
 }

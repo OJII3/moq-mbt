@@ -152,7 +152,9 @@ fn object_datagram_action_with_timeout(
 }
 
 ///|
-fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
+fn Session::expire_object_streams(
+  self : Session,
+) -> Result[Array[SessionAction], SessionError] {
   let now_ms = self.clock.now_ms
   let actions : Array[SessionAction] = []
   for key in self.deadlines.expired(now_ms) {
@@ -162,7 +164,9 @@ fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
         match
           self.abort_outgoing_object_stream(stream, delivery_timeout_error_code) {
           Ok(extra) => actions.append(extra)
-          Err(_) => ()
+          // A stale deadline whose stream is already gone is simply cleared.
+          Err(UnknownStream) => ()
+          Err(error) => return Err(error)
         }
       }
       PendingObjectFinish(token) => {
@@ -176,7 +180,7 @@ fn Session::expire_object_streams(self : Session) -> Array[SessionAction] {
       _ => ()
     }
   }
-  actions
+  Ok(actions)
 }
 
 ///|

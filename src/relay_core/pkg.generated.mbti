@@ -3,6 +3,7 @@ package "OJII3/moq-mbt/relay_core"
 
 import {
   "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "moonbitlang/core/debug",
@@ -49,6 +50,7 @@ type RelayConnectionPort
 pub fn RelayConnectionPort::backpressured(Self) -> Bool
 pub fn RelayConnectionPort::close(Self) -> Unit
 pub fn RelayConnectionPort::failed(Self) -> Bool
+pub fn RelayConnectionPort::failure_reason(Self) -> @driver.SessionDriverFailureReason?
 pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(driver~ : D) -> Self
 pub fn RelayConnectionPort::input_backpressured(Self) -> Bool
 pub fn RelayConnectionPort::operations(Self) -> @driver.SessionOperations
@@ -61,7 +63,7 @@ pub fn RelayCore::add_connection(Self, RelayConnectionPort) -> Int64?
 pub fn RelayCore::advance_time(Self, UInt64) -> UInt64
 pub fn RelayCore::close(Self) -> Unit
 pub fn RelayCore::closed(Self) -> Bool
-pub fn RelayCore::connected(Self, Int64, RelayDatagramCapability?) -> Unit
+pub fn RelayCore::connected(Self, Int64, @primitives.DatagramSendCapability?) -> Unit
 pub fn RelayCore::connection_active(Self, Int64) -> Bool
 pub fn RelayCore::connection_exists(Self, Int64) -> Bool
 pub fn RelayCore::current_time_ms(Self) -> UInt64
@@ -74,17 +76,11 @@ pub fn RelayCore::stats(Self) -> RelayStats
 pub fn RelayCore::take_failures(Self) -> Array[RelayFailure]
 pub fn RelayCore::transport_closed(Self, Int64) -> Unit
 
-#derive(Eq, @debug.Debug)
-pub(all) struct RelayDatagramCapability {
-  enabled : Bool
-  max_length : Int32
-}
-
 #non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum RelayFailure {
   UnexpectedSessionError(Int64, @session.SessionError)
-  DriverFailed(Int64)
+  DriverFailed(Int64, @driver.SessionDriverFailureReason?)
   DroppedDatagram(Int64, Int64, @session.SessionError)
 }
 
@@ -114,16 +110,18 @@ pub(all) enum RelayTransportPoll {
   Progressed
   Idle
   Blocked
-  Connected(RelayDatagramCapability?)
+  Connected(@primitives.DatagramSendCapability?)
   Closed
 }
 
 // Type aliases
+pub using @primitives {type DatagramSendCapability as RelayDatagramCapability}
 
 // Traits
 pub(open) trait RelayConnectionDriver {
   fn operations(Self) -> @driver.SessionOperations
   fn failed(Self) -> Bool
+  fn failure_reason(Self) -> @driver.SessionDriverFailureReason?
   fn receive(Self, @session.SessionEvent) -> Unit
   fn set_time(Self, UInt64) -> Unit
   fn tick(Self) -> Unit

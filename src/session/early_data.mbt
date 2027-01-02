@@ -286,8 +286,8 @@ fn Session::drain_early_object_streams_for_alias(
           Err(error) => {
             self.rollback_notices(notice_start)
             match self.resolve_error_actions(StreamData(stream, b""), error) {
-              Some(handled) => actions.append(handled)
-              None => {
+              Some(Ok(handled)) => actions.append(handled)
+              Some(Err(_)) | None => {
                 let code = @protocol.session_error_protocol_violation
                 actions.append(
                   self.end_session(Local(code, b""), Some(code), b""),
@@ -309,8 +309,8 @@ fn Session::drain_early_object_streams_for_alias(
                 self.rollback_notices(notice_start)
                 match
                   self.resolve_error_actions(StreamData(stream, b""), error) {
-                  Some(handled) => actions.append(handled)
-                  None => {
+                  Some(Ok(handled)) => actions.append(handled)
+                  Some(Err(_)) | None => {
                     let code = @protocol.session_error_protocol_violation
                     actions.append(
                       self.end_session(Local(code, b""), Some(code), b""),

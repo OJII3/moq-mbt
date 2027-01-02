@@ -10,6 +10,53 @@
   - New API: `connect_with_trust` failures are reported as `ConnectSetup(TransportError)` with message `could not initialize the QUIC connection: ...`; transport failures are reported as `TransportClosed(status)` with message `QUIC transport failed (status <status>)`. The async APIs report `ConnectTimeout` / `SetupTimeout` with messages `timed out connecting the QUIC transport` / `timed out waiting for the MoQ SETUP handshake`; the synchronous APIs keep reporting `Timeout`. `Connection(...)` remains for other transport errors.
   - Migration: match `ConnectSetup(error)` and `TransportClosed(status)` instead of `Connection(TransportError(...))` for handshake failures, update code that inspects `NativeClientError::message` text, and use `connect_async` / `from_connection_async` when `ConnectTimeout` / `SetupTimeout` distinction is required. `NativeClientError` remains `#non_exhaustive`.
 
+- **NativeClient timeout parameters standardized across constructors**
+  - Affected package: `native_transport`, and callers of `NativeClient::connect`, `NativeClient::from_connection`, `NativeClient::connect_async`, and `NativeClient::from_connection_async`.
+  - Old API: synchronous constructors used `handshake_timeout_ms~`; `from_connection` took a non-Option connect timeout and `from_connection_async` took non-Option `UInt64` timeouts, while `connect_async` defaulted `setup_timeout_ms` independently to `transport_config.handshake_timeout_ms`.
+  - New API: all four constructors take `connect_timeout_ms~ : UInt64? = None` and `setup_timeout_ms~ : UInt64? = None`. `None` selects the applicable default handshake timeout (`transport_config.handshake_timeout_ms` for `connect` / `connect_async`, `TransportConfig::default().handshake_timeout_ms` for `from_connection` / `from_connection_async`); `connect_async` also uses the resolved connect timeout as the default SETUP timeout. Added `NativeClient::negotiated_version`, `NativeClient::offered_version`, and `NativeClient::negotiated_alpn`; `version()` remains.
+  - Migration: rename `handshake_timeout_ms=` to `connect_timeout_ms=` and wrap explicit timeouts passed to `from_connection` / `from_connection_async` as `Some(value)` (or omit them to inherit the default).
+
+- **Removed deprecated APIs announced for 0.16.0**
+  - Affected packages: `browser_transport`, `http3`, `native_transport`, `protocol`, `vi64`.
+  - Removed APIs: `browser_transport.WebTransportStreamDirection` (use `StreamDirection`); `http3.Client::on_stream_stopped`, `http3.Server::on_stream_stopped` (use `on_send_stopped`), `http3.moq_code_to_webtransport_error_code`, `http3.webtransport_error_code_to_moq_code`, `http3.moq_code_to_application_error_code`, and `http3.moq_code_application_error_code` (use `@native_transport.moq_code_to_webtransport_error_code`, `@native_transport.webtransport_error_code_to_moq_code`, and `@native_transport.moq_code_to_application_error_code`); `native_transport.NativeClient::open` (use `NativeClient::connect`); `protocol.request_error_internal`, `protocol.FetchPoint`, and `protocol.range_filters_invalid_spec` (use `request_error_internal_error`, `FetchLocation`, and `range_filter_spec_invalid`); `vi64.encoded_width_of` and `vi64.decoded_width_of` (use `Vi64Width::from_encoded` / `Vi64Width::from_decoded`).
+  - Migration: update references to the replacements listed above.
+
+- **HTTP/3 WebTransport frame encoders return `Result` instead of aborting**
+  - Affected packages: `http3`, `native_transport`.
+  - Old API: `http3.webtransport_uni_preamble`, `http3.webtransport_bidi_preamble`, and `http3.http_datagram_prefix` returned `Bytes` and aborted on negative IDs or values outside the QUIC varint range.
+  - New API: those functions return `Result[Bytes, http3.WebTransportFrameError]` (`NegativeSessionId`, `NegativeStreamId`, `VarintOutOfRange`, with `message()` / `Show`). `TransportError` adds `WebTransportFrame(@http3.WebTransportFrameError)`; the native WebTransport adapter converts encoding failures into that structured error.
+  - Migration: call `.unwrap()` where the ID is already known valid, or match `Err(WebTransportFrameError)` and handle it.
+
+- **`HandshakeError::InvalidSetup` now carries `DecodeError`**
+  - Affected packages: `session`, `protocol`.
+  - Old API: `HandshakeError::InvalidSetup(@protocol.CodecError)` discarded the decode field and byte offset; `HandshakeError` had no `message()` / `Show`.
+  - New API: `HandshakeError::InvalidSetup(@protocol.DecodeError)` preserves cause, field, and offset for received SETUP errors; local SETUP encode failures are converted with `SetupField` when no field is present. Added `HandshakeError::message` / `Show`, and `DecodeError::field` / `DecodeError::offset` accessors. `SessionError::message` delegates handshake messages to `HandshakeError::message`.
+  - Migration: match `InvalidSetup(error)` and inspect `error.cause()` / `error.field()` / `error.offset()` or use `error.message()`.
+
+- **Relay driver failures carry their reason and the relay driver trait adds `failure_reason`**
+  - Affected packages: `relay_core`, `native_relay`, `native_transport`, and custom `RelayConnectionDriver` implementations or callers matching `RelayFailure::DriverFailed`.
+  - Old API: `RelayFailure::DriverFailed(Int64)` recorded only the connection ID; `RelayConnectionDriver` had no failure-reason accessor, so native_relay dropped transport errors caught from `next_event`.
+  - New API: `RelayFailure::DriverFailed(Int64, @driver.SessionDriverFailureReason?)` carries the driver reason; `RelayConnectionDriver::failure_reason(Self) -> @driver.SessionDriverFailureReason?` and `RelayConnectionPort::failure_reason` expose it. `native_transport.Event` adds `TransportFailed(TransportError)`, and native_relay feeds caught `next_event` / negotiated-ALPN errors to the driver as that event instead of silently closing.
+  - Migration: match `DriverFailed(connection_id, reason)` and implement `failure_reason` on custom `RelayConnectionDriver` values (return `None` if unavailable).
+
+- **`StreamDirection` unified as a single `primitives` type**
+  - Affected packages: `primitives`, `session`, `http3`, `native_transport`, `browser_transport`.
+  - Old API: each package defined its own identical `StreamDirection` enum, so values from different layers were distinct types and adapters carried conversion matches.
+  - New API: `primitives.StreamDirection` is the canonical enum; the package names remain as public type aliases (`session.StreamDirection`, `http3.StreamDirection`, `native_transport.StreamDirection`, `browser_transport.StreamDirection`). Qualified constructor paths through the aliases (`@session.StreamDirection::Unidirectional`, etc.) and the promoted `equal` / `not_equal` / `to_repr` methods keep working. The old bare package-qualified constructors (`@session.Unidirectional`, `@http3.Unidirectional`, `@native_transport.Unidirectional`, `@browser_transport.Unidirectional`) are no longer exported. The shared enum is `#non_exhaustive`, so exhaustive matches on the former `http3.StreamDirection` need a wildcard arm.
+  - Migration: use `@pkg.StreamDirection::Unidirectional` / `Bidirectional` (or `@primitives.Unidirectional` / `Bidirectional`) instead of bare package-qualified constructors; add `StreamDirection::.. => ...` to exhaustive matches that previously relied on the old `http3` enum being exhaustive.
+
+- **`NativeConnectionOps::close_connection_now` takes a clock**
+  - Affected packages: `native_transport`, `native_relay`, and custom `NativeConnectionOps` implementations.
+  - Old API: `close_connection_now(Self, Int64) -> Unit` used the platform default clock for the close wait.
+  - New API: `close_connection_now(Self, Int64, () -> UInt64) -> Unit`; `NativeClient` passes its stored/injected clock, and `Connection` / WebTransport close paths forward it. Direct `WebTransportConnection::close_connection_now` / adapter calls accept an optional `clock~` defaulting to `monotonic_now_ms`.
+  - Migration: add the clock argument to custom trait implementations and callers (for example `fn() { monotonic_now_ms() }` when no clock is available).
+
+- **Removed unused `protocol.range_filters_allow_track`**
+  - Affected package: `protocol`.
+  - Old API: `range_filters_allow_track(parameters, track_properties)` combined parameter parsing and track filtering, but had no in-repository callers.
+  - New API: use `range_filter_sets_allow_track(range_filter_sets_from_parameters(parameters, true), track_properties)` or the corresponding object-filter helpers.
+  - Migration: replace calls with the explicit parse-then-check composition.
+
 ### Additions
 
 - **Cancellable native client handshake and bounded close**
@@ -23,6 +70,64 @@
 - **Permanent transport failure classification in `native_transport`**
   - Affected package: `native_transport`.
   - New API: `transport_status_is_permanent(status : Int32) -> Bool`, `transport_failure_is_permanent(failure : @session.TransportFailure) -> Bool`, and `session_end_is_terminal(end : @session.SessionEnd) -> Bool`. Local and peer closes are retryable; `Transport(Backend(code))` is classified by the MsQuic status / Linux and macOS errno rules.
+
+### Improvements
+
+- **User-facing error messages across protocol, session, driver, and transports**
+  - Affected packages: `protocol`, `session`, `driver`, `native_transport`, `browser_transport`.
+  - New API: `CodecError::message`, `DecodeError::message`, `EncodeError::message`, `TransportFailure::message`, `SessionEnd::message`, `SessionDriverFailureReason::message`, `TransportError::message`, `WebTransportSessionFailure::message`, and `WebTransportDatagramError::message`, with `Show` / `to_string` for those types. `SessionError::message` and `NativeClientError::message` include the underlying cause, field, and offset instead of a generic or debug representation.
+  - `protocol.default_version()` exposes the version offered when none is selected, and `browser_transport` derives its offered version and `moqt_protocol` from it so the version table stays the single source.
+  - `NativeClient` async handshake cleanup polls close using the injected `clock~`. A failed `PUBLISH_DONE` encode no longer clears the pending failure, so it can be retried.
+  - Performance: `http3` prefix reads and `primitives.hex_encode` avoid per-byte copies, relay cache expiry/range/oldest queries avoid unnecessary key sorting, and session object validation computes its track key once. README dependency version and browser client example are updated.
+
+- **Single-pass object property validation and linear fragmented-frame handling**
+  - Affected packages: `protocol`, `session`.
+  - New API: `protocol.ObjectPropertyInfo` (with `immutable_properties`, `prior_group_id_gap`, and `prior_object_id_gap` accessors) and `protocol.validate_object_property_values(properties, group_id, object_id, limits~)`. It validates structural errors, mandatory properties, prior gaps, and gap bounds in one walk; protocol decode/encode and session malformed-track validation use it instead of repeatedly walking the same property list.
+  - Session control, subgroup, and fetch-data receive paths now remember incomplete frame/scan lengths and use bounded prefix views instead of flattening the whole receive buffer on every fragment, avoiding quadratic copying for fragmented frames. `ByteQueue.peek_vi64` and control-frame header reads no longer flatten the queue.
+
+- **HTTP/3 WebTransport buffering and frame encoding**
+  - Affected package: `http3`.
+  - Buffered WebTransport stream data now uses the chunked `ByteQueue` instead of pushing each received byte into an array, and the WebTransport frame builders in `webtransport_frames.mbt` preallocate their output instead of appending byte by byte. Wire output is unchanged (the encoder signatures changed separately as noted above).
+
+- **Relay forwarding and driver queue hot paths**
+  - Affected packages: `relay_core`, `driver`.
+  - `LinkScheduler` now maintains its cached best item incrementally on push and removal instead of rescanning after every change. Relay flush/finish paths avoid unnecessary key sorting and early scans when no target needs finishing.
+  - `SessionDriver` caches pending/deferred minimum deadlines and deferred staged counts/bytes incrementally instead of scanning both queues on every deadline query and action batch.
+
+- **Native close clock injection and relay error propagation**
+  - Affected packages: `native_transport`, `native_relay`, `relay_core`.
+  - `Connection::close`, `WebTransportConnection::close`, and the WebTransport adapter close accept an optional `clock~` used for close polling; the default remains `monotonic_now_ms`. `Event::TransportFailed(TransportError)` lets adapters report caught transport errors to the session driver.
+  - native_relay now records transport failures from `next_event` and negotiated-ALPN errors instead of treating them as a normal close, so `RelayFailure::DriverFailed` includes the underlying reason. Architecture notes now state that `Trust::System` / `Roots{system: true}` delegate verification to the platform TLS stack.
+  - `browser_transport.setup_for_webtransport` is deprecated in favor of `@session.setup_for_webtransport` and will be removed in 0.17.0; the wrapper remains available for 0.16.0.
+
+- **Relay cache and small encoding hot paths**
+  - Affected packages: `relay_core`, `http3`, `primitives`.
+  - The relay object cache keys objects by a `(group_id, object_id)` struct instead of formatting a `"group:object"` String per lookup/insert, and tracks FIFO order with lazy sequence entries so eviction and replacement no longer shift or search an order array (stale entries are compacted when they outnumber live objects). Cache limits, expiry, byte accounting, and replacement semantics are unchanged.
+  - `primitives.track_name_key` writes hex directly into its `StringBuilder` instead of allocating intermediate strings, and HTTP/3 SETTINGS/control-stream frame builders preallocate their output instead of appending byte by byte. Wire output is unchanged.
+
+- **Unified stream direction and clock-aware immediate close**
+  - Affected packages: `primitives`, `session`, `http3`, `native_transport`, `browser_transport`, `native_relay`.
+  - `StreamDirection` now has one canonical definition in `primitives`; adapters no longer convert between duplicate direction enums. Immediate close via `NativeConnectionOps::close_connection_now` and the native relay close path use the injected relay/client clock instead of a hard-coded platform clock.
+
+- **Unified datagram send capability and single-copy subgroup frame encoding**
+  - Affected packages: `primitives`, `native_transport`, `browser_transport`, `relay_core`, `native_relay`, `interop_runner`, `protocol`.
+  - `DatagramSendCapability` is now defined once in `primitives`; `native_transport.DatagramSendCapability`, `browser_transport.WebTransportDatagramCapability`, and `relay_core.RelayDatagramCapability` remain as public type aliases, and identity conversion code in native_relay was removed. Field access, literals, and promoted Debug/Eq methods keep working.
+  - Subgroup frame encoding computes the exact header/stream size first and allocates an exact-capacity writer, so `ByteWriter::finish` returns its storage without recopying the payload; encoded wire bytes, validation errors, and encoder state transitions are unchanged.
+
+- **Exact-capacity protocol encoders and cached relay link order**
+  - Affected packages: `protocol`, `relay_core`.
+  - OBJECT_DATAGRAM, FETCH data/header, SETUP, control-message, and Authorization Token encoders now compute their exact encoded size first and allocate an exact-capacity writer, so `ByteWriter::finish` does not recopy payloads, blobs, or option data; parameter encoding uses counting passes (including the FILL_PARAMETERS length prefix) instead of temporary buffers. Wire bytes, validation errors, and `FetchDataEncoder` state transitions are unchanged.
+  - `HubTrack` caches sorted link IDs (rebuilt if the link map changes) so per-object/per-datagram forwarding and related relay loops avoid allocating and sorting link keys on every notice while preserving ascending link-id order. Expired-cache sweeps iterate tracks without sorting their keys.
+
+- **Session error propagation and QPACK encoding**
+  - Affected packages: `session`, `http3`, `protocol`, `native_transport`, `browser_transport`.
+  - Namespace request completion now propagates `broadcast_namespace_done` encoding failures (and object-stream deadline abort failures) through `Result` instead of silently discarding them; intentional best-effort cleanup paths document why errors are ignored. Added a regression test for namespace-done error propagation.
+  - HTTP/3 QPACK field-section encoding precomputes the exact output size and writes into a preallocated array instead of pushing bytes one by one; wire output is unchanged. Added concise contract docs for key NativeClient/BrowserClient facade methods and `TrackName` UTF-8 constructors.
+
+- **Protocol and QPACK decode hot paths**
+  - Affected packages: `protocol`, `http3`.
+  - Property-list walking now reuses the value offset decoded while reading each key-value entry instead of decoding the key vi64 twice; SETUP frame header parsing reuses its already-decoded control frame kind/bounds. Decode errors and wire behavior are unchanged.
+  - QPACK Huffman-coded names/values decode directly from input views without intermediate `to_owned()` copies, and Huffman output uses a bounded preallocated buffer. Invalid-input and all-symbol parity are covered by tests.
 
 ## draft22-v0.15.0
 
@@ -195,7 +300,7 @@
 - **Added `protocol` range, filter, and group-order helpers and `primitives` key helpers**
   - Affected packages: `protocol`, `primitives`, `relay_core`, `replay`, and tests.
   - Old API: `relay_core` and `replay` duplicated location-in-range, inclusive/exclusive end clamping, peer FETCH bounds resolution, fill group order, and track-name key encoding.
-  - New API: `protocol.{inclusive_end_point, fetch_clamped_end_location, resolve_peer_fetch_window, location_filter, fill_parameters, without_fill_parameters, fill_group_order, fetch_group_order, range_filters_allow_object, range_filters_allow_track}` and `primitives.{track_name_key, object_location_key}`. `relay_core` and `replay` use these APIs so the same request produces the same response.
+  - New API: `protocol.{inclusive_end_point, fetch_clamped_end_location, resolve_peer_fetch_window, location_filter, fill_parameters, without_fill_parameters, fill_group_order, fetch_group_order, range_filters_allow_object}` and `primitives.{track_name_key, object_location_key}`. `relay_core` and `replay` use these APIs so the same request produces the same response.
   - Migration: replace local range/filter/group-order/key implementations with the shared helpers; callers matching `TrackHistoryConfig` / `ReplayResponderConfig` also need the `UInt64` migration above.
 
 ### Behavior changes

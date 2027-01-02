@@ -312,7 +312,14 @@ fn Session::track_validation_state(
   self : Session,
   track : @protocol.TrackName,
 ) -> TrackValidationState {
-  let key = track_validation_key(track)
+  self.track_validation_state_with_key(track_validation_key(track))
+}
+
+///|
+fn Session::track_validation_state_with_key(
+  self : Session,
+  key : String,
+) -> TrackValidationState {
   match self.track_validations.get(key) {
     Some(state) => state
     None => {
@@ -643,31 +650,27 @@ fn Session::validate_received_object(
   delivery_mode : ObjectDeliveryMode,
 ) -> ObjectValidation {
   let key = track_validation_key(track)
-  let state = self.track_validation_state(track)
+  let state = self.track_validation_state_with_key(key)
   if state.malformed {
     return AlreadyMalformed
   }
-  let immutable = match @protocol.immutable_properties(properties) {
+  // Parse and summarize the properties once; the gap bounds are checked below
+  // in the existing order relative to the recorded state checks, so defer the
+  // validator's own bounds with the largest representable value.
+  let no_gap_bound = 0xffffffffffffffffUL
+  let property_info = match
+    @protocol.validate_object_property_values(
+      properties, no_gap_bound, no_gap_bound,
+    ) {
     Err(error) =>
       return Malformed(
         malformed_reason_for_object_property_cause(error.cause()),
       )
-    Ok(value) => value.unwrap_or(b"")
+    Ok(info) => info
   }
-  let group_gap = match @protocol.prior_group_id_gap(properties) {
-    Err(error) =>
-      return Malformed(
-        malformed_reason_for_object_property_cause(error.cause()),
-      )
-    Ok(value) => value
-  }
-  let object_gap = match @protocol.prior_object_id_gap(properties) {
-    Err(error) =>
-      return Malformed(
-        malformed_reason_for_object_property_cause(error.cause()),
-      )
-    Ok(value) => value
-  }
+  let immutable = property_info.immutable_properties().unwrap_or(b"")
+  let group_gap = property_info.prior_group_id_gap()
+  let object_gap = property_info.prior_object_id_gap()
   if state.communicated_group_gaps.contains(group_id) {
     return Malformed(InvalidPriorGroupIdGap)
   }
@@ -923,7 +926,7 @@ fn Session::record_subgroup_final(
   last_object_id : UInt64,
 ) -> MalformedTrackReason? {
   let key = track_validation_key(track)
-  let state = self.track_validation_state(track)
+  let state = self.track_validation_state_with_key(key)
   let finals = state.subgroup_finals.get_or_init(group_id, fn() {
     new_u64_u64_map()
   })
@@ -956,7 +959,7 @@ fn Session::record_group_final(
   last_object_id : UInt64,
 ) -> Unit {
   let key = track_validation_key(track)
-  let state = self.track_validation_state(track)
+  let state = self.track_validation_state_with_key(key)
   if state.group_finals.get(group_id) is None {
     state.group_finals[group_id] = last_object_id
     self.charge_track_validation_entry(
@@ -1104,7 +1107,7 @@ fn Session::record_fetch_track_final(
   object_id : UInt64,
 ) -> Unit {
   let key = track_validation_key(track)
-  let state = self.track_validation_state(track)
+  let state = self.track_validation_state_with_key(key)
   match state.track_final {
     None => {
       state.track_final = Some((group_id, object_id))

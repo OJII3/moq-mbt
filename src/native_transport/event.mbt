@@ -15,39 +15,57 @@ pub(all) suberror TransportError {
   DatagramSendQueueFull
   DatagramSendAllocationFailed
   DatagramSendFailed(Int32)
+  /// Encoding a WebTransport stream preamble or datagram prefix failed for
+  /// the supplied session or stream identifier.
+  WebTransportFrame(@http3.WebTransportFrameError)
 }
 
 ///|
 pub extend TransportError with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
-#warnings("-missing_doc")
-#derive(Debug, Eq)
-#non_exhaustive
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
+/// A user-facing description of the transport error, including the offending
+/// size, status, or application error code when the error carries one.
+pub fn TransportError::message(self : TransportError) -> String {
+  match self {
+    TransportError(message) => message
+    ConnectionClosed => "Connection is closed"
+    ServerClosed => "Server is closed"
+    SendQueueFull => "Transport send queue is full"
+    SendTooLarge(length, limit) =>
+      "Stream send of \{length} bytes exceeds the transport limit of \{limit} bytes"
+    StreamLimitReached => "Local stream limit reached"
+    DatagramSendUnavailable =>
+      "Datagram sending is unavailable on this transport"
+    DatagramTooLarge(length, limit) =>
+      "Encoded datagram is \{length} bytes, exceeding the transport limit of \{limit} bytes"
+    DatagramSendQueueFull => "Datagram send queue is full"
+    DatagramSendAllocationFailed => "Datagram send allocation failed"
+    DatagramSendFailed(status) => "Datagram send failed with status \{status}"
+    WebTransportFrame(error) =>
+      "WebTransport frame encoding failed: \{error.message()}"
+  }
 }
 
 ///|
-pub extend StreamDirection with @moonbitlang/core/debug.Debug::{to_repr}
-
-///|
-pub extend StreamDirection with Eq::{equal, not_equal}
-
-///|
-/// Maximum payload length is in bytes.
-#derive(Debug, Eq)
-pub(all) struct DatagramSendCapability {
-  enabled : Bool
-  max_length : Int32
+pub impl Show for TransportError with fn output(self, logger) {
+  logger.write_string(self.message())
 }
 
 ///|
-pub extend DatagramSendCapability with @moonbitlang/core/debug.Debug::{to_repr}
+pub extend TransportError with Show::{output}
 
 ///|
-pub extend DatagramSendCapability with Eq::{equal, not_equal}
+pub extend TransportError with Show::{to_string}
+
+///|
+/// Direction of a stream, shared with the session and HTTP/3 packages.
+pub type StreamDirection = @primitives.StreamDirection
+
+///|
+/// Datagram send capability re-exported from primitives. Maximum payload
+/// length is in bytes.
+pub type DatagramSendCapability = @primitives.DatagramSendCapability
 
 ///|
 #warnings("-missing_doc")
@@ -146,6 +164,9 @@ pub(all) enum Event {
   LocalClosed(Int64)
   /// The QUIC transport failed with this MsQuic status.
   TransportClosed(Int32)
+  /// The adapter caught a transport error while reading events. This is a
+  /// terminal connection failure carrying the underlying error.
+  TransportFailed(TransportError)
   /// The connection finished shutting down. This is a transport lifecycle
   /// event; it does not imply that the peer closed the connection.
   ShutdownComplete

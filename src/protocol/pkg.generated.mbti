@@ -66,6 +66,8 @@ pub fn default_publisher_group_order(Bytes, limits? : CodecLimits) -> Result[Fet
 
 pub fn default_publisher_priority(Bytes, limits? : CodecLimits) -> Result[Byte, DecodeError]
 
+pub fn default_version() -> Version
+
 pub fn effective_group_order(Array[MessageParameter], Bytes, limits? : CodecLimits) -> Result[FetchGroupOrder, DecodeError]
 
 pub fn encode_auth_token(AuthToken) -> Bytes
@@ -262,11 +264,6 @@ pub fn range_filter_spec_invalid(FixedArray[FilterClauseSpec], FixedArray[Filter
 
 pub fn range_filters_allow_object(Array[MessageParameter], Bytes, UInt64?, UInt64, Byte?, Bytes) -> Bool
 
-pub fn range_filters_allow_track(Array[MessageParameter], Bytes) -> Bool
-
-#deprecated
-pub fn range_filters_invalid_spec(FixedArray[FilterClauseSpec], FixedArray[FilterSpan], Int32) -> Bool
-
 pub fn relative_start_group(UInt64, UInt64) -> UInt64
 
 pub let relay_product_name : String
@@ -282,9 +279,6 @@ pub let request_error_excessive_load : UInt64
 pub let request_error_expired_auth_token : UInt64
 
 pub let request_error_going_away : UInt64
-
-#deprecated
-pub let request_error_internal : UInt64
 
 pub let request_error_internal_error : UInt64
 
@@ -434,6 +428,8 @@ pub fn track_status_encoded_size(SubscribeMessage, limits? : CodecLimits) -> Res
 
 pub fn unknown_mandatory_track_property(Bytes, limits? : CodecLimits) -> Result[UInt64?, DecodeError]
 
+pub fn validate_object_property_values(Bytes, UInt64, UInt64, limits? : CodecLimits) -> Result[ObjectPropertyInfo, DecodeError]
+
 pub fn validate_prior_gap_values(Bytes, UInt64, UInt64, limits? : CodecLimits) -> Result[Unit, DecodeError]
 
 pub fn validate_track_properties(Bytes, limits? : CodecLimits) -> Result[Unit, DecodeError]
@@ -498,9 +494,13 @@ pub(all) enum CodecError {
 }
 pub fn CodecError::classification(Self) -> CodecErrorClass
 pub fn CodecError::equal(Self, Self) -> Bool
+pub fn CodecError::message(Self) -> String
 pub fn CodecError::not_equal(Self, Self) -> Bool
 pub fn CodecError::offending_type(Self) -> UInt64?
+pub fn CodecError::output(Self, &Logger) -> Unit
 pub fn CodecError::to_repr(Self) -> @debug.Repr
+pub fn CodecError::to_string(Self) -> String
+pub impl Show for CodecError
 
 #derive(Eq, @debug.Debug)
 pub(all) enum CodecErrorClass {
@@ -576,8 +576,14 @@ pub(all) struct DecodeError {
 }
 pub fn DecodeError::cause(Self) -> CodecError
 pub fn DecodeError::classification(Self) -> CodecErrorClass
+pub fn DecodeError::field(Self) -> DecodeField
+pub fn DecodeError::message(Self) -> String
 pub fn DecodeError::new(CodecError, DecodeField, Int32) -> Self
 pub fn DecodeError::offending_type(Self) -> UInt64?
+pub fn DecodeError::offset(Self) -> Int32
+pub fn DecodeError::output(Self, &Logger) -> Unit
+pub fn DecodeError::to_string(Self) -> String
+pub impl Show for DecodeError
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -623,9 +629,13 @@ pub fn EncodeError::cause(Self) -> CodecError
 pub fn EncodeError::classification(Self) -> CodecErrorClass
 pub fn EncodeError::field(Self) -> DecodeField?
 pub fn EncodeError::from_decode(DecodeError) -> Self
+pub fn EncodeError::message(Self) -> String
 pub fn EncodeError::new(CodecError) -> Self
 pub fn EncodeError::offending_type(Self) -> UInt64?
 pub fn EncodeError::offset(Self) -> Int32
+pub fn EncodeError::output(Self, &Logger) -> Unit
+pub fn EncodeError::to_string(Self) -> String
+pub impl Show for EncodeError
 
 pub struct FetchDataDecoder {
   group_order : FetchGroupOrder
@@ -674,7 +684,6 @@ pub fn FetchHeader::equal(Self, Self) -> Bool
 pub fn FetchHeader::not_equal(Self, Self) -> Bool
 pub fn FetchHeader::to_repr(Self) -> @debug.Repr
 
-#alias(FetchPoint, deprecated)
 #derive(Eq, @debug.Debug)
 pub(all) struct FetchLocation {
   group : UInt64
@@ -875,6 +884,15 @@ pub fn ObjectDatagram::encoded_size(Self, limits? : CodecLimits) -> Result[Int32
 pub fn ObjectDatagram::equal(Self, Self) -> Bool
 pub fn ObjectDatagram::not_equal(Self, Self) -> Bool
 pub fn ObjectDatagram::to_repr(Self) -> @debug.Repr
+
+pub struct ObjectPropertyInfo {
+  immutable : Bytes?
+  group_gap : UInt64?
+  object_gap : UInt64?
+}
+pub fn ObjectPropertyInfo::immutable_properties(Self) -> Bytes?
+pub fn ObjectPropertyInfo::prior_group_id_gap(Self) -> UInt64?
+pub fn ObjectPropertyInfo::prior_object_id_gap(Self) -> UInt64?
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)

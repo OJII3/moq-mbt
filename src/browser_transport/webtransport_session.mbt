@@ -289,6 +289,28 @@ pub(all) enum WebTransportSessionFailure {
 }
 
 ///|
+/// A user-facing description of the session failure.
+pub fn WebTransportSessionFailure::message(
+  self : WebTransportSessionFailure,
+) -> String {
+  match self {
+    Driver(reason) => reason.message()
+    HandshakeTimeout => "Timed out waiting for the WebTransport handshake"
+  }
+}
+
+///|
+pub impl Show for WebTransportSessionFailure with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend WebTransportSessionFailure with Show::{output}
+
+///|
+pub extend WebTransportSessionFailure with Show::{to_string}
+
+///|
 struct WebTransportSessionDriver {
   connection : WebTransportConnection
   driver : @driver.SessionDriver[WebTransportTransport]
@@ -359,13 +381,6 @@ pub fn WebTransportSessionDriver::new(
 }
 
 ///|
-/// Return a copy of `setup` without the Native-only PATH and AUTHORITY options.
-/// WebTransport supplies these values through the connection URL instead.
-pub fn setup_for_webtransport(setup : @protocol.Setup) -> @protocol.Setup {
-  @session.setup_for_webtransport(setup)
-}
-
-///|
 /// Pass `desired_subscriptions` to restore those subscriptions after SETUP and
 /// `config` to override the session buffer and tombstone limits.
 ///
@@ -389,7 +404,7 @@ pub fn WebTransportSessionDriver::from_setup(
     @session.Session::new(
       Client,
       version,
-      setup_for_webtransport(setup),
+      @session.setup_for_webtransport(setup),
       desired_subscriptions~,
       config~,
     ) {
@@ -782,13 +797,7 @@ fn WebTransportSessionDriver::ensure_stream_reading(
           LocalStreamOpened(_, _) => ()
           StreamStarted(stream, direction) =>
             self.receive_event(
-              InboundStreamStarted(
-                StreamId(stream),
-                match direction {
-                  Unidirectional => Unidirectional
-                  Bidirectional => Bidirectional
-                },
-              ),
+              InboundStreamStarted(StreamId(stream), direction),
             )
           StreamData(stream, bytes) =>
             self.receive_event(StreamData(StreamId(stream), bytes))

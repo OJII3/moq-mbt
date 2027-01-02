@@ -127,6 +127,8 @@ pub fn setup_client(
       PeerClosed(code) => fail("peer closed while connecting (code \{code})")
       TransportClosed(status) =>
         fail("QUIC failed while connecting (status \{status})")
+      TransportFailed(error) =>
+        fail("transport failed while connecting: \{error.message()}")
       AllocationFailed => fail("transport allocation failed")
       Timeout => ()
       _ => ()
@@ -186,10 +188,7 @@ pub fn setup_client(
   ignore(
     drive_probe_transport_event(
       driver,
-      DatagramSendCapabilityChanged({
-        enabled: capability.enabled,
-        max_length: capability.max_length,
-      }),
+      DatagramSendCapabilityChanged(capability),
     ),
   )
   let mut setup_stream : Int64? = None
@@ -265,6 +264,11 @@ pub fn setup_client(
         fail("QUIC failed during SETUP (MsQuic status \{status})")
       }
       AllocationFailed => fail("transport allocation failed")
+      TransportFailed(error) => {
+        let (notices, _) = drive_probe_transport_event(driver, event)
+        ignore(notices)
+        fail("transport failed during SETUP: \{error.message()}")
+      }
       ShutdownComplete => {
         let (notices, _) = drive_probe_transport_event(driver, event)
         ignore(notices)

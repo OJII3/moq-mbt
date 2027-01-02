@@ -31,6 +31,7 @@ priv struct IncomingObjectRoute {
 priv struct IncomingObjectStream {
   mut pending_frame_length : Int32?
   mut pending_header_validation_length : Int32?
+  mut pending_scan_length : Int32?
   mut route : IncomingObjectRoute?
   mut early : Bool
   mut early_alias : TrackAlias?
@@ -42,6 +43,7 @@ fn IncomingObjectStream::new() -> IncomingObjectStream {
   {
     pending_frame_length: None,
     pending_header_validation_length: None,
+    pending_scan_length: None,
     route: None,
     early: false,
     early_alias: None,

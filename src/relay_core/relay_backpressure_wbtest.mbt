@@ -182,7 +182,7 @@ test "driver notice overflow in FailSession mode fails the relay connection" {
   assert_eq(harness.core.stats().driver_failures, 1UL)
   let failures = harness.core.take_failures()
   assert_eq(failures.length(), 1)
-  assert_true(failures[0] is DriverFailed(_))
+  assert_true(failures[0] is DriverFailed(_, _))
 }
 
 ///|

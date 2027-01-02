@@ -78,7 +78,7 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 ```json
 {
   "import": {
-    "OJII3/moq-mbt": "0.15.0"
+    "OJII3/moq-mbt": "0.16.0"
   }
 }
 ```
@@ -104,10 +104,20 @@ Use `src/cmd/track_probe` for the full probe suite.
 
 ```moonbit
 let setup : @protocol.Setup = { options: [] }
-let client_result = @browser_transport.BrowserClient::connect(
+let client = match @browser_transport.BrowserClient::connect(
   "https://relay.example/interop",
   setup,
-)
+) {
+  Ok(client) => client
+  Err(error) => abort(error.message())
+}
+match client.start() {
+  Ok(_) => ()
+  Err(error) => abort(error.message())
+}
+// Consume client.next_notice() until HandshakeCompleteNotice before issuing
+// session operations. connect neither waits for the WebTransport handshake
+// nor sends SETUP.
 ```
 
 See [`src/browser_transport/README.md`](src/browser_transport/README.md) for configuration, certificate pinning, subscription restoration, and adapter details.

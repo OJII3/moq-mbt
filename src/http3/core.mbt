@@ -70,7 +70,7 @@ priv struct StreamEntry {
   mut closed : Bool
   mut peer_stopped : Bool
   mut peer_stop_code : UInt64
-  mut buffered : Array[Byte]
+  buffered : ByteQueue
   mut buffered_bytes : Int32
   mut buffered_counted : Bool
   mut session_reset_sent : Bool
@@ -206,6 +206,7 @@ fn WtCore::on_stream_started(
   let role = match direction {
     Unidirectional => UniTypePending
     Bidirectional => BidiClassify
+    StreamDirection::.. => UniTypePending
   }
   self.streams.push(new_stream_entry(stream_id, direction, role))
 }
@@ -229,6 +230,7 @@ fn WtCore::on_stream_data(
       let role = match direction {
         Unidirectional => UniTypePending
         Bidirectional => BidiClassify
+        StreamDirection::.. => UniTypePending
       }
       let created = new_stream_entry(stream_id, direction, role)
       self.streams.push(created)

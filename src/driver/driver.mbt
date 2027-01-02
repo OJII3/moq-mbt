@@ -272,6 +272,10 @@ struct SessionDriver[T] {
   mut deferred_scratch : @deque.Deque[@session.SessionAction]
   mut pending_accounted_count : Int64
   mut pending_accounted_bytes : Int64
+  mut pending_deadline_cache : DeadlineCache
+  mut pending_scratch_deadline_cache : DeadlineCache
+  mut deferred_cache : DeferredCache
+  mut deferred_scratch_cache : DeferredCache
   clock : DriverClock
   mut last_clock_ms : UInt64?
   events : @deque.Deque[@session.SessionEvent]
@@ -319,6 +323,10 @@ pub fn[T] SessionDriver::new(
     deferred_scratch: @deque.from_array([]),
     pending_accounted_count: 0L,
     pending_accounted_bytes: 0L,
+    pending_deadline_cache: DeadlineCache::new(),
+    pending_scratch_deadline_cache: DeadlineCache::new(),
+    deferred_cache: DeferredCache::new(),
+    deferred_scratch_cache: DeferredCache::new(),
     clock: DriverClock::new(),
     last_clock_ms: None,
     events: @deque.from_array([]),
@@ -550,7 +558,7 @@ fn[T] SessionDriver::admit_and_append_actions(
     let (item_count, item_bytes, deadline, _) = action_pending_metadata(action)
     count = count + item_count
     bytes = bytes + item_bytes
-    self.pending.push_back({
+    self.pending_push_back({
       action,
       offset: 0,
       state: { failed: false, },
@@ -577,7 +585,7 @@ fn[T] SessionDriver::admit_and_append_actions(
   }
   if result != Accepted {
     while appended > 0 {
-      let item = self.pending.pop_back().unwrap()
+      let item = self.pending_pop_back()
       self.pending_forget(item)
       appended -= 1
     }
@@ -997,7 +1005,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
   if self.pending.is_empty() {
     return
   }
-  self.pending_scratch.clear()
+  self.pending_scratch_clear()
   let deadline_before = self.pending_min_deadline()
   let mut aborted_streams = self.pending_aborted_streams()
   match aborted_streams {
@@ -1009,7 +1017,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
       self.repump = true
       break
     }
-    let item = self.pending.pop_front().unwrap()
+    let item = self.pending_pop_front()
     let action = item.action
     if item.state.failed {
       self.pending_forget(item)
@@ -1018,7 +1026,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
     match action {
       OpenStream(direction, purpose) =>
         if self.blocked_opens || self.at_open_limit() {
-          self.pending_scratch.push_back(item)
+          self.pending_scratch_push_back(item)
         } else {
           self.in_flight_opens = self.in_flight_opens + 1
           let in_flight_before = self.in_flight_opens
@@ -1038,7 +1046,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
             Retry => {
               self.in_flight_opens = self.in_flight_opens - 1
               self.blocked_opens = true
-              self.pending_scratch.push_back(item)
+              self.pending_scratch_push_back(item)
             }
             Fatal(status) => {
               self.in_flight_opens = self.in_flight_opens - 1
@@ -1065,7 +1073,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
             bytes.length() > self.config.max_send_chunk_bytes &&
             self.has_pending_sends(stream)
           ) {
-          self.pending_scratch.push_back(item)
+          self.pending_scratch_push_back(item)
           self.chunk_blocked_streams[stream] = true
         } else {
           let fin = match action {
@@ -1104,7 +1112,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
           match accepted {
             Accepted => {
               if !last {
-                self.pending_scratch.push_back({
+                self.pending_scratch_push_back({
                   action,
                   offset: end,
                   state: item.state,
@@ -1125,7 +1133,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
               self.in_flight_sends = self.in_flight_sends - 1
               self.note_send_settled(stream)
               self.blocked_streams[stream] = true
-              self.pending_scratch.push_back(item)
+              self.pending_scratch_push_back(item)
             }
             Fatal(status) => {
               self.in_flight_sends = self.in_flight_sends - 1
@@ -1140,7 +1148,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
           self.pending_forget(item)
           self.note_action_deadline_expired(DatagramSend(token))
         } else if self.blocked_datagrams || self.at_datagram_limit() {
-          self.pending_scratch.push_back(item)
+          self.pending_scratch_push_back(item)
         } else {
           self.in_flight_datagrams = self.in_flight_datagrams + 1
           let in_flight_before = self.in_flight_datagrams
@@ -1158,7 +1166,7 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
             Retry => {
               self.in_flight_datagrams = self.in_flight_datagrams - 1
               self.blocked_datagrams = true
-              self.pending_scratch.push_back(item)
+              self.pending_scratch_push_back(item)
             }
             Fatal(status) => {
               self.in_flight_datagrams = self.in_flight_datagrams - 1
@@ -1190,15 +1198,12 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
     return
   }
   while !self.pending.is_empty() {
-    match self.pending.pop_front() {
-      Some(item) => self.pending_scratch.push_back(item)
-      None => ()
-    }
+    self.pending_scratch_push_back(self.pending_pop_front())
   }
   match aborted_streams {
     Some(streams) =>
       while !self.pending_scratch.is_empty() {
-        let item = self.pending_scratch.pop_front().unwrap()
+        let item = self.pending_scratch_pop_front()
         let drop = match item.action {
           SendChunk(stream, _)
           | SendFin(stream, _)
@@ -1209,14 +1214,10 @@ fn[T : SessionTransport] SessionDriver::attempt_pending_once(
           self.pending_forget(item)
           self.repump = true
         } else {
-          self.pending.push_back(item)
+          self.pending_push_back(item)
         }
       }
-    None => {
-      let previous = self.pending
-      self.pending = self.pending_scratch
-      self.pending_scratch = previous
-    }
+    None => self.swap_pending_scratch()
   }
   if deadline_before != self.pending_min_deadline() {
     self.mark_update()
@@ -1259,7 +1260,7 @@ fn[T : SessionTransport] SessionDriver::route_session_actions(
     return
   }
   for action in actions {
-    self.deferred_actions.push_back(action)
+    self.deferred_push_back(action)
   }
   ignore(self.flush_deferred_actions())
   if !self.failed {

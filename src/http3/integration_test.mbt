@@ -181,13 +181,16 @@ test "public api data streams and datagrams" {
   server.on_stream_started(6L, Unidirectional)
   server.on_stream_data(
     6L,
-    blackbox_concat([@http3.webtransport_uni_preamble(0L), b"hi"]),
+    blackbox_concat([@http3.webtransport_uni_preamble(0L).unwrap(), b"hi"]),
   )
   assert_eq(server.take_events(), [
     StreamStarted(stream_id=6L, direction=Unidirectional),
     StreamData(stream_id=6L, data=b"hi"),
   ])
-  let datagram = blackbox_concat([@http3.http_datagram_prefix(0L), b"payload"])
+  let datagram = blackbox_concat([
+    @http3.http_datagram_prefix(0L).unwrap(),
+    b"payload",
+  ])
   server.on_datagram(datagram)
   assert_eq(server.take_events(), [Datagram(b"payload")])
   server.on_stream_data(0L, @http3.close_webtransport_data_frame(5U, "bye"))
@@ -245,7 +248,10 @@ test "public api webtransport client handshake" {
   assert_true(client.session_established())
   assert_true(client.datagrams_enabled())
   assert_eq(client.negotiated_protocol(), Some("moqt-22"))
-  let datagram = blackbox_concat([@http3.http_datagram_prefix(0L), b"payload"])
+  let datagram = blackbox_concat([
+    @http3.http_datagram_prefix(0L).unwrap(),
+    b"payload",
+  ])
   client.on_datagram(datagram)
   assert_eq(client.take_events(), [Datagram(b"payload")])
   client.close_webtransport_session(5U, "bye")

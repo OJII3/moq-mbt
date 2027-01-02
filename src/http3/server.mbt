@@ -1,10 +1,6 @@
 ///|
-#warnings("-missing_doc")
-#derive(Debug, Eq)
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
-}
+/// Direction of a stream, shared with the transport and session packages.
+pub type StreamDirection = @primitives.StreamDirection
 
 ///|
 /// Action for the relay adapter to apply to the raw QUIC connection.

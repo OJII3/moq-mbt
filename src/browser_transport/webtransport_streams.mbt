@@ -1,10 +1,6 @@
 ///|
-#warnings("-missing_doc")
-#non_exhaustive
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
-}
+/// Direction of a stream, shared with the session and HTTP/3 packages.
+pub type StreamDirection = @primitives.StreamDirection
 
 ///|
 /// Why a WebTransport stream was stopped locally.

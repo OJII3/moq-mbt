@@ -7,6 +7,7 @@ fn stream_action_name(action : StreamEventAction?) -> String {
     Some(Closed(None)) => "closed-unknown"
     Some(Started(Unidirectional)) => "started-uni"
     Some(Started(Bidirectional)) => "started-bidi"
+    Some(Started(StreamDirection::..)) => "started-other"
     Some(Dropped) => "dropped"
   }
 }
@@ -303,6 +304,39 @@ test "closed connection reports ConnectionClosed from next_event" {
     _ => false
   }
   assert_true(next_raised)
+}
+
+///|
+test "connection close polls use the injected clock" {
+  let server = Server::listen_tls(
+    ServerTls::generate(["localhost", "127.0.0.1"]),
+    "127.0.0.1",
+    0,
+  )
+  defer server.close()
+  let client = Connection::connect_with_trust(
+    "127.0.0.1",
+    server.port(),
+    trust=Trust::fingerprints([server.certificate_sha256()]),
+  )
+  let deadline = monotonic_now_ms() + 5000UL
+  let mut connected = false
+  while !connected && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch { _ => break }
+    match event {
+      Connected => connected = true
+      _ => ()
+    }
+  }
+  assert_true(connected)
+  let mut clock_calls = 0
+  let mut now = 0UL
+  client.close(clock=fn() {
+    clock_calls += 1
+    now += 1000UL
+    now
+  })
+  assert_true(clock_calls >= 1)
 }
 
 ///|

@@ -7,6 +7,8 @@ priv struct FakeConnection {
   mut next_open : Int64
   mut next_datagram : Int64
   mut closed_code : Int64?
+  mut close_clock_calls : Int32
+  mut close_clock_value : UInt64?
   mut close_polls : Int32
   mut close_polls_until_done : Int32
   mut close_done : Bool
@@ -33,6 +35,8 @@ fn FakeConnection::new() -> FakeConnection {
     next_open: 1L,
     next_datagram: 1L,
     closed_code: None,
+    close_clock_calls: 0,
+    close_clock_value: None,
     close_polls: 0,
     close_polls_until_done: 1,
     close_done: false,
@@ -253,6 +257,10 @@ test "transport events translate to session events" {
   assert_eq(
     session_event_from_transport_event(AllocationFailed),
     Some(TransportFailed(Internal)),
+  )
+  assert_eq(
+    session_event_from_transport_event(TransportFailed(TransportError("boom"))),
+    Some(TransportFailed(Unavailable)),
   )
 }
 
@@ -648,6 +656,28 @@ test "pump abandons waiters on stream close and terminal failure" {
     outcomes[2] == Abandoned &&
     outcomes[3] == Abandoned,
   )
+  assert_true(pump.transport.waiters.send_waiters.is_empty())
+  assert_true(pump.transport.waiters.datagram_waiters.is_empty())
+}
+
+///|
+test "transport failed event fails the driver and abandons waiters" {
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  let pump = QuicSessionPump::new(FakeConnection::new(), session)
+  let outcomes : Array[@driver.TransportWriteOutcome] = []
+  pump.transport.waiters.send_waiters[StreamId(4L)] = [
+    fn(outcome) { outcomes.push(outcome) },
+  ]
+  pump.transport.waiters.datagram_waiters[DatagramSendId(2L)] = fn(outcome) {
+    outcomes.push(outcome)
+  }
+  let result = pump.handle_transport_event(
+    TransportFailed(TransportError("boom")),
+  )
+  assert_eq(result, DriverFailed)
+  assert_true(pump.failed())
+  assert_eq(pump.failure(), Some(Transport(Unavailable)))
+  assert_eq(outcomes, [Abandoned, Abandoned])
   assert_true(pump.transport.waiters.send_waiters.is_empty())
   assert_true(pump.transport.waiters.datagram_waiters.is_empty())
 }

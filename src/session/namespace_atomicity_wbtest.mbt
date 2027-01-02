@@ -195,3 +195,57 @@ test "zero max_active_namespaces disables the per-subscription limit" {
   assert_eq(inbound.active_namespaces.length(), 2)
   assert_eq(server.take_notices().length(), 3)
 }
+
+///|
+test "cancel_request propagates namespace-done encoding error from end_namespace_request" {
+  let publisher = client_session_ready()
+  let good = @protocol.TrackNamespace::{ fields: [b"catalog", b"series"], }
+  let bad = @protocol.TrackNamespace::{ fields: [b""], }
+  let (publish_id, _) = publisher.publish_namespace(good, []).unwrap()
+  ignore(publisher.receive(StreamOpened(Request(publish_id), StreamId(30))))
+  ignore(publisher.take_notices())
+  let ok = @protocol.encode_request_ok(
+    { parameters: [], properties: b"", },
+    Namespace,
+  ).unwrap()
+  ignore(publisher.receive(StreamData(StreamId(30), ok)))
+  ignore(publisher.take_notices())
+  ignore(publisher.receive(InboundStreamStarted(StreamId(40), Bidirectional)))
+  ignore(publisher.take_notices())
+  ignore(
+    publisher.receive(
+      StreamData(
+        StreamId(40),
+        @protocol.encode_subscribe_namespace({
+          request_id: 1UL,
+          track_namespace: { fields: [], },
+          parameters: [],
+        }).unwrap(),
+      ),
+    ),
+  )
+  ignore(publisher.take_notices())
+  ignore(
+    publisher
+    .accept_namespace_subscription(InboundRequest::new(1UL, 40), [])
+    .unwrap(),
+  )
+  ignore(publisher.take_notices())
+  let inbound = publisher.requests
+    .inbound_namespace_subscription(StreamId(40))
+    .unwrap()
+  inbound.active_namespaces = [bad]
+  let original = publisher.requests.namespace_request(publish_id).unwrap()
+  publisher.requests.insert_namespace_request(publish_id, {
+    track_namespace: bad,
+    parameters: original.parameters,
+    locally_initiated: original.locally_initiated,
+    announced: original.announced,
+    core: original.core,
+    ignore_late_bytes: original.ignore_late_bytes,
+    pending_updates: original.pending_updates,
+    pending_local_update_id: original.pending_local_update_id,
+    pending_local_update_parameters: original.pending_local_update_parameters,
+  })
+  assert_true(publisher.cancel_request(publish_id) is Err(Encoding(_)))
+}

@@ -44,6 +44,7 @@ fn transport_failure_from_error(
     SendTooLarge(_, _) | DatagramTooLarge(_, _) => Internal
     DatagramSendUnavailable | DatagramSendAllocationFailed => Unavailable
     DatagramSendFailed(status) => Backend(status.to_int64())
+    WebTransportFrame(_) => Internal
     TransportError(_) => Unavailable
   }
 }
@@ -252,10 +253,7 @@ fn abandon_all_sends(waiters : QuicSessionWaiters) -> Unit {
 fn connection_stream_direction(
   direction : StreamDirection,
 ) -> @session.StreamDirection {
-  match direction {
-    Unidirectional => Unidirectional
-    Bidirectional => Bidirectional
-  }
+  direction
 }
 
 ///|
@@ -282,6 +280,8 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
     LocalClosed(_) => None
     TransportClosed(status) => Some(TransportFailed(Backend(status.to_int64())))
     AllocationFailed => Some(TransportFailed(Internal))
+    TransportFailed(error) =>
+      Some(TransportFailed(transport_failure_from_error(error)))
     Connected
     | DatagramSendStateChanged(_, _)
     | StreamClosed(_)
@@ -559,6 +559,7 @@ pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(
     PeerClosed(_)
     | LocalClosed(_)
     | TransportClosed(_)
+    | TransportFailed(_)
     | AllocationFailed
     | ShutdownComplete => {
       let result = match session_event_from_transport_event(event) {

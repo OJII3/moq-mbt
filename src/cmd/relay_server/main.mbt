@@ -623,9 +623,9 @@ fn main {
                 eprintln(
                   "relay failure: unexpected session error on connection \{connection_id}: \{error.message()}",
                 )
-              DriverFailed(connection_id) =>
+              DriverFailed(connection_id, reason) =>
                 eprintln(
-                  "relay failure: connection \{connection_id} driver failed",
+                  "relay failure: connection \{connection_id} driver failed\{match reason { Some(value) => ": " + value.message(); None => "" }}",
                 )
               DroppedDatagram(publisher, subscriber, error) =>
                 eprintln(

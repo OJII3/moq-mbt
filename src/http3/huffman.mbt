@@ -108,14 +108,29 @@ let huffman_trie : HuffmanTrie = build_huffman_trie()
 /// Decode an RFC 7541 Huffman-coded string.
 ///
 /// Returns `None` for EOS symbols, invalid padding, or padding longer than
-/// seven bits.
+/// seven bits. Used by parity tests; production QPACK decoding uses the view
+/// form directly.
+#warnings("-unused_value")
 fn huffman_decode(input : Bytes) -> Bytes? {
-  let output : Array[Byte] = []
+  huffman_decode_view(input)
+}
+
+///|
+/// Decode an RFC 7541 Huffman-coded byte view.
+///
+/// Returns `None` for EOS symbols, invalid padding, or padding longer than
+/// seven bits.
+fn huffman_decode_view(input : BytesView) -> Bytes? {
+  let length = input.length()
+  // Each symbol consumes at least five bits, so this bounds decoded output.
+  let capacity = length / 5 * 8 + length % 5 * 8 / 5
+  let output = FixedArray::make(capacity, (0 : Byte))
   let trie = huffman_trie
   let mut node = 0
   let mut padding_bits = 0
   let mut padding_ones = true
-  for index in 0..<input.length() {
+  let mut written = 0
+  for index in 0..<length {
     let byte = input[index].to_int()
     for bit_index in 0..<8 {
       let bit = (byte >> (7 - bit_index)) & 1
@@ -132,7 +147,8 @@ fn huffman_decode(input : Bytes) -> Bytes? {
         if symbol == 256 {
           return None
         }
-        output.push(symbol.to_byte())
+        output[written] = symbol.to_byte()
+        written += 1
         node = 0
         padding_bits = 0
         padding_ones = true
@@ -142,5 +158,5 @@ fn huffman_decode(input : Bytes) -> Bytes? {
   if padding_bits > 7 || !padding_ones {
     return None
   }
-  Some(Bytes::from_array(output))
+  Some(Bytes::from_array(output[:written]))
 }

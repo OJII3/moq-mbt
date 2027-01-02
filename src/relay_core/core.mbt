@@ -605,7 +605,8 @@ fn RelayCore::note_driver_failed(
   }
   conn.failure_recorded = true
   self.driver_failures = self.driver_failures + 1UL
-  self.push_failure(DriverFailed(conn.id))
+  let reason = (conn.port.failure_reason)()
+  self.push_failure(DriverFailed(conn.id, reason))
 }
 
 ///|
@@ -853,7 +854,7 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
   for key in sorted_string_keys(self.tracks) {
     guard self.tracks.get(key) is Some(track) else { continue }
     let mut changed = false
-    for link_id in sorted_int64_keys(track.links) {
+    for link_id in track.sorted_link_ids() {
       guard track.links.get(link_id) is Some(link) else { continue }
       if link.connection_id == id {
         changed = true
@@ -868,6 +869,7 @@ fn RelayCore::cleanup_connection(self : RelayCore, id : Int64) -> Unit {
         link.scheduler.remove_datagrams()
         link.active_targets.clear()
         track.links.remove(link_id)
+        track.invalidate_sorted_link_ids()
       }
     }
     let kept_publishers : Array[PublisherSource] = []

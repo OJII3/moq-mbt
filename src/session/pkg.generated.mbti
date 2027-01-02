@@ -2,6 +2,7 @@
 package "OJII3/moq-mbt/session"
 
 import {
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "moonbitlang/core/debug",
 }
@@ -95,7 +96,7 @@ pub(all) enum FetchNotice {
 #non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum HandshakeError {
-  InvalidSetup(@protocol.CodecError)
+  InvalidSetup(@protocol.DecodeError)
   DuplicateControlStream
   ControlStreamClosed
   InvalidServerPath
@@ -109,8 +110,12 @@ pub(all) enum HandshakeError {
 }
 pub fn HandshakeError::close_code(Self) -> UInt64
 pub fn HandshakeError::equal(Self, Self) -> Bool
+pub fn HandshakeError::message(Self) -> String
 pub fn HandshakeError::not_equal(Self, Self) -> Bool
+pub fn HandshakeError::output(Self, &Logger) -> Unit
 pub fn HandshakeError::to_repr(Self) -> @debug.Repr
+pub fn HandshakeError::to_string(Self) -> String
+pub impl Show for HandshakeError
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -403,7 +408,7 @@ pub fn Session::withdraw_application_namespace_effects(Self, @protocol.TrackName
 
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionAction {
-  OpenStream(StreamDirection, StreamPurpose)
+  OpenStream(@primitives.StreamDirection, StreamPurpose)
   SendChunk(StreamId, Bytes)
   SendObjectChunk(StreamId, Bytes, UInt64)
   SendFin(StreamId, Bytes)
@@ -460,8 +465,12 @@ pub(all) enum SessionEnd {
   Transport(TransportFailure)
 }
 pub fn SessionEnd::equal(Self, Self) -> Bool
+pub fn SessionEnd::message(Self) -> String
 pub fn SessionEnd::not_equal(Self, Self) -> Bool
+pub fn SessionEnd::output(Self, &Logger) -> Unit
 pub fn SessionEnd::to_repr(Self) -> @debug.Repr
+pub fn SessionEnd::to_string(Self) -> String
+pub impl Show for SessionEnd
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -548,7 +557,7 @@ pub(all) enum SessionErrorDisposition {
 #non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionEvent {
-  InboundStreamStarted(StreamId, StreamDirection)
+  InboundStreamStarted(StreamId, @primitives.StreamDirection)
   StreamData(StreamId, Bytes)
   DatagramReceived(Bytes)
   DatagramSendCapabilityChanged(enabled~ : Bool, max_length~ : Int32)
@@ -607,16 +616,6 @@ pub(all) enum SessionState {
 pub fn SessionState::equal(Self, Self) -> Bool
 pub fn SessionState::not_equal(Self, Self) -> Bool
 pub fn SessionState::to_repr(Self) -> @debug.Repr
-
-#non_exhaustive
-#derive(Eq, @debug.Debug)
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
-}
-pub fn StreamDirection::equal(Self, Self) -> Bool
-pub fn StreamDirection::not_equal(Self, Self) -> Bool
-pub fn StreamDirection::to_repr(Self) -> @debug.Repr
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -756,9 +755,14 @@ pub(all) enum TransportFailure {
   Backend(Int64)
 }
 pub fn TransportFailure::equal(Self, Self) -> Bool
+pub fn TransportFailure::message(Self) -> String
 pub fn TransportFailure::not_equal(Self, Self) -> Bool
+pub fn TransportFailure::output(Self, &Logger) -> Unit
 pub fn TransportFailure::to_repr(Self) -> @debug.Repr
+pub fn TransportFailure::to_string(Self) -> String
+pub impl Show for TransportFailure
 
 // Type aliases
+pub using @primitives {type StreamDirection}
 
 // Traits

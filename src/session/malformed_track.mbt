@@ -33,6 +33,9 @@ fn Session::cancel_malformed_track_requests(
       Some(request) =>
         match self.cancel_track_request_with_code(request_id, request, code) {
           Ok(more) => actions.append(more)
+          // Best-effort cleanup: track-request teardown currently has no
+          // fallible namespace broadcast, and early-data cleanup callers
+          // return actions without a Result to propagate into.
           Err(_) => ()
         }
       None => ()
@@ -62,6 +65,7 @@ fn Session::cancel_malformed_track_requests(
   for fetch_id in fetch_ids {
     match self.cancel_fetch_with_code(fetch_id, code) {
       Ok(more) => actions.append(more)
+      // Best-effort cleanup: see cancel_track_request_with_code above.
       Err(_) => ()
     }
   }

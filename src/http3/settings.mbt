@@ -60,38 +60,76 @@ fn parse_client_settings(payload : Bytes) -> ClientSettings? {
 }
 
 ///|
+fn write_setting(
+  output : FixedArray[Byte],
+  offset : Int32,
+  identifier : UInt64,
+  value : UInt64,
+) -> Int32 {
+  let next = write_quic_varint_at(output, offset, identifier)
+  write_quic_varint_at(output, next, value)
+}
+
+///|
+fn server_settings_size() -> Int32 {
+  quic_varint_length(h3_settings_qpack_max_table_capacity) +
+  quic_varint_length(0UL) +
+  quic_varint_length(h3_settings_qpack_blocked_streams) +
+  quic_varint_length(0UL) +
+  quic_varint_length(h3_settings_enable_connect_protocol) +
+  quic_varint_length(1UL) +
+  quic_varint_length(h3_settings_h3_datagram) +
+  quic_varint_length(1UL) +
+  quic_varint_length(h3_settings_enable_webtransport) +
+  quic_varint_length(1UL)
+}
+
+///|
+fn write_server_settings(output : FixedArray[Byte], offset : Int32) -> Int32 {
+  let mut next = offset
+  next = write_setting(output, next, h3_settings_qpack_max_table_capacity, 0UL)
+  next = write_setting(output, next, h3_settings_qpack_blocked_streams, 0UL)
+  next = write_setting(output, next, h3_settings_enable_connect_protocol, 1UL)
+  next = write_setting(output, next, h3_settings_h3_datagram, 1UL)
+  next = write_setting(output, next, h3_settings_enable_webtransport, 1UL)
+  next
+}
+
+///|
+/// Kept for whitebox tests that assert the SETTINGS payload bytes; production
+/// control streams write the settings directly into their output buffer.
+#warnings("-unused_value")
 fn server_settings_payload() -> Bytes {
-  let output : Array[Byte] = []
-  let entries : Array[(UInt64, UInt64)] = [
-    (h3_settings_qpack_max_table_capacity, 0UL),
-    (h3_settings_qpack_blocked_streams, 0UL),
-    (h3_settings_enable_connect_protocol, 1UL),
-    (h3_settings_h3_datagram, 1UL),
-    (h3_settings_enable_webtransport, 1UL),
-  ]
-  for entry in entries {
-    let (identifier, value) = entry
-    append_varint_into(output, identifier)
-    append_varint_into(output, value)
-  }
+  let output = FixedArray::make(server_settings_size(), (0 : Byte))
+  let _ = write_server_settings(output, 0)
+  Bytes::from_array(output)
+}
+
+///|
+fn settings_control_stream_bytes() -> Bytes {
+  let payload_size = server_settings_size()
+  let payload_length = payload_size.to_uint64()
+  let output = FixedArray::make(
+    quic_varint_length(h3_stream_control) +
+    quic_varint_length(h3_frame_settings) +
+    quic_varint_length(payload_length) +
+    payload_size,
+    (0 : Byte),
+  )
+  let mut offset = write_quic_varint_at(output, 0, h3_stream_control)
+  offset = write_quic_varint_at(output, offset, h3_frame_settings)
+  offset = write_quic_varint_at(output, offset, payload_length)
+  let _ = write_server_settings(output, offset)
   Bytes::from_array(output)
 }
 
 ///|
 fn server_control_stream_bytes() -> Bytes {
-  let output : Array[Byte] = []
-  append_varint_into(output, h3_stream_control)
-  let frame = http3_frame_bytes(h3_frame_settings, server_settings_payload())
-  append_bytes_into(output, frame)
-  Bytes::from_array(output)
+  settings_control_stream_bytes()
 }
 
 ///|
 /// Client control stream (type 0x00) carrying the HTTP/3 SETTINGS frame.
 fn client_control_stream_bytes() -> Bytes {
-  let output : Array[Byte] = []
-  append_varint_into(output, h3_stream_control)
-  let frame = http3_frame_bytes(h3_frame_settings, server_settings_payload())
-  append_bytes_into(output, frame)
-  Bytes::from_array(output)
+  settings_control_stream_bytes()
 }

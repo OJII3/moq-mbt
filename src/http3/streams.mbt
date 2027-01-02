@@ -35,7 +35,7 @@ fn new_stream_entry(
     closed: false,
     peer_stopped: false,
     peer_stop_code: 0UL,
-    buffered: [],
+    buffered: ByteQueue::new(),
     buffered_bytes: 0,
     buffered_counted: false,
     session_reset_sent: false,
@@ -56,7 +56,7 @@ fn WtCore::release_buffered(self : WtCore, entry : StreamEntry) -> Unit {
       self.buffered_total_bytes = 0
     }
   }
-  entry.buffered = []
+  entry.buffered.clear()
   entry.buffered_bytes = 0
 }
 
@@ -69,7 +69,7 @@ fn WtCore::start_wt_stream(self : WtCore, entry : StreamEntry) -> Unit {
   self.events.push(StreamStarted(stream_id=entry.id, direction=entry.direction))
   if entry.buffered.length() > 0 {
     self.events.push(
-      StreamData(stream_id=entry.id, data=Bytes::from_array(entry.buffered)),
+      StreamData(stream_id=entry.id, data=entry.buffered.take_all()),
     )
   }
   self.release_buffered(entry)
@@ -111,6 +111,8 @@ fn WtCore::reject_wt_stream(
       self.actions.push(ResetStream(stream_id=entry.id, code~))
       self.actions.push(StopSending(stream_id=entry.id, code~))
     }
+    StreamDirection::.. =>
+      self.actions.push(StopSending(stream_id=entry.id, code~))
   }
   entry.role = Draining
   entry.q.clear()
@@ -374,9 +376,7 @@ fn WtCore::handle_wt_stream_data(
         self.reject_wt_stream(entry, h3_webtransport_buffered_stream_rejected)
         return
       }
-      for index in 0..<data.length() {
-        entry.buffered.push(data[index])
-      }
+      entry.buffered.append(data)
       entry.buffered_bytes += data.length()
       self.buffered_total_bytes += data.length()
     }

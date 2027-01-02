@@ -36,6 +36,65 @@ fn schedule_test_item(
 }
 
 ///|
+fn schedule_test_connection() -> RelayConnection {
+  let harness = RelayHarness::new()
+  harness.core.connections.get(harness.id).unwrap()
+}
+
+///|
+fn schedule_test_link(id : Int64, forward : Bool) -> SubscriberLink {
+  {
+    id,
+    connection_id: 1L,
+    subscription_stream: StreamId(40),
+    track_key: "track-a",
+    track_alias: TrackAlias(1UL),
+    kind: RegisteredSubscription,
+    subscriber_priority: 128,
+    publisher_priority: 128,
+    group_order: Ascending,
+    forward,
+    subscription_parameters: [],
+    scheduler: LinkScheduler::new(id),
+    stopping: false,
+    retry_on_timer: false,
+    retry_delay_ms: 0UL,
+    retry_due_ms: 0UL,
+    active: true,
+    done_sent: false,
+    queued_datagram_bytes: 0UL,
+    active_targets: {},
+    fill_pending: 0,
+    pending_done: None,
+    drain_deadline_ms: None,
+  }
+}
+
+///|
+fn schedule_test_target(
+  id : Int64,
+  connection_id : Int64,
+  link_id : Int64,
+  stream : @session.StreamId?,
+) -> OutgoingTarget {
+  {
+    id,
+    connection_id,
+    link_id,
+    group_id: 0UL,
+    subgroup_id: Some(0UL),
+    publisher_priority: 128,
+    token: None,
+    stream,
+    dead: false,
+    retired: false,
+    finish_requested: false,
+    finish_sent: false,
+    buffered_bytes: 0UL,
+  }
+}
+
+///|
 test "scheduler orders by subscriber then publisher priority" {
   let high_subscriber = schedule_test_item(subscriber_priority=1)
   let low_subscriber = schedule_test_item(subscriber_priority=2)
@@ -189,8 +248,9 @@ test "scheduler preserves FIFO order for equal keys and when priority is disable
   assert_true(compare_schedule_items(first, second, true) > 0)
   assert_true(compare_schedule_items(first, second, false) < 0)
   let scheduler = LinkScheduler::new(1L)
-  scheduler.push(schedule_test_item(subscriber_priority=2))
-  scheduler.push(schedule_test_item(subscriber_priority=1))
+  let conn = schedule_test_connection()
+  scheduler.push(schedule_test_item(subscriber_priority=2), conn, true)
+  scheduler.push(schedule_test_item(subscriber_priority=1), conn, true)
   assert_eq(scheduler.items[0].seq, 0UL)
   assert_eq(scheduler.items[1].seq, 1UL)
 }
@@ -207,6 +267,7 @@ test "scheduler uses global arrival order when priority scheduling is disabled" 
 ///|
 test "scheduler update_priority rewrites queued priorities and preserves fill order" {
   let scheduler = LinkScheduler::new(1L)
+  let conn = schedule_test_connection()
   scheduler.push(
     schedule_test_item(
       kind=FillEmissionItem,
@@ -214,8 +275,14 @@ test "scheduler update_priority rewrites queued priorities and preserves fill or
       order=Descending,
       group_id=1UL,
     ),
+    conn,
+    true,
   )
-  scheduler.push(schedule_test_item(fill=false, order=Ascending, group_id=0UL))
+  scheduler.push(
+    schedule_test_item(fill=false, order=Ascending, group_id=0UL),
+    conn,
+    true,
+  )
   scheduler.update_priority(3, Descending)
   assert_eq(scheduler.items[0].subscriber_priority, 3)
   assert_eq(scheduler.items[1].subscriber_priority, 3)
@@ -233,15 +300,103 @@ test "scheduler update_priority rewrites queued priorities and preserves fill or
 ///|
 test "link scheduler removes target and fill request items" {
   let scheduler = LinkScheduler::new(1L)
-  scheduler.push({ ..schedule_test_item(), target_id: 7L, })
-  scheduler.push({
-    ..schedule_test_item(kind=FillEmissionItem, fill=true),
-    request_id: Some(RequestId(2UL)),
-  })
+  let conn = schedule_test_connection()
+  scheduler.push({ ..schedule_test_item(), target_id: 7L, }, conn, true)
+  scheduler.push(
+    {
+      ..schedule_test_item(kind=FillEmissionItem, fill=true),
+      request_id: Some(RequestId(2UL)),
+    },
+    conn,
+    true,
+  )
   assert_true(scheduler.has_items_for_target(7L))
   scheduler.remove_target(7L)
   assert_false(scheduler.has_items_for_target(7L))
   assert_eq(scheduler.items.length(), 1)
   scheduler.remove_request(RequestId(2UL))
   assert_true(scheduler.items.is_empty())
+}
+
+///|
+test "scheduler maintains cached best incrementally across push and remove" {
+  let conn = schedule_test_connection()
+  conn.links_by_id[1L] = schedule_test_link(1L, true)
+  conn.targets[10L] = schedule_test_target(10L, conn.id, 1L, Some(StreamId(60)))
+  let scheduler = LinkScheduler::new(1L)
+  assert_true(scheduler.peek_best(conn, true) is None)
+  assert_true(scheduler.best_valid)
+
+  let low = { ..schedule_test_item(subscriber_priority=2), target_id: 10L, }
+  scheduler.push(low, conn, true)
+  assert_true(scheduler.best is Some((0, _)))
+  assert_eq(scheduler.peek_best(conn, true).unwrap().0, 0)
+
+  let high = { ..schedule_test_item(subscriber_priority=1), target_id: 10L, }
+  scheduler.push(high, conn, true)
+  assert_true(scheduler.best is Some((1, _)))
+  assert_eq(scheduler.peek_best(conn, true).unwrap().0, 1)
+  assert_true(scheduler.best_valid)
+
+  let lower = { ..schedule_test_item(subscriber_priority=3), target_id: 10L, }
+  scheduler.push(lower, conn, true)
+  assert_true(scheduler.best is Some((1, _)))
+  assert_true(scheduler.best_valid)
+
+  let unready = { ..schedule_test_item(subscriber_priority=0), target_id: 99L, }
+  scheduler.push(unready, conn, true)
+  assert_true(scheduler.best is Some((1, _)))
+  assert_true(scheduler.best_valid)
+
+  let removed = scheduler.remove_at(0)
+  assert_eq(removed.seq, 0UL)
+  assert_true(scheduler.best is Some((0, _)))
+  assert_eq(scheduler.peek_best(conn, true).unwrap().0, 0)
+
+  ignore(scheduler.remove_at(1))
+  assert_true(scheduler.best is Some((0, _)))
+
+  ignore(scheduler.remove_at(0))
+  assert_false(scheduler.best_valid)
+  assert_true(scheduler.peek_best(conn, true) is None)
+  assert_true(scheduler.best_valid)
+
+  scheduler.push(low, conn, true)
+  assert_true(scheduler.best is Some((1, _)))
+  assert_eq(scheduler.peek_best(conn, true).unwrap().0, 1)
+}
+
+///|
+test "scheduler incremental best honors external invalidation" {
+  let conn = schedule_test_connection()
+  conn.links_by_id[1L] = schedule_test_link(1L, true)
+  conn.targets[10L] = schedule_test_target(10L, conn.id, 1L, Some(StreamId(60)))
+  let scheduler = LinkScheduler::new(1L)
+  scheduler.push(
+    { ..schedule_test_item(subscriber_priority=2), target_id: 10L, },
+    conn,
+    true,
+  )
+  scheduler.push(
+    { ..schedule_test_item(subscriber_priority=1), target_id: 10L, },
+    conn,
+    true,
+  )
+  assert_true(scheduler.peek_best(conn, true) is Some((1, _)))
+
+  let link = conn.links_by_id.get(1L).unwrap()
+  link.forward = false
+  scheduler.invalidate()
+  assert_true(scheduler.peek_best(conn, true) is None)
+  link.forward = true
+  scheduler.invalidate()
+  assert_true(scheduler.peek_best(conn, true) is Some((1, _)))
+
+  let target = conn.targets.get(10L).unwrap()
+  target.finish_sent = true
+  scheduler.invalidate()
+  assert_true(scheduler.peek_best(conn, true) is None)
+  target.finish_sent = false
+  scheduler.invalidate()
+  assert_true(scheduler.peek_best(conn, true) is Some((1, _)))
 }

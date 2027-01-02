@@ -43,8 +43,11 @@ impl NativeConnectionOps for FakeConnection with fn datagram_send_capability(
 impl NativeConnectionOps for FakeConnection with fn close_connection_now(
   self,
   code,
+  clock,
 ) {
   self.closed_code = Some(code)
+  self.close_clock_calls += 1
+  self.close_clock_value = Some(clock())
 }
 
 ///|
@@ -69,7 +72,7 @@ test "native client selects the version from the negotiated ALPN and completes S
     NativeClient::from_connection(
       connection,
       native_test_setup(),
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -88,6 +91,68 @@ test "native client selects the version from the negotiated ALPN and completes S
 }
 
 ///|
+test "native client exposes offered and negotiated versions and ALPN" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=Some(1000UL),
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  assert_eq(client.version(), Draft22)
+  assert_eq(client.negotiated_version(), Draft22)
+  assert_eq(client.offered_version(), Draft22)
+  assert_eq(client.negotiated_alpn(), Some(b"moqt-22"))
+  client.close()
+}
+
+///|
+test "native client stores the observed WebTransport ALPN" {
+  let connection = FakeConnection::new()
+  connection.negotiated_alpn = Some(@protocol.http3_alpn_bytes())
+  connection.negotiated_version = Some(Draft22)
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=Some(1000UL),
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("WebTransport client did not open: \{error.to_repr()}")
+  }
+  assert_eq(client.negotiated_version(), Draft22)
+  assert_eq(client.negotiated_alpn(), Some(@protocol.http3_alpn_bytes()))
+  client.close()
+}
+
+///|
+test "native client reports no ALPN when the transport did not expose one" {
+  let connection = FakeConnection::new()
+  connection.negotiated_alpn = None
+  connection.negotiated_version = Some(Draft22)
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=Some(1000UL),
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  assert_eq(client.negotiated_alpn(), None)
+  client.close()
+}
+
+///|
 test "native client rejects an unsupported negotiated ALPN" {
   let connection = FakeConnection::new()
   connection.negotiated_alpn = Some(b"moqt-21")
@@ -95,7 +160,7 @@ test "native client rejects an unsupported negotiated ALPN" {
   let result = NativeClient::from_connection(
     connection,
     native_test_setup(),
-    handshake_timeout_ms=1000UL,
+    connect_timeout_ms=Some(1000UL),
     clock=fn() { 0UL },
   )
   match result {
@@ -116,7 +181,7 @@ test "native client selects a WebTransport version from negotiated_version" {
     NativeClient::from_connection(
       connection,
       native_test_setup(),
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -134,7 +199,7 @@ test "native client fails closed when ALPN is unavailable" {
   let result = NativeClient::from_connection(
     connection,
     native_test_setup(),
-    handshake_timeout_ms=1000UL,
+    connect_timeout_ms=Some(1000UL),
     clock=fn() { 0UL },
   )
   match result {
@@ -153,7 +218,7 @@ test "native client reports handshake timeout and closes the connection" {
   let result = NativeClient::from_connection(
     connection,
     native_test_setup(),
-    handshake_timeout_ms=1000UL,
+    connect_timeout_ms=Some(1000UL),
     clock=fn() {
       now = now + 50UL
       now
@@ -174,7 +239,7 @@ test "native client reports peer close before Connected and closes the connectio
   let result = NativeClient::from_connection(
     connection,
     native_test_setup(),
-    handshake_timeout_ms=1000UL,
+    connect_timeout_ms=Some(1000UL),
     clock=fn() { 0UL },
   )
   match result {
@@ -192,7 +257,7 @@ test "native client reports transport failure before Connected" {
   let result = NativeClient::from_connection(
     connection,
     native_test_setup(),
-    handshake_timeout_ms=1000UL,
+    connect_timeout_ms=Some(1000UL),
     clock=fn() { 0UL },
   )
   match result {
@@ -216,7 +281,7 @@ test "native client keeps reading transport events while output is backpressured
         ..@driver.SessionDriverConfig::default(),
         max_pending_actions: 1,
       },
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -258,7 +323,7 @@ test "native client preserves notices received before SETUP in order" {
     NativeClient::from_connection(
       connection,
       native_test_setup(),
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -283,7 +348,7 @@ test "native client drains notices before resuming event reads" {
         ..@driver.SessionDriverConfig::default(),
         max_pending_notices: 1,
       },
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -315,7 +380,7 @@ test "native client pump_once reports timeout without an event" {
     NativeClient::from_connection(
       connection,
       native_test_setup(),
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -340,7 +405,7 @@ test "native client processes send completion while output is backpressured" {
         max_pending_actions: 1,
         max_in_flight_sends: 1,
       },
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -381,7 +446,7 @@ test "native client distinguishes timeout, value, and ended wait results" {
     NativeClient::from_connection(
       connection,
       native_test_setup(),
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -411,8 +476,8 @@ async test "native client async handshake succeeds and close_async releases the 
     NativeClient::from_connection_async(
       connection,
       native_test_setup(),
-      connect_timeout_ms=1000UL,
-      setup_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
+      setup_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -432,8 +497,8 @@ async test "native client async reports connect timeout separately from setup ti
     NativeClient::from_connection_async(
       no_connect,
       native_test_setup(),
-      connect_timeout_ms=0UL,
-      setup_timeout_ms=1000UL,
+      connect_timeout_ms=Some(0UL),
+      setup_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Err(ConnectTimeout) => ()
@@ -447,8 +512,8 @@ async test "native client async reports connect timeout separately from setup ti
     NativeClient::from_connection_async(
       no_setup,
       native_test_setup(),
-      connect_timeout_ms=1000UL,
-      setup_timeout_ms=0UL,
+      connect_timeout_ms=Some(1000UL),
+      setup_timeout_ms=Some(0UL),
       clock=fn() { 0UL },
     ) {
     Err(SetupTimeout) => ()
@@ -467,8 +532,8 @@ async test "native client async rejects an unsupported negotiated ALPN" {
     NativeClient::from_connection_async(
       connection,
       native_test_setup(),
-      connect_timeout_ms=1000UL,
-      setup_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
+      setup_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Err(UnsupportedAlpn(alpn)) => assert_eq(alpn, "moqt-21")
@@ -485,8 +550,8 @@ async test "native client async handshake cancellation closes the connection" {
     NativeClient::from_connection_async(
       connection,
       native_test_setup(),
-      connect_timeout_ms=100000UL,
-      setup_timeout_ms=100000UL,
+      connect_timeout_ms=Some(100000UL),
+      setup_timeout_ms=Some(100000UL),
       clock=fn() { 0UL },
     )
   })
@@ -502,8 +567,8 @@ async test "native client close_async uses a nonzero graceful timeout" {
     NativeClient::from_connection_async(
       connection,
       native_test_setup(),
-      connect_timeout_ms=1000UL,
-      setup_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
+      setup_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -527,8 +592,8 @@ async test "native client close_async forces only after the deadline" {
     NativeClient::from_connection_async(
       connection,
       native_test_setup(),
-      connect_timeout_ms=1000UL,
-      setup_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
+      setup_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -566,7 +631,7 @@ test "native client records stream purposes for opened streams" {
     NativeClient::from_connection(
       connection,
       native_test_setup(),
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -595,7 +660,7 @@ test "native client stream purpose history is bounded FIFO" {
     NativeClient::from_connection(
       connection,
       native_test_setup(),
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -620,7 +685,7 @@ test "native client retains the session end from ended notices" {
     NativeClient::from_connection(
       connection,
       native_test_setup(),
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -646,7 +711,7 @@ test "native client sync setup_timeout_ms expires separately and closes the conn
     NativeClient::from_connection(
       connection,
       native_test_setup(),
-      handshake_timeout_ms=1000UL,
+      connect_timeout_ms=Some(1000UL),
       setup_timeout_ms=Some(0UL),
       clock=fn() { 0UL },
     ) {
@@ -674,8 +739,8 @@ async test "native client async accepts Connected after the connect deadline" {
     NativeClient::from_connection_async(
       connection,
       native_test_setup(),
-      connect_timeout_ms=0UL,
-      setup_timeout_ms=1000UL,
+      connect_timeout_ms=Some(0UL),
+      setup_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Ok(client) => client
@@ -699,8 +764,8 @@ async test "native client async connect deadline stops a ready-event stream" {
     NativeClient::from_connection_async(
       connection,
       native_test_setup(),
-      connect_timeout_ms=0UL,
-      setup_timeout_ms=1000UL,
+      connect_timeout_ms=Some(0UL),
+      setup_timeout_ms=Some(1000UL),
       clock=fn() { 0UL },
     ) {
     Err(ConnectTimeout) => ()
@@ -709,4 +774,79 @@ async test "native client async connect deadline stops a ready-event stream" {
   }
   assert_eq(connection.events.length(), 4)
   assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+test "native client error messages include transport detail" {
+  let connection_error : NativeClientError = Connection(TransportError("boom"))
+  assert_eq(connection_error.message(), "QUIC connection failed: boom")
+  assert_eq(connection_error.to_string(), connection_error.message())
+  let setup_error : NativeClientError = ConnectSetup(SendTooLarge(5, 4))
+  assert_eq(
+    setup_error.message(),
+    "could not initialize the QUIC connection: Stream send of 5 bytes exceeds the transport limit of 4 bytes",
+  )
+  let setup_timeout : NativeClientError = SetupTimeout
+  assert_eq(setup_timeout.to_string(), setup_timeout.message())
+}
+
+///|
+async test "native client async abandon polls use the injected clock" {
+  let connection = FakeConnection::new()
+  let mut clock_calls = 0
+  let result = NativeClient::from_connection_async(
+    connection,
+    native_test_setup(),
+    connect_timeout_ms=Some(0UL),
+    setup_timeout_ms=Some(1000UL),
+    clock=fn() {
+      clock_calls += 1
+      clock_calls.to_uint64()
+    },
+  )
+  assert_true(result is Err(ConnectTimeout))
+  // One call sets the connect deadline, one observes its expiry, and the two
+  // forced close polls sample the same injected clock.
+  assert_eq(clock_calls, 4)
+}
+
+///|
+test "native client close passes the stored clock to close_connection_now" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let mut now = 100UL
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=Some(1000UL),
+      clock=fn() { now },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  now = 4242UL
+  client.close()
+  assert_eq(connection.closed_code, Some(0L))
+  assert_eq(connection.close_clock_calls, 1)
+  assert_eq(connection.close_clock_value, Some(4242UL))
+}
+
+///|
+test "native client sync timeout close samples the injected clock" {
+  let connection = FakeConnection::new()
+  let mut now = 0UL
+  let result = NativeClient::from_connection(
+    connection,
+    native_test_setup(),
+    connect_timeout_ms=Some(1000UL),
+    clock=fn() {
+      now += 50UL
+      now
+    },
+  )
+  assert_true(result is Err(Timeout))
+  assert_eq(connection.closed_code, Some(0L))
+  assert_eq(connection.close_clock_calls, 1)
+  assert_eq(connection.close_clock_value, Some(now))
 }

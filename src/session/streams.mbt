@@ -272,7 +272,7 @@ fn Session::open_request_stream(
     self.set_request_stream_owner(stream, TrackResponse(request_id))
     if request.core.lifetime.cancelled {
       let error_code = request.core.lifetime.cancel_error_code.unwrap_or(1UL)
-      return Ok(self.end_request_stream(stream, Cancel(error_code)))
+      return self.end_request_stream(stream, Cancel(error_code))
     }
     return Ok([])
   }
@@ -521,7 +521,10 @@ fn Session::stream_dropped(
     None => ()
   }
   if self.request_stream_exists(stream) {
-    let actions = self.end_request_stream(stream, Cancel(1UL))
+    let actions = match self.end_request_stream(stream, Cancel(1UL)) {
+      Ok(actions) => actions
+      Err(error) => return Err(error)
+    }
     self.emit_notice(notice)
     return Ok(actions)
   }

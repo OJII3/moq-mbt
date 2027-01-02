@@ -35,7 +35,7 @@ fn RelayCore::handle_object_datagram(
     Some(deadline) => if deadline <= self.now_ms { return }
     None => ()
   }
-  for link_id in sorted_int64_keys(hub.links) {
+  for link_id in hub.sorted_link_ids() {
     guard hub.links.get(link_id) is Some(link) else { continue }
     if !link.active || link.done_sent || link.stopping || !link.forward {
       continue
@@ -67,7 +67,7 @@ fn RelayCore::handle_object_datagram(
     }
     link.queued_datagram_bytes = link.queued_datagram_bytes + bytes
     self.add_connection_buffered_bytes(link.connection_id, bytes)
-    self.push_schedule_item(link, {
+    self.push_schedule_item(target_conn, link, {
       kind: DatagramItem,
       link_id: link.id,
       target_id: 0L,

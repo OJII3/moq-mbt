@@ -413,7 +413,11 @@ pub fn encode_control(
   context : ControlStreamContext,
   limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
-  let writer = ByteWriter::new(capacity=64)
+  let size = match control_message_encoded_size(message, context, limits) {
+    Ok(size) => size
+    Err(error) => return Err(error)
+  }
+  let writer = ByteWriter::new(capacity=size)
   match write_control_message(writer, message, context, limits) {
     Ok(_) => Ok(writer.finish())
     Err(error) => Err(error)

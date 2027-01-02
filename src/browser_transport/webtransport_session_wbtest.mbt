@@ -663,7 +663,7 @@ test "web transport session facade exposes connection read accessors" {
   let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
   let driver = WebTransportSessionDriver::new(connection, session)
   assert_eq(driver.negotiated_version(), Some(Draft22))
-  assert_eq(driver.offered_version(), Draft22)
+  assert_eq(driver.offered_version(), @protocol.default_version())
   assert_false(driver.was_closed_locally())
   assert_false(driver.receiving_paused())
 }

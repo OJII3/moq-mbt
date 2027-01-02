@@ -10,7 +10,7 @@ priv struct FakeRelayConnection {
   open_capacity : Bool
   capability : @native_transport.DatagramSendCapability
   mut fail_capability : Bool
-  fail_next_event : Bool
+  mut fail_next_event : Bool
   mut closing : Bool
   mut close_calls : Int32
   mut close_ready : Bool
@@ -358,6 +358,9 @@ test "relay engine closes when ALPN lookup fails at Connected" {
   engine.cycle()
   assert_eq(engine.connections.length(), 0)
   assert_eq(connection.close_calls, 1)
+  let failures = engine.core.take_failures()
+  assert_eq(failures.length(), 1)
+  assert_eq(failures[0], DriverFailed(1L, Some(Transport(Closed))))
 }
 
 ///|
@@ -644,6 +647,24 @@ test "relay engine treats a connection without datagram capability as closed" {
   assert_eq(engine.closing_connections.length(), 1)
   assert_true(connection.closing)
   assert_false(engine.core.connection_exists(1L))
+}
+
+///|
+test "relay engine records driver failure when reading a transport event fails" {
+  let listener = FakeRelayListener::new()
+  let connection = FakeRelayConnection::new()
+  connection.push_event(Connected)
+  listener.push(connection)
+  let engine = fake_relay_engine(listener~, fn() { 0UL })
+  engine.cycle()
+  assert_eq(engine.connections.length(), 1)
+  connection.fail_next_event = true
+  engine.cycle()
+  assert_eq(engine.connections.length(), 0)
+  assert_eq(engine.closing_connections.length(), 1)
+  let failures = engine.core.take_failures()
+  assert_eq(failures.length(), 1)
+  assert_eq(failures[0], DriverFailed(1L, Some(Transport(Closed))))
 }
 
 ///|

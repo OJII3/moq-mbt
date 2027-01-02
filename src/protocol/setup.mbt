@@ -139,7 +139,11 @@ pub fn encode_setup(
   setup : Setup,
   limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
-  let writer = ByteWriter::new(capacity=64)
+  let size = match setup_encoded_size(setup, limits) {
+    Ok(size) => size
+    Err(error) => return Err(error)
+  }
+  let writer = ByteWriter::new(capacity=size)
   match write_setup(writer, setup, limits) {
     Ok(_) => Ok(writer.finish())
     Err(error) => Err(error)
@@ -160,14 +164,14 @@ fn setup_encoded_size(
 
 ///|
 fn setup_frame_header(input : BytesView) -> DecodeResult[(Int32, Int32)] {
-  guard read_vi64_view(input, 0, input.length()) is Some((kind, _)) else {
+  guard read_vi64_view(input, 0, input.length()) is Some((kind, header)) else {
     return Incomplete(vi64_required(input, 0))
   }
   if kind != message_setup {
     return Invalid(DecodeError::new(UnexpectedMessageType(kind), SetupField, 0))
   }
-  match read_control_frame_header_view(input) {
-    Complete((_, start, end), _) => Complete((start, end), end)
+  match read_control_frame_bounds_view(input, header) {
+    Complete((start, end), _) => Complete((start, end), end)
     Incomplete(needed) => Incomplete(needed)
     Invalid(error) => Invalid(error)
   }

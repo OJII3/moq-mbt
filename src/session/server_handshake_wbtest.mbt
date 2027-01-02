@@ -111,6 +111,28 @@ test "ServerHandshake rejects local server PATH and AUTHORITY options" {
 }
 
 ///|
+test "server handshake reports local SETUP encode failures with field detail" {
+  match
+    ServerHandshake::new(Draft22, {
+      options: [
+        { kind: 7, value: Data(b"impl/1"), },
+        { kind: 4, value: Integer(1), },
+      ],
+    }) {
+    Err(InvalidSetup(error)) => {
+      assert_eq(error.cause(), OptionsOutOfOrder)
+      assert_eq(error.field(), SetupField)
+      assert_eq(error.offset(), 0)
+      assert_eq(
+        HandshakeError::InvalidSetup(error).message(),
+        "SETUP is malformed or cannot be encoded: SETUP options are out of order (field SETUP at offset 0)",
+      )
+    }
+    _ => fail("expected InvalidSetup(OptionsOutOfOrder)")
+  }
+}
+
+///|
 test "ServerHandshake enforces control stream identity and buffer limits" {
   let handshake = ServerHandshake::new(Draft22, { options: [], }).unwrap()
   assert_eq(handshake.receive(StreamId(1), b"\xaf"), Ok(Pending))

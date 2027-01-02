@@ -120,6 +120,47 @@ pub fn CodecError::offending_type(self : CodecError) -> UInt64? {
 }
 
 ///|
+/// A user-facing description of the error, including the offending message,
+/// parameter, option, or property kind when the error carries one.
+pub fn CodecError::message(self : CodecError) -> String {
+  match self {
+    UnexpectedMessageType(kind) => "Unexpected control message type \{kind}"
+    MalformedOptions => "SETUP options are malformed"
+    OptionTypeOverflow => "SETUP option type overflows the supported range"
+    DuplicateOption(kind) => "Duplicate SETUP option \{kind}"
+    DuplicateParameter(kind) => "Duplicate message parameter \{kind}"
+    InvalidOptionValue(kind) => "Invalid value for SETUP option \{kind}"
+    OptionsOutOfOrder => "SETUP options are out of order"
+    ParametersOutOfOrder => "Message parameters are out of order"
+    MessageTooLarge => "Protocol message exceeds its size limit"
+    MalformedControlMessage => "Control message is malformed"
+    UnsupportedControlMessage(kind) =>
+      "Unsupported control message type \{kind}"
+    UnsupportedParameter(kind) => "Unsupported message parameter type \{kind}"
+    InvalidParameterScope(kind) =>
+      "Message parameter \{kind} is not allowed in this message"
+    InvalidParameterValue(kind) => "Invalid value for message parameter \{kind}"
+    InvalidRequestOkProperties => "REQUEST_OK properties are invalid"
+    InvalidFetchRange => "Fetch range is invalid"
+    InvalidEndOfTrack => "End of track is invalid"
+    InvalidTrackProperties =>
+      "Track properties are malformed or contain an invalid value"
+    InvalidGoAwayUri => "GOAWAY New Session URI exceeds the 8192-byte limit"
+    InvalidTrackName => "Track name or namespace is invalid"
+    InvalidSubgroup => "Subgroup stream header is invalid"
+    InvalidFetchObject => "Fetch object is invalid"
+    InvalidDatagram => "Datagram is invalid"
+    InvalidAuthTokenStructure => "Authorization Token structure is malformed"
+    NestedImmutableProperties => "Immutable Properties must not be nested"
+    DuplicateImmutableProperties =>
+      "Immutable Properties appears more than once"
+    MalformedPriorGroupIdGap => "Prior Group ID Gap property is malformed"
+    MalformedPriorObjectIdGap => "Prior Object ID Gap property is malformed"
+    InvalidTrackPropertyValue => "Track property value is invalid"
+  }
+}
+
+///|
 /// An error found while encoding a locally constructed value. Encoding errors
 /// are local API misuse or invalid values, not peer protocol violations.
 /// `field` and `offset` locate the offending value inside the encoded content
@@ -185,6 +226,17 @@ pub fn EncodeError::offending_type(self : EncodeError) -> UInt64? {
 }
 
 ///|
+/// A user-facing description of the error, including the cause and the field
+/// and offset of the offending value when known.
+pub fn EncodeError::message(self : EncodeError) -> String {
+  match self.field {
+    Some(field) =>
+      "\{self.cause.message()} (field \{decode_field_name(field)} at offset \{self.offset})"
+    None => "\{self.cause.message()} (offset \{self.offset})"
+  }
+}
+
+///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive
@@ -207,6 +259,30 @@ pub(all) enum DecodeField {
   FetchDataFrameField
   DatagramField
   AuthTokenField
+}
+
+///|
+fn decode_field_name(field : DecodeField) -> String {
+  match field {
+    ControlFrameField => "control frame"
+    ControlMessageField => "control message"
+    ControlPayloadField => "control payload"
+    ParameterField => "message parameter"
+    LocationFilterField => "location filter"
+    RangeFilterField => "range filter"
+    TrackNameField => "track name"
+    TrackNamespaceField => "track namespace"
+    ReasonField => "reason"
+    ObjectPropertiesField => "object properties"
+    SetupField => "SETUP"
+    SetupOptionField => "SETUP option"
+    SubgroupHeaderField => "subgroup header"
+    SubgroupFrameField => "subgroup frame"
+    FetchHeaderField => "fetch header"
+    FetchDataFrameField => "fetch data frame"
+    DatagramField => "datagram"
+    AuthTokenField => "authorization token"
+  }
 }
 
 ///|
@@ -235,6 +311,18 @@ pub fn DecodeError::cause(self : DecodeError) -> CodecError {
 }
 
 ///|
+/// The structural field where decoding failed.
+pub fn DecodeError::field(self : DecodeError) -> DecodeField {
+  self.field
+}
+
+///|
+/// The byte offset in the decoder input where decoding failed.
+pub fn DecodeError::offset(self : DecodeError) -> Int32 {
+  self.offset
+}
+
+///|
 #warnings("-missing_doc")
 pub fn DecodeError::classification(self : DecodeError) -> CodecErrorClass {
   self.cause.classification()
@@ -244,6 +332,13 @@ pub fn DecodeError::classification(self : DecodeError) -> CodecErrorClass {
 #warnings("-missing_doc")
 pub fn DecodeError::offending_type(self : DecodeError) -> UInt64? {
   self.cause.offending_type()
+}
+
+///|
+/// A user-facing description of the error, including the cause and the field
+/// and byte offset where decoding failed.
+pub fn DecodeError::message(self : DecodeError) -> String {
+  "\{self.cause.message()} (field \{decode_field_name(self.field)} at offset \{self.offset})"
 }
 
 ///|
@@ -353,22 +448,6 @@ fn ByteWriter::write_bytes(self : ByteWriter, value : Bytes) -> Unit {
 }
 
 ///|
-fn ByteWriter::write_writer(self : ByteWriter, other : ByteWriter) -> Unit {
-  let length = other.len
-  if length == 0 {
-    return
-  }
-  if self.counting {
-    self.len += length
-    return
-  }
-  self.ensure(length)
-  let offset = self.len
-  other.data.blit_to(self.data, len=length, dst_offset=offset)
-  self.len = offset + length
-}
-
-///|
 fn ByteWriter::set_u16_be(
   self : ByteWriter,
   offset : Int32,
@@ -431,7 +510,7 @@ fn read_key_value_at(
   end : Int32,
   previous : UInt64,
   limits : CodecLimits,
-) -> (UInt64, KeyValue, Int32)? {
+) -> (UInt64, KeyValue, Int32, Int32)? {
   guard read_vi64(input, offset, end) is Some((delta, after_delta)) else {
     return None
   }
@@ -443,14 +522,14 @@ fn read_key_value_at(
     return None
   }
   if (kind & 1UL) == 0UL {
-    Some((kind, VarInt(number), next))
+    Some((kind, VarInt(number), after_delta, next))
   } else {
     if number > track_property_blob_limit(limits) ||
       number > (end - next).to_uint64() {
       return None
     }
     let value_end = next + number.to_int()
-    Some((kind, Blob(next, value_end), value_end))
+    Some((kind, Blob(next, value_end), after_delta, value_end))
   }
 }
 
@@ -472,14 +551,10 @@ fn walk_property_list(
   let mut immutable_seen = false
   while next < end {
     guard read_key_value_at(root, next, end, previous, limits)
-      is Some((kind, value, after)) else {
+      is Some((kind, value, value_offset, after)) else {
       return Err(
         DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
       )
-    }
-    let value_offset = match read_vi64(root, next, end) {
-      Some((_, offset)) => offset
-      None => after
     }
     if kind == property_immutable_properties_kind {
       if !allow_immutable {
@@ -801,3 +876,36 @@ pub extend DecodeResult with Debug::{to_repr}
 
 ///|
 pub extend DecodeResult with Eq::{equal, not_equal}
+
+///|
+pub impl Show for CodecError with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend CodecError with Show::{output}
+
+///|
+pub extend CodecError with Show::{to_string}
+
+///|
+pub impl Show for DecodeError with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend DecodeError with Show::{output}
+
+///|
+pub extend DecodeError with Show::{to_string}
+
+///|
+pub impl Show for EncodeError with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend EncodeError with Show::{output}
+
+///|
+pub extend EncodeError with Show::{to_string}

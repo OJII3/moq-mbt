@@ -117,7 +117,7 @@ fn write_auth_token(writer : ByteWriter, token : AuthToken) -> Unit {
 /// Encode a Token structure. The caller supplies the length prefix when the
 /// token is carried in a length-prefixed field.
 pub fn encode_auth_token(token : AuthToken) -> Bytes {
-  let writer = ByteWriter::new(capacity=16)
+  let writer = ByteWriter::new(capacity=token.encoded_size())
   write_auth_token(writer, token)
   writer.finish()
 }

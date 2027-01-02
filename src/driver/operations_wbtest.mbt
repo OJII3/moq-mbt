@@ -333,3 +333,23 @@ test "direct operations are pure reads without clock advance or notices" {
   assert_false(driver.failed())
   assert_eq(driver.last_clock_ms, None)
 }
+
+///|
+test "driver failure reasons expose user-facing messages" {
+  assert_eq(
+    SessionDriverFailureReason::SessionError(UnexpectedMessage).message(),
+    "Message or operation is unexpected in the current state",
+  )
+  assert_eq(
+    SessionDriverFailureReason::Transport(Backend(-12L)).message(),
+    "Transport backend failed with code -12",
+  )
+  assert_eq(
+    SessionDriverFailureReason::PendingOverflow.message(),
+    "Driver pending queue overflow",
+  )
+  assert_eq(
+    SessionDriverFailureReason::PendingOverflow.to_string(),
+    "Driver pending queue overflow",
+  )
+}

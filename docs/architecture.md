@@ -28,7 +28,7 @@
 ## TLS 信頼
 
 - TLS のクライアント信頼は `Trust::{System, Roots, Fingerprints, Insecure}` の排他的な値で表し、各値の契約は `src/native_transport/trust.mbt` の doc コメントを正本とする。
-- 信頼ポリシー（ルート PEM、ホスト名、検証時刻、受理・拒否の判断）は MoonBit が所有し、OpenSSL FFI は指定 PEM から専用ストアを作って検証結果をデータとして返す primitive に限定する。入力不正・モード不一致・検証失敗は fail closed とし、信頼設定は接続ごとに固定でホットリロードは持たない。
+- `Trust::Roots{system: false}` では、信頼ポリシー（ルート PEM、ホスト名、検証時刻、受理・拒否の判断）を MoonBit が所有し、OpenSSL FFI は指定 PEM から専用ストアを作って検証結果をデータとして返す primitive に限定する。`Trust::Fingerprints` は CA チェーンとホスト名検証を行わず、MoonBit がリーフ証明書の SHA-256 を照合する。`Trust::System` と `Trust::Roots{system: true}` はプラットフォーム（MsQuic/OpenSSL）の既定検証パスと検証に委譲する（詳細な契約は `src/native_transport/trust.mbt` を正本とする）。入力不正・モード不一致・検証失敗は fail closed とし、信頼設定は接続ごとに固定でホットリロードは持たない。
 - サーバー証明書の供給・生成と `/certificate.sha256` の契約は [native-relay notes](native-relay.md) を正本とする。
 
 ## 命名規約

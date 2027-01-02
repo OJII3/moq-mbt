@@ -3,6 +3,7 @@ package "OJII3/moq-mbt/browser_transport"
 
 import {
   "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "mizchi/js_builtin/arraybuffer",
@@ -15,6 +16,7 @@ pub fn bytes_to_uint8array(Bytes) -> @arraybuffer.Uint8Array
 
 pub let moqt_protocol : String
 
+#deprecated
 pub fn setup_for_webtransport(@protocol.Setup) -> @protocol.Setup
 
 pub fn uint8array_to_bytes(@arraybuffer.Uint8Array) -> Bytes
@@ -73,13 +75,6 @@ pub fn BrowserClientError::to_repr(Self) -> @debug.Repr
 pub fn BrowserClientError::to_string(Self) -> String
 pub impl Show for BrowserClientError
 
-#alias(WebTransportStreamDirection, deprecated)
-#non_exhaustive
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
-}
-
 #non_exhaustive
 pub(all) enum WebTransportClose {
   LocalClose
@@ -119,7 +114,7 @@ pub fn WebTransportConnection::cancel_stream_read(Self, Int64, Int64) -> @js_cor
 pub fn WebTransportConnection::close(Self, Int64, String) -> Result[Unit, WebTransportError]
 pub fn WebTransportConnection::closed(Self) -> @js_core.Promise[WebTransportClose]
 pub fn WebTransportConnection::connect(String, certificate_hashes? : Array[@arraybuffer.Uint8Array], config? : WebTransportConfig) -> Result[Self, WebTransportError]
-pub fn WebTransportConnection::datagram_capability(Self) -> WebTransportDatagramCapability
+pub fn WebTransportConnection::datagram_capability(Self) -> @primitives.DatagramSendCapability
 pub fn WebTransportConnection::has_datagram_send_capacity(Self, Int32) -> Bool
 pub fn WebTransportConnection::has_outgoing_stream_capacity(Self) -> Bool
 pub fn WebTransportConnection::has_stream_send_capacity(Self, Int32) -> Bool
@@ -138,11 +133,6 @@ pub fn WebTransportConnection::wait_ready(Self, Int32) -> @js_core.Promise[Resul
 pub fn WebTransportConnection::was_closed_locally(Self) -> Bool
 pub fn WebTransportConnection::write_stream(Self, Int64, Bytes, fin? : Bool) -> @js_core.Promise[Result[Unit, WebTransportFailure]]
 
-pub(all) struct WebTransportDatagramCapability {
-  enabled : Bool
-  max_length : Int32
-}
-
 #non_exhaustive
 pub(all) enum WebTransportDatagramError {
   DatagramUnavailable
@@ -151,6 +141,10 @@ pub(all) enum WebTransportDatagramError {
   DatagramConnectionClosed
   DatagramWriteFailed(WebTransportFailure)
 }
+pub fn WebTransportDatagramError::message(Self) -> String
+pub fn WebTransportDatagramError::output(Self, &Logger) -> Unit
+pub fn WebTransportDatagramError::to_string(Self) -> String
+pub impl Show for WebTransportDatagramError
 
 #non_exhaustive
 pub(all) enum WebTransportDatagramEvent {
@@ -191,13 +185,17 @@ pub(all) enum WebTransportSessionFailure {
   HandshakeTimeout
 }
 pub fn WebTransportSessionFailure::equal(Self, Self) -> Bool
+pub fn WebTransportSessionFailure::message(Self) -> String
 pub fn WebTransportSessionFailure::not_equal(Self, Self) -> Bool
+pub fn WebTransportSessionFailure::output(Self, &Logger) -> Unit
 pub fn WebTransportSessionFailure::to_repr(Self) -> @debug.Repr
+pub fn WebTransportSessionFailure::to_string(Self) -> String
+pub impl Show for WebTransportSessionFailure
 
 #non_exhaustive
 pub(all) enum WebTransportStreamEvent {
-  StreamStarted(Int64, StreamDirection)
-  LocalStreamOpened(Int64, StreamDirection)
+  StreamStarted(Int64, @primitives.StreamDirection)
+  LocalStreamOpened(Int64, @primitives.StreamDirection)
   StreamData(Int64, Bytes)
   StreamFinished(Int64)
   StreamDataCommitted(Int64)
@@ -242,5 +240,8 @@ pub fn WebTransportStreamStatistics::not_equal(Self, Self) -> Bool
 pub fn WebTransportStreamStatistics::to_repr(Self) -> @debug.Repr
 
 // Type aliases
+pub using @primitives {type StreamDirection}
+
+pub using @primitives {type DatagramSendCapability as WebTransportDatagramCapability}
 
 // Traits

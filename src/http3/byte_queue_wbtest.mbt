@@ -1,0 +1,42 @@
+///|
+test "http3 ByteQueue peek_prefix handles empty and out-of-range counts" {
+  let queue = ByteQueue::new()
+  assert_eq(queue.peek_prefix(0), b"")
+  assert_eq(queue.peek_prefix(-1), b"")
+  assert_eq(queue.peek_prefix(4), b"")
+  queue.append(b"abc")
+  assert_eq(queue.peek_prefix(0), b"")
+  assert_eq(queue.peek_prefix(-5), b"")
+  assert_eq(queue.peek_prefix(2), b"ab")
+  assert_eq(queue.peek_prefix(3), b"abc")
+  assert_eq(queue.peek_prefix(10), b"abc")
+  assert_eq(queue.length(), 3)
+  queue.consume(1)
+  assert_eq(queue.peek_prefix(1), b"b")
+  assert_eq(queue.peek_prefix(10), b"bc")
+}
+
+///|
+test "http3 ByteQueue peek_prefix copies across chunks and head offsets" {
+  let queue = ByteQueue::new()
+  queue.append(b"ab")
+  queue.append(b"")
+  queue.append(b"cde")
+  queue.append(b"f")
+  assert_eq(queue.peek_prefix(4), b"abcd")
+  assert_eq(queue.peek_prefix(6), b"abcdef")
+  assert_eq(queue.peek_prefix(9), b"abcdef")
+  assert_eq(queue.length(), 6)
+  queue.consume(3)
+  assert_eq(queue.peek_prefix(2), b"de")
+  assert_eq(queue.peek_prefix(5), b"def")
+  assert_eq(queue.take(2), b"de")
+  assert_eq(queue.length(), 1)
+  assert_eq(queue.take_all(), b"f")
+  assert_eq(queue.take_all(), b"")
+  queue.append(b"0123456789")
+  queue.consume(3)
+  queue.append(b"abc")
+  assert_eq(queue.peek_prefix(5), b"34567")
+  assert_eq(queue.peek_prefix(8), b"3456789a")
+}

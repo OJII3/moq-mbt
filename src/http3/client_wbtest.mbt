@@ -331,7 +331,7 @@ test "client buffers server webtransport stream until session opens" {
   client.on_stream_started(7L, Unidirectional)
   client.on_stream_data(
     7L,
-    client_test_concat([webtransport_uni_preamble(0L), b"hi"]),
+    client_test_concat([webtransport_uni_preamble(0L).unwrap(), b"hi"]),
   )
   assert_true(client.take_events().is_empty())
   client.on_stream_data(0L, client_test_ok_response())
@@ -353,7 +353,7 @@ test "client rejects webtransport streams for another session" {
   client.on_stream_started(7L, Unidirectional)
   client.on_stream_data(
     7L,
-    client_test_concat([webtransport_uni_preamble(4L), b"x"]),
+    client_test_concat([webtransport_uni_preamble(4L).unwrap(), b"x"]),
   )
   assert_true(client.take_events().is_empty())
   let uni_actions = client.take_actions()
@@ -368,7 +368,7 @@ test "client rejects webtransport streams for another session" {
   client.on_stream_started(5L, Bidirectional)
   client.on_stream_data(
     5L,
-    client_test_concat([webtransport_bidi_preamble(4L), b"x"]),
+    client_test_concat([webtransport_bidi_preamble(4L).unwrap(), b"x"]),
   )
   let bidi_actions = client.take_actions()
   assert_eq(bidi_actions.length(), 2)
@@ -394,7 +394,7 @@ test "client invalid session id in preamble closes connection" {
   client.on_stream_started(7L, Unidirectional)
   client.on_stream_data(
     7L,
-    client_test_concat([webtransport_uni_preamble(2L), b"x"]),
+    client_test_concat([webtransport_uni_preamble(2L).unwrap(), b"x"]),
   )
   let actions = client.take_actions()
   assert_eq(actions.length(), 1)
@@ -415,14 +415,18 @@ test "client datagrams require session and server h3 datagram setting" {
   assert_true(disabled.session_established())
   assert_true(!disabled.datagrams_enabled())
   disabled.on_datagram(
-    client_test_concat([http_datagram_prefix(0L), b"payload"]),
+    client_test_concat([http_datagram_prefix(0L).unwrap(), b"payload"]),
   )
   assert_true(disabled.take_events().is_empty())
   let client = client_test_handshake()
   assert_true(client.datagrams_enabled())
-  client.on_datagram(client_test_concat([http_datagram_prefix(0L), b"payload"]))
+  client.on_datagram(
+    client_test_concat([http_datagram_prefix(0L).unwrap(), b"payload"]),
+  )
   assert_eq(client.take_events(), [Datagram(b"payload")])
-  client.on_datagram(client_test_concat([http_datagram_prefix(4L), b"other"]))
+  client.on_datagram(
+    client_test_concat([http_datagram_prefix(4L).unwrap(), b"other"]),
+  )
   assert_true(client.take_events().is_empty())
 }
 
@@ -462,7 +466,7 @@ test "client closes webtransport session with capsule and fin" {
   client.on_stream_started(7L, Unidirectional)
   client.on_stream_data(
     7L,
-    client_test_concat([webtransport_uni_preamble(0L), b"x"]),
+    client_test_concat([webtransport_uni_preamble(0L).unwrap(), b"x"]),
   )
   let _ = client.take_events()
   client.close_webtransport_session(7U, "bye")
@@ -495,7 +499,7 @@ test "client forwards stream reset and stop codes" {
   client.on_stream_started(7L, Unidirectional)
   client.on_stream_data(
     7L,
-    client_test_concat([webtransport_uni_preamble(0L), b"x"]),
+    client_test_concat([webtransport_uni_preamble(0L).unwrap(), b"x"]),
   )
   let _ = client.take_events()
   let wire_reset = webtransport_error_to_http3(5U)
@@ -702,7 +706,7 @@ test "client rejects a pre-session stream over the byte limit" {
   client.on_stream_data(
     7L,
     client_test_concat([
-      webtransport_uni_preamble(0L),
+      webtransport_uni_preamble(0L).unwrap(),
       Bytes::make(max_buffered_stream_bytes + 1, 0x61),
     ]),
   )
@@ -729,7 +733,7 @@ test "client rejects pre-session streams beyond the stream limit" {
     client.on_stream_started(id, Unidirectional)
     client.on_stream_data(
       id,
-      client_test_concat([webtransport_uni_preamble(0L), b"x"]),
+      client_test_concat([webtransport_uni_preamble(0L).unwrap(), b"x"]),
     )
     index += 1
   }
@@ -738,7 +742,7 @@ test "client rejects pre-session streams beyond the stream limit" {
   client.on_stream_started(overflow_id, Unidirectional)
   client.on_stream_data(
     overflow_id,
-    client_test_concat([webtransport_uni_preamble(0L), b"x"]),
+    client_test_concat([webtransport_uni_preamble(0L).unwrap(), b"x"]),
   )
   let actions = client.take_actions()
   assert_eq(actions.length(), 1)
@@ -782,6 +786,8 @@ test "client skips unknown capsules before the close capsule" {
 test "client drops datagrams before the session opens" {
   let client = client_test_new()
   let _ = client.take_actions()
-  client.on_datagram(client_test_concat([http_datagram_prefix(0L), b"early"]))
+  client.on_datagram(
+    client_test_concat([http_datagram_prefix(0L).unwrap(), b"early"]),
+  )
   assert_true(client.take_events().is_empty())
 }

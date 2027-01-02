@@ -533,17 +533,6 @@ pub fn range_filters_allow_object(
 }
 
 ///|
-/// Whether a Track passes the Track Property Range Filter parameters in
-/// `parameters`. No track filter admits every Track.
-pub fn range_filters_allow_track(
-  parameters : Array[MessageParameter],
-  track_properties : Bytes,
-) -> Bool {
-  let sets = range_filter_sets_from_parameters(parameters, true)
-  range_filter_sets_allow_track(sets, track_properties)
-}
-
-///|
 pub extend RangeFilterClause with Debug::{to_repr}
 
 ///|

@@ -27,27 +27,21 @@ fn wt_disabled_datagram_capability() -> DatagramSendCapability {
 fn wt_transport_error_message(error : TransportError) -> String {
   match error {
     TransportError(message) => message
+    WebTransportFrame(error) => error.message()
     _ => "transport error"
   }
 }
 
 ///|
 fn wt_direction_from_h3(direction : @http3.StreamDirection) -> StreamDirection {
-  match direction {
-    Unidirectional => Unidirectional
-    Bidirectional => Bidirectional
-  }
+  direction
 }
 
 ///|
 fn wt_h3_direction_from_transport(
   direction : StreamDirection,
 ) -> @http3.StreamDirection {
-  match direction {
-    Unidirectional => Unidirectional
-    Bidirectional => Bidirectional
-    StreamDirection::.. => Unidirectional
-  }
+  direction
 }
 
 ///|
@@ -492,7 +486,11 @@ fn WebTransportAdapter::adjusted_datagram_capability(
   if !capability.enabled {
     return wt_disabled_datagram_capability()
   }
-  let prefix_length = @http3.http_datagram_prefix(session_id).length()
+  let prefix = match @http3.http_datagram_prefix(session_id) {
+    Ok(prefix) => prefix
+    Err(_) => return wt_disabled_datagram_capability()
+  }
+  let prefix_length = prefix.length()
   let max_length = capability.max_length - prefix_length
   if max_length > 0 {
     { enabled: true, max_length, }
@@ -742,6 +740,7 @@ fn WebTransportAdapter::handle_raw_event(
     PeerClosed(code) => self.emit_terminal(PeerClosed(code))
     LocalClosed(code) => self.emit_terminal(LocalClosed(code))
     TransportClosed(status) => self.emit_terminal(TransportClosed(status))
+    TransportFailed(error) => self.emit_terminal(TransportFailed(error))
     AllocationFailed => self.emit_terminal(AllocationFailed)
     StreamStarted(stream, direction) =>
       if self.local_wt_streams.contains(stream.to_int64()) {
@@ -906,6 +905,7 @@ fn WebTransportAdapter::process_raw_event(
           PeerClosed(code) => self.emit_terminal(PeerClosed(code))
           LocalClosed(code) => self.emit_terminal(LocalClosed(code))
           TransportClosed(status) => self.emit_terminal(TransportClosed(status))
+          TransportFailed(error) => self.emit_terminal(TransportFailed(error))
           AllocationFailed => self.emit_terminal(AllocationFailed)
           _ => ()
         }
@@ -1029,11 +1029,12 @@ fn WebTransportAdapter::close_webtransport_session_before_raw(
 pub fn WebTransportAdapter::close(
   self : WebTransportAdapter,
   error_code~ : Int64 = 0,
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Unit {
   self.close_webtransport_session_before_raw(error_code)
   self.session_opened = false
   self.terminal = true
-  self.raw.close(error_code~)
+  self.raw.close(error_code~, clock~)
 }
 
 ///|
@@ -1041,11 +1042,12 @@ pub fn WebTransportAdapter::close(
 pub fn WebTransportAdapter::close_connection_now(
   self : WebTransportAdapter,
   code : Int64,
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Unit {
   self.close_webtransport_session_before_raw(code)
   self.session_opened = false
   self.terminal = true
-  self.raw.close(error_code=code)
+  self.raw.close(error_code=code, clock~)
 }
 
 ///|
@@ -1065,10 +1067,12 @@ pub fn WebTransportAdapter::open_uni_stream(
   self : WebTransportAdapter,
 ) -> Int64 raise TransportError {
   let session_id = self.require_session_id()
+  let preamble = match @http3.webtransport_uni_preamble(session_id) {
+    Ok(preamble) => preamble
+    Err(error) => raise WebTransportFrame(error)
+  }
   let stream = self.raw.open_uni()
-  self.local_wt_streams[stream] = WtPending(
-    @http3.webtransport_uni_preamble(session_id),
-  )
+  self.local_wt_streams[stream] = WtPending(preamble)
   stream
 }
 
@@ -1078,10 +1082,12 @@ pub fn WebTransportAdapter::open_bidi_stream(
   self : WebTransportAdapter,
 ) -> Int64 raise TransportError {
   let session_id = self.require_session_id()
+  let preamble = match @http3.webtransport_bidi_preamble(session_id) {
+    Ok(preamble) => preamble
+    Err(error) => raise WebTransportFrame(error)
+  }
   let stream = self.raw.open_bidi()
-  self.local_wt_streams[stream] = WtPending(
-    @http3.webtransport_bidi_preamble(session_id),
-  )
+  self.local_wt_streams[stream] = WtPending(preamble)
   stream
 }
 
@@ -1118,7 +1124,11 @@ pub fn WebTransportAdapter::send_datagram_bytes(
   if bytes.length() > capability.max_length {
     raise DatagramTooLarge(bytes.length(), capability.max_length)
   }
-  let payload = @http3.http_datagram_prefix(session_id) + bytes
+  let prefix = match @http3.http_datagram_prefix(session_id) {
+    Ok(prefix) => prefix
+    Err(error) => raise WebTransportFrame(error)
+  }
+  let payload = prefix + bytes
   self.raw.send_datagram(payload)
 }
 

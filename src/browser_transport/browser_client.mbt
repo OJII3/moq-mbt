@@ -95,7 +95,8 @@ pub fn BrowserClient::failure(
 }
 
 ///|
-#warnings("-missing_doc")
+/// The session operations handle for this client. Operations are rejected
+/// once the session closes or the driver fails.
 pub fn BrowserClient::operations(
   self : BrowserClient,
 ) -> @driver.SessionOperations {
@@ -120,7 +121,8 @@ pub fn BrowserClient::input_backpressured(self : BrowserClient) -> Bool {
 }
 
 ///|
-#warnings("-missing_doc")
+/// Whether the session reached a terminal state or the driver failed. Output
+/// already queued may still be drained after this returns true.
 pub fn BrowserClient::is_closed(self : BrowserClient) -> Bool {
   self.driver.is_closed()
 }
@@ -136,7 +138,8 @@ pub fn BrowserClient::negotiated_version(
 }
 
 ///|
-#warnings("-missing_doc")
+/// The MoQ version offered for the WebTransport subprotocol. Negotiation
+/// accepts only this version, so a successful negotiation selects it.
 pub fn BrowserClient::offered_version(
   self : BrowserClient,
 ) -> @protocol.Version {
@@ -144,7 +147,8 @@ pub fn BrowserClient::offered_version(
 }
 
 ///|
-#warnings("-missing_doc")
+/// Whether this client initiated the close. Becomes true once `close` has
+/// been called, independent of whether the close has completed.
 pub fn BrowserClient::was_closed_locally(self : BrowserClient) -> Bool {
   self.connection.was_closed_locally()
 }
@@ -173,7 +177,9 @@ pub fn BrowserClient::next_notice(
 }
 
 ///|
-#warnings("-missing_doc")
+/// Resolves to the next stream opened for a session action, or `None` once
+/// the session ends. Queued streams are delivered before `None` after the
+/// session ends.
 pub fn BrowserClient::next_opened_stream(
   self : BrowserClient,
 ) -> @js.Promise[(@session.StreamPurpose, @session.StreamId)?] {
@@ -181,7 +187,8 @@ pub fn BrowserClient::next_opened_stream(
 }
 
 ///|
-#warnings("-missing_doc")
+/// Resolves once with the local close, the peer close, or a failure when the
+/// WebTransport connection ends. The promise always resolves.
 pub fn BrowserClient::closed(
   self : BrowserClient,
 ) -> @js.Promise[WebTransportClose] {

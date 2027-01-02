@@ -63,10 +63,18 @@ test "server cannot send client-only URI options" {
 ///|
 test "malformed SETUP and premature control close are reported" {
   let handshake = ClientHandshake::new(Draft22, { options: [], }).unwrap()
-  assert_eq(
-    handshake.receive(StreamId(1), b"\xaf\x00\x00\x01\x01"),
-    Err(InvalidSetup(MalformedOptions)),
-  )
+  match handshake.receive(StreamId(1), b"\xaf\x00\x00\x01\x01") {
+    Err(InvalidSetup(error)) => {
+      assert_eq(error.cause(), MalformedOptions)
+      assert_eq(error.field(), SetupOptionField)
+      assert_eq(error.offset(), 4)
+      assert_eq(
+        HandshakeError::InvalidSetup(error).message(),
+        "SETUP is malformed or cannot be encoded: SETUP options are malformed (field SETUP option at offset 4)",
+      )
+    }
+    _ => fail("expected InvalidSetup(MalformedOptions)")
+  }
   assert_eq(handshake.control_closed(), ControlStreamClosed)
 }
 
@@ -124,24 +132,34 @@ test "maximum SETUP frame preserves bytes beyond the receive buffer limit" {
 
 ///|
 test "client handshake reports local SETUP encode failures as handshake errors" {
-  match
-    ClientHandshake::new(Draft22, {
-      options: [
-        { kind: 5, value: Data(b"example.test"), },
-        { kind: 1, value: Data(b"/moq"), },
-      ],
-    }) {
-    Err(InvalidSetup(OptionsOutOfOrder)) => ()
+  let invalid_setup = @protocol.Setup::{
+    options: [
+      { kind: 5, value: Data(b"example.test"), },
+      { kind: 1, value: Data(b"/moq"), },
+    ],
+  }
+  match ClientHandshake::new(Draft22, invalid_setup) {
+    Err(InvalidSetup(error)) => {
+      assert_eq(error.cause(), OptionsOutOfOrder)
+      assert_eq(error.field(), SetupField)
+      assert_eq(error.offset(), 0)
+      assert_eq(
+        error.message(),
+        "SETUP options are out of order (field SETUP at offset 0)",
+      )
+      assert_eq(
+        HandshakeError::InvalidSetup(error).message(),
+        "SETUP is malformed or cannot be encoded: SETUP options are out of order (field SETUP at offset 0)",
+      )
+    }
     _ => fail("expected InvalidSetup(OptionsOutOfOrder)")
   }
-  match
-    Session::new(Client, Draft22, {
-      options: [
-        { kind: 5, value: Data(b"example.test"), },
-        { kind: 1, value: Data(b"/moq"), },
-      ],
-    }) {
-    Err(Handshake(InvalidSetup(OptionsOutOfOrder))) => ()
+  match Session::new(Client, Draft22, invalid_setup) {
+    Err(Handshake(InvalidSetup(error))) => {
+      assert_eq(error.cause(), OptionsOutOfOrder)
+      assert_eq(error.field(), SetupField)
+      assert_eq(error.offset(), 0)
+    }
     _ => fail("expected Handshake(InvalidSetup(OptionsOutOfOrder))")
   }
 }

@@ -161,7 +161,7 @@ test "pre-session FIN and STOP_SENDING are replayed on stream start" {
 test "session id mismatch resets data streams" {
   let server = established_server()
   server.on_stream_started(10L, Unidirectional)
-  server.on_stream_data(10L, webtransport_uni_preamble(4L))
+  server.on_stream_data(10L, webtransport_uni_preamble(4L).unwrap())
   let actions = server.take_actions()
   assert_eq(actions.length(), 1)
   match actions[0] {
@@ -174,7 +174,7 @@ test "session id mismatch resets data streams" {
   assert_true(server.take_events().is_empty())
 
   server.on_stream_started(12L, Bidirectional)
-  server.on_stream_data(12L, webtransport_bidi_preamble(4L))
+  server.on_stream_data(12L, webtransport_bidi_preamble(4L).unwrap())
   let actions = server.take_actions()
   assert_eq(actions.length(), 2)
   match actions[0] {
@@ -198,7 +198,7 @@ test "session id mismatch resets data streams" {
 test "invalid session id shape closes the connection" {
   let server = established_server()
   server.on_stream_started(10L, Unidirectional)
-  server.on_stream_data(10L, webtransport_uni_preamble(2L))
+  server.on_stream_data(10L, webtransport_uni_preamble(2L).unwrap())
   let actions = server.take_actions()
   assert_eq(actions.length(), 1)
   match actions[0] {
@@ -207,12 +207,12 @@ test "invalid session id shape closes the connection" {
   }
   assert_true(server.take_events().is_empty())
   server.on_stream_started(12L, Bidirectional)
-  server.on_stream_data(12L, webtransport_bidi_preamble(2L))
+  server.on_stream_data(12L, webtransport_bidi_preamble(2L).unwrap())
   assert_true(server.take_actions().is_empty())
 
   let bidi = established_server()
   bidi.on_stream_started(12L, Bidirectional)
-  bidi.on_stream_data(12L, webtransport_bidi_preamble(2L))
+  bidi.on_stream_data(12L, webtransport_bidi_preamble(2L).unwrap())
   let actions = bidi.take_actions()
   assert_eq(actions.length(), 1)
   match actions[0] {
@@ -225,7 +225,9 @@ test "invalid session id shape closes the connection" {
 ///|
 test "datagram prefix routes to the session payload" {
   let server = established_server()
-  server.on_datagram(test_concat([http_datagram_prefix(0L), b"payload"]))
+  server.on_datagram(
+    test_concat([http_datagram_prefix(0L).unwrap(), b"payload"]),
+  )
   let events = server.take_events()
   assert_eq(events.length(), 1)
   match events[0] {
@@ -237,7 +239,9 @@ test "datagram prefix routes to the session payload" {
 ///|
 test "datagram with wrong quarter stream id is dropped" {
   let server = established_server()
-  server.on_datagram(test_concat([http_datagram_prefix(4L), b"payload"]))
+  server.on_datagram(
+    test_concat([http_datagram_prefix(4L).unwrap(), b"payload"]),
+  )
   server.on_datagram(b"\x40")
   server.on_datagram(b"")
   assert_true(server.take_events().is_empty())
@@ -246,7 +250,9 @@ test "datagram with wrong quarter stream id is dropped" {
 ///|
 test "datagram before session is dropped" {
   let server = idle_server()
-  server.on_datagram(test_concat([http_datagram_prefix(0L), b"payload"]))
+  server.on_datagram(
+    test_concat([http_datagram_prefix(0L).unwrap(), b"payload"]),
+  )
   assert_true(server.take_events().is_empty())
 }
 
@@ -261,7 +267,9 @@ test "datagrams require client SETTINGS_H3_DATAGRAM" {
   assert_true(server.take_actions().length() == 1)
   assert_true(server.session_established())
   assert_true(!server.datagrams_enabled())
-  server.on_datagram(test_concat([http_datagram_prefix(0L), b"payload"]))
+  server.on_datagram(
+    test_concat([http_datagram_prefix(0L).unwrap(), b"payload"]),
+  )
   assert_true(server.take_events().is_empty())
 }
 
@@ -269,9 +277,15 @@ test "datagrams require client SETTINGS_H3_DATAGRAM" {
 test "connect stream FIN closes the session and resets streams" {
   let server = established_server()
   server.on_stream_started(6L, Unidirectional)
-  server.on_stream_data(6L, test_concat([webtransport_uni_preamble(0L), b"u"]))
+  server.on_stream_data(
+    6L,
+    test_concat([webtransport_uni_preamble(0L).unwrap(), b"u"]),
+  )
   server.on_stream_started(8L, Bidirectional)
-  server.on_stream_data(8L, test_concat([webtransport_bidi_preamble(0L), b"b"]))
+  server.on_stream_data(
+    8L,
+    test_concat([webtransport_bidi_preamble(0L).unwrap(), b"b"]),
+  )
   let _ = server.take_events()
   let _ = server.take_actions()
   server.on_stream_finished(0L)
@@ -318,7 +332,7 @@ test "connect stream FIN closes the session and resets streams" {
   assert_true(!server.session_established())
   assert_eq(server.session_id(), Some(0L))
   assert_true(!server.datagrams_enabled())
-  server.on_datagram(test_concat([http_datagram_prefix(0L), b"x"]))
+  server.on_datagram(test_concat([http_datagram_prefix(0L).unwrap(), b"x"]))
   server.on_stream_finished(0L)
   assert_true(server.take_events().is_empty())
   assert_true(server.take_actions().is_empty())
@@ -358,9 +372,15 @@ test "close capsule closes the session" {
 test "server initiated session close sends capsule and resets streams" {
   let server = established_server()
   server.on_stream_started(6L, Unidirectional)
-  server.on_stream_data(6L, test_concat([webtransport_uni_preamble(0L), b"u"]))
+  server.on_stream_data(
+    6L,
+    test_concat([webtransport_uni_preamble(0L).unwrap(), b"u"]),
+  )
   server.on_stream_started(8L, Bidirectional)
-  server.on_stream_data(8L, test_concat([webtransport_bidi_preamble(0L), b"b"]))
+  server.on_stream_data(
+    8L,
+    test_concat([webtransport_bidi_preamble(0L).unwrap(), b"b"]),
+  )
   let _ = server.take_events()
   let _ = server.take_actions()
   server.close_webtransport_session(0x01020304U, "bye")
@@ -545,7 +565,7 @@ test "data stream reset and stop pass codes through unchanged" {
   server.on_stream_started(6L, Unidirectional)
   server.on_stream_data(
     6L,
-    test_concat([webtransport_uni_preamble(0L), b"data"]),
+    test_concat([webtransport_uni_preamble(0L).unwrap(), b"data"]),
   )
   let _ = server.take_events()
   server.on_send_stopped(6L, 42UL)
@@ -665,4 +685,37 @@ test "stream reset before session acceptance is replayed" {
   }
   let actions = server.take_actions()
   assert_eq(actions.length(), 1)
+}
+
+///|
+test "buffered wt stream data arriving in many chunks is emitted intact" {
+  let server = idle_server()
+  server.on_stream_started(6L, Unidirectional)
+  server.on_stream_data(6L, webtransport_uni_preamble(0L).unwrap())
+  let expected : Array[Byte] = []
+  for index in 0..<128 {
+    let byte = (index % 251).to_byte()
+    expected.push(byte)
+    server.on_stream_data(6L, Bytes::from_array([byte]))
+  }
+  let tail = b"tail"
+  server.on_stream_data(6L, tail)
+  for index in 0..<tail.length() {
+    expected.push(tail[index])
+  }
+  assert_true(server.take_events().is_empty())
+  assert_true(server.take_actions().is_empty())
+  server.on_stream_started(2L, Unidirectional)
+  server.on_stream_data(2L, client_control_bytes(datagram_settings()))
+  server.on_stream_started(0L, Bidirectional)
+  server.on_stream_data(0L, connect_request_frame())
+  let events = server.take_events()
+  assert_eq(events.length(), 3)
+  match events[2] {
+    StreamData(stream_id~, data~) => {
+      assert_eq(stream_id, 6L)
+      assert_eq(data, Bytes::from_array(expected))
+    }
+    _ => assert_true(false)
+  }
 }

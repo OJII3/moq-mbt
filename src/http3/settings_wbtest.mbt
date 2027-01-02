@@ -72,3 +72,18 @@ test "parse client settings detects duplicates across many entries" {
   entries.push((0x1000UL, 0UL))
   assert_true(parse_client_settings(settings_payload_for_test(entries)) is None)
 }
+
+///|
+test "server settings payload has exact bytes" {
+  assert_eq(
+    server_settings_payload(),
+    b"\x01\x00\x07\x00\x08\x01\x33\x01\xab\x60\x37\x42\x01",
+  )
+}
+
+///|
+test "server and client control streams have exact bytes" {
+  let expected = b"\x00\x04\x0d\x01\x00\x07\x00\x08\x01\x33\x01\xab\x60\x37\x42\x01"
+  assert_eq(server_control_stream_bytes(), expected)
+  assert_eq(client_control_stream_bytes(), expected)
+}

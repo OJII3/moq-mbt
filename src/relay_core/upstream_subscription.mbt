@@ -20,6 +20,7 @@ fn RelayCore::ensure_hub_track(
         upstream_by_connection: {},
         largest_object: None,
         links: {},
+        sorted_link_cache: None,
         cache,
       }
       self.tracks[key] = created
@@ -146,7 +147,7 @@ fn RelayCore::downstream_parameters_for_track(
   }
   match self.tracks.get(key) {
     Some(hub) =>
-      for link_id in sorted_int64_keys(hub.links) {
+      for link_id in hub.sorted_link_ids() {
         guard hub.links.get(link_id) is Some(link) else { continue }
         if link.active && !link.done_sent {
           return link.subscription_parameters
@@ -301,7 +302,7 @@ fn RelayCore::reject_pending_subscriptions_for_track(
 fn RelayCore::track_has_demand(self : RelayCore, key : String) -> Bool {
   match self.tracks.get(key) {
     Some(hub) => {
-      for link_id in sorted_int64_keys(hub.links) {
+      for link_id in hub.sorted_link_ids() {
         guard hub.links.get(link_id) is Some(link) else { continue }
         if link.active && !link.done_sent {
           return true
@@ -572,7 +573,7 @@ fn RelayCore::expire_upstream_subscriptions(self : RelayCore) -> Unit {
 
 ///|
 fn hub_any_downstream_unpaused(hub : HubTrack) -> Bool {
-  for link_id in sorted_int64_keys(hub.links) {
+  for link_id in hub.sorted_link_ids() {
     guard hub.links.get(link_id) is Some(link) else { continue }
     if link.active && !link.done_sent && !link.stopping && link.forward {
       return true
@@ -902,7 +903,7 @@ fn RelayCore::handle_local_subscribe_established(
       self.note_hub_largest_object(hub, group_id, object_id)
     None => ()
   }
-  for link_id in sorted_int64_keys(hub.links) {
+  for link_id in hub.sorted_link_ids() {
     guard hub.links.get(link_id) is Some(link) else { continue }
     if link.active && !link.done_sent && !link.stopping {
       link.pending_done = None

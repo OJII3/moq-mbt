@@ -145,9 +145,9 @@ test "server queues control stream and settings" {
 test "server initiated and negative stream ids are ignored" {
   let server = established_server()
   server.on_stream_started(3L, Unidirectional)
-  server.on_stream_data(3L, webtransport_uni_preamble(0L))
+  server.on_stream_data(3L, webtransport_uni_preamble(0L).unwrap())
   server.on_stream_started(-1L, Bidirectional)
-  server.on_stream_data(-1L, webtransport_bidi_preamble(0L))
+  server.on_stream_data(-1L, webtransport_bidi_preamble(0L).unwrap())
   assert_true(server.take_events().is_empty())
   assert_true(server.take_actions().is_empty())
 }
@@ -155,8 +155,8 @@ test "server initiated and negative stream ids are ignored" {
 ///|
 test "stream direction comes from the stream id" {
   let server = established_server()
-  server.on_stream_data(10L, webtransport_uni_preamble(0L))
-  server.on_stream_data(8L, webtransport_bidi_preamble(0L))
+  server.on_stream_data(10L, webtransport_uni_preamble(0L).unwrap())
+  server.on_stream_data(8L, webtransport_bidi_preamble(0L).unwrap())
   assert_eq(server.take_events(), [
     StreamStarted(stream_id=10L, direction=Unidirectional),
     StreamStarted(stream_id=8L, direction=Bidirectional),
