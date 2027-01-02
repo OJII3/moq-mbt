@@ -7,6 +7,8 @@ priv struct FakeConnection {
   mut next_open : Int64
   mut next_datagram : Int64
   mut closed_code : Int64?
+  mut close_clock_calls : Int32
+  mut close_clock_value : UInt64?
   mut close_polls : Int32
   mut close_polls_until_done : Int32
   mut close_done : Bool
@@ -33,6 +35,8 @@ fn FakeConnection::new() -> FakeConnection {
     next_open: 1L,
     next_datagram: 1L,
     closed_code: None,
+    close_clock_calls: 0,
+    close_clock_value: None,
     close_polls: 0,
     close_polls_until_done: 1,
     close_done: false,

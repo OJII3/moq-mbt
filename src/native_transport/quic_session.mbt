@@ -253,10 +253,7 @@ fn abandon_all_sends(waiters : QuicSessionWaiters) -> Unit {
 fn connection_stream_direction(
   direction : StreamDirection,
 ) -> @session.StreamDirection {
-  match direction {
-    Unidirectional => Unidirectional
-    Bidirectional => Bidirectional
-  }
+  direction
 }
 
 ///|

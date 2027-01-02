@@ -280,7 +280,8 @@ pub fn RelayServer::draining(self : RelayServer) -> Bool {
 /// shutdown waits are bounded by two `config.transport.close_timeout_ms`
 /// stages (normal and forced shutdown). Idempotent.
 pub fn RelayServer::close(self : RelayServer) -> Unit {
-  self.engine.close(fn(connection) { connection.close_now() })
+  let clock = self.engine.clock
+  self.engine.close(fn(connection) { connection.close_now(clock) })
 }
 
 ///|

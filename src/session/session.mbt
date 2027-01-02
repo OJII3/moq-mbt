@@ -203,13 +203,8 @@ pub fn TrackAlias::to_uint64(self : TrackAlias) -> UInt64 {
 }
 
 ///|
-#warnings("-missing_doc")
-#derive(Debug, Eq)
-#non_exhaustive
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
-}
+/// Direction of a stream, shared with the transport and HTTP/3 packages.
+pub type StreamDirection = @primitives.StreamDirection
 
 ///|
 #warnings("-missing_doc")
@@ -678,6 +673,7 @@ fn Session::receive(
               stream,
               ByteQueue::tracked(self.buffer_counter),
             )
+          StreamDirection::.. => ()
         }
         Ok([])
       }
@@ -1026,12 +1022,6 @@ fn Session::receive_clock(
 ) -> Result[Array[SessionAction], SessionError] {
   Ok(self.clock(now_ms))
 }
-
-///|
-pub extend StreamDirection with @moonbitlang/core/debug.Debug::{to_repr}
-
-///|
-pub extend StreamDirection with Eq::{equal, not_equal}
 
 ///|
 pub extend StreamPurpose with @moonbitlang/core/debug.Debug::{to_repr}

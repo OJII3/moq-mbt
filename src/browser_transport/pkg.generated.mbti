@@ -3,6 +3,7 @@ package "OJII3/moq-mbt/browser_transport"
 
 import {
   "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "mizchi/js_builtin/arraybuffer",
@@ -73,12 +74,6 @@ pub fn BrowserClientError::output(Self, &Logger) -> Unit
 pub fn BrowserClientError::to_repr(Self) -> @debug.Repr
 pub fn BrowserClientError::to_string(Self) -> String
 pub impl Show for BrowserClientError
-
-#non_exhaustive
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
-}
 
 #non_exhaustive
 pub(all) enum WebTransportClose {
@@ -204,8 +199,8 @@ pub impl Show for WebTransportSessionFailure
 
 #non_exhaustive
 pub(all) enum WebTransportStreamEvent {
-  StreamStarted(Int64, StreamDirection)
-  LocalStreamOpened(Int64, StreamDirection)
+  StreamStarted(Int64, @primitives.StreamDirection)
+  LocalStreamOpened(Int64, @primitives.StreamDirection)
   StreamData(Int64, Bytes)
   StreamFinished(Int64)
   StreamDataCommitted(Int64)
@@ -250,5 +245,6 @@ pub fn WebTransportStreamStatistics::not_equal(Self, Self) -> Bool
 pub fn WebTransportStreamStatistics::to_repr(Self) -> @debug.Repr
 
 // Type aliases
+pub using @primitives {type StreamDirection}
 
 // Traits

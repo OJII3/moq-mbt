@@ -1,6 +1,10 @@
 // Generated file, DON'T EDIT IT
 package "OJII3/moq-mbt/primitives"
 
+import {
+  "moonbitlang/core/debug",
+}
+
 // Values
 pub fn deadline_after(UInt64, UInt64) -> UInt64
 
@@ -46,6 +50,16 @@ pub fn PendingBudget::new(Int32, Int32) -> Self
 pub fn PendingBudget::pending_bytes(Self) -> Int32
 pub fn PendingBudget::pending_count(Self) -> Int32
 pub fn PendingBudget::release(Self, Int32) -> Self
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum StreamDirection {
+  Unidirectional
+  Bidirectional
+}
+pub fn StreamDirection::equal(Self, Self) -> Bool
+pub fn StreamDirection::not_equal(Self, Self) -> Bool
+pub fn StreamDirection::to_repr(Self) -> @debug.Repr
 
 // Type aliases
 

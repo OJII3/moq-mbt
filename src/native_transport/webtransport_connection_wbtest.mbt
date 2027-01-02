@@ -15,7 +15,8 @@ test "webtransport error codes map to the http3 range" {
 
 ///|
 test "webtransport direction conversion is symmetric" {
-  for direction in [Unidirectional, Bidirectional] {
+  let directions : Array[StreamDirection] = [Unidirectional, Bidirectional]
+  for direction in directions {
     let h3 = wt_h3_direction_from_transport(direction)
     assert_eq(wt_direction_from_h3(h3), direction)
   }

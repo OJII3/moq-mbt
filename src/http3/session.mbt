@@ -45,6 +45,7 @@ fn WtCore::reset_session_streams(self : WtCore) -> Unit {
                   ResetStream(stream_id=entry.id, code=h3_request_cancelled),
                 )
               Unidirectional => ()
+              StreamDirection::.. => ()
             }
             self.actions.push(
               StopSending(stream_id=entry.id, code=h3_request_cancelled),

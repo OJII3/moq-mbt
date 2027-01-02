@@ -43,8 +43,11 @@ impl NativeConnectionOps for FakeConnection with fn datagram_send_capability(
 impl NativeConnectionOps for FakeConnection with fn close_connection_now(
   self,
   code,
+  clock,
 ) {
   self.closed_code = Some(code)
+  self.close_clock_calls += 1
+  self.close_clock_value = Some(clock())
 }
 
 ///|
@@ -805,4 +808,45 @@ async test "native client async abandon polls use the injected clock" {
   // One call sets the connect deadline, one observes its expiry, and the two
   // forced close polls sample the same injected clock.
   assert_eq(clock_calls, 4)
+}
+
+///|
+test "native client close passes the stored clock to close_connection_now" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let mut now = 100UL
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=Some(1000UL),
+      clock=fn() { now },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  now = 4242UL
+  client.close()
+  assert_eq(connection.closed_code, Some(0L))
+  assert_eq(connection.close_clock_calls, 1)
+  assert_eq(connection.close_clock_value, Some(4242UL))
+}
+
+///|
+test "native client sync timeout close samples the injected clock" {
+  let connection = FakeConnection::new()
+  let mut now = 0UL
+  let result = NativeClient::from_connection(
+    connection,
+    native_test_setup(),
+    connect_timeout_ms=Some(1000UL),
+    clock=fn() {
+      now += 50UL
+      now
+    },
+  )
+  assert_true(result is Err(Timeout))
+  assert_eq(connection.closed_code, Some(0L))
+  assert_eq(connection.close_clock_calls, 1)
+  assert_eq(connection.close_clock_value, Some(now))
 }

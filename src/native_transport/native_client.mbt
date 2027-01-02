@@ -13,8 +13,9 @@ pub(open) trait NativeConnectionOps: ConnectionOps {
   fn negotiated_version(Self) -> @protocol.Version? raise TransportError
   fn datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
   /// Close the connection, waiting at most two transport close timeouts
-  /// (normal shutdown, then forced shutdown).
-  fn close_connection_now(Self, Int64) -> Unit
+  /// (normal shutdown, then forced shutdown). `clock` supplies the monotonic
+  /// time used to measure those timeouts.
+  fn close_connection_now(Self, Int64, () -> UInt64) -> Unit
 }
 
 ///|
@@ -48,8 +49,9 @@ pub impl NativeConnectionOps for Connection with fn datagram_send_capability(
 pub impl NativeConnectionOps for Connection with fn close_connection_now(
   self,
   code,
+  clock,
 ) {
-  self.close(error_code=code)
+  self.close(error_code=code, clock~)
 }
 
 ///|
@@ -370,12 +372,12 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
   let mut client : NativeClient[C]? = None
   while client is None {
     if clock() >= connect_deadline {
-      connection.close_connection_now(0)
+      connection.close_connection_now(0, clock)
       return Err(Timeout)
     }
     let event = connection.next_event(native_client_handshake_slice_ms) catch {
       error => {
-        connection.close_connection_now(0)
+        connection.close_connection_now(0, clock)
         return Err(Connection(error))
       }
     }
@@ -386,7 +388,7 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
       Ok(Some(value)) => client = Some(value)
       Ok(None) => ()
       Err(error) => {
-        connection.close_connection_now(0)
+        connection.close_connection_now(0, clock)
         return Err(error)
       }
     }
@@ -694,7 +696,7 @@ pub fn[C : NativeConnectionOps] NativeClient::close(
   error_code~ : Int64 = 0,
 ) -> Unit {
   self.driver.pump.begin_close(error_code~)
-  self.connection.close_connection_now(error_code)
+  self.connection.close_connection_now(error_code, self.clock)
 }
 
 ///|

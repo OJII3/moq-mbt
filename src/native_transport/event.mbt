@@ -59,19 +59,8 @@ pub extend TransportError with Show::{output}
 pub extend TransportError with Show::{to_string}
 
 ///|
-#warnings("-missing_doc")
-#derive(Debug, Eq)
-#non_exhaustive
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
-}
-
-///|
-pub extend StreamDirection with @moonbitlang/core/debug.Debug::{to_repr}
-
-///|
-pub extend StreamDirection with Eq::{equal, not_equal}
+/// Direction of a stream, shared with the session and HTTP/3 packages.
+pub type StreamDirection = @primitives.StreamDirection
 
 ///|
 /// Maximum payload length is in bytes.

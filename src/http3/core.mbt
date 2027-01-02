@@ -206,6 +206,7 @@ fn WtCore::on_stream_started(
   let role = match direction {
     Unidirectional => UniTypePending
     Bidirectional => BidiClassify
+    StreamDirection::.. => UniTypePending
   }
   self.streams.push(new_stream_entry(stream_id, direction, role))
 }
@@ -229,6 +230,7 @@ fn WtCore::on_stream_data(
       let role = match direction {
         Unidirectional => UniTypePending
         Bidirectional => BidiClassify
+        StreamDirection::.. => UniTypePending
       }
       let created = new_stream_entry(stream_id, direction, role)
       self.streams.push(created)

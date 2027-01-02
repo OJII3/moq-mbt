@@ -3,6 +3,7 @@ package "OJII3/moq-mbt/test_support"
 
 import {
   "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "OJII3/moq-mbt/test_fakes",
@@ -30,7 +31,7 @@ pub fn ScriptedTransport::complete_datagram(Self, @driver.TransportWriteOutcome)
 pub fn ScriptedTransport::complete_open(Self, @driver.TransportOpenOutcome) -> Bool
 pub fn ScriptedTransport::complete_send(Self, @session.StreamId, @driver.TransportWriteOutcome) -> Bool
 pub fn ScriptedTransport::new() -> Self
-pub fn ScriptedTransport::open_stream(Self, @session.StreamDirection, @session.StreamPurpose, (@driver.TransportOpenOutcome) -> Unit) -> @driver.TransportAcceptance
+pub fn ScriptedTransport::open_stream(Self, @primitives.StreamDirection, @session.StreamPurpose, (@driver.TransportOpenOutcome) -> Unit) -> @driver.TransportAcceptance
 pub fn ScriptedTransport::script_datagram(Self, @driver.TransportAcceptance) -> Unit
 pub fn ScriptedTransport::script_datagrams(Self, Array[@driver.TransportAcceptance]) -> Unit
 pub fn ScriptedTransport::script_open(Self, @driver.TransportAcceptance) -> Unit
@@ -46,7 +47,7 @@ pub impl @driver.SessionTransport for ScriptedTransport
 
 #derive(Eq, @debug.Debug)
 pub(all) enum TransportCall {
-  OpenStream(@session.StreamDirection, @session.StreamPurpose)
+  OpenStream(@primitives.StreamDirection, @session.StreamPurpose)
   Send(@session.StreamId, Bytes, Bool)
   SendDatagram(Bytes)
   AbortSend(@session.StreamId, UInt64)

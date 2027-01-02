@@ -39,6 +39,18 @@
   - New API: `RelayFailure::DriverFailed(Int64, @driver.SessionDriverFailureReason?)` carries the driver reason; `RelayConnectionDriver::failure_reason(Self) -> @driver.SessionDriverFailureReason?` and `RelayConnectionPort::failure_reason` expose it. `native_transport.Event` adds `TransportFailed(TransportError)`, and native_relay feeds caught `next_event` / negotiated-ALPN errors to the driver as that event instead of silently closing.
   - Migration: match `DriverFailed(connection_id, reason)` and implement `failure_reason` on custom `RelayConnectionDriver` values (return `None` if unavailable).
 
+- **`StreamDirection` unified as a single `primitives` type**
+  - Affected packages: `primitives`, `session`, `http3`, `native_transport`, `browser_transport`.
+  - Old API: each package defined its own identical `StreamDirection` enum, so values from different layers were distinct types and adapters carried conversion matches.
+  - New API: `primitives.StreamDirection` is the canonical enum; the package names remain as public type aliases (`session.StreamDirection`, `http3.StreamDirection`, `native_transport.StreamDirection`, `browser_transport.StreamDirection`). Qualified constructor paths through the aliases (`@session.StreamDirection::Unidirectional`, etc.) and the promoted `equal` / `not_equal` / `to_repr` methods keep working. The old bare package-qualified constructors (`@session.Unidirectional`, `@http3.Unidirectional`, `@native_transport.Unidirectional`, `@browser_transport.Unidirectional`) are no longer exported. The shared enum is `#non_exhaustive`, so exhaustive matches on the former `http3.StreamDirection` need a wildcard arm.
+  - Migration: use `@pkg.StreamDirection::Unidirectional` / `Bidirectional` (or `@primitives.Unidirectional` / `Bidirectional`) instead of bare package-qualified constructors; add `StreamDirection::.. => ...` to exhaustive matches that previously relied on the old `http3` enum being exhaustive.
+
+- **`NativeConnectionOps::close_connection_now` takes a clock**
+  - Affected packages: `native_transport`, `native_relay`, and custom `NativeConnectionOps` implementations.
+  - Old API: `close_connection_now(Self, Int64) -> Unit` used the platform default clock for the close wait.
+  - New API: `close_connection_now(Self, Int64, () -> UInt64) -> Unit`; `NativeClient` passes its stored/injected clock, and `Connection` / WebTransport close paths forward it. Direct `WebTransportConnection::close_connection_now` / adapter calls accept an optional `clock~` defaulting to `monotonic_now_ms`.
+  - Migration: add the clock argument to custom trait implementations and callers (for example `fn() { monotonic_now_ms() }` when no clock is available).
+
 ### Additions
 
 - **Cancellable native client handshake and bounded close**
@@ -86,6 +98,10 @@
   - Affected packages: `relay_core`, `http3`, `primitives`.
   - The relay object cache keys objects by a `(group_id, object_id)` struct instead of formatting a `"group:object"` String per lookup/insert, and tracks FIFO order with lazy sequence entries so eviction and replacement no longer shift or search an order array (stale entries are compacted when they outnumber live objects). Cache limits, expiry, byte accounting, and replacement semantics are unchanged.
   - `primitives.track_name_key` writes hex directly into its `StringBuilder` instead of allocating intermediate strings, and HTTP/3 SETTINGS/control-stream frame builders preallocate their output instead of appending byte by byte. Wire output is unchanged.
+
+- **Unified stream direction and clock-aware immediate close**
+  - Affected packages: `primitives`, `session`, `http3`, `native_transport`, `browser_transport`, `native_relay`.
+  - `StreamDirection` now has one canonical definition in `primitives`; adapters no longer convert between duplicate direction enums. Immediate close via `NativeConnectionOps::close_connection_now` and the native relay close path use the injected relay/client clock instead of a hard-coded platform clock.
 
 ## draft22-v0.15.0
 

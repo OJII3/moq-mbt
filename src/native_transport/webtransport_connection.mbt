@@ -186,8 +186,9 @@ pub fn WebTransportConnection::close(
 pub fn WebTransportConnection::close_connection_now(
   self : WebTransportConnection,
   code : Int64,
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Unit {
-  self.adapter.close_connection_now(code)
+  self.adapter.close_connection_now(code, clock~)
 }
 
 ///|
@@ -306,6 +307,7 @@ pub impl NativeConnectionOps for WebTransportConnection with fn datagram_send_ca
 pub impl NativeConnectionOps for WebTransportConnection with fn close_connection_now(
   self,
   code,
+  clock,
 ) {
-  self.close_connection_now(code)
+  self.close_connection_now(code, clock~)
 }

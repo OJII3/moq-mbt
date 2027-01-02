@@ -797,13 +797,7 @@ fn WebTransportSessionDriver::ensure_stream_reading(
           LocalStreamOpened(_, _) => ()
           StreamStarted(stream, direction) =>
             self.receive_event(
-              InboundStreamStarted(
-                StreamId(stream),
-                match direction {
-                  Unidirectional => Unidirectional
-                  Bidirectional => Bidirectional
-                },
-              ),
+              InboundStreamStarted(StreamId(stream), direction),
             )
           StreamData(stream, bytes) =>
             self.receive_event(StreamData(StreamId(stream), bytes))

@@ -2,6 +2,7 @@
 package "OJII3/moq-mbt/http3"
 
 import {
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/vi64",
   "moonbitlang/core/debug",
 }
@@ -56,7 +57,7 @@ pub fn Client::on_stream_closed(Self, Int64) -> Unit
 pub fn Client::on_stream_data(Self, Int64, Bytes) -> Unit
 pub fn Client::on_stream_finished(Self, Int64) -> Unit
 pub fn Client::on_stream_reset(Self, Int64, UInt64) -> Unit
-pub fn Client::on_stream_started(Self, Int64, StreamDirection) -> Unit
+pub fn Client::on_stream_started(Self, Int64, @primitives.StreamDirection) -> Unit
 pub fn Client::peek_action(Self) -> Action?
 pub fn Client::pop_action(Self) -> Action?
 pub fn Client::session_established(Self) -> Bool
@@ -67,7 +68,7 @@ pub fn Client::take_events(Self) -> Array[Event]
 #derive(Eq, @debug.Debug)
 pub(all) enum Event {
   SessionOpened(session_id~ : Int64, protocol~ : String, path~ : String, authority~ : String)
-  StreamStarted(stream_id~ : Int64, direction~ : StreamDirection)
+  StreamStarted(stream_id~ : Int64, direction~ : @primitives.StreamDirection)
   StreamData(stream_id~ : Int64, data~ : Bytes)
   StreamFinished(stream_id~ : Int64)
   StreamReset(stream_id~ : Int64, code~ : UInt64)
@@ -90,19 +91,13 @@ pub fn Server::on_stream_closed(Self, Int64) -> Unit
 pub fn Server::on_stream_data(Self, Int64, Bytes) -> Unit
 pub fn Server::on_stream_finished(Self, Int64) -> Unit
 pub fn Server::on_stream_reset(Self, Int64, UInt64) -> Unit
-pub fn Server::on_stream_started(Self, Int64, StreamDirection) -> Unit
+pub fn Server::on_stream_started(Self, Int64, @primitives.StreamDirection) -> Unit
 pub fn Server::peek_action(Self) -> Action?
 pub fn Server::pop_action(Self) -> Action?
 pub fn Server::session_established(Self) -> Bool
 pub fn Server::session_id(Self) -> Int64?
 pub fn Server::take_actions(Self) -> Array[Action]
 pub fn Server::take_events(Self) -> Array[Event]
-
-#derive(Eq, @debug.Debug)
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
-}
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -117,5 +112,6 @@ pub fn WebTransportFrameError::to_string(Self) -> String
 pub impl Show for WebTransportFrameError
 
 // Type aliases
+pub using @primitives {type StreamDirection}
 
 // Traits

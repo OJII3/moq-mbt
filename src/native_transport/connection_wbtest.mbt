@@ -7,6 +7,7 @@ fn stream_action_name(action : StreamEventAction?) -> String {
     Some(Closed(None)) => "closed-unknown"
     Some(Started(Unidirectional)) => "started-uni"
     Some(Started(Bidirectional)) => "started-bidi"
+    Some(Started(StreamDirection::..)) => "started-other"
     Some(Dropped) => "dropped"
   }
 }

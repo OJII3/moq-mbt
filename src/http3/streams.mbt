@@ -111,6 +111,8 @@ fn WtCore::reject_wt_stream(
       self.actions.push(ResetStream(stream_id=entry.id, code~))
       self.actions.push(StopSending(stream_id=entry.id, code~))
     }
+    StreamDirection::.. =>
+      self.actions.push(StopSending(stream_id=entry.id, code~))
   }
   entry.role = Draining
   entry.q.clear()

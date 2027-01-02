@@ -2,4 +2,5 @@ proof_enabled = true
 
 import {
   "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/debug",
 }

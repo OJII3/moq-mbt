@@ -34,21 +34,14 @@ fn wt_transport_error_message(error : TransportError) -> String {
 
 ///|
 fn wt_direction_from_h3(direction : @http3.StreamDirection) -> StreamDirection {
-  match direction {
-    Unidirectional => Unidirectional
-    Bidirectional => Bidirectional
-  }
+  direction
 }
 
 ///|
 fn wt_h3_direction_from_transport(
   direction : StreamDirection,
 ) -> @http3.StreamDirection {
-  match direction {
-    Unidirectional => Unidirectional
-    Bidirectional => Bidirectional
-    StreamDirection::.. => Unidirectional
-  }
+  direction
 }
 
 ///|
@@ -1049,11 +1042,12 @@ pub fn WebTransportAdapter::close(
 pub fn WebTransportAdapter::close_connection_now(
   self : WebTransportAdapter,
   code : Int64,
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Unit {
   self.close_webtransport_session_before_raw(code)
   self.session_opened = false
   self.terminal = true
-  self.raw.close(error_code=code)
+  self.raw.close(error_code=code, clock~)
 }
 
 ///|

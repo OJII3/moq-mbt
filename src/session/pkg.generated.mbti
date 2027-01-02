@@ -2,6 +2,7 @@
 package "OJII3/moq-mbt/session"
 
 import {
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "moonbitlang/core/debug",
 }
@@ -407,7 +408,7 @@ pub fn Session::withdraw_application_namespace_effects(Self, @protocol.TrackName
 
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionAction {
-  OpenStream(StreamDirection, StreamPurpose)
+  OpenStream(@primitives.StreamDirection, StreamPurpose)
   SendChunk(StreamId, Bytes)
   SendObjectChunk(StreamId, Bytes, UInt64)
   SendFin(StreamId, Bytes)
@@ -556,7 +557,7 @@ pub(all) enum SessionErrorDisposition {
 #non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum SessionEvent {
-  InboundStreamStarted(StreamId, StreamDirection)
+  InboundStreamStarted(StreamId, @primitives.StreamDirection)
   StreamData(StreamId, Bytes)
   DatagramReceived(Bytes)
   DatagramSendCapabilityChanged(enabled~ : Bool, max_length~ : Int32)
@@ -615,16 +616,6 @@ pub(all) enum SessionState {
 pub fn SessionState::equal(Self, Self) -> Bool
 pub fn SessionState::not_equal(Self, Self) -> Bool
 pub fn SessionState::to_repr(Self) -> @debug.Repr
-
-#non_exhaustive
-#derive(Eq, @debug.Debug)
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
-}
-pub fn StreamDirection::equal(Self, Self) -> Bool
-pub fn StreamDirection::not_equal(Self, Self) -> Bool
-pub fn StreamDirection::to_repr(Self) -> @debug.Repr
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -772,5 +763,6 @@ pub fn TransportFailure::to_string(Self) -> String
 pub impl Show for TransportFailure
 
 // Type aliases
+pub using @primitives {type StreamDirection}
 
 // Traits

@@ -4,6 +4,7 @@ package "OJII3/moq-mbt/native_transport"
 import {
   "OJII3/moq-mbt/driver",
   "OJII3/moq-mbt/http3",
+  "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "moonbitlang/core/debug",
@@ -124,7 +125,7 @@ pub fn DatagramSendState::to_repr(Self) -> @debug.Repr
 #derive(@debug.Debug)
 pub(all) enum Event {
   Connected
-  StreamStarted(@session.StreamId, StreamDirection)
+  StreamStarted(@session.StreamId, @primitives.StreamDirection)
   StreamData(@session.StreamId, Bytes)
   Datagram(Bytes)
   DatagramSendCapabilityChanged(DatagramSendCapability)
@@ -292,16 +293,6 @@ pub(all) struct ServerTlsGenerate {
   hosts : Array[String]
 }
 
-#non_exhaustive
-#derive(Eq, @debug.Debug)
-pub(all) enum StreamDirection {
-  Unidirectional
-  Bidirectional
-}
-pub fn StreamDirection::equal(Self, Self) -> Bool
-pub fn StreamDirection::not_equal(Self, Self) -> Bool
-pub fn StreamDirection::to_repr(Self) -> @debug.Repr
-
 #derive(Eq, @debug.Debug)
 pub(all) struct TransportConfig {
   max_queued_bytes : Int32
@@ -360,7 +351,7 @@ pub struct WebTransportAdapter {
 pub fn WebTransportAdapter::abort_send_stream(Self, Int64, Int64) -> Unit raise TransportError
 pub fn WebTransportAdapter::close(Self, error_code? : Int64, clock? : () -> UInt64) -> Unit
 pub fn WebTransportAdapter::close_connection(Self, Int64) -> Unit
-pub fn WebTransportAdapter::close_connection_now(Self, Int64) -> Unit
+pub fn WebTransportAdapter::close_connection_now(Self, Int64, clock? : () -> UInt64) -> Unit
 pub fn WebTransportAdapter::datagram_send_capability(Self) -> DatagramSendCapability
 pub fn WebTransportAdapter::handshake_error(Self) -> String?
 pub fn WebTransportAdapter::initial_destination_connection_id(Self) -> Bytes? raise TransportError
@@ -389,7 +380,7 @@ pub struct WebTransportConnection {
   // private fields
 }
 pub fn WebTransportConnection::close(Self, error_code? : Int64, clock? : () -> UInt64) -> Unit
-pub fn WebTransportConnection::close_connection_now(Self, Int64) -> Unit
+pub fn WebTransportConnection::close_connection_now(Self, Int64, clock? : () -> UInt64) -> Unit
 pub fn WebTransportConnection::connect_with_trust(String, Int32, path? : String, authority? : String?, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn WebTransportConnection::datagram_send_capability(Self) -> DatagramSendCapability
 pub fn WebTransportConnection::initial_destination_connection_id(Self) -> Bytes? raise TransportError
@@ -409,6 +400,7 @@ pub(all) enum WebTransportRole {
 }
 
 // Type aliases
+pub using @primitives {type StreamDirection}
 
 // Traits
 pub(open) trait ConnectionOps {
@@ -430,5 +422,5 @@ pub(open) trait NativeConnectionOps : ConnectionOps {
   fn negotiated_alpn(Self) -> Bytes? raise TransportError
   fn negotiated_version(Self) -> @protocol.Version? raise TransportError
   fn datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
-  fn close_connection_now(Self, Int64) -> Unit
+  fn close_connection_now(Self, Int64, () -> UInt64) -> Unit
 }

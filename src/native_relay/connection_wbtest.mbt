@@ -142,7 +142,7 @@ test "server role h3 connection completes webtransport handshake and carries str
     }
   }
   assert_true(client_data)
-  connection.close_now()
+  connection.close_now(fn() { @native_transport.monotonic_now_ms() })
 }
 
 ///|
