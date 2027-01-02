@@ -10,6 +10,7 @@ priv struct FakeConnection {
   mut close_polls : Int32
   mut close_polls_until_done : Int32
   mut close_done : Bool
+  poll_timeouts : Array[UInt64]
   aborts : Array[(Int64, Int64)]
   stops : Array[(Int64, Int64)]
   sends : Array[(Int64, Bytes, Bool)]
@@ -35,6 +36,7 @@ fn FakeConnection::new() -> FakeConnection {
     close_polls: 0,
     close_polls_until_done: 1,
     close_done: false,
+    poll_timeouts: [],
     aborts: [],
     stops: [],
     sends: [],
@@ -137,9 +139,10 @@ impl ConnectionOps for FakeConnection with fn close_connection(self, code) {
 impl ConnectionOps for FakeConnection with fn poll_close_connection(
   self,
   _now_ms,
-  _timeout_ms,
+  timeout_ms,
 ) {
   self.close_polls += 1
+  self.poll_timeouts.push(timeout_ms)
   if self.close_polls >= self.close_polls_until_done {
     self.close_done = true
   }

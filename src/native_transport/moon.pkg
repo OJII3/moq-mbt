@@ -3,6 +3,7 @@ supported_targets = "native"
 pkgtype(kind: "library")
 
 options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
   "native-stub": [ "msquic.c", "posix_support.c" ],
   link: { "native": { "cc-link-flags": "-lmsquic -lpthread -lssl -lcrypto" } },
 )
@@ -13,6 +14,7 @@ import {
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "OJII3/moq-mbt/tls_generate",
+  "moonbitlang/core/async",
   "moonbitlang/core/crypto/sha256",
   "moonbitlang/core/debug",
   "moonbitlang/core/deque",

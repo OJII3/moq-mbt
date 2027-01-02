@@ -196,7 +196,7 @@ test "native client reports transport failure before Connected" {
     clock=fn() { 0UL },
   )
   match result {
-    Err(Connection(_)) => ()
+    Err(TransportClosed(42)) => ()
     Ok(_) => fail("transport failure was not reported")
     Err(error) => fail("unexpected error: \{error.to_repr()}")
   }
@@ -401,4 +401,312 @@ test "native client distinguishes timeout, value, and ended wait results" {
   assert_true(client.next_notice(timeout_ms=0) is Ok(Ended))
   assert_true(client.next_opened_stream(timeout_ms=0) is Ok(Ended))
   client.close()
+}
+
+///|
+async test "native client async handshake succeeds and close_async releases the connection" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection_async(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=1000UL,
+      setup_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("async native client did not open: \{error.to_repr()}")
+  }
+  assert_eq(client.version(), Draft22)
+  assert_true(connection.closed_code is None)
+  client.close_async(timeout_ms=100UL)
+  assert_eq(connection.closed_code, Some(0L))
+  assert_true(connection.close_done)
+}
+
+///|
+async test "native client async reports connect timeout separately from setup timeout" {
+  let no_connect = FakeConnection::new()
+  match
+    NativeClient::from_connection_async(
+      no_connect,
+      native_test_setup(),
+      connect_timeout_ms=0UL,
+      setup_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Err(ConnectTimeout) => ()
+    Ok(_) => fail("connect timeout was not reported")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(no_connect.closed_code, Some(0L))
+  let no_setup = FakeConnection::new()
+  no_setup.events.push(Connected)
+  match
+    NativeClient::from_connection_async(
+      no_setup,
+      native_test_setup(),
+      connect_timeout_ms=1000UL,
+      setup_timeout_ms=0UL,
+      clock=fn() { 0UL },
+    ) {
+    Err(SetupTimeout) => ()
+    Ok(_) => fail("setup timeout was not reported")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(no_setup.closed_code, Some(0L))
+}
+
+///|
+async test "native client async rejects an unsupported negotiated ALPN" {
+  let connection = FakeConnection::new()
+  connection.negotiated_alpn = Some(b"moqt-21")
+  native_peer_setup_events(connection)
+  match
+    NativeClient::from_connection_async(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=1000UL,
+      setup_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Err(UnsupportedAlpn(alpn)) => assert_eq(alpn, "moqt-21")
+    Ok(_) => fail("an unsupported ALPN was accepted")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+async test "native client async handshake cancellation closes the connection" {
+  let connection = FakeConnection::new()
+  let result = @async.with_timeout_opt(10, async fn() {
+    NativeClient::from_connection_async(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=100000UL,
+      setup_timeout_ms=100000UL,
+      clock=fn() { 0UL },
+    )
+  })
+  assert_true(result is None)
+  assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+async test "native client close_async uses a nonzero graceful timeout" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection_async(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=1000UL,
+      setup_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("async native client did not open: \{error.to_repr()}")
+  }
+  connection.close_polls_until_done = 3
+  client.close_async(timeout_ms=100UL)
+  assert_eq(connection.close_polls, 3)
+  assert_eq(connection.poll_timeouts.length(), 3)
+  for timeout in connection.poll_timeouts {
+    assert_eq(timeout, 50UL)
+  }
+  assert_true(connection.close_done)
+}
+
+///|
+async test "native client close_async forces only after the deadline" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection_async(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=1000UL,
+      setup_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("async native client did not open: \{error.to_repr()}")
+  }
+  connection.close_polls_until_done = 1000
+  client.close_async(timeout_ms=0UL)
+  assert_eq(connection.close_polls, 2)
+  assert_eq(connection.poll_timeouts.length(), 2)
+  assert_eq(connection.poll_timeouts[0], 0UL)
+  assert_eq(connection.poll_timeouts[1], 0UL)
+  assert_true(!connection.close_done)
+  let before = connection.poll_timeouts.length()
+  client.close_async(timeout_ms=5UL)
+  let total = connection.poll_timeouts.length()
+  assert_true(total - before >= 3)
+  let grace = connection.poll_timeouts[before]
+  assert_true(grace > 0UL)
+  let mut index = before
+  while index < total - 2 {
+    assert_eq(connection.poll_timeouts[index], grace)
+    index += 1
+  }
+  assert_eq(connection.poll_timeouts[total - 2], 0UL)
+  assert_eq(connection.poll_timeouts[total - 1], 0UL)
+  assert_true(connection.close_polls < 100)
+  assert_true(!connection.close_done)
+}
+
+///|
+test "native client records stream purposes for opened streams" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  ignore(client.take_notices())
+  ignore(client.take_opened_streams())
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  ignore(client.operations().subscribe_track(track).unwrap())
+  client.tick()
+  let opened = client.take_opened_streams()
+  assert_true(opened.length() > 0)
+  let (purpose, stream) = opened[0]
+  assert_eq(client.stream_purpose(stream), Some(purpose))
+  client.close()
+}
+
+///|
+test "native client stream purpose history is bounded FIFO" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  ignore(client.take_notices())
+  ignore(client.take_opened_streams())
+  for index in 0..<1025 {
+    client.record_opened(Control, StreamId(10000L + index.to_int64()))
+  }
+  assert_true(client.stream_purpose(StreamId(10000L)) is None)
+  assert_eq(client.stream_purpose(StreamId(10001L)), Some(Control))
+  assert_eq(client.stream_purpose(StreamId(11024L)), Some(Control))
+  client.close()
+}
+
+///|
+test "native client retains the session end from ended notices" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) => fail("native client did not open: \{error.to_repr()}")
+  }
+  ignore(client.take_notices())
+  assert_true(client.session_end() is None)
+  connection.events.push(PeerClosed(3L))
+  match client.next_notice(timeout_ms=0) {
+    Ok(Value(Lifecycle(SessionEndedNotice(Peer(3UL))))) => ()
+    Ok(_) => fail("peer close did not produce the expected notice")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(client.session_end(), Some(Peer(3UL)))
+  client.close()
+}
+
+///|
+test "native client sync setup_timeout_ms expires separately and closes the connection" {
+  let connection = FakeConnection::new()
+  connection.events.push(Connected)
+  match
+    NativeClient::from_connection(
+      connection,
+      native_test_setup(),
+      handshake_timeout_ms=1000UL,
+      setup_timeout_ms=Some(0UL),
+      clock=fn() { 0UL },
+    ) {
+    Err(Timeout) => ()
+    Ok(_) => fail("sync setup timeout was not reported")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+async test "native client connect_async reports ConnectSetup for an invalid endpoint" {
+  match NativeClient::connect_async("", 0, native_test_setup()) {
+    Err(ConnectSetup(_)) => ()
+    Ok(_) => fail("invalid endpoint was accepted")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+}
+
+///|
+async test "native client async accepts Connected after the connect deadline" {
+  let connection = FakeConnection::new()
+  native_peer_setup_events(connection)
+  let client = match
+    NativeClient::from_connection_async(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=0UL,
+      setup_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Ok(client) => client
+    Err(error) =>
+      fail(
+        "Connected after the connect deadline was rejected: \{error.to_repr()}",
+      )
+  }
+  assert_eq(client.version(), Draft22)
+  client.close()
+  assert_eq(connection.closed_code, Some(0L))
+}
+
+///|
+async test "native client async connect deadline stops a ready-event stream" {
+  let connection = FakeConnection::new()
+  for _ in 0..<5 {
+    connection.events.push(StreamStarted(StreamId(11), Unidirectional))
+  }
+  match
+    NativeClient::from_connection_async(
+      connection,
+      native_test_setup(),
+      connect_timeout_ms=0UL,
+      setup_timeout_ms=1000UL,
+      clock=fn() { 0UL },
+    ) {
+    Err(ConnectTimeout) => ()
+    Ok(_) => fail("a ready-event stream passed the connect deadline")
+    Err(error) => fail("unexpected error: \{error.to_repr()}")
+  }
+  assert_eq(connection.events.length(), 4)
+  assert_eq(connection.closed_code, Some(0L))
 }
