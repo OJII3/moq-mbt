@@ -666,3 +666,36 @@ test "stream reset before session acceptance is replayed" {
   let actions = server.take_actions()
   assert_eq(actions.length(), 1)
 }
+
+///|
+test "buffered wt stream data arriving in many chunks is emitted intact" {
+  let server = idle_server()
+  server.on_stream_started(6L, Unidirectional)
+  server.on_stream_data(6L, webtransport_uni_preamble(0L))
+  let expected : Array[Byte] = []
+  for index in 0..<128 {
+    let byte = (index % 251).to_byte()
+    expected.push(byte)
+    server.on_stream_data(6L, Bytes::from_array([byte]))
+  }
+  let tail = b"tail"
+  server.on_stream_data(6L, tail)
+  for index in 0..<tail.length() {
+    expected.push(tail[index])
+  }
+  assert_true(server.take_events().is_empty())
+  assert_true(server.take_actions().is_empty())
+  server.on_stream_started(2L, Unidirectional)
+  server.on_stream_data(2L, client_control_bytes(datagram_settings()))
+  server.on_stream_started(0L, Bidirectional)
+  server.on_stream_data(0L, connect_request_frame())
+  let events = server.take_events()
+  assert_eq(events.length(), 3)
+  match events[2] {
+    StreamData(stream_id~, data~) => {
+      assert_eq(stream_id, 6L)
+      assert_eq(data, Bytes::from_array(expected))
+    }
+    _ => assert_true(false)
+  }
+}

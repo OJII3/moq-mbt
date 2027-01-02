@@ -10,6 +10,17 @@
   - New API: `connect_with_trust` failures are reported as `ConnectSetup(TransportError)` with message `could not initialize the QUIC connection: ...`; transport failures are reported as `TransportClosed(status)` with message `QUIC transport failed (status <status>)`. The async APIs report `ConnectTimeout` / `SetupTimeout` with messages `timed out connecting the QUIC transport` / `timed out waiting for the MoQ SETUP handshake`; the synchronous APIs keep reporting `Timeout`. `Connection(...)` remains for other transport errors.
   - Migration: match `ConnectSetup(error)` and `TransportClosed(status)` instead of `Connection(TransportError(...))` for handshake failures, update code that inspects `NativeClientError::message` text, and use `connect_async` / `from_connection_async` when `ConnectTimeout` / `SetupTimeout` distinction is required. `NativeClientError` remains `#non_exhaustive`.
 
+- **NativeClient timeout parameters standardized across constructors**
+  - Affected package: `native_transport`, and callers of `NativeClient::connect`, `NativeClient::from_connection`, `NativeClient::connect_async`, and `NativeClient::from_connection_async`.
+  - Old API: synchronous constructors used `handshake_timeout_ms~`; `from_connection` took a non-Option connect timeout and `from_connection_async` took non-Option `UInt64` timeouts, while `connect_async` defaulted `setup_timeout_ms` independently to `transport_config.handshake_timeout_ms`.
+  - New API: all four constructors take `connect_timeout_ms~ : UInt64? = None` and `setup_timeout_ms~ : UInt64? = None`. `None` selects the applicable default handshake timeout (`transport_config.handshake_timeout_ms` for `connect` / `connect_async`, `TransportConfig::default().handshake_timeout_ms` for `from_connection` / `from_connection_async`); `connect_async` also uses the resolved connect timeout as the default SETUP timeout. Added `NativeClient::negotiated_version`, `NativeClient::offered_version`, and `NativeClient::negotiated_alpn`; `version()` remains.
+  - Migration: rename `handshake_timeout_ms=` to `connect_timeout_ms=` and wrap explicit timeouts passed to `from_connection` / `from_connection_async` as `Some(value)` (or omit them to inherit the default).
+
+- **Removed deprecated APIs announced for 0.16.0**
+  - Affected packages: `browser_transport`, `http3`, `native_transport`, `protocol`, `vi64`.
+  - Removed APIs: `browser_transport.WebTransportStreamDirection` (use `StreamDirection`); `http3.Client::on_stream_stopped`, `http3.Server::on_stream_stopped` (use `on_send_stopped`), `http3.moq_code_to_webtransport_error_code`, `http3.webtransport_error_code_to_moq_code`, `http3.moq_code_to_application_error_code`, and `http3.moq_code_application_error_code` (use `@native_transport.moq_code_to_webtransport_error_code`, `@native_transport.webtransport_error_code_to_moq_code`, and `@native_transport.moq_code_to_application_error_code`); `native_transport.NativeClient::open` (use `NativeClient::connect`); `protocol.request_error_internal`, `protocol.FetchPoint`, and `protocol.range_filters_invalid_spec` (use `request_error_internal_error`, `FetchLocation`, and `range_filter_spec_invalid`); `vi64.encoded_width_of` and `vi64.decoded_width_of` (use `Vi64Width::from_encoded` / `Vi64Width::from_decoded`).
+  - Migration: update references to the replacements listed above.
+
 ### Additions
 
 - **Cancellable native client handshake and bounded close**
@@ -37,6 +48,10 @@
   - Affected packages: `protocol`, `session`.
   - New API: `protocol.ObjectPropertyInfo` (with `immutable_properties`, `prior_group_id_gap`, and `prior_object_id_gap` accessors) and `protocol.validate_object_property_values(properties, group_id, object_id, limits~)`. It validates structural errors, mandatory properties, prior gaps, and gap bounds in one walk; protocol decode/encode and session malformed-track validation use it instead of repeatedly walking the same property list.
   - Session control, subgroup, and fetch-data receive paths now remember incomplete frame/scan lengths and use bounded prefix views instead of flattening the whole receive buffer on every fragment, avoiding quadratic copying for fragmented frames. `ByteQueue.peek_vi64` and control-frame header reads no longer flatten the queue.
+
+- **HTTP/3 WebTransport buffering and frame encoding**
+  - Affected package: `http3`.
+  - Buffered WebTransport stream data now uses the chunked `ByteQueue` instead of pushing each received byte into an array, and the WebTransport frame builders in `webtransport_frames.mbt` preallocate their output instead of appending byte by byte. Public signatures and wire output are unchanged.
 
 ## draft22-v0.15.0
 

@@ -25,19 +25,7 @@ pub let max_close_code : Int64
 
 pub let max_close_reason_bytes : Int32
 
-#deprecated
-pub fn moq_code_application_error_code(Int64) -> UInt32
-
-#deprecated
-pub fn moq_code_to_application_error_code(Int64) -> UInt32
-
-#deprecated
-pub fn moq_code_to_webtransport_error_code(Int64) -> Int64
-
 pub fn webtransport_bidi_preamble(Int64) -> Bytes
-
-#deprecated
-pub fn webtransport_error_code_to_moq_code(UInt64) -> Int64
 
 pub fn webtransport_error_to_http3(UInt32) -> UInt64
 
@@ -69,8 +57,6 @@ pub fn Client::on_stream_data(Self, Int64, Bytes) -> Unit
 pub fn Client::on_stream_finished(Self, Int64) -> Unit
 pub fn Client::on_stream_reset(Self, Int64, UInt64) -> Unit
 pub fn Client::on_stream_started(Self, Int64, StreamDirection) -> Unit
-#deprecated
-pub fn Client::on_stream_stopped(Self, Int64, UInt64) -> Unit
 pub fn Client::peek_action(Self) -> Action?
 pub fn Client::pop_action(Self) -> Action?
 pub fn Client::session_established(Self) -> Bool
@@ -105,8 +91,6 @@ pub fn Server::on_stream_data(Self, Int64, Bytes) -> Unit
 pub fn Server::on_stream_finished(Self, Int64) -> Unit
 pub fn Server::on_stream_reset(Self, Int64, UInt64) -> Unit
 pub fn Server::on_stream_started(Self, Int64, StreamDirection) -> Unit
-#deprecated
-pub fn Server::on_stream_stopped(Self, Int64, UInt64) -> Unit
 pub fn Server::peek_action(Self) -> Action?
 pub fn Server::pop_action(Self) -> Action?
 pub fn Server::session_established(Self) -> Bool

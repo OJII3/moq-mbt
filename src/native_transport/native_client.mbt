@@ -127,6 +127,8 @@ struct NativeClient[C] {
   connection : C
   driver : QuicSessionDriver[C]
   version : @protocol.Version
+  offered_version : @protocol.Version
+  negotiated_alpn : Bytes?
   notices : @deque.Deque[@session.SessionNotice]
   opened : @deque.Deque[(@session.StreamPurpose, @session.StreamId)]
   stream_purposes : Map[@session.StreamId, @session.StreamPurpose]
@@ -197,6 +199,10 @@ fn[C : NativeConnectionOps] native_client_connect_event(
           }
         }
       }
+      let offered_version = connection.offered_version()
+      let negotiated_alpn : Bytes? = connection.negotiated_alpn() catch {
+        _ => None
+      }
       let session = match
         @session.Session::new(Client, version, setup, config=session_config) {
         Ok(value) => value
@@ -228,6 +234,8 @@ fn[C : NativeConnectionOps] native_client_connect_event(
         connection,
         driver,
         version,
+        offered_version,
+        negotiated_alpn,
         notices: @deque.from_array([]),
         opened: @deque.from_array([]),
         stream_purposes: Map([]),
@@ -284,10 +292,11 @@ fn[C] NativeClient::restore_early_notices(
 ///
 /// `trust` selects how the server certificate is verified. `version` is the
 /// MoQ version offered in TLS ALPN and passed to `Connection::connect_with_trust`.
-/// `handshake_timeout_ms` defaults to `transport_config.handshake_timeout_ms`.
+/// `connect_timeout_ms` bounds the QUIC connect phase in milliseconds and
+/// defaults to `transport_config.handshake_timeout_ms`.
 /// When `setup_timeout_ms` is `None`, it bounds the whole synchronous handshake
 /// as a single deadline shared by connect and SETUP. When `setup_timeout_ms`
-/// is `Some(value)`, `handshake_timeout_ms` bounds only the QUIC connect phase
+/// is `Some(value)`, `connect_timeout_ms` bounds only the QUIC connect phase
 /// and the MoQ SETUP phase starts a fresh `value`-millisecond deadline after
 /// QUIC connects, so the SETUP deadline can exceed the connect deadline. A
 /// zero timeout expires immediately. This synchronous API reports timeouts as
@@ -302,7 +311,7 @@ pub fn NativeClient::connect(
   transport_config~ : TransportConfig = TransportConfig::default(),
   session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
-  handshake_timeout_ms~ : UInt64? = None,
+  connect_timeout_ms~ : UInt64? = None,
   setup_timeout_ms~ : UInt64? = None,
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[Connection], NativeClientError] {
@@ -315,7 +324,7 @@ pub fn NativeClient::connect(
   ) catch {
     error => return Err(ConnectSetup(error))
   }
-  let handshake_timeout = match handshake_timeout_ms {
+  let connect_timeout = match connect_timeout_ms {
     Some(value) => value
     None => transport_config.handshake_timeout_ms.to_uint64()
   }
@@ -324,7 +333,7 @@ pub fn NativeClient::connect(
     setup,
     session_config~,
     driver_config~,
-    handshake_timeout_ms=handshake_timeout,
+    connect_timeout_ms=Some(connect_timeout),
     setup_timeout_ms~,
     clock~,
   )
@@ -336,7 +345,8 @@ pub fn NativeClient::connect(
 /// for the TLS handshake, selects the session version from the negotiated
 /// ALPN, starts the session, and waits for the peer SETUP.
 ///
-/// `handshake_timeout_ms` bounds the QUIC connect phase in milliseconds.
+/// `connect_timeout_ms` bounds the QUIC connect phase in milliseconds and
+/// defaults to `TransportConfig::default().handshake_timeout_ms`.
 /// `setup_timeout_ms` is `None` by default, which keeps the legacy single
 /// deadline for connect and SETUP; `Some(value)` bounds only the MoQ SETUP
 /// phase after QUIC connects. A zero timeout expires immediately. This
@@ -347,11 +357,15 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
   setup : @protocol.Setup,
   session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
-  handshake_timeout_ms~ : UInt64 = TransportConfig::default().handshake_timeout_ms.to_uint64(),
+  connect_timeout_ms~ : UInt64? = None,
   setup_timeout_ms~ : UInt64? = None,
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[C], NativeClientError] {
-  let connect_deadline = clock() + handshake_timeout_ms
+  let connect_timeout = match connect_timeout_ms {
+    Some(value) => value
+    None => TransportConfig::default().handshake_timeout_ms.to_uint64()
+  }
+  let connect_deadline = clock() + connect_timeout
   let mut client : NativeClient[C]? = None
   while client is None {
     if clock() >= connect_deadline {
@@ -433,10 +447,10 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
 ///
 /// `connect_timeout_ms` bounds the QUIC connect phase in milliseconds and
 /// defaults to `transport_config.handshake_timeout_ms`. `setup_timeout_ms`
-/// bounds the MoQ SETUP phase after QUIC connects and defaults to
-/// `transport_config.handshake_timeout_ms` for compatibility with the legacy
-/// shared handshake timeout. Both are measured on `clock`; zero expires
-/// immediately. The returned client uses `clock` (default
+/// bounds the MoQ SETUP phase after QUIC connects and defaults to the
+/// effective connect timeout (the resolved `connect_timeout_ms`), so setting
+/// only `connect_timeout_ms` also bounds SETUP. Both are measured on `clock`;
+/// zero expires immediately. The returned client uses `clock` (default
 /// `monotonic_now_ms`) as its session clock.
 pub async fn NativeClient::connect_async(
   host : String,
@@ -466,15 +480,15 @@ pub async fn NativeClient::connect_async(
   }
   let setup_timeout = match setup_timeout_ms {
     Some(value) => value
-    None => transport_config.handshake_timeout_ms.to_uint64()
+    None => connect_timeout
   }
   NativeClient::from_connection_async(
     connection,
     setup,
     session_config~,
     driver_config~,
-    connect_timeout_ms=connect_timeout,
-    setup_timeout_ms=setup_timeout,
+    connect_timeout_ms=Some(connect_timeout),
+    setup_timeout_ms=Some(setup_timeout),
     clock~,
   )
 }
@@ -484,20 +498,30 @@ pub async fn NativeClient::connect_async(
 /// `NativeConnectionOps` connection without blocking the cooperative
 /// scheduler. `connect_timeout_ms` bounds the QUIC connect phase in
 /// milliseconds and `setup_timeout_ms` bounds the MoQ SETUP phase after QUIC
-/// connects; both are measured on `clock` and zero expires immediately.
-/// Cancellation and every error path close the connection before returning.
+/// connects; each defaults to
+/// `TransportConfig::default().handshake_timeout_ms`. Both are measured on
+/// `clock` and zero expires immediately. Cancellation and every error path
+/// close the connection before returning.
 pub async fn[C : NativeConnectionOps] NativeClient::from_connection_async(
   connection : C,
   setup : @protocol.Setup,
   session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
-  connect_timeout_ms~ : UInt64 = TransportConfig::default().handshake_timeout_ms.to_uint64(),
-  setup_timeout_ms~ : UInt64 = TransportConfig::default().handshake_timeout_ms.to_uint64(),
+  connect_timeout_ms~ : UInt64? = None,
+  setup_timeout_ms~ : UInt64? = None,
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[C], NativeClientError] {
+  let connect_timeout = match connect_timeout_ms {
+    Some(value) => value
+    None => TransportConfig::default().handshake_timeout_ms.to_uint64()
+  }
+  let setup_timeout = match setup_timeout_ms {
+    Some(value) => value
+    None => TransportConfig::default().handshake_timeout_ms.to_uint64()
+  }
   let mut handoff = false
   defer (if !handoff { native_client_abandon_connection(connection, clock) })
-  let connect_deadline = clock() + connect_timeout_ms
+  let connect_deadline = clock() + connect_timeout
   let mut client : NativeClient[C]? = None
   while client is None {
     let event = connection.next_event(0) catch {
@@ -525,7 +549,7 @@ pub async fn[C : NativeConnectionOps] NativeClient::from_connection_async(
     }
   }
   let client = client.unwrap()
-  let setup_deadline = clock() + setup_timeout_ms
+  let setup_deadline = clock() + setup_timeout
   let early : Array[@session.SessionNotice] = []
   let mut handshake_complete = false
   while !handshake_complete {
@@ -561,6 +585,30 @@ pub async fn[C : NativeConnectionOps] NativeClient::from_connection_async(
 /// The MoQ version selected for this session from the transport negotiation.
 pub fn[C] NativeClient::version(self : NativeClient[C]) -> @protocol.Version {
   self.version
+}
+
+///|
+/// The MoQ version selected for this session from the transport negotiation.
+/// Equivalent to `version`; matches the browser facade accessor name.
+pub fn[C] NativeClient::negotiated_version(
+  self : NativeClient[C],
+) -> @protocol.Version {
+  self.version
+}
+
+///|
+/// The MoQ version this client offered to the transport.
+pub fn[C] NativeClient::offered_version(
+  self : NativeClient[C],
+) -> @protocol.Version {
+  self.offered_version
+}
+
+///|
+/// The ALPN selected by TLS at connect time, or `None` when the transport did
+/// not report one.
+pub fn[C] NativeClient::negotiated_alpn(self : NativeClient[C]) -> Bytes? {
+  self.negotiated_alpn
 }
 
 ///|

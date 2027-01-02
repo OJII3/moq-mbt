@@ -73,7 +73,6 @@ pub fn BrowserClientError::to_repr(Self) -> @debug.Repr
 pub fn BrowserClientError::to_string(Self) -> String
 pub impl Show for BrowserClientError
 
-#alias(WebTransportStreamDirection, deprecated)
 #non_exhaustive
 pub(all) enum StreamDirection {
   Unidirectional

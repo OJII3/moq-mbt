@@ -85,3 +85,42 @@ test "webtransport error code mapping" {
   assert_eq(@http3.http3_error_to_webtransport(0x52e5ac983152UL), None)
   assert_eq(@http3.http3_error_to_webtransport(0x52e4a40fa918UL), None)
 }
+
+///|
+test "http3 data frame matches shortest varint encoding across widths" {
+  for length in [0, 1, 63, 64, 16383, 16384] {
+    let payload = Bytes::make(length, 0x5a)
+    let expected = @http3.encode_quic_varint(0UL).unwrap() +
+      @http3.encode_quic_varint(length.to_uint64()).unwrap() +
+      payload
+    assert_eq(@http3.http3_data_frame(payload), expected)
+  }
+}
+
+///|
+test "webtransport preambles match shortest varint encoding across widths" {
+  let ids = [0L, 63L, 64L, 16383L, 16384L, 1073741823L, 1073741824L]
+  for session_id in ids {
+    let encoded_id = @http3.encode_quic_varint(
+      session_id.reinterpret_as_uint64(),
+    ).unwrap()
+    assert_eq(
+      @http3.webtransport_uni_preamble(session_id),
+      @http3.encode_quic_varint(0x54UL).unwrap() + encoded_id,
+    )
+    assert_eq(
+      @http3.webtransport_bidi_preamble(session_id),
+      @http3.encode_quic_varint(0x41UL).unwrap() + encoded_id,
+    )
+  }
+}
+
+///|
+test "datagram prefix matches shortest varint encoding across widths" {
+  for stream_id in [0L, 4L, 252L, 256L, 65532L, 65536L] {
+    let expected = @http3.encode_quic_varint(
+      (stream_id / 4L).reinterpret_as_uint64(),
+    ).unwrap()
+    assert_eq(@http3.http_datagram_prefix(stream_id), expected)
+  }
+}

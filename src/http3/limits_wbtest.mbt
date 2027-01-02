@@ -225,3 +225,28 @@ test "control frame at the byte limit waits for the full payload" {
   assert_true(server.take_actions().is_empty())
   assert_true(server.take_events().is_empty())
 }
+
+///|
+test "buffered stream byte limit counts chunks incrementally" {
+  let server = idle_server()
+  server.on_stream_started(6L, Unidirectional)
+  server.on_stream_data(6L, webtransport_uni_preamble(0L))
+  let chunk = Bytes::make(1024, 0x61)
+  let chunks = max_buffered_stream_bytes / 1024
+  for _ in 0..<chunks {
+    server.on_stream_data(6L, chunk)
+  }
+  assert_true(server.take_actions().is_empty())
+  assert_true(server.take_events().is_empty())
+  server.on_stream_data(6L, b"x")
+  let actions = server.take_actions()
+  assert_eq(actions.length(), 1)
+  match actions[0] {
+    StopSending(stream_id~, code~) => {
+      assert_eq(stream_id, 6L)
+      assert_eq(code, 0x3994bd84UL)
+    }
+    _ => assert_true(false)
+  }
+  assert_true(server.take_events().is_empty())
+}

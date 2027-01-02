@@ -159,17 +159,18 @@ type NativeClient[C]
 pub fn[C] NativeClient::backpressured(Self[C]) -> Bool
 pub fn[C : NativeConnectionOps] NativeClient::close(Self[C], error_code? : Int64) -> Unit
 pub async fn[C : NativeConnectionOps] NativeClient::close_async(Self[C], error_code? : Int64, timeout_ms? : UInt64, clock? : () -> UInt64) -> Unit nocancel
-pub fn NativeClient::connect(String, Int32, @protocol.Setup, trust? : Trust, version? : @protocol.Version, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64?, setup_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
+pub fn NativeClient::connect(String, Int32, @protocol.Setup, trust? : Trust, version? : @protocol.Version, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, connect_timeout_ms? : UInt64?, setup_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
 pub async fn NativeClient::connect_async(String, Int32, @protocol.Setup, trust? : Trust, version? : @protocol.Version, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, connect_timeout_ms? : UInt64?, setup_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
-pub fn[C : NativeConnectionOps] NativeClient::from_connection(C, @protocol.Setup, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, setup_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[C], NativeClientError]
-pub async fn[C : NativeConnectionOps] NativeClient::from_connection_async(C, @protocol.Setup, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, connect_timeout_ms? : UInt64, setup_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[C], NativeClientError]
+pub fn[C : NativeConnectionOps] NativeClient::from_connection(C, @protocol.Setup, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, connect_timeout_ms? : UInt64?, setup_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[C], NativeClientError]
+pub async fn[C : NativeConnectionOps] NativeClient::from_connection_async(C, @protocol.Setup, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, connect_timeout_ms? : UInt64?, setup_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[C], NativeClientError]
 pub fn[C] NativeClient::input_backpressured(Self[C]) -> Bool
 pub fn[C] NativeClient::is_closed(Self[C]) -> Bool
+pub fn[C] NativeClient::negotiated_alpn(Self[C]) -> Bytes?
+pub fn[C] NativeClient::negotiated_version(Self[C]) -> @protocol.Version
 pub fn[C] NativeClient::next_deadline_ms(Self[C]) -> UInt64?
 pub fn[C : NativeConnectionOps] NativeClient::next_notice(Self[C], timeout_ms? : Int32) -> Result[NativeClientWait[@session.SessionNotice], NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(Self[C], timeout_ms? : Int32) -> Result[NativeClientWait[(@session.StreamPurpose, @session.StreamId)], NativeClientError]
-#deprecated
-pub fn NativeClient::open(String, Int32, @protocol.Setup, trust? : Trust, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
+pub fn[C] NativeClient::offered_version(Self[C]) -> @protocol.Version
 pub fn[C : NativeConnectionOps] NativeClient::operations(Self[C]) -> @driver.SessionOperations
 pub fn[C] NativeClient::session_end(Self[C]) -> @session.SessionEnd?
 pub fn[C] NativeClient::stream_purpose(Self[C], @session.StreamId) -> @session.StreamPurpose?
