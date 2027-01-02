@@ -177,12 +177,10 @@ fn Session::open_namespace_stream(
                 1UL,
               )
               return Some(
-                Ok(
-                  self.end_namespace_request(
-                    stream,
-                    request_id,
-                    Cancel(error_code),
-                  ),
+                self.end_namespace_request(
+                  stream,
+                  request_id,
+                  Cancel(error_code),
                 ),
               )
             }
@@ -500,7 +498,11 @@ fn Session::reject_namespace_updates(
       ),
     )
   }
-  let actions = self.end_namespace_request(stream, request_id, Cancel(1UL))
+  let actions = match
+    self.end_namespace_request(stream, request_id, Cancel(1UL)) {
+    Ok(actions) => actions
+    Err(error) => return Err(error)
+  }
   self.release_peer_update_ids(rejected_updates)
   Ok(self.finish_actions([SendFin(stream, bytes)] + actions))
 }
@@ -612,7 +614,10 @@ fn Session::receive_namespace_response(
             request.pending_local_update_id = None
             request.core.state = Terminal
             request.ignore_late_bytes = true
-            let actions = self.end_request_stream(stream, Cancel(1UL))
+            let actions = match self.end_request_stream(stream, Cancel(1UL)) {
+              Ok(actions) => actions
+              Err(error) => return Err(error)
+            }
             self.emit_notice(
               Namespace(
                 LocalNamespaceUpdateRejectedNotice(request_id, update_id, error),
@@ -746,11 +751,15 @@ fn Session::receive_peer_namespace_update(
         ),
       ),
     )
-    let actions = self.end_namespace_request(
-      stream,
-      request_id,
-      Cancel(@protocol.stream_reset_going_away),
-    )
+    let actions = match
+      self.end_namespace_request(
+        stream,
+        request_id,
+        Cancel(@protocol.stream_reset_going_away),
+      ) {
+      Ok(actions) => actions
+      Err(error) => return Err(error)
+    }
     self.release_peer_update_ids(rejected_updates)
     return Ok(self.finish_actions([SendFin(stream, bytes)] + actions))
   }
@@ -791,21 +800,29 @@ fn Session::end_namespace_request(
   stream : StreamId,
   request_id : RequestId,
   event : @lifecycle.RequestLifetimeEvent,
-) -> Array[SessionAction] {
+) -> Result[Array[SessionAction], SessionError] {
   let request = match self.requests.namespace_request(request_id) {
     Some(value) => value
-    None => return []
+    None => return Ok([])
   }
   let was_active = request.locally_initiated && request.core.state.is_accepted()
+  let done_plans = if was_active {
+    match self.plan_broadcast_namespace_done(request.track_namespace) {
+      Ok(plans) => Some(plans)
+      Err(error) => return Err(error)
+    }
+  } else {
+    None
+  }
   let update = match
     self.transition_request_stream_route_lifetime(stream, event, true) {
     Some(value) => value
-    None => return []
+    None => return Ok([])
   }
   self.refresh_request_stream_route(stream)
   let effects = update.actions
   if !effects.abort_send && !effects.stop_receiving && !effects.notify_end {
-    return []
+    return Ok([])
   }
   request.core.state = Terminal
   request.ignore_late_bytes = true
@@ -818,11 +835,14 @@ fn Session::end_namespace_request(
   self.release_inbound_buffer(stream)
   self.clear_request_goaway_deadlines(stream)
   let actions : Array[SessionAction] = []
-  if was_active {
-    match self.broadcast_namespace_done(request.track_namespace) {
-      Ok(values) => actions.append(values)
-      Err(_) => ()
-    }
+  match done_plans {
+    Some(plans) =>
+      self.commit_broadcast_namespace_done(
+        request.track_namespace,
+        plans,
+        actions,
+      )
+    None => ()
   }
   actions.append(lifetime_transition_actions(stream, update))
   if effects.notify_end {
@@ -854,7 +874,7 @@ fn Session::end_namespace_request(
       }
     }
   }
-  actions
+  Ok(actions)
 }
 
 ///|

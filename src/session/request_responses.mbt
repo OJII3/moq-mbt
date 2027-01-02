@@ -147,10 +147,11 @@ fn Session::receive_response(
                   request,
                   Some(cancel_code),
                 )
-                let cancel_actions = self.end_request_stream(
-                  stream,
-                  Cancel(cancel_code),
-                )
+                let cancel_actions = match
+                  self.end_request_stream(stream, Cancel(cancel_code)) {
+                  Ok(actions) => actions
+                  Err(error) => return Err(error)
+                }
                 request.mark_terminal()
                 self.emit_notice(
                   Subscribe(LocalSubscribeRejectedNotice(request_id, error)),

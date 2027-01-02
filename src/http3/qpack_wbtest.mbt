@@ -81,8 +81,10 @@ test "qpack prefix integer encode roundtrip" {
   ]
   for bits in [3, 4, 5, 6, 7, 8] {
     for value in values {
-      let encoded : Array[Byte] = []
-      qpack_encode_prefix_int_into(encoded, value, bits, 0)
+      let length = qpack_prefix_int_length(value, bits)
+      let encoded = FixedArray::make(length, (0 : Byte))
+      let next = qpack_write_prefix_int_at(encoded, 0, value, bits, 0)
+      assert_eq(next, length)
       let bytes = Bytes::from_array(encoded)
       assert_eq(
         qpack_decode_prefix_int(bytes, 0, bits),
@@ -152,6 +154,105 @@ test "qpack response field section roundtrips" {
   assert_eq(encoded[0].to_int(), 0)
   assert_eq(encoded[1].to_int(), 0)
   assert_eq(decode_qpack_field_section(encoded), Some(fields))
+}
+
+///|
+/// Reference encoder using the Array-based prefix writer, kept independent of
+/// the preallocated FixedArray path in `encode_qpack_field_section`.
+fn qpack_reference_prefix_int_into(
+  output : Array[Byte],
+  value : UInt64,
+  prefix_bits : Int32,
+  first_byte_flags : Int32,
+) -> Unit {
+  let mask = (1 << prefix_bits) - 1
+  if value < mask.to_uint64() {
+    output.push((first_byte_flags | value.to_int()).to_byte())
+    return
+  }
+  output.push((first_byte_flags | mask).to_byte())
+  let mut remaining = value - mask.to_uint64()
+  while remaining >= 128UL {
+    output.push(((remaining & 0x7fUL) | 0x80UL).to_byte())
+    remaining = remaining >> 7
+  }
+  output.push(remaining.to_byte())
+}
+
+///|
+fn qpack_reference_field_section(fields : Array[(String, String)]) -> Bytes {
+  let output : Array[Byte] = [(0 : Byte), (0 : Byte)]
+  for name_and_value in fields {
+    let (name, value) = name_and_value
+    let name_bytes = @utf8.encode(name)
+    qpack_reference_prefix_int_into(
+      output,
+      name_bytes.length().to_uint64(),
+      3,
+      0x20,
+    )
+    for index in 0..<name_bytes.length() {
+      output.push(name_bytes[index])
+    }
+    let value_bytes = @utf8.encode(value)
+    qpack_reference_prefix_int_into(
+      output,
+      value_bytes.length().to_uint64(),
+      7,
+      0,
+    )
+    for index in 0..<value_bytes.length() {
+      output.push(value_bytes[index])
+    }
+  }
+  Bytes::from_array(output)
+}
+
+///|
+test "qpack field section encoding matches reference at prefix boundaries" {
+  let fields : Array[(String, String)] = []
+  for length in [0, 1, 6, 7, 8, 133, 134, 135, 136] {
+    fields.push(("a".repeat(length), "v"))
+  }
+  for length in [0, 1, 126, 127, 128, 254, 255, 256, 257] {
+    fields.push(("x", "b".repeat(length)))
+  }
+  fields.push(("a" + "あ".repeat(2), "b" + "い".repeat(42)))
+  fields.push(("aa" + "あ".repeat(2), "bb" + "い".repeat(42)))
+  let encoded = encode_qpack_field_section(fields)
+  assert_eq(encoded, qpack_reference_field_section(fields))
+  assert_eq(decode_qpack_field_section(encoded), Some(fields))
+  assert_eq(encode_qpack_field_section([]), b"\x00\x00")
+}
+
+///|
+test "qpack field section prefix integer wire bytes" {
+  let name_7 = encode_qpack_field_section([("a".repeat(7), "v")])
+  assert_eq(name_7[2], (0x27 : Byte))
+  assert_eq(name_7[3], (0x00 : Byte))
+  let name_8 = encode_qpack_field_section([("a".repeat(8), "v")])
+  assert_eq(name_8[2], (0x27 : Byte))
+  assert_eq(name_8[3], (0x01 : Byte))
+  let name_134 = encode_qpack_field_section([("a".repeat(134), "v")])
+  assert_eq(name_134[2], (0x27 : Byte))
+  assert_eq(name_134[3], (0x7f : Byte))
+  let name_135 = encode_qpack_field_section([("a".repeat(135), "v")])
+  assert_eq(name_135[2], (0x27 : Byte))
+  assert_eq(name_135[3], (0x80 : Byte))
+  assert_eq(name_135[4], (0x01 : Byte))
+  let value_127 = encode_qpack_field_section([("n", "b".repeat(127))])
+  assert_eq(value_127[4], (0x7f : Byte))
+  assert_eq(value_127[5], (0x00 : Byte))
+  let value_128 = encode_qpack_field_section([("n", "b".repeat(128))])
+  assert_eq(value_128[4], (0x7f : Byte))
+  assert_eq(value_128[5], (0x01 : Byte))
+  let value_254 = encode_qpack_field_section([("n", "b".repeat(254))])
+  assert_eq(value_254[4], (0x7f : Byte))
+  assert_eq(value_254[5], (0x7f : Byte))
+  let value_255 = encode_qpack_field_section([("n", "b".repeat(255))])
+  assert_eq(value_255[4], (0x7f : Byte))
+  assert_eq(value_255[5], (0x80 : Byte))
+  assert_eq(value_255[6], (0x01 : Byte))
 }
 
 ///|

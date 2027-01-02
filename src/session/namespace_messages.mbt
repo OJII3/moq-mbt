@@ -227,17 +227,3 @@ fn Session::commit_broadcast_namespace_done(
     actions.push(SendChunk(stream, bytes))
   }
 }
-
-///|
-fn Session::broadcast_namespace_done(
-  self : Session,
-  ns : @protocol.TrackNamespace,
-) -> Result[Array[SessionAction], SessionError] {
-  let plans = match self.plan_broadcast_namespace_done(ns) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let actions : Array[SessionAction] = []
-  self.commit_broadcast_namespace_done(ns, plans, actions)
-  Ok(actions)
-}

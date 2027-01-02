@@ -719,7 +719,8 @@ fn Session::receive(
     Err(error) => {
       self.rollback_notices(notice_start)
       match self.resolve_error_actions(event, error) {
-        Some(actions) => Ok(self.finish_actions(actions))
+        Some(Ok(actions)) => Ok(self.finish_actions(actions))
+        Some(Err(resolution_error)) => Err(resolution_error)
         None => Err(error)
       }
     }
@@ -765,7 +766,7 @@ fn Session::apply_local_send_stopped(
               self.finish_failed_subscription(subscription_stream),
             )
           }
-          None => Ok(self.end_request_stream(stream, PeerStop(code)))
+          None => self.end_request_stream(stream, PeerStop(code))
         }
     }
   }
@@ -793,14 +794,14 @@ fn Session::resolve_error_actions(
   self : Session,
   event : SessionEvent,
   error : SessionError,
-) -> Array[SessionAction]? {
+) -> Result[Array[SessionAction], SessionError]? {
   match error.disposition() {
     ConnectionClose(code) =>
-      Some(self.end_session(Local(code, b""), Some(code), b""))
+      Some(Ok(self.end_session(Local(code, b""), Some(code), b"")))
     StreamScoped(code) =>
       match event_stream(event) {
         Some(stream) => Some(self.handle_stream_error(stream, code))
-        None => Some(self.end_session(Local(code, b""), Some(code), b""))
+        None => Some(Ok(self.end_session(Local(code, b""), Some(code), b"")))
       }
     LocalMisuse | RequestRejected | EncodeFailure => None
   }
@@ -811,19 +812,20 @@ fn Session::handle_stream_error(
   self : Session,
   stream : StreamId,
   code : UInt64,
-) -> Array[SessionAction] {
+) -> Result[Array[SessionAction], SessionError] {
   let kind = self.streams.stream_kind(stream)
   if self.control.is_peer_stream(stream) || kind is Some(Control) {
-    return self.end_session(Local(code, b""), Some(code), b"")
+    return Ok(self.end_session(Local(code, b""), Some(code), b""))
   }
   match self.request_stream_error_disposition(stream) {
-    CloseSession => return self.end_session(Local(code, b""), Some(code), b"")
+    CloseSession =>
+      return Ok(self.end_session(Local(code, b""), Some(code), b""))
     CancelRequest => return self.end_request_stream(stream, Cancel(code))
     StopStreamOnly => ()
   }
   if kind is Some(Request) {
     self.release_inbound_buffer(stream)
-    return [AbortSend(stream, code), StopReceiving(stream, code)]
+    return Ok([AbortSend(stream, code), StopReceiving(stream, code)])
   }
   if kind is Some(Subgroup) {
     let actions : Array[SessionAction] = []
@@ -846,9 +848,9 @@ fn Session::handle_stream_error(
     }
     self.streams.set_stream_kind(stream, Discarded)
     actions.push(StopReceiving(stream, code))
-    return actions
+    return Ok(actions)
   }
-  self.end_session(Local(code, b""), Some(code), b"")
+  Ok(self.end_session(Local(code, b""), Some(code), b""))
 }
 
 ///|
@@ -1020,7 +1022,7 @@ fn Session::receive_clock(
   self : Session,
   now_ms : UInt64,
 ) -> Result[Array[SessionAction], SessionError] {
-  Ok(self.clock(now_ms))
+  self.clock(now_ms)
 }
 
 ///|

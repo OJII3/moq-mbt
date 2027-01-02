@@ -51,6 +51,12 @@
   - New API: `close_connection_now(Self, Int64, () -> UInt64) -> Unit`; `NativeClient` passes its stored/injected clock, and `Connection` / WebTransport close paths forward it. Direct `WebTransportConnection::close_connection_now` / adapter calls accept an optional `clock~` defaulting to `monotonic_now_ms`.
   - Migration: add the clock argument to custom trait implementations and callers (for example `fn() { monotonic_now_ms() }` when no clock is available).
 
+- **Removed unused `protocol.range_filters_allow_track`**
+  - Affected package: `protocol`.
+  - Old API: `range_filters_allow_track(parameters, track_properties)` combined parameter parsing and track filtering, but had no in-repository callers.
+  - New API: use `range_filter_sets_allow_track(range_filter_sets_from_parameters(parameters, true), track_properties)` or the corresponding object-filter helpers.
+  - Migration: replace calls with the explicit parse-then-check composition.
+
 ### Additions
 
 - **Cancellable native client handshake and bounded close**
@@ -112,6 +118,11 @@
   - Affected packages: `protocol`, `relay_core`.
   - OBJECT_DATAGRAM, FETCH data/header, SETUP, control-message, and Authorization Token encoders now compute their exact encoded size first and allocate an exact-capacity writer, so `ByteWriter::finish` does not recopy payloads, blobs, or option data; parameter encoding uses counting passes (including the FILL_PARAMETERS length prefix) instead of temporary buffers. Wire bytes, validation errors, and `FetchDataEncoder` state transitions are unchanged.
   - `HubTrack` caches sorted link IDs (rebuilt if the link map changes) so per-object/per-datagram forwarding and related relay loops avoid allocating and sorting link keys on every notice while preserving ascending link-id order. Expired-cache sweeps iterate tracks without sorting their keys.
+
+- **Session error propagation and QPACK encoding**
+  - Affected packages: `session`, `http3`, `protocol`, `native_transport`, `browser_transport`.
+  - Namespace request completion now propagates `broadcast_namespace_done` encoding failures (and object-stream deadline abort failures) through `Result` instead of silently discarding them; intentional best-effort cleanup paths document why errors are ignored. Added a regression test for namespace-done error propagation.
+  - HTTP/3 QPACK field-section encoding precomputes the exact output size and writes into a preallocated array instead of pushing bytes one by one; wire output is unchanged. Added concise contract docs for key NativeClient/BrowserClient facade methods and `TrackName` UTF-8 constructors.
 
 ## draft22-v0.15.0
 
@@ -284,7 +295,7 @@
 - **Added `protocol` range, filter, and group-order helpers and `primitives` key helpers**
   - Affected packages: `protocol`, `primitives`, `relay_core`, `replay`, and tests.
   - Old API: `relay_core` and `replay` duplicated location-in-range, inclusive/exclusive end clamping, peer FETCH bounds resolution, fill group order, and track-name key encoding.
-  - New API: `protocol.{inclusive_end_point, fetch_clamped_end_location, resolve_peer_fetch_window, location_filter, fill_parameters, without_fill_parameters, fill_group_order, fetch_group_order, range_filters_allow_object, range_filters_allow_track}` and `primitives.{track_name_key, object_location_key}`. `relay_core` and `replay` use these APIs so the same request produces the same response.
+  - New API: `protocol.{inclusive_end_point, fetch_clamped_end_location, resolve_peer_fetch_window, location_filter, fill_parameters, without_fill_parameters, fill_group_order, fetch_group_order, range_filters_allow_object}` and `primitives.{track_name_key, object_location_key}`. `relay_core` and `replay` use these APIs so the same request produces the same response.
   - Migration: replace local range/filter/group-order/key implementations with the shared helpers; callers matching `TrackHistoryConfig` / `ReplayResponderConfig` also need the `UInt64` migration above.
 
 ### Behavior changes

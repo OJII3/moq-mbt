@@ -43,7 +43,11 @@ fn Session::cancel_request(
       let actions = match self.streams.owner(stream) {
         Some(owner) if owner.family() == InboundNamespaceSubscriptionFamily =>
           self.end_inbound_namespace_subscription(stream, Cancel(1UL))
-        _ => self.end_request_stream(stream, Cancel(1UL))
+        _ =>
+          match self.end_request_stream(stream, Cancel(1UL)) {
+            Ok(actions) => actions
+            Err(error) => return Err(error)
+          }
       }
       Ok(self.finish_actions(actions))
     }
@@ -88,11 +92,10 @@ fn Session::cancel_track_request_with_code(
   }
   match request.core.stream {
     Some(stream) =>
-      Ok(
-        self.finish_actions(
-          fill_actions + self.end_request_stream(stream, Cancel(code)),
-        ),
-      )
+      match self.end_request_stream(stream, Cancel(code)) {
+        Ok(actions) => Ok(self.finish_actions(fill_actions + actions))
+        Err(error) => Err(error)
+      }
     None => {
       request.mark_terminal()
       request.core.lifetime = request.core.lifetime.advance(Cancel(code), false)
@@ -136,7 +139,10 @@ fn Session::cancel_namespace_request(
   }
   match request.core.stream {
     Some(stream) =>
-      Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
+      match self.end_request_stream(stream, Cancel(1UL)) {
+        Ok(actions) => Ok(self.finish_actions(actions))
+        Err(error) => Err(error)
+      }
     None => {
       request.core.state = Terminal
       request.core.lifetime = request.core.lifetime.advance(Cancel(1UL), false)
@@ -152,7 +158,10 @@ fn Session::cancel_track_status_request(
 ) -> Result[Array[SessionAction], SessionError] {
   match request.core.stream {
     Some(stream) =>
-      Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
+      match self.end_request_stream(stream, Cancel(1UL)) {
+        Ok(actions) => Ok(self.finish_actions(actions))
+        Err(error) => Err(error)
+      }
     None => {
       request.core.state = Terminal
       request.core.lifetime = request.core.lifetime.advance(Cancel(1UL), false)
@@ -168,7 +177,10 @@ fn Session::cancel_subscribe_tracks_request(
 ) -> Result[Array[SessionAction], SessionError] {
   match request.core.stream {
     Some(stream) =>
-      Ok(self.finish_actions(self.end_request_stream(stream, Cancel(1UL))))
+      match self.end_request_stream(stream, Cancel(1UL)) {
+        Ok(actions) => Ok(self.finish_actions(actions))
+        Err(error) => Err(error)
+      }
     None => {
       request.core.state = Terminal
       request.core.lifetime = request.core.lifetime.advance(Cancel(1UL), false)
@@ -182,8 +194,7 @@ fn Session::end_request_stream(
   self : Session,
   stream : StreamId,
   event : @lifecycle.RequestLifetimeEvent,
-) -> Array[SessionAction] {
-  self.release_outbound_auth_tokens_on_stream(stream)
+) -> Result[Array[SessionAction], SessionError] {
   let actions = match self.streams.owner(stream) {
     Some(owner) =>
       match owner.family() {
@@ -225,7 +236,10 @@ fn Session::end_request_stream(
         }
         NamespaceRequestFamily => {
           self.clear_namespace_goaway_deadline_unless_peer_reset(stream, event)
-          self.end_namespace_request(stream, owner.request_id(), event)
+          match self.end_namespace_request(stream, owner.request_id(), event) {
+            Ok(actions) => actions
+            Err(error) => return Err(error)
+          }
         }
         TrackRequestFamily => {
           self.clear_request_goaway_deadlines(stream)
@@ -241,8 +255,9 @@ fn Session::end_request_stream(
       []
     }
   }
+  self.release_outbound_auth_tokens_on_stream(stream)
   self.refresh_request_stream_route(stream)
-  actions
+  Ok(actions)
 }
 
 ///|

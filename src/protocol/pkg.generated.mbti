@@ -264,8 +264,6 @@ pub fn range_filter_spec_invalid(FixedArray[FilterClauseSpec], FixedArray[Filter
 
 pub fn range_filters_allow_object(Array[MessageParameter], Bytes, UInt64?, UInt64, Byte?, Bytes) -> Bool
 
-pub fn range_filters_allow_track(Array[MessageParameter], Bytes) -> Bool
-
 pub fn relative_start_group(UInt64, UInt64) -> UInt64
 
 pub let relay_product_name : String

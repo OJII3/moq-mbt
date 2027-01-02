@@ -682,7 +682,11 @@ fn Session::abort_fetch(
     )
   }
   let actions = match fetch.core.stream {
-    Some(stream) => self.end_request_stream(stream, Cancel(error_code))
+    Some(stream) =>
+      match self.end_request_stream(stream, Cancel(error_code)) {
+        Ok(actions) => actions
+        Err(error) => return Err(error)
+      }
     None => []
   }
   if !fetch.core.state.is_terminal() {

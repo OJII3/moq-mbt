@@ -152,6 +152,8 @@ fn ObjectDrain::cancel(self : ObjectDrain) -> Unit {
 fn ObjectDrain::note_stream_closed(self : ObjectDrain) -> Unit {
   match self.state.note_close() {
     Ok(next) => self.state = next
+    // Best-effort: a close notification with no active stream is stale and
+    // must not fail the stream close path.
     Err(_) => ()
   }
 }

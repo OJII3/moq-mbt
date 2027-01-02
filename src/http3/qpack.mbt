@@ -143,24 +143,46 @@ fn qpack_decode_prefix_int(
 }
 
 ///|
-fn qpack_encode_prefix_int_into(
-  output : Array[Byte],
+/// Exact encoded length of a QPACK prefix integer, including its first byte.
+fn qpack_prefix_int_length(value : UInt64, prefix_bits : Int32) -> Int32 {
+  let mask = (1 << prefix_bits) - 1
+  if value < mask.to_uint64() {
+    return 1
+  }
+  let mut remaining = value - mask.to_uint64()
+  let mut length = 2
+  while remaining >= 128UL {
+    remaining = remaining >> 7
+    length += 1
+  }
+  length
+}
+
+///|
+/// Write a QPACK prefix integer into `output` at `offset` and return the next
+/// offset. The caller must have reserved the exact encoded length.
+fn qpack_write_prefix_int_at(
+  output : FixedArray[Byte],
+  offset : Int32,
   value : UInt64,
   prefix_bits : Int32,
   first_byte_flags : Int32,
-) -> Unit {
+) -> Int32 {
   let mask = (1 << prefix_bits) - 1
   if value < mask.to_uint64() {
-    output.push((first_byte_flags | value.to_int()).to_byte())
-    return
+    output[offset] = (first_byte_flags | value.to_int()).to_byte()
+    return offset + 1
   }
-  output.push((first_byte_flags | mask).to_byte())
+  output[offset] = (first_byte_flags | mask).to_byte()
+  let mut pos = offset + 1
   let mut remaining = value - mask.to_uint64()
   while remaining >= 128UL {
-    output.push(((remaining & 0x7fUL) | 0x80UL).to_byte())
+    output[pos] = ((remaining & 0x7fUL) | 0x80UL).to_byte()
+    pos += 1
     remaining = remaining >> 7
   }
-  output.push(remaining.to_byte())
+  output[pos] = remaining.to_byte()
+  pos + 1
 }
 
 ///|
@@ -320,26 +342,42 @@ fn decode_qpack_field_section(input : Bytes) -> Array[(String, String)]? {
 
 ///|
 fn encode_qpack_field_section(fields : Array[(String, String)]) -> Bytes {
-  let output : Array[Byte] = []
-  output.push((0 : Byte))
-  output.push((0 : Byte))
+  let encoded : Array[(Bytes, Bytes)] = []
+  let mut size = 2
   for name_and_value in fields {
     let (name, value) = name_and_value
     let name_bytes = @utf8.encode(name)
-    qpack_encode_prefix_int_into(
+    let value_bytes = @utf8.encode(value)
+    size += qpack_prefix_int_length(name_bytes.length().to_uint64(), 3) +
+      name_bytes.length() +
+      qpack_prefix_int_length(value_bytes.length().to_uint64(), 7) +
+      value_bytes.length()
+    encoded.push((name_bytes, value_bytes))
+  }
+  let output = FixedArray::make(size, (0 : Byte))
+  output[0] = (0 : Byte)
+  output[1] = (0 : Byte)
+  let mut offset = 2
+  for name_and_value in encoded {
+    let (name_bytes, value_bytes) = name_and_value
+    offset = qpack_write_prefix_int_at(
       output,
+      offset,
       name_bytes.length().to_uint64(),
       3,
       0x20,
     )
-    for index in 0..<name_bytes.length() {
-      output.push(name_bytes[index])
-    }
-    let value_bytes = @utf8.encode(value)
-    qpack_encode_prefix_int_into(output, value_bytes.length().to_uint64(), 7, 0)
-    for index in 0..<value_bytes.length() {
-      output.push(value_bytes[index])
-    }
+    output.blit_from_bytes(offset, name_bytes, 0, name_bytes.length())
+    offset += name_bytes.length()
+    offset = qpack_write_prefix_int_at(
+      output,
+      offset,
+      value_bytes.length().to_uint64(),
+      7,
+      0,
+    )
+    output.blit_from_bytes(offset, value_bytes, 0, value_bytes.length())
+    offset += value_bytes.length()
   }
   Bytes::from_array(output)
 }

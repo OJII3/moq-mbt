@@ -637,7 +637,8 @@ pub fn[C] NativeClient::stream_purpose(
 }
 
 ///|
-#warnings("-missing_doc")
+/// The session operations handle for this client. Operations are rejected
+/// once the session closes or the driver fails.
 pub fn[C : NativeConnectionOps] NativeClient::operations(
   self : NativeClient[C],
 ) -> @driver.SessionOperations {
@@ -679,13 +680,18 @@ pub fn[C] NativeClient::input_backpressured(self : NativeClient[C]) -> Bool {
 }
 
 ///|
-#warnings("-missing_doc")
+/// Whether the session reached a terminal state or the driver failed. Output
+/// already queued may still be drained after this returns true.
 pub fn[C] NativeClient::is_closed(self : NativeClient[C]) -> Bool {
   self.driver.is_closed()
 }
 
 ///|
-#warnings("-missing_doc")
+/// Close the underlying connection immediately (blocking until transport
+/// shutdown), using `error_code` as the close code sent to the peer. This does
+/// not itself close the MoQ session or emit `SessionEnded`; use `close_async`
+/// for a bounded graceful shutdown that does not block the cooperative
+/// scheduler.
 pub fn[C : NativeConnectionOps] NativeClient::close(
   self : NativeClient[C],
   error_code~ : Int64 = 0,

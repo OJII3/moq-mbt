@@ -393,7 +393,7 @@ fn Session::reset_request_stream(
   if !self.request_stream_exists(stream) {
     return None
   }
-  Some(Ok(self.end_request_stream(stream, PeerReset(error_code))))
+  Some(self.end_request_stream(stream, PeerReset(error_code)))
 }
 
 ///|

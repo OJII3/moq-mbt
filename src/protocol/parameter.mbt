@@ -7,7 +7,9 @@ pub(all) struct TrackName {
 }
 
 ///|
-#warnings("-missing_doc")
+/// Build a TrackName from one namespace field and a name. Inputs are encoded
+/// as UTF-8 bytes as-is: empty fields and reserved namespaces are not rejected
+/// here, and validation happens at protocol/request boundaries.
 pub fn TrackName::from_utf8_field(
   namespace_field : String,
   name : String,
@@ -19,7 +21,9 @@ pub fn TrackName::from_utf8_field(
 }
 
 ///|
-#warnings("-missing_doc")
+/// Build a TrackName from namespace fields and a name. Inputs are encoded as
+/// UTF-8 bytes as-is: empty fields and reserved namespaces are not rejected
+/// here, and validation happens at protocol/request boundaries.
 pub fn TrackName::from_utf8_fields(
   namespace_fields : Array[String],
   name : String,
