@@ -63,18 +63,9 @@ pub extend TransportError with Show::{to_string}
 pub type StreamDirection = @primitives.StreamDirection
 
 ///|
-/// Maximum payload length is in bytes.
-#derive(Debug, Eq)
-pub(all) struct DatagramSendCapability {
-  enabled : Bool
-  max_length : Int32
-}
-
-///|
-pub extend DatagramSendCapability with @moonbitlang/core/debug.Debug::{to_repr}
-
-///|
-pub extend DatagramSendCapability with Eq::{equal, not_equal}
+/// Datagram send capability re-exported from primitives. Maximum payload
+/// length is in bytes.
+pub type DatagramSendCapability = @primitives.DatagramSendCapability
 
 ///|
 #warnings("-missing_doc")

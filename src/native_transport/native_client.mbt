@@ -220,12 +220,7 @@ fn[C : NativeConnectionOps] native_client_connect_event(
         error => return Err(Connection(error))
       }
       ignore(
-        driver.handle_transport_event(
-          DatagramSendCapabilityChanged({
-            enabled: capability.enabled,
-            max_length: capability.max_length,
-          }),
-        ),
+        driver.handle_transport_event(DatagramSendCapabilityChanged(capability)),
       )
       let operations = driver.operations()
       match operations.start() {

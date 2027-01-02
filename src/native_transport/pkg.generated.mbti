@@ -73,7 +73,7 @@ pub fn Connection::close(Self, error_code? : Int64, clock? : () -> UInt64) -> Un
 pub fn Connection::connect_h3_with_trust(String, Int32, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn Connection::connect_with_alpn(String, Int32, alpn~ : Bytes, extra_alpn? : Bytes, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn Connection::connect_with_trust(String, Int32, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
-pub fn Connection::datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
+pub fn Connection::datagram_send_capability(Self) -> @primitives.DatagramSendCapability raise TransportError
 pub fn Connection::has_stream_capacity(Self) -> Bool raise TransportError
 pub fn Connection::initial_destination_connection_id(Self) -> Bytes? raise TransportError
 pub fn Connection::negotiated_alpn(Self) -> Bytes? raise TransportError
@@ -88,15 +88,6 @@ pub fn Connection::send_datagram(Self, Bytes) -> DatagramSendId raise TransportE
 pub fn Connection::stop_receiving(Self, Int64, Int64) -> Unit raise TransportError
 pub impl ConnectionOps for Connection
 pub impl NativeConnectionOps for Connection
-
-#derive(Eq, @debug.Debug)
-pub(all) struct DatagramSendCapability {
-  enabled : Bool
-  max_length : Int32
-}
-pub fn DatagramSendCapability::equal(Self, Self) -> Bool
-pub fn DatagramSendCapability::not_equal(Self, Self) -> Bool
-pub fn DatagramSendCapability::to_repr(Self) -> @debug.Repr
 
 #derive(Eq, Hash, @debug.Debug)
 pub(all) struct DatagramSendId(Int64)
@@ -128,7 +119,7 @@ pub(all) enum Event {
   StreamStarted(@session.StreamId, @primitives.StreamDirection)
   StreamData(@session.StreamId, Bytes)
   Datagram(Bytes)
-  DatagramSendCapabilityChanged(DatagramSendCapability)
+  DatagramSendCapabilityChanged(@primitives.DatagramSendCapability)
   DatagramSendStateChanged(DatagramSendId, DatagramSendState)
   StreamFinished(@session.StreamId)
   StreamClosed(@session.StreamId)
@@ -352,7 +343,7 @@ pub fn WebTransportAdapter::abort_send_stream(Self, Int64, Int64) -> Unit raise 
 pub fn WebTransportAdapter::close(Self, error_code? : Int64, clock? : () -> UInt64) -> Unit
 pub fn WebTransportAdapter::close_connection(Self, Int64) -> Unit
 pub fn WebTransportAdapter::close_connection_now(Self, Int64, clock? : () -> UInt64) -> Unit
-pub fn WebTransportAdapter::datagram_send_capability(Self) -> DatagramSendCapability
+pub fn WebTransportAdapter::datagram_send_capability(Self) -> @primitives.DatagramSendCapability
 pub fn WebTransportAdapter::handshake_error(Self) -> String?
 pub fn WebTransportAdapter::initial_destination_connection_id(Self) -> Bytes? raise TransportError
 pub fn WebTransportAdapter::is_terminal(Self) -> Bool
@@ -360,7 +351,7 @@ pub fn WebTransportAdapter::negotiated_alpn(Self) -> Bytes? raise TransportError
 pub fn WebTransportAdapter::negotiated_protocol(Self) -> String?
 pub fn WebTransportAdapter::negotiated_version(Self) -> @protocol.Version?
 pub fn WebTransportAdapter::new_client(Connection, String, String, String, TransportConfig) -> Self
-pub fn WebTransportAdapter::new_server(Connection, Int64, String, TransportConfig, initial_capability? : DatagramSendCapability?) -> Self
+pub fn WebTransportAdapter::new_server(Connection, Int64, String, TransportConfig, initial_capability? : @primitives.DatagramSendCapability?) -> Self
 pub fn WebTransportAdapter::next_event(Self, Int32) -> Event raise TransportError
 pub fn WebTransportAdapter::on_close(Self, () -> Unit) -> Unit
 pub fn WebTransportAdapter::on_raw_event(Self, Event) -> Unit
@@ -382,7 +373,7 @@ pub struct WebTransportConnection {
 pub fn WebTransportConnection::close(Self, error_code? : Int64, clock? : () -> UInt64) -> Unit
 pub fn WebTransportConnection::close_connection_now(Self, Int64, clock? : () -> UInt64) -> Unit
 pub fn WebTransportConnection::connect_with_trust(String, Int32, path? : String, authority? : String?, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
-pub fn WebTransportConnection::datagram_send_capability(Self) -> DatagramSendCapability
+pub fn WebTransportConnection::datagram_send_capability(Self) -> @primitives.DatagramSendCapability
 pub fn WebTransportConnection::initial_destination_connection_id(Self) -> Bytes? raise TransportError
 pub fn WebTransportConnection::negotiated_alpn(Self) -> Bytes? raise TransportError
 pub fn WebTransportConnection::negotiated_protocol(Self) -> String?
@@ -400,6 +391,8 @@ pub(all) enum WebTransportRole {
 }
 
 // Type aliases
+pub using @primitives {type DatagramSendCapability}
+
 pub using @primitives {type StreamDirection}
 
 // Traits
@@ -421,6 +414,6 @@ pub(open) trait NativeConnectionOps : ConnectionOps {
   fn offered_version(Self) -> @protocol.Version
   fn negotiated_alpn(Self) -> Bytes? raise TransportError
   fn negotiated_version(Self) -> @protocol.Version? raise TransportError
-  fn datagram_send_capability(Self) -> DatagramSendCapability raise TransportError
+  fn datagram_send_capability(Self) -> @primitives.DatagramSendCapability raise TransportError
   fn close_connection_now(Self, Int64, () -> UInt64) -> Unit
 }

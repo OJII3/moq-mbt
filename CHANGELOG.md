@@ -103,6 +103,11 @@
   - Affected packages: `primitives`, `session`, `http3`, `native_transport`, `browser_transport`, `native_relay`.
   - `StreamDirection` now has one canonical definition in `primitives`; adapters no longer convert between duplicate direction enums. Immediate close via `NativeConnectionOps::close_connection_now` and the native relay close path use the injected relay/client clock instead of a hard-coded platform clock.
 
+- **Unified datagram send capability and single-copy subgroup frame encoding**
+  - Affected packages: `primitives`, `native_transport`, `browser_transport`, `relay_core`, `native_relay`, `interop_runner`, `protocol`.
+  - `DatagramSendCapability` is now defined once in `primitives`; `native_transport.DatagramSendCapability`, `browser_transport.WebTransportDatagramCapability`, and `relay_core.RelayDatagramCapability` remain as public type aliases, and identity conversion code in native_relay was removed. Field access, literals, and promoted Debug/Eq methods keep working.
+  - Subgroup frame encoding computes the exact header/stream size first and allocates an exact-capacity writer, so `ByteWriter::finish` returns its storage without recopying the payload; encoded wire bytes, validation errors, and encoder state transitions are unchanged.
+
 ## draft22-v0.15.0
 
 ### Breaking changes

@@ -114,7 +114,7 @@ pub fn WebTransportConnection::cancel_stream_read(Self, Int64, Int64) -> @js_cor
 pub fn WebTransportConnection::close(Self, Int64, String) -> Result[Unit, WebTransportError]
 pub fn WebTransportConnection::closed(Self) -> @js_core.Promise[WebTransportClose]
 pub fn WebTransportConnection::connect(String, certificate_hashes? : Array[@arraybuffer.Uint8Array], config? : WebTransportConfig) -> Result[Self, WebTransportError]
-pub fn WebTransportConnection::datagram_capability(Self) -> WebTransportDatagramCapability
+pub fn WebTransportConnection::datagram_capability(Self) -> @primitives.DatagramSendCapability
 pub fn WebTransportConnection::has_datagram_send_capacity(Self, Int32) -> Bool
 pub fn WebTransportConnection::has_outgoing_stream_capacity(Self) -> Bool
 pub fn WebTransportConnection::has_stream_send_capacity(Self, Int32) -> Bool
@@ -132,11 +132,6 @@ pub fn WebTransportConnection::stream_statistics(Self) -> WebTransportStreamStat
 pub fn WebTransportConnection::wait_ready(Self, Int32) -> @js_core.Promise[Result[Bool, WebTransportFailure]]
 pub fn WebTransportConnection::was_closed_locally(Self) -> Bool
 pub fn WebTransportConnection::write_stream(Self, Int64, Bytes, fin? : Bool) -> @js_core.Promise[Result[Unit, WebTransportFailure]]
-
-pub(all) struct WebTransportDatagramCapability {
-  enabled : Bool
-  max_length : Int32
-}
 
 #non_exhaustive
 pub(all) enum WebTransportDatagramError {
@@ -246,5 +241,7 @@ pub fn WebTransportStreamStatistics::to_repr(Self) -> @debug.Repr
 
 // Type aliases
 pub using @primitives {type StreamDirection}
+
+pub using @primitives {type DatagramSendCapability as WebTransportDatagramCapability}
 
 // Traits

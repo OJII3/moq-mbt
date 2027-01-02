@@ -95,7 +95,7 @@ fn write_subgroup_header(writer : ByteWriter, header : SubgroupHeader) -> Unit {
 ///|
 #warnings("-missing_doc")
 pub fn encode_subgroup_header(header : SubgroupHeader) -> Bytes {
-  let writer = ByteWriter::new(capacity=32)
+  let writer = ByteWriter::new(capacity=header.encoded_size())
   write_subgroup_header(writer, header)
   writer.finish()
 }
@@ -550,6 +550,32 @@ fn write_subgroup_frame_with_delta(
 }
 
 ///|
+fn subgroup_object_header_encoded_size(
+  header : SubgroupHeader,
+  delta : UInt64,
+  object_header : SubgroupObjectHeader,
+) -> Int32 {
+  let writer = ByteWriter::new_counter()
+  write_subgroup_object_header(writer, header, delta, object_header)
+  writer.length()
+}
+
+///|
+fn subgroup_frame_header_encoded_size(
+  header : SubgroupHeader,
+  delta : UInt64,
+  frame : SubgroupFrame,
+) -> Int32 {
+  let object_header = SubgroupObjectHeader::{
+    object_id: frame.object_id,
+    status: frame.status,
+    properties: frame.properties,
+    payload_length: frame.payload.length().to_uint64(),
+  }
+  subgroup_object_header_encoded_size(header, delta, object_header)
+}
+
+///|
 #warnings("-missing_doc")
 pub struct SubgroupEncoder {
   header : SubgroupHeader
@@ -580,9 +606,9 @@ pub fn SubgroupEncoder::encode(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let writer = ByteWriter::new(
-    capacity=32 + frame.properties.length() + frame.payload.length(),
-  )
+  let capacity = subgroup_frame_header_encoded_size(self.header, delta, frame) +
+    frame.payload.length()
+  let writer = ByteWriter::new(capacity~)
   write_subgroup_frame_with_delta(writer, self.header, delta, frame)
   self.previous_object_id = Some(frame.object_id)
   Ok(writer.finish())
@@ -606,7 +632,12 @@ pub fn SubgroupEncoder::encode_object_header(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let writer = ByteWriter::new(capacity=32 + object_header.properties.length())
+  let capacity = subgroup_object_header_encoded_size(
+    self.header,
+    delta,
+    object_header,
+  )
+  let writer = ByteWriter::new(capacity~)
   write_subgroup_object_header(writer, self.header, delta, object_header)
   self.previous_object_id = Some(object_header.object_id)
   Ok(writer.finish())
@@ -643,9 +674,9 @@ pub fn encode_subgroup_frame(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let writer = ByteWriter::new(
-    capacity=32 + frame.properties.length() + frame.payload.length(),
-  )
+  let capacity = subgroup_frame_header_encoded_size(header, delta, frame) +
+    frame.payload.length()
+  let writer = ByteWriter::new(capacity~)
   write_subgroup_frame_with_delta(writer, header, delta, frame)
   Ok(writer.finish())
 }
@@ -681,7 +712,10 @@ pub fn encode_subgroup_object_header(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let writer = ByteWriter::new(capacity=32 + object_header.properties.length())
+  let capacity = subgroup_object_header_encoded_size(
+    header, delta, object_header,
+  )
+  let writer = ByteWriter::new(capacity~)
   write_subgroup_object_header(writer, header, delta, object_header)
   Ok(writer.finish())
 }
@@ -694,8 +728,9 @@ pub fn encode_subgroup_stream(
   frames : Array[SubgroupFrame],
   limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
-  let writer = ByteWriter::new(capacity=64)
-  write_subgroup_header(writer, header)
+  let counter = ByteWriter::new_counter()
+  write_subgroup_header(counter, header)
+  let deltas : Array[UInt64] = []
   let mut previous_object_id : UInt64? = None
   for frame in frames {
     let delta = match
@@ -703,8 +738,19 @@ pub fn encode_subgroup_stream(
       Ok(value) => value
       Err(error) => return Err(error)
     }
-    write_subgroup_frame_with_delta(writer, header, delta, frame)
+    deltas.push(delta)
+    write_subgroup_frame_with_delta(counter, header, delta, frame)
     previous_object_id = Some(frame.object_id)
+  }
+  let writer = ByteWriter::new(capacity=counter.length())
+  write_subgroup_header(writer, header)
+  for index in 0..<frames.length() {
+    write_subgroup_frame_with_delta(
+      writer,
+      header,
+      deltas[index],
+      frames[index],
+    )
   }
   Ok(writer.finish())
 }

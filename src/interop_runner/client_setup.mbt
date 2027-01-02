@@ -188,10 +188,7 @@ pub fn setup_client(
   ignore(
     drive_probe_transport_event(
       driver,
-      DatagramSendCapabilityChanged({
-        enabled: capability.enabled,
-        max_length: capability.max_length,
-      }),
+      DatagramSendCapabilityChanged(capability),
     ),
   )
   let mut setup_stream : Int64? = None

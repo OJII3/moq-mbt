@@ -1,9 +1,7 @@
 ///|
+/// WebTransport datagram send capability re-exported from primitives.
 /// Maximum payload length is in bytes.
-pub(all) struct WebTransportDatagramCapability {
-  enabled : Bool
-  max_length : Int32
-}
+pub type WebTransportDatagramCapability = @primitives.DatagramSendCapability
 
 ///|
 #warnings("-missing_doc")

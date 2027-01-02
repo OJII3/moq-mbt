@@ -598,10 +598,7 @@ fn[C : RelayConnectionOps] RelayEngine::add_connection(
             return Closed
           }
         }
-        let capability : @relay_core.RelayDatagramCapability? = Some({
-          enabled: raw.enabled,
-          max_length: raw.max_length,
-        })
+        let capability : @relay_core.RelayDatagramCapability? = Some(raw)
         Connected(capability)
       }
       PeerClosed(_) | LocalClosed(_) | TransportClosed(_) | AllocationFailed => {

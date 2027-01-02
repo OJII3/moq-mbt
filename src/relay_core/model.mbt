@@ -153,13 +153,9 @@ pub fn RelayConfig::default() -> RelayConfig {
 }
 
 ///|
-/// Datagram send capability reported by the transport adapter. `max_length`
+/// Relay datagram send capability re-exported from primitives. `max_length`
 /// is the largest datagram payload the transport can send in bytes.
-#derive(Debug, Eq)
-pub(all) struct RelayDatagramCapability {
-  enabled : Bool
-  max_length : Int32
-}
+pub type RelayDatagramCapability = @primitives.DatagramSendCapability
 
 ///|
 /// Observable relay counters. `unexpected_session_errors` counts session
