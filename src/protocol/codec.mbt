@@ -510,7 +510,7 @@ fn read_key_value_at(
   end : Int32,
   previous : UInt64,
   limits : CodecLimits,
-) -> (UInt64, KeyValue, Int32)? {
+) -> (UInt64, KeyValue, Int32, Int32)? {
   guard read_vi64(input, offset, end) is Some((delta, after_delta)) else {
     return None
   }
@@ -522,14 +522,14 @@ fn read_key_value_at(
     return None
   }
   if (kind & 1UL) == 0UL {
-    Some((kind, VarInt(number), next))
+    Some((kind, VarInt(number), after_delta, next))
   } else {
     if number > track_property_blob_limit(limits) ||
       number > (end - next).to_uint64() {
       return None
     }
     let value_end = next + number.to_int()
-    Some((kind, Blob(next, value_end), value_end))
+    Some((kind, Blob(next, value_end), after_delta, value_end))
   }
 }
 
@@ -551,14 +551,10 @@ fn walk_property_list(
   let mut immutable_seen = false
   while next < end {
     guard read_key_value_at(root, next, end, previous, limits)
-      is Some((kind, value, after)) else {
+      is Some((kind, value, value_offset, after)) else {
       return Err(
         DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, next),
       )
-    }
-    let value_offset = match read_vi64(root, next, end) {
-      Some((_, offset)) => offset
-      None => after
     }
     if kind == property_immutable_properties_kind {
       if !allow_immutable {

@@ -261,4 +261,148 @@ test "qpack malformed field sections fail" {
   assert_eq(decode_qpack_field_section(b"\x00\x00\xff\x24"), None)
   assert_eq(decode_qpack_field_section(b"\x00\x00\x50\x05ab"), None)
   assert_eq(decode_qpack_field_section(b"\x00\x00\x2f\x05ab"), None)
+  assert_eq(decode_qpack_field_section(b"\x00\x00\x29\xff\x00"), None)
+  assert_eq(decode_qpack_field_section(b"\x00\x00\x20\x81\xff"), None)
+}
+
+///|
+fn qpack_test_huffman_encode(bytes : Bytes) -> Bytes {
+  let output : Array[Byte] = []
+  let mut accumulator = 0UL
+  let mut bits = 0
+  for index in 0..<bytes.length() {
+    let symbol = bytes[index].to_int()
+    let code = huffman_codes[symbol]
+    let length = huffman_lengths[symbol]
+    accumulator = (accumulator << length) | code
+    bits += length
+    while bits >= 8 {
+      bits -= 8
+      output.push(((accumulator >> bits) & 0xffUL).to_byte())
+    }
+    accumulator = accumulator & ((1UL << bits) - 1UL)
+  }
+  if bits > 0 {
+    let padding = 8 - bits
+    let all_ones = (1UL << padding) - 1UL
+    output.push(((accumulator << padding) | all_ones).to_byte())
+  }
+  Bytes::from_array(output)
+}
+
+///|
+test "huffman view decode all symbols roundtrip" {
+  let bytes : Array[Byte] = []
+  for symbol in 0..<256 {
+    bytes.push(symbol.to_byte())
+  }
+  let plain = Bytes::from_array(bytes)
+  let encoded = qpack_test_huffman_encode(plain)
+  let decoded = huffman_decode_view(encoded)
+  assert_eq(decoded, Some(plain))
+  assert_eq(decoded, huffman_decode(encoded))
+  let framed = b"\x00" + encoded + b"\x00"
+  assert_eq(huffman_decode_view(framed[1:1 + encoded.length()]), Some(plain))
+}
+
+///|
+test "huffman view decode rejects same invalid input as byte decoder" {
+  let cases : Array[Bytes] = [
+    b"", b"\xff", b"\xff\xff\xff\xff", b"\x00", b"\x07\xff", b"\xf1\xe3\xc2\xe5\xf2\x3a\x6b\xa0\xab\x90\xf4\xff",
+    b"\xa8\xeb\x10\x64\x9c\xbf", b"\xfe", b"\xff\x00",
+  ]
+  for input in cases {
+    assert_eq(huffman_decode_view(input), huffman_decode(input))
+  }
+  assert_eq(huffman_decode_view(b""), Some(b""))
+  assert_eq(huffman_decode_view(b"\xff\xff\xff\xff"), None)
+  assert_eq(huffman_decode_view(b"\x07\xff"), None)
+  assert_eq(huffman_decode_view(b"\x00"), None)
+}
+
+///|
+fn qpack_test_literal_field_section(
+  name : String,
+  value : String,
+  huffman_name : Bool,
+  huffman_value : Bool,
+) -> Bytes {
+  let output : Array[Byte] = [(0 : Byte), (0 : Byte)]
+  let name_bytes = @utf8.encode(name)
+  let name_wire = if huffman_name {
+    qpack_test_huffman_encode(name_bytes)
+  } else {
+    name_bytes
+  }
+  qpack_reference_prefix_int_into(
+    output,
+    name_wire.length().to_uint64(),
+    3,
+    if huffman_name {
+      0x28
+    } else {
+      0x20
+    },
+  )
+  for index in 0..<name_wire.length() {
+    output.push(name_wire[index])
+  }
+  let value_bytes = @utf8.encode(value)
+  let value_wire = if huffman_value {
+    qpack_test_huffman_encode(value_bytes)
+  } else {
+    value_bytes
+  }
+  qpack_reference_prefix_int_into(
+    output,
+    value_wire.length().to_uint64(),
+    7,
+    if huffman_value {
+      0x80
+    } else {
+      0x00
+    },
+  )
+  for index in 0..<value_wire.length() {
+    output.push(value_wire[index])
+  }
+  Bytes::from_array(output)
+}
+
+///|
+test "qpack literal name and value huffman parity across lengths and utf8" {
+  let names : Array[String] = [
+    "",
+    "a",
+    "x-test",
+    "a".repeat(7),
+    "a".repeat(8),
+    "a".repeat(127),
+    "a".repeat(128),
+    "あいう",
+    "header-" + "あ".repeat(10),
+  ]
+  let values : Array[String] = [
+    "",
+    "v",
+    "hello world",
+    "b".repeat(126),
+    "b".repeat(127),
+    "b".repeat(128),
+    "値" + "い".repeat(42),
+    "\"moqt-22\"",
+  ]
+  for name in names {
+    for value in values {
+      let expected = Some([(name, value)])
+      for huffman_name in [false, true] {
+        for huffman_value in [false, true] {
+          let section = qpack_test_literal_field_section(
+            name, value, huffman_name, huffman_value,
+          )
+          assert_eq(decode_qpack_field_section(section), expected)
+        }
+      }
+    }
+  }
 }

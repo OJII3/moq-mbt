@@ -29,19 +29,31 @@ fn control_error(
 }
 
 ///|
-fn read_control_frame_header_view(
+fn read_control_frame_bounds_view(
   input : BytesView,
-) -> DecodeResult[(UInt64, Int32, Int32)] {
-  guard read_vi64_view(input, 0, input.length()) is Some((kind, header)) else {
-    return Incomplete(vi64_required(input, 0))
-  }
+  header : Int32,
+) -> DecodeResult[(Int32, Int32)] {
   if input.length() - header < control_frame_length_bytes {
     return Incomplete(header + control_frame_length_bytes)
   }
   let length = (input[header].to_int() << 8) | input[header + 1].to_int()
   let start = header + control_frame_length_bytes
   let end = start + length
-  Complete((kind, start, end), end)
+  Complete((start, end), end)
+}
+
+///|
+fn read_control_frame_header_view(
+  input : BytesView,
+) -> DecodeResult[(UInt64, Int32, Int32)] {
+  guard read_vi64_view(input, 0, input.length()) is Some((kind, header)) else {
+    return Incomplete(vi64_required(input, 0))
+  }
+  match read_control_frame_bounds_view(input, header) {
+    Complete((start, end), _) => Complete((kind, start, end), end)
+    Incomplete(needed) => Incomplete(needed)
+    Invalid(error) => Invalid(error)
+  }
 }
 
 ///|

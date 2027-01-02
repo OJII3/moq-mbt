@@ -214,14 +214,14 @@ fn qpack_decode_string(input : Bytes, offset : Int32) -> (Bytes, Int32)? {
     return None
   }
   let end = next + length.to_int()
-  let raw = input[next:end].to_owned()
+  let raw = input[next:end]
   if huffman {
-    match huffman_decode(raw) {
+    match huffman_decode_view(raw) {
       Some(decoded) => Some((decoded, end))
       None => None
     }
   } else {
-    Some((raw, end))
+    Some((raw.to_owned(), end))
   }
 }
 
@@ -308,15 +308,15 @@ fn decode_qpack_field_section(input : Bytes) -> Array[(String, String)]? {
         return None
       }
       let name_end = pos + name_length.to_int()
-      let raw_name = input[pos:name_end].to_owned()
+      let raw_name = input[pos:name_end]
       pos = name_end
       let name_bytes = if huffman_name {
-        match huffman_decode(raw_name) {
+        match huffman_decode_view(raw_name) {
           Some(decoded) => decoded
           None => return None
         }
       } else {
-        raw_name
+        raw_name.to_owned()
       }
       let name = match utf8_decode_strict(name_bytes) {
         Some(text) => text

@@ -124,6 +124,11 @@
   - Namespace request completion now propagates `broadcast_namespace_done` encoding failures (and object-stream deadline abort failures) through `Result` instead of silently discarding them; intentional best-effort cleanup paths document why errors are ignored. Added a regression test for namespace-done error propagation.
   - HTTP/3 QPACK field-section encoding precomputes the exact output size and writes into a preallocated array instead of pushing bytes one by one; wire output is unchanged. Added concise contract docs for key NativeClient/BrowserClient facade methods and `TrackName` UTF-8 constructors.
 
+- **Protocol and QPACK decode hot paths**
+  - Affected packages: `protocol`, `http3`.
+  - Property-list walking now reuses the value offset decoded while reading each key-value entry instead of decoding the key vi64 twice; SETUP frame header parsing reuses its already-decoded control frame kind/bounds. Decode errors and wire behavior are unchanged.
+  - QPACK Huffman-coded names/values decode directly from input views without intermediate `to_owned()` copies, and Huffman output uses a bounded preallocated buffer. Invalid-input and all-symbol parity are covered by tests.
+
 ## draft22-v0.15.0
 
 ### Breaking changes

@@ -164,14 +164,14 @@ fn setup_encoded_size(
 
 ///|
 fn setup_frame_header(input : BytesView) -> DecodeResult[(Int32, Int32)] {
-  guard read_vi64_view(input, 0, input.length()) is Some((kind, _)) else {
+  guard read_vi64_view(input, 0, input.length()) is Some((kind, header)) else {
     return Incomplete(vi64_required(input, 0))
   }
   if kind != message_setup {
     return Invalid(DecodeError::new(UnexpectedMessageType(kind), SetupField, 0))
   }
-  match read_control_frame_header_view(input) {
-    Complete((_, start, end), _) => Complete((start, end), end)
+  match read_control_frame_bounds_view(input, header) {
+    Complete((start, end), _) => Complete((start, end), end)
     Incomplete(needed) => Incomplete(needed)
     Invalid(error) => Invalid(error)
   }
