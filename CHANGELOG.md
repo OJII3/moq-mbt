@@ -1,5 +1,29 @@
 # Changelog
 
+## draft22-v0.16.0
+
+### Breaking changes
+
+- **Synchronous native client errors distinguish connect setup and transport failure**
+  - Affected package: `native_transport`, and callers matching `NativeClientError` from `NativeClient::connect` / `NativeClient::from_connection` (including tests, examples, and bridges).
+  - Old API: a `connect_with_trust` failure and a transport failure were both reported as `Connection(TransportError(...))`; `NativeClientError::message` rendered them as `QUIC connection failed: ...` with the transport status embedded in the `TransportError` repr.
+  - New API: `connect_with_trust` failures are reported as `ConnectSetup(TransportError)` with message `could not initialize the QUIC connection: ...`; transport failures are reported as `TransportClosed(status)` with message `QUIC transport failed (status <status>)`. The async APIs report `ConnectTimeout` / `SetupTimeout` with messages `timed out connecting the QUIC transport` / `timed out waiting for the MoQ SETUP handshake`; the synchronous APIs keep reporting `Timeout`. `Connection(...)` remains for other transport errors.
+  - Migration: match `ConnectSetup(error)` and `TransportClosed(status)` instead of `Connection(TransportError(...))` for handshake failures, update code that inspects `NativeClientError::message` text, and use `connect_async` / `from_connection_async` when `ConnectTimeout` / `SetupTimeout` distinction is required. `NativeClientError` remains `#non_exhaustive`.
+
+### Additions
+
+- **Cancellable native client handshake and bounded close**
+  - Affected package: `native_transport`.
+  - New API: `NativeClient::connect_async(...)`, `NativeClient::from_connection_async(...)`, and `NativeClient::close_async(self, error_code~ : Int64 = 0, timeout_ms~ : UInt64 = 0, clock~ : () -> UInt64)`. The async handshake polls with `connection.next_event(0)` and `@async.sleep`, and closes the connection on cancellation or error.
+  - `connect_async` separates `connect_timeout_ms` (QUIC connect) from `setup_timeout_ms` (MoQ SETUP after QUIC connects); `None` defaults to `transport_config.handshake_timeout_ms`. Zero expires immediately. `close_async` uses `timeout_ms` as the graceful-shutdown budget and force-polls with timeout zero at most twice after the deadline.
+  - `NativeClientError` adds `ConnectSetup(TransportError)`, `TransportClosed(Int32)`, `ConnectTimeout`, and `SetupTimeout`. The async APIs report `ConnectTimeout` / `SetupTimeout`; the synchronous APIs keep reporting `Timeout`. `connect` / `connect_async` report `ConnectSetup` when `connect_with_trust` fails and `TransportClosed(status)` when the transport reports a failure, replacing `Connection(TransportError(...))` for those cases. Migration: match the new variants (the enum remains `#non_exhaustive`).
+  - The synchronous `NativeClient::connect` and `NativeClient::from_connection` accept `setup_timeout_ms~ : UInt64? = None`; `None` keeps the legacy single handshake deadline.
+  - New accessors: `NativeClient::session_end() -> @session.SessionEnd?` retains the last `SessionEndedNotice`, and `NativeClient::stream_purpose(StreamId) -> StreamPurpose?` looks up the purpose of the most recent 1024 opened streams.
+
+- **Permanent transport failure classification in `native_transport`**
+  - Affected package: `native_transport`.
+  - New API: `transport_status_is_permanent(status : Int32) -> Bool`, `transport_failure_is_permanent(failure : @session.TransportFailure) -> Bool`, and `session_end_is_terminal(end : @session.SessionEnd) -> Bool`. Local and peer closes are retryable; `Transport(Backend(code))` is classified by the MsQuic status / Linux and macOS errno rules.
+
 ## draft22-v0.15.0
 
 ### Breaking changes

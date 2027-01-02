@@ -60,6 +60,10 @@ pub impl NativeConnectionOps for Connection with fn close_connection_now(
 pub(all) enum NativeClientError {
   /// The QUIC connection failed while connecting or pumping events.
   Connection(TransportError)
+  /// The QUIC connection could not be initialized before the handshake.
+  ConnectSetup(TransportError)
+  /// The QUIC transport failed with this MsQuic status.
+  TransportClosed(Int32)
   /// The TLS handshake selected an ALPN this build does not implement.
   UnsupportedAlpn(String)
   /// The local SETUP options were rejected by the session.
@@ -72,6 +76,10 @@ pub(all) enum NativeClientError {
   SessionEnded(@session.SessionEnd)
   /// The peer closed the connection.
   PeerClosed(Int64)
+  /// No QUIC connection was established before the connect deadline.
+  ConnectTimeout
+  /// No MoQ SETUP arrived before the setup deadline.
+  SetupTimeout
   /// No handshake or notice arrived before the timeout.
   Timeout
 }
@@ -84,6 +92,9 @@ pub extend NativeClientError with @moonbitlang/core/debug.Debug::{to_repr}
 pub fn NativeClientError::message(self : NativeClientError) -> String {
   match self {
     Connection(error) => "QUIC connection failed: \{(error.to_repr())}"
+    ConnectSetup(error) =>
+      "could not initialize the QUIC connection: \{(error.to_repr())}"
+    TransportClosed(status) => "QUIC transport failed (status \{status})"
     UnsupportedAlpn(alpn) =>
       "transport negotiated an unsupported MoQ ALPN: \{alpn}"
     InvalidSetup(error) => "invalid client setup: \{error.message()}"
@@ -91,6 +102,8 @@ pub fn NativeClientError::message(self : NativeClientError) -> String {
     DriverFailed(reason) => "session driver failed: \{(reason.to_repr())}"
     SessionEnded(end) => "session ended: \{(end.to_repr())}"
     PeerClosed(code) => "connection closed by the peer (code \{code})"
+    ConnectTimeout => "timed out connecting the QUIC transport"
+    SetupTimeout => "timed out waiting for the MoQ SETUP handshake"
     Timeout => "timed out waiting for the MoQ SETUP handshake"
   }
 }
@@ -116,12 +129,156 @@ struct NativeClient[C] {
   version : @protocol.Version
   notices : @deque.Deque[@session.SessionNotice]
   opened : @deque.Deque[(@session.StreamPurpose, @session.StreamId)]
+  stream_purposes : Map[@session.StreamId, @session.StreamPurpose]
+  stream_purpose_order : @deque.Deque[@session.StreamId]
   clock : () -> UInt64
   mut close_code : Int64?
+  mut session_end : @session.SessionEnd?
 }
 
 ///|
 let native_client_handshake_slice_ms : Int32 = 100
+
+///|
+let native_client_poll_sleep_ms : Int32 = 1
+
+///|
+/// Bounded FIFO history for `stream_purpose`: 1024 entries covers the default
+/// active-stream window (64 per direction) with ample room for recently
+/// finished streams while keeping per-client memory bounded on long-lived
+/// sessions. Older stream IDs are evicted and return `None`.
+let native_client_stream_purpose_limit : Int32 = 1024
+
+///|
+/// Begin a non-blocking close for a failed or cancelled async handshake. The
+/// connection is abandoned after at most two forced close polls so a stalled
+/// shutdown cannot hold the cooperative scheduler.
+fn[C : NativeConnectionOps] native_client_abandon_connection(
+  connection : C,
+) -> Unit {
+  ConnectionOps::close_connection(connection, 0)
+  ignore(
+    ConnectionOps::poll_close_connection(connection, monotonic_now_ms(), 0UL),
+  )
+  ignore(
+    ConnectionOps::poll_close_connection(connection, monotonic_now_ms(), 0UL),
+  )
+}
+
+///|
+/// Process one connect-phase transport event. Returns the ready client once
+/// `Connected` has been observed and the session has been started, `None` for
+/// events that do not finish the connect phase, and an error for terminal
+/// events. The connection itself is left open; callers own cleanup on error.
+fn[C : NativeConnectionOps] native_client_connect_event(
+  connection : C,
+  event : Event,
+  setup : @protocol.Setup,
+  session_config : @session.SessionConfig,
+  driver_config : @driver.SessionDriverConfig,
+  clock : () -> UInt64,
+) -> Result[NativeClient[C]?, NativeClientError] {
+  match event {
+    Connected => {
+      let negotiated_version : @protocol.Version? = connection.negotiated_version() catch {
+        error => return Err(Connection(error))
+      }
+      let version = match negotiated_version {
+        Some(value) => value
+        None => {
+          let negotiated : Bytes? = connection.negotiated_alpn() catch {
+            error => return Err(Connection(error))
+          }
+          return match negotiated {
+            Some(alpn) => Err(UnsupportedAlpn(@utf8.decode_lossy(alpn)))
+            None =>
+              Err(
+                Connection(
+                  TransportError("transport did not report a negotiated ALPN"),
+                ),
+              )
+          }
+        }
+      }
+      let session = match
+        @session.Session::new(Client, version, setup, config=session_config) {
+        Ok(value) => value
+        Err(error) => return Err(InvalidSetup(error))
+      }
+      let driver = QuicSessionDriver::new(
+        connection,
+        session,
+        driver_config~,
+        clock~,
+      )
+      let capability = connection.datagram_send_capability() catch {
+        error => return Err(Connection(error))
+      }
+      ignore(
+        driver.handle_transport_event(
+          DatagramSendCapabilityChanged({
+            enabled: capability.enabled,
+            max_length: capability.max_length,
+          }),
+        ),
+      )
+      let operations = driver.operations()
+      match operations.start() {
+        Ok(_) => ()
+        Err(error) => return Err(Start(error))
+      }
+      let client = NativeClient::{
+        connection,
+        driver,
+        version,
+        notices: @deque.from_array([]),
+        opened: @deque.from_array([]),
+        stream_purposes: Map([]),
+        stream_purpose_order: @deque.from_array([]),
+        clock,
+        close_code: None,
+        session_end: None,
+      }
+      client.drain_driver()
+      Ok(Some(client))
+    }
+    PeerClosed(code) => Err(PeerClosed(code))
+    TransportClosed(status) => Err(TransportClosed(status))
+    AllocationFailed =>
+      Err(Connection(TransportError("transport allocation failed")))
+    _ => Ok(None)
+  }
+}
+
+///|
+/// Feed one notice observed while waiting for the peer SETUP. Returns `true`
+/// once the handshake is complete and `false` when the notice was queued as
+/// early output.
+fn native_client_setup_notice(
+  notice : @session.SessionNotice,
+  early : Array[@session.SessionNotice],
+) -> Result[Bool, NativeClientError] {
+  match notice {
+    Control(HandshakeCompleteNotice(_)) => Ok(true)
+    Lifecycle(SessionEndedNotice(end)) => Err(SessionEnded(end))
+    _ => {
+      early.push(notice)
+      Ok(false)
+    }
+  }
+}
+
+///|
+/// Restore notices received before SETUP ahead of any later notices, keeping
+/// their original order.
+fn[C] NativeClient::restore_early_notices(
+  self : NativeClient[C],
+  early : Array[@session.SessionNotice],
+) -> Unit {
+  for index in 0..<early.length() {
+    self.notices.push_front(early[early.length() - 1 - index])
+  }
+}
 
 ///|
 /// Connect to a native MoQ endpoint, negotiate the version from the ALPN, and
@@ -131,6 +288,14 @@ let native_client_handshake_slice_ms : Int32 = 100
 /// `trust` selects how the server certificate is verified. `version` is the
 /// MoQ version offered in TLS ALPN and passed to `Connection::connect_with_trust`.
 /// `handshake_timeout_ms` defaults to `transport_config.handshake_timeout_ms`.
+/// When `setup_timeout_ms` is `None`, it bounds the whole synchronous handshake
+/// as a single deadline shared by connect and SETUP. When `setup_timeout_ms`
+/// is `Some(value)`, `handshake_timeout_ms` bounds only the QUIC connect phase
+/// and the MoQ SETUP phase starts a fresh `value`-millisecond deadline after
+/// QUIC connects, so the SETUP deadline can exceed the connect deadline. A
+/// zero timeout expires immediately. This synchronous API reports timeouts as
+/// `Timeout`; use `connect_async` for separate `ConnectTimeout` /
+/// `SetupTimeout` reporting.
 pub fn NativeClient::connect(
   host : String,
   port : Int32,
@@ -141,6 +306,7 @@ pub fn NativeClient::connect(
   session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
   handshake_timeout_ms~ : UInt64? = None,
+  setup_timeout_ms~ : UInt64? = None,
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[Connection], NativeClientError] {
   let connection = Connection::connect_with_trust(
@@ -150,7 +316,7 @@ pub fn NativeClient::connect(
     config=transport_config,
     version~,
   ) catch {
-    error => return Err(Connection(error))
+    error => return Err(ConnectSetup(error))
   }
   let handshake_timeout = match handshake_timeout_ms {
     Some(value) => value
@@ -162,6 +328,7 @@ pub fn NativeClient::connect(
     session_config~,
     driver_config~,
     handshake_timeout_ms=handshake_timeout,
+    setup_timeout_ms~,
     clock~,
   )
 }
@@ -171,18 +338,26 @@ pub fn NativeClient::connect(
 /// not have been accepted or connected into a session yet. The facade waits
 /// for the TLS handshake, selects the session version from the negotiated
 /// ALPN, starts the session, and waits for the peer SETUP.
+///
+/// `handshake_timeout_ms` bounds the QUIC connect phase in milliseconds.
+/// `setup_timeout_ms` is `None` by default, which keeps the legacy single
+/// deadline for connect and SETUP; `Some(value)` bounds only the MoQ SETUP
+/// phase after QUIC connects. A zero timeout expires immediately. This
+/// synchronous API reports timeouts as `Timeout`; use
+/// `from_connection_async` for separate `ConnectTimeout` / `SetupTimeout`.
 pub fn[C : NativeConnectionOps] NativeClient::from_connection(
   connection : C,
   setup : @protocol.Setup,
   session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
   driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
   handshake_timeout_ms~ : UInt64 = TransportConfig::default().handshake_timeout_ms.to_uint64(),
+  setup_timeout_ms~ : UInt64? = None,
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[C], NativeClientError] {
-  let deadline = clock() + handshake_timeout_ms
-  let mut connected = false
-  while !connected {
-    if clock() >= deadline {
+  let connect_deadline = clock() + handshake_timeout_ms
+  let mut client : NativeClient[C]? = None
+  while client is None {
+    if clock() >= connect_deadline {
       connection.close_connection_now(0)
       return Err(Timeout)
     }
@@ -192,107 +367,32 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
         return Err(Connection(error))
       }
     }
-    match event {
-      Connected => connected = true
-      PeerClosed(code) => {
+    match
+      native_client_connect_event(
+        connection, event, setup, session_config, driver_config, clock,
+      ) {
+      Ok(Some(value)) => client = Some(value)
+      Ok(None) => ()
+      Err(error) => {
         connection.close_connection_now(0)
-        return Err(PeerClosed(code))
-      }
-      TransportClosed(status) => {
-        connection.close_connection_now(0)
-        return Err(
-          Connection(TransportError("QUIC transport failed (status \{status})")),
-        )
-      }
-      AllocationFailed => {
-        connection.close_connection_now(0)
-        return Err(Connection(TransportError("transport allocation failed")))
-      }
-      _ => ()
-    }
-  }
-  let negotiated_version : @protocol.Version? = connection.negotiated_version() catch {
-    error => {
-      connection.close_connection_now(0)
-      return Err(Connection(error))
-    }
-  }
-  let version = match negotiated_version {
-    Some(value) => value
-    None => {
-      let negotiated : Bytes? = connection.negotiated_alpn() catch {
-        error => {
-          connection.close_connection_now(0)
-          return Err(Connection(error))
-        }
-      }
-      connection.close_connection_now(0)
-      return match negotiated {
-        Some(alpn) => Err(UnsupportedAlpn(@utf8.decode_lossy(alpn)))
-        None =>
-          Err(
-            Connection(
-              TransportError("transport did not report a negotiated ALPN"),
-            ),
-          )
+        return Err(error)
       }
     }
   }
-  let session = match
-    @session.Session::new(Client, version, setup, config=session_config) {
-    Ok(value) => value
-    Err(error) => {
-      connection.close_connection_now(0)
-      return Err(InvalidSetup(error))
-    }
+  let client = client.unwrap()
+  let setup_deadline = match setup_timeout_ms {
+    Some(value) => clock() + value
+    None => connect_deadline
   }
-  let driver = QuicSessionDriver::new(
-    connection,
-    session,
-    driver_config~,
-    clock~,
-  )
-  let capability = connection.datagram_send_capability() catch {
-    error => {
-      connection.close_connection_now(0)
-      return Err(Connection(error))
-    }
-  }
-  ignore(
-    driver.handle_transport_event(
-      DatagramSendCapabilityChanged({
-        enabled: capability.enabled,
-        max_length: capability.max_length,
-      }),
-    ),
-  )
-  let operations = driver.operations()
-  match operations.start() {
-    Ok(_) => ()
-    Err(error) => {
-      connection.close_connection_now(0)
-      return Err(Start(error))
-    }
-  }
-  let client = NativeClient::{
-    connection,
-    driver,
-    version,
-    notices: @deque.from_array([]),
-    opened: @deque.from_array([]),
-    clock,
-    close_code: None,
-  }
-  client.drain_driver()
   let early : Array[@session.SessionNotice] = []
   let mut handshake_complete = false
   while !handshake_complete {
     let now = clock()
-    if now >= deadline {
+    if now >= setup_deadline {
       client.close()
       return Err(Timeout)
     }
-    let remaining = deadline - now
+    let remaining = setup_deadline - now
     let wait : Int32 = if remaining >
       native_client_handshake_slice_ms.to_uint64() {
       native_client_handshake_slice_ms
@@ -301,13 +401,13 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
     }
     match client.next_notice(timeout_ms=wait) {
       Ok(Value(notice)) =>
-        match notice {
-          Control(HandshakeCompleteNotice(_)) => handshake_complete = true
-          Lifecycle(SessionEndedNotice(end)) => {
+        match native_client_setup_notice(notice, early) {
+          Ok(true) => handshake_complete = true
+          Ok(false) => ()
+          Err(error) => {
             client.close()
-            return Err(SessionEnded(end))
+            return Err(error)
           }
-          _ => early.push(notice)
         }
       Ok(Timeout) => ()
       Ok(Ended) => {
@@ -324,9 +424,139 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
       }
     }
   }
-  for index in 0..<early.length() {
-    client.notices.push_front(early[early.length() - 1 - index])
+  client.restore_early_notices(early)
+  Ok(client)
+}
+
+///|
+/// Connect to a native MoQ endpoint without blocking the cooperative scheduler
+/// and wait until the peer's SETUP has been received. This is the cancellable
+/// counterpart of `connect`: polling uses non-blocking transport reads and
+/// `@async.sleep`, and cancellation closes the connection before returning.
+///
+/// `connect_timeout_ms` bounds the QUIC connect phase in milliseconds and
+/// defaults to `transport_config.handshake_timeout_ms`. `setup_timeout_ms`
+/// bounds the MoQ SETUP phase after QUIC connects and defaults to
+/// `transport_config.handshake_timeout_ms` for compatibility with the legacy
+/// shared handshake timeout. Both are measured on `clock`; zero expires
+/// immediately. The returned client uses `clock` (default
+/// `monotonic_now_ms`) as its session clock.
+pub async fn NativeClient::connect_async(
+  host : String,
+  port : Int32,
+  setup : @protocol.Setup,
+  trust~ : Trust = System,
+  version~ : @protocol.Version = Draft22,
+  transport_config~ : TransportConfig = TransportConfig::default(),
+  session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
+  driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
+  connect_timeout_ms~ : UInt64? = None,
+  setup_timeout_ms~ : UInt64? = None,
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
+) -> Result[NativeClient[Connection], NativeClientError] {
+  let connection = Connection::connect_with_trust(
+    host,
+    port,
+    trust~,
+    config=transport_config,
+    version~,
+  ) catch {
+    error => return Err(ConnectSetup(error))
   }
+  let connect_timeout = match connect_timeout_ms {
+    Some(value) => value
+    None => transport_config.handshake_timeout_ms.to_uint64()
+  }
+  let setup_timeout = match setup_timeout_ms {
+    Some(value) => value
+    None => transport_config.handshake_timeout_ms.to_uint64()
+  }
+  NativeClient::from_connection_async(
+    connection,
+    setup,
+    session_config~,
+    driver_config~,
+    connect_timeout_ms=connect_timeout,
+    setup_timeout_ms=setup_timeout,
+    clock~,
+  )
+}
+
+///|
+/// Drive the QUIC connect and MoQ SETUP handshake over any
+/// `NativeConnectionOps` connection without blocking the cooperative
+/// scheduler. `connect_timeout_ms` bounds the QUIC connect phase in
+/// milliseconds and `setup_timeout_ms` bounds the MoQ SETUP phase after QUIC
+/// connects; both are measured on `clock` and zero expires immediately.
+/// Cancellation and every error path close the connection before returning.
+pub async fn[C : NativeConnectionOps] NativeClient::from_connection_async(
+  connection : C,
+  setup : @protocol.Setup,
+  session_config~ : @session.SessionConfig = @session.SessionConfig::default(),
+  driver_config~ : @driver.SessionDriverConfig = @driver.SessionDriverConfig::default(),
+  connect_timeout_ms~ : UInt64 = TransportConfig::default().handshake_timeout_ms.to_uint64(),
+  setup_timeout_ms~ : UInt64 = TransportConfig::default().handshake_timeout_ms.to_uint64(),
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
+) -> Result[NativeClient[C], NativeClientError] {
+  let mut handoff = false
+  defer (if !handoff { native_client_abandon_connection(connection) })
+  let connect_deadline = clock() + connect_timeout_ms
+  let mut client : NativeClient[C]? = None
+  while client is None {
+    let event = connection.next_event(0) catch {
+      error => return Err(Connection(error))
+    }
+    match event {
+      Timeout =>
+        if clock() >= connect_deadline {
+          return Err(ConnectTimeout)
+        } else {
+          @async.sleep(native_client_poll_sleep_ms)
+        }
+      _ =>
+        match
+          native_client_connect_event(
+            connection, event, setup, session_config, driver_config, clock,
+          ) {
+          Ok(Some(value)) => client = Some(value)
+          Ok(None) =>
+            if clock() >= connect_deadline {
+              return Err(ConnectTimeout)
+            }
+          Err(error) => return Err(error)
+        }
+    }
+  }
+  let client = client.unwrap()
+  let setup_deadline = clock() + setup_timeout_ms
+  let early : Array[@session.SessionNotice] = []
+  let mut handshake_complete = false
+  while !handshake_complete {
+    match client.next_notice(timeout_ms=0) {
+      Ok(Value(notice)) =>
+        match native_client_setup_notice(notice, early) {
+          Ok(true) => handshake_complete = true
+          Ok(false) => if clock() >= setup_deadline { return Err(SetupTimeout) }
+          Err(error) => return Err(error)
+        }
+      Ok(Timeout) =>
+        if clock() >= setup_deadline {
+          return Err(SetupTimeout)
+        } else {
+          @async.sleep(native_client_poll_sleep_ms)
+        }
+      Ok(Ended) => {
+        let code = match client.close_code {
+          Some(value) => value
+          None => 0L
+        }
+        return Err(PeerClosed(code))
+      }
+      Err(error) => return Err(error)
+    }
+  }
+  client.restore_early_notices(early)
+  handoff = true
   Ok(client)
 }
 
@@ -334,6 +564,33 @@ pub fn[C : NativeConnectionOps] NativeClient::from_connection(
 /// The MoQ version selected for this session from the transport negotiation.
 pub fn[C] NativeClient::version(self : NativeClient[C]) -> @protocol.Version {
   self.version
+}
+
+///|
+/// The last `SessionEndedNotice` observed by this client, if any. Useful for
+/// classifying whether a session end is terminal; retained after the notice is
+/// drained from `next_notice` / `take_notices`.
+pub fn[C] NativeClient::session_end(
+  self : NativeClient[C],
+) -> @session.SessionEnd? {
+  self.session_end
+}
+
+///|
+/// The purpose of a stream opened by this client's session, or `None` when the
+/// stream is unknown or has been evicted from the bounded history. The history
+/// retains the most recent 1024 opened streams (FIFO) as a bounded best-effort
+/// lookup: a long-lived session with more streams returns `None` for older
+/// IDs, so callers that must classify arbitrarily old streams should record
+/// the mapping when the opened stream or notice is observed. Streams are
+/// recorded when opened streams are drained from the driver, before terminal
+/// stream notices are consumed, so a notice's stream can still be looked up
+/// after cleanup.
+pub fn[C] NativeClient::stream_purpose(
+  self : NativeClient[C],
+  stream : @session.StreamId,
+) -> @session.StreamPurpose? {
+  self.stream_purposes.get(stream)
 }
 
 ///|
@@ -392,6 +649,53 @@ pub fn[C : NativeConnectionOps] NativeClient::close(
 ) -> Unit {
   self.driver.pump.begin_close(error_code~)
   self.connection.close_connection_now(error_code)
+}
+
+///|
+/// Close the connection without blocking the cooperative scheduler.
+/// `timeout_ms` is the graceful-shutdown budget in milliseconds, measured on
+/// `clock` (default `monotonic_now_ms`). The graceful poll timeout is
+/// `max(1, timeout_ms / 2)` so a stalled shutdown fits within the budget; after
+/// the deadline, or immediately when `timeout_ms` is zero, forced shutdown is
+/// polled with `timeout_ms = 0` at most twice. This function is `nocancel` so
+/// shutdown cannot be interrupted midway and leave the connection unreleased.
+pub async fn[C : NativeConnectionOps] NativeClient::close_async(
+  self : NativeClient[C],
+  error_code~ : Int64 = 0,
+  timeout_ms~ : UInt64 = 0,
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
+) -> Unit nocancel {
+  self.driver.pump.begin_close(error_code~)
+  let deadline = clock() + timeout_ms
+  let grace_ms : UInt64 = if timeout_ms == 0UL {
+    0UL
+  } else {
+    let half = timeout_ms / 2UL
+    if half < 1UL {
+      1UL
+    } else {
+      half
+    }
+  }
+  if grace_ms > 0UL {
+    let mut released = self.driver.pump.poll_close(clock(), grace_ms)
+    while !released && clock() < deadline {
+      @async.protect_from_cancel(async fn() {
+        @async.sleep(native_client_poll_sleep_ms)
+      })
+      released = self.driver.pump.poll_close(clock(), grace_ms)
+    }
+    if released {
+      return
+    }
+  }
+  let mut attempts = 0
+  while attempts < 2 {
+    if self.driver.pump.poll_close(clock(), 0UL) {
+      break
+    }
+    attempts += 1
+  }
 }
 
 ///|
@@ -503,12 +807,42 @@ fn[C : NativeConnectionOps, T] NativeClient::wait_for(
 fn[C : ConnectionOps] NativeClient::drain_driver(
   self : NativeClient[C],
 ) -> Unit {
-  for notice in self.driver.take_notices() {
-    self.notices.push_back(notice)
-  }
   for opened in self.driver.take_opened_streams() {
-    self.opened.push_back(opened)
+    self.record_opened(opened.0, opened.1)
   }
+  for notice in self.driver.take_notices() {
+    self.record_notice(notice)
+  }
+}
+
+///|
+fn[C] NativeClient::record_opened(
+  self : NativeClient[C],
+  purpose : @session.StreamPurpose,
+  stream : @session.StreamId,
+) -> Unit {
+  if !self.stream_purposes.contains(stream) {
+    while self.stream_purpose_order.length() >=
+          native_client_stream_purpose_limit {
+      let oldest = self.stream_purpose_order.pop_front().unwrap()
+      self.stream_purposes.remove(oldest)
+    }
+    self.stream_purpose_order.push_back(stream)
+  }
+  self.stream_purposes.set(stream, purpose)
+  self.opened.push_back((purpose, stream))
+}
+
+///|
+fn[C] NativeClient::record_notice(
+  self : NativeClient[C],
+  notice : @session.SessionNotice,
+) -> Unit {
+  match notice {
+    Lifecycle(SessionEndedNotice(end)) => self.session_end = Some(end)
+    _ => ()
+  }
+  self.notices.push_back(notice)
 }
 
 ///|
@@ -574,8 +908,8 @@ fn[C : ConnectionOps] NativeClient::deliver_event(
 ) -> Result[Bool, NativeClientError] {
   let result = self.driver.deliver_transport_event(
     event,
-    fn(notice) { self.notices.push_back(notice) },
-    fn(purpose, stream) { self.opened.push_back((purpose, stream)) },
+    fn(notice) { self.record_notice(notice) },
+    fn(purpose, stream) { self.record_opened(purpose, stream) },
   )
   self.drain_driver()
   match result {

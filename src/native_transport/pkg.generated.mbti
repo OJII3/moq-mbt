@@ -17,6 +17,12 @@ pub fn moq_code_to_application_error_code(Int64) -> UInt32
 
 pub fn moq_code_to_webtransport_error_code(Int64) -> Int64
 
+pub fn session_end_is_terminal(@session.SessionEnd) -> Bool
+
+pub fn transport_failure_is_permanent(@session.TransportFailure) -> Bool
+
+pub fn transport_status_is_permanent(Int32) -> Bool
+
 pub fn webtransport_error_code_to_moq_code(UInt64) -> Int64
 
 // Errors
@@ -148,8 +154,11 @@ pub fn ExecutionProfile::to_repr(Self) -> @debug.Repr
 type NativeClient[C]
 pub fn[C] NativeClient::backpressured(Self[C]) -> Bool
 pub fn[C : NativeConnectionOps] NativeClient::close(Self[C], error_code? : Int64) -> Unit
-pub fn NativeClient::connect(String, Int32, @protocol.Setup, trust? : Trust, version? : @protocol.Version, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
-pub fn[C : NativeConnectionOps] NativeClient::from_connection(C, @protocol.Setup, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[C], NativeClientError]
+pub async fn[C : NativeConnectionOps] NativeClient::close_async(Self[C], error_code? : Int64, timeout_ms? : UInt64, clock? : () -> UInt64) -> Unit nocancel
+pub fn NativeClient::connect(String, Int32, @protocol.Setup, trust? : Trust, version? : @protocol.Version, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64?, setup_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
+pub async fn NativeClient::connect_async(String, Int32, @protocol.Setup, trust? : Trust, version? : @protocol.Version, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, connect_timeout_ms? : UInt64?, setup_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
+pub fn[C : NativeConnectionOps] NativeClient::from_connection(C, @protocol.Setup, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, setup_timeout_ms? : UInt64?, clock? : () -> UInt64) -> Result[Self[C], NativeClientError]
+pub async fn[C : NativeConnectionOps] NativeClient::from_connection_async(C, @protocol.Setup, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, connect_timeout_ms? : UInt64, setup_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[C], NativeClientError]
 pub fn[C] NativeClient::input_backpressured(Self[C]) -> Bool
 pub fn[C] NativeClient::is_closed(Self[C]) -> Bool
 pub fn[C] NativeClient::next_deadline_ms(Self[C]) -> UInt64?
@@ -158,6 +167,8 @@ pub fn[C : NativeConnectionOps] NativeClient::next_opened_stream(Self[C], timeou
 #deprecated
 pub fn NativeClient::open(String, Int32, @protocol.Setup, trust? : Trust, transport_config? : TransportConfig, session_config? : @session.SessionConfig, driver_config? : @driver.SessionDriverConfig, handshake_timeout_ms? : UInt64, clock? : () -> UInt64) -> Result[Self[Connection], NativeClientError]
 pub fn[C : NativeConnectionOps] NativeClient::operations(Self[C]) -> @driver.SessionOperations
+pub fn[C] NativeClient::session_end(Self[C]) -> @session.SessionEnd?
+pub fn[C] NativeClient::stream_purpose(Self[C], @session.StreamId) -> @session.StreamPurpose?
 pub fn[C : NativeConnectionOps] NativeClient::take_notices(Self[C]) -> Array[@session.SessionNotice]
 pub fn[C : NativeConnectionOps] NativeClient::take_opened_streams(Self[C]) -> Array[(@session.StreamPurpose, @session.StreamId)]
 pub fn[C : NativeConnectionOps] NativeClient::tick(Self[C]) -> Unit
@@ -167,12 +178,16 @@ pub fn[C] NativeClient::version(Self[C]) -> @protocol.Version
 #derive(@debug.Debug)
 pub(all) enum NativeClientError {
   Connection(TransportError)
+  ConnectSetup(TransportError)
+  TransportClosed(Int32)
   UnsupportedAlpn(String)
   InvalidSetup(@session.SessionError)
   Start(@driver.SessionOperationError)
   DriverFailed(@driver.SessionDriverFailureReason)
   SessionEnded(@session.SessionEnd)
   PeerClosed(Int64)
+  ConnectTimeout
+  SetupTimeout
   Timeout
 }
 pub fn NativeClientError::message(Self) -> String
