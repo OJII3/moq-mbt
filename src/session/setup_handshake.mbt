@@ -3,7 +3,7 @@
 #derive(Debug, Eq)
 #non_exhaustive
 pub(all) enum HandshakeError {
-  InvalidSetup(@protocol.CodecError)
+  InvalidSetup(@protocol.DecodeError)
   DuplicateControlStream
   ControlStreamClosed
   InvalidServerPath
@@ -14,6 +14,29 @@ pub(all) enum HandshakeError {
   BufferLimitExceeded
   InvalidAuthTokenStructure
   InvalidAuthTokenAlias
+}
+
+///|
+/// A user-facing description of the handshake failure, including the decode
+/// field and offset detail carried by `InvalidSetup`.
+pub fn HandshakeError::message(self : HandshakeError) -> String {
+  match self {
+    InvalidSetup(cause) =>
+      "SETUP is malformed or cannot be encoded: \{cause.message()}"
+    DuplicateControlStream => "Peer opened more than one control stream"
+    ControlStreamClosed => "The control stream was closed"
+    InvalidServerPath => "Server SETUP must not contain PATH"
+    InvalidServerAuthority => "Server SETUP must not contain AUTHORITY"
+    MalformedPath => "Client SETUP PATH is malformed"
+    MalformedAuthority => "Client SETUP AUTHORITY is malformed"
+    AlreadyCompleted => "The handshake has already completed"
+    BufferLimitExceeded =>
+      "Control stream receive buffer limit exceeded during SETUP"
+    InvalidAuthTokenStructure =>
+      "SETUP Authorization Token structure is malformed"
+    InvalidAuthTokenAlias =>
+      "SETUP must not contain Authorization Token DELETE or USE_ALIAS"
+  }
 }
 
 ///|
@@ -75,6 +98,17 @@ fn SetupHandshakeState::new(
         completed: false,
       })
   }
+}
+
+///|
+/// Local SETUP encoding failures become handshake errors with the same cause
+/// and location detail; errors without a structural field point at SETUP.
+fn setup_decode_error(error : @protocol.EncodeError) -> @protocol.DecodeError {
+  @protocol.DecodeError::new(
+    error.cause(),
+    error.field().unwrap_or(SetupField),
+    error.offset(),
+  )
 }
 
 ///|
@@ -148,7 +182,7 @@ fn SetupHandshakeState::receive(
       }
       Ok(Pending)
     }
-    Invalid(error) => Err(InvalidSetup(error.cause()))
+    Invalid(error) => Err(InvalidSetup(error))
     Complete(frame_length, _) => {
       let already = self.buffer.length()
       let needed = if frame_length > already {
@@ -173,7 +207,7 @@ fn SetupHandshakeState::receive(
       let input = self.buffer.to_bytes()
       match @protocol.decode_setup(input) {
         Incomplete(_) => Ok(Pending)
-        Invalid(error) => Err(InvalidSetup(error.cause()))
+        Invalid(error) => Err(InvalidSetup(error))
         Complete(setup, consumed) => {
           match validate(setup) {
             Some(error) => return Err(error)
@@ -243,6 +277,17 @@ fn validate_client_peer_setup(setup : @protocol.Setup) -> HandshakeError? {
 
 ///|
 pub extend HandshakeError with @moonbitlang/core/debug.Debug::{to_repr}
+
+///|
+pub impl Show for HandshakeError with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend HandshakeError with Show::{output}
+
+///|
+pub extend HandshakeError with Show::{to_string}
 
 ///|
 pub extend HandshakeError with Eq::{equal, not_equal}

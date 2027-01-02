@@ -3,6 +3,7 @@ package "OJII3/moq-mbt/native_transport"
 
 import {
   "OJII3/moq-mbt/driver",
+  "OJII3/moq-mbt/http3",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
   "moonbitlang/core/debug",
@@ -39,6 +40,7 @@ pub(all) suberror TransportError {
   DatagramSendQueueFull
   DatagramSendAllocationFailed
   DatagramSendFailed(Int32)
+  WebTransportFrame(@http3.WebTransportFrameError)
 }
 pub fn TransportError::message(Self) -> String
 pub fn TransportError::output(Self, &Logger) -> Unit

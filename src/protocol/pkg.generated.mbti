@@ -578,9 +578,11 @@ pub(all) struct DecodeError {
 }
 pub fn DecodeError::cause(Self) -> CodecError
 pub fn DecodeError::classification(Self) -> CodecErrorClass
+pub fn DecodeError::field(Self) -> DecodeField
 pub fn DecodeError::message(Self) -> String
 pub fn DecodeError::new(CodecError, DecodeField, Int32) -> Self
 pub fn DecodeError::offending_type(Self) -> UInt64?
+pub fn DecodeError::offset(Self) -> Int32
 pub fn DecodeError::output(Self, &Logger) -> Unit
 pub fn DecodeError::to_string(Self) -> String
 pub impl Show for DecodeError

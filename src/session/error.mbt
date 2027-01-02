@@ -2,23 +2,7 @@
 /// A user-facing description of the error.
 pub fn SessionError::message(self : SessionError) -> String {
   match self {
-    Handshake(InvalidSetup(cause)) =>
-      "SETUP is malformed or cannot be encoded: \{cause.message()}"
-    Handshake(DuplicateControlStream) =>
-      "Peer opened more than one control stream"
-    Handshake(ControlStreamClosed) => "The control stream was closed"
-    Handshake(InvalidServerPath) => "Server SETUP must not contain PATH"
-    Handshake(InvalidServerAuthority) =>
-      "Server SETUP must not contain AUTHORITY"
-    Handshake(MalformedPath) => "Client SETUP PATH is malformed"
-    Handshake(MalformedAuthority) => "Client SETUP AUTHORITY is malformed"
-    Handshake(AlreadyCompleted) => "The handshake has already completed"
-    Handshake(BufferLimitExceeded) =>
-      "Control stream receive buffer limit exceeded during SETUP"
-    Handshake(InvalidAuthTokenStructure) =>
-      "SETUP Authorization Token structure is malformed"
-    Handshake(InvalidAuthTokenAlias) =>
-      "SETUP must not contain Authorization Token DELETE or USE_ALIAS"
+    Handshake(error) => error.message()
     Track(AliasMismatch) => "Track alias does not match the request"
     Track(UnexpectedMessage) =>
       "Track message is unexpected in the current state"

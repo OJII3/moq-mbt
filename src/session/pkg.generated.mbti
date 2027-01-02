@@ -95,7 +95,7 @@ pub(all) enum FetchNotice {
 #non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum HandshakeError {
-  InvalidSetup(@protocol.CodecError)
+  InvalidSetup(@protocol.DecodeError)
   DuplicateControlStream
   ControlStreamClosed
   InvalidServerPath
@@ -109,8 +109,12 @@ pub(all) enum HandshakeError {
 }
 pub fn HandshakeError::close_code(Self) -> UInt64
 pub fn HandshakeError::equal(Self, Self) -> Bool
+pub fn HandshakeError::message(Self) -> String
 pub fn HandshakeError::not_equal(Self, Self) -> Bool
+pub fn HandshakeError::output(Self, &Logger) -> Unit
 pub fn HandshakeError::to_repr(Self) -> @debug.Repr
+pub fn HandshakeError::to_string(Self) -> String
+pub impl Show for HandshakeError
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)

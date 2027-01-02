@@ -21,6 +21,18 @@
   - Removed APIs: `browser_transport.WebTransportStreamDirection` (use `StreamDirection`); `http3.Client::on_stream_stopped`, `http3.Server::on_stream_stopped` (use `on_send_stopped`), `http3.moq_code_to_webtransport_error_code`, `http3.webtransport_error_code_to_moq_code`, `http3.moq_code_to_application_error_code`, and `http3.moq_code_application_error_code` (use `@native_transport.moq_code_to_webtransport_error_code`, `@native_transport.webtransport_error_code_to_moq_code`, and `@native_transport.moq_code_to_application_error_code`); `native_transport.NativeClient::open` (use `NativeClient::connect`); `protocol.request_error_internal`, `protocol.FetchPoint`, and `protocol.range_filters_invalid_spec` (use `request_error_internal_error`, `FetchLocation`, and `range_filter_spec_invalid`); `vi64.encoded_width_of` and `vi64.decoded_width_of` (use `Vi64Width::from_encoded` / `Vi64Width::from_decoded`).
   - Migration: update references to the replacements listed above.
 
+- **HTTP/3 WebTransport frame encoders return `Result` instead of aborting**
+  - Affected packages: `http3`, `native_transport`.
+  - Old API: `http3.webtransport_uni_preamble`, `http3.webtransport_bidi_preamble`, and `http3.http_datagram_prefix` returned `Bytes` and aborted on negative IDs or values outside the QUIC varint range.
+  - New API: those functions return `Result[Bytes, http3.WebTransportFrameError]` (`NegativeSessionId`, `NegativeStreamId`, `VarintOutOfRange`, with `message()` / `Show`). `TransportError` adds `WebTransportFrame(@http3.WebTransportFrameError)`; the native WebTransport adapter converts encoding failures into that structured error.
+  - Migration: call `.unwrap()` where the ID is already known valid, or match `Err(WebTransportFrameError)` and handle it.
+
+- **`HandshakeError::InvalidSetup` now carries `DecodeError`**
+  - Affected packages: `session`, `protocol`.
+  - Old API: `HandshakeError::InvalidSetup(@protocol.CodecError)` discarded the decode field and byte offset; `HandshakeError` had no `message()` / `Show`.
+  - New API: `HandshakeError::InvalidSetup(@protocol.DecodeError)` preserves cause, field, and offset for received SETUP errors; local SETUP encode failures are converted with `SetupField` when no field is present. Added `HandshakeError::message` / `Show`, and `DecodeError::field` / `DecodeError::offset` accessors. `SessionError::message` delegates handshake messages to `HandshakeError::message`.
+  - Migration: match `InvalidSetup(error)` and inspect `error.cause()` / `error.field()` / `error.offset()` or use `error.message()`.
+
 ### Additions
 
 - **Cancellable native client handshake and bounded close**
@@ -51,7 +63,7 @@
 
 - **HTTP/3 WebTransport buffering and frame encoding**
   - Affected package: `http3`.
-  - Buffered WebTransport stream data now uses the chunked `ByteQueue` instead of pushing each received byte into an array, and the WebTransport frame builders in `webtransport_frames.mbt` preallocate their output instead of appending byte by byte. Public signatures and wire output are unchanged.
+  - Buffered WebTransport stream data now uses the chunked `ByteQueue` instead of pushing each received byte into an array, and the WebTransport frame builders in `webtransport_frames.mbt` preallocate their output instead of appending byte by byte. Wire output is unchanged (the encoder signatures changed separately as noted above).
 
 - **Relay forwarding and driver queue hot paths**
   - Affected packages: `relay_core`, `driver`.

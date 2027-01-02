@@ -120,6 +120,9 @@ test "codec error messages include offending kinds and structural locations" {
     ParameterField,
     7,
   )
+  assert_eq(decode.cause(), UnsupportedParameter(0x99))
+  assert_eq(decode.field(), ParameterField)
+  assert_eq(decode.offset(), 7)
   assert_eq(
     decode.message(),
     "Unsupported message parameter type 153 (field message parameter at offset 7)",
@@ -131,6 +134,8 @@ test "codec error messages include offending kinds and structural locations" {
     SetupOptionField,
     5,
   )
+  assert_eq(encode.field(), Some(SetupOptionField))
+  assert_eq(encode.offset(), 5)
   assert_eq(
     encode.message(),
     "Invalid value for SETUP option 3 (field SETUP option at offset 5)",

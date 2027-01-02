@@ -27,6 +27,7 @@ fn wt_disabled_datagram_capability() -> DatagramSendCapability {
 fn wt_transport_error_message(error : TransportError) -> String {
   match error {
     TransportError(message) => message
+    WebTransportFrame(error) => error.message()
     _ => "transport error"
   }
 }
@@ -492,7 +493,11 @@ fn WebTransportAdapter::adjusted_datagram_capability(
   if !capability.enabled {
     return wt_disabled_datagram_capability()
   }
-  let prefix_length = @http3.http_datagram_prefix(session_id).length()
+  let prefix = match @http3.http_datagram_prefix(session_id) {
+    Ok(prefix) => prefix
+    Err(_) => return wt_disabled_datagram_capability()
+  }
+  let prefix_length = prefix.length()
   let max_length = capability.max_length - prefix_length
   if max_length > 0 {
     { enabled: true, max_length, }
@@ -1065,10 +1070,12 @@ pub fn WebTransportAdapter::open_uni_stream(
   self : WebTransportAdapter,
 ) -> Int64 raise TransportError {
   let session_id = self.require_session_id()
+  let preamble = match @http3.webtransport_uni_preamble(session_id) {
+    Ok(preamble) => preamble
+    Err(error) => raise WebTransportFrame(error)
+  }
   let stream = self.raw.open_uni()
-  self.local_wt_streams[stream] = WtPending(
-    @http3.webtransport_uni_preamble(session_id),
-  )
+  self.local_wt_streams[stream] = WtPending(preamble)
   stream
 }
 
@@ -1078,10 +1085,12 @@ pub fn WebTransportAdapter::open_bidi_stream(
   self : WebTransportAdapter,
 ) -> Int64 raise TransportError {
   let session_id = self.require_session_id()
+  let preamble = match @http3.webtransport_bidi_preamble(session_id) {
+    Ok(preamble) => preamble
+    Err(error) => raise WebTransportFrame(error)
+  }
   let stream = self.raw.open_bidi()
-  self.local_wt_streams[stream] = WtPending(
-    @http3.webtransport_bidi_preamble(session_id),
-  )
+  self.local_wt_streams[stream] = WtPending(preamble)
   stream
 }
 
@@ -1118,7 +1127,11 @@ pub fn WebTransportAdapter::send_datagram_bytes(
   if bytes.length() > capability.max_length {
     raise DatagramTooLarge(bytes.length(), capability.max_length)
   }
-  let payload = @http3.http_datagram_prefix(session_id) + bytes
+  let prefix = match @http3.http_datagram_prefix(session_id) {
+    Ok(prefix) => prefix
+    Err(error) => raise WebTransportFrame(error)
+  }
+  let payload = prefix + bytes
   self.raw.send_datagram(payload)
 }
 

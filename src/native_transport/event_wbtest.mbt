@@ -41,6 +41,10 @@ test "transport error messages include sizes, status, and detail" {
     DatagramSendFailed(-7).message(),
     "Datagram send failed with status -7",
   )
+  assert_eq(
+    WebTransportFrame(NegativeSessionId).message(),
+    "WebTransport frame encoding failed: WebTransport session ID must be non-negative",
+  )
   let errors : Array[TransportError] = [
     ConnectionClosed,
     ServerClosed,
@@ -52,6 +56,7 @@ test "transport error messages include sizes, status, and detail" {
     DatagramSendQueueFull,
     DatagramSendAllocationFailed,
     DatagramSendFailed(1),
+    WebTransportFrame(NegativeStreamId),
   ]
   for error in errors {
     assert_eq(error.to_string(), error.message())

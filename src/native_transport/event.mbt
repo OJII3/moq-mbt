@@ -15,6 +15,9 @@ pub(all) suberror TransportError {
   DatagramSendQueueFull
   DatagramSendAllocationFailed
   DatagramSendFailed(Int32)
+  /// Encoding a WebTransport stream preamble or datagram prefix failed for
+  /// the supplied session or stream identifier.
+  WebTransportFrame(@http3.WebTransportFrameError)
 }
 
 ///|
@@ -39,6 +42,8 @@ pub fn TransportError::message(self : TransportError) -> String {
     DatagramSendQueueFull => "Datagram send queue is full"
     DatagramSendAllocationFailed => "Datagram send allocation failed"
     DatagramSendFailed(status) => "Datagram send failed with status \{status}"
+    WebTransportFrame(error) =>
+      "WebTransport frame encoding failed: \{error.message()}"
   }
 }
 

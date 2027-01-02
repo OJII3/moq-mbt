@@ -187,12 +187,38 @@ test "encoding and setup errors include the underlying codec detail" {
     encoding.message(),
     "Cannot encode a protocol message: Invalid value for SETUP option 3 (field SETUP option at offset 5)",
   )
-  let invalid_setup : SessionError = Handshake(InvalidSetup(MalformedOptions))
+  let invalid_setup : SessionError = Handshake(
+    InvalidSetup(@protocol.DecodeError::new(MalformedOptions, SetupField, 0)),
+  )
   assert_eq(
     invalid_setup.message(),
-    "SETUP is malformed or cannot be encoded: SETUP options are malformed",
+    "SETUP is malformed or cannot be encoded: SETUP options are malformed (field SETUP at offset 0)",
   )
   assert_eq(encoding.to_string(), encoding.message())
+}
+
+///|
+test "handshake errors expose user-facing messages and Show" {
+  let invalid_setup = InvalidSetup(
+    @protocol.DecodeError::new(MalformedOptions, SetupOptionField, 4),
+  )
+  assert_eq(
+    invalid_setup.message(),
+    "SETUP is malformed or cannot be encoded: SETUP options are malformed (field SETUP option at offset 4)",
+  )
+  assert_eq(invalid_setup.to_string(), invalid_setup.message())
+  assert_eq(
+    HandshakeError::InvalidServerPath.message(),
+    "Server SETUP must not contain PATH",
+  )
+  assert_eq(
+    HandshakeError::BufferLimitExceeded.to_string(),
+    "Control stream receive buffer limit exceeded during SETUP",
+  )
+  assert_eq(
+    SessionError::Handshake(InvalidServerPath).message(),
+    HandshakeError::InvalidServerPath.message(),
+  )
 }
 
 ///|

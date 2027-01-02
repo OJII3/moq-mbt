@@ -19,17 +19,17 @@ pub fn http3_data_frame(Bytes) -> Bytes
 
 pub fn http3_error_to_webtransport(UInt64) -> UInt32?
 
-pub fn http_datagram_prefix(Int64) -> Bytes
+pub fn http_datagram_prefix(Int64) -> Result[Bytes, WebTransportFrameError]
 
 pub let max_close_code : Int64
 
 pub let max_close_reason_bytes : Int32
 
-pub fn webtransport_bidi_preamble(Int64) -> Bytes
+pub fn webtransport_bidi_preamble(Int64) -> Result[Bytes, WebTransportFrameError]
 
 pub fn webtransport_error_to_http3(UInt32) -> UInt64
 
-pub fn webtransport_uni_preamble(Int64) -> Bytes
+pub fn webtransport_uni_preamble(Int64) -> Result[Bytes, WebTransportFrameError]
 
 // Errors
 
@@ -103,6 +103,18 @@ pub(all) enum StreamDirection {
   Unidirectional
   Bidirectional
 }
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum WebTransportFrameError {
+  NegativeSessionId
+  NegativeStreamId
+  VarintOutOfRange
+}
+pub fn WebTransportFrameError::message(Self) -> String
+pub fn WebTransportFrameError::output(Self, &Logger) -> Unit
+pub fn WebTransportFrameError::to_string(Self) -> String
+pub impl Show for WebTransportFrameError
 
 // Type aliases
 

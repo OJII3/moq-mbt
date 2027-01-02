@@ -13,7 +13,7 @@ pub fn ClientHandshake::new(
   buffer_limit~ : UInt64 = default_handshake_buffer_limit,
 ) -> Result[ClientHandshake, HandshakeError] {
   match SetupHandshakeState::new(version, setup, buffer_limit) {
-    Err(error) => Err(InvalidSetup(error.cause()))
+    Err(error) => Err(InvalidSetup(setup_decode_error(error)))
     Ok(state) => Ok({ state, })
   }
 }

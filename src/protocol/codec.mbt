@@ -311,6 +311,18 @@ pub fn DecodeError::cause(self : DecodeError) -> CodecError {
 }
 
 ///|
+/// The structural field where decoding failed.
+pub fn DecodeError::field(self : DecodeError) -> DecodeField {
+  self.field
+}
+
+///|
+/// The byte offset in the decoder input where decoding failed.
+pub fn DecodeError::offset(self : DecodeError) -> Int32 {
+  self.offset
+}
+
+///|
 #warnings("-missing_doc")
 pub fn DecodeError::classification(self : DecodeError) -> CodecErrorClass {
   self.cause.classification()

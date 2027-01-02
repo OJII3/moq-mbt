@@ -44,6 +44,7 @@ fn transport_failure_from_error(
     SendTooLarge(_, _) | DatagramTooLarge(_, _) => Internal
     DatagramSendUnavailable | DatagramSendAllocationFailed => Unavailable
     DatagramSendFailed(status) => Backend(status.to_int64())
+    WebTransportFrame(_) => Internal
     TransportError(_) => Unavailable
   }
 }

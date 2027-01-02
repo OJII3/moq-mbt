@@ -1,15 +1,15 @@
 ///|
 test "webtransport stream preambles" {
-  assert_eq(@http3.webtransport_uni_preamble(0L), b"\x40\x54\x00")
-  assert_eq(@http3.webtransport_bidi_preamble(0L), b"\x40\x41\x00")
-  let uni = @http3.webtransport_uni_preamble(1000L)
+  assert_eq(@http3.webtransport_uni_preamble(0L).unwrap(), b"\x40\x54\x00")
+  assert_eq(@http3.webtransport_bidi_preamble(0L).unwrap(), b"\x40\x41\x00")
+  let uni = @http3.webtransport_uni_preamble(1000L).unwrap()
   let (stream_type, after_type) = @http3.decode_quic_varint(uni, 0).unwrap()
   assert_eq(stream_type, 0x54UL)
   assert_eq(
     @http3.decode_quic_varint(uni, after_type),
     Some((1000UL, uni.length())),
   )
-  let bidi = @http3.webtransport_bidi_preamble(1000L)
+  let bidi = @http3.webtransport_bidi_preamble(1000L).unwrap()
   let (signal, after_signal) = @http3.decode_quic_varint(bidi, 0).unwrap()
   assert_eq(signal, 0x41UL)
   assert_eq(
@@ -20,10 +20,60 @@ test "webtransport stream preambles" {
 
 ///|
 test "http datagram prefix uses quarter stream id" {
-  assert_eq(@http3.http_datagram_prefix(0L), b"\x00")
-  assert_eq(@http3.http_datagram_prefix(4L), b"\x01")
-  assert_eq(@http3.http_datagram_prefix(400L), b"\x40\x64")
-  assert_eq(@http3.http_datagram_prefix(8L), b"\x02")
+  assert_eq(@http3.http_datagram_prefix(0L).unwrap(), b"\x00")
+  assert_eq(@http3.http_datagram_prefix(4L).unwrap(), b"\x01")
+  assert_eq(@http3.http_datagram_prefix(400L).unwrap(), b"\x40\x64")
+  assert_eq(@http3.http_datagram_prefix(8L).unwrap(), b"\x02")
+}
+
+///|
+test "webtransport preambles reject invalid session ids" {
+  assert_eq(@http3.webtransport_uni_preamble(-1L), Err(NegativeSessionId))
+  assert_eq(@http3.webtransport_bidi_preamble(-1L), Err(NegativeSessionId))
+  let max = 0x3fffffffffffffffL
+  assert_eq(@http3.webtransport_uni_preamble(max + 1L), Err(VarintOutOfRange))
+  assert_eq(@http3.webtransport_bidi_preamble(max + 1L), Err(VarintOutOfRange))
+  assert_eq(
+    @http3.webtransport_uni_preamble(0x7fffffffffffffffL),
+    Err(VarintOutOfRange),
+  )
+  assert_eq(
+    @http3.webtransport_bidi_preamble(0x7fffffffffffffffL),
+    Err(VarintOutOfRange),
+  )
+  assert_eq(@http3.webtransport_uni_preamble(max).unwrap().length(), 10)
+  assert_eq(@http3.webtransport_bidi_preamble(max).unwrap().length(), 10)
+}
+
+///|
+test "http datagram prefix rejects negative stream ids" {
+  assert_eq(@http3.http_datagram_prefix(-1L), Err(NegativeStreamId))
+  assert_eq(@http3.http_datagram_prefix(-4L), Err(NegativeStreamId))
+  assert_eq(
+    @http3.http_datagram_prefix(0x7fffffffffffffffL).unwrap(),
+    @http3.encode_quic_varint(0x1fffffffffffffffUL).unwrap(),
+  )
+}
+
+///|
+test "webtransport frame error messages and show" {
+  assert_eq(
+    @http3.NegativeSessionId.message(),
+    "WebTransport session ID must be non-negative",
+  )
+  assert_eq(@http3.NegativeStreamId.message(), "stream ID must be non-negative")
+  assert_eq(
+    @http3.VarintOutOfRange.message(),
+    "QUIC varint value exceeds 2^62 - 1",
+  )
+  let errors : Array[@http3.WebTransportFrameError] = [
+    NegativeSessionId,
+    NegativeStreamId,
+    VarintOutOfRange,
+  ]
+  for error in errors {
+    assert_eq(error.to_string(), error.message())
+  }
 }
 
 ///|
@@ -105,14 +155,24 @@ test "webtransport preambles match shortest varint encoding across widths" {
       session_id.reinterpret_as_uint64(),
     ).unwrap()
     assert_eq(
-      @http3.webtransport_uni_preamble(session_id),
+      @http3.webtransport_uni_preamble(session_id).unwrap(),
       @http3.encode_quic_varint(0x54UL).unwrap() + encoded_id,
     )
     assert_eq(
-      @http3.webtransport_bidi_preamble(session_id),
+      @http3.webtransport_bidi_preamble(session_id).unwrap(),
       @http3.encode_quic_varint(0x41UL).unwrap() + encoded_id,
     )
   }
+  let max = 0x3fffffffffffffffL
+  let encoded_max = @http3.encode_quic_varint(0x3fffffffffffffffUL).unwrap()
+  assert_eq(
+    @http3.webtransport_uni_preamble(max).unwrap(),
+    @http3.encode_quic_varint(0x54UL).unwrap() + encoded_max,
+  )
+  assert_eq(
+    @http3.webtransport_bidi_preamble(max).unwrap(),
+    @http3.encode_quic_varint(0x41UL).unwrap() + encoded_max,
+  )
 }
 
 ///|
@@ -121,6 +181,6 @@ test "datagram prefix matches shortest varint encoding across widths" {
     let expected = @http3.encode_quic_varint(
       (stream_id / 4L).reinterpret_as_uint64(),
     ).unwrap()
-    assert_eq(@http3.http_datagram_prefix(stream_id), expected)
+    assert_eq(@http3.http_datagram_prefix(stream_id).unwrap(), expected)
   }
 }

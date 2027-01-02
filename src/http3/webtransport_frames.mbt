@@ -90,52 +90,101 @@ pub fn http3_data_frame(payload : Bytes) -> Bytes {
 }
 
 ///|
-/// WebTransport unidirectional data stream preamble: stream type 0x54 followed
-/// by `session_id` (draft-02 §4.1). Aborts when `session_id` is negative or
-/// exceeds 2^62 - 1.
-pub fn webtransport_uni_preamble(session_id : Int64) -> Bytes {
+/// Error returned when a WebTransport frame or datagram prefix cannot be
+/// encoded from the supplied identifier.
+#derive(Debug, Eq)
+#non_exhaustive
+pub(all) enum WebTransportFrameError {
+  /// The WebTransport session ID is negative.
+  NegativeSessionId
+  /// The HTTP/3 stream ID is negative.
+  NegativeStreamId
+  /// The identifier exceeds the largest QUIC varint value (2^62 - 1).
+  VarintOutOfRange
+}
+
+///|
+/// A user-facing description of the frame encoding error.
+pub fn WebTransportFrameError::message(self : WebTransportFrameError) -> String {
+  match self {
+    NegativeSessionId => "WebTransport session ID must be non-negative"
+    NegativeStreamId => "stream ID must be non-negative"
+    VarintOutOfRange => "QUIC varint value exceeds 2^62 - 1"
+  }
+}
+
+///|
+pub impl Show for WebTransportFrameError with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend WebTransportFrameError with Show::{output}
+
+///|
+pub extend WebTransportFrameError with Show::{to_string}
+
+///|
+fn encode_webtransport_stream_preamble(
+  signal : UInt64,
+  session_id : Int64,
+) -> Result[Bytes, WebTransportFrameError] {
   if session_id < 0L {
-    abort("WebTransport session ID must be non-negative")
+    return Err(NegativeSessionId)
   }
   let value = session_id.reinterpret_as_uint64()
+  if value > 0x3fffffffffffffffUL {
+    return Err(VarintOutOfRange)
+  }
   let output = FixedArray::make(
-    quic_varint_length(h3_stream_webtransport) + quic_varint_length(value),
+    quic_varint_length(signal) + quic_varint_length(value),
     (0 : Byte),
   )
-  let offset = write_quic_varint_at(output, 0, h3_stream_webtransport)
+  let offset = write_quic_varint_at(output, 0, signal)
   let _ = write_quic_varint_at(output, offset, value)
-  Bytes::from_array(output)
+  Ok(Bytes::from_array(output))
+}
+
+///|
+/// WebTransport unidirectional data stream preamble: stream type 0x54 followed
+/// by `session_id` (draft-02 §4.1). Returns `Err(NegativeSessionId)` when
+/// `session_id` is negative and `Err(VarintOutOfRange)` when it exceeds
+/// 2^62 - 1.
+pub fn webtransport_uni_preamble(
+  session_id : Int64,
+) -> Result[Bytes, WebTransportFrameError] {
+  encode_webtransport_stream_preamble(h3_stream_webtransport, session_id)
 }
 
 ///|
 /// WebTransport bidirectional data stream preamble: signal 0x41 followed by
-/// `session_id` (draft-02 §4.1). Aborts when `session_id` is negative or
-/// exceeds 2^62 - 1.
-pub fn webtransport_bidi_preamble(session_id : Int64) -> Bytes {
-  if session_id < 0L {
-    abort("WebTransport session ID must be non-negative")
-  }
-  let value = session_id.reinterpret_as_uint64()
-  let output = FixedArray::make(
-    quic_varint_length(h3_signal_webtransport_bidi) + quic_varint_length(value),
-    (0 : Byte),
-  )
-  let offset = write_quic_varint_at(output, 0, h3_signal_webtransport_bidi)
-  let _ = write_quic_varint_at(output, offset, value)
-  Bytes::from_array(output)
+/// `session_id` (draft-02 §4.1). Returns `Err(NegativeSessionId)` when
+/// `session_id` is negative and `Err(VarintOutOfRange)` when it exceeds
+/// 2^62 - 1.
+pub fn webtransport_bidi_preamble(
+  session_id : Int64,
+) -> Result[Bytes, WebTransportFrameError] {
+  encode_webtransport_stream_preamble(h3_signal_webtransport_bidi, session_id)
 }
 
 ///|
 /// HTTP Datagram payload prefix for a CONNECT stream: the Quarter Stream ID
-/// varint (`stream_id / 4`, RFC 9297). Aborts when `stream_id` is negative.
-pub fn http_datagram_prefix(stream_id : Int64) -> Bytes {
+/// varint (`stream_id / 4`, RFC 9297). Returns `Err(NegativeStreamId)` when
+/// `stream_id` is negative; `VarintOutOfRange` is retained defensively but
+/// cannot occur for a non-negative `Int64` stream ID.
+pub fn http_datagram_prefix(
+  stream_id : Int64,
+) -> Result[Bytes, WebTransportFrameError] {
   if stream_id < 0L {
-    abort("stream ID must be non-negative")
+    return Err(NegativeStreamId)
   }
   let value = (stream_id / 4L).reinterpret_as_uint64()
+  if value > 0x3fffffffffffffffUL {
+    return Err(VarintOutOfRange)
+  }
   let output = FixedArray::make(quic_varint_length(value), (0 : Byte))
   let _ = write_quic_varint_at(output, 0, value)
-  Bytes::from_array(output)
+  Ok(Bytes::from_array(output))
 }
 
 ///|
