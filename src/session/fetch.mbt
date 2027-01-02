@@ -313,6 +313,7 @@ priv struct InboundFetchDataStream {
   request_id : RequestId
   mut pending_frame_length : Int32?
   mut pending_header_validation_length : Int32?
+  mut pending_scan_length : Int32?
   decoder : @protocol.FetchDataDecoder?
 }
 

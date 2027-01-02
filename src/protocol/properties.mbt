@@ -290,6 +290,213 @@ pub fn validate_prior_gap_values(
 }
 
 ///|
+/// Summary of an Object Property list after `validate_object_property_values`.
+/// Absent Immutable Properties and Prior Gaps are `None`.
+pub struct ObjectPropertyInfo {
+  immutable : Bytes?
+  group_gap : UInt64?
+  object_gap : UInt64?
+}
+
+///|
+/// Raw nested Key-Value-Pair bytes of Immutable Properties (0x0B), or `None`
+/// when absent.
+pub fn ObjectPropertyInfo::immutable_properties(
+  self : ObjectPropertyInfo,
+) -> Bytes? {
+  self.immutable
+}
+
+///|
+/// Prior Group ID Gap (0x3C) value, or `None` when absent.
+pub fn ObjectPropertyInfo::prior_group_id_gap(
+  self : ObjectPropertyInfo,
+) -> UInt64? {
+  self.group_gap
+}
+
+///|
+/// Prior Object ID Gap (0x3E) value, or `None` when absent.
+pub fn ObjectPropertyInfo::prior_object_id_gap(
+  self : ObjectPropertyInfo,
+) -> UInt64? {
+  self.object_gap
+}
+
+///|
+/// Validates one Object Property list (mutable and Immutable Properties) in a
+/// single walk and returns its summary. In order, rejects: structural errors
+/// and nested/duplicate Immutable Properties; Mandatory Track Property kinds
+/// (0x4000-0x7FFF) at offset 0; malformed or duplicate Prior Group/Object ID
+/// Gaps; then Prior Gaps larger than `group_id` or `object_id` (Draft 22
+/// §10.8-§10.9). Errors carry the same causes and offsets as the individual
+/// property helpers.
+pub fn validate_object_property_values(
+  properties : Bytes,
+  group_id : UInt64,
+  object_id : UInt64,
+  limits~ : CodecLimits = CodecLimits::default(),
+) -> Result[ObjectPropertyInfo, DecodeError] {
+  validate_object_property_values_inner(
+    properties, group_id, object_id, true, limits,
+  )
+}
+
+///|
+/// Same validation as `validate_object_property_values` without materializing
+/// the summary, for callers that only need the validation result.
+fn validate_object_property_values_only(
+  properties : Bytes,
+  group_id : UInt64,
+  object_id : UInt64,
+  limits : CodecLimits,
+) -> Result[Unit, DecodeError] {
+  match
+    validate_object_property_values_inner(
+      properties, group_id, object_id, false, limits,
+    ) {
+    Ok(_) => Ok(())
+    Err(error) => Err(error)
+  }
+}
+
+///|
+fn validate_object_property_values_inner(
+  properties : Bytes,
+  group_id : UInt64,
+  object_id : UInt64,
+  capture_immutable : Bool,
+  limits : CodecLimits,
+) -> Result[ObjectPropertyInfo, DecodeError] {
+  let mut immutable : Bytes? = None
+  let mut mandatory = false
+  let mut group_first : (UInt64, Int32)? = None
+  let mut group_error : DecodeError? = None
+  let mut object_first : (UInt64, Int32)? = None
+  let mut object_error : DecodeError? = None
+  match
+    walk_properties(
+      properties,
+      fn(kind, value, offset) {
+        if capture_immutable && kind == property_immutable_properties_kind {
+          match value {
+            Blob(start, end) =>
+              immutable = Some(properties[start:end].to_owned())
+            VarInt(_) => ()
+          }
+        }
+        if kind >= track_property_mandatory_min &&
+          kind <= track_property_mandatory_max {
+          mandatory = true
+        }
+        if kind == object_property_prior_group_id_gap_kind &&
+          group_error is None {
+          match value {
+            VarInt(number) =>
+              match group_first {
+                None => group_first = Some((number, offset))
+                Some(_) =>
+                  group_error = Some(
+                    DecodeError::new(
+                      MalformedPriorGroupIdGap,
+                      ObjectPropertiesField,
+                      offset,
+                    ),
+                  )
+              }
+            Blob(_, _) =>
+              group_error = Some(
+                DecodeError::new(
+                  MalformedPriorGroupIdGap,
+                  ObjectPropertiesField,
+                  offset,
+                ),
+              )
+          }
+        }
+        if kind == object_property_prior_object_id_gap_kind &&
+          object_error is None {
+          match value {
+            VarInt(number) =>
+              match object_first {
+                None => object_first = Some((number, offset))
+                Some(_) =>
+                  object_error = Some(
+                    DecodeError::new(
+                      MalformedPriorObjectIdGap,
+                      ObjectPropertiesField,
+                      offset,
+                    ),
+                  )
+              }
+            Blob(_, _) =>
+              object_error = Some(
+                DecodeError::new(
+                  MalformedPriorObjectIdGap,
+                  ObjectPropertiesField,
+                  offset,
+                ),
+              )
+          }
+        }
+        false
+      },
+      limits,
+    ) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
+  }
+  if mandatory {
+    return Err(
+      DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, 0),
+    )
+  }
+  match group_error {
+    Some(error) => return Err(error)
+    None => ()
+  }
+  match object_error {
+    Some(error) => return Err(error)
+    None => ()
+  }
+  match group_first {
+    Some((gap, offset)) =>
+      if gap > group_id {
+        return Err(
+          DecodeError::new(
+            MalformedPriorGroupIdGap,
+            ObjectPropertiesField,
+            offset,
+          ),
+        )
+      }
+    None => ()
+  }
+  match object_first {
+    Some((gap, offset)) =>
+      if gap > object_id {
+        return Err(
+          DecodeError::new(
+            MalformedPriorObjectIdGap,
+            ObjectPropertiesField,
+            offset,
+          ),
+        )
+      }
+    None => ()
+  }
+  let group_gap = match group_first {
+    Some((value, _)) => Some(value)
+    None => None
+  }
+  let object_gap = match object_first {
+    Some((value, _)) => Some(value)
+    None => None
+  }
+  Ok({ immutable, group_gap, object_gap, })
+}
+
+///|
 /// Rejects any occurrence of `wanted` in Track Properties at its actual value
 /// offset, regardless of whether the value is a varint or a blob.
 fn reject_track_property_occurrence(

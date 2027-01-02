@@ -351,6 +351,7 @@ fn Session::process_incoming_object_stream(
           buffer.consume(consumed)
           state.pending_frame_length = None
           state.pending_header_validation_length = None
+          state.pending_scan_length = None
           match self.note_request_object_stream_opened(request_id) {
             Ok(_) => ()
             Err(error) => return Err(error)
@@ -381,10 +382,15 @@ fn Session::process_incoming_object_stream(
         } else {
           (length, state.pending_header_validation_length.unwrap_or(length))
         }
-      None =>
+      None => {
+        match state.pending_scan_length {
+          Some(needed) if buffer.length() < needed => break
+          _ => ()
+        }
         match scan_subgroup_frame(buffer, header.has_properties) {
           FrameScanReady(scan) =>
             if buffer.length() >= scan.total_length {
+              state.pending_scan_length = None
               (scan.total_length, scan.header_validation_length)
             } else {
               match
@@ -397,6 +403,7 @@ fn Session::process_incoming_object_stream(
                       request_id, error, stream, header, frames,
                     ) {
                     Ok(more) => {
+                      state.pending_scan_length = None
                       actions.append(more)
                       return Ok(actions)
                     }
@@ -417,11 +424,14 @@ fn Session::process_incoming_object_stream(
                   state.pending_header_validation_length = Some(
                     scan.header_validation_length,
                   )
+                  state.pending_scan_length = None
                   break
                 }
               }
             }
-          FrameScanIncomplete(validation_length) => {
+          FrameScanIncomplete(needed) => {
+            state.pending_scan_length = Some(needed)
+            let validation_length = buffer.length()
             if validation_length > 0 {
               match
                 decoder.decode_next_view(
@@ -453,7 +463,8 @@ fn Session::process_incoming_object_stream(
             }
             break
           }
-          FrameScanInvalid(error) =>
+          FrameScanInvalid(error) => {
+            state.pending_scan_length = None
             match
               self.object_stream_decode_error(
                 request_id, error, stream, header, frames,
@@ -464,7 +475,9 @@ fn Session::process_incoming_object_stream(
               }
               Err(failure) => return Err(failure)
             }
+          }
         }
+      }
     }
     let decoded = match buffer.peek_contiguous_view(0, frame_length) {
       Some(view) => decoder.decode_next_view(view)
@@ -499,6 +512,7 @@ fn Session::process_incoming_object_stream(
         buffer.consume(consumed)
         state.pending_frame_length = None
         state.pending_header_validation_length = None
+        state.pending_scan_length = None
         route.last_object_id = Some(frame.object_id)
         match self.requests.track_request(request_id) {
           Some(request) if request.kind == Subscribing &&

@@ -33,6 +33,11 @@
   - `NativeClient` async handshake cleanup polls close using the injected `clock~`. A failed `PUBLISH_DONE` encode no longer clears the pending failure, so it can be retried.
   - Performance: `http3` prefix reads and `primitives.hex_encode` avoid per-byte copies, relay cache expiry/range/oldest queries avoid unnecessary key sorting, and session object validation computes its track key once. README dependency version and browser client example are updated.
 
+- **Single-pass object property validation and linear fragmented-frame handling**
+  - Affected packages: `protocol`, `session`.
+  - New API: `protocol.ObjectPropertyInfo` (with `immutable_properties`, `prior_group_id_gap`, and `prior_object_id_gap` accessors) and `protocol.validate_object_property_values(properties, group_id, object_id, limits~)`. It validates structural errors, mandatory properties, prior gaps, and gap bounds in one walk; protocol decode/encode and session malformed-track validation use it instead of repeatedly walking the same property list.
+  - Session control, subgroup, and fetch-data receive paths now remember incomplete frame/scan lengths and use bounded prefix views instead of flattening the whole receive buffer on every fragment, avoiding quadratic copying for fragmented frames. `ByteQueue.peek_vi64` and control-frame header reads no longer flatten the queue.
+
 ## draft22-v0.15.0
 
 ### Breaking changes

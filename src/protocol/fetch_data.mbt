@@ -377,92 +377,86 @@ fn FetchDataDecoder::decode_next_inner(
   } else {
     b""
   }
-  if !properties.is_empty() {
-    match validate_object_property_values(properties, limits) {
-      Ok(_) => ()
-      Err(error) =>
-        return Invalid(
-          DecodeError::new(
-            error.cause(),
-            ObjectPropertiesField,
-            header.properties_start + error.offset,
-          ),
-        )
-    }
-  }
-  let group_id = if header.is_range_end {
-    header.group_value.unwrap()
+  let group_id_result : Result[UInt64, DecodeError] = if header.is_range_end {
+    Ok(header.group_value.unwrap())
   } else {
     match (self.previous_group_id, header.group_value) {
-      (None, Some(value)) => value
-      (Some(_), None) => self.previous_group_id.unwrap()
+      (None, Some(value)) => Ok(value)
+      (Some(_), None) => Ok(self.previous_group_id.unwrap())
       (Some(previous), Some(delta)) =>
         match self.group_order {
-          Ascending => {
+          Ascending =>
             if delta >= max_vi64_value - previous {
-              return Invalid(
+              Err(
                 DecodeError::new(
                   InvalidFetchObject,
                   FetchDataFrameField,
                   header.after_flags,
                 ),
               )
+            } else {
+              Ok(previous + delta + 1UL)
             }
-            previous + delta + 1UL
-          }
-          Descending => {
+          Descending =>
             if delta >= previous {
-              return Invalid(
+              Err(
                 DecodeError::new(
                   InvalidFetchObject,
                   FetchDataFrameField,
                   header.after_flags,
                 ),
               )
+            } else {
+              Ok(previous - delta - 1UL)
             }
-            previous - delta - 1UL
-          }
         }
-      _ =>
-        return Invalid(
-          DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0),
-        )
+      _ => Err(DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0))
     }
   }
-  let object_id = match (self.previous_object_id, header.object_delta) {
-    (None, Some(value)) => value
-    (Some(_), Some(delta)) if header.has_group_delta => delta
-    (Some(previous), Some(delta)) => {
+  let object_id_result : Result[UInt64, DecodeError] = match
+    (self.previous_object_id, header.object_delta) {
+    (None, Some(value)) => Ok(value)
+    (Some(_), Some(delta)) if header.has_group_delta => Ok(delta)
+    (Some(previous), Some(delta)) =>
       if delta > max_vi64_value - previous {
-        return Invalid(
+        Err(
           DecodeError::new(
             InvalidFetchObject,
             FetchDataFrameField,
             header.after_flags,
           ),
         )
+      } else {
+        Ok(previous + delta)
       }
-      previous + delta
-    }
-    (Some(previous), None) => {
+    (Some(previous), None) =>
       if previous == max_vi64_value {
-        return Invalid(
+        Err(
           DecodeError::new(
             InvalidFetchObject,
             FetchDataFrameField,
             header.after_flags,
           ),
         )
+      } else {
+        Ok(previous + 1UL)
       }
-      previous + 1UL
-    }
-    _ =>
-      return Invalid(
-        DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0),
-      )
+    _ => Err(DecodeError::new(InvalidFetchObject, FetchDataFrameField, 0))
   }
-  if !header.is_range_end {
-    match validate_prior_gap_values(properties, group_id, object_id, limits~) {
+  if !properties.is_empty() {
+    // Check property errors before delta errors, and bounds only once the IDs
+    // are known; Range End frames do not apply the prior-gap bounds.
+    let validation = match (group_id_result, object_id_result) {
+      (Ok(group_id), Ok(object_id)) if !header.is_range_end =>
+        validate_object_property_values_only(
+          properties, group_id, object_id, limits,
+        )
+      _ =>
+        validate_object_property_values_only(
+          properties, max_vi64_value, max_vi64_value, limits,
+        )
+    }
+    match validation {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
@@ -473,6 +467,14 @@ fn FetchDataDecoder::decode_next_inner(
           ),
         )
     }
+  }
+  let group_id = match group_id_result {
+    Ok(value) => value
+    Err(error) => return Invalid(error)
+  }
+  let object_id = match object_id_result {
+    Ok(value) => value
+    Err(error) => return Invalid(error)
   }
   if !header.is_range_end &&
     self.previous_group_id == Some(group_id) &&
@@ -685,14 +687,6 @@ fn FetchDataEncoder::write_frame(
   frame : FetchDataFrame,
   limits : CodecLimits,
 ) -> Result[Unit, EncodeError] {
-  match frame {
-    FetchDataObject(object) =>
-      match validate_object_property_values(object.properties, limits) {
-        Err(error) => return Err(EncodeError::from_decode(error))
-        Ok(_) => ()
-      }
-    FetchDataRangeEnd(_) => ()
-  }
   let mut flags = 0UL
   let group_id = match frame {
     FetchDataObject(object) => object.group_id
@@ -706,11 +700,11 @@ fn FetchDataEncoder::write_frame(
   match frame {
     FetchDataObject(object) =>
       match
-        validate_prior_gap_values(
+        validate_object_property_values_only(
           object.properties,
           group_id,
           object_id,
-          limits~,
+          limits,
         ) {
         Ok(_) => ()
         Err(error) => return Err(EncodeError::from_decode(error))

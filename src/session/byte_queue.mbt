@@ -273,7 +273,16 @@ fn ByteQueue::view(self : ByteQueue) -> BytesView {
 
 ///|
 fn ByteQueue::peek_vi64(self : ByteQueue, offset : Int32) -> (UInt64, Int32)? {
-  match @vi64.decode_vi64_view(self.view(), offset, self.total_length) {
+  if offset < 0 || offset >= self.total_length {
+    return None
+  }
+  let prefix_length = if offset > self.total_length - 9 {
+    self.total_length
+  } else {
+    offset + 9
+  }
+  let view = self.peek_prefix_view(prefix_length)
+  match @vi64.decode_vi64_view(view, offset, view.length()) {
     Some((value, end)) => Some((value, end - offset))
     None => None
   }
@@ -299,13 +308,16 @@ fn peek_next_control_frame(
   buffer : ByteQueue,
   context : @protocol.ControlStreamContext,
 ) -> @protocol.DecodeResult[@protocol.ControlMessage] {
-  let view = buffer.view()
-  match @protocol.control_frame_length_view(view) {
+  let length_view = buffer.peek_prefix_view(Int32::min(buffer.length(), 11))
+  match @protocol.control_frame_length_view(length_view) {
     Complete(frame_length, _) =>
-      if view.length() < frame_length {
+      if buffer.length() < frame_length {
         Incomplete(frame_length)
       } else {
-        @protocol.decode_control_with_context_view(view[:frame_length], context)
+        @protocol.decode_control_with_context_view(
+          buffer.peek_prefix_view(frame_length),
+          context,
+        )
       }
     Incomplete(needed) => Incomplete(needed)
     Invalid(error) => Invalid(error)
@@ -330,28 +342,28 @@ fn scan_subgroup_frame(
   buffer : ByteQueue,
   has_properties : Bool,
 ) -> FrameScanResult {
-  let view = buffer.view()
+  let view = buffer.peek_prefix_view(buffer.length())
   match @protocol.scan_subgroup_frame_view(view, has_properties) {
     Complete(extent, _) =>
       FrameScanReady({
         header_validation_length: extent.header_validation_length,
         total_length: extent.total_length,
       })
-    Incomplete(_) => FrameScanIncomplete(view.length())
+    Incomplete(needed) => FrameScanIncomplete(needed)
     Invalid(error) => FrameScanInvalid(error)
   }
 }
 
 ///|
 fn scan_fetch_data_frame(buffer : ByteQueue) -> FrameScanResult {
-  let view = buffer.view()
+  let view = buffer.peek_prefix_view(buffer.length())
   match @protocol.scan_fetch_data_frame_view(view) {
     Complete(extent, _) =>
       FrameScanReady({
         header_validation_length: extent.header_validation_length,
         total_length: extent.total_length,
       })
-    Incomplete(_) => FrameScanIncomplete(view.length())
+    Incomplete(needed) => FrameScanIncomplete(needed)
     Invalid(error) => FrameScanInvalid(error)
   }
 }

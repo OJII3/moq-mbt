@@ -257,8 +257,13 @@ test "control state exposes transition methods" {
   assert_eq(control.buffer_length(), 2)
   assert_true(!control.buffer_is_empty())
   assert_eq(control.buffered_bytes(), 2)
+  control.set_pending_frame_length(Some(4))
+  assert_eq(control.pending_frame_length(), Some(4))
   control.buffer_clear()
   assert_true(control.buffer_is_empty())
+  assert_eq(control.pending_frame_length(), None)
+  control.set_pending_frame_length(Some(4))
   control.clear()
   assert_true(!control.start_requested())
+  assert_eq(control.pending_frame_length(), None)
 }

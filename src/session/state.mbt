@@ -7,6 +7,7 @@ priv struct ControlState {
   mut control_goaway_sent : Bool
   mut control_goaway_received : Bool
   mut peer_goaway_boundary : UInt64?
+  mut pending_frame_length : Int32?
 }
 
 ///|
@@ -19,6 +20,7 @@ fn ControlState::new() -> ControlState {
     control_goaway_sent: false,
     control_goaway_received: false,
     peer_goaway_boundary: None,
+    pending_frame_length: None,
   }
 }
 
@@ -30,6 +32,7 @@ fn ControlState::clear(self : ControlState) -> Unit {
   self.control_goaway_sent = false
   self.control_goaway_received = false
   self.peer_goaway_boundary = None
+  self.pending_frame_length = None
   self.control_buffer.clear()
 }
 
@@ -125,7 +128,21 @@ fn ControlState::buffer_append(self : ControlState, bytes : Bytes) -> Unit {
 
 ///|
 fn ControlState::buffer_clear(self : ControlState) -> Unit {
+  self.pending_frame_length = None
   self.control_buffer.clear()
+}
+
+///|
+fn ControlState::pending_frame_length(self : ControlState) -> Int32? {
+  self.pending_frame_length
+}
+
+///|
+fn ControlState::set_pending_frame_length(
+  self : ControlState,
+  length : Int32?,
+) -> Unit {
+  self.pending_frame_length = length
 }
 
 ///|

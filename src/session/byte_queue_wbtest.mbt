@@ -236,3 +236,159 @@ test "ByteQueue handles many one-byte appends and partial consumes" {
     expected[17:].to_owned() + expected[:5].to_owned(),
   )
 }
+
+///|
+test "ByteQueue peek_vi64 keeps chunks intact with a bounded prefix" {
+  let encoded = @protocol.encode_vi64(72057594037927936UL)
+  let queue = ByteQueue::new()
+  for i = 0; i < 9; i = i + 1 {
+    queue.append(b"\x00")
+  }
+  for i = 0; i < encoded.length(); i = i + 1 {
+    queue.append(encoded[i:i + 1].to_owned())
+  }
+  let chunks_before = queue.chunks.length()
+  assert_eq(queue.peek_vi64(9), Some((72057594037927936UL, encoded.length())))
+  assert_eq(queue.peek_vi64(8), Some((0UL, 1)))
+  assert_eq(queue.peek_vi64(queue.length()), None)
+  assert_eq(queue.peek_vi64(queue.length() + 1), None)
+  assert_eq(queue.chunks.length(), chunks_before)
+  assert_eq(queue.length(), 9 + encoded.length())
+}
+
+///|
+test "ByteQueue peek_next_control_frame avoids flattening fragmented buffers" {
+  let wire = @protocol.encode_goaway({
+    uri: Bytes::make(64, 0x61),
+    timeout_ms: 0UL,
+  }).unwrap()
+  let queue = ByteQueue::new()
+  for i = 0; i < wire.length(); i = i + 1 {
+    queue.append(wire[i:i + 1].to_owned())
+    let chunks_before = queue.chunks.length()
+    match peek_next_control_frame(queue, ControlStream) {
+      Complete(message, consumed) => {
+        assert_eq(i + 1, wire.length())
+        assert_eq(consumed, wire.length())
+        assert_true(message is GoAway(_))
+      }
+      Incomplete(needed) => assert_true(needed > queue.length())
+      Invalid(_) => fail("unexpected invalid control frame")
+    }
+    assert_eq(queue.chunks.length(), chunks_before)
+  }
+}
+
+///|
+fn assert_subgroup_scan_matches_protocol(
+  scan : FrameScanResult,
+  expected : @protocol.DecodeResult[@protocol.FrameExtent],
+) -> Unit raise {
+  match scan {
+    FrameScanIncomplete(needed) =>
+      match expected {
+        Incomplete(expected_needed) => assert_eq(needed, expected_needed)
+        _ => fail("expected incomplete subgroup scan")
+      }
+    FrameScanReady(actual) =>
+      match expected {
+        Complete(extent, _) => {
+          assert_eq(
+            actual.header_validation_length,
+            extent.header_validation_length,
+          )
+          assert_eq(actual.total_length, extent.total_length)
+        }
+        _ => fail("expected complete subgroup scan")
+      }
+    FrameScanInvalid(_) => fail("unexpected invalid subgroup scan")
+  }
+}
+
+///|
+fn assert_fetch_scan_matches_protocol(
+  scan : FrameScanResult,
+  expected : @protocol.DecodeResult[@protocol.FrameExtent],
+) -> Unit raise {
+  match scan {
+    FrameScanIncomplete(needed) =>
+      match expected {
+        Incomplete(expected_needed) => assert_eq(needed, expected_needed)
+        _ => fail("expected incomplete fetch scan")
+      }
+    FrameScanReady(actual) =>
+      match expected {
+        Complete(extent, _) => {
+          assert_eq(
+            actual.header_validation_length,
+            extent.header_validation_length,
+          )
+          assert_eq(actual.total_length, extent.total_length)
+        }
+        _ => fail("expected complete fetch scan")
+      }
+    FrameScanInvalid(_) => fail("unexpected invalid fetch scan")
+  }
+}
+
+///|
+test "ByteQueue subgroup scan reports protocol needed without flattening" {
+  let header = @protocol.SubgroupHeader::{
+    track_alias: 1UL,
+    group_id: 2UL,
+    subgroup_id_mode: Explicit(3UL),
+    publisher_priority: Some(7),
+    end_of_group: false,
+    first_object: true,
+    has_properties: true,
+  }
+  let frame = @protocol.SubgroupFrame::{
+    object_id: 4UL,
+    status: Normal,
+    properties: @protocol.encode_vi64(2UL) + @protocol.encode_vi64(150UL),
+    payload: b"payload",
+  }
+  let wire = @protocol.encode_subgroup_frame(header, None, frame).unwrap()
+  for cut = 0; cut <= wire.length(); cut = cut + 1 {
+    let queue = ByteQueue::new()
+    for i = 0; i < cut; i = i + 1 {
+      queue.append(wire[i:i + 1].to_owned())
+    }
+    let chunks_before = queue.chunks.length()
+    let scan = scan_subgroup_frame(queue, true)
+    assert_eq(queue.chunks.length(), chunks_before)
+    assert_subgroup_scan_matches_protocol(
+      scan,
+      @protocol.scan_subgroup_frame_view(wire[:cut], true),
+    )
+  }
+}
+
+///|
+test "ByteQueue fetch scan reports protocol needed without flattening" {
+  let object = @protocol.FetchObject::{
+    group_id: 5UL,
+    subgroup_id: Some(2UL),
+    object_id: 4UL,
+    publisher_priority: 7,
+    datagram_forwarding: false,
+    properties: b"\x02\x0f",
+    payload: b"fetch",
+  }
+  let wire = @protocol.FetchDataEncoder::new(Ascending)
+    .encode(FetchDataObject(object))
+    .unwrap()
+  for cut = 0; cut <= wire.length(); cut = cut + 1 {
+    let queue = ByteQueue::new()
+    for i = 0; i < cut; i = i + 1 {
+      queue.append(wire[i:i + 1].to_owned())
+    }
+    let chunks_before = queue.chunks.length()
+    let scan = scan_fetch_data_frame(queue)
+    assert_eq(queue.chunks.length(), chunks_before)
+    assert_fetch_scan_matches_protocol(
+      scan,
+      @protocol.scan_fetch_data_frame_view(wire[:cut]),
+    )
+  }
+}

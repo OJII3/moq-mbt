@@ -436,6 +436,8 @@ pub fn track_status_encoded_size(SubscribeMessage, limits? : CodecLimits) -> Res
 
 pub fn unknown_mandatory_track_property(Bytes, limits? : CodecLimits) -> Result[UInt64?, DecodeError]
 
+pub fn validate_object_property_values(Bytes, UInt64, UInt64, limits? : CodecLimits) -> Result[ObjectPropertyInfo, DecodeError]
+
 pub fn validate_prior_gap_values(Bytes, UInt64, UInt64, limits? : CodecLimits) -> Result[Unit, DecodeError]
 
 pub fn validate_track_properties(Bytes, limits? : CodecLimits) -> Result[Unit, DecodeError]
@@ -889,6 +891,15 @@ pub fn ObjectDatagram::encoded_size(Self, limits? : CodecLimits) -> Result[Int32
 pub fn ObjectDatagram::equal(Self, Self) -> Bool
 pub fn ObjectDatagram::not_equal(Self, Self) -> Bool
 pub fn ObjectDatagram::to_repr(Self) -> @debug.Repr
+
+pub struct ObjectPropertyInfo {
+  immutable : Bytes?
+  group_gap : UInt64?
+  object_gap : UInt64?
+}
+pub fn ObjectPropertyInfo::immutable_properties(Self) -> Bytes?
+pub fn ObjectPropertyInfo::prior_group_id_gap(Self) -> UInt64?
+pub fn ObjectPropertyInfo::prior_object_id_gap(Self) -> UInt64?
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)

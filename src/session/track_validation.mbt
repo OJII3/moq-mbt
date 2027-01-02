@@ -654,27 +654,23 @@ fn Session::validate_received_object(
   if state.malformed {
     return AlreadyMalformed
   }
-  let immutable = match @protocol.immutable_properties(properties) {
+  // Parse and summarize the properties once; the gap bounds are checked below
+  // in the existing order relative to the recorded state checks, so defer the
+  // validator's own bounds with the largest representable value.
+  let no_gap_bound = 0xffffffffffffffffUL
+  let property_info = match
+    @protocol.validate_object_property_values(
+      properties, no_gap_bound, no_gap_bound,
+    ) {
     Err(error) =>
       return Malformed(
         malformed_reason_for_object_property_cause(error.cause()),
       )
-    Ok(value) => value.unwrap_or(b"")
+    Ok(info) => info
   }
-  let group_gap = match @protocol.prior_group_id_gap(properties) {
-    Err(error) =>
-      return Malformed(
-        malformed_reason_for_object_property_cause(error.cause()),
-      )
-    Ok(value) => value
-  }
-  let object_gap = match @protocol.prior_object_id_gap(properties) {
-    Err(error) =>
-      return Malformed(
-        malformed_reason_for_object_property_cause(error.cause()),
-      )
-    Ok(value) => value
-  }
+  let immutable = property_info.immutable_properties().unwrap_or(b"")
+  let group_gap = property_info.prior_group_id_gap()
+  let object_gap = property_info.prior_object_id_gap()
   if state.communicated_group_gaps.contains(group_id) {
     return Malformed(InvalidPriorGroupIdGap)
   }

@@ -66,16 +66,12 @@ fn write_object_datagram(
   datagram : ObjectDatagram,
   limits : CodecLimits,
 ) -> Result[Unit, EncodeError] {
-  match validate_object_property_values(datagram.properties, limits) {
-    Err(error) => return Err(EncodeError::from_decode(error))
-    Ok(_) => ()
-  }
   match
-    validate_prior_gap_values(
+    validate_object_property_values_only(
       datagram.properties,
       datagram.group_id,
       datagram.object_id,
-      limits~,
+      limits,
     ) {
     Err(error) => return Err(EncodeError::from_decode(error))
     Ok(_) => ()
@@ -231,18 +227,8 @@ pub fn decode_datagram_view(
     }
     let end = after_length + length.to_int()
     let value = input[after_length:end].to_owned()
-    match validate_object_property_values(value, limits) {
-      Ok(_) => ()
-      Err(error) =>
-        return Invalid(
-          DecodeError::new(
-            error.cause(),
-            ObjectPropertiesField,
-            after_length + error.offset,
-          ),
-        )
-    }
-    match validate_prior_gap_values(value, group_id, object_id, limits~) {
+    match
+      validate_object_property_values_only(value, group_id, object_id, limits) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
@@ -312,42 +298,6 @@ fn validate_object_properties(
   limits : CodecLimits,
 ) -> Result[Unit, DecodeError] {
   validate_track_properties(input, limits~)
-}
-
-///|
-fn validate_object_property_values(
-  input : Bytes,
-  limits : CodecLimits,
-) -> Result[Unit, DecodeError] {
-  match validate_property_list(input, limits) {
-    Err(error) => return Err(error)
-    Ok(_) => ()
-  }
-  match has_mandatory_object_property(input, limits~) {
-    Err(error) => return Err(error)
-    Ok(true) =>
-      return Err(
-        DecodeError::new(InvalidTrackProperties, ObjectPropertiesField, 0),
-      )
-    Ok(false) => ()
-  }
-  match prior_group_id_gap(input, limits~) {
-    Err(error) => return Err(error)
-    Ok(_) => ()
-  }
-  match prior_object_id_gap(input, limits~) {
-    Err(error) => return Err(error)
-    Ok(_) => ()
-  }
-  Ok(())
-}
-
-///|
-fn validate_property_list(
-  input : Bytes,
-  limits : CodecLimits,
-) -> Result[Unit, DecodeError] {
-  walk_properties(input, fn(_kind, _value, _offset) { false }, limits)
 }
 
 ///|

@@ -375,19 +375,13 @@ fn SubgroupDecoder::decode_next_inner(
   }
   let properties = if self.header.has_properties {
     let value = input[header.properties_start:header.properties_end].to_owned()
-    match validate_object_property_values(value, limits) {
-      Ok(_) => ()
-      Err(error) =>
-        return Invalid(
-          DecodeError::new(
-            error.cause(),
-            ObjectPropertiesField,
-            header.properties_start + error.offset,
-          ),
-        )
-    }
     match
-      validate_prior_gap_values(value, self.header.group_id, object_id, limits~) {
+      validate_object_property_values_only(
+        value,
+        self.header.group_id,
+        object_id,
+        limits,
+      ) {
       Ok(_) => ()
       Err(error) =>
         return Invalid(
@@ -476,16 +470,12 @@ fn object_header_delta(
   if !header.has_properties && !object_header.properties.is_empty() {
     return Err(EncodeError::new(InvalidSubgroup))
   }
-  match validate_object_property_values(object_header.properties, limits) {
-    Err(error) => return Err(EncodeError::from_decode(error))
-    Ok(_) => ()
-  }
   match
-    validate_prior_gap_values(
+    validate_object_property_values_only(
       object_header.properties,
       header.group_id,
       object_header.object_id,
-      limits~,
+      limits,
     ) {
     Err(error) => return Err(EncodeError::from_decode(error))
     Ok(_) => ()

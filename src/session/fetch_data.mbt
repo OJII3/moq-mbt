@@ -67,6 +67,7 @@ fn Session::start_inbound_fetch_data(
       request_id,
       pending_frame_length: None,
       pending_header_validation_length: None,
+      pending_scan_length: None,
       decoder: Some(decoder),
     },
     self.buffer_counter,
@@ -265,10 +266,15 @@ fn Session::process_inbound_fetch_data(
         }
         (length, data.pending_header_validation_length.unwrap_or(length))
       }
-      None =>
+      None => {
+        match data.pending_scan_length {
+          Some(needed) if buffer.length() < needed => return Ok(actions)
+          _ => ()
+        }
         match scan_fetch_data_frame(buffer) {
           FrameScanReady(scan) =>
             if buffer.length() >= scan.total_length {
+              data.pending_scan_length = None
               (scan.total_length, scan.header_validation_length)
             } else {
               match
@@ -279,6 +285,7 @@ fn Session::process_inbound_fetch_data(
                   match
                     self.fetch_object_properties_decode_malformed(fetch, error) {
                     Some(more) => {
+                      data.pending_scan_length = None
                       actions.append(more)
                       return Ok(actions)
                     }
@@ -299,11 +306,14 @@ fn Session::process_inbound_fetch_data(
                   data.pending_header_validation_length = Some(
                     scan.header_validation_length,
                   )
+                  data.pending_scan_length = None
                   return Ok(actions)
                 }
               }
             }
-          FrameScanIncomplete(validation_length) => {
+          FrameScanIncomplete(needed) => {
+            data.pending_scan_length = Some(needed)
+            let validation_length = buffer.length()
             if validation_length > 0 {
               match
                 decoder.decode_next_view(
@@ -333,7 +343,8 @@ fn Session::process_inbound_fetch_data(
             }
             return Ok(actions)
           }
-          FrameScanInvalid(error) =>
+          FrameScanInvalid(error) => {
+            data.pending_scan_length = None
             match self.fetch_object_properties_decode_malformed(fetch, error) {
               Some(more) => {
                 actions.append(more)
@@ -341,7 +352,9 @@ fn Session::process_inbound_fetch_data(
               }
               None => return Err(Decode(error))
             }
+          }
         }
+      }
     }
     let decoded = match buffer.peek_contiguous_view(0, frame_length) {
       Some(view) => decoder.decode_next_view(view)
@@ -373,6 +386,7 @@ fn Session::process_inbound_fetch_data(
         buffer.consume(consumed)
         data.pending_frame_length = None
         data.pending_header_validation_length = None
+        data.pending_scan_length = None
         match frame {
           FetchDataObject(object) => {
             if !fetch_object_in_range(fetch, object) {

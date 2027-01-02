@@ -969,10 +969,22 @@ fn Session::decode_control_messages(
   self.control.buffer_append(first)
   let actions : Array[SessionAction] = []
   while !self.control.buffer_is_empty() {
+    match self.control.pending_frame_length() {
+      Some(length) if self.control.buffer_length() < length =>
+        return Ok(actions)
+      _ => ()
+    }
     match decode_next_control_frame(self.control.buffer(), ControlStream) {
-      Incomplete(_) => return Ok(actions)
-      Invalid(error) => return Err(Decode(error))
+      Incomplete(needed) => {
+        self.control.set_pending_frame_length(Some(needed))
+        return Ok(actions)
+      }
+      Invalid(error) => {
+        self.control.set_pending_frame_length(None)
+        return Err(Decode(error))
+      }
       Complete(message, _) => {
+        self.control.set_pending_frame_length(None)
         match message {
           GoAway(goaway) => {
             self.emit_notice(Control(ControlMessageReceivedNotice(message)))
