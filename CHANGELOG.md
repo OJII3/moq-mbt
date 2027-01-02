@@ -53,6 +53,11 @@
   - Affected package: `http3`.
   - Buffered WebTransport stream data now uses the chunked `ByteQueue` instead of pushing each received byte into an array, and the WebTransport frame builders in `webtransport_frames.mbt` preallocate their output instead of appending byte by byte. Public signatures and wire output are unchanged.
 
+- **Relay forwarding and driver queue hot paths**
+  - Affected packages: `relay_core`, `driver`.
+  - `LinkScheduler` now maintains its cached best item incrementally on push and removal instead of rescanning after every change. Relay flush/finish paths avoid unnecessary key sorting and early scans when no target needs finishing.
+  - `SessionDriver` caches pending/deferred minimum deadlines and deferred staged counts/bytes incrementally instead of scanning both queues on every deadline query and action batch.
+
 ## draft22-v0.15.0
 
 ### Breaking changes

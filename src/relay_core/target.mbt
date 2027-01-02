@@ -266,7 +266,7 @@ fn RelayCore::forward_frame_to_target(
   }
   target.buffered_bytes = target.buffered_bytes + bytes
   self.add_connection_buffered_bytes(target.connection_id, bytes)
-  self.push_schedule_item(link, {
+  self.push_schedule_item(conn, link, {
     kind: SubgroupFrameItem,
     link_id: link.id,
     target_id: target.id,
@@ -300,7 +300,6 @@ fn RelayCore::flush_connection_links(
   if conn.closing || self.port_failed(conn) {
     return
   }
-  let link_ids = sorted_int64_keys(conn.links_by_id)
   let priority_scheduling = self.config.priority_scheduling
   while !self.stamp(conn).backpressured() {
     if conn.closing || self.port_failed(conn) {
@@ -309,8 +308,7 @@ fn RelayCore::flush_connection_links(
     let mut best_link_id : Int64? = None
     let mut best_index = -1
     let mut best_item : ScheduleItem? = None
-    for link_id in link_ids {
-      guard conn.links_by_id.get(link_id) is Some(link) else { continue }
+    for (link_id, link) in conn.links_by_id {
       match link.scheduler.peek_best(conn, priority_scheduling) {
         Some((index, item)) =>
           match best_item {
@@ -453,6 +451,24 @@ fn RelayCore::finish_drained_targets(
   self : RelayCore,
   conn : RelayConnection,
 ) -> Unit {
+  let mut pending = false
+  for (_, link) in conn.links_by_id {
+    for (target_id, _) in link.active_targets {
+      match conn.targets.get(target_id) {
+        Some(target) =>
+          if !target.retired &&
+            !target.dead &&
+            target.finish_requested &&
+            !target.finish_sent {
+            pending = true
+          }
+        None => ()
+      }
+    }
+  }
+  if !pending {
+    return
+  }
   for link_id in sorted_int64_keys(conn.links_by_id) {
     guard conn.links_by_id.get(link_id) is Some(link) else { continue }
     for target_id in sorted_int64_keys(link.active_targets) {

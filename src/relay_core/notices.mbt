@@ -67,7 +67,7 @@ fn RelayCore::handle_object_datagram(
     }
     link.queued_datagram_bytes = link.queued_datagram_bytes + bytes
     self.add_connection_buffered_bytes(link.connection_id, bytes)
-    self.push_schedule_item(link, {
+    self.push_schedule_item(target_conn, link, {
       kind: DatagramItem,
       link_id: link.id,
       target_id: 0L,

@@ -13,6 +13,156 @@ priv struct PendingState {
 }
 
 ///|
+/// Cached deadline summary for one action queue. `deadline_count` is the
+/// number of actions that carry a deadline; `min_deadline` is exact while
+/// `dirty` is false and is recomputed on demand after removing the current
+/// minimum.
+priv struct DeadlineCache {
+  mut deadline_count : Int64
+  mut min_deadline : UInt64?
+  mut dirty : Bool
+}
+
+///|
+fn DeadlineCache::new() -> DeadlineCache {
+  { deadline_count: 0L, min_deadline: None, dirty: false, }
+}
+
+///|
+fn DeadlineCache::clear(self : DeadlineCache) -> Unit {
+  self.deadline_count = 0L
+  self.min_deadline = None
+  self.dirty = false
+}
+
+///|
+fn DeadlineCache::add_action(
+  self : DeadlineCache,
+  action : @session.SessionAction,
+) -> Unit {
+  match action_pending_cache_info(action) {
+    (Some(deadline), _) => {
+      self.deadline_count = self.deadline_count + 1L
+      if !self.dirty {
+        self.min_deadline = @primitives.min_deadline(
+          self.min_deadline,
+          Some(deadline),
+        )
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn DeadlineCache::remove_action(
+  self : DeadlineCache,
+  action : @session.SessionAction,
+) -> Unit {
+  match action_pending_cache_info(action) {
+    (Some(deadline), _) => {
+      self.deadline_count = self.deadline_count - 1L
+      if self.deadline_count <= 0L {
+        self.deadline_count = 0L
+        self.min_deadline = None
+        self.dirty = false
+      } else if !self.dirty && self.min_deadline == Some(deadline) {
+        self.dirty = true
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+fn DeadlineCache::min_for_actions(
+  self : DeadlineCache,
+  actions : @deque.Deque[@session.SessionAction],
+) -> UInt64? {
+  if self.deadline_count <= 0L {
+    return None
+  }
+  if self.dirty {
+    let mut earliest : UInt64? = None
+    for action in actions {
+      match action_pending_cache_info(action) {
+        (Some(deadline), _) =>
+          earliest = @primitives.min_deadline(earliest, Some(deadline))
+        _ => ()
+      }
+    }
+    self.min_deadline = earliest
+    self.dirty = false
+  }
+  self.min_deadline
+}
+
+///|
+fn DeadlineCache::min_for_pending(
+  self : DeadlineCache,
+  items : @deque.Deque[PendingAction],
+) -> UInt64? {
+  if self.deadline_count <= 0L {
+    return None
+  }
+  if self.dirty {
+    let mut earliest : UInt64? = None
+    for item in items {
+      match action_pending_cache_info(item.action) {
+        (Some(deadline), _) =>
+          earliest = @primitives.min_deadline(earliest, Some(deadline))
+        _ => ()
+      }
+    }
+    self.min_deadline = earliest
+    self.dirty = false
+  }
+  self.min_deadline
+}
+
+///|
+/// Cached accounting and deadline summary for the deferred staging queue.
+priv struct DeferredCache {
+  deadlines : DeadlineCache
+  mut accounted_count : Int64
+  mut accounted_bytes : Int64
+}
+
+///|
+fn DeferredCache::new() -> DeferredCache {
+  { deadlines: DeadlineCache::new(), accounted_count: 0L, accounted_bytes: 0L, }
+}
+
+///|
+fn DeferredCache::clear(self : DeferredCache) -> Unit {
+  self.deadlines.clear()
+  self.accounted_count = 0L
+  self.accounted_bytes = 0L
+}
+
+///|
+fn DeferredCache::add_action(
+  self : DeferredCache,
+  action : @session.SessionAction,
+) -> Unit {
+  self.deadlines.add_action(action)
+  let (count, bytes, _, _) = action_pending_metadata(action)
+  self.accounted_count = self.accounted_count + count
+  self.accounted_bytes = self.accounted_bytes + bytes
+}
+
+///|
+fn DeferredCache::remove_action(
+  self : DeferredCache,
+  action : @session.SessionAction,
+) -> Unit {
+  self.deadlines.remove_action(action)
+  let (count, bytes, _, _) = action_pending_metadata(action)
+  self.accounted_count = self.accounted_count - count
+  self.accounted_bytes = self.accounted_bytes - bytes
+}
+
+///|
 fn action_pending_cache_info(
   action : @session.SessionAction,
 ) -> (UInt64?, Bool) {
@@ -64,27 +214,55 @@ fn batch_pending_metadata(
 fn[T] SessionDriver::deferred_accounted(
   self : SessionDriver[T],
 ) -> (Int64, Int64) {
-  let mut count = 0L
-  let mut bytes = 0L
-  for action in self.deferred_actions {
-    let (item_count, item_bytes, _, _) = action_pending_metadata(action)
-    count = count + item_count
-    bytes = bytes + item_bytes
-  }
-  (count, bytes)
+  (self.deferred_cache.accounted_count, self.deferred_cache.accounted_bytes)
 }
 
 ///|
 fn[T] SessionDriver::deferred_min_deadline(self : SessionDriver[T]) -> UInt64? {
-  let mut earliest : UInt64? = None
-  for action in self.deferred_actions {
-    let (deadline, _) = action_pending_cache_info(action)
-    match deadline {
-      Some(value) => earliest = @primitives.min_deadline(earliest, Some(value))
-      None => ()
-    }
-  }
-  earliest
+  self.deferred_cache.deadlines.min_for_actions(self.deferred_actions)
+}
+
+///|
+fn[T] SessionDriver::deferred_push_back(
+  self : SessionDriver[T],
+  action : @session.SessionAction,
+) -> Unit {
+  self.deferred_actions.push_back(action)
+  self.deferred_cache.add_action(action)
+}
+
+///|
+fn[T] SessionDriver::deferred_pop_front(
+  self : SessionDriver[T],
+) -> @session.SessionAction {
+  let action = self.deferred_actions.pop_front().unwrap()
+  self.deferred_cache.remove_action(action)
+  action
+}
+
+///|
+fn[T] SessionDriver::deferred_scratch_push_back(
+  self : SessionDriver[T],
+  action : @session.SessionAction,
+) -> Unit {
+  self.deferred_scratch.push_back(action)
+  self.deferred_scratch_cache.add_action(action)
+}
+
+///|
+fn[T] SessionDriver::deferred_scratch_clear(self : SessionDriver[T]) -> Unit {
+  self.deferred_scratch.clear()
+  self.deferred_scratch_cache.clear()
+}
+
+///|
+fn[T] SessionDriver::swap_deferred_scratch(self : SessionDriver[T]) -> Unit {
+  let previous = self.deferred_actions
+  self.deferred_actions = self.deferred_scratch
+  self.deferred_scratch = previous
+  let previous_cache = self.deferred_cache
+  self.deferred_cache = self.deferred_scratch_cache
+  self.deferred_scratch_cache = previous_cache
 }
 
 ///|
@@ -129,9 +307,9 @@ fn[T] SessionDriver::expire_deferred_actions(self : SessionDriver[T]) -> Unit {
   if !expired {
     return
   }
-  self.deferred_scratch.clear()
+  self.deferred_scratch_clear()
   while !self.deferred_actions.is_empty() {
-    let action = self.deferred_actions.pop_front().unwrap()
+    let action = self.deferred_pop_front()
     let drop = match action {
       SendChunk(stream, _)
       | SendFin(stream, _)
@@ -141,12 +319,10 @@ fn[T] SessionDriver::expire_deferred_actions(self : SessionDriver[T]) -> Unit {
       _ => false
     }
     if !drop {
-      self.deferred_scratch.push_back(action)
+      self.deferred_scratch_push_back(action)
     }
   }
-  let previous = self.deferred_actions
-  self.deferred_actions = self.deferred_scratch
-  self.deferred_scratch = previous
+  self.swap_deferred_scratch()
   self.repump = true
 }
 
@@ -177,15 +353,15 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
     self.fail_pending_overflow()
     return false
   }
-  self.deferred_scratch.clear()
+  self.deferred_scratch_clear()
   let mut added = false
   let mut blocked_data = false
   while !self.deferred_actions.is_empty() {
-    let action = self.deferred_actions.pop_front().unwrap()
+    let action = self.deferred_pop_front()
     let (count, bytes, deadline, _) = action_pending_metadata(action)
     let is_data = count > 0L || bytes > 0L
     if is_data && blocked_data {
-      self.deferred_scratch.push_back(action)
+      self.deferred_scratch_push_back(action)
       continue
     }
     let fits_batch = @primitives.pending_batch_fits_limits(
@@ -206,7 +382,7 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
       max_bytes,
     )
     if single_over_byte_budget || (fits_batch && fits_total) {
-      self.pending.push_back({
+      self.pending_push_back({
         action,
         offset: 0,
         state: { failed: false, },
@@ -221,41 +397,95 @@ fn[T : SessionTransport] SessionDriver::flush_deferred_actions(
       added = true
     } else if is_data {
       if count > max_actions {
-        self.deferred_scratch.push_back(action)
+        self.deferred_scratch_push_back(action)
         while !self.deferred_actions.is_empty() {
-          self.deferred_scratch.push_back(
-            self.deferred_actions.pop_front().unwrap(),
-          )
+          self.deferred_scratch_push_back(self.deferred_pop_front())
         }
-        let previous = self.deferred_actions
-        self.deferred_actions = self.deferred_scratch
-        self.deferred_scratch = previous
+        self.swap_deferred_scratch()
         self.fail_pending_overflow()
         return false
       }
-      self.deferred_scratch.push_back(action)
+      self.deferred_scratch_push_back(action)
       blocked_data = true
     } else {
-      self.deferred_scratch.push_back(action)
+      self.deferred_scratch_push_back(action)
     }
   }
-  let previous = self.deferred_actions
-  self.deferred_actions = self.deferred_scratch
-  self.deferred_scratch = previous
+  self.swap_deferred_scratch()
   added
 }
 
 ///|
 fn[T] SessionDriver::pending_min_deadline(self : SessionDriver[T]) -> UInt64? {
-  let mut earliest : UInt64? = None
-  for item in self.pending {
-    let (deadline, _) = action_pending_cache_info(item.action)
-    match deadline {
-      Some(value) => earliest = @primitives.min_deadline(earliest, Some(value))
-      None => ()
-    }
-  }
-  earliest
+  self.pending_deadline_cache.min_for_pending(self.pending)
+}
+
+///|
+fn[T] SessionDriver::pending_push_back(
+  self : SessionDriver[T],
+  item : PendingAction,
+) -> Unit {
+  self.pending.push_back(item)
+  self.pending_deadline_cache.add_action(item.action)
+}
+
+///|
+fn[T] SessionDriver::pending_push_front(
+  self : SessionDriver[T],
+  item : PendingAction,
+) -> Unit {
+  self.pending.push_front(item)
+  self.pending_deadline_cache.add_action(item.action)
+}
+
+///|
+fn[T] SessionDriver::pending_pop_front(
+  self : SessionDriver[T],
+) -> PendingAction {
+  let item = self.pending.pop_front().unwrap()
+  self.pending_deadline_cache.remove_action(item.action)
+  item
+}
+
+///|
+fn[T] SessionDriver::pending_pop_back(self : SessionDriver[T]) -> PendingAction {
+  let item = self.pending.pop_back().unwrap()
+  self.pending_deadline_cache.remove_action(item.action)
+  item
+}
+
+///|
+fn[T] SessionDriver::pending_scratch_push_back(
+  self : SessionDriver[T],
+  item : PendingAction,
+) -> Unit {
+  self.pending_scratch.push_back(item)
+  self.pending_scratch_deadline_cache.add_action(item.action)
+}
+
+///|
+fn[T] SessionDriver::pending_scratch_pop_front(
+  self : SessionDriver[T],
+) -> PendingAction {
+  let item = self.pending_scratch.pop_front().unwrap()
+  self.pending_scratch_deadline_cache.remove_action(item.action)
+  item
+}
+
+///|
+fn[T] SessionDriver::pending_scratch_clear(self : SessionDriver[T]) -> Unit {
+  self.pending_scratch.clear()
+  self.pending_scratch_deadline_cache.clear()
+}
+
+///|
+fn[T] SessionDriver::swap_pending_scratch(self : SessionDriver[T]) -> Unit {
+  let previous = self.pending
+  self.pending = self.pending_scratch
+  self.pending_scratch = previous
+  let previous_cache = self.pending_deadline_cache
+  self.pending_deadline_cache = self.pending_scratch_deadline_cache
+  self.pending_scratch_deadline_cache = previous_cache
 }
 
 ///|
@@ -264,7 +494,7 @@ fn[T] SessionDriver::pending_requeue_front(
   action : @session.SessionAction,
 ) -> Unit {
   let (count, bytes, _, _) = action_pending_metadata(action)
-  self.pending.push_front({
+  self.pending_push_front({
     action,
     offset: 0,
     state: { failed: false, },
@@ -292,6 +522,10 @@ fn[T] SessionDriver::clear_pending(self : SessionDriver[T]) -> Unit {
   self.pending_scratch.clear()
   self.deferred_actions.clear()
   self.deferred_scratch.clear()
+  self.pending_deadline_cache.clear()
+  self.pending_scratch_deadline_cache.clear()
+  self.deferred_cache.clear()
+  self.deferred_scratch_cache.clear()
   self.pending_accounted_count = 0L
   self.pending_accounted_bytes = 0L
 }
@@ -304,9 +538,9 @@ fn[T] SessionDriver::drop_deferred_sends_for_stream(
   if self.deferred_actions.is_empty() {
     return
   }
-  self.deferred_scratch.clear()
+  self.deferred_scratch_clear()
   while !self.deferred_actions.is_empty() {
-    let action = self.deferred_actions.pop_front().unwrap()
+    let action = self.deferred_pop_front()
     let drop = match action {
       SendChunk(candidate, _)
       | SendFin(candidate, _)
@@ -314,12 +548,10 @@ fn[T] SessionDriver::drop_deferred_sends_for_stream(
       _ => false
     }
     if !drop {
-      self.deferred_scratch.push_back(action)
+      self.deferred_scratch_push_back(action)
     }
   }
-  let previous = self.deferred_actions
-  self.deferred_actions = self.deferred_scratch
-  self.deferred_scratch = previous
+  self.swap_deferred_scratch()
 }
 
 ///|
@@ -330,9 +562,9 @@ fn[T] SessionDriver::drop_deferred_sends_for_streams(
   if self.deferred_actions.is_empty() {
     return
   }
-  self.deferred_scratch.clear()
+  self.deferred_scratch_clear()
   while !self.deferred_actions.is_empty() {
-    let action = self.deferred_actions.pop_front().unwrap()
+    let action = self.deferred_pop_front()
     let drop = match action {
       SendChunk(stream, _)
       | SendFin(stream, _)
@@ -340,10 +572,8 @@ fn[T] SessionDriver::drop_deferred_sends_for_streams(
       _ => false
     }
     if !drop {
-      self.deferred_scratch.push_back(action)
+      self.deferred_scratch_push_back(action)
     }
   }
-  let previous = self.deferred_actions
-  self.deferred_actions = self.deferred_scratch
-  self.deferred_scratch = previous
+  self.swap_deferred_scratch()
 }

@@ -234,7 +234,7 @@ fn RelayCore::push_next_fill_emission_item(
     FetchEmissionObject(object) => object.expires_at_ms
     _ => None
   }
-  self.push_schedule_item(link, {
+  self.push_schedule_item(conn, link, {
     kind: FillEmissionItem,
     link_id: link.id,
     target_id: 0L,

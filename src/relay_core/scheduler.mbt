@@ -49,11 +49,30 @@ fn LinkScheduler::invalidate(self : LinkScheduler) -> Unit {
 }
 
 ///|
-fn LinkScheduler::push(self : LinkScheduler, item : ScheduleItem) -> Unit {
+fn LinkScheduler::push(
+  self : LinkScheduler,
+  item : ScheduleItem,
+  conn : RelayConnection,
+  priority_scheduling : Bool,
+) -> Unit {
   let seq = self.next_seq
   self.next_seq = seq + 1UL
-  self.items.push({ ..item, link_id: self.link_id, seq, })
-  self.invalidate()
+  let pushed = { ..item, link_id: self.link_id, seq, }
+  let index = self.items.length()
+  self.items.push(pushed)
+  if !self.best_valid {
+    return
+  }
+  if !schedule_item_ready(conn, pushed) {
+    return
+  }
+  match self.best {
+    None => self.best = Some((index, pushed))
+    Some((_, current)) =>
+      if compare_schedule_items(pushed, current, priority_scheduling) < 0 {
+        self.best = Some((index, pushed))
+      }
+  }
 }
 
 ///|
@@ -338,17 +357,33 @@ fn LinkScheduler::remove_at(
   index : Int32,
 ) -> ScheduleItem {
   let item = self.items.remove(index)
-  self.invalidate()
+  if self.best_valid {
+    match self.best {
+      Some((best_index, best_item)) =>
+        if best_index == index {
+          self.best = None
+          self.best_valid = false
+        } else if index < best_index {
+          self.best = Some((best_index - 1, best_item))
+        }
+      None => ()
+    }
+  }
   item
 }
 
 ///|
 fn RelayCore::push_schedule_item(
   self : RelayCore,
+  conn : RelayConnection,
   link : SubscriberLink,
   item : ScheduleItem,
 ) -> Unit {
   let order_seq = self.next_schedule_seq
   self.next_schedule_seq = order_seq + 1UL
-  link.scheduler.push({ ..item, order_seq, })
+  link.scheduler.push(
+    { ..item, order_seq, },
+    conn,
+    self.config.priority_scheduling,
+  )
 }
