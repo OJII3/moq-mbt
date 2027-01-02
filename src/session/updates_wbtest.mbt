@@ -880,6 +880,30 @@ test "UPDATE_FAILED PUBLISH_DONE counts an Object stream opened after rejection"
 }
 
 ///|
+test "failed PUBLISH_DONE encode keeps the pending failure for retry" {
+  let publisher = publisher_started()
+  let stream = StreamId(40)
+  let subscription = publisher.requests.published_subscription(stream).unwrap()
+  subscription.pending_failure = Some({
+    code: 8UL,
+    stream_count: 0UL,
+    reason: Bytes::make(2000, 0x61),
+  })
+  assert_eq(publisher.finish_failed_subscription(stream), [])
+  assert_true(subscription.pending_failure is Some(_))
+  let done = @protocol.PublishDoneMessage::{
+    code: 8UL,
+    stream_count: 0UL,
+    reason: b"",
+  }
+  subscription.pending_failure = Some(done)
+  assert_eq(publisher.finish_failed_subscription(stream), [
+    SendFin(stream, @protocol.encode_publish_done(done).unwrap()),
+  ])
+  assert_true(subscription.pending_failure is None)
+}
+
+///|
 test "Object stream opened after forwarding is paused counts toward later PUBLISH_DONE" {
   let publisher = publisher_started()
   let token = publisher

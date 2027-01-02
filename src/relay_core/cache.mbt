@@ -54,6 +54,7 @@ priv struct TrackCache {
   max_objects : UInt64
   mut bytes : UInt64
   mut tail : (UInt64, UInt64)?
+  mut expiring_count : Int32
 }
 
 ///|
@@ -61,7 +62,15 @@ fn TrackCache::with_limits(
   max_bytes : UInt64,
   max_objects : UInt64,
 ) -> TrackCache {
-  { objects: {}, order: [], max_bytes, max_objects, bytes: 0UL, tail: None, }
+  {
+    objects: {},
+    order: [],
+    max_bytes,
+    max_objects,
+    bytes: 0UL,
+    tail: None,
+    expiring_count: 0,
+  }
 }
 
 ///|
@@ -77,15 +86,18 @@ fn TrackCache::clear(self : TrackCache) -> Unit {
   self.order.clear()
   self.bytes = 0UL
   self.tail = None
+  self.expiring_count = 0
 }
 
 ///|
 /// Removes cached Objects whose cache duration has elapsed and returns the
 /// number of bytes freed. The Largest Published Location is retained.
 fn TrackCache::purge_expired(self : TrackCache, now_ms : UInt64) -> UInt64 {
+  if self.expiring_count == 0 {
+    return 0UL
+  }
   let expired : Array[String] = []
-  for key in sorted_string_keys(self.objects) {
-    guard self.objects.get(key) is Some(object) else { continue }
+  for (key, object) in self.objects {
     match object.expires_at_ms {
       Some(deadline) => if deadline <= now_ms { expired.push(key) }
       None => ()
@@ -97,6 +109,9 @@ fn TrackCache::purge_expired(self : TrackCache, now_ms : UInt64) -> UInt64 {
       Some(object) => {
         let size = cached_object_bytes(object)
         freed = freed + size
+        if object.expires_at_ms is Some(_) && self.expiring_count > 0 {
+          self.expiring_count = self.expiring_count - 1
+        }
         self.remove_order_key(key)
       }
       None => ()
@@ -123,6 +138,9 @@ fn TrackCache::remove_oldest(self : TrackCache) -> Unit {
         self.bytes = 0UL
       } else {
         self.bytes = self.bytes - size
+      }
+      if object.expires_at_ms is Some(_) && self.expiring_count > 0 {
+        self.expiring_count = self.expiring_count - 1
       }
     }
     None => ()
@@ -181,9 +199,15 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
         } else {
           self.bytes = self.bytes - old_size
         }
+        if old.expires_at_ms is Some(_) && self.expiring_count > 0 {
+          self.expiring_count = self.expiring_count - 1
+        }
         self.remove_order_key(key)
       }
       None => ()
+    }
+    if object.expires_at_ms is Some(_) {
+      self.expiring_count = self.expiring_count + 1
     }
     self.order.push(key)
     self.objects[key] = object
@@ -197,6 +221,9 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
           self.bytes = 0UL
         } else {
           self.bytes = self.bytes - old_size
+        }
+        if old.expires_at_ms is Some(_) && self.expiring_count > 0 {
+          self.expiring_count = self.expiring_count - 1
         }
         self.objects.remove(key)
         self.remove_order_key(key)
@@ -228,12 +255,21 @@ fn TrackCache::replace_cached_object(
   }
   let cacheable = self.max_objects > 0UL && new_size <= self.max_bytes
   if cacheable {
+    if existing.expires_at_ms is Some(_) && self.expiring_count > 0 {
+      self.expiring_count = self.expiring_count - 1
+    }
+    if object.expires_at_ms is Some(_) {
+      self.expiring_count = self.expiring_count + 1
+    }
     self.objects[key] = object
     self.bytes = self.bytes + new_size
     self.evict_over_limit()
   } else {
     self.objects.remove(key)
     self.remove_order_key(key)
+    if existing.expires_at_ms is Some(_) && self.expiring_count > 0 {
+      self.expiring_count = self.expiring_count - 1
+    }
   }
 }
 
@@ -273,8 +309,7 @@ fn TrackCache::range_objects(
   descending : Bool,
 ) -> Array[CachedObject] {
   let objects : Array[CachedObject] = []
-  for key in sorted_string_keys(self.objects) {
-    guard self.objects.get(key) is Some(object) else { continue }
+  for (_, object) in self.objects {
     if @protocol.fetch_location_in_range(start, end, {
         group: object.group_id,
         object: object.object_id,
@@ -289,8 +324,7 @@ fn TrackCache::range_objects(
 ///|
 fn TrackCache::oldest_location(self : TrackCache) -> (UInt64, UInt64)? {
   let mut result : (UInt64, UInt64)? = None
-  for key in sorted_string_keys(self.objects) {
-    guard self.objects.get(key) is Some(object) else { continue }
+  for (_, object) in self.objects {
     result = match result {
       None => Some((object.group_id, object.object_id))
       Some((group_id, object_id)) =>

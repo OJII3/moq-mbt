@@ -741,11 +741,11 @@ fn Session::finish_failed_subscription(
       }
     None => return []
   }
-  subscription.pending_failure = None
   let bytes = match @protocol.encode_publish_done(done) {
     Ok(value) => value
     Err(_) => return []
   }
+  subscription.pending_failure = None
   self.note_request_local_fin(stream)
   self.emit_notice(Publish(PublishDoneNotice(subscription.request_id, done)))
   [SendFin(stream, bytes)]

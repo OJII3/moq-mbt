@@ -40,7 +40,11 @@ pub(all) suberror TransportError {
   DatagramSendAllocationFailed
   DatagramSendFailed(Int32)
 }
+pub fn TransportError::message(Self) -> String
+pub fn TransportError::output(Self, &Logger) -> Unit
 pub fn TransportError::to_repr(Self) -> @debug.Repr
+pub fn TransportError::to_string(Self) -> String
+pub impl Show for TransportError
 
 // Types and methods
 #non_exhaustive
@@ -191,7 +195,9 @@ pub(all) enum NativeClientError {
   Timeout
 }
 pub fn NativeClientError::message(Self) -> String
+pub fn NativeClientError::output(Self, &Logger) -> Unit
 pub fn NativeClientError::to_repr(Self) -> @debug.Repr
+pub fn NativeClientError::to_string(Self) -> String
 pub impl Show for NativeClientError
 
 #non_exhaustive

@@ -104,3 +104,43 @@ test "property_varint_matches_spans matches, misses, and rejects malformed" {
     InvalidTrackProperties,
   )
 }
+
+///|
+test "codec error messages include offending kinds and structural locations" {
+  let cause : @protocol.CodecError = UnsupportedControlMessage(0x7f)
+  assert_eq(cause.message(), "Unsupported control message type 127")
+  assert_eq(cause.to_string(), cause.message())
+
+  let duplicate : @protocol.CodecError = DuplicateParameter(0x20)
+  assert_true(duplicate.message().contains("32"))
+  assert_eq(duplicate.to_string(), duplicate.message())
+
+  let decode = @protocol.DecodeError::new(
+    UnsupportedParameter(0x99),
+    ParameterField,
+    7,
+  )
+  assert_eq(
+    decode.message(),
+    "Unsupported message parameter type 153 (field message parameter at offset 7)",
+  )
+  assert_eq(decode.to_string(), decode.message())
+
+  let encode = @protocol.EncodeError::at(
+    InvalidOptionValue(3UL),
+    SetupOptionField,
+    5,
+  )
+  assert_eq(
+    encode.message(),
+    "Invalid value for SETUP option 3 (field SETUP option at offset 5)",
+  )
+  assert_eq(encode.to_string(), encode.message())
+
+  let bare = @protocol.EncodeError::new(MessageTooLarge)
+  assert_eq(
+    bare.message(),
+    "Protocol message exceeds its size limit (offset 0)",
+  )
+  assert_eq(bare.to_string(), bare.message())
+}

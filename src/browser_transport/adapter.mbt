@@ -13,10 +13,5 @@ pub fn uint8array_to_bytes(view : @arraybuffer.Uint8Array) -> Bytes {
 }
 
 ///|
-let webtransport_offered_version : @protocol.Version = Draft22
-
-///|
 #warnings("-missing_doc")
-pub let moqt_protocol : String = @protocol.alpn_for(
-  webtransport_offered_version,
-)
+pub let moqt_protocol : String = @protocol.alpn_for(@protocol.default_version())

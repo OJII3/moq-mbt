@@ -2,7 +2,8 @@
 /// A user-facing description of the error.
 pub fn SessionError::message(self : SessionError) -> String {
   match self {
-    Handshake(InvalidSetup(_)) => "SETUP is malformed or cannot be encoded"
+    Handshake(InvalidSetup(cause)) =>
+      "SETUP is malformed or cannot be encoded: \{cause.message()}"
     Handshake(DuplicateControlStream) =>
       "Peer opened more than one control stream"
     Handshake(ControlStreamClosed) => "The control stream was closed"
@@ -25,30 +26,8 @@ pub fn SessionError::message(self : SessionError) -> String {
       "Object stream ended before it was complete"
     Track(ObjectIdNotIncreasing) => "Object IDs must be strictly increasing"
     Track(ObjectStreamsStillOpen) => "Object streams are still open"
-    Encoding(_) => "Cannot encode a protocol message"
-    Decode(error) =>
-      match (error.classification(), error.offending_type()) {
-        (UnsupportedControlMessage, Some(kind)) =>
-          "Unsupported control message type \{kind}"
-        (UnsupportedControlMessage, None) => "Unsupported control message type"
-        (UnsupportedParameter, Some(kind)) =>
-          "Unsupported message parameter type \{kind}"
-        (UnsupportedParameter, None) => "Unsupported message parameter type"
-        (ParameterScope, Some(kind)) =>
-          "Message parameter \{kind} is not allowed in this message"
-        (ParameterScope, None) =>
-          "Message parameter is not allowed in this message"
-        (InvalidValue, Some(kind)) =>
-          "Invalid value for message element \{kind}"
-        (InvalidValue, None) => "Invalid value in protocol message"
-        (Ordering, Some(kind)) =>
-          "Message element \{kind} is out of order or duplicated"
-        (Ordering, None) => "Protocol message is out of order or duplicated"
-        (TooLarge, Some(_)) | (TooLarge, None) =>
-          "Protocol message exceeds its size limit"
-        (Malformed, Some(_)) | (Malformed, None) =>
-          "Cannot decode a protocol message"
-      }
+    Encoding(error) => "Cannot encode a protocol message: \{error.message()}"
+    Decode(error) => error.message()
     HandshakeNotComplete => "The session handshake has not completed"
     InvalidRequestId => "Request ID is invalid for this operation"
     DuplicateRequestId => "Request ID has already been used"
@@ -125,6 +104,56 @@ pub extend SessionError with Show::{output}
 
 ///|
 pub extend SessionError with Show::{to_string}
+
+///|
+/// A user-facing description of a transport failure.
+pub fn TransportFailure::message(self : TransportFailure) -> String {
+  match self {
+    Closed => "Transport is closed"
+    Unavailable => "Transport is unavailable"
+    QueueOverflow => "Transport queue overflowed"
+    Internal => "Transport failed internally"
+    Backend(code) => "Transport backend failed with code \{code}"
+  }
+}
+
+///|
+pub impl Show for TransportFailure with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend TransportFailure with Show::{output}
+
+///|
+pub extend TransportFailure with Show::{to_string}
+
+///|
+/// A user-facing description of how the session ended.
+pub fn SessionEnd::message(self : SessionEnd) -> String {
+  match self {
+    Local(code, reason) =>
+      if reason.is_empty() {
+        "Session closed locally (code \{code})"
+      } else {
+        "Session closed locally (code \{code}): \{@utf8.decode_lossy(reason)}"
+      }
+    Peer(code) => "Peer closed the session (code \{code})"
+    Transport(failure) =>
+      "Session ended by transport failure: \{failure.message()}"
+  }
+}
+
+///|
+pub impl Show for SessionEnd with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend SessionEnd with Show::{output}
+
+///|
+pub extend SessionEnd with Show::{to_string}
 
 ///|
 #warnings("-missing_doc")

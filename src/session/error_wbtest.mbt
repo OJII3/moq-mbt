@@ -157,20 +157,66 @@ test "decode errors preserve the codec classification and offending type" {
   )
   assert_eq(
     unsupported_control.message(),
-    "Unsupported control message type 127",
+    "Unsupported control message type 127 (field control message at offset 0)",
   )
   let unsupported_parameter : SessionError = decode_err(
     UnsupportedParameter(0x99),
   )
   assert_eq(
     unsupported_parameter.message(),
-    "Unsupported message parameter type 153",
+    "Unsupported message parameter type 153 (field control message at offset 0)",
   )
   let wrong_scope : SessionError = decode_err(InvalidParameterScope(0x2f))
   assert_eq(
     wrong_scope.message(),
-    "Message parameter 47 is not allowed in this message",
+    "Message parameter 47 is not allowed in this message (field control message at offset 0)",
   )
   let malformed : SessionError = decode_err(MalformedOptions)
-  assert_eq(malformed.message(), "Cannot decode a protocol message")
+  assert_eq(
+    malformed.message(),
+    "SETUP options are malformed (field control message at offset 0)",
+  )
+}
+
+///|
+test "encoding and setup errors include the underlying codec detail" {
+  let encoding : SessionError = Encoding(
+    @protocol.EncodeError::at(InvalidOptionValue(3UL), SetupOptionField, 5),
+  )
+  assert_eq(
+    encoding.message(),
+    "Cannot encode a protocol message: Invalid value for SETUP option 3 (field SETUP option at offset 5)",
+  )
+  let invalid_setup : SessionError = Handshake(InvalidSetup(MalformedOptions))
+  assert_eq(
+    invalid_setup.message(),
+    "SETUP is malformed or cannot be encoded: SETUP options are malformed",
+  )
+  assert_eq(encoding.to_string(), encoding.message())
+}
+
+///|
+test "session end and transport failure messages are user-facing" {
+  assert_eq(TransportFailure::Closed.message(), "Transport is closed")
+  assert_eq(
+    TransportFailure::Backend(42L).message(),
+    "Transport backend failed with code 42",
+  )
+  assert_eq(
+    SessionEnd::Local(1UL, b"bye").message(),
+    "Session closed locally (code 1): bye",
+  )
+  assert_eq(
+    SessionEnd::Local(1UL, b"").message(),
+    "Session closed locally (code 1)",
+  )
+  assert_eq(SessionEnd::Peer(7UL).message(), "Peer closed the session (code 7)")
+  assert_eq(
+    SessionEnd::Transport(Unavailable).message(),
+    "Session ended by transport failure: Transport is unavailable",
+  )
+  assert_eq(
+    SessionEnd::Peer(7UL).to_string(),
+    "Peer closed the session (code 7)",
+  )
 }

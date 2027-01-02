@@ -710,3 +710,37 @@ async test "native client async connect deadline stops a ready-event stream" {
   assert_eq(connection.events.length(), 4)
   assert_eq(connection.closed_code, Some(0L))
 }
+
+///|
+test "native client error messages include transport detail" {
+  let connection_error : NativeClientError = Connection(TransportError("boom"))
+  assert_eq(connection_error.message(), "QUIC connection failed: boom")
+  assert_eq(connection_error.to_string(), connection_error.message())
+  let setup_error : NativeClientError = ConnectSetup(SendTooLarge(5, 4))
+  assert_eq(
+    setup_error.message(),
+    "could not initialize the QUIC connection: Stream send of 5 bytes exceeds the transport limit of 4 bytes",
+  )
+  let setup_timeout : NativeClientError = SetupTimeout
+  assert_eq(setup_timeout.to_string(), setup_timeout.message())
+}
+
+///|
+async test "native client async abandon polls use the injected clock" {
+  let connection = FakeConnection::new()
+  let mut clock_calls = 0
+  let result = NativeClient::from_connection_async(
+    connection,
+    native_test_setup(),
+    connect_timeout_ms=0UL,
+    setup_timeout_ms=1000UL,
+    clock=fn() {
+      clock_calls += 1
+      clock_calls.to_uint64()
+    },
+  )
+  assert_true(result is Err(ConnectTimeout))
+  // One call sets the connect deadline, one observes its expiry, and the two
+  // forced close polls sample the same injected clock.
+  assert_eq(clock_calls, 4)
+}

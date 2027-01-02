@@ -151,6 +151,10 @@ pub(all) enum WebTransportDatagramError {
   DatagramConnectionClosed
   DatagramWriteFailed(WebTransportFailure)
 }
+pub fn WebTransportDatagramError::message(Self) -> String
+pub fn WebTransportDatagramError::output(Self, &Logger) -> Unit
+pub fn WebTransportDatagramError::to_string(Self) -> String
+pub impl Show for WebTransportDatagramError
 
 #non_exhaustive
 pub(all) enum WebTransportDatagramEvent {
@@ -191,8 +195,12 @@ pub(all) enum WebTransportSessionFailure {
   HandshakeTimeout
 }
 pub fn WebTransportSessionFailure::equal(Self, Self) -> Bool
+pub fn WebTransportSessionFailure::message(Self) -> String
 pub fn WebTransportSessionFailure::not_equal(Self, Self) -> Bool
+pub fn WebTransportSessionFailure::output(Self, &Logger) -> Unit
 pub fn WebTransportSessionFailure::to_repr(Self) -> @debug.Repr
+pub fn WebTransportSessionFailure::to_string(Self) -> String
+pub impl Show for WebTransportSessionFailure
 
 #non_exhaustive
 pub(all) enum WebTransportStreamEvent {

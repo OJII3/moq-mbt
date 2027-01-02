@@ -39,17 +39,25 @@ fn ByteQueue::peek_prefix(self : ByteQueue, count : Int32) -> Bytes {
   if take <= 0 {
     return b""
   }
-  let output : Array[Byte] = []
+  let chunk = self.chunks[self.head]
+  let available = chunk.length() - self.head_offset
+  if available >= take {
+    if self.head_offset == 0 && take == chunk.length() {
+      return chunk
+    }
+    return chunk[self.head_offset:self.head_offset + take].to_owned()
+  }
+  let output = FixedArray::make(take, (0 : Byte))
   let mut index = self.head
   let mut offset = self.head_offset
-  while output.length() < take {
+  let mut copied_total = 0
+  while copied_total < take {
     let chunk = self.chunks[index]
     let available = chunk.length() - offset
-    let remaining = take - output.length()
+    let remaining = take - copied_total
     let copied = if available < remaining { available } else { remaining }
-    for position in 0..<copied {
-      output.push(chunk[offset + position])
-    }
+    output.blit_from_bytes(copied_total, chunk, offset, copied)
+    copied_total += copied
     offset = 0
     index += 1
   }

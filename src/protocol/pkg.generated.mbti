@@ -66,6 +66,8 @@ pub fn default_publisher_group_order(Bytes, limits? : CodecLimits) -> Result[Fet
 
 pub fn default_publisher_priority(Bytes, limits? : CodecLimits) -> Result[Byte, DecodeError]
 
+pub fn default_version() -> Version
+
 pub fn effective_group_order(Array[MessageParameter], Bytes, limits? : CodecLimits) -> Result[FetchGroupOrder, DecodeError]
 
 pub fn encode_auth_token(AuthToken) -> Bytes
@@ -498,9 +500,13 @@ pub(all) enum CodecError {
 }
 pub fn CodecError::classification(Self) -> CodecErrorClass
 pub fn CodecError::equal(Self, Self) -> Bool
+pub fn CodecError::message(Self) -> String
 pub fn CodecError::not_equal(Self, Self) -> Bool
 pub fn CodecError::offending_type(Self) -> UInt64?
+pub fn CodecError::output(Self, &Logger) -> Unit
 pub fn CodecError::to_repr(Self) -> @debug.Repr
+pub fn CodecError::to_string(Self) -> String
+pub impl Show for CodecError
 
 #derive(Eq, @debug.Debug)
 pub(all) enum CodecErrorClass {
@@ -576,8 +582,12 @@ pub(all) struct DecodeError {
 }
 pub fn DecodeError::cause(Self) -> CodecError
 pub fn DecodeError::classification(Self) -> CodecErrorClass
+pub fn DecodeError::message(Self) -> String
 pub fn DecodeError::new(CodecError, DecodeField, Int32) -> Self
 pub fn DecodeError::offending_type(Self) -> UInt64?
+pub fn DecodeError::output(Self, &Logger) -> Unit
+pub fn DecodeError::to_string(Self) -> String
+pub impl Show for DecodeError
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -623,9 +633,13 @@ pub fn EncodeError::cause(Self) -> CodecError
 pub fn EncodeError::classification(Self) -> CodecErrorClass
 pub fn EncodeError::field(Self) -> DecodeField?
 pub fn EncodeError::from_decode(DecodeError) -> Self
+pub fn EncodeError::message(Self) -> String
 pub fn EncodeError::new(CodecError) -> Self
 pub fn EncodeError::offending_type(Self) -> UInt64?
 pub fn EncodeError::offset(Self) -> Int32
+pub fn EncodeError::output(Self, &Logger) -> Unit
+pub fn EncodeError::to_string(Self) -> String
+pub impl Show for EncodeError
 
 pub struct FetchDataDecoder {
   group_order : FetchGroupOrder

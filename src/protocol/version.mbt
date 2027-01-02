@@ -24,6 +24,14 @@ pub fn supported_versions() -> Array[Version] {
 }
 
 ///|
+/// The version offered when no explicit version is selected: the last entry
+/// of the version table, which is the newest supported version because the
+/// table is ordered oldest to newest.
+pub fn default_version() -> Version {
+  version_infos[version_infos.length() - 1].version
+}
+
+///|
 #warnings("-missing_doc")
 pub fn alpn_for(version : Version) -> String {
   for info in version_infos {

@@ -90,8 +90,12 @@ pub(all) enum SessionDriverFailureReason {
   PendingOverflow
 }
 pub fn SessionDriverFailureReason::equal(Self, Self) -> Bool
+pub fn SessionDriverFailureReason::message(Self) -> String
 pub fn SessionDriverFailureReason::not_equal(Self, Self) -> Bool
+pub fn SessionDriverFailureReason::output(Self, &Logger) -> Unit
 pub fn SessionDriverFailureReason::to_repr(Self) -> @debug.Repr
+pub fn SessionDriverFailureReason::to_string(Self) -> String
+pub impl Show for SessionDriverFailureReason
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)

@@ -289,6 +289,28 @@ pub(all) enum WebTransportSessionFailure {
 }
 
 ///|
+/// A user-facing description of the session failure.
+pub fn WebTransportSessionFailure::message(
+  self : WebTransportSessionFailure,
+) -> String {
+  match self {
+    Driver(reason) => reason.message()
+    HandshakeTimeout => "Timed out waiting for the WebTransport handshake"
+  }
+}
+
+///|
+pub impl Show for WebTransportSessionFailure with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend WebTransportSessionFailure with Show::{output}
+
+///|
+pub extend WebTransportSessionFailure with Show::{to_string}
+
+///|
 struct WebTransportSessionDriver {
   connection : WebTransportConnection
   driver : @driver.SessionDriver[WebTransportTransport]

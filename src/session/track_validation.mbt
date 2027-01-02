@@ -312,7 +312,14 @@ fn Session::track_validation_state(
   self : Session,
   track : @protocol.TrackName,
 ) -> TrackValidationState {
-  let key = track_validation_key(track)
+  self.track_validation_state_with_key(track_validation_key(track))
+}
+
+///|
+fn Session::track_validation_state_with_key(
+  self : Session,
+  key : String,
+) -> TrackValidationState {
   match self.track_validations.get(key) {
     Some(state) => state
     None => {
@@ -643,7 +650,7 @@ fn Session::validate_received_object(
   delivery_mode : ObjectDeliveryMode,
 ) -> ObjectValidation {
   let key = track_validation_key(track)
-  let state = self.track_validation_state(track)
+  let state = self.track_validation_state_with_key(key)
   if state.malformed {
     return AlreadyMalformed
   }
@@ -923,7 +930,7 @@ fn Session::record_subgroup_final(
   last_object_id : UInt64,
 ) -> MalformedTrackReason? {
   let key = track_validation_key(track)
-  let state = self.track_validation_state(track)
+  let state = self.track_validation_state_with_key(key)
   let finals = state.subgroup_finals.get_or_init(group_id, fn() {
     new_u64_u64_map()
   })
@@ -956,7 +963,7 @@ fn Session::record_group_final(
   last_object_id : UInt64,
 ) -> Unit {
   let key = track_validation_key(track)
-  let state = self.track_validation_state(track)
+  let state = self.track_validation_state_with_key(key)
   if state.group_finals.get(group_id) is None {
     state.group_finals[group_id] = last_object_id
     self.charge_track_validation_entry(
@@ -1104,7 +1111,7 @@ fn Session::record_fetch_track_final(
   object_id : UInt64,
 ) -> Unit {
   let key = track_validation_key(track)
-  let state = self.track_validation_state(track)
+  let state = self.track_validation_state_with_key(key)
   match state.track_final {
     None => {
       state.track_final = Some((group_id, object_id))

@@ -24,6 +24,15 @@
   - Affected package: `native_transport`.
   - New API: `transport_status_is_permanent(status : Int32) -> Bool`, `transport_failure_is_permanent(failure : @session.TransportFailure) -> Bool`, and `session_end_is_terminal(end : @session.SessionEnd) -> Bool`. Local and peer closes are retryable; `Transport(Backend(code))` is classified by the MsQuic status / Linux and macOS errno rules.
 
+### Improvements
+
+- **User-facing error messages across protocol, session, driver, and transports**
+  - Affected packages: `protocol`, `session`, `driver`, `native_transport`, `browser_transport`.
+  - New API: `CodecError::message`, `DecodeError::message`, `EncodeError::message`, `TransportFailure::message`, `SessionEnd::message`, `SessionDriverFailureReason::message`, `TransportError::message`, `WebTransportSessionFailure::message`, and `WebTransportDatagramError::message`, with `Show` / `to_string` for those types. `SessionError::message` and `NativeClientError::message` include the underlying cause, field, and offset instead of a generic or debug representation.
+  - `protocol.default_version()` exposes the version offered when none is selected, and `browser_transport` derives its offered version and `moqt_protocol` from it so the version table stays the single source.
+  - `NativeClient` async handshake cleanup polls close using the injected `clock~`. A failed `PUBLISH_DONE` encode no longer clears the pending failure, so it can be retried.
+  - Performance: `http3` prefix reads and `primitives.hex_encode` avoid per-byte copies, relay cache expiry/range/oldest queries avoid unnecessary key sorting, and session object validation computes its track key once. README dependency version and browser client example are updated.
+
 ## draft22-v0.15.0
 
 ### Breaking changes

@@ -13,6 +13,52 @@ test "datagram send states distinguish interim and final results" {
 }
 
 ///|
+test "transport error messages include sizes, status, and detail" {
+  assert_eq(TransportError("boom").message(), "boom")
+  assert_eq(TransportError("boom").to_string(), "boom")
+  assert_eq(ConnectionClosed.message(), "Connection is closed")
+  assert_eq(ServerClosed.message(), "Server is closed")
+  assert_eq(SendQueueFull.message(), "Transport send queue is full")
+  assert_eq(
+    SendTooLarge(9000, 4096).message(),
+    "Stream send of 9000 bytes exceeds the transport limit of 4096 bytes",
+  )
+  assert_eq(StreamLimitReached.message(), "Local stream limit reached")
+  assert_eq(
+    DatagramSendUnavailable.message(),
+    "Datagram sending is unavailable on this transport",
+  )
+  assert_eq(
+    DatagramTooLarge(1300, 1200).message(),
+    "Encoded datagram is 1300 bytes, exceeding the transport limit of 1200 bytes",
+  )
+  assert_eq(DatagramSendQueueFull.message(), "Datagram send queue is full")
+  assert_eq(
+    DatagramSendAllocationFailed.message(),
+    "Datagram send allocation failed",
+  )
+  assert_eq(
+    DatagramSendFailed(-7).message(),
+    "Datagram send failed with status -7",
+  )
+  let errors : Array[TransportError] = [
+    ConnectionClosed,
+    ServerClosed,
+    SendQueueFull,
+    SendTooLarge(1, 0),
+    StreamLimitReached,
+    DatagramSendUnavailable,
+    DatagramTooLarge(1, 0),
+    DatagramSendQueueFull,
+    DatagramSendAllocationFailed,
+    DatagramSendFailed(1),
+  ]
+  for error in errors {
+    assert_eq(error.to_string(), error.message())
+  }
+}
+
+///|
 test "datagram send preflight reports disabled, size, and queue limits" {
   let config = TransportConfig::default()
   let capability = DatagramSendCapability::{ enabled: false, max_length: 0, }

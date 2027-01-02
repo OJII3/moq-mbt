@@ -17,6 +17,37 @@ pub(all) enum WebTransportDatagramError {
 }
 
 ///|
+/// A user-facing description of the datagram error.
+pub fn WebTransportDatagramError::message(
+  self : WebTransportDatagramError,
+) -> String {
+  match self {
+    DatagramUnavailable => "Datagram sending is unavailable on this transport"
+    DatagramTooLarge(length, limit) =>
+      "Encoded datagram is \{length} bytes, exceeding the transport limit of \{limit} bytes"
+    DatagramQueueFull => "Datagram send queue is full"
+    DatagramConnectionClosed => "Connection is closed"
+    DatagramWriteFailed(failure) =>
+      if failure.message.is_empty() {
+        "Datagram write failed: \{failure.name}"
+      } else {
+        "Datagram write failed: \{failure.name}: \{failure.message}"
+      }
+  }
+}
+
+///|
+pub impl Show for WebTransportDatagramError with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend WebTransportDatagramError with Show::{output}
+
+///|
+pub extend WebTransportDatagramError with Show::{to_string}
+
+///|
 #warnings("-missing_doc")
 #non_exhaustive
 pub(all) enum WebTransportDatagramEvent {

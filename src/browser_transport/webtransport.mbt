@@ -300,11 +300,12 @@ pub fn WebTransportConnection::negotiated_version(
 ///|
 /// The MoQ version this client offered for the WebTransport subprotocol.
 /// Because the adapter accepts only the offered identifier, a successful
-/// negotiation always selects this version.
+/// negotiation always selects this version. It is derived from the protocol
+/// version table's default version.
 pub fn WebTransportConnection::offered_version(
   _self : WebTransportConnection,
 ) -> @protocol.Version {
-  webtransport_offered_version
+  @protocol.default_version()
 }
 
 ///|

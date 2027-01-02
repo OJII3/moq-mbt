@@ -8,20 +8,33 @@ pub(all) enum SessionOperationError {
 
 ///|
 #warnings("-missing_doc")
+pub fn SessionDriverFailureReason::message(
+  self : SessionDriverFailureReason,
+) -> String {
+  match self {
+    SessionError(error) => error.message()
+    Transport(error) => error.message()
+    PendingOverflow => "Driver pending queue overflow"
+  }
+}
+
+///|
+pub impl Show for SessionDriverFailureReason with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend SessionDriverFailureReason with Show::{output}
+
+///|
+pub extend SessionDriverFailureReason with Show::{to_string}
+
+///|
+#warnings("-missing_doc")
 pub fn SessionOperationError::message(self : SessionOperationError) -> String {
   match self {
     Session(error) => error.message()
-    Driver(SessionError(error)) => error.message()
-    Driver(Transport(error)) =>
-      match error {
-        Closed => "Transport is closed"
-        Unavailable => "Transport is unavailable"
-        QueueOverflow => "Transport queue overflowed"
-        Internal => "Transport failed internally"
-        Backend(code) => "Transport backend failed with code \{code}"
-        @session.TransportFailure::.. => "Transport failed"
-      }
-    Driver(PendingOverflow) => "Driver pending queue overflow"
+    Driver(reason) => reason.message()
   }
 }
 

@@ -78,7 +78,11 @@ async test "WebTransport connection and session lifecycle" {
   }
   assert_eq(ffi_fake_url(), "https://example.test/live?q=1")
   assert_eq(ffi_fake_protocol(), "moqt-22")
-  assert_eq(connection.offered_version(), Draft22)
+  assert_eq(connection.offered_version(), @protocol.default_version())
+  assert_eq(
+    @browser_transport.moqt_protocol,
+    @protocol.alpn_for(@protocol.default_version()),
+  )
   assert_true(connection.ready().wait() is Ok("moqt-22"))
   assert_eq(connection.negotiated_version(), Some(Draft22))
   ffi_fake_peer_close(37, "peer done")
@@ -1393,7 +1397,7 @@ async fn browser_client_exposes_connection_read_accessors() -> Unit {
     Ok(client) => client
     Err(error) => fail(error.message())
   }
-  assert_eq(client.offered_version(), Draft22)
+  assert_eq(client.offered_version(), @protocol.default_version())
   assert_eq(client.failure(), None)
   assert_true(client.start() is Ok(_))
   wait_until(
@@ -1994,4 +1998,33 @@ async fn webtransport_session_driver_reports_async_start_failure() -> Unit {
   assert_eq(driver.failure(), Some(Driver(SessionError(UnexpectedMessage))))
   assert_true(driver.is_closed())
   ignore(connection.closed().wait())
+}
+
+///|
+test "browser error messages are user-facing" {
+  assert_eq(
+    @browser_transport.WebTransportSessionFailure::HandshakeTimeout.message(),
+    "Timed out waiting for the WebTransport handshake",
+  )
+  assert_eq(
+    @browser_transport.WebTransportSessionFailure::Driver(PendingOverflow).message(),
+    "Driver pending queue overflow",
+  )
+  assert_eq(
+    @browser_transport.WebTransportDatagramError::DatagramTooLarge(1200, 1024).message(),
+    "Encoded datagram is 1200 bytes, exceeding the transport limit of 1024 bytes",
+  )
+  assert_eq(
+    @browser_transport.WebTransportDatagramError::DatagramWriteFailed({
+      name: "TypeError",
+      message: "write failed",
+      source: None,
+      stream_error_code: None,
+    }).message(),
+    "Datagram write failed: TypeError: write failed",
+  )
+  assert_eq(
+    @browser_transport.WebTransportDatagramError::DatagramConnectionClosed.to_string(),
+    "Connection is closed",
+  )
 }

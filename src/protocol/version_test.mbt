@@ -36,6 +36,7 @@ test "ALPN negotiation result maps back to the version table" {
 test "supported version table drives ALPN and validation" {
   let versions = @protocol.supported_versions()
   assert_eq(versions, [Draft22])
+  assert_eq(@protocol.default_version(), versions[versions.length() - 1])
   for version in versions {
     let alpn = @protocol.alpn_for(version)
     assert_true(alpn.length() > 0)

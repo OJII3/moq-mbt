@@ -21,6 +21,39 @@ pub(all) suberror TransportError {
 pub extend TransportError with @moonbitlang/core/debug.Debug::{to_repr}
 
 ///|
+/// A user-facing description of the transport error, including the offending
+/// size, status, or application error code when the error carries one.
+pub fn TransportError::message(self : TransportError) -> String {
+  match self {
+    TransportError(message) => message
+    ConnectionClosed => "Connection is closed"
+    ServerClosed => "Server is closed"
+    SendQueueFull => "Transport send queue is full"
+    SendTooLarge(length, limit) =>
+      "Stream send of \{length} bytes exceeds the transport limit of \{limit} bytes"
+    StreamLimitReached => "Local stream limit reached"
+    DatagramSendUnavailable =>
+      "Datagram sending is unavailable on this transport"
+    DatagramTooLarge(length, limit) =>
+      "Encoded datagram is \{length} bytes, exceeding the transport limit of \{limit} bytes"
+    DatagramSendQueueFull => "Datagram send queue is full"
+    DatagramSendAllocationFailed => "Datagram send allocation failed"
+    DatagramSendFailed(status) => "Datagram send failed with status \{status}"
+  }
+}
+
+///|
+pub impl Show for TransportError with fn output(self, logger) {
+  logger.write_string(self.message())
+}
+
+///|
+pub extend TransportError with Show::{output}
+
+///|
+pub extend TransportError with Show::{to_string}
+
+///|
 #warnings("-missing_doc")
 #derive(Debug, Eq)
 #non_exhaustive

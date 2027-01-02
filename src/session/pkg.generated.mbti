@@ -460,8 +460,12 @@ pub(all) enum SessionEnd {
   Transport(TransportFailure)
 }
 pub fn SessionEnd::equal(Self, Self) -> Bool
+pub fn SessionEnd::message(Self) -> String
 pub fn SessionEnd::not_equal(Self, Self) -> Bool
+pub fn SessionEnd::output(Self, &Logger) -> Unit
 pub fn SessionEnd::to_repr(Self) -> @debug.Repr
+pub fn SessionEnd::to_string(Self) -> String
+pub impl Show for SessionEnd
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -756,8 +760,12 @@ pub(all) enum TransportFailure {
   Backend(Int64)
 }
 pub fn TransportFailure::equal(Self, Self) -> Bool
+pub fn TransportFailure::message(Self) -> String
 pub fn TransportFailure::not_equal(Self, Self) -> Bool
+pub fn TransportFailure::output(Self, &Logger) -> Unit
 pub fn TransportFailure::to_repr(Self) -> @debug.Repr
+pub fn TransportFailure::to_string(Self) -> String
+pub impl Show for TransportFailure
 
 // Type aliases
 

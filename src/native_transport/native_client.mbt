@@ -91,16 +91,16 @@ pub extend NativeClientError with @moonbitlang/core/debug.Debug::{to_repr}
 #warnings("-missing_doc")
 pub fn NativeClientError::message(self : NativeClientError) -> String {
   match self {
-    Connection(error) => "QUIC connection failed: \{(error.to_repr())}"
+    Connection(error) => "QUIC connection failed: \{error.message()}"
     ConnectSetup(error) =>
-      "could not initialize the QUIC connection: \{(error.to_repr())}"
+      "could not initialize the QUIC connection: \{error.message()}"
     TransportClosed(status) => "QUIC transport failed (status \{status})"
     UnsupportedAlpn(alpn) =>
       "transport negotiated an unsupported MoQ ALPN: \{alpn}"
     InvalidSetup(error) => "invalid client setup: \{error.message()}"
     Start(error) => "could not start the session: \{error.message()}"
-    DriverFailed(reason) => "session driver failed: \{(reason.to_repr())}"
-    SessionEnded(end) => "session ended: \{(end.to_repr())}"
+    DriverFailed(reason) => "session driver failed: \{reason.message()}"
+    SessionEnded(end) => end.message()
     PeerClosed(code) => "connection closed by the peer (code \{code})"
     ConnectTimeout => "timed out connecting the QUIC transport"
     SetupTimeout => "timed out waiting for the MoQ SETUP handshake"
@@ -155,14 +155,11 @@ let native_client_stream_purpose_limit : Int32 = 1024
 /// shutdown cannot hold the cooperative scheduler.
 fn[C : NativeConnectionOps] native_client_abandon_connection(
   connection : C,
+  clock : () -> UInt64,
 ) -> Unit {
   ConnectionOps::close_connection(connection, 0)
-  ignore(
-    ConnectionOps::poll_close_connection(connection, monotonic_now_ms(), 0UL),
-  )
-  ignore(
-    ConnectionOps::poll_close_connection(connection, monotonic_now_ms(), 0UL),
-  )
+  ignore(ConnectionOps::poll_close_connection(connection, clock(), 0UL))
+  ignore(ConnectionOps::poll_close_connection(connection, clock(), 0UL))
 }
 
 ///|
@@ -499,7 +496,7 @@ pub async fn[C : NativeConnectionOps] NativeClient::from_connection_async(
   clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Result[NativeClient[C], NativeClientError] {
   let mut handoff = false
-  defer (if !handoff { native_client_abandon_connection(connection) })
+  defer (if !handoff { native_client_abandon_connection(connection, clock) })
   let connect_deadline = clock() + connect_timeout_ms
   let mut client : NativeClient[C]? = None
   while client is None {
@@ -934,3 +931,9 @@ pub extend NativeClientWait with Eq::{equal, not_equal}
 pub impl Show for NativeClientError with fn output(self, logger) {
   logger.write_string(self.message())
 }
+
+///|
+pub extend NativeClientError with Show::{output}
+
+///|
+pub extend NativeClientError with Show::{to_string}
