@@ -416,7 +416,7 @@ test "RelayConfig zero count and byte limits are zero capacity" {
     ..RelayConfig::default(),
     max_failures: 0UL,
   })
-  zero_failures.push_failure(DriverFailed(1L))
+  zero_failures.push_failure(DriverFailed(1L, None))
   assert_eq(zero_failures.take_failures(), [])
   assert_eq(zero_failures.stats().failure_overflows, 1UL)
 

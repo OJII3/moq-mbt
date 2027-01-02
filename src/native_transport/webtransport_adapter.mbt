@@ -747,6 +747,7 @@ fn WebTransportAdapter::handle_raw_event(
     PeerClosed(code) => self.emit_terminal(PeerClosed(code))
     LocalClosed(code) => self.emit_terminal(LocalClosed(code))
     TransportClosed(status) => self.emit_terminal(TransportClosed(status))
+    TransportFailed(error) => self.emit_terminal(TransportFailed(error))
     AllocationFailed => self.emit_terminal(AllocationFailed)
     StreamStarted(stream, direction) =>
       if self.local_wt_streams.contains(stream.to_int64()) {
@@ -911,6 +912,7 @@ fn WebTransportAdapter::process_raw_event(
           PeerClosed(code) => self.emit_terminal(PeerClosed(code))
           LocalClosed(code) => self.emit_terminal(LocalClosed(code))
           TransportClosed(status) => self.emit_terminal(TransportClosed(status))
+          TransportFailed(error) => self.emit_terminal(TransportFailed(error))
           AllocationFailed => self.emit_terminal(AllocationFailed)
           _ => ()
         }
@@ -1034,11 +1036,12 @@ fn WebTransportAdapter::close_webtransport_session_before_raw(
 pub fn WebTransportAdapter::close(
   self : WebTransportAdapter,
   error_code~ : Int64 = 0,
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Unit {
   self.close_webtransport_session_before_raw(error_code)
   self.session_opened = false
   self.terminal = true
-  self.raw.close(error_code~)
+  self.raw.close(error_code~, clock~)
 }
 
 ///|

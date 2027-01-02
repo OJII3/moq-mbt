@@ -33,6 +33,12 @@
   - New API: `HandshakeError::InvalidSetup(@protocol.DecodeError)` preserves cause, field, and offset for received SETUP errors; local SETUP encode failures are converted with `SetupField` when no field is present. Added `HandshakeError::message` / `Show`, and `DecodeError::field` / `DecodeError::offset` accessors. `SessionError::message` delegates handshake messages to `HandshakeError::message`.
   - Migration: match `InvalidSetup(error)` and inspect `error.cause()` / `error.field()` / `error.offset()` or use `error.message()`.
 
+- **Relay driver failures carry their reason and the relay driver trait adds `failure_reason`**
+  - Affected packages: `relay_core`, `native_relay`, `native_transport`, and custom `RelayConnectionDriver` implementations or callers matching `RelayFailure::DriverFailed`.
+  - Old API: `RelayFailure::DriverFailed(Int64)` recorded only the connection ID; `RelayConnectionDriver` had no failure-reason accessor, so native_relay dropped transport errors caught from `next_event`.
+  - New API: `RelayFailure::DriverFailed(Int64, @driver.SessionDriverFailureReason?)` carries the driver reason; `RelayConnectionDriver::failure_reason(Self) -> @driver.SessionDriverFailureReason?` and `RelayConnectionPort::failure_reason` expose it. `native_transport.Event` adds `TransportFailed(TransportError)`, and native_relay feeds caught `next_event` / negotiated-ALPN errors to the driver as that event instead of silently closing.
+  - Migration: match `DriverFailed(connection_id, reason)` and implement `failure_reason` on custom `RelayConnectionDriver` values (return `None` if unavailable).
+
 ### Additions
 
 - **Cancellable native client handshake and bounded close**
@@ -69,6 +75,12 @@
   - Affected packages: `relay_core`, `driver`.
   - `LinkScheduler` now maintains its cached best item incrementally on push and removal instead of rescanning after every change. Relay flush/finish paths avoid unnecessary key sorting and early scans when no target needs finishing.
   - `SessionDriver` caches pending/deferred minimum deadlines and deferred staged counts/bytes incrementally instead of scanning both queues on every deadline query and action batch.
+
+- **Native close clock injection and relay error propagation**
+  - Affected packages: `native_transport`, `native_relay`, `relay_core`.
+  - `Connection::close`, `WebTransportConnection::close`, and the WebTransport adapter close accept an optional `clock~` used for close polling; the default remains `monotonic_now_ms`. `Event::TransportFailed(TransportError)` lets adapters report caught transport errors to the session driver.
+  - native_relay now records transport failures from `next_event` and negotiated-ALPN errors instead of treating them as a normal close, so `RelayFailure::DriverFailed` includes the underlying reason. Architecture notes now state that `Trust::System` / `Roots{system: true}` delegate verification to the platform TLS stack.
+  - `browser_transport.setup_for_webtransport` is deprecated in favor of `@session.setup_for_webtransport` and will be removed in 0.17.0; the wrapper remains available for 0.16.0.
 
 ## draft22-v0.15.0
 

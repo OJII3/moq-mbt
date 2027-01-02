@@ -31,6 +31,8 @@ fn probe(
       PeerClosed(code) => fail("peer closed while connecting (code \{code})")
       TransportClosed(status) =>
         fail("QUIC failed while connecting (status \{status})")
+      TransportFailed(error) =>
+        fail("transport failed while connecting: \{error.message()}")
       AllocationFailed => fail("transport allocation failed")
       Timeout => ()
       _ => ()
@@ -132,6 +134,7 @@ fn probe(
       TransportClosed(status) =>
         fail("QUIC failed before SETUP (MsQuic status \{status})")
       AllocationFailed => fail("transport allocation failed")
+      TransportFailed(error) => fail("transport failed: \{error.message()}")
       ShutdownComplete => fail("connection shut down before SETUP")
       Timeout => ()
       @native_transport.Event::.. => fail("unsupported transport event")

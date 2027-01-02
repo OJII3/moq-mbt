@@ -40,7 +40,7 @@ test "webtransport setup drops native PATH and AUTHORITY options" {
       },
     ],
   }
-  assert_eq(@browser_transport.setup_for_webtransport(setup), {
+  assert_eq(@session.setup_for_webtransport(setup), {
     options: [
       {
         kind: @protocol.setup_option_auth_token,
@@ -61,7 +61,7 @@ test "webtransport setup drops native PATH and AUTHORITY options" {
     ],
   })
   assert_eq(
-    @browser_transport.setup_for_webtransport({ options: [], }).options.length(),
+    @session.setup_for_webtransport({ options: [], }).options.length(),
     0,
   )
 }

@@ -49,6 +49,7 @@ type RelayConnectionPort
 pub fn RelayConnectionPort::backpressured(Self) -> Bool
 pub fn RelayConnectionPort::close(Self) -> Unit
 pub fn RelayConnectionPort::failed(Self) -> Bool
+pub fn RelayConnectionPort::failure_reason(Self) -> @driver.SessionDriverFailureReason?
 pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(driver~ : D) -> Self
 pub fn RelayConnectionPort::input_backpressured(Self) -> Bool
 pub fn RelayConnectionPort::operations(Self) -> @driver.SessionOperations
@@ -84,7 +85,7 @@ pub(all) struct RelayDatagramCapability {
 #derive(Eq, @debug.Debug)
 pub(all) enum RelayFailure {
   UnexpectedSessionError(Int64, @session.SessionError)
-  DriverFailed(Int64)
+  DriverFailed(Int64, @driver.SessionDriverFailureReason?)
   DroppedDatagram(Int64, Int64, @session.SessionError)
 }
 
@@ -124,6 +125,7 @@ pub(all) enum RelayTransportPoll {
 pub(open) trait RelayConnectionDriver {
   fn operations(Self) -> @driver.SessionOperations
   fn failed(Self) -> Bool
+  fn failure_reason(Self) -> @driver.SessionDriverFailureReason?
   fn receive(Self, @session.SessionEvent) -> Unit
   fn set_time(Self, UInt64) -> Unit
   fn tick(Self) -> Unit

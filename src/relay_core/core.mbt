@@ -605,7 +605,8 @@ fn RelayCore::note_driver_failed(
   }
   conn.failure_recorded = true
   self.driver_failures = self.driver_failures + 1UL
-  self.push_failure(DriverFailed(conn.id))
+  let reason = (conn.port.failure_reason)()
+  self.push_failure(DriverFailed(conn.id, reason))
 }
 
 ///|

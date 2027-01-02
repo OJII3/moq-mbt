@@ -254,6 +254,10 @@ test "transport events translate to session events" {
     session_event_from_transport_event(AllocationFailed),
     Some(TransportFailed(Internal)),
   )
+  assert_eq(
+    session_event_from_transport_event(TransportFailed(TransportError("boom"))),
+    Some(TransportFailed(Unavailable)),
+  )
 }
 
 ///|
@@ -648,6 +652,28 @@ test "pump abandons waiters on stream close and terminal failure" {
     outcomes[2] == Abandoned &&
     outcomes[3] == Abandoned,
   )
+  assert_true(pump.transport.waiters.send_waiters.is_empty())
+  assert_true(pump.transport.waiters.datagram_waiters.is_empty())
+}
+
+///|
+test "transport failed event fails the driver and abandons waiters" {
+  let session = @session.Session::new(Client, Draft22, { options: [], }).unwrap()
+  let pump = QuicSessionPump::new(FakeConnection::new(), session)
+  let outcomes : Array[@driver.TransportWriteOutcome] = []
+  pump.transport.waiters.send_waiters[StreamId(4L)] = [
+    fn(outcome) { outcomes.push(outcome) },
+  ]
+  pump.transport.waiters.datagram_waiters[DatagramSendId(2L)] = fn(outcome) {
+    outcomes.push(outcome)
+  }
+  let result = pump.handle_transport_event(
+    TransportFailed(TransportError("boom")),
+  )
+  assert_eq(result, DriverFailed)
+  assert_true(pump.failed())
+  assert_eq(pump.failure(), Some(Transport(Unavailable)))
+  assert_eq(outcomes, [Abandoned, Abandoned])
   assert_true(pump.transport.waiters.send_waiters.is_empty())
   assert_true(pump.transport.waiters.datagram_waiters.is_empty())
 }

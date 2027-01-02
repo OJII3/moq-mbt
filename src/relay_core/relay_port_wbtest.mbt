@@ -16,6 +16,12 @@ impl RelayConnectionDriver for CountingRelayDriver with fn failed(self) {
 }
 
 ///|
+impl RelayConnectionDriver for CountingRelayDriver with fn failure_reason(self) {
+  self.calls.val.push("failure_reason")
+  @driver.SessionDriver::failure(self.driver)
+}
+
+///|
 impl RelayConnectionDriver for CountingRelayDriver with fn receive(self, event) {
   self.calls.val.push("receive")
   ignore(@driver.SessionDriver::receive(self.driver, event))
@@ -78,6 +84,7 @@ test "RelayConnectionPort::from_driver routes every callback to its driver metho
     calls,
   })
   assert_false((port.failed)())
+  assert_eq((port.failure_reason)(), None)
   (port.set_time)(42UL)
   (port.tick)()
   let _ = (port.next_deadline_ms)()
@@ -86,7 +93,7 @@ test "RelayConnectionPort::from_driver routes every callback to its driver metho
   (port.receive)(DatagramSendCapabilityChanged(enabled=true, max_length=100))
   (port.close)()
   assert_eq(calls.val, [
-    "failed", "set_time:42", "tick", "next_deadline_ms", "take_notices", "take_opened_streams",
-    "receive", "close",
+    "failed", "failure_reason", "set_time:42", "tick", "next_deadline_ms", "take_notices",
+    "take_opened_streams", "receive", "close",
   ])
 }

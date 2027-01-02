@@ -306,6 +306,39 @@ test "closed connection reports ConnectionClosed from next_event" {
 }
 
 ///|
+test "connection close polls use the injected clock" {
+  let server = Server::listen_tls(
+    ServerTls::generate(["localhost", "127.0.0.1"]),
+    "127.0.0.1",
+    0,
+  )
+  defer server.close()
+  let client = Connection::connect_with_trust(
+    "127.0.0.1",
+    server.port(),
+    trust=Trust::fingerprints([server.certificate_sha256()]),
+  )
+  let deadline = monotonic_now_ms() + 5000UL
+  let mut connected = false
+  while !connected && monotonic_now_ms() < deadline {
+    let event = client.next_event(50) catch { _ => break }
+    match event {
+      Connected => connected = true
+      _ => ()
+    }
+  }
+  assert_true(connected)
+  let mut clock_calls = 0
+  let mut now = 0UL
+  client.close(clock=fn() {
+    clock_calls += 1
+    now += 1000UL
+    now
+  })
+  assert_true(clock_calls >= 1)
+}
+
+///|
 test "remaining_event_wait_ms respects the deadline and Int32 range" {
   assert_eq(remaining_event_wait_ms(100UL, 0UL), 100)
   assert_eq(remaining_event_wait_ms(100UL, 40UL), 60)

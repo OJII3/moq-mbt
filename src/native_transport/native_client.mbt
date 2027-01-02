@@ -249,6 +249,7 @@ fn[C : NativeConnectionOps] native_client_connect_event(
     }
     PeerClosed(code) => Err(PeerClosed(code))
     TransportClosed(status) => Err(TransportClosed(status))
+    TransportFailed(error) => Err(Connection(error))
     AllocationFailed =>
       Err(Connection(TransportError("transport allocation failed")))
     _ => Ok(None)

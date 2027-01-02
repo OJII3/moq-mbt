@@ -184,6 +184,9 @@ pub(all) enum Event {
   LocalClosed(Int64)
   /// The QUIC transport failed with this MsQuic status.
   TransportClosed(Int32)
+  /// The adapter caught a transport error while reading events. This is a
+  /// terminal connection failure carrying the underlying error.
+  TransportFailed(TransportError)
   /// The connection finished shutting down. This is a transport lifecycle
   /// event; it does not imply that the peer closed the connection.
   ShutdownComplete

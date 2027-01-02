@@ -67,7 +67,7 @@ test "failed driver notices are discarded and counted as a driver failure" {
   assert_eq(stats.driver_failures, 1UL)
   let failures = harness.core.take_failures()
   assert_eq(failures.length(), 1)
-  assert_true(failures[0] is DriverFailed(_))
+  assert_true(failures[0] is DriverFailed(_, _))
 }
 
 ///|
@@ -99,5 +99,16 @@ test "fatal transport send fails the driver and is reported by the relay" {
   assert_false(harness.core.connection_exists(harness.id))
   assert_eq(harness.core.stats().driver_failures, 1UL)
   let failures = harness.core.take_failures()
-  assert_true(failures[0] is DriverFailed(_))
+  assert_true(failures[0] is DriverFailed(_, _))
+}
+
+///|
+test "driver failure records the driver failure reason" {
+  let harness = RelayHarness::new()
+  harness.connect()
+  ignore(harness.driver.receive(TransportFailed(Unavailable)))
+  harness.core.cycle(0UL)
+  let failures = harness.core.take_failures()
+  assert_eq(failures.length(), 1)
+  assert_eq(failures[0], DriverFailed(harness.id, Some(Transport(Unavailable))))
 }

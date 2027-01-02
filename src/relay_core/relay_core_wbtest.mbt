@@ -26,6 +26,11 @@ impl RelayConnectionDriver for RelayHarnessDriver with fn failed(self) {
 }
 
 ///|
+impl RelayConnectionDriver for RelayHarnessDriver with fn failure_reason(self) {
+  @driver.SessionDriver::failure(self.driver)
+}
+
+///|
 impl RelayConnectionDriver for RelayHarnessDriver with fn receive(self, event) {
   ignore(@driver.SessionDriver::receive(self.driver, event))
 }

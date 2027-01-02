@@ -207,7 +207,7 @@ pub(all) struct RelayStats {
 #non_exhaustive
 pub(all) enum RelayFailure {
   UnexpectedSessionError(Int64, @session.SessionError)
-  DriverFailed(Int64)
+  DriverFailed(Int64, @driver.SessionDriverFailureReason?)
   /// An Object Datagram was dropped for a subscriber. The first ID is the
   /// publisher connection and the second is the subscriber connection.
   DroppedDatagram(Int64, Int64, @session.SessionError)
@@ -265,6 +265,7 @@ pub(all) enum RelayTransportPoll {
 struct RelayConnectionPort {
   operations : @driver.SessionOperations
   failed : () -> Bool
+  failure_reason : () -> @driver.SessionDriverFailureReason?
   receive : (@session.SessionEvent) -> Unit
   set_time : (UInt64) -> Unit
   tick : () -> Unit
@@ -281,6 +282,7 @@ struct RelayConnectionPort {
 pub(open) trait RelayConnectionDriver {
   fn operations(Self) -> @driver.SessionOperations
   fn failed(Self) -> Bool
+  fn failure_reason(Self) -> @driver.SessionDriverFailureReason?
   fn receive(Self, @session.SessionEvent) -> Unit
   /// Set the driver's current monotonic time in milliseconds.
   fn set_time(Self, UInt64) -> Unit
@@ -303,6 +305,7 @@ pub fn[D : RelayConnectionDriver] RelayConnectionPort::from_driver(
   {
     operations,
     failed: fn() { driver.failed() },
+    failure_reason: fn() { driver.failure_reason() },
     receive: fn(event) { driver.receive(event) },
     set_time: fn(now_ms) { driver.set_time(now_ms) },
     tick: fn() { driver.tick() },
@@ -326,6 +329,7 @@ pub fn[D : RelayConnectionDriver] RelayConnectionPort::with_transport_poll(
   {
     operations: port.operations,
     failed: port.failed,
+    failure_reason: port.failure_reason,
     receive: port.receive,
     set_time: port.set_time,
     tick: port.tick,
@@ -391,6 +395,14 @@ pub fn RelayConnectionPort::failed(self : RelayConnectionPort) -> Bool {
 }
 
 ///|
+/// The reason the driver entered its terminal failure state, if any.
+pub fn RelayConnectionPort::failure_reason(
+  self : RelayConnectionPort,
+) -> @driver.SessionDriverFailureReason? {
+  (self.failure_reason)()
+}
+
+///|
 pub impl[T : @driver.SessionTransport] RelayConnectionDriver for @driver.SessionDriver[
   T,
 ] with fn operations(self) {
@@ -402,6 +414,13 @@ pub impl[T : @driver.SessionTransport] RelayConnectionDriver for @driver.Session
   T,
 ] with fn failed(self) {
   @driver.SessionDriver::failed(self)
+}
+
+///|
+pub impl[T : @driver.SessionTransport] RelayConnectionDriver for @driver.SessionDriver[
+  T,
+] with fn failure_reason(self) {
+  @driver.SessionDriver::failure(self)
 }
 
 ///|

@@ -68,7 +68,7 @@ pub fn CertificateHttpServer::port(Self) -> Int32
 type Connection
 pub fn Connection::abort_send(Self, Int64, Int64) -> Unit raise TransportError
 pub fn Connection::begin_close(Self, error_code? : Int64) -> Unit
-pub fn Connection::close(Self, error_code? : Int64) -> Unit
+pub fn Connection::close(Self, error_code? : Int64, clock? : () -> UInt64) -> Unit
 pub fn Connection::connect_h3_with_trust(String, Int32, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn Connection::connect_with_alpn(String, Int32, alpn~ : Bytes, extra_alpn? : Bytes, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn Connection::connect_with_trust(String, Int32, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
@@ -139,6 +139,7 @@ pub(all) enum Event {
   PeerClosed(Int64)
   LocalClosed(Int64)
   TransportClosed(Int32)
+  TransportFailed(TransportError)
   ShutdownComplete
   AllocationFailed
   Timeout
@@ -357,7 +358,7 @@ pub struct WebTransportAdapter {
   // private fields
 }
 pub fn WebTransportAdapter::abort_send_stream(Self, Int64, Int64) -> Unit raise TransportError
-pub fn WebTransportAdapter::close(Self, error_code? : Int64) -> Unit
+pub fn WebTransportAdapter::close(Self, error_code? : Int64, clock? : () -> UInt64) -> Unit
 pub fn WebTransportAdapter::close_connection(Self, Int64) -> Unit
 pub fn WebTransportAdapter::close_connection_now(Self, Int64) -> Unit
 pub fn WebTransportAdapter::datagram_send_capability(Self) -> DatagramSendCapability
@@ -387,7 +388,7 @@ pub fn WebTransportAdapter::stream_capacity(Self) -> Bool raise TransportError
 pub struct WebTransportConnection {
   // private fields
 }
-pub fn WebTransportConnection::close(Self, error_code? : Int64) -> Unit
+pub fn WebTransportConnection::close(Self, error_code? : Int64, clock? : () -> UInt64) -> Unit
 pub fn WebTransportConnection::close_connection_now(Self, Int64) -> Unit
 pub fn WebTransportConnection::connect_with_trust(String, Int32, path? : String, authority? : String?, trust? : Trust, config? : TransportConfig, version? : @protocol.Version) -> Self raise TransportError
 pub fn WebTransportConnection::datagram_send_capability(Self) -> DatagramSendCapability

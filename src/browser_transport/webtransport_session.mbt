@@ -381,13 +381,6 @@ pub fn WebTransportSessionDriver::new(
 }
 
 ///|
-/// Return a copy of `setup` without the Native-only PATH and AUTHORITY options.
-/// WebTransport supplies these values through the connection URL instead.
-pub fn setup_for_webtransport(setup : @protocol.Setup) -> @protocol.Setup {
-  @session.setup_for_webtransport(setup)
-}
-
-///|
 /// Pass `desired_subscriptions` to restore those subscriptions after SETUP and
 /// `config` to override the session buffer and tombstone limits.
 ///
@@ -411,7 +404,7 @@ pub fn WebTransportSessionDriver::from_setup(
     @session.Session::new(
       Client,
       version,
-      setup_for_webtransport(setup),
+      @session.setup_for_webtransport(setup),
       desired_subscriptions~,
       config~,
     ) {

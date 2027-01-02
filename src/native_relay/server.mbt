@@ -41,6 +41,13 @@ impl[C : @native_transport.ConnectionOps] @relay_core.RelayConnectionDriver for 
 ///|
 impl[C : @native_transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
   C,
+] with fn failure_reason(self) {
+  @native_transport.QuicSessionPump::failure(self.pump)
+}
+
+///|
+impl[C : @native_transport.ConnectionOps] @relay_core.RelayConnectionDriver for RelayPumpDriver[
+  C,
 ] with fn receive(self, event) {
   @native_transport.QuicSessionPump::receive(self.pump, event)
 }
@@ -555,12 +562,18 @@ fn[C : RelayConnectionOps] RelayEngine::add_connection(
     if driver.input_backpressured() {
       return Blocked
     }
-    let event = connection.next_event() catch { _ => return Closed }
+    let event = connection.next_event() catch {
+      error => {
+        ignore(driver.handle_transport_event(TransportFailed(error)))
+        return Closed
+      }
+    }
     match event {
       Timeout => Idle
       Connected => {
         let negotiated : Bytes? = connection.negotiated_alpn() catch {
-          _ => {
+          error => {
+            ignore(driver.handle_transport_event(TransportFailed(error)))
             @native_transport.ConnectionOps::close_connection(connection, 0)
             return Closed
           }
@@ -577,16 +590,17 @@ fn[C : RelayConnectionOps] RelayEngine::add_connection(
           @native_transport.ConnectionOps::close_connection(connection, 0)
           return Closed
         }
-        let raw : @native_transport.DatagramSendCapability? = Some(
-          connection.datagram_send_capability(),
-        ) catch {
-          _ => None
+        let raw : @native_transport.DatagramSendCapability = connection.datagram_send_capability() catch {
+          error => {
+            ignore(driver.handle_transport_event(TransportFailed(error)))
+            @native_transport.ConnectionOps::close_connection(connection, 0)
+            return Closed
+          }
         }
-        let capability : @relay_core.RelayDatagramCapability? = match raw {
-          Some(cap) =>
-            Some({ enabled: cap.enabled, max_length: cap.max_length, })
-          None => None
-        }
+        let capability : @relay_core.RelayDatagramCapability? = Some({
+          enabled: raw.enabled,
+          max_length: raw.max_length,
+        })
         Connected(capability)
       }
       PeerClosed(_) | LocalClosed(_) | TransportClosed(_) | AllocationFailed => {

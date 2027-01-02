@@ -176,8 +176,9 @@ pub fn WebTransportConnection::datagram_send_capability(
 pub fn WebTransportConnection::close(
   self : WebTransportConnection,
   error_code~ : Int64 = 0,
+  clock~ : () -> UInt64 = fn() { monotonic_now_ms() },
 ) -> Unit {
-  self.adapter.close(error_code~)
+  self.adapter.close(error_code~, clock~)
 }
 
 ///|

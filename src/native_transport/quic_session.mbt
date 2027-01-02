@@ -283,6 +283,8 @@ fn session_event_from_transport_event(event : Event) -> @session.SessionEvent? {
     LocalClosed(_) => None
     TransportClosed(status) => Some(TransportFailed(Backend(status.to_int64())))
     AllocationFailed => Some(TransportFailed(Internal))
+    TransportFailed(error) =>
+      Some(TransportFailed(transport_failure_from_error(error)))
     Connected
     | DatagramSendStateChanged(_, _)
     | StreamClosed(_)
@@ -560,6 +562,7 @@ pub fn[T : ConnectionOps] QuicSessionPump::handle_transport_event(
     PeerClosed(_)
     | LocalClosed(_)
     | TransportClosed(_)
+    | TransportFailed(_)
     | AllocationFailed
     | ShutdownComplete => {
       let result = match session_event_from_transport_event(event) {
