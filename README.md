@@ -38,7 +38,7 @@ RELAY_URL=https://127.0.0.1:4443/ TLS_DISABLE_VERIFY=1 \
   moon run src/cmd/track_probe -- --test setup-only
 ```
 
-See [interop CI notes](docs/interop-ci.md) for the relay setup, Docker image, and CI checks, and [interop runner notes](docs/interop-runner.md) for the runner interface, probe commands, and manual verification.
+See [interop notes](docs/interop.md) for the relay setup, Docker image, runner interface, and manual verification.
 
 ### Native relay server
 
@@ -56,14 +56,14 @@ moon run --release --target native src/cmd/relay_server -- \
   --bind=127.0.0.1 --port=4443
 ```
 
-With `--web-http-listen=HOST:PORT`, `GET /certificate.sha256` serves the leaf certificate's lowercase SHA-256 hex (see [relay notes](docs/native-relay.md)). Pass that value to `--tls-fingerprint=` / `TLS_FINGERPRINT`, or to the browser WebTransport `serverCertificateHashes` option:
+With `--web-http-listen=HOST:PORT`, `GET /certificate.sha256` serves the leaf certificate's lowercase SHA-256 hex (see [relay notes](docs/native-relay.md)). Pass that value to `--tls-fingerprint=` for probes, `TLS_FINGERPRINT` for the interop client, or to the browser WebTransport `serverCertificateHashes` option:
 
 ```sh
 FP=$(curl -fsS http://127.0.0.1:8080/certificate.sha256)
 moon run src/cmd/setup_probe -- 127.0.0.1 4443 /interop --tls-fingerprint="$FP"
 ```
 
-Use the publish/subscribe commands above with `--tls-disable-verify` (loopback only) when TLS verification is not configured. See [relay notes](docs/native-relay.md) for listener behavior and scope.
+Use the publish/subscribe commands above with `--tls-disable-verify` (loopback only) when TLS verification is not configured. See [relay notes](docs/native-relay.md) for certificate supply and endpoint contracts.
 
 ### Browser sample
 
@@ -85,7 +85,7 @@ Add `OJII3/moq-mbt` to `moon.mod`:
 
 ### Native session driver
 
-Applications can use the blocking `NativeClient` facade (`@native_transport.NativeClient::connect` and `client.operations()`), as in the [native example](src/examples/native/main.mbt). For direct control, create a `@native_transport.Connection` with `@native_transport.Connection::connect_with_trust(host, port, trust=...)` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@native_transport.QuicSessionDriver::new(...)`. `@native_transport.Server::listen_tls(@native_transport.ServerTls::files(cert, key) | @native_transport.ServerTls::generate(hosts), ...)` selects the listener certificate source. See [architecture notes](docs/architecture.md) for session configuration, delivery timeouts, and the driver/transport contract.
+Applications can use the blocking `NativeClient` facade (`@native_transport.NativeClient::connect` and `client.operations()`), as in the [native example](src/examples/native/main.mbt). For direct control, create a `@native_transport.Connection` with `@native_transport.Connection::connect_with_trust(host, port, trust=...)` and a Draft 22 `@session.Session` with the native PATH and AUTHORITY SETUP options, then wrap both in `@native_transport.QuicSessionDriver::new(...)`. `@native_transport.Server::listen_tls(@native_transport.ServerTls::files(cert, key) | @native_transport.ServerTls::generate(hosts), ...)` selects the listener certificate source. See [architecture notes](docs/architecture.md) for layering and design decisions, and the field comments on configuration types for defaults.
 
 ### Native publish/subscribe example
 
@@ -117,8 +117,7 @@ See [`src/browser_transport/README.md`](src/browser_transport/README.md) for con
 - [CHANGELOG](CHANGELOG.md)
 - [Architecture notes](docs/architecture.md)
 - [Relay notes](docs/native-relay.md)
-- [Interop CI notes](docs/interop-ci.md)
-- [Interop runner notes](docs/interop-runner.md)
+- [Interop notes](docs/interop.md)
 - Package READMEs:
   - [browser_transport](src/browser_transport/README.md)
   - [subscription_queue](src/subscription_queue/README.md)

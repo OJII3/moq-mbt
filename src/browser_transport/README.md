@@ -59,9 +59,9 @@ Pass `desired_subscriptions`, `config`, and `driver_config` on connect or
 `from_setup` as needed; field meanings, defaults, and zero semantics are
 documented on `WebTransportConfig`, `SessionConfig`, and `SessionDriverConfig`.
 Operation routing, `SessionObjectGroupWriter` / `SessionObjectWriter` handles,
-`SessionOperationError`, and `SessionDriverConfig` limits follow the
-[driver contract in the architecture notes](../../docs/architecture.md);
-writer methods are documented in `src/driver/driver_operations_generated.mbt`.
+`SessionOperationError`, and `SessionDriverConfig` limits follow the shared
+`SessionDriver` / `SessionTransport` contract in `src/driver`; writer methods
+are documented in `src/driver/driver_operations_generated.mbt`.
 
 The adapter pauses its stream readers, incoming-stream accept loops, and
 datagram reader only while `input_backpressured()` is true, and resumes them
@@ -99,8 +99,9 @@ QUIC commitment therefore require a backend with that capability.
 
 `BrowserClient` wraps a connection and session driver. Configuration uses the
 typed parameters on connect and `from_setup`; subscription restoration is
-described in the [architecture notes](../../docs/architecture.md). The facade
-does not access `window` or `document` during import.
+described in the `BrowserClient::connect` /
+`WebTransportSessionDriver::from_setup` docs. The facade does not access
+`window` or `document` during import.
 
 See [`examples/browser`](../../examples/browser) for a runnable publish /
 subscribe page.

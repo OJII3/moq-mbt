@@ -19,8 +19,7 @@
   interfaces with `moon check --target js`), then run `moon fmt` and
   `scripts/check-interfaces.sh` so committed `.mbti` files do not drift.
 - When changing configuration defaults, document the meaning of zero, units,
-  and the rationale in the field comments and in `docs/architecture.md`, and
-  cover the new limits in tests.
+  and the rationale in the field comments, and cover the new limits in tests.
 
 ## Native stub and FFI policy
 
