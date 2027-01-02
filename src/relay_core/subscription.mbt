@@ -317,6 +317,7 @@ fn RelayCore::accept_subscription_for(
     drain_deadline_ms: None,
   }
   hub.links[link.id] = link
+  hub.invalidate_sorted_link_ids()
   conn.links_by_stream[link.subscription_stream] = link
   conn.links_by_id[link.id] = link
   let outgoing_request_ids : Array[@session.RequestId] = []
@@ -720,7 +721,10 @@ fn RelayCore::remove_link_from_track_and_conn(
   link : SubscriberLink,
 ) -> Unit {
   match self.tracks.get(link.track_key) {
-    Some(track) => track.links.remove(link.id)
+    Some(track) => {
+      track.links.remove(link.id)
+      track.invalidate_sorted_link_ids()
+    }
     None => ()
   }
   remove_link_maps(conn, link)

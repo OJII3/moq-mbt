@@ -35,7 +35,7 @@ fn RelayCore::handle_object_datagram(
     Some(deadline) => if deadline <= self.now_ms { return }
     None => ()
   }
-  for link_id in sorted_int64_keys(hub.links) {
+  for link_id in hub.sorted_link_ids() {
     guard hub.links.get(link_id) is Some(link) else { continue }
     if !link.active || link.done_sent || link.stopping || !link.forward {
       continue

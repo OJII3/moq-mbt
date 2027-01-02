@@ -98,6 +98,7 @@ fn RelayCore::handle_publication(
         upstream_by_connection: {},
         largest_object: None,
         links: {},
+        sorted_link_cache: None,
         cache,
       }
       self.tracks[key] = created
@@ -128,7 +129,7 @@ fn RelayCore::handle_publication(
       self.note_hub_largest_object(hub, group_id, object_id)
     None => ()
   }
-  for link_id in sorted_int64_keys(hub.links) {
+  for link_id in hub.sorted_link_ids() {
     guard hub.links.get(link_id) is Some(link) else { continue }
     if link.active && !link.done_sent && !link.stopping {
       link.pending_done = None
@@ -259,7 +260,7 @@ fn RelayCore::end_track_links(
   code : UInt64,
   reason : Bytes,
 ) -> Unit {
-  for link_id in sorted_int64_keys(track.links) {
+  for link_id in track.sorted_link_ids() {
     guard track.links.get(link_id) is Some(link) else { continue }
     if !link.active || link.done_sent {
       continue

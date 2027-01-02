@@ -8,7 +8,7 @@ pub(all) struct FetchHeader {
 ///|
 #warnings("-missing_doc")
 pub fn encode_fetch_header(header : FetchHeader) -> Bytes {
-  let writer = ByteWriter::new(capacity=16)
+  let writer = ByteWriter::new(capacity=header.encoded_size())
   writer.write_vi64(data_fetch_header)
   writer.write_vi64(header.request_id)
   writer.finish()
@@ -652,7 +652,11 @@ pub fn FetchDataEncoder::encode(
   frame : FetchDataFrame,
   limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
-  let writer = ByteWriter::new(capacity=64)
+  let size = match self.encoded_size(frame, limits~) {
+    Ok(size) => size
+    Err(error) => return Err(error)
+  }
+  let writer = ByteWriter::new(capacity=size)
   match self.write_frame(writer, frame, limits) {
     Ok(_) => Ok(writer.finish())
     Err(error) => Err(error)

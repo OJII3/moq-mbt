@@ -511,7 +511,43 @@ priv struct HubTrack {
   upstream_by_connection : Map[Int64, @session.RequestId]
   mut largest_object : (UInt64, UInt64)?
   links : Map[Int64, SubscriberLink]
+  mut sorted_link_cache : Array[Int64]?
   cache : TrackCache
+}
+
+///|
+fn HubTrack::invalidate_sorted_link_ids(self : HubTrack) -> Unit {
+  self.sorted_link_cache = None
+}
+
+///|
+/// Returns the link ids in ascending order without re-sorting on every hot-path
+/// call. The cached array is rebuilt when link membership changes or when a
+/// whitebox caller mutates the links map directly.
+fn HubTrack::sorted_link_ids(self : HubTrack) -> Array[Int64] {
+  match self.sorted_link_cache {
+    Some(ids) => if hub_link_ids_cache_valid(self.links, ids) { return ids }
+    None => ()
+  }
+  let ids = sorted_int64_keys(self.links)
+  self.sorted_link_cache = Some(ids)
+  ids
+}
+
+///|
+fn hub_link_ids_cache_valid(
+  links : Map[Int64, SubscriberLink],
+  ids : Array[Int64],
+) -> Bool {
+  if links.length() != ids.length() {
+    return false
+  }
+  for id in ids {
+    if !links.contains(id) {
+      return false
+    }
+  }
+  true
 }
 
 ///|

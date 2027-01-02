@@ -242,6 +242,7 @@ test "relay excludes a track from subscribers that publish it themselves" {
     upstream_by_connection: {},
     largest_object: None,
     links: {},
+    sorted_link_cache: None,
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -271,6 +272,7 @@ test "track status response reports track properties and cached tail" {
     upstream_by_connection: {},
     largest_object: None,
     links: {},
+    sorted_link_cache: None,
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -347,6 +349,7 @@ test "hub track with a retained tail is not removable when empty" {
     upstream_by_connection: {},
     largest_object: None,
     links: {},
+    sorted_link_cache: None,
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -363,6 +366,7 @@ test "hub track with a retained tail is not removable when empty" {
     upstream_by_connection: {},
     largest_object: None,
     links: {},
+    sorted_link_cache: None,
     cache: TrackCache::with_limits(0UL, 10UL),
   }
   with_tail.cache.put(cached_test_object(0UL, 0UL, b"latest"))
@@ -492,6 +496,7 @@ test "hub largest object advances only to a greater location" {
     upstream_by_connection: {},
     largest_object: None,
     links: {},
+    sorted_link_cache: None,
     cache: TrackCache::with_limits(0UL, 0UL),
   }
   assert_true(hub.advance_largest_object(0UL, 0UL))
@@ -622,6 +627,7 @@ test "hub track metadata replacement clears retained cache" {
     upstream_by_connection: {},
     largest_object: None,
     links: {},
+    sorted_link_cache: None,
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -674,6 +680,7 @@ test "subscribe tracks registration carries include properties and push paramete
     upstream_by_connection: {},
     largest_object: None,
     links: {},
+    sorted_link_cache: None,
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -688,6 +695,70 @@ test "subscribe tracks registration carries include properties and push paramete
   )
   assert_true(shown.include_properties)
   assert_eq(outgoing_publish_properties(shown, hub), b"\x02\x2a")
+}
+
+///|
+fn model_test_subscriber_link(id : Int64) -> SubscriberLink {
+  {
+    id,
+    connection_id: 7L,
+    subscription_stream: StreamId(40),
+    track_key: "track-a",
+    track_alias: TrackAlias(1UL),
+    kind: RegisteredSubscription,
+    subscriber_priority: 128,
+    publisher_priority: 128,
+    group_order: Ascending,
+    forward: true,
+    subscription_parameters: [],
+    scheduler: LinkScheduler::new(id),
+    stopping: false,
+    retry_on_timer: false,
+    retry_delay_ms: 0UL,
+    retry_due_ms: 0UL,
+    active: true,
+    done_sent: false,
+    queued_datagram_bytes: 0UL,
+    active_targets: {},
+    fill_pending: 0,
+    pending_done: None,
+    drain_deadline_ms: None,
+  }
+}
+
+///|
+test "sorted link ids cache rebuilds after link map mutations" {
+  let track = @protocol.TrackName::{
+    namespace_fields: [b"demo"],
+    name: b"video",
+  }
+  let hub = HubTrack::{
+    track,
+    creation_seq: 0UL,
+    properties: b"",
+    parameters: [],
+    publishers: [],
+    upstream_by_connection: {},
+    largest_object: None,
+    links: {},
+    sorted_link_cache: None,
+    cache: TrackCache::with_limits(
+      RelayConfig::default().max_cache_bytes_per_track,
+      RelayConfig::default().max_cached_objects_per_track,
+    ),
+  }
+  hub.links[2L] = model_test_subscriber_link(2L)
+  hub.links[1L] = model_test_subscriber_link(1L)
+  assert_eq(hub.sorted_link_ids(), [1L, 2L])
+  hub.links[0L] = model_test_subscriber_link(0L)
+  assert_eq(hub.sorted_link_ids(), [0L, 1L, 2L])
+  hub.links.remove(0L)
+  hub.links[3L] = model_test_subscriber_link(3L)
+  assert_eq(hub.sorted_link_ids(), [1L, 2L, 3L])
+  hub.invalidate_sorted_link_ids()
+  hub.links.remove(1L)
+  hub.invalidate_sorted_link_ids()
+  assert_eq(hub.sorted_link_ids(), [2L, 3L])
 }
 
 ///|
@@ -801,6 +872,7 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
     upstream_by_connection: {},
     largest_object: None,
     links: {},
+    sorted_link_cache: None,
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -829,6 +901,7 @@ test "fetch upstream trigger prefers upstream only for uncovered ranges" {
     upstream_by_connection: {},
     largest_object: None,
     links: {},
+    sorted_link_cache: None,
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,
@@ -861,6 +934,7 @@ test "upstream fetch response preserves bounds and filters properties and end-of
     upstream_by_connection: {},
     largest_object: None,
     links: {},
+    sorted_link_cache: None,
     cache: TrackCache::with_limits(
       RelayConfig::default().max_cache_bytes_per_track,
       RelayConfig::default().max_cached_objects_per_track,

@@ -584,18 +584,6 @@ fn write_namespace(
 }
 
 ///|
-fn encode_track_namespace(
-  track_namespace : TrackNamespace,
-  limits : CodecLimits,
-) -> Result[Bytes, EncodeError] {
-  let writer = ByteWriter::new(capacity=64)
-  match write_namespace(writer, track_namespace, limits) {
-    Ok(_) => Ok(writer.finish())
-    Err(error) => Err(error)
-  }
-}
-
-///|
 #warnings("-missing_doc")
 pub fn join_track_namespace(
   prefix : TrackNamespace,
@@ -610,7 +598,8 @@ pub fn join_track_namespace(
   for field in suffix.fields {
     fields.push(field)
   }
-  match encode_track_namespace({ fields, }, limits) {
+  let writer = ByteWriter::new_counter()
+  match write_namespace(writer, { fields, }, limits) {
     Ok(_) => Ok({ fields, })
     Err(error) => Err(error)
   }
@@ -1023,13 +1012,16 @@ fn write_parameter_value(
         Ok(_) => ()
         Err(error) => return Err(EncodeError::new(error))
       }
-      let body = ByteWriter::new(capacity=0)
-      match write_parameters(body, inner, limits) {
+      let counter = ByteWriter::new_counter()
+      match write_parameters(counter, inner, limits) {
         Ok(_) => ()
         Err(error) => return Err(error)
       }
-      writer.write_vi64(body.length().to_uint64())
-      writer.write_writer(body)
+      writer.write_vi64(counter.length().to_uint64())
+      match write_parameters(writer, inner, limits) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
     }
     SubgroupFilter(filter) =>
       match write_range_filter(writer, parameter_subgroup_filter, filter) {

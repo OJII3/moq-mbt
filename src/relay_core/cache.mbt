@@ -451,7 +451,7 @@ fn RelayCore::propagate_largest_published_location(
     Some(value) => value
     None => return
   }
-  for link_id in sorted_int64_keys(hub.links) {
+  for link_id in hub.sorted_link_ids() {
     let link = match hub.links.get(link_id) {
       Some(value) => value
       None => continue
@@ -496,8 +496,7 @@ fn RelayCore::purge_expired_cache(self : RelayCore, hub : HubTrack) -> Unit {
 
 ///|
 fn RelayCore::purge_all_expired_caches(self : RelayCore) -> Unit {
-  for key in sorted_string_keys(self.tracks) {
-    guard self.tracks.get(key) is Some(hub) else { continue }
+  for (_, hub) in self.tracks {
     self.purge_expired_cache(hub)
   }
 }

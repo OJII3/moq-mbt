@@ -40,7 +40,11 @@ pub fn encode_object_datagram(
   datagram : ObjectDatagram,
   limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
-  let writer = ByteWriter::new(capacity=32)
+  let size = match datagram.encoded_size(limits~) {
+    Ok(size) => size
+    Err(error) => return Err(error)
+  }
+  let writer = ByteWriter::new(capacity=size)
   match write_object_datagram(writer, datagram, limits) {
     Ok(_) => Ok(writer.finish())
     Err(error) => Err(error)

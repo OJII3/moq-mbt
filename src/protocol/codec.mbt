@@ -448,22 +448,6 @@ fn ByteWriter::write_bytes(self : ByteWriter, value : Bytes) -> Unit {
 }
 
 ///|
-fn ByteWriter::write_writer(self : ByteWriter, other : ByteWriter) -> Unit {
-  let length = other.len
-  if length == 0 {
-    return
-  }
-  if self.counting {
-    self.len += length
-    return
-  }
-  self.ensure(length)
-  let offset = self.len
-  other.data.blit_to(self.data, len=length, dst_offset=offset)
-  self.len = offset + length
-}
-
-///|
 fn ByteWriter::set_u16_be(
   self : ByteWriter,
   offset : Int32,

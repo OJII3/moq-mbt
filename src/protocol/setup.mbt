@@ -139,7 +139,11 @@ pub fn encode_setup(
   setup : Setup,
   limits~ : CodecLimits = CodecLimits::default(),
 ) -> Result[Bytes, EncodeError] {
-  let writer = ByteWriter::new(capacity=64)
+  let size = match setup_encoded_size(setup, limits) {
+    Ok(size) => size
+    Err(error) => return Err(error)
+  }
+  let writer = ByteWriter::new(capacity=size)
   match write_setup(writer, setup, limits) {
     Ok(_) => Ok(writer.finish())
     Err(error) => Err(error)

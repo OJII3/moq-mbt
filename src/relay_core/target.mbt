@@ -109,7 +109,7 @@ fn RelayCore::handle_object_received(
     Some(existing) => existing
     None => {
       let targets : Array[(Int64, Int64)] = []
-      for link_id in sorted_int64_keys(hub.links) {
+      for link_id in hub.sorted_link_ids() {
         guard hub.links.get(link_id) is Some(link) else { continue }
         if !link.active || link.done_sent || link.stopping || !link.forward {
           continue

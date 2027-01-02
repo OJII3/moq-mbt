@@ -694,6 +694,7 @@ fn RelayCore::maybe_create_outgoing_publish_link(
     drain_deadline_ms: None,
   }
   hub.links[link_id] = link
+  hub.invalidate_sorted_link_ids()
   conn.links_by_stream[stream] = link
   conn.links_by_id[link_id] = link
   match hub.largest_object {
@@ -749,7 +750,10 @@ fn RelayCore::handle_local_subscription_ended(
     link.retry_on_timer = false
     self.drop_link_targets(conn, link)
     match self.tracks.get(link.track_key) {
-      Some(track) => track.links.remove(link.id)
+      Some(track) => {
+        track.links.remove(link.id)
+        track.invalidate_sorted_link_ids()
+      }
       None => ()
     }
     remove_link_maps(conn, link)

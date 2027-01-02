@@ -108,6 +108,11 @@
   - `DatagramSendCapability` is now defined once in `primitives`; `native_transport.DatagramSendCapability`, `browser_transport.WebTransportDatagramCapability`, and `relay_core.RelayDatagramCapability` remain as public type aliases, and identity conversion code in native_relay was removed. Field access, literals, and promoted Debug/Eq methods keep working.
   - Subgroup frame encoding computes the exact header/stream size first and allocates an exact-capacity writer, so `ByteWriter::finish` returns its storage without recopying the payload; encoded wire bytes, validation errors, and encoder state transitions are unchanged.
 
+- **Exact-capacity protocol encoders and cached relay link order**
+  - Affected packages: `protocol`, `relay_core`.
+  - OBJECT_DATAGRAM, FETCH data/header, SETUP, control-message, and Authorization Token encoders now compute their exact encoded size first and allocate an exact-capacity writer, so `ByteWriter::finish` does not recopy payloads, blobs, or option data; parameter encoding uses counting passes (including the FILL_PARAMETERS length prefix) instead of temporary buffers. Wire bytes, validation errors, and `FetchDataEncoder` state transitions are unchanged.
+  - `HubTrack` caches sorted link IDs (rebuilt if the link map changes) so per-object/per-datagram forwarding and related relay loops avoid allocating and sorting link keys on every notice while preserving ascending link-id order. Expired-cache sweeps iterate tracks without sorting their keys.
+
 ## draft22-v0.15.0
 
 ### Breaking changes
