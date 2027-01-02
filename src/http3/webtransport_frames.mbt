@@ -1,24 +1,4 @@
 ///|
-fn append_bytes_into(output : Array[Byte], bytes : Bytes) -> Unit {
-  for index in 0..<bytes.length() {
-    output.push(bytes[index])
-  }
-}
-
-///|
-fn encode_quic_varint_infallible(value : UInt64) -> Bytes {
-  match encode_quic_varint(value) {
-    Ok(encoded) => encoded
-    Err(_) => abort("QUIC varint value exceeds 2^62 - 1")
-  }
-}
-
-///|
-fn append_varint_into(output : Array[Byte], value : UInt64) -> Unit {
-  append_bytes_into(output, encode_quic_varint_infallible(value))
-}
-
-///|
 fn quic_varint_length(value : UInt64) -> Int32 {
   if value <= 0x3fUL {
     1

@@ -48,8 +48,10 @@ priv enum CachePutOutcome {
 
 ///|
 priv struct TrackCache {
-  objects : Map[String, CachedObject]
-  order : Array[String]
+  objects : Map[CacheKey, CachedObject]
+  order : @deque.Deque[(CacheKey, UInt64)]
+  latest_order_seq : Map[CacheKey, UInt64]
+  mut next_order_seq : UInt64
   max_bytes : UInt64
   max_objects : UInt64
   mut bytes : UInt64
@@ -64,7 +66,9 @@ fn TrackCache::with_limits(
 ) -> TrackCache {
   {
     objects: {},
-    order: [],
+    order: @deque.from_array([]),
+    latest_order_seq: {},
+    next_order_seq: 0UL,
     max_bytes,
     max_objects,
     bytes: 0UL,
@@ -84,9 +88,38 @@ fn cached_object_bytes(object : CachedObject) -> UInt64 {
 fn TrackCache::clear(self : TrackCache) -> Unit {
   self.objects.clear()
   self.order.clear()
+  self.latest_order_seq.clear()
+  self.next_order_seq = 0UL
   self.bytes = 0UL
   self.tail = None
   self.expiring_count = 0
+}
+
+///|
+fn TrackCache::push_order(self : TrackCache, key : CacheKey) -> Unit {
+  let seq = self.next_order_seq
+  self.next_order_seq = self.next_order_seq + 1UL
+  self.latest_order_seq[key] = seq
+  self.order.push_back((key, seq))
+}
+
+///|
+/// Drops stale lazy order entries when they outnumber live objects, keeping
+/// memory bounded across repeated overwrites and purges.
+fn TrackCache::compact_order_if_needed(self : TrackCache) -> Unit {
+  if self.order.length() <= self.objects.length() * 2 + 64 {
+    return
+  }
+  let compacted : Array[(CacheKey, UInt64)] = []
+  for (key, seq) in self.order {
+    if self.latest_order_seq.get(key) == Some(seq) && self.objects.contains(key) {
+      compacted.push((key, seq))
+    }
+  }
+  self.order.clear()
+  for entry in compacted {
+    self.order.push_back(entry)
+  }
 }
 
 ///|
@@ -96,7 +129,7 @@ fn TrackCache::purge_expired(self : TrackCache, now_ms : UInt64) -> UInt64 {
   if self.expiring_count == 0 {
     return 0UL
   }
-  let expired : Array[String] = []
+  let expired : Array[CacheKey] = []
   for (key, object) in self.objects {
     match object.expires_at_ms {
       Some(deadline) => if deadline <= now_ms { expired.push(key) }
@@ -112,7 +145,7 @@ fn TrackCache::purge_expired(self : TrackCache, now_ms : UInt64) -> UInt64 {
         if object.expires_at_ms is Some(_) && self.expiring_count > 0 {
           self.expiring_count = self.expiring_count - 1
         }
-        self.remove_order_key(key)
+        self.latest_order_seq.remove(key)
       }
       None => ()
     }
@@ -122,47 +155,51 @@ fn TrackCache::purge_expired(self : TrackCache, now_ms : UInt64) -> UInt64 {
   } else {
     self.bytes = self.bytes - freed
   }
+  if freed > 0UL {
+    self.compact_order_if_needed()
+  }
   freed
 }
 
 ///|
-fn TrackCache::remove_oldest(self : TrackCache) -> Unit {
-  if self.order.is_empty() {
-    return
-  }
-  let oldest = self.order.remove(0)
-  match self.objects.remove_and_get(oldest) {
-    Some(object) => {
-      let size = cached_object_bytes(object)
-      if size >= self.bytes {
-        self.bytes = 0UL
-      } else {
-        self.bytes = self.bytes - size
-      }
-      if object.expires_at_ms is Some(_) && self.expiring_count > 0 {
-        self.expiring_count = self.expiring_count - 1
-      }
+fn TrackCache::remove_oldest(self : TrackCache) -> Bool {
+  while !self.order.is_empty() {
+    match self.order.pop_front() {
+      None => ()
+      Some((key, seq)) =>
+        if self.latest_order_seq.get(key) == Some(seq) {
+          self.latest_order_seq.remove(key)
+          match self.objects.remove_and_get(key) {
+            Some(object) => {
+              let size = cached_object_bytes(object)
+              if size >= self.bytes {
+                self.bytes = 0UL
+              } else {
+                self.bytes = self.bytes - size
+              }
+              if object.expires_at_ms is Some(_) && self.expiring_count > 0 {
+                self.expiring_count = self.expiring_count - 1
+              }
+              return true
+            }
+            None => ()
+          }
+        }
     }
-    None => ()
   }
-}
-
-///|
-fn TrackCache::remove_order_key(self : TrackCache, key : String) -> Unit {
-  match self.order.search(key) {
-    Some(index) => ignore(self.order.remove(index))
-    None => ()
-  }
+  false
 }
 
 ///|
 fn TrackCache::evict_over_limit(self : TrackCache) -> Unit {
   while (
           self.bytes > self.max_bytes ||
-          self.order.length().to_uint64() > self.max_objects
+          self.objects.length().to_uint64() > self.max_objects
         ) &&
-        !self.order.is_empty() {
-    self.remove_oldest()
+        !self.objects.is_empty() {
+    if !self.remove_oldest() {
+      break
+    }
   }
 }
 
@@ -202,17 +239,17 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
         if old.expires_at_ms is Some(_) && self.expiring_count > 0 {
           self.expiring_count = self.expiring_count - 1
         }
-        self.remove_order_key(key)
       }
       None => ()
     }
     if object.expires_at_ms is Some(_) {
       self.expiring_count = self.expiring_count + 1
     }
-    self.order.push(key)
+    self.push_order(key)
     self.objects[key] = object
     self.bytes = self.bytes + size
     self.evict_over_limit()
+    self.compact_order_if_needed()
   } else {
     match existing {
       Some(old) => {
@@ -226,7 +263,7 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
           self.expiring_count = self.expiring_count - 1
         }
         self.objects.remove(key)
-        self.remove_order_key(key)
+        self.latest_order_seq.remove(key)
       }
       None => ()
     }
@@ -239,7 +276,7 @@ fn TrackCache::put(self : TrackCache, object : CachedObject) -> Unit {
 /// updates its mutable Object Properties) while keeping its cache position.
 fn TrackCache::replace_cached_object(
   self : TrackCache,
-  key : String,
+  key : CacheKey,
   object : CachedObject,
 ) -> Unit {
   let existing = match self.objects.get(key) {
@@ -266,10 +303,11 @@ fn TrackCache::replace_cached_object(
     self.evict_over_limit()
   } else {
     self.objects.remove(key)
-    self.remove_order_key(key)
+    self.latest_order_seq.remove(key)
     if existing.expires_at_ms is Some(_) && self.expiring_count > 0 {
       self.expiring_count = self.expiring_count - 1
     }
+    self.compact_order_if_needed()
   }
 }
 

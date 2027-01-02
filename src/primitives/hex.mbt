@@ -12,6 +12,17 @@ pub fn hex_encode(bytes : Bytes) -> String {
 }
 
 ///|
+/// Write lowercase hexadecimal, two digits per byte, directly into `builder`.
+fn write_hex(builder : StringBuilder, bytes : Bytes) -> Unit {
+  let digits = b"0123456789abcdef"
+  for byte in bytes {
+    let value = byte.to_int()
+    builder.write_char(digits[value >> 4].to_char())
+    builder.write_char(digits[value & 0xf].to_char())
+  }
+}
+
+///|
 /// Order-preserving, unambiguous key for a Track Namespace and Name.
 pub fn track_name_key(namespace_fields : Array[Bytes], name : Bytes) -> String {
   let builder = StringBuilder()
@@ -25,13 +36,13 @@ pub fn track_name_key(namespace_fields : Array[Bytes], name : Bytes) -> String {
     first = false
     builder.write_object(field.length())
     builder.write_char(':')
-    builder.write_string(hex_encode(field))
+    write_hex(builder, field)
   }
   builder.write_char(']')
   builder.write_char('|')
   builder.write_object(name.length())
   builder.write_char(':')
-  builder.write_string(hex_encode(name))
+  write_hex(builder, name)
   builder.to_string()
 }
 

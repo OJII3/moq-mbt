@@ -82,6 +82,11 @@
   - native_relay now records transport failures from `next_event` and negotiated-ALPN errors instead of treating them as a normal close, so `RelayFailure::DriverFailed` includes the underlying reason. Architecture notes now state that `Trust::System` / `Roots{system: true}` delegate verification to the platform TLS stack.
   - `browser_transport.setup_for_webtransport` is deprecated in favor of `@session.setup_for_webtransport` and will be removed in 0.17.0; the wrapper remains available for 0.16.0.
 
+- **Relay cache and small encoding hot paths**
+  - Affected packages: `relay_core`, `http3`, `primitives`.
+  - The relay object cache keys objects by a `(group_id, object_id)` struct instead of formatting a `"group:object"` String per lookup/insert, and tracks FIFO order with lazy sequence entries so eviction and replacement no longer shift or search an order array (stale entries are compacted when they outnumber live objects). Cache limits, expiry, byte accounting, and replacement semantics are unchanged.
+  - `primitives.track_name_key` writes hex directly into its `StringBuilder` instead of allocating intermediate strings, and HTTP/3 SETTINGS/control-stream frame builders preallocate their output instead of appending byte by byte. Wire output is unchanged.
+
 ## draft22-v0.15.0
 
 ### Breaking changes

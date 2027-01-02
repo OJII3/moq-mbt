@@ -3,6 +3,7 @@ import {
   "OJII3/moq-mbt/primitives",
   "OJII3/moq-mbt/protocol",
   "OJII3/moq-mbt/session",
+  "moonbitlang/core/deque",
 }
 
 import {

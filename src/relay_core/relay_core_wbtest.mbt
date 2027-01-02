@@ -629,7 +629,7 @@ test "retained track cache is reclaimed for a new track at max_tracks" {
   )
   harness.core.cycle(0UL)
   let hub_a = harness.core.tracks.get(key_a).unwrap()
-  assert_true(hub_a.cache.objects.contains("0:0"))
+  assert_true(hub_a.cache.objects.contains(cache_object_key(0UL, 0UL)))
   ignore(harness.driver.receive(InboundStreamFinished(StreamId(50))))
   ignore(
     harness.driver.receive(
@@ -683,7 +683,9 @@ test "retained track is untouched when replacement publication is not accepted" 
   )
   harness.core.cycle(0UL)
   assert_true(
-    harness.core.tracks.get(key_a).unwrap().cache.objects.contains("0:0"),
+    harness.core.tracks.get(key_a).unwrap().cache.objects.contains(
+      cache_object_key(0UL, 0UL),
+    ),
   )
   let conn = harness.core.connections.get(harness.id).unwrap()
   let track_b = @protocol.TrackName::from_utf8_field("demo", "b")
@@ -698,7 +700,9 @@ test "retained track is untouched when replacement publication is not accepted" 
   assert_true(harness.core.tracks.contains(key_a))
   assert_false(harness.core.tracks.contains(key_b))
   assert_true(
-    harness.core.tracks.get(key_a).unwrap().cache.objects.contains("0:0"),
+    harness.core.tracks.get(key_a).unwrap().cache.objects.contains(
+      cache_object_key(0UL, 0UL),
+    ),
   )
   assert_eq(harness.core.tracks.length(), 1)
 }
@@ -744,7 +748,7 @@ test "retained track reclamation picks the oldest creation sequence" {
   assert_true(harness.core.tracks.contains(key_b))
   assert_true(harness.core.tracks.contains(key_c))
   assert_true(hub_a.cache.objects.is_empty())
-  assert_true(hub_b.cache.objects.contains("0:0"))
+  assert_true(hub_b.cache.objects.contains(cache_object_key(0UL, 0UL)))
 }
 
 ///|
@@ -1169,7 +1173,7 @@ test "republish refreshes retained track creation sequence for reclamation" {
   assert_true(harness.core.tracks.contains(key_a))
   assert_false(harness.core.tracks.contains(key_b))
   assert_true(harness.core.tracks.contains(key_c))
-  assert_true(hub_a.cache.objects.contains("0:0"))
+  assert_true(hub_a.cache.objects.contains(cache_object_key(0UL, 0UL)))
   assert_true(hub_b.cache.objects.is_empty())
 }
 

@@ -28,3 +28,15 @@ test "track_name_key preserves field boundaries and exact bytes" {
   assert_true(split_a != joined)
   assert_true(split_b != joined)
 }
+
+///|
+test "track_name_key writes binary fields and name as lowercase hex" {
+  assert_eq(
+    @primitives.track_name_key([b"\x00\xff", b"\x10"], b"\xab\xcd"),
+    "2[2:00ff/1:10]|2:abcd",
+  )
+  assert_eq(
+    @primitives.track_name_key([b"\x7f\x80\xfe\xff"], b""),
+    "1[4:7f80feff]|0:",
+  )
+}
